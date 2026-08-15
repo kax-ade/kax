@@ -1,0 +1,303 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"sync"
+	"time"
+)
+
+// `GET /health`, with the posture of `packages/relay/src/health.ts` rather than a fresh opinion.
+//
+// # Liveness, not readiness
+//
+// This route answers **200 whenever the process can still serve HTTP**, and puts the state of its
+// dependencies in the body rather than in the status code. That choice is the whole design, so it
+// is worth writing down why the obvious alternative is worse.
+//
+// Readiness semantics -- 503 while a dependency is unreachable -- hands a supervisor the authority
+// to kill the relay for a fault the relay did not cause and a restart cannot fix. `database/sql`
+// reconnects on its own, so a Postgres failover is a blip this process rides out; recycling it
+// instead drops every live uplink, every attached viewer and every WebRTC signalling exchange in
+// flight, turning a dependency blip into a full session outage. Plain Compose does not restart on
+// health, but Swarm, Kubernetes and Nomad all would.
+//
+// A route that always returns 200 with no detail is the other failure: it proves only that a socket
+// accepted a connection, which is what the port check already told you.
+//
+// So: the status code answers "should this process be restarted?" (no, unless it cannot reply at
+// all), and the body answers "is it serving correctly right now?".
+//
+// # What the body may contain
+//
+// The route is unauthenticated -- a container healthcheck cannot hold a token -- so the body is an
+// allowlist of fixed tokens and nothing else. **No versions, no hostnames, no latencies, no error
+// text.** A driver error quotes the connection string it failed to dial, which is how a
+// `DATABASE_URL` password ends up published to anyone who can reach the port; internal/db has a
+// whole redaction layer for exactly that, and the safest way not to depend on it here is not to put
+// an error in the body at all.
+//
+// # The keys are the TypeScript relay's keys
+//
+// `postgres`, `redis` and `outbox`, with the same three-valued vocabularies, so a monitor written
+// against one relay reads the other. In particular:
+//
+//   - `redis` is always `disabled` here and that is a true statement rather than a placeholder:
+//     this relay runs in-process presence and no Redis (see presence.go for what that costs). It is
+//     reported rather than omitted because `disabled` is a fact about a deployment and the schema
+//     has a word for it.
+//   - `outbox` is **omitted entirely** when no revocation watcher is running, which is the one key
+//     `health.ts` treats that way, and for the same reason: `postgres` and `redis` are
+//     always-present facts, while the consumer ships dormant.
+//
+// # What this adds over the TypeScript route
+//
+// The Go relay has a RevocationStatus that nothing has ever served. A stalled revocation stream is
+// currently a log line and nothing else -- and a stalled stream looks exactly like an idle one from
+// every other angle, because both produce no events. Surfacing it as `outbox` is what lets a
+// monitor page on "revocations are not reaching live sockets" instead of an operator noticing.
+//
+// Authorization deliberately does **not** fail closed on `stale`: the floors already learned stay
+// in force, so nothing is being accepted that was not accepted a moment ago, and failing closed
+// would turn a Postgres blip into a total authorization outage.
+
+// DependencyStatus is the three-valued allowlist. `disabled` means this deployment does not run the
+// dependency at all -- not that it is down.
+type DependencyStatus string
+
+const (
+	DependencyUp       DependencyStatus = "up"
+	DependencyDown     DependencyStatus = "down"
+	DependencyDisabled DependencyStatus = "disabled"
+)
+
+// OutboxHealth is the revocation watcher's own view of itself.
+//
+//   - `ok` -- a poll has completed inside the staleness budget.
+//   - `stale` -- it has not. Revocations committed by `cadre-api` are not reaching this relay.
+//
+// `overtaken` exists in the TypeScript vocabulary and is never produced here: it reports a cursor
+// write coming back higher than it was written, and this relay's watcher reads the outbox without
+// writing a shared cursor, so the condition has no detector. Absent rather than hard-coded to
+// something else, because a token this implementation cannot produce should not appear in its
+// allowlist.
+type OutboxHealth string
+
+const (
+	OutboxOK    OutboxHealth = "ok"
+	OutboxStale OutboxHealth = "stale"
+)
+
+// DefaultProbeTimeout bounds one dependency probe.
+//
+// A hung dependency must not hang the answer: an unbounded probe would stall the reply past the
+// container healthcheck's timeout, which reads as "this process is dead" and produces exactly the
+// restart this route exists to avoid. One second is far above a healthy `SELECT 1` and far below
+// any sane healthcheck timeout.
+const DefaultProbeTimeout = time.Second
+
+// DefaultHealthCacheTTL is how long one set of probe results is reused.
+//
+// The route is unauthenticated and is not rate limited, so without this any anonymous caller could
+// turn one HTTP request into one database round trip -- and, worse, into one queued round trip per
+// request while the dependency is *down*, since a timeout stops this code waiting but cannot cancel
+// work already handed to a driver. Reusing one result for a second caps the endpoint at one probe
+// per dependency per second however hard it is hammered, and incidentally flattens the
+// response-time signal that would otherwise leak dependency latency to an anonymous caller.
+const DefaultHealthCacheTTL = time.Second
+
+// DefaultOutboxStaleAfter is how long without a successful poll counts as stale.
+//
+// Comfortably more than the watcher's poll interval, so an ordinary tick that lands a moment late
+// does not flap the status, and short enough that a stopped consumer is visible within a minute.
+const DefaultOutboxStaleAfter = 30 * time.Second
+
+// HealthReport is the body. `status` is `ok` when every configured dependency answered.
+type HealthReport struct {
+	Status string       `json:"status"`
+	Checks HealthChecks `json:"checks"`
+}
+
+type HealthChecks struct {
+	Postgres DependencyStatus `json:"postgres"`
+	Redis    DependencyStatus `json:"redis"`
+	// Outbox is present only when a revocation watcher is running.
+	Outbox OutboxHealth `json:"outbox,omitempty"`
+}
+
+// HealthConfig is what the reporter probes.
+type HealthConfig struct {
+	// Postgres is the cheapest round trip that proves the connection works. Nil means this
+	// deployment has no database -- a fixture relay -- and is reported `disabled`, not `down`.
+	Postgres func(ctx context.Context) error
+	// Revocation reports the watcher's status. Nil when no watcher runs, and then the `outbox` key
+	// is omitted from the body entirely.
+	Revocation func() (RevocationStatus, bool)
+	// Now is the clock, injectable so the staleness rule can be tested without sleeping.
+	Now func() time.Time
+
+	ProbeTimeout     time.Duration
+	CacheTTL         time.Duration
+	OutboxStaleAfter time.Duration
+}
+
+// HealthReporter produces the body, behind a short TTL and a single-flight guard so concurrent
+// requests share one round trip rather than each opening their own.
+type HealthReporter struct {
+	config HealthConfig
+
+	mu       sync.Mutex
+	cachedAt time.Time
+	cached   HealthReport
+	// inFlight is non-nil while a probe is running; a second caller waits on it rather than
+	// starting another.
+	inFlight chan struct{}
+}
+
+func NewHealthReporter(config HealthConfig) *HealthReporter {
+	if config.Now == nil {
+		config.Now = time.Now
+	}
+	if config.ProbeTimeout <= 0 {
+		config.ProbeTimeout = DefaultProbeTimeout
+	}
+	if config.CacheTTL <= 0 {
+		config.CacheTTL = DefaultHealthCacheTTL
+	}
+	if config.OutboxStaleAfter <= 0 {
+		config.OutboxStaleAfter = DefaultOutboxStaleAfter
+	}
+	return &HealthReporter{config: config}
+}
+
+// Report is the current health, from cache when it is fresh enough.
+func (h *HealthReporter) Report(ctx context.Context) HealthReport {
+	for {
+		h.mu.Lock()
+		if !h.cachedAt.IsZero() && h.config.Now().Sub(h.cachedAt) < h.config.CacheTTL {
+			report := h.cached
+			h.mu.Unlock()
+			return report
+		}
+		if h.inFlight != nil {
+			waiting := h.inFlight
+			h.mu.Unlock()
+			select {
+			case <-waiting:
+				// Loop, and take the freshly cached answer.
+			case <-ctx.Done():
+				// The caller gave up. Do not start a second probe on the way out.
+				h.mu.Lock()
+				report := h.cached
+				h.mu.Unlock()
+				return report
+			}
+			continue
+		}
+		done := make(chan struct{})
+		h.inFlight = done
+		h.mu.Unlock()
+
+		report := h.check(ctx)
+
+		h.mu.Lock()
+		// Recorded on completion, not on entry: a probe that took the full timeout should buy a
+		// full TTL of quiet afterwards rather than be immediately re-run.
+		h.cached = report
+		h.cachedAt = h.config.Now()
+		h.inFlight = nil
+		h.mu.Unlock()
+		close(done)
+		return report
+	}
+}
+
+func (h *HealthReporter) check(ctx context.Context) HealthReport {
+	checks := HealthChecks{
+		Postgres: h.probePostgres(ctx),
+		// Always disabled. See the file header: this is a true statement about a single-node relay
+		// with in-process presence, not an unimplemented probe.
+		Redis: DependencyDisabled,
+	}
+	degraded := checks.Postgres == DependencyDown
+
+	if h.config.Revocation != nil {
+		if status, running := h.config.Revocation(); running {
+			checks.Outbox = h.outboxHealth(status)
+			degraded = degraded || checks.Outbox != OutboxOK
+		}
+	}
+
+	report := HealthReport{Status: "ok", Checks: checks}
+	if degraded {
+		report.Status = "degraded"
+	}
+	return report
+}
+
+func (h *HealthReporter) probePostgres(ctx context.Context) DependencyStatus {
+	if h.config.Postgres == nil {
+		return DependencyDisabled
+	}
+	// context.WithoutCancel so a caller that hangs up mid-probe does not make the *cached* answer
+	// depend on one client's patience: the result is shared by every subsequent request for a TTL,
+	// and a probe cancelled by an impatient monitor would publish `down` for a healthy database.
+	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), h.config.ProbeTimeout)
+	defer cancel()
+	if err := h.config.Postgres(probeCtx); err != nil {
+		// Deliberately swallowed. The reason is a diagnostic for the operator's own logs and never
+		// for this body -- see the file header.
+		return DependencyDown
+	}
+	return DependencyUp
+}
+
+// outboxHealth turns the watcher's diagnostics into one of two words.
+//
+// Three conditions are stale and each is a different failure: never primed (the watcher has never
+// read the stream), a poll that failed and has not since succeeded, and a last success older than
+// the budget. The third is the one nothing else can see, because Read withholds every event at or
+// above the commit watermark -- so a stalled stream and an idle one both return no rows.
+func (h *HealthReporter) outboxHealth(status RevocationStatus) OutboxHealth {
+	if !status.Primed || status.LastError != nil {
+		return OutboxStale
+	}
+	if status.LastPollAt.IsZero() {
+		// Primed but never polled. Priming reads the head of the stream, so this is the window
+		// between boot and the first tick -- inside the budget, that is healthy.
+		return OutboxOK
+	}
+	if h.config.Now().Sub(status.LastPollAt) > h.config.OutboxStaleAfter {
+		return OutboxStale
+	}
+	return OutboxOK
+}
+
+// ServeHTTP answers `GET /health`.
+//
+// Always 200 on a request this process can answer at all; 405 for a method other than GET or HEAD,
+// which is the one thing that is not a health verdict.
+func (h *HealthReporter) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	body, err := json.Marshal(h.Report(r.Context()))
+	if err != nil {
+		// Unreachable: the report is three strings from a closed vocabulary. A 200 with an empty
+		// body would be a lie, so this is the one path that is not 200.
+		http.Error(w, "", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	// No caching by anything in front of this: a proxy holding a health answer is a monitor reading
+	// a state the process may have left.
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(body)
+}
+
+// HealthPath is where the reporter is mounted.
+const HealthPath = "/health"

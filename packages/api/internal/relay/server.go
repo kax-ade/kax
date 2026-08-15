@@ -99,13 +99,22 @@ func NewServer(config Config) (*Server, error) {
 	}, nil
 }
 
-// Handler mounts the ingress on Path and nothing else.
+// Handler mounts the ingress on Path, the health route on HealthPath, and nothing else.
 //
 // Every other path is 404. That is the whole HTTP surface of this binary: §9's REST work is a
-// later slice, and a relay that answered something on `/` would be claiming to serve it.
-func (s *Server) Handler() http.Handler {
+// later slice, and a relay that answered something on `/` would be claiming to serve it. `/health`
+// is the one addition and it is not a REST route -- it is what a container healthcheck asks, it
+// carries no principal's data, and a relay that could not be probed could not be deployed.
+//
+// A nil reporter mounts no health route at all, which is the honest answer for a Server built by a
+// test that configured no probes: a route reporting `disabled` for everything would look like a
+// deployment decision rather than an absence.
+func (s *Server) Handler(health *HealthReporter) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(Path, s)
+	if health != nil {
+		mux.Handle(HealthPath, health)
+	}
 	return mux
 }
 

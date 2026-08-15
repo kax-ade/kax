@@ -96,7 +96,9 @@ func newHarnessWithFloor(t *testing.T, fixture Fixture, floor auth.EpochFloor, c
 	if err != nil {
 		t.Fatalf("cannot build a relay: %v", err)
 	}
-	server := httptest.NewServer(relay.Handler())
+	// A health reporter with no probes: `postgres: "disabled"`, which is the truth about a fixture
+	// relay and is what health_test.go asserts the mount with.
+	server := httptest.NewServer(relay.Handler(NewHealthReporter(HealthConfig{})))
 	t.Cleanup(server.Close)
 	return &harness{
 		server: server,
@@ -805,7 +807,9 @@ func TestADisconnectLeavesNoRoomMembership(t *testing.T) {
 	if err != nil {
 		t.Fatalf("cannot build a relay: %v", err)
 	}
-	server := httptest.NewServer(relay.Handler())
+	// A health reporter with no probes: `postgres: "disabled"`, which is the truth about a fixture
+	// relay and is what health_test.go asserts the mount with.
+	server := httptest.NewServer(relay.Handler(NewHealthReporter(HealthConfig{})))
 	defer server.Close()
 
 	direct := &harness{server: server, issuer: h.issuer, url: "ws" + strings.TrimPrefix(server.URL, "http") + Path}

@@ -1,8 +1,8 @@
 // Command cadre-relay is the Go relay of the services migration (architecture §9), at its
 // first vertical slice.
 //
-// It serves one path -- `/relay/v1`, the raw-WebSocket protocol of `docs/relay-ws-protocol.md`.
-// On it: authenticate a principal, authorize room joins against the role lattice, forward frames
+// It serves two paths. `/relay/v1` is the raw-WebSocket protocol of `docs/relay-ws-protocol.md`;
+// `/health` is what a container healthcheck asks. On the first: authenticate a principal, authorize room joins against the role lattice, forward frames
 // and signals, and serve a machine's uplink -- the registry, presence and F1's writer fence. The
 // rest of what the TypeScript relay does (the archive plane, the REST surface, Redis-backed
 // presence, cross-node fan-out) is deliberately absent; internal/relay's package doc lists it and
@@ -30,6 +30,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sync"
 	"syscall"
 	"time"
 
@@ -107,6 +108,15 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
+	// The health route's probe. `databases.ping` is nil for a fixture relay, and the route then
+	// reports `postgres: "disabled"` -- a true statement about that deployment rather than a
+	// failure. The revocation half is installed below, once it is known whether a watcher runs.
+	health := &healthWiring{}
+	reporter := relay.NewHealthReporter(relay.HealthConfig{
+		Postgres:   databases.ping,
+		Revocation: health.status,
+	})
+
 	// Listen before serving, so the *bound* address can be logged. With `CADRE_RELAY_ADDR`
 	// naming port 0 -- which a test harness does, to avoid racing another process for a fixed
 	// port -- the configured address says nothing and the bound one says everything.
@@ -116,7 +126,7 @@ func run(logger *log.Logger) error {
 	}
 
 	httpServer := &http.Server{
-		Handler: server.Handler(),
+		Handler: server.Handler(reporter),
 		// ReadHeaderTimeout only. The other three would apply to the hijacked WebSocket
 		// connection and kill every long-lived socket at the deadline: `WriteTimeout` in
 		// particular is an absolute deadline from the start of the connection, not an idle
@@ -128,8 +138,8 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, and the audiences that
 	// appear in every token. Not here: the DSN, which carries a password and is described by
 	// `describe` without naming a host or a user.
-	logger.Printf("listening on %s path=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s)",
-		listener.Addr(), relay.Path, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s)",
+		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
@@ -159,6 +169,7 @@ func run(logger *log.Logger) error {
 			// is late", and a deploy should fail on it instead of coming up half-armed.
 			return err
 		}
+		health.install(watcher)
 		go watcher.Run(ctx)
 	}
 
@@ -282,4 +293,34 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		resolved.floor = auth.NewLifecycleFloor(resolved.lifecycle, resolved.epoch)
 	}
 	return resolved, nil
+}
+
+// healthWiring is the seam between the health route and the revocation watcher.
+//
+// The two are built in the wrong order to hand one to the other: the reporter has to exist before
+// `http.Server` is constructed, and the watcher cannot be primed until after the listener is bound
+// (see the argument on Prime). Rather than reorder a startup sequence whose order is load-bearing,
+// the reporter holds this and asks it each time.
+//
+// The nil case is not a placeholder: a relay with no epoch database runs no watcher, and this
+// reports "not running", which is what omits `outbox` from the health body entirely.
+type healthWiring struct {
+	mu      sync.Mutex
+	watcher *relay.RevocationWatcher
+}
+
+func (h *healthWiring) install(watcher *relay.RevocationWatcher) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.watcher = watcher
+}
+
+func (h *healthWiring) status() (relay.RevocationStatus, bool) {
+	h.mu.Lock()
+	watcher := h.watcher
+	h.mu.Unlock()
+	if watcher == nil {
+		return relay.RevocationStatus{}, false
+	}
+	return watcher.Status(), true
 }
