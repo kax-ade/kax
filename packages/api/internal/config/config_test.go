@@ -560,6 +560,12 @@ func TestEmailVerificationIsParsedStrictly(t *testing.T) {
 	for raw, want := range map[string]bool{"true": true, "TRUE": true, "false": false, "False": false} {
 		env := minimalEnv()
 		env[EnvRequireEmailVerification] = raw
+		// The verifying mode now *sends mail*, which it could not when this test was written, so
+		// it carries the two settings that mode requires. That is the relay's rule and not a
+		// concession to the test: a deployment that requires verification and has stated neither
+		// a transport nor a link origin is one where every registration silently goes nowhere.
+		env[EnvEmailTransport] = "console"
+		env[EnvWebBaseURL] = "https://cadre.example"
 		cfg, err := Load(envOf(env))
 		if err != nil {
 			t.Fatalf("Load(%q): %v", raw, err)
@@ -628,5 +634,158 @@ func TestLoadRejectsABootstrapAdminKeyThatIsNotAnEd25519PublicKey(t *testing.T) 
 		if !strings.Contains(err.Error(), EnvBootstrapAdminPublicKey) {
 			t.Errorf("the problem for %q does not name the variable: %v", bad, err)
 		}
+	}
+}
+
+// --- mail (§10.1: what made POST /auth/register servable here) ---------------------------------
+
+// The relay's variable names, unprefixed, because the two services mail through the same server
+// and a verification link that reaches one log and not the other is the support problem this
+// whole slice exists to remove.
+func TestLoadDefaultsToTheConsoleTransport(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.EmailTransport != EmailTransportConsole {
+		t.Errorf("transport %q, want %q -- a deployment that configured no mail must still start",
+			cfg.EmailTransport, EmailTransportConsole)
+	}
+	if cfg.EmailFrom != DefaultEmailFrom {
+		t.Errorf("from %q, want %q", cfg.EmailFrom, DefaultEmailFrom)
+	}
+}
+
+func TestLoadRejectsATransportThatIsNeitherConsoleNorSMTP(t *testing.T) {
+	env := minimalEnv()
+	env[EnvEmailTransport] = "sendgrid"
+	_, err := Load(envOf(env))
+	if err == nil || !strings.Contains(err.Error(), EnvEmailTransport) {
+		t.Fatalf("error is %v, want one naming %s", err, EnvEmailTransport)
+	}
+}
+
+// The relay's rule, and the reason it exists: verification mail is only sent in this mode, and
+// this is the mode where defaulting to `console` means every user waits forever for an email that
+// went to a log file. Stating `console` is allowed -- it is a supported development posture -- but
+// it has to be stated.
+func TestLoadRequiresTheTransportToBeStatedWhenVerificationIsRequired(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRequireEmailVerification] = "true"
+	env[EnvWebBaseURL] = "https://cadre.example"
+	_, err := Load(envOf(env))
+	if err == nil || !strings.Contains(err.Error(), EnvEmailTransport) {
+		t.Fatalf("error is %v, want one naming %s", err, EnvEmailTransport)
+	}
+
+	env[EnvEmailTransport] = "console"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("an explicit console transport was refused: %v", err)
+	}
+	if !cfg.RequireEmailVerification || cfg.EmailTransport != EmailTransportConsole {
+		t.Errorf("got verify=%v transport=%q", cfg.RequireEmailVerification, cfg.EmailTransport)
+	}
+}
+
+// The link's origin. Required only in the verifying mode, unlike the relay, which requires it
+// always: it is the one thing here that reads it, and a service that refused to boot without it
+// would take the JWKS down over a route it does not serve.
+func TestLoadRequiresAUsableWebBaseURLWhenVerificationIsRequired(t *testing.T) {
+	base := minimalEnv()
+	base[EnvRequireEmailVerification] = "true"
+	base[EnvEmailTransport] = "console"
+
+	if _, err := Load(envOf(base)); err == nil || !strings.Contains(err.Error(), EnvWebBaseURL) {
+		t.Fatalf("an unset %s was accepted in a verifying deployment: %v", EnvWebBaseURL, err)
+	}
+	for _, bad := range []string{
+		"cadre.example",                // no scheme, so the link is relative to nothing
+		"ftp://cadre.example",          // not a browser URL
+		"https://",                     // no host
+		"https://cadre.example?next=/", // a query string the token would be appended after
+		"https://cadre.example#frag",   // likewise
+	} {
+		env := minimalEnv()
+		for k, v := range base {
+			env[k] = v
+		}
+		env[EnvWebBaseURL] = bad
+		if _, err := Load(envOf(env)); err == nil {
+			t.Errorf("%s=%q was accepted", EnvWebBaseURL, bad)
+		}
+	}
+
+	env := minimalEnv()
+	for k, v := range base {
+		env[k] = v
+	}
+	// Trailing slashes are trimmed, matching the relay: the route appends "/auth/verify?token=",
+	// and a doubled slash in a link somebody pastes is a link that 404s.
+	env[EnvWebBaseURL] = "https://cadre.example//"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.WebBaseURL != "https://cadre.example" {
+		t.Errorf("web base url %q, want the trailing slashes trimmed", cfg.WebBaseURL)
+	}
+}
+
+// An SMTP transport with nothing to send through is the misconfiguration the relay's config.ts
+// preamble is written about, so it is refused with every problem named at once.
+func TestLoadRequiresTheSMTPSettingsWhenTheTransportIsSMTP(t *testing.T) {
+	env := minimalEnv()
+	env[EnvEmailTransport] = "smtp"
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("EMAIL_TRANSPORT=smtp with no server and no sender was accepted")
+	}
+	for _, name := range []string{EnvSMTPURL, EnvEmailFrom} {
+		if !strings.Contains(err.Error(), name) {
+			t.Errorf("the problems do not name %s: %v", name, err)
+		}
+	}
+
+	for _, bad := range map[string][2]string{
+		"not a URL":            {"relay.example:25", "a@b.co"},
+		"scheme only, no host": {"smtp:mail", "a@b.co"},
+		"the wrong scheme":     {"https://mail.example", "a@b.co"},
+		"a from with no @":     {"smtp://mail.example:587", "cadre relay"},
+	} {
+		env := minimalEnv()
+		env[EnvEmailTransport] = "smtp"
+		env[EnvSMTPURL] = bad[0]
+		env[EnvEmailFrom] = bad[1]
+		if _, err := Load(envOf(env)); err == nil {
+			t.Errorf("SMTP_URL=%q EMAIL_FROM=%q was accepted", bad[0], bad[1])
+		}
+	}
+
+	env = minimalEnv()
+	env[EnvEmailTransport] = "smtp"
+	env[EnvSMTPURL] = "smtps://user:pw@mail.example:465"
+	env[EnvEmailFrom] = "CADRE <cadre@relay.example>"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("a complete SMTP configuration was refused: %v", err)
+	}
+	if cfg.EmailTransport != EmailTransportSMTP || cfg.SMTPURL != env[EnvSMTPURL] || cfg.EmailFrom != env[EnvEmailFrom] {
+		t.Errorf("got %q / %q / %q", cfg.EmailTransport, cfg.SMTPURL, cfg.EmailFrom)
+	}
+}
+
+// The DSN rule applied to the other value here that carries a password.
+func TestLoadNeverEchoesTheSMTPPassword(t *testing.T) {
+	env := minimalEnv()
+	env[EnvEmailTransport] = "smtp"
+	env[EnvSMTPURL] = "smtp://user:hunter2@" // a host is missing, so this is refused
+	env[EnvEmailFrom] = "a@b.co"
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("an SMTP_URL with no host was accepted")
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("the SMTP password is in a message that goes to a log: %v", err)
 	}
 }

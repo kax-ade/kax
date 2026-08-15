@@ -99,7 +99,31 @@ const (
 	// EnvBootstrapAdminPublicKey is the relay's own variable name, **unprefixed on purpose**
 	// where everything else here is prefixed. See the field for why.
 	EnvBootstrapAdminPublicKey = "CADRE_BOOTSTRAP_ADMIN_PUBKEY"
+
+	// The mail settings, also the relay's names and also unprefixed, for the same reason: both
+	// services send verification mail through one server, from one address, and a deployment
+	// that had to configure them twice would eventually configure them differently -- which
+	// shows up as verification links that work from one service and not the other.
+	EnvEmailTransport = "EMAIL_TRANSPORT"
+	EnvSMTPURL        = "SMTP_URL"
+	EnvEmailFrom      = "EMAIL_FROM"
+	// EnvWebBaseURL is the origin a verification link points at. The relay reads the same name.
+	EnvWebBaseURL = "WEB_BASE_URL"
 )
+
+// The mail transports. The vocabulary is the relay's `EMAIL_TRANSPORT`.
+const (
+	EmailTransportConsole = "console"
+	EmailTransportSMTP    = "smtp"
+)
+
+// DefaultEmailFrom is the relay's `DEFAULT_EMAIL_FROM`.
+//
+// Copied rather than re-invented, and it is deliberately **not deliverable**: it exists so the
+// console transport has something to print, and the validation below requires a real address the
+// moment the transport is `smtp`. A plausible-looking default would be a deployment mailing from
+// an address nobody owns.
+const DefaultEmailFrom = "cadre-relay@localhost"
 
 // ReservedSchema is the schema Prisma manages, and the one value CADRE_API_DB_SCHEMA may not
 // take.
@@ -204,6 +228,22 @@ type Config struct {
 	// non-empty table (or is refused before it looks) and does nothing. See
 	// internal/accounts/bootstrap.go, and app.ts for the relay's half.
 	BootstrapAdminPublicKey string
+	// EmailTransport is EmailTransportConsole or EmailTransportSMTP, defaulting to console --
+	// the relay's default, and load-bearing: a deployment that has configured no mail must
+	// start, and must not silently swallow a verification link. See internal/email.
+	EmailTransport string
+	// SMTPURL is the mail server, and **carries a password**. Same handling as DatabaseURL: never
+	// logged, never echoed into a problem message.
+	SMTPURL string
+	// EmailFrom is the sender, bare or with a display name. DefaultEmailFrom when unset, which is
+	// only usable by the console transport.
+	EmailFrom string
+	// WebBaseURL is the origin a verification link points at, with trailing slashes trimmed.
+	//
+	// Required only when RequireEmailVerification is true, which is the one thing that reads it.
+	// The relay requires it unconditionally; matching that here would mean a service refusing to
+	// serve its JWKS over a link it never builds.
+	WebBaseURL string
 }
 
 // Error is an invalid configuration, carrying every problem found rather than the first.
@@ -390,6 +430,72 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	// --- mail ---------------------------------------------------------------------------
+	//
+	// The relay's rules, transcribed from config.ts, including the one that looks like
+	// pedantry and is not: with REQUIRE_EMAIL_VERIFICATION=true, EMAIL_TRANSPORT must be
+	// *stated*. Defaulting to `console` there means every user waits forever for an email that
+	// went to a log file, and the deployment looks healthy while it happens.
+	emailTransport := EmailTransportConsole
+	switch raw := read(EnvEmailTransport); raw {
+	case EmailTransportConsole, EmailTransportSMTP:
+		emailTransport = raw
+	case "":
+		if requireEmailVerification {
+			fail(`%s=true requires %s to be set: "smtp" to deliver verification mail, or `+
+				`"console" to accept that it is only printed to the cadre-api log`,
+				EnvRequireEmailVerification, EnvEmailTransport)
+		}
+	default:
+		fail(`%s=%q must be %q or %q`, EnvEmailTransport, raw, EmailTransportConsole, EmailTransportSMTP)
+	}
+
+	smtpURL := read(EnvSMTPURL)
+	emailFrom := read(EnvEmailFrom)
+	if emailTransport == EmailTransportSMTP {
+		switch {
+		case smtpURL == "":
+			fail(`%s is required when %s=%q (smtp://user:password@host:587)`,
+				EnvSMTPURL, EnvEmailTransport, EmailTransportSMTP)
+		default:
+			// The value is **not** quoted into any of these messages: it carries the mail
+			// server's password, and config problems go to a log. Same rule as DatabaseURL.
+			if err := validateSMTPURL(smtpURL); err != nil {
+				fail("%s is not a usable SMTP URL: %v (value not shown)", EnvSMTPURL, err)
+			}
+		}
+		switch {
+		case emailFrom == "":
+			fail(`%s is required when %s=%q: the default %s is not a deliverable address`,
+				EnvEmailFrom, EnvEmailTransport, EmailTransportSMTP, DefaultEmailFrom)
+		case !mailboxShaped.MatchString(emailFrom):
+			// Deliberately shallow, matching the relay: "Name <a@b>" and "a@b" both have to
+			// pass, and RFC 5322 is not a thing to reimplement in a config validator. It
+			// catches the shapes that are certainly wrong; internal/email parses it properly
+			// and refuses at construction what this lets through.
+			fail("%s=%q is not an email address", EnvEmailFrom, emailFrom)
+		}
+	}
+	if emailFrom == "" {
+		emailFrom = DefaultEmailFrom
+	}
+
+	// The verification link's origin, required only in the mode that builds one.
+	webBaseURL := read(EnvWebBaseURL)
+	if requireEmailVerification && webBaseURL == "" {
+		fail("%s is required when %s=true: it is the origin of the verification link mailed to "+
+			"every new account, and there is no value this service could invent that would be "+
+			"reachable from a user's browser", EnvWebBaseURL, EnvRequireEmailVerification)
+	} else if webBaseURL != "" {
+		if err := validateWebBaseURL(webBaseURL); err != nil {
+			fail("%s=%q %v", EnvWebBaseURL, webBaseURL, err)
+		} else {
+			// Trailing slashes trimmed, as the relay does: the route appends
+			// "/auth/verify?token=", and "https://host//auth/verify" is a link that 404s.
+			webBaseURL = strings.TrimRight(webBaseURL, "/")
+		}
+	}
+
 	// --- the bootstrap admin key --------------------------------------------------------
 	//
 	// Validated with the relay's own rule (`BASE64_ED25519_KEY` in config.ts), transcribed
@@ -423,7 +529,63 @@ func Load(env Env) (*Config, error) {
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
 		BootstrapAdminPublicKey:  bootstrapAdminPublicKey,
+		EmailTransport:           emailTransport,
+		SMTPURL:                  smtpURL,
+		EmailFrom:                emailFrom,
+		WebBaseURL:               webBaseURL,
 	}, nil
+}
+
+// mailboxShaped is the relay's `/[^@\s]@[^@\s]/`, and is as shallow as that on purpose.
+var mailboxShaped = regexp.MustCompile(`[^@\s]@[^@\s]`)
+
+// validateSMTPURL checks the shape without ever returning the value, which holds a password.
+//
+// The host check is the one that earns its place, and the relay's config.ts documents why it was
+// measured rather than assumed: `smtp:mail` has a scheme and no authority, so a check that only
+// looked at the scheme would pass it and the first send would fail at dial time instead.
+func validateSMTPURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		// url.Parse's error embeds the input, so it is deliberately not wrapped.
+		return errors.New("is not a parseable URL")
+	}
+	switch parsed.Scheme {
+	case "smtp", "smtps":
+	case "":
+		return errors.New("has no scheme; use smtp:// or smtps://")
+	default:
+		return fmt.Errorf("has scheme %q, want smtp:// or smtps://", parsed.Scheme)
+	}
+	if parsed.Hostname() == "" {
+		return errors.New("names no host (smtp://host:587, with the //)")
+	}
+	return nil
+}
+
+// validateWebBaseURL is the relay's WEB_BASE_URL rule.
+//
+// The query/fragment refusal is not tidiness: the link is built by appending
+// "/auth/verify?token=...", so a base carrying either produces a URL whose token is in the wrong
+// place -- a link that looks right in a log and does nothing when it is clicked.
+func validateWebBaseURL(raw string) error {
+	parsed, err := url.Parse(raw)
+	if err != nil {
+		return errors.New("is not an absolute URL (include the scheme)")
+	}
+	switch parsed.Scheme {
+	case "http", "https":
+	default:
+		return errors.New("must use http:// or https://")
+	}
+	if parsed.Hostname() == "" {
+		return errors.New("names no host")
+	}
+	if strings.ContainsAny(raw, "?#") {
+		return errors.New("must not carry a query string or fragment: the verification link is " +
+			"built by appending a path and a token to it")
+	}
+	return nil
 }
 
 // base64Ed25519Key is the relay's `BASE64_ED25519_KEY`, character for character.
