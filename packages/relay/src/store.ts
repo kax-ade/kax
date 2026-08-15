@@ -465,6 +465,18 @@ export interface RelayStore {
   addWorkspaceMemberIfAbsent(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow>;
   findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null>;
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberRow[]>;
+  /**
+   * Removes the membership **and** every project-member row the user holds in that workspace.
+   *
+   * A project-member row is an override of a workspace role, not a grant that stands on its own:
+   * `effectiveRole` returns it verbatim, so a row left behind by a departing member keeps handing
+   * them read and write access to the project while they are absent from
+   * `GET /workspaces/:id/members` and from their own `GET /org`. That is the escalation of issue
+   * #102 reached by leaving instead of by joining, so the cascade lives here rather than in the
+   * one handler that happens to call this today - the route-side bound
+   * (`POST`/`PATCH /projects/:id/members` refusing a non-member target) is only half an invariant
+   * if the other end can quietly break it.
+   */
   removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean>;
   createWorkspaceProject(input: { workspaceId: string; name: string }): Promise<WorkspaceProjectRow>;
   findWorkspaceProject(projectId: string): Promise<WorkspaceProjectRow | null>;
@@ -1325,6 +1337,11 @@ export class InMemoryRelayStore implements RelayStore {
   }
 
   async removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean> {
+    for (const project of this.workspaceProjects.values()) {
+      if (project.workspaceId === workspaceId) {
+        this.projectMembers.delete(InMemoryRelayStore.projectMemberKey(project.id, userId));
+      }
+    }
     return this.workspaceMembers.delete(InMemoryRelayStore.workspaceMemberKey(workspaceId, userId));
   }
 

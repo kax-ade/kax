@@ -156,6 +156,7 @@ const NOT_FOUND = { error: "not found" } as const;
 const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
 const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
 const MACHINE_NOT_IN_WORKSPACE = { error: "machine not in this workspace" } as const;
+const USER_NOT_IN_WORKSPACE = { error: "user not in this workspace" } as const;
 const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEVICE_AUTH_TTL_MS = 600_000;
@@ -257,6 +258,24 @@ function toAuthKeyInfo(authKey: AuthKeyRow): AuthKeyInfo {
     revokedAt: authKey.revokedAt !== undefined ? new Date(authKey.revokedAt).toISOString() : null,
     createdAt: new Date(authKey.createdAt).toISOString(),
   };
+}
+
+/**
+ * Whether a user may hold a project-member row in this workspace at all (issue #102).
+ *
+ * A project member has to be a workspace member first. `POST /workspaces/:id/members` refuses a
+ * target that is not in the enclosing scope's directory; a project's enclosing scope is its
+ * workspace, and the rest of the system already reads it that way - `effectiveRole` treats a
+ * project row as an *override* of a workspace role, `GET /org` and `GET /workspaces` are built
+ * from workspace memberships alone, and `GET /workspaces/:id/members` never lists project-only
+ * rows. Without this, a manager could hand any user off `GET /users` read and write access to a
+ * project while that user stayed invisible in every workspace-level view of who holds it.
+ *
+ * The invariant is kept at the other end too: `removeWorkspaceMember` drops the leaving user's
+ * project rows in that workspace, so it cannot be reached by leaving rather than by joining.
+ */
+async function isWorkspaceMember(store: RelayStore, workspaceId: string, userId: string): Promise<boolean> {
+  return (await store.findWorkspaceMember(workspaceId, userId)) !== null;
 }
 
 async function canManageProject(store: RelayStore, userId: string, projectId: string, workspaceId: string): Promise<boolean> {
@@ -1295,6 +1314,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(400).send(BAD_REQUEST);
     }
 
+    // Before the membership check below, not after: an `owner` row is the refusal that matters,
+    // and a row left over from before either guard existed can fail both. Answering 400 there
+    // would report the lesser problem and hide the greater one (issue #102).
+    const existing = await deps.store.findProjectMember(id, parsed.data.userId);
+    if (existing?.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
+    }
+
+    if (!(await isWorkspaceMember(deps.store, project.workspaceId, parsed.data.userId))) {
+      return reply.code(400).send(USER_NOT_IN_WORKSPACE);
+    }
+
     const member = await deps.store.upsertProjectMember({
       projectId: id,
       userId: parsed.data.userId,
@@ -1323,6 +1354,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const existing = await deps.store.findProjectMember(id, userId);
     if (existing === null) {
       return sendUnauthorized(reply);
+    }
+    // Mirrors the workspace-member routes: an owner row is not something a manager may rewrite,
+    // and rows predating the `RedeemableRole` bound on this route can still carry it (issue #102).
+    if (existing.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
+    }
+
+    // Same bound as POST, for the same reason and for one more: a row predating that bound must
+    // not be *promotable*. `DELETE` deliberately carries no such check, so such a row can always
+    // be cleared - refusing every verb would strand it.
+    if (!(await isWorkspaceMember(deps.store, project.workspaceId, userId))) {
+      return reply.code(400).send(USER_NOT_IN_WORKSPACE);
     }
 
     const targetUser = await deps.store.findUserById(userId);
@@ -1353,6 +1396,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const existing = await deps.store.findProjectMember(id, userId);
     if (existing === null) {
       return sendUnauthorized(reply);
+    }
+    // As on `DELETE /workspaces/:id/members/:userId`: removing an owner is the same escalation as
+    // demoting one. The escape hatch for a legacy owner row is deleting the project (issue #102).
+    if (existing.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
     }
 
     await deps.store.removeProjectMember(id, userId);

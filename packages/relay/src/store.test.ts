@@ -287,6 +287,35 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.findWorkspaceMember(workspace.id, member.id)).toBeNull();
     });
 
+    // Issue #102: a project-member row is an override of a workspace role, so one left behind by a
+    // departing member keeps granting project access to somebody no workspace view lists.
+    it("drops the leaver's project memberships in that workspace, and only those", async () => {
+      const store = await makeStore();
+      const owner = await store.createUser("pk-owner", "Owner");
+      const leaver = await store.createUser("pk-leaver", "Leaver");
+      const stayer = await store.createUser("pk-stayer", "Stayer");
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+      const other = await store.createWorkspace({ name: "Other", ownerUserId: owner.id });
+      const project = await store.createWorkspaceProject({ workspaceId: workspace.id, name: "App" });
+      const otherProject = await store.createWorkspaceProject({ workspaceId: other.id, name: "Other App" });
+      for (const workspaceId of [workspace.id, other.id]) {
+        for (const userId of [leaver.id, stayer.id]) {
+          await store.upsertWorkspaceMember({ workspaceId, userId, role: "member" });
+        }
+      }
+      for (const projectId of [project.id, otherProject.id]) {
+        for (const userId of [leaver.id, stayer.id]) {
+          await store.upsertProjectMember({ projectId, userId, role: "admin" });
+        }
+      }
+
+      expect(await store.removeWorkspaceMember(workspace.id, leaver.id)).toBe(true);
+
+      expect(await store.findProjectMember(project.id, leaver.id)).toBeNull();
+      expect(await store.findProjectMember(otherProject.id, leaver.id)).toMatchObject({ role: "admin" });
+      expect(await store.findProjectMember(project.id, stayer.id)).toMatchObject({ role: "admin" });
+    });
+
     it("creates workspace projects and manages project members", async () => {
       const store = await makeStore();
       const owner = await store.createUser("pk-owner", "Owner");
