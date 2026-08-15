@@ -238,17 +238,29 @@ describe("relay presence", () => {
     expect(await presence.listViewers("s-other")).toHaveLength(0);
   });
 
+  /**
+   * The 0/1 transition semantics — one event per user, not per socket.
+   *
+   * The watcher and the subject share a workspace here, and did not before: the case this used to
+   * exercise was an *unrelated* user learning a stranger's presence, which was the unscoped
+   * `broadcast()` defect rather than the transition contract this test is named for. The
+   * second-tab-produces-nothing and last-socket-produces-offline assertions below are untouched;
+   * only the reason the watcher is entitled to see them has been made explicit.
+   */
   it("broadcasts user online/offline registry events on 0/1 transitions", async () => {
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: ownerId });
+    const colleague = (await store.createUser("pk-s", "Colleague")).id;
+    await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: colleague, role: "member" });
+
     const watcher = connect(await auth.issueToken({ kind: "user", id: ownerId }));
     await once(watcher, "connect");
 
-    const stranger = (await store.createUser("pk-s", "Stranger")).id;
     const onlineSeen = once<{ type: string; userId: string }>(watcher, "registry");
-    const a = connect(await auth.issueToken({ kind: "user", id: stranger }));
+    const a = connect(await auth.issueToken({ kind: "user", id: colleague }));
     await once(a, "connect");
-    expect(await onlineSeen).toEqual({ type: "registry.user.online", userId: stranger });
+    expect(await onlineSeen).toEqual({ type: "registry.user.online", userId: colleague });
 
-    const b = connect(await auth.issueToken({ kind: "user", id: stranger })); // second tab: no event
+    const b = connect(await auth.issueToken({ kind: "user", id: colleague })); // second tab: no event
     await once(b, "connect");
     const events: unknown[] = [];
     watcher.on("registry", (event) => events.push(event));
@@ -257,6 +269,6 @@ describe("relay presence", () => {
     expect(events).toHaveLength(0); // still one connection open
     const offlineSeen = once<{ type: string; userId: string }>(watcher, "registry");
     a.disconnect();
-    expect(await offlineSeen).toEqual({ type: "registry.user.offline", userId: stranger });
+    expect(await offlineSeen).toEqual({ type: "registry.user.offline", userId: colleague });
   });
 });

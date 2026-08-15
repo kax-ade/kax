@@ -1484,6 +1484,12 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
         role: authKey.role,
       });
       membership = { userId: member.userId, role: member.role };
+      // The fourth path that changes workspace membership, and until now the only one that said
+      // nothing. Every other one emits `member.changed`, and the live layer now re-derives a
+      // connected socket's registry visibility rooms from exactly that signal — so a redeemer who
+      // joins a workspace by enrolling a machine would otherwise hold a socket that never hears
+      // about the workspace it just joined, until it happened to reconnect.
+      emitOrg(deps, { type: "org", change: "member.changed", workspaceId: authKey.workspaceId }, [member.userId]);
     }
 
     return { machineId: machine.id, workspaceId: authKey.workspaceId, role: authKey.role, ownerUserId, membership };

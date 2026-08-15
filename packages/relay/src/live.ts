@@ -5,6 +5,17 @@ import { toMachineInfo, type MachineAdvertisements } from "./advertisements.js";
 import { type RelayAuth } from "./auth.js";
 import { canRead, effectiveRole } from "./effective-role.js";
 import type { PresenceTracker } from "./presence.js";
+import {
+  machineRooms,
+  machineRoomsUnknown,
+  readVisibility,
+  resyncVisibilityRooms,
+  shareRoom,
+  userPresenceRooms,
+  userRoom,
+  visibilityRooms,
+  type Visibility,
+} from "./registry-rooms.js";
 import { type RelayStore } from "./store.js";
 
 export type LiveDeps = {
@@ -105,8 +116,63 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
   const connections = new Map<string, number>();
   const touchIntervalMs = deps.touchIntervalMs ?? 30_000;
 
-  const broadcast = (event: RegistryEvent): void => {
-    io.to("clients").emit("registry", event);
+  /**
+   * The single choke point for every registry event, now with an address.
+   *
+   * It used to be `io.to("clients").emit(...)` — one room every user socket joined unconditionally.
+   * The room list comes from {@link machineRooms} / {@link userPresenceRooms}, which decompose
+   * `effectiveRole`'s machine-scope layers rather than restating them; see `registry-rooms.ts`.
+   *
+   * An empty list emits nothing at all. That is the fail-closed direction: an event whose subject
+   * has no derivable audience is dropped rather than widened.
+   */
+  const broadcast = (rooms: readonly string[], event: RegistryEvent): void => {
+    if (rooms.length === 0) return;
+    io.to([...rooms]).emit("registry", event);
+  };
+
+  /**
+   * Address an event by machine id when the machine row is not already in hand.
+   *
+   * One primary-key read per session event. Deliberately uncached: a cache keyed by machine id would
+   * have to be invalidated by `setMachineWorkspace`, and a stale entry there is a delivery to a
+   * workspace that no longer owns the machine — a privacy bug traded for a lookup that Postgres
+   * answers from an index.
+   */
+  const broadcastForMachine = async (machineId: string, event: RegistryEvent): Promise<void> => {
+    const machine = await deps.store.findMachine(machineId);
+    broadcast(machine === null ? machineRoomsUnknown(machineId) : machineRooms(machine), event);
+  };
+
+  /**
+   * Re-derive one user's visibility rooms on every socket they hold, anywhere in the fleet.
+   *
+   * ## Why membership changes are applied, not deferred
+   *
+   * A user added to a workspace mid-connection is not in its room, and a user *removed* from one is
+   * still in it. Accepting that until reconnect would mean revocation does not take effect on a
+   * live socket — precisely the hole §4.3 closed for tokens, where "happens to reconnect" was
+   * measured to mean "never". So the relay applies it.
+   *
+   * ## Why this hook and not the lifecycle outbox
+   *
+   * `lifecycle-outbox.ts` consumes `cadre-api`'s stream, which carries `authorization.epoch.bumped`
+   * and tombstones — not workspace membership — and `packages/api` is not this change's to extend.
+   * The relay already has the notification it needs: every route that mutates membership emits an
+   * `org` event naming the affected users, and this file already forwards those to `user:<id>`. The
+   * rooms are re-derived from the same signal, so there is one membership-change path, not two.
+   *
+   * ## Why `fetchSockets`, not a socket registry
+   *
+   * With the Redis adapter attached, `fetchSockets` and the returned `RemoteSocket`'s `join`/`leave`
+   * reach sockets held by other nodes, so the one node that served the REST call fixes the whole
+   * fleet. That is the same mechanism `disconnectPrincipal` relies on, for the same reason.
+   */
+  const resyncVisibility = async (userId: string): Promise<void> => {
+    const sockets = await io.in(userRoom(userId)).fetchSockets();
+    if (sockets.length === 0) return; // nobody connected: nothing to fix, and no query to waste
+    const desired = visibilityRooms(await readVisibility(deps.store, userId));
+    await Promise.all(sockets.map((socket) => resyncVisibilityRooms(socket, desired)));
   };
 
   const emitPresence = async (sessionId: string, machineId: string): Promise<void> => {
@@ -150,7 +216,9 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
   const upsertSession = async (machineId: string, session: RegistrySession): Promise<void> => {
     if (!sessionBelongsToMachine(session, machineId)) return;
     await deps.store.upsertSession(session);
-    broadcast({ type: "registry.session.upsert", session });
+    // A session is visible to exactly whoever its machine is visible to: the relay has no
+    // session-layer grant (see `effectiveRole`'s layer 1 note), so there is nothing narrower to say.
+    await broadcastForMachine(machineId, { type: "registry.session.upsert", session });
   };
 
   /**
@@ -174,8 +242,17 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     const sessions = await deps.store.listSessions(machineId);
     const session = sessions.find((candidate) => candidate.sessionId === sessionId);
     if (!session || !sessionBelongsToMachine(session, machineId)) return;
+    // The audience is resolved *before* the delete, deliberately. `registry.session.removed` carries
+    // only a session id, so its address comes from the machine — and if that lookup were to fail
+    // after the row was gone, the removal would be unannounced with nothing left to retry from. The
+    // machine is the one this uplink is authenticated as, which `sessionBelongsToMachine` has just
+    // confirmed owned the session.
+    const machine = await deps.store.findMachine(machineId);
     await deps.store.removeSession(sessionId);
-    broadcast({ type: "registry.session.removed", sessionId });
+    broadcast(machine === null ? machineRoomsUnknown(machineId) : machineRooms(machine), {
+      type: "registry.session.removed",
+      sessionId,
+    });
   };
 
   io.use((socket, next) => {
@@ -187,14 +264,39 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         return;
       }
       socket.data.principal = principal;
+      // Visibility is read *here*, in the handshake, not in the `connection` handler — so the rooms
+      // can be joined synchronously below. Two store reads deep in `connection` would leave a window
+      // between "client is connected" and "client is in its rooms" in which a registry event is lost
+      // for good: the client's `GET /machines` snapshot has already been taken, and the event that
+      // would have updated it was addressed to a room nobody had joined yet.
+      //
+      // A failure here refuses the connection, because the existing catch below treats every
+      // handshake failure alike. That is the right end of the trade: the client's reconnect loop
+      // recovers, whereas admitting a socket with empty visibility would produce a permanently
+      // registry-blind connection that looks exactly like an idle deployment.
+      if (principal.kind === "user") {
+        socket.data.visibility = await readVisibility(deps.store, principal.id);
+      }
       next();
     })().catch(() => next(new Error("unauthorized")));
   });
 
   // attachLive must be called at most once per emitter (no teardown; a second attach would double-forward).
-  deps.shareEvents?.on("share", (share: { machineId: string }) => {
+  deps.shareEvents?.on("share", (share: { machineId: string; userId?: string }) => {
     try {
       io.to(`uplink:${share.machineId}`).emit("share", share);
+      // ...and re-derive the grantee's visibility, so their live sockets hear about that machine
+      // from now on.
+      //
+      // A full resync rather than a bare `join(share:<machineId>)`, for two reasons. This emitter
+      // carries two different things — `POST /machines/:id/shares` reports a real `Share`, while
+      // workspace member add/patch fans one `MachineShareInfo` out per machine in the workspace
+      // purely to tell the *daemon* a role, with no `Share` row behind it — and a blind join would
+      // put a user in a room their entitlement does not come from. And a resync is subtractive, so
+      // when a revocation route is added (there is none today: no `DELETE /machines/:id/shares`, no
+      // store method for it) emitting the same event will *remove* the room rather than needing a
+      // second mechanism that someone has to remember to write.
+      if (share.userId !== undefined) void resyncVisibility(share.userId).catch(() => undefined);
     } catch {
       // never throw into the emitting REST route
     }
@@ -219,7 +321,15 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
   deps.orgEvents?.on("org", ({ event, userIds }: { event: unknown; userIds: string[] }) => {
     try {
       for (const userId of userIds) {
-        io.to(`user:${userId}`).emit("org", event);
+        io.to(userRoom(userId)).emit("org", event);
+      }
+      // The membership-change hook. Only the three changes that can move a user in or out of a
+      // workspace re-derive rooms; `project.*` and `checkout.*` fire inside a workspace whose
+      // membership is unchanged, and resyncing on those would spend two store reads per event to
+      // compute the set the socket already has.
+      const change = (event as { change?: unknown } | null)?.change;
+      if (change === "member.changed" || change === "workspace.created" || change === "workspace.removed") {
+        for (const userId of userIds) void resyncVisibility(userId).catch(() => undefined);
       }
     } catch {
       // never throw into the emitting REST route
@@ -234,8 +344,20 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
     }
 
     if (principal.kind === "user") {
-      void socket.join("clients");
-      void socket.join(`user:${principal.id}`);
+      void socket.join(userRoom(principal.id));
+      // Derived in the handshake middleware, joined synchronously here: from this line on, this
+      // socket is in exactly the rooms its workspace memberships and explicit shares entitle it to,
+      // and it is in no room that grants sight of anything else.
+      const visibility = (socket.data.visibility ?? { workspaceIds: [], sharedMachineIds: [] }) as Visibility;
+      for (const room of visibilityRooms(visibility)) void socket.join(room);
+      // Then immediately re-derive, because the handshake read happened *before* this socket was in
+      // `user:<id>` — and `resyncVisibility` finds sockets through that room. A membership mutation
+      // committing in the gap would resync a set this socket was not yet part of, and the stale
+      // rooms joined a moment later would never be repaired for the life of the connection. This
+      // call runs strictly after the join, so it either finds nothing to change or fixes exactly
+      // that. Not awaited: it must not delay the connection, and every event it could affect is
+      // addressed later than it.
+      void resyncVisibility(principal.id).catch(() => undefined);
 
       const joinedSessions = new Set<string>();
       const sessionMachines = new Map<string, string>();
@@ -244,7 +366,10 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         const user = await deps.store.findUserById(principal.id);
         displayName = user?.displayName ?? principal.id;
         if (await deps.presence.addOnline(principal.id)) {
-          broadcast({ type: "registry.user.online", userId: principal.id });
+          broadcast(userPresenceRooms(principal.id, visibility.workspaceIds), {
+            type: "registry.user.online",
+            userId: principal.id,
+          });
         }
       })().catch(() => undefined);
 
@@ -323,7 +448,21 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
             await retireRelayViewer(sessionId, principal.id, sessionMachines.get(sessionId));
           }
           if (await deps.presence.removeOnline(principal.id)) {
-            broadcast({ type: "registry.user.offline", userId: principal.id });
+            // Re-read rather than reuse the connect-time list. `resyncVisibility` can only update
+            // *rooms* on a socket held by another node, not this closure, and `socket.rooms` is
+            // already cleared by the time a `disconnect` handler runs — so the workspace set
+            // captured at connect is the one thing here that could be stale. It costs two indexed
+            // reads, once per user going fully offline.
+            //
+            // The connect-time set is the fallback rather than the read's failure being fatal:
+            // `removeOnline` has already committed the transition, so a rejected read would
+            // otherwise turn a stale audience into no announcement at all.
+            const { workspaceIds } = await readVisibility(deps.store, principal.id)
+              .catch(() => ({ workspaceIds: visibility.workspaceIds }));
+            broadcast(userPresenceRooms(principal.id, workspaceIds), {
+              type: "registry.user.offline",
+              userId: principal.id,
+            });
           }
         })().catch(() => undefined);
       });
@@ -342,7 +481,10 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
         .then((machines) => {
           const machine = machines.find((candidate) => candidate.id === machineId);
           if (!machine) return;
-          broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.advertisements, true) });
+          broadcast(machineRooms(machine), {
+            type: "registry.machine.online",
+            machine: toMachineInfo(machine, deps.advertisements, true),
+          });
         })
         .catch(() => undefined);
     } else {
@@ -441,7 +583,12 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
             }
             {
               const machine = await deps.store.findMachine(machineId);
-              if (machine) broadcast({ type: "registry.machine.online", machine: toMachineInfo(machine, deps.advertisements, true) });
+              if (machine) {
+                broadcast(machineRooms(machine), {
+                  type: "registry.machine.online",
+                  machine: toMachineInfo(machine, deps.advertisements, true),
+                });
+              }
             }
             break;
           }
@@ -487,7 +634,8 @@ export const attachLive = (io: Server, deps: LiveDeps): void => {
       for (const sessionId of localPresenceSessions) {
         void deps.presence.setLocalViewers(sessionId, []).then(() => emitPresence(sessionId, machineId)).catch(() => undefined);
       }
-      broadcast({ type: "registry.machine.offline", machineId });
+      void broadcastForMachine(machineId, { type: "registry.machine.offline", machineId })
+        .catch(() => undefined);
     });
   });
 };
