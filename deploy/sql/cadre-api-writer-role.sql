@@ -43,23 +43,35 @@
 --
 -- **The grant lands before the bump.** In full, §10.1's sequence with this file in it:
 --
---   1. apply `cadre-api-reader-role.sql`   -- cadre-api can read
---   2. apply *this* file                   -- cadre-api may write; cadre-relay may assert
---   3. deploy the relay that asserts the generation (it is refused by nothing yet: it still
+--   1. create the `cadre-api` login role with CONNECT + CREATE on the database
+--   2. deploy `cadre-api` with no generation configured -- its boot creates the `api` schema
+--      and seeds the generation row. **Both role files fail before this**, with
+--      `ERROR: schema "api" does not exist`; measured in a cutover rehearsal, and the reason
+--      this step is no longer third
+--   3. apply `cadre-api-reader-role.sql`   -- cadre-api can read
+--   4. apply *this* file                   -- cadre-api may write; cadre-relay may assert
+--   5. deploy the relay that asserts the generation (it is refused by nothing yet: it still
 --      holds generation 1)
---   4. deploy `cadre-api` configured for the generation the bump will produce; watch it refuse
---      every write with the `ahead` verdict, which is the designed pre-flip state
---   5. **bump** the generation to `cadre-api`
---   6. flip the route
+--   6. configure that relay to verify `cadre-api`'s EdDSA tokens (CADRE_API_JWKS_URL,
+--      CADRE_API_ISSUER, RELAY_ACCEPT_HS256) -- omitted, the connection plane 401s every
+--      token minted after the flip
+--   7. redeploy `cadre-api` configured for the generation the bump will produce; watch it
+--      refuse every write with the `ahead` verdict, which is the designed pre-flip state
+--   8. **bump** the generation to `cadre-api`
+--   9. flip the route
 --
--- Steps 1-4 are all reversible and none of them changes who writes. Only step 5 does.
+-- Steps 1-7 are all reversible and none of them changes who writes. Only step 8 does.
 --
--- Doing 5 before 2 produces the worst version of this failure: a service the database says is
+-- The bump has no CLI: `writergen.Store.Bump` has no non-test caller, so an operator issues the
+-- equivalent SQL by hand. deploy/README.md carries the statement, with the `FOR UPDATE` and the
+-- `lock_timeout` that make it a drain rather than a race.
+--
+-- Doing 8 before 4 produces the worst version of this failure: a service the database says is
 -- the writer, permitted to do nothing, while the relay -- correctly -- refuses every identity
 -- write because it is no longer the holder. Nobody can write the account tables, and the fix
 -- requires a superuser, at 3am.
 --
--- Step 2 before step 3 matters for a different reason, and it is measured rather than assumed:
+-- Step 4 before step 5 matters for a different reason, and it is measured rather than assumed:
 -- `to_regclass('api.writer_generation')` **raises 42501 rather than answering NULL** when the
 -- schema exists and the calling role has no USAGE on it (PostgreSQL 17.10). So a relay that
 -- asserts against a schema it cannot see fails *every* identity write, from the moment
@@ -416,9 +428,14 @@ GRANT INSERT, DELETE ON TABLE public."OrgRecoveryShare" TO cadre_api_writer;
 GRANT UPDATE ("status") ON TABLE public."DeviceAuthRequest" TO cadre_api_writer;
 
 -- Deliberately absent, and this is the list to check against when the write surface grows:
--- `EmailVerification`. `cadre-api` has no code that writes it -- see "What this does NOT unblock"
--- above, items 2 and 3. Granting ahead of the code would make the eventual gap silent instead of
--- a 42501 nobody can miss.
+-- nothing, at present. `EmailVerification` was the sole entry and is **granted above** -- the
+-- two routes that write it moved to `cadre-api` when it gained a mail transport
+-- (`packages/api/internal/email`), and this footer contradicted that grant until a cutover
+-- rehearsal read the two halves of the file against each other.
+--
+-- The rule the empty list stands for is unchanged and is the reason to keep it here: grant a
+-- table only once `cadre-api` has code that writes it. Granting ahead of the code makes the
+-- eventual gap silent instead of a 42501 nobody can miss.
 
 -- --------------------------------------------------------------------------------------------
 -- The generation row itself
@@ -495,6 +512,14 @@ COMMIT;
 -- writes with 42501 rather than refuse them cleanly, and the relay stays fenced out because the
 -- generation row still names `cadre-api`. Roll a cutover back with a bump; use this to contain
 -- an incident.
+--
+-- **And a bump back is itself only half a rollback.** `Bump` never decrements, so the reverse
+-- handoff lands on `generation 3, holder 'cadre-relay'` while the relay still claims generation
+-- 1 by default -- which is refused as `stale` exactly as it was before. Measured in a rehearsal:
+-- after the rollback bump alone, *both* services were fenced and no identity write could
+-- commit. The relay must also be redeployed with
+-- `CADRE_RELAY_IDENTITY_WRITER_GENERATION=<the generation the rollback produced>`. See
+-- deploy/README.md, "Rolling back".
 --
 --
 -- --------------------------------------------------------------------------------------------

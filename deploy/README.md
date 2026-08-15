@@ -318,6 +318,18 @@ The boundary is a Postgres role granted `SELECT` and nothing else.
 psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/sql/cadre-api-reader-role.sql
 ```
 
+**`cadre-api` must have booted against this database at least once first.** The script grants
+`SELECT` on `api.authorization_epoch` and revokes from the `api` schema, so on a database where
+that schema does not yet exist it stops with
+
+```
+psql:cadre-api-reader-role.sql:140: ERROR:  schema "api" does not exist
+```
+
+and — because the whole file is one transaction — leaves nothing behind, not even the role.
+That is the correct behaviour and not a bug to work around; it just means the deploy order is
+"`cadre-api` first, then the grants". The cutover sequence below states it as a numbered step.
+
 That creates `cadre_api_reader`, a **NOLOGIN group role** holding the privileges. It holds no
 password, because the file is committed. Create the login account yourself and grant it
 membership:
@@ -406,21 +418,145 @@ why the file has one line at the top to edit.
 
 ### The ordering, which is the whole point
 
-**The grant lands before the bump.** In full:
+**The grant lands before the bump.** In full — this is the order a rehearsal against a clone
+of a real database actually worked in, which is *not* the order an earlier version of this
+list gave (see [What the rehearsal found](#what-the-rehearsal-found)):
 
-1. apply `cadre-api-reader-role.sql`;
-2. apply `cadre-api-writer-role.sql`, and grant the `cadre-api` login role membership:
-   `GRANT cadre_api_writer TO cadre_api_svc;`
-3. deploy the relay that asserts the writer generation — it still holds generation 1, so
-   nothing changes;
-4. deploy `cadre-api` with `CADRE_API_IDENTITY_WRITER_GENERATION` set to the generation the
-   bump *will* produce, and watch it refuse every write with the `ahead` verdict;
-5. **bump** the generation to `cadre-api`;
-6. flip the route.
+1. create the `cadre-api` login role, and give it enough to build its own schema:
 
-Steps 1–4 are reversible and none of them changes who writes; holding write privileges
-changes nothing while the generation row names the relay, because every write asserts that
-row first. Only step 5 is the flip.
+   ```sh
+   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+   CREATE ROLE cadre_api_svc LOGIN PASSWORD 'put-a-generated-password-here';
+   GRANT CONNECT, CREATE ON DATABASE cadre TO cadre_api_svc;
+   SQL
+   ```
+
+2. **deploy `cadre-api` first, with `CADRE_API_IDENTITY_WRITER_GENERATION` unset.** Its boot
+   runs `CREATE SCHEMA IF NOT EXISTS api` and its goose migrations, which is what creates
+   `api.writer_generation` and seeds `('identity', 1, 'cadre-relay')`. **Both role scripts
+   fail without that schema**, so this cannot be step 3 as it once was;
+3. apply `cadre-api-reader-role.sql`;
+4. apply `cadre-api-writer-role.sql`, and grant the login role both memberships:
+   `GRANT cadre_api_reader TO cadre_api_svc; GRANT cadre_api_writer TO cadre_api_svc;`
+5. deploy the relay that asserts the writer generation — it still holds generation 1, so
+   nothing changes. Its boot line reads
+   `identity writer generation: asserting api.writer_generation, claiming generation 1 as cadre-relay`;
+6. **configure the relay to verify `cadre-api`'s tokens** — `CADRE_API_JWKS_URL` and
+   `CADRE_API_ISSUER` (the config refuses a JWKS URL without an issuer). Leave
+   `RELAY_ACCEPT_HS256` at its default of `true`: the relay's own HS256 tokens, minted right
+   up to the bump, stay valid until they expire. This step is not optional and it is not part
+   of "flip the route": see
+   [The step that is easy to miss](#the-step-that-is-easy-to-miss);
+7. redeploy `cadre-api` with `CADRE_API_IDENTITY_WRITER_GENERATION` set to the generation the
+   bump *will* produce, and watch it refuse every write with the `ahead` verdict. Its boot
+   line names both halves — `identity-writer="cadre-relay"@1 identity-writes=cadre-api@2` —
+   and every mutating route answers 501;
+8. **bump** the generation to `cadre-api`;
+9. flip the route.
+
+Steps 1–7 change **who writes** not at all, which is the property that matters: holding write
+privileges is inert while the generation row names the relay, because every write asserts that
+row first. Only step 8 is the flip.
+
+"Reversible" is a weaker claim than it sounds, and step 2 is the reason to say so precisely.
+Undoing it means stopping `cadre-api` and revoking the grants; it does **not** mean unmaking
+the `api` schema, because goose migrations are forward-only. That costs the relay nothing —
+the schema `cadre-api` creates is its own and the relay's tables in `public` are untouched —
+with one exception worth reading before you start: an asserting relay is affected by that
+schema's *existence*, which is the second bullet under "Two orderings that hurt". Roll back the
+*cutover* freely; the schema stays.
+
+#### Performing the bump
+
+There is **no CLI for this.** `writergen.Store.Bump` has no non-test caller, so an operator
+performs the bump in SQL. Reproduce what `Bump` does — the `lock_timeout`, the exclusive
+row lock, and `generation + 1` — rather than issuing a bare `UPDATE`:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+BEGIN;
+SET LOCAL lock_timeout = '3s';
+DO $$
+DECLARE
+  current_row api.writer_generation%ROWTYPE;
+BEGIN
+  SELECT * INTO current_row FROM api.writer_generation
+   WHERE table_group = 'identity' FOR UPDATE;
+  -- Bump raises "no such row" here rather than reporting success over a no-op. A bare
+  -- UPDATE would commit having changed nothing, which reads as a completed cutover.
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'no writer_generation row for table group %', 'identity';
+  END IF;
+  RAISE NOTICE 'bumping identity: generation % held by % -> generation % held by %',
+    current_row.generation, current_row.holder, current_row.generation + 1, 'cadre-api';
+  UPDATE api.writer_generation
+     SET generation = current_row.generation + 1, holder = 'cadre-api', updated_at = now()
+   WHERE table_group = 'identity';
+END
+$$;
+COMMIT;
+SQL
+```
+
+`FOR UPDATE` is the part that matters: it conflicts with the `FOR SHARE` every in-flight
+writer holds, so the bump waits for them to drain rather than landing mid-transaction. The
+`lock_timeout` turns "something is still holding the generation" into SQLSTATE 55P03 instead
+of a command that hangs forever.
+
+Two things this does **not** reproduce from `Bump`, both of which stay the operator's problem:
+it does not refuse an unknown holder (`Bump` rejects anything outside `cadre-relay` /
+`cadre-api`, because a typo raises the generation to a service that does not exist and fences
+out both real writers), and it does not check the *current* holder — bumping to the holder
+already named is legitimate, and is how you fence every in-flight writer of one service.
+Spell the holder carefully; there is nothing here to catch `cadre-ap1`.
+
+Measured on a clone of a live database with both services running: **3.1 ms of statement time,
+~250 ms wall including process startup.** That number describes an *uncontended* bump — the
+clone was idle, so `FOR UPDATE` never actually waited on an in-flight writer. It sets no
+expectation for a production cutover, where the wait for the drain is the whole cost of this
+step and the `lock_timeout` exists precisely because that wait can fail to end.
+
+Both services pick the new generation up **without a restart** — the assertion is a read
+inside every write transaction, not boot-time state.
+
+#### The step that is easy to miss
+
+Both services mint tokens up to the bump — the relay signs **HS256**, `cadre-api` signs
+**EdDSA** — and the bump ends the relay's half: once its `/auth/login` is fenced it can issue
+nothing new, so every token minted from then on is `cadre-api`'s and is EdDSA. Tokens the
+relay minted *before* the bump keep working until they expire, which is why
+`RELAY_ACCEPT_HS256` stays at its default rather than being turned off in the same change.
+
+A relay that has not been given `CADRE_API_JWKS_URL` cannot verify an EdDSA token at all, so
+after the bump it rejects the only kind anyone can still obtain — while `/health` still reads
+`ok` and the login that produced the token returned `200`. The failure is entirely on the
+relay's side of an otherwise healthy-looking cutover. Measured, both ways, on `GET /workspaces`
+carrying a freshly minted `cadre-api` token: without the variables, `401
+{"error":"unauthorized"}`; with them, the relay logs
+
+```
+[relay] EdDSA token verification enabled (jwks=..., iss=..., hs256=accepted)
+```
+
+and serves the request against the real workspace row. Verification is middleware, so the
+refusal applies to every authenticated route, but one route is what was actually observed.
+
+#### Rolling back
+
+**A bump alone does not roll a cutover back**, and this is the sharpest edge in the
+procedure. `Bump` only ever increments, so the reverse handoff produces
+`generation 3, holder 'cadre-relay'` — and the relay claims generation **1** by default, so
+it is now refused as `stale` exactly as it was at generation 2. Both services are fenced and
+**nobody can write the account tables.** Observed, in exactly that order.
+
+A rollback is therefore two steps:
+
+1. bump back to `cadre-relay` (the same SQL as above with `holder = 'cadre-relay'`);
+2. redeploy the relay with `CADRE_RELAY_IDENTITY_WRITER_GENERATION` set to the generation the
+   rollback bump produced.
+
+After both, the relay's boot line reads `claiming generation 3 as cadre-relay` and identity
+writes serve again. `deploy/.env.example` documents the variable; nothing in this file used to.
 What the bump takes with it is now **nothing in the identity group**. Registration, login,
 refresh, logout, device enrolment and revocation, the device-authorization poll, email
 confirmation (`GET /auth/verify?token=`) and registration under `REQUIRE_EMAIL_VERIFICATION`
@@ -445,6 +581,98 @@ Two orderings that hurt:
   *raises* `42501` rather than answering NULL when the schema exists and the caller has no
   `USAGE` on it (measured on PostgreSQL 17.10), so the relay's assertion fails closed from
   the moment `cadre-api` first creates its schema.
+
+  **Step 2 above is exactly this move, and the ordering does not make it free.** Booting
+  `cadre-api` first is forced — the role scripts cannot run without the schema — so between
+  step 2 and step 4 the `api` schema exists and the relay may hold no `USAGE` on it. Whether
+  that window is an outage depends on the relay already running:
+
+  - a relay from **before** the assertion shipped does not read the row at all, and notices
+    nothing. This is the ordinary first cutover;
+  - a relay that **already asserts** starts failing every identity write the moment step 2
+    completes, and keeps failing until step 4 grants it `USAGE`.
+
+  So on any deployment already running an asserting relay, treat steps 2–4 as one maintenance
+  window rather than three changes, and apply the writer file immediately after `cadre-api`'s
+  first boot. **Not exercised in the rehearsal** — the relay there was started after the
+  grants, so this window was never opened. What *was* observed is the benign half: a relay
+  pointed at a database with no `api` schema logs `no writer_generation table in this
+  database, so the assertion is a no-op` and writes normally.
+
+### What the rehearsal found
+
+The sequence above was executed on 2026-08-15 against a `TEMPLATE` clone of a live
+development database — real rows (2 users, 3 refresh tokens, 1 machine, 1 workspace), the
+relay's actual 20 applied Prisma migrations, and `cadre-api` connected as a **non-superuser**
+`cadre_api_svc` holding only `cadre_api_reader` + `cadre_api_writer`. Everything above that
+is stated as measured was measured there. What it proved, and what it did not:
+
+**Proved.**
+
+- **Argon2 compatibility on a real hash.** `POST /auth/login` on `cadre-api` authenticated
+  `dev@cadre.local` against an `$argon2id$v=19$m=19456...` hash written months earlier by
+  `@node-rs/argon2`, and returned `200` with a token. A wrong password returned `401`. This
+  is the claim that had only ever been checked against Go-written fixtures.
+- **The grants are sufficient.** Under that role, with no superuser anywhere: register,
+  login, refresh, device enrolment, device revocation, `GET /auth/verify`, recovery
+  provision, recovery wrap (including the `ON CONFLICT DO UPDATE` re-send) and the two-share
+  quorum replacement all succeeded. **No 42501 on any route.**
+- **The grants are not excessive.** Ten forbidden writes were refused with `permission denied`:
+  `User.passwordHash`, `User.isAdmin`, `User.email`, `DELETE FROM User`, `Device.publicKey`,
+  `RefreshToken.expiresAt`, `INSERT INTO DeviceAuthRequest`, `DeviceAuthRequest.userId`,
+  `Machine.name`, `Workspace.name`.
+- **The relay boots while fenced.** Restarted after the bump *with*
+  `CADRE_BOOTSTRAP_ADMIN_PUBKEY` set — the case that used to make it fail to start — it
+  logged one `warn` naming the `stale` verdict and served `/health: ok`. Identity writes
+  answered `503 writer_generation_fenced` with a diagnostic naming both generations.
+- **Data equivalence on values a fixture lacked.** A `User` row whose `passwordHash` is the
+  literal string `h` (not an argon2 hash at all) produced `401` from both implementations
+  rather than a 500 or a panic. `RefreshToken.deviceId` is NULL on every pre-existing row and
+  both services handled it.
+
+**Found, and fixed above.** The ordering (steps 1–4 could not be performed as written — both
+role scripts fail with `ERROR: schema "api" does not exist` before `cadre-api` has booted);
+the missing token-verification step; the missing second half of the rollback; and the absence
+of any documented bump command.
+
+**Found, and not fixed — these are judgement calls.**
+
+- **`cadre-api`'s runtime credential can bump itself.** `cadre_api_writer` holds table-level
+  `UPDATE` on `writer_generation`, so `cadre_api_svc` can execute
+  `UPDATE ... SET generation = 99` — verified. The relay's grant is deliberately narrowed to
+  `updated_at` precisely so it *cannot*, and the writer script calls that "a real second layer
+  rather than a formality". The asymmetry is intentional (`Store.Bump` lives in `cadre-api`),
+  but since nothing in the deployment calls `Bump`, the service holds a privilege it never
+  exercises. Narrowing it to `updated_at` as well, and leaving the bump to the operator's
+  psql session, would close the gap at the cost of `Store.Bump`.
+- **`cadre-api-reader-role.sql` hard-codes the schema name `api`** in six places, where the
+  writer script parameterises it through `SET LOCAL cadre.api_schema`. "Re-run it after
+  changing `CADRE_API_DB_SCHEMA`" above cannot work as written for any other schema name.
+- **The 501 body names the relay as the holder even when it is not.** A `cadre-api` whose
+  claim is *stale* rather than *ahead* still answers "the relay holds the writer generation
+  for this table group". The single body is deliberate — it is what makes a refused write
+  indistinguishable from an unserved route, which
+  `TestARefusedWriteIsIndistinguishableFromAnUnservedRoute` pins — but the wording could be
+  neutral without weakening that. It also says "reads the recovery tables" on `/auth/login`.
+- **`cadre-api-writer-role.sql`'s footer contradicts its own grants** on `EmailVerification`
+  (corrected in that file).
+
+**Not covered, and a production cutover would still meet it.**
+
+- **No concurrency.** The bump was taken against an idle database, so `FOR UPDATE` never
+  actually waited and the 55P03 `lock_timeout` path never fired. The drain is the part of
+  step 8 that a production cutover exercises and this did not.
+- **The relay's narrowed grant was never tested.** The dev relay connects as the superuser
+  `cadre`, so `SET LOCAL cadre.relay_role = 'cadre'` granted the generation-row privileges to
+  a role that bypasses every check anyway. That a relay holding only
+  `UPDATE (updated_at)` can take its `FOR SHARE` lock — and cannot bump itself — remains
+  checked only by the Go tests.
+- **Org recovery** (`Workspace` + `OrgRecoveryShare`) needs an admin principal and was not
+  exercised; those two grants are unproven against real data.
+- **`REQUIRE_EMAIL_VERIFICATION` and SMTP** were not exercised; the run used the default
+  console transport with verification off.
+- **Scale.** 2 users and 3 refresh tokens. Nothing here says anything about a bump against a
+  `User` table large enough for the lock wait to matter.
 
 ### Verifying the schema `cadre-api` was written against
 
