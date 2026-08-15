@@ -31,19 +31,38 @@ own transaction, so "both are deployed and both have the variable set" is not a 
 one is entitled to write seeds, and the other finds a non-empty table and does nothing. There is
 no ordering to get right.
 
-# Concurrency, and why this does not need SERIALIZABLE
+# Concurrency: what is closed, what is not, and why SERIALIZABLE would not close it
 
-The relay's version runs at SERIALIZABLE with a retry loop, because `count(*) = 0` followed by an
-INSERT is the textbook phantom. This one runs at the writer's default READ COMMITTED and is still
-exactly-once, for a reason that is a property of the data rather than of the isolation level:
-both racing transactions insert a `Device` holding **the same public key**, and
-`Device_publicKey_key` is a plain unique index. The loser blocks on it, then raises 23505, which
-aborts its transaction — taking its half-written `User` with it, since the two inserts are one
-transaction. So the outcome set is {one admin} and never {two admins} or {an admin with no
-device}.
+`count(*) = 0` followed by an INSERT is the textbook phantom, and the relay's version runs at
+SERIALIZABLE with a retry loop because of it. This one runs at the writer's default READ
+COMMITTED. Two races, and they have different answers:
 
-That is reported as {@link ErrBootstrapRaced} rather than as a failure, because it is not one:
-the state the caller wanted is the state the database is in.
+**Two bootstraps (this service and the relay, or two replicas of either) — closed, and not by the
+isolation level.** Both insert a `Device` holding *the same public key*, and
+`Device_publicKey_key` is a plain unique index with no partial predicate. The loser blocks on it,
+then raises 23505, which aborts its transaction and takes its half-written `User` with it, since
+the two inserts are one transaction. The outcome set is {one admin} and never {two admins} or {an
+admin with no device}. Reported as {@link ErrBootstrapRaced} rather than as a failure, because it
+is not one: the state the caller wanted is the state the database is in.
+
+**A bootstrap racing an ordinary `POST /auth/register` — open, and open in the relay too.** A
+bootstrap that has counted zero while a registration commits still inserts its admin, so a
+database that gained its first account milliseconds earlier gets a second one. Raised in review as
+a divergence from the relay's SERIALIZABLE implementation; it is not, and the correction is
+**measured** rather than reasoned about (PostgreSQL 17.10): a SERIALIZABLE transaction that reads
+`count(*)`, waits for a plain `INSERT` in another transaction to commit, then inserts and commits,
+**commits successfully** and leaves two rows. No 40001. Postgres's SSI needs a cycle of
+read-write antidependencies, and an INSERT-only transaction contributes none — so the relay's
+isolation level buys nothing here either, and copying it would be cargo cult.
+
+The window is small and its outcome is benign, which is why it is documented rather than closed:
+the seed runs before this process listens, so it cannot race its *own* register route; the racing
+request would have to reach a second, already-serving replica inside the same few milliseconds;
+and the account that results holds the key an operator configured, i.e. the admin they asked for.
+Closing it properly needs a mutual-exclusion primitive the schema does not have (an advisory lock,
+or a uniqueness constraint on "is an admin"), and the failure that would replace it — a deployment
+that ends up with *no* admin because a registration beat the seed — is worse than the one it
+removes.
 */
 
 // ErrBootstrapRaced reports that another process seeded the first admin while this one was
