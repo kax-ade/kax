@@ -51,12 +51,14 @@
  * own test against a real server (`packages/api/internal/relay/pgstore_test.go`), which is where
  * that half is proved.
  *
- * The one exception is the **revocation** block at the bottom of this file, which cannot use a
- * fixture: §4.3's floor and the outbox that triggers the disconnect are database state, and there
- * is nothing to fake them with that would prove anything. It creates its own throwaway
- * `cadre_api_test_*` database, migrates `cadre-api`'s schema into it from the real migration
- * files, and skips entirely when `DATABASE_URL` is unset — the same posture, and the same safety
- * rule, as `packages/api/internal/dbtest`. Its comment says why the exception is worth it.
+ * The exceptions are the two blocks at the bottom of this file, which cannot use a fixture. §4.3's
+ * floor and the outbox that triggers the disconnect are database state, and there is nothing to
+ * fake them with that would prove anything; and **visibility re-derivation** has to change the
+ * lattice underneath a live socket, which a document read from disk at startup cannot do. Each
+ * creates its own throwaway `cadre_api_test_*` database, migrates `cadre-api`'s schema into it from
+ * the real migration files — the visibility one additionally pushes `prisma/schema.prisma` into
+ * `public` — and skips entirely when `DATABASE_URL` is unset, the same posture and the same safety
+ * rule as `packages/api/internal/dbtest`. Their comments say why the exceptions are worth it.
  */
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -164,7 +166,12 @@ const startGoRelay = async (jwksPath: string, fixturePath: string, extraEnv: Rec
       RELAY_TOKEN_AUDIENCE: USER_AUDIENCE,
       RELAY_UPLINK_AUDIENCE: MACHINE_AUDIENCE,
       CADRE_API_JWKS_FILE: jwksPath,
-      CADRE_RELAY_FIXTURE: fixturePath,
+      // An empty `fixturePath` starts the relay against a *Postgres* lattice instead, which the
+      // visibility block below needs and nothing else does: `CADRE_RELAY_FIXTURE` and
+      // `DATABASE_URL` are mutually exclusive, and that check is the relay working rather than
+      // something to route around. The deletion above still stands — the DSN a caller wants used
+      // arrives through `extraEnv`, so it is always one this file created.
+      ...(fixturePath === "" ? {} : { CADRE_RELAY_FIXTURE: fixturePath }),
       ...extraEnv,
     },
     stdio: ["ignore", "pipe", "pipe"],
@@ -806,12 +813,14 @@ describe.skipIf(!RUN)("the Go relay serves a machine's registry", () => {
    *
    * The relay this block starts has a fixture store and no database, so `postgres` is `disabled` —
    * a fact about the deployment rather than a failure — and `outbox` is omitted entirely because no
-   * revocation watcher is running.
+   * revocation watcher is running. `visibility` *is* present: re-derivation runs on every
+   * deployment, fixture or not, because the gap it closes is not a property of the store.
    */
   it("answers /health with an allowlist and nothing else", async () => {
     const response = await fetch(`${relay.origin}/health`);
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ status: "ok", checks: { postgres: "disabled", redis: "disabled" } });
+    expect(await response.json())
+      .toEqual({ status: "ok", checks: { postgres: "disabled", redis: "disabled", visibility: "ok" } });
 
     // And still exactly two routes.
     expect((await fetch(`${relay.origin}/`)).status).toBe(404);
@@ -852,6 +861,8 @@ const REVOCATION = RUN && EPOCH_DSN !== undefined && EPOCH_DSN.trim() !== "";
 const API_SCHEMA = "api";
 /** Prefixed like `dbtest.DatabasePrefix`, so a leaked database is identifiable as a test's. */
 const THROWAWAY = "cadre_api_test_go_conformance";
+/** The visibility block's own throwaway, so the two blocks cannot fight over one database. */
+const VISIBILITY_THROWAWAY = "cadre_api_test_go_visibility";
 
 /**
  * The statements of a goose migration's `Up` section.
@@ -900,21 +911,27 @@ type EpochDatabase = {
   drop: () => Promise<void>;
 };
 
-/** Create the throwaway database, migrate `cadre-api`'s schema into it, and return its DSN. */
-const createEpochDatabase = async (): Promise<EpochDatabase> => {
+/**
+ * Create a throwaway database, migrate `cadre-api`'s schema into it, and return its DSN.
+ *
+ * `name` is one of the two constants above and is never derived from the environment: it is
+ * interpolated into `DROP DATABASE`, and the whole safety rule of this file is that nothing but a
+ * `cadre_api_test_*` database it created itself is ever dropped.
+ */
+const createEpochDatabase = async (name = THROWAWAY): Promise<EpochDatabase> => {
   const { PrismaClient } = await import("@prisma/client");
   const admin = new PrismaClient({ datasourceUrl: EPOCH_DSN });
   try {
     // A leftover from a crashed run would fail the create. Safe because the name is a constant
     // carrying the test prefix, never anything derived from the environment.
-    await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${THROWAWAY}" WITH (FORCE)`);
-    await admin.$executeRawUnsafe(`CREATE DATABASE "${THROWAWAY}"`);
+    await admin.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
+    await admin.$executeRawUnsafe(`CREATE DATABASE "${name}"`);
   } finally {
     await admin.$disconnect();
   }
 
   const target = new URL(EPOCH_DSN as string);
-  target.pathname = `/${THROWAWAY}`;
+  target.pathname = `/${name}`;
   const bare = new PrismaClient({ datasourceUrl: target.toString() });
   try {
     // The schema first: everything below is unqualified, and the relay's own pool only ever
@@ -947,7 +964,7 @@ const createEpochDatabase = async (): Promise<EpochDatabase> => {
     drop: async () => {
       const cleanup = new PrismaClient({ datasourceUrl: EPOCH_DSN });
       try {
-        await cleanup.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${THROWAWAY}" WITH (FORCE)`);
+        await cleanup.$executeRawUnsafe(`DROP DATABASE IF EXISTS "${name}" WITH (FORCE)`);
       } finally {
         await cleanup.$disconnect();
       }
@@ -1102,5 +1119,250 @@ describe.skipIf(!REVOCATION)("the Go relay enforces the authorization epoch floo
 
     const untouched = await open();
     expect(await untouched.hello(await sign(OWNER), "h-none")).toEqual({ kind: "user", id: OWNER });
+  }, 60_000);
+});
+
+/**
+ * Visibility rooms are re-derived while a socket is open, asserted by a TypeScript client that
+ * loses access **without reconnecting**.
+ *
+ * ## Why this block needs Postgres when almost none of the others do
+ *
+ * The defect is not "the relay computes the wrong rooms" — it computed them correctly, once, at the
+ * handshake — it is "the relay never asks again". Proving that it now asks means changing the
+ * answer underneath a live connection, and the JSON fixture the rest of this file uses is read from
+ * disk at startup and never re-read. Making it re-readable would put the mechanism under test
+ * inside the test's own prop.
+ *
+ * So this block starts the relay against a real lattice: a throwaway `cadre_api_test_*` database
+ * with `packages/relay/prisma/schema.prisma` pushed into `public` and `cadre-api`'s migrations run
+ * into `api`, and the `WorkspaceMember` row is deleted with SQL exactly as a REST route would. Both
+ * halves of the schema come from the files that define them — `prisma db push` rather than a
+ * transcription of the models, and the goose migrations rather than a copy of their DDL — because a
+ * hand-copied schema drifts the day someone changes the real one, and the drift looks like the
+ * relay being broken.
+ *
+ * `prisma db push` runs against a `cadre_api_test_*` database and nothing else, which is what
+ * `scripts/guarded-prisma.mjs` exists to enforce for a human running the same command; here the
+ * name is a constant in this file and the DSN is one this file created.
+ */
+const VISIBILITY = REVOCATION;
+
+/** How often the relay under test re-derives. Short enough to assert against, long enough to be a poll. */
+const VISIBILITY_INTERVAL_MS = 200;
+
+/**
+ * Push `packages/relay/prisma/schema.prisma` into a database.
+ *
+ * The Prisma CLI is invoked through `node <cli>` rather than through `node_modules/.bin/prisma`,
+ * which on Windows is a `.CMD` shim `execFile` cannot run without a shell. `DATABASE_URL` is passed
+ * in the child's environment and wins over the `.env` the CLI also loads — dotenv does not override
+ * an existing variable — and the datasource it reports is checked rather than assumed, because
+ * "which database did that just touch" is not a question to leave to a library's precedence rules.
+ */
+const pushPrismaSchema = async (dsn: string, databaseName: string): Promise<void> => {
+  const cli = require.resolve("prisma/build/index.js");
+  const schema = resolve(__dirname, "../prisma/schema.prisma");
+  const { stdout } = await promisify(execFile)(
+    process.execPath,
+    [cli, "db", "push", "--schema", schema, "--skip-generate", "--accept-data-loss"],
+    { env: { ...process.env, DATABASE_URL: dsn }, cwd: resolve(__dirname, "..") },
+  );
+  if (!stdout.includes(databaseName)) {
+    throw new Error(`prisma db push did not report the throwaway database ${databaseName}:\n${stdout}`);
+  }
+};
+
+describe.skipIf(!VISIBILITY)("the Go relay re-derives visibility while a socket is open", () => {
+  let relay: GoRelay;
+  let database: EpochDatabase;
+  let sign: (kind: "user" | "machine", id: string) => Promise<string>;
+  let sql: (statement: string) => Promise<unknown>;
+  let closeWriter: () => Promise<void>;
+  const clients: RawWsClient[] = [];
+
+  /** Two members of one workspace, and the machine in it that neither of them owns. */
+  const KEPT = "u-kept";
+  const REMOVED = "u-removed";
+  const MACHINE_OWNER = "u-machine-owner";
+  const WORKSPACE = "ws-visible";
+  const WS_MACHINE = "m-visible";
+
+  const connect = async (kind: "user" | "machine", id: string): Promise<RawWsClient> => {
+    const client = await RawWsClient.open(relay.url);
+    clients.push(client);
+    const refused = client.closed.then((close) => {
+      throw new Error(`the relay refused ${kind}:${id} with close ${close.code}`);
+    });
+    await Promise.race([client.hello(await sign(kind, id), `h-${id}`), refused]);
+    return client;
+  };
+
+  const registrySessions = (client: RawWsClient): string[] =>
+    client.received
+      .filter((message) => message.type === "registry")
+      .map((message) => message.data as { type: string; session?: RegistrySession })
+      .filter((event) => event.type === "registry.session.upsert")
+      .map((event) => event.session?.sessionId ?? "");
+
+  const upsert = (client: RawWsClient, sessionId: string): void => {
+    client.send({
+      type: "uplink",
+      data: {
+        type: "uplink.session.upsert",
+        session: {
+          sessionId, machineId: WS_MACHINE, state: "alive", status: "running",
+          encryptedMeta: "", updatedAt: new Date().toISOString(),
+        },
+      },
+    });
+  };
+
+  beforeAll(async () => {
+    database = await createEpochDatabase(VISIBILITY_THROWAWAY);
+    await pushPrismaSchema(database.dsn, VISIBILITY_THROWAWAY);
+
+    const { PrismaClient } = await import("@prisma/client");
+    const writer = new PrismaClient({ datasourceUrl: database.prismaDsn });
+    closeWriter = async () => await writer.$disconnect();
+    sql = async (statement) => await writer.$executeRawUnsafe(statement);
+
+    // The lattice, seeded as the REST routes would have left it: two members of one workspace, and
+    // a machine in that workspace owned by a third user — so the *only* thing putting either member
+    // in earshot of that machine is `ws:<id>`. Owned by one of them and the owner room would
+    // deliver anyway, and the case would pass with the sweep deleted.
+    for (const id of [KEPT, REMOVED, MACHINE_OWNER]) {
+      await sql(`INSERT INTO public."User" ("id", "displayName") VALUES ('${id}', '${id}')`);
+    }
+    await sql(`INSERT INTO public."Workspace" ("id", "name") VALUES ('${WORKSPACE}', 'Visible')`);
+    for (const id of [KEPT, REMOVED]) {
+      await sql(`INSERT INTO public."WorkspaceMember" ("workspaceId", "userId", "role")
+                 VALUES ('${WORKSPACE}', '${id}', 'member')`);
+    }
+    await sql(`INSERT INTO public."Machine" ("id", "publicKey", "name", "ownerUserId", "workspaceId")
+               VALUES ('${WS_MACHINE}', 'pk-${WS_MACHINE}', 'shared-box', '${MACHINE_OWNER}', '${WORKSPACE}')`);
+
+    const directory = mkdtempSync(join(tmpdir(), "cadre-go-relay-visibility-"));
+    const jwksPath = join(directory, "jwks.json");
+    const { publicKey, privateKey } = await generateKeyPair("EdDSA", { extractable: true });
+    writeFileSync(jwksPath, JSON.stringify({ keys: [{ ...(await exportJWK(publicKey)), kid: KID, alg: "EdDSA", use: "sig" }] }));
+    sign = (kind, id) =>
+      new SignJWT({ kind })
+        .setProtectedHeader({ alg: "EdDSA", kid: KID })
+        .setSubject(id)
+        .setIssuer(ISSUER)
+        .setAudience(kind === "machine" ? MACHINE_AUDIENCE : USER_AUDIENCE)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(privateKey);
+
+    // No fixture: the empty path is what starts this relay against `DATABASE_URL` instead.
+    relay = await startGoRelay(jwksPath, "", {
+      DATABASE_URL: database.dsn,
+      CADRE_API_DB_SCHEMA: API_SCHEMA,
+      CADRE_RELAY_VISIBILITY_INTERVAL: `${VISIBILITY_INTERVAL_MS}ms`,
+    });
+  }, 240_000);
+
+  afterAll(async () => {
+    for (const client of clients) client.close();
+    clients.length = 0;
+    await relay?.stop();
+    await closeWriter?.();
+    await database?.drop();
+  });
+
+  /**
+   * The headline case.
+   *
+   * A removed workspace member stops receiving that workspace's registry events, on the connection
+   * they already hold, while a member who stayed keeps receiving them. The second half is what
+   * makes this a *removal* rather than a mass disconnect or an emitter that broke: one socket goes
+   * quiet and the other does not, from the same event.
+   */
+  it("stops delivering a workspace's registry events to a member removed mid-connection", async () => {
+    const kept = await connect("user", KEPT);
+    const removed = await connect("user", REMOVED);
+    const machine = await connect("machine", WS_MACHINE);
+
+    // Both are in the room to begin with, which is the baseline the removal is measured against.
+    upsert(machine, "s-before");
+    await settle(VISIBILITY_INTERVAL_MS * 4);
+    expect(registrySessions(kept)).toContain("s-before");
+    expect(registrySessions(removed)).toContain("s-before");
+
+    // The `WorkspaceMember` row goes, exactly as a member-removal route would leave the database.
+    // Nothing tells the relay; it has to ask.
+    await sql(`DELETE FROM public."WorkspaceMember"
+               WHERE "workspaceId" = '${WORKSPACE}' AND "userId" = '${REMOVED}'`);
+    await settle(VISIBILITY_INTERVAL_MS * 6);
+
+    // Neither socket has reconnected. Both are the same connections as above.
+    kept.received.length = 0;
+    removed.received.length = 0;
+    upsert(machine, "s-after");
+    await settle(VISIBILITY_INTERVAL_MS * 4);
+
+    expect(registrySessions(kept)).toContain("s-after");
+    expect(registrySessions(removed)).toEqual([]);
+  }, 240_000);
+
+  /**
+   * The other direction, on the same socket: a membership *granted* mid-connection starts
+   * delivering.
+   *
+   * Asserted because a sweep that only ever leaves would pass the case above and be a different
+   * bug — one that slowly empties every room it touches.
+   */
+  it("starts delivering to a member added mid-connection", async () => {
+    const late = "u-late";
+    await sql(`INSERT INTO public."User" ("id", "displayName") VALUES ('${late}', '${late}')`);
+    const client = await connect("user", late);
+    const machine = await connect("machine", WS_MACHINE);
+
+    upsert(machine, "s-not-yet");
+    await settle(VISIBILITY_INTERVAL_MS * 4);
+    expect(registrySessions(client)).toEqual([]);
+
+    await sql(`INSERT INTO public."WorkspaceMember" ("workspaceId", "userId", "role")
+               VALUES ('${WORKSPACE}', '${late}', 'viewer')`);
+    await settle(VISIBILITY_INTERVAL_MS * 6);
+
+    upsert(machine, "s-now");
+    await settle(VISIBILITY_INTERVAL_MS * 4);
+    expect(registrySessions(client)).toEqual(["s-now"]);
+  }, 240_000);
+
+  /**
+   * A session room survives a visibility sweep.
+   *
+   * `session:<id>` is joined by an explicit `room` request that ran its own `effectiveRole` check,
+   * and a resync that tore it down would disconnect a live attachment on grounds it never examined.
+   * The sweep owns `ws:` and `share:` and nothing else.
+   */
+  it("does not disturb an explicit session attachment", async () => {
+    const kept = await connect("user", KEPT);
+    const machine = await connect("machine", WS_MACHINE);
+    upsert(machine, "s-attached");
+    await settle(VISIBILITY_INTERVAL_MS * 3);
+
+    expect(await kept.room({ type: "session.join", sessionId: "s-attached" }, "r-attach")).toEqual({ ok: true });
+    await settle(VISIBILITY_INTERVAL_MS * 5);
+
+    // Still in the session room several sweeps later: a frame from the machine reaches this client.
+    machine.send({
+      type: "frame",
+      data: {
+        type: "relay.frame", scope: "session", machineId: WS_MACHINE, sessionId: "s-attached",
+        nonce: "n", ciphertext: "still-attached",
+      },
+    });
+    expect((await kept.next<RelayFrame>("frame")).data.ciphertext).toBe("still-attached");
+  }, 240_000);
+
+  /** The watcher reports itself at `/health`, so a deployment that stopped enforcing can be paged on. */
+  it("reports the visibility sweep at /health", async () => {
+    const body = await (await fetch(`${relay.origin}/health`)).json();
+    expect(body).toMatchObject({ status: "ok", checks: { visibility: "ok" } });
   }, 60_000);
 });
