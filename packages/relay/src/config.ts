@@ -4,6 +4,9 @@ import { resolve } from "node:path";
 // The audience names live with the verifier that pins them, so a default cannot drift
 // between the two files.
 import { DEFAULT_TOKEN_AUDIENCE, DEFAULT_UPLINK_AUDIENCE } from "./auth.js";
+// Same reasoning for the writer generation: the shipped state lives with the assertion that
+// enforces it, not restated here where the two could drift apart.
+import { DEFAULT_API_SCHEMA, DEFAULT_IDENTITY_GENERATION, type IdentityWriterClaim } from "./writer-generation.js";
 
 /**
  * Relay configuration, resolved from the environment once at startup (issue #4).
@@ -137,6 +140,13 @@ export interface RelayConfig {
   tokens: TokenVerificationConfig;
   /** Absent unless `CADRE_API_OUTBOX_SCHEMA` is set; absent means no revocation consumer. */
   apiOutbox?: ApiOutboxConfig;
+  /**
+   * What the relay claims when it asserts the identity tables' writer generation (§10.1).
+   *
+   * Never optional, unlike {@link apiOutbox}: there is no configuration that turns the fence
+   * off. Whether the assertion has any effect is the database's answer, not this file's.
+   */
+  identityWriter: IdentityWriterClaim;
   bootstrapAdminPublicKey?: string;
   ice: IceConfig;
   archive?: ArchiveConfig;
@@ -523,6 +533,50 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
     );
   }
 
+  // --- the identity writer generation (architecture §10.1) ---------------------------
+  //
+  // Unlike every other block in this function, this one has **no dormant state**. There is no
+  // "the fence is off" configuration, because a fence an operator can forget to arm is not a
+  // fence: the whole hazard is a relay that keeps writing after `cadre-api` took the tables, and
+  // that is exactly the moment somebody would have forgotten. So the relay always asserts, and
+  // whether the assertion does anything is decided by the *database* — the mechanism being
+  // installed or not — never by this file. See writer-generation.ts.
+  //
+  // What is configured is only *where to look* and *what to claim*.
+  //
+  // The schema is read from `CADRE_API_DB_SCHEMA`, the same variable `cadre-api` reads, because
+  // it is the same fact and one value that two services share cannot drift. `CADRE_API_OUTBOX_SCHEMA`
+  // is honoured as a fallback so a deployment that already told the relay where `api` lives does
+  // not have to say it twice. The default is `api`, which is what the migration, the deploy
+  // scripts and `deploy/sql/*.sql` all use.
+  //
+  // **Getting the schema wrong is the one silent failure here**: a name that matches no schema
+  // looks exactly like a deployment where cadre-api was never introduced, and the relay writes
+  // unfenced. That is the price of absence being permitted at all, and it is why the name is
+  // taken from the same variable rather than invented.
+  const identityWriterSchema = read(env, "CADRE_API_DB_SCHEMA")?.trim() ?? outboxSchema ?? DEFAULT_API_SCHEMA;
+  if (!BARE_SQL_IDENTIFIER.test(identityWriterSchema) || identityWriterSchema.length > MAX_SQL_IDENTIFIER_LENGTH) {
+    problems.push(
+      `CADRE_API_DB_SCHEMA="${identityWriterSchema}" must be a lower-case bare identifier ` +
+        `([a-z_][a-z0-9_]*, at most ${MAX_SQL_IDENTIFIER_LENGTH} chars): it is interpolated into the ` +
+        "writer-generation assertion, since a schema name cannot be a bind parameter",
+    );
+  } else if (identityWriterSchema === "public") {
+    problems.push(
+      'CADRE_API_DB_SCHEMA must not be "public": that is the relay\'s own Prisma-managed schema, ' +
+        "and writer_generation lives in the schema cadre-api migrates (e.g. \"api\")",
+    );
+  }
+  // The generation this process claims. Defaults to 1 — what migration 00001 seeds, held by
+  // `cadre-relay` — so a deployment that has never performed a cutover configures nothing.
+  //
+  // After a reverse handoff (a bump back to `cadre-relay` at a higher generation) this must be
+  // set, and a relay still claiming 1 is refused as `stale`. That is the same arrangement
+  // `recovery.NewWriter` uses on the Go side and it is deliberate: a process that re-read the
+  // generation from the database would simply adopt whatever number it found, which would make
+  // "bump to the same holder to fence every in-flight writer" do nothing at all.
+  const identityWriterGeneration = integer("CADRE_RELAY_IDENTITY_WRITER_GENERATION", DEFAULT_IDENTITY_GENERATION);
+
   // --- email: mode-conditional -------------------------------------------------------
 
   const requireVerificationRaw = read(env, "REQUIRE_EMAIL_VERIFICATION");
@@ -675,6 +729,7 @@ export function loadRelayConfig(env: NodeJS.ProcessEnv, options: RelayConfigOpti
       outboxSchema === undefined
         ? undefined
         : { schema: outboxSchema, consumer: outboxConsumer, pollIntervalMs: outboxPollIntervalMs },
+    identityWriter: { schema: identityWriterSchema, generation: identityWriterGeneration },
     bootstrapAdminPublicKey,
     ice: { stunUrl, turnUrl, turnTlsUrl, turnSecret, turnTtlSeconds },
     archive: archiveConfigured
