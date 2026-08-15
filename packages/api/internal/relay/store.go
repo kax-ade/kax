@@ -104,12 +104,24 @@ type Store interface {
 // `upsertKeyGrant` is absent too, and that one is a scope line rather than an ownership line: see
 // the package doc.
 type RegistryStore interface {
-	// UpsertSession writes one session row.
-	UpsertSession(ctx context.Context, session RegistrySession) error
-	// RemoveSession deletes one session row. Removing a row that is not there is not an error:
-	// the caller has already checked that the session belonged to this machine, and a delete that
-	// raced another is the same end state.
-	RemoveSession(ctx context.Context, sessionID string) error
+	// UpsertSession writes one session row, and reports whether it wrote.
+	//
+	// It refuses -- false, nil -- when a row with that id already exists on a **different**
+	// machine. That is not a race guard, it is an authorization one: `sessionId` is chosen by the
+	// daemon, so without it any enrolled machine could name another machine's session, pass the
+	// caller's "this session is mine" check by declaring itself the owner, and reparent the row.
+	// Everyone entitled to see the thief's machine could then attach to the victim's session. The
+	// TypeScript store's upsert has no such condition; this is a deliberate divergence, and it is
+	// in the direction of refusing something no legitimate daemon does -- nothing moves a session
+	// between machines, and `session.fork` mints a new id on the target.
+	UpsertSession(ctx context.Context, session RegistrySession) (bool, error)
+	// RemoveSession deletes one session row **belonging to this machine**, and reports whether it
+	// deleted one. Removing a row that is not there is not an error: a delete that raced another is
+	// the same end state.
+	//
+	// Scoped by machine id in the statement rather than only by the caller's earlier check, because
+	// the check and the delete are two round trips and the row can change owner in between.
+	RemoveSession(ctx context.Context, sessionID, machineID string) (bool, error)
 	// ListSessions reads a machine's sessions, oldest update first.
 	ListSessions(ctx context.Context, machineID string) ([]RegistrySession, error)
 	// ClaimMachineFence is F1's compare-and-set. It returns nil, nil when the machine id names no

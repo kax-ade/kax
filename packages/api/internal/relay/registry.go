@@ -37,10 +37,23 @@ type machineRegistry struct {
 	// the TypeScript map is: nothing clears it on disconnect there either, so a client listing
 	// machines still learns what an offline machine *could* run.
 	advertised map[string]MachineAdvertisement
+	// presenceSessions is machineId -> the sessions *any* of its uplinks has reported local viewers
+	// for, so the last one to leave can clear all of them.
+	//
+	// Per machine rather than per connection, which is where `live-core.ts` keeps it and where that
+	// leaks: a daemon that reconnects overlaps two uplinks, and the older one's set is dropped on
+	// the floor when it goes because it was not the last. The sessions it had reported viewers for
+	// are then never cleared by anyone -- the survivor clears only its own -- so a merged presence
+	// list keeps naming people who stopped watching when that process did.
+	presenceSessions map[string]map[string]struct{}
 }
 
 func newMachineRegistry() *machineRegistry {
-	return &machineRegistry{uplinks: make(map[string]int), advertised: make(map[string]MachineAdvertisement)}
+	return &machineRegistry{
+		uplinks:          make(map[string]int),
+		advertised:       make(map[string]MachineAdvertisement),
+		presenceSessions: make(map[string]map[string]struct{}),
+	}
 }
 
 // connect records an uplink and reports whether this is the machine's first.
@@ -51,17 +64,37 @@ func (m *machineRegistry) connect(machineID string) bool {
 	return m.uplinks[machineID] == 1
 }
 
-// disconnect drops an uplink and reports whether it was the machine's last.
-func (m *machineRegistry) disconnect(machineID string) bool {
+// disconnect drops an uplink and reports whether it was the machine's last, along with the sessions
+// to clear local presence for when it was.
+//
+// The two come out of one lock acquisition because they are one decision: the set is only safe to
+// clear precisely when no uplink remains to have reported it.
+func (m *machineRegistry) disconnect(machineID string) (last bool, sessions []string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	current := m.uplinks[machineID]
-	if current <= 1 {
-		delete(m.uplinks, machineID)
-		return current == 1
+	if current > 1 {
+		m.uplinks[machineID] = current - 1
+		return false, nil
 	}
-	m.uplinks[machineID] = current - 1
-	return false
+	delete(m.uplinks, machineID)
+	for sessionID := range m.presenceSessions[machineID] {
+		sessions = append(sessions, sessionID)
+	}
+	delete(m.presenceSessions, machineID)
+	return current == 1, sessions
+}
+
+// trackPresence records that this machine has reported local viewers for a session.
+func (m *machineRegistry) trackPresence(machineID, sessionID string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	sessions, ok := m.presenceSessions[machineID]
+	if !ok {
+		sessions = make(map[string]struct{})
+		m.presenceSessions[machineID] = sessions
+	}
+	sessions[sessionID] = struct{}{}
 }
 
 func (m *machineRegistry) advertise(machineID string, advertisement MachineAdvertisement) {
@@ -132,11 +165,11 @@ func (s *Server) notifyViewerLeft(machineID, sessionID, userID string) {
 // would retire the daemon's attachment -- and release the turn it was holding -- while another tab
 // of the same person is still watching.
 func (s *Server) retireRelayViewer(sessionID, userID, machineID string) {
-	s.presence.RemoveRelayViewer(sessionID, userID)
+	_, stillWatching := s.presence.RemoveRelayViewer(sessionID, userID)
 	if machineID == "" {
 		return
 	}
-	if !s.presence.StillWatching(sessionID, userID) {
+	if !stillWatching {
 		s.notifyViewerLeft(machineID, sessionID, userID)
 	}
 	s.emitPresence(sessionID, machineID)
@@ -151,9 +184,17 @@ func (s *Server) upsertSession(ctx context.Context, machineID string, session Re
 	if session.MachineID != machineID {
 		return
 	}
-	if err := s.registry.UpsertSession(ctx, session); err != nil {
+	written, err := s.registry.UpsertSession(ctx, session)
+	if err != nil {
 		s.log.Warn("relay: could not write a session; it will not be announced",
 			"machine", machineID, "session", session.SessionID, "error", err)
+		return
+	}
+	if !written {
+		// The store refused: a row with this id already belongs to another machine. Announcing it
+		// would tell this machine's audience about a session it does not have.
+		s.log.Warn("relay: refusing an uplink session that names another machine's session id",
+			"machine", machineID, "session", session.SessionID)
 		return
 	}
 	// A session is visible to exactly whoever its machine is visible to: this relay has no
@@ -187,13 +228,56 @@ func (s *Server) removeSession(ctx context.Context, machineID, sessionID string)
 	if machine, err := s.store.FindMachine(ctx, machineID); err == nil {
 		rooms = machineRooms(machine)
 	}
-	if err := s.registry.RemoveSession(ctx, sessionID); err != nil {
+	removed, err := s.registry.RemoveSession(ctx, sessionID, machineID)
+	if err != nil {
 		s.log.Warn("relay: could not remove a session; it will not be announced",
 			"machine", machineID, "session", sessionID, "error", err)
 		return
 	}
+	if !removed {
+		// The row changed owner between the ownership check above and the delete, or another uplink
+		// removed it first. Either way this machine did not remove anything, so it announces
+		// nothing: whoever did remove it announced it themselves.
+		return
+	}
 	s.broadcast(rooms, registrySessionRemoved{Type: "registry.session.removed", SessionID: sessionID})
 }
+
+// announce serialises one subject's presence transitions against each other.
+//
+// The transition itself is decided under the tracker's own lock, and the *announcement* is a
+// separate step -- so without this two connections of one principal transitioning at once can
+// interleave as "last one leaves (1 -> 0)", "a new one arrives (0 -> 1)", "online is announced",
+// "offline is announced", and every client is left believing an online principal is offline.
+//
+// Striped rather than one lock, because the announcement does a store read: a single mutex would
+// serialise every machine's connect on this node behind one another's primary-key lookup, which a
+// fleet-wide reconnect would feel. Different subjects take different stripes and proceed in
+// parallel; the same subject serialises, which is the whole requirement.
+//
+// Ordered *above* the hub's lock and the trackers': nothing acquires this while holding one of
+// those, so there is no cycle.
+func (s *Server) announce(subject string, transition func()) {
+	stripe := &s.announceStripes[stripeOf(subject)]
+	stripe.Lock()
+	defer stripe.Unlock()
+	transition()
+}
+
+// stripeOf picks a lock for a subject id. FNV-1a, because it is two lines and has no dependency;
+// the distribution only has to be better than "everything on stripe 0".
+func stripeOf(subject string) uint32 {
+	var hash uint32 = 2166136261
+	for i := 0; i < len(subject); i++ {
+		hash ^= uint32(subject[i])
+		hash *= 16777619
+	}
+	return hash % announceStripeCount
+}
+
+// announceStripeCount is the number of presence-announcement stripes. A power of two well above the
+// number of transitions in flight at once on a single node.
+const announceStripeCount = 64
 
 // announceMachineOnline emits `registry.machine.online` for one machine.
 func (s *Server) announceMachineOnline(ctx context.Context, machineID string) {
@@ -237,8 +321,19 @@ func (s *Server) fenceOtherUplinks(machineID, keepConnectionID string, fenced ma
 }
 
 // onUplink handles one `uplink` message from a machine principal (§4.2).
-func (s *Server) onUplink(ctx context.Context, conn *Conn, state *machineState, data []byte) {
+func (s *Server) onUplink(ctx context.Context, conn *Conn, data []byte) {
 	machineID := conn.principal.ID
+	// A connection whose terminal is already claimed is on its way out, and for an uplink that
+	// almost always means F1: `fenceOtherUplinks` claims the loser from the *winner's* goroutine and
+	// defers the close, so this read loop keeps running for a moment with whatever the daemon
+	// pipelined still in the socket. Serving those messages is the duplicate-writer state the fence
+	// exists to prevent -- a superseded host writing over the one that holds the lease -- so they
+	// are dropped. See Conn.terminalClaimed.
+	if conn.terminalClaimed() {
+		s.log.Debug("relay: dropping an uplink message from a connection that is being closed",
+			"machine", machineID, "connection", conn.id)
+		return
+	}
 	message, err := DecodeUplinkMessage(data)
 	if err != nil {
 		// Dropped, and *said*. `frame` and `signal` are fire-and-forget and drop in silence, but an
@@ -260,7 +355,7 @@ func (s *Server) onUplink(ctx context.Context, conn *Conn, state *machineState, 
 		if err != nil || session.MachineID != machineID {
 			return
 		}
-		state.trackPresence(message.SessionID)
+		s.machines.trackPresence(machineID, message.SessionID)
 		s.presence.SetLocalViewers(message.SessionID, message.Viewers)
 		s.emitPresence(message.SessionID, machineID)
 	case UplinkKeyGrantKind:
@@ -281,6 +376,17 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, message UplinkMe
 
 	// The lease claim. This connection authenticated with the machine keypair, which is why raising
 	// the high-water mark is only ever allowed here.
+	//
+	// Both halves or neither. `WriterLeaseFields` makes them independently optional, and
+	// `live-core.ts` claims only when both are present, so a hello carrying one is served as an
+	// unfenced one -- refusing it here would disconnect daemons the TypeScript relay admits. It is
+	// logged rather than left silent, because a daemon that thinks it presented a lease and was not
+	// fenced has a bug nothing else would surface.
+	if (message.FenceEpoch == nil) != (message.WriterID == nil) {
+		s.log.Warn("relay: an uplink presented half a writer lease, so no fence claim was made; "+
+			"fenceEpoch and writerId are only meaningful together",
+			"machine", machineID, "hasEpoch", message.FenceEpoch != nil, "hasWriterId", message.WriterID != nil)
+	}
 	if message.FenceEpoch != nil && message.WriterID != nil {
 		now := time.Now()
 		claim, err := s.registry.ClaimMachineFence(ctx, FenceClaimInput{

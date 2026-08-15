@@ -201,6 +201,20 @@ func (c *Conn) send(payload []byte) {
 // descheduled in between.
 func (c *Conn) claimTerminal() bool { return c.claimed.CompareAndSwap(false, true) }
 
+// terminalClaimed reports whether a terminal path has taken ownership of this connection.
+//
+// Read by the uplink handlers, and the reason is F1: `fenceOtherUplinks` claims the loser's
+// terminal from the *winner's* goroutine and defers the close, so between the claim and the close
+// reaching the wire the loser's own read loop is still running and its socket still has whatever it
+// pipelined. Without this check a superseded writer keeps upserting sessions for a machine it no
+// longer holds -- over the top of the host that does. `closing()` is not enough: it only becomes
+// true once closeWith has run, which is one goroutine hop later.
+//
+// Advisory in the other direction and harmlessly so: a connection may be claimed the instant after
+// this returns false, which is the ordinary race between two uplinks and ends with the same closed
+// socket either way.
+func (c *Conn) terminalClaimed() bool { return c.claimed.Load() }
+
 // closing reports whether this connection has already begun tearing down.
 //
 // Needed because leaving the hub is not synchronous with closing: `done` is closed immediately,

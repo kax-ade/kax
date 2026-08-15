@@ -69,18 +69,28 @@ func (s *FixtureRegistryStore) find(sessionID string) (RegistrySession, bool) {
 	return session, ok
 }
 
-func (s *FixtureRegistryStore) UpsertSession(_ context.Context, session RegistrySession) error {
+// UpsertSession refuses to move a session that belongs to another machine, exactly as the SQL
+// store's conflict arm does. Reproduced here rather than left to the database, because the
+// conformance suite runs against this store and the rule it enforces is an authorization rule.
+func (s *FixtureRegistryStore) UpsertSession(_ context.Context, session RegistrySession) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if existing, ok := s.sessions[session.SessionID]; ok && existing.MachineID != session.MachineID {
+		return false, nil
+	}
 	s.sessions[session.SessionID] = session
-	return nil
+	return true, nil
 }
 
-func (s *FixtureRegistryStore) RemoveSession(_ context.Context, sessionID string) error {
+func (s *FixtureRegistryStore) RemoveSession(_ context.Context, sessionID, machineID string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	existing, ok := s.sessions[sessionID]
+	if !ok || existing.MachineID != machineID {
+		return false, nil
+	}
 	delete(s.sessions, sessionID)
-	return nil
+	return true, nil
 }
 
 // ListSessions returns a machine's sessions, oldest update first -- the SQL store's `ORDER BY

@@ -218,6 +218,77 @@ func TestAnUplinkCannotWriteAnotherMachinesSessions(t *testing.T) {
 	}
 }
 
+// A machine cannot take over a session id that already belongs to another machine.
+//
+// The ownership check on the uplink message is satisfied by a thief simply declaring itself the
+// owner -- `sessionId` and `machineId` both come from the daemon -- so the refusal has to be in the
+// write. Without it the row is reparented and `session.join` then authorizes against the *thief's*
+// machine: this owner, who cannot see m-2 at all, would be able to attach to a session on it.
+func TestAnUplinkCannotTakeOverAnotherMachinesSessionID(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, registryFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	// Its own registry.user.online. The machine came online before this socket joined any room, so
+	// there is no machine event to consume here.
+	owner.expectEvent(2*time.Second, "registry")
+
+	// The workspace machine's session, claimed for this machine.
+	machine.sendJSON("uplink", "", map[string]any{
+		"type":    "uplink.session.upsert",
+		"session": registrySession(testWorkspaceSession, testMachine, "2026-08-15T11:00:00.000Z"),
+	})
+	owner.expectNoEvent(300 * time.Millisecond)
+
+	if owner.room(map[string]string{"type": "session.join", "sessionId": testWorkspaceSession}, "r1") {
+		t.Fatalf("a machine took over another machine's session id, and its audience can now attach to it")
+	}
+	viewer := h.dial(t)
+	viewer.hello(h.token(t, tokens.KindUser, testViewer), "h")
+	if !viewer.room(map[string]string{"type": "session.join", "sessionId": testWorkspaceSession}, "r2") {
+		t.Fatalf("the session's real audience lost access to it")
+	}
+}
+
+// A connection a terminal path has already claimed stops being served.
+//
+// The path that matters is F1: `fenceOtherUplinks` claims the loser from the *winner's* goroutine
+// and defers the close, so for a moment the loser's read loop is still running with whatever its
+// daemon pipelined still in the socket. Serving those is the duplicate-writer state the fence
+// exists to prevent.
+//
+// The claim is made directly here rather than by racing two uplinks, because the window this closes
+// is exactly the one a wire test cannot hold open: it is the gap between a claim and a close.
+func TestAnUplinkStopsBeingServedOnceItsTerminalIsClaimed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, registryFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.expectEvent(2*time.Second, "registry") // its own registry.user.online
+
+	uplinks := h.relay.hub.membersIn("uplink:" + testMachine)
+	if len(uplinks) != 1 {
+		t.Fatalf("expected one uplink connection, found %d", len(uplinks))
+	}
+	if !uplinks[0].claimTerminal() {
+		t.Fatalf("something had already claimed this connection")
+	}
+
+	machine.sendJSON("uplink", "", map[string]any{
+		"type": "uplink.session.upsert", "session": registrySession("s-after-fence", testMachine, "2026-08-15T11:00:00.000Z"),
+	})
+	owner.expectNoEvent(300 * time.Millisecond)
+	if owner.room(map[string]string{"type": "session.join", "sessionId": "s-after-fence"}, "r1") {
+		t.Fatalf("a connection whose terminal was claimed still wrote to the registry")
+	}
+}
+
 // F1: a superseded uplink is told why, closed, and does not repopulate the registry.
 func TestASupersededUplinkIsFencedAndCannotRepopulateTheRegistry(t *testing.T) {
 	t.Parallel()
@@ -361,6 +432,56 @@ func TestAMachineGoingAwayIsAnnouncedToItsAudience(t *testing.T) {
 	offline := expectRegistry(t, owner, "registry.machine.offline")
 	if offline["machineId"] != testMachine {
 		t.Fatalf("registry.machine.offline carried %v", offline)
+	}
+}
+
+// The daemon-local viewers an uplink reported are cleared when the machine's *last* uplink goes,
+// including the ones reported by an earlier, overlapping connection.
+//
+// `live-core.ts` keeps that set per connection and drops it on the floor when a non-last uplink
+// leaves, so a daemon that reconnects -- two uplinks live at once, which every reconnect produces --
+// leaves the sessions its old process reported viewers for named in every presence list until the
+// relay restarts. Keeping the set per machine is what makes the survivor able to clear them.
+func TestPresenceReportedByAReplacedUplinkIsStillCleared(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, registryFixture(), nil)
+
+	first := h.dial(t)
+	first.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	first.sendJSON("uplink", "", map[string]any{
+		"type": "uplink.presence", "sessionId": testSession,
+		"viewers": []any{map[string]string{"userId": "u-local", "name": "At the keyboard"}},
+	})
+	first.expectEvent(2*time.Second, "presence")
+
+	// The reconnect: two uplinks live at once, then the old one goes.
+	second := h.dial(t)
+	second.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.expectEvent(2*time.Second, "registry")
+	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+	owner.expectEvent(2*time.Second, "presence")
+
+	_ = first.socket.CloseNow()
+	_ = second.socket.CloseNow()
+
+	// The last uplink leaving clears every session *any* of this machine's uplinks reported.
+	for {
+		envelope := owner.nextEvent(2 * time.Second)
+		if envelope.Type != "presence" {
+			continue
+		}
+		payload := decodeEvent(t, envelope)
+		viewers, _ := payload["viewers"].([]any)
+		for _, entry := range viewers {
+			viewer, _ := entry.(map[string]any)
+			if viewer["userId"] == "u-local" {
+				t.Fatalf("a replaced uplink's daemon-local viewers survived the machine going away: %v", payload)
+			}
+		}
+		return
 	}
 }
 

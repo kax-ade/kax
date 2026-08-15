@@ -623,6 +623,35 @@ describe.skipIf(!RUN)("the Go relay serves a machine's registry", () => {
   }, 60_000);
 
   /**
+   * ...and it cannot take one over by naming it as its own either.
+   *
+   * `sessionId` and `machineId` both come from the daemon, so the "this session is mine" check is
+   * satisfied by a thief simply declaring itself the owner. The refusal has to be in the write, and
+   * what it prevents is an authorization change: with the row reparented, `session.join` authorizes
+   * against the thief's machine, so its audience can attach to the victim's session and the
+   * victim's cannot. This is a deliberate divergence from the TypeScript store's unconditional
+   * upsert, in the fail-closed direction — nothing legitimate moves a session between machines.
+   */
+  it("refuses an uplink session that takes over another machine's session id", async () => {
+    const machine = await connect("machine", MACHINE);
+    // The sharee holds an explicit share on m-1 and nothing else, so m-2's session is invisible to
+    // them — unless the row is reparented onto m-1, which is exactly what this refuses. (OWNER is
+    // no use here: they own both machines in this fixture.)
+    const sharee = await connect("user", SHAREE);
+    const viewer = await connect("user", WORKSPACE_VIEWER);
+
+    machine.send({
+      type: "uplink",
+      data: { type: "uplink.session.upsert", session: session(WORKSPACE_SESSION, MACHINE) },
+    });
+    await settle();
+
+    expect(await sharee.room({ type: "session.join", sessionId: WORKSPACE_SESSION }, "r1")).toEqual({ ok: false });
+    // ...and the people who could see it still can.
+    expect(await viewer.room({ type: "session.join", sessionId: WORKSPACE_SESSION }, "r2")).toEqual({ ok: true });
+  }, 60_000);
+
+  /**
    * F1: a state dir copied onto a second host gives both hosts one identity, and the relay is the
    * only place the two writers can be ordered.
    *

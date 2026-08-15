@@ -104,8 +104,16 @@ func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer
 	return p.merged(sessionID)
 }
 
-// RemoveRelayViewer decrements one connection's hold and returns the merged list.
-func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) []PresenceViewer {
+// RemoveRelayViewer decrements one connection's hold and returns the merged list, together with
+// whether this user still has a relay-authenticated connection in the session.
+//
+// The two answers come out of **one** lock acquisition, and that is the point rather than an
+// optimisation. The daemon knows a relay viewer by one connection id per user
+// (`relay:<machineId>:<userId>`), so "was that their last connection" decides whether the daemon's
+// attachment is retired -- and released, along with any turn it was holding. Asking in a second
+// call would let a fresh join land in the gap: the departing tab would then retire an attachment
+// the new one had just established, and the person still watching would silently lose their turn.
+func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) (viewers []PresenceViewer, stillWatching bool) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	session := p.relayViewers[sessionID]
@@ -118,7 +126,8 @@ func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) []Presence
 			delete(p.relayViewers, sessionID)
 		}
 	}
-	return p.merged(sessionID)
+	_, stillWatching = p.relayViewers[sessionID][userID]
+	return p.merged(sessionID), stillWatching
 }
 
 // SetLocalViewers replaces the daemon-local snapshot for a session and returns the merged list.
@@ -143,11 +152,8 @@ func (p *PresenceTracker) ListViewers(sessionID string) []PresenceViewer {
 }
 
 // StillWatching reports whether a *relay-authenticated* connection for this user remains in the
-// session.
-//
-// The daemon knows a relay viewer by one connection id per user (`relay:<machineId>:<userId>`), so
-// a per-socket departure must not retire the daemon's attachment while another tab of the same
-// person is still watching. This is the evidence that another socket remains.
+// session. A diagnostic and a test seam only -- the departure path gets the same answer out of
+// RemoveRelayViewer's single lock acquisition, for the reason stated there.
 func (p *PresenceTracker) StillWatching(sessionID, userID string) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
