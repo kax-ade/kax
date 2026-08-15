@@ -173,11 +173,14 @@ func TestEnrolmentFailsClosedOnAPresentButUnusableCredential(t *testing.T) {
 	}
 }
 
-// TestADuplicatePublicKeyDoesNotSpendTheAuthKey is the ordering rule stated as a database fact.
+// TestADuplicatePublicKeyDoesNotSpendTheAuthKey asserts the property the relay's ordering rule
+// exists to produce: a refused re-enrolment leaves the key unspent.
 //
-// The relay's order is: validate the key (400) -> refuse a duplicate public key (409) -> spend a
-// use -> create the machine. Any other order burns a single-use key on a re-enrolment, which is
-// unrecoverable: the operator has to mint a new one.
+// Over there the property *is* the order -- validate (400), refuse a duplicate (409), spend, create
+// -- because the steps are separate awaits and a 409 after the increment burns a single-use key for
+// good. Here the whole route is one transaction, so the rollback provides it and swapping the two
+// checks changes nothing observable. The assertion is therefore on the database rather than on the
+// sequence, which is the thing a client can actually be harmed by.
 func TestADuplicatePublicKeyDoesNotSpendTheAuthKey(t *testing.T) {
 	h := newOrgHarness(t, "org_enrol_duplicate", orgHarnessOptions{})
 
