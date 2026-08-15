@@ -1,0 +1,582 @@
+//! The public surface: command dispatch, the async paths, and the lock discipline that makes one
+//! `std::sync::Mutex` safe. See `lib.rs` for why the ownership model is a mutex and not an actor.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::Duration;
+
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, Presence, Role, SessionLifecycleChange, SessionListResult,
+    SessionState, SessionStatus, SessionSummary, Viewer,
+};
+
+use crate::adapter::ApprovalScope;
+use crate::contact_channel::{ApprovalContext, ContactChannel};
+use crate::liveness::LivenessProbe;
+use crate::registry::AdapterRegistry;
+use crate::state::{
+    identity_of, state_key, Origin, Outgoing, Replier, State, DEFAULT_MAX_LIVE_MIRRORS,
+};
+
+pub use crate::state::OUT_OF_BAND_SEQ;
+
+/// Cancels a scheduled callback. Must be idempotent: a lease is re-armed on every keystroke and the
+/// previous cancel is fired without checking whether the timer already ran.
+pub type Cancel = Arc<dyn Fn() + Send + Sync>;
+
+/// The injected scheduler.
+///
+/// Injected for the reason everything else here is: an escalation grace period is 30 seconds and a
+/// turn lease is 60, and a test that waits them out is a test nobody runs. The manual harness in
+/// [`crate::testing`] is the whole reason the escalation tests are deterministic rather than timed.
+pub trait Timers: Send + Sync {
+    fn schedule(&self, delay: Duration, cb: Box<dyn FnOnce() + Send>) -> Cancel;
+}
+
+/// `setTimeout`, on the ambient tokio runtime.
+pub struct TokioTimers;
+
+impl Timers for TokioTimers {
+    fn schedule(&self, delay: Duration, cb: Box<dyn FnOnce() + Send>) -> Cancel {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(delay) => cb(),
+                _ = rx => {}
+            }
+        });
+        let tx = Mutex::new(Some(tx));
+        Arc::new(move || {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        })
+    }
+}
+
+/// Where a command came from, and how to answer it alone.
+///
+/// `identity` is what a role check reads. Over the relay it is **stamped by the relay** rather than
+/// claimed by the sender; on a local socket it is self-asserted by design (design §3a).
+#[derive(Clone)]
+pub struct ReplyContext {
+    pub connection_id: String,
+    pub identity: Option<Viewer>,
+    pub binding_id: Option<String>,
+    pub reply: Replier,
+}
+
+impl ReplyContext {
+    /// A context that answers nobody — the `{ connectionId: "direct", reply: () => {} }` default.
+    #[must_use]
+    pub fn direct() -> Self {
+        Self {
+            connection_id: "direct".to_string(),
+            identity: None,
+            binding_id: None,
+            reply: Arc::new(|_| {}),
+        }
+    }
+}
+
+type Clock = Arc<dyn Fn() -> String + Send + Sync>;
+type IdGen = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
+pub struct Deps {
+    pub registry: Arc<AdapterRegistry>,
+    pub now: Clock,
+    pub new_id: IdGen,
+    /// A *separate* generator from `new_id` on purpose: a conversation id and a session id name
+    /// different things with different lifetimes, and drawing both from one counter would make them
+    /// look like the same sequence to anyone reading a log.
+    pub new_conversation_id: IdGen,
+    pub timers: Arc<dyn Timers>,
+    pub contact_channel: Option<Arc<dyn ContactChannel>>,
+    pub liveness: Option<Arc<dyn LivenessProbe>>,
+    pub turn_timeout_ms: u64,
+    pub escalation_grace_ms: u64,
+    /// How long the daemon waits for a [`ContactChannel`] to answer before giving up on it.
+    ///
+    /// The trait documents that a channel resolves `None` on its own timeout, but a daemon that
+    /// trusts that is trusting third-party code with its liveness. Default 15 minutes — long enough
+    /// for a person to read a Slack message, short enough to be a bound.
+    pub channel_timeout_ms: u64,
+    pub max_live_mirrors: usize,
+}
+
+impl Deps {
+    /// Defaults matching `SessionManagerDeps`.
+    #[must_use]
+    pub fn new(registry: Arc<AdapterRegistry>) -> Self {
+        Self {
+            registry,
+            now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            new_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
+            new_conversation_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
+            timers: Arc::new(TokioTimers),
+            contact_channel: None,
+            liveness: None,
+            turn_timeout_ms: 60_000,
+            escalation_grace_ms: 30_000,
+            channel_timeout_ms: 15 * 60_000,
+            max_live_mirrors: DEFAULT_MAX_LIVE_MIRRORS,
+        }
+    }
+}
+
+type Handler = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
+
+pub(crate) struct Inner {
+    pub(crate) state: Mutex<State>,
+    handlers: RwLock<Vec<(u64, Handler)>>,
+    next_handler_id: Mutex<u64>,
+    /// Signalled when a pump task finishes, so `stop` can wait for the teardown it triggered without
+    /// holding a `JoinHandle` across the state lock.
+    pump_done: Mutex<HashMap<(String, u64), Arc<tokio::sync::Notify>>>,
+    pub(crate) deps: Arc<Deps>,
+}
+
+impl Inner {
+    /// Mutate state, then deliver.
+    ///
+    /// The two halves are separated on purpose: handlers re-enter the manager (the relay forwarder
+    /// calls `list_session_summaries` from inside one), and a re-entrant `std::sync::Mutex` lock is
+    /// a deadlock rather than a bug you can see.
+    pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        let (result, out) = {
+            let mut state = self.state.lock().unwrap();
+            let result = f(&mut state);
+            (result, std::mem::take(&mut state.out))
+        };
+        self.deliver(out);
+        result
+    }
+
+    fn deliver(&self, out: Vec<Outgoing>) {
+        if out.is_empty() {
+            return;
+        }
+        let handlers: Vec<Handler> =
+            self.handlers.read().unwrap().iter().map(|(_, h)| Arc::clone(h)).collect();
+        for item in out {
+            match item {
+                Outgoing::Broadcast(event) => {
+                    for handler in &handlers {
+                        handler(event.clone());
+                    }
+                }
+                Outgoing::Reply(reply, event) => reply(event),
+            }
+        }
+    }
+
+    pub(crate) fn pump_finished(&self, session_id: &str, epoch: u64) {
+        let waiter = self.pump_done.lock().unwrap().remove(&(session_id.to_string(), epoch));
+        if let Some(waiter) = waiter {
+            waiter.notify_waiters();
+        }
+    }
+
+    pub(crate) fn pump_waiter(&self, session_id: &str, epoch: u64) -> Arc<tokio::sync::Notify> {
+        Arc::clone(
+            self.pump_done
+                .lock()
+                .unwrap()
+                .entry((session_id.to_string(), epoch))
+                .or_insert_with(|| Arc::new(tokio::sync::Notify::new())),
+        )
+    }
+
+    /// Chase a human who is not looking at the app.
+    ///
+    /// The four guards are re-read *now* rather than captured when the timer was armed: a session
+    /// can be stopped, a request answered in-app, or a viewer can attach during the grace period,
+    /// and all three mean nobody's phone should buzz.
+    pub(crate) async fn escalate(self: Arc<Self>, ctx: ApprovalContext) {
+        let Some(channel) = self.deps.contact_channel.clone() else { return };
+        let proceed = self.with_state(|state| {
+            state.sessions.contains_key(&ctx.session_id)
+                && !state.is_resolved(&ctx.session_id, &ctx.request_id)
+                && !state.has_viewers(&ctx.session_id)
+        });
+        if !proceed {
+            return;
+        }
+        // Bounded here rather than trusted to the channel. `request_approval` is third-party code;
+        // one that never settles would otherwise hold this task and leave the prompt unanswered for
+        // the life of the daemon.
+        let deadline_channel = Arc::clone(&channel);
+        let deadline_ctx = ctx.clone();
+        let result = self
+            .await_with_deadline(channel.request_approval(ctx.clone()), self.deps.channel_timeout_ms, move || {
+                deadline_channel.cancel(&deadline_ctx.session_id, &deadline_ctx.request_id);
+            })
+            .await;
+        let Some(Some(decision)) = result else { return };
+        self.with_state(|state| {
+            state.resolve_decision(
+                &ctx.session_id,
+                &ctx.request_id,
+                decision.decision,
+                ApprovalScope::Once,
+                decision.approver,
+            );
+        });
+    }
+
+    /// `future`, or `None` once `ms` elapses — whichever comes first.
+    ///
+    /// The deadline rides the **injected** scheduler, not `tokio::time::sleep`, so a test drives it
+    /// with the same clock it drives the escalation grace period with. `on_deadline` runs after the
+    /// result is decided, never before: it is a third-party call (a channel's `cancel`), and letting
+    /// it run first would put the deadline's own completion behind it.
+    async fn await_with_deadline<T>(
+        &self,
+        future: impl Future<Output = T>,
+        ms: u64,
+        on_deadline: impl FnOnce() + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let tx = Mutex::new(Some(tx));
+        let cancel = self.deps.timers.schedule(
+            Duration::from_millis(ms),
+            Box::new(move || {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            }),
+        );
+        tokio::pin!(future);
+        let outcome = tokio::select! {
+            value = &mut future => Some(value),
+            _ = rx => None,
+        };
+        cancel();
+        if outcome.is_none() {
+            on_deadline();
+        }
+        outcome
+    }
+}
+
+/// The session state machine. Cheap to clone; every clone names the same daemon.
+#[derive(Clone)]
+pub struct SessionManager {
+    /// `pub(crate)` because the command paths live in [`crate::ops`] — one `impl` block per
+    /// concern, in a crate where the alternative was a 2,000-line file.
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl SessionManager {
+    #[must_use]
+    pub fn new(deps: Deps) -> Self {
+        let deps = Arc::new(deps);
+        let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
+            state: Mutex::new(State::new(Arc::clone(&deps), me.clone())),
+            handlers: RwLock::new(Vec::new()),
+            next_handler_id: Mutex::new(0),
+            pump_done: Mutex::new(HashMap::new()),
+            deps,
+        });
+        Self { inner }
+    }
+
+    /// Subscribe to everything this daemon broadcasts. The returned value unsubscribes when called.
+    pub fn on_event(&self, handler: impl Fn(DaemonEvent) + Send + Sync + 'static) -> impl Fn() {
+        let id = {
+            let mut next = self.inner.next_handler_id.lock().unwrap();
+            *next += 1;
+            *next
+        };
+        self.inner.handlers.write().unwrap().push((id, Arc::new(handler)));
+        let inner = Arc::clone(&self.inner);
+        move || {
+            inner.handlers.write().unwrap().retain(|(existing, _)| *existing != id);
+        }
+    }
+
+    /// # Divergence: this is `async` where the TypeScript is synchronous.
+    ///
+    /// `SessionManager.handle` in TypeScript dispatches a mix of synchronous handlers and
+    /// `void`-ed promises, and its tests then `await` a 10 ms timer to let the detached work land.
+    /// Here every path a command starts is awaited before `handle` returns, except the agent event
+    /// pump — which is a task by nature. That is strictly more deterministic (a spawn has either
+    /// happened or failed by the time this resolves) and it is the reason the tests in this crate
+    /// assert directly rather than sleeping.
+    pub async fn handle(&self, command: ClientCommand, ctx: &ReplyContext) {
+        match command {
+            ClientCommand::SessionSpawn(cmd) => self.spawn(cmd, ctx).await,
+            ClientCommand::SessionInput(cmd) => self.input(cmd, ctx, false).await,
+            ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
+            ClientCommand::SessionList(_) => {
+                let sessions = self.inner.with_state(State::publishable_all);
+                self.inner.with_state(|state| {
+                    state.reply(
+                        ctx,
+                        DaemonEvent::SessionListResult(SessionListResult {
+                            r#type: SessionListResult::TYPE.to_string(),
+                            sessions,
+                        }),
+                    );
+                });
+            }
+            ClientCommand::SessionAttach(cmd) => self.attach(&cmd.session_id, cmd.from_seq, ctx).await,
+            ClientCommand::SessionDetach(cmd) => self.inner.with_state(|state| {
+                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else { return };
+                if !conn.sessions.remove(&cmd.session_id) {
+                    return;
+                }
+                state.emit_presence(&cmd.session_id);
+            }),
+            ClientCommand::SessionRename(cmd) => self.inner.with_state(|state| {
+                let Some(summary) = state.summaries.get_mut(&cmd.session_id) else {
+                    state.reply_error(
+                        ctx,
+                        &cmd.session_id,
+                        &format!("unknown session {}", cmd.session_id),
+                        None,
+                    );
+                    return;
+                };
+                summary.name = cmd.name.clone();
+                state.emit_lifecycle(&cmd.session_id, SessionLifecycleChange::Created, None);
+            }),
+            ClientCommand::SessionTakeover(cmd) => self.takeover(&cmd, ctx).await,
+            ClientCommand::RoleGrant(cmd) => self.inner.with_state(|state| {
+                if !state.sessions.contains_key(&cmd.session_id) {
+                    state.reply_error(
+                        ctx,
+                        &cmd.session_id,
+                        &format!("unknown session {}", cmd.session_id),
+                        None,
+                    );
+                    return;
+                }
+                let who = identity_of(ctx, None);
+                if state.effective_role(&cmd.session_id, &who.user_id) != Role::Owner {
+                    state.reply_error(ctx, &cmd.session_id, "only the owner may grant roles", None);
+                    return;
+                }
+                state.set_role(&cmd.session_id, &cmd.user_id, cmd.role);
+                state.emit_presence(&cmd.session_id);
+            }),
+            // The transport has already written the identity onto `ctx` by the time this arrives;
+            // what is left is the copy this manager cached at attach time, which presence reads from.
+            ClientCommand::ClientHello(_) => self.inner.with_state(|state| {
+                let next = identity_of(ctx, None);
+                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else { return };
+                // Nothing is emitted for a connection that is not attached anywhere, or whose
+                // identity did not actually change: a hello arrives on every connect, and
+                // re-broadcasting the roster for each of them would be pure noise.
+                if conn.identity.user_id == next.user_id && conn.identity.name == next.name {
+                    return;
+                }
+                conn.identity = next;
+                for session_id in conn.sessions.iter().cloned().collect::<Vec<_>>() {
+                    state.emit_presence(&session_id);
+                }
+            }),
+            ClientCommand::TurnAcquire(cmd) => self.acquire_turn(&cmd.session_id, ctx),
+            ClientCommand::TurnRelease(cmd) => self.inner.with_state(|state| {
+                let who = identity_of(ctx, None);
+                let held = state
+                    .turns
+                    .get(&cmd.session_id)
+                    .is_some_and(|t| t.holder.user_id == who.user_id);
+                if !held {
+                    return;
+                }
+                if let Some(lease) = state.turns.remove(&cmd.session_id) {
+                    (lease.cancel)();
+                }
+                state.emit_turn(&cmd.session_id, None);
+            }),
+            // Everything else belongs to a subsystem this crate does not carry (`pty.*`, `shell.*`,
+            // `fs.*`, `project.*`, `session.rebind`, `session.setModel`). Deliberately not answered
+            // with a refusal: a composition root routes by owner, and inventing "not implemented"
+            // here would make this crate look like the party that decided.
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ accessors
+
+    #[must_use]
+    pub fn list_sessions(&self) -> Vec<String> {
+        self.inner.with_state(|state| state.sessions.keys())
+    }
+
+    #[must_use]
+    pub fn list_session_summaries(&self) -> Vec<SessionSummary> {
+        self.inner.with_state(State::publishable_all)
+    }
+
+    #[must_use]
+    pub fn list_session_summaries_for(&self, binding_id: &str) -> Vec<SessionSummary> {
+        self.inner.with_state(|state| {
+            state
+                .publishable_all()
+                .into_iter()
+                .filter(|s| state.session_bindings.get(&s.session_id).map(String::as_str) == Some(binding_id))
+                .collect()
+        })
+    }
+
+    /// What is executing this conversation right now. See [`State::state_of`].
+    #[must_use]
+    pub fn state_of(&self, session_id: &str) -> SessionState {
+        self.inner.with_state(|state| state.state_of(session_id))
+    }
+
+    /// True if a transcript with this id should NOT be discovered: CADRE spawned the process writing
+    /// it, or it was awakened/taken over in place. An **origin** question, not a state one — a
+    /// session CADRE spawned and which has since died still owns its transcript path.
+    #[must_use]
+    pub fn is_claimed(&self, id: &str) -> bool {
+        self.inner.with_state(|state| {
+            state.origins.get(id) == Some(&Origin::Spawned)
+                || state.claimed_native_ids.contains(id)
+                || state.taken_over.contains(id)
+        })
+    }
+
+    /// 3R: set a user's machine-level default role (a relay share role — never `owner`).
+    pub fn set_default_role(&self, user_id: &str, role: Role) {
+        self.inner.with_state(|state| {
+            state.default_roles.insert(user_id.to_string(), role);
+        });
+    }
+
+    /// 3R: the machine-level role a user holds, or `None` when this machine has never been shared
+    /// with them.
+    ///
+    /// The session-scoped `effective_role` cannot answer for a filesystem request, which names no
+    /// session — and its `collaborator` fallback would be exactly the wrong default there, since D2
+    /// denies by default. This returns the share verbatim so the caller decides what absence means.
+    #[must_use]
+    pub fn machine_role_for(&self, user_id: &str) -> Option<Role> {
+        self.inner.with_state(|state| state.default_roles.get(user_id).copied())
+    }
+
+    /// 0c: relay-merged presence injected by the forwarder; rebroadcast to local clients.
+    pub fn emit_external_presence(&self, presence: Presence) {
+        self.inner.with_state(|state| state.emit(DaemonEvent::Presence(presence)));
+    }
+
+    /// 0c: current local viewer lists (the same data the presence events carry).
+    #[must_use]
+    pub fn list_local_presence(&self) -> Vec<Presence> {
+        self.inner.with_state(|state| {
+            let mut session_ids: Vec<String> = Vec::new();
+            for conn in state.connections.values() {
+                for session_id in &conn.sessions {
+                    if !session_ids.contains(session_id) {
+                        session_ids.push(session_id.clone());
+                    }
+                }
+            }
+            session_ids.iter().map(|id| state.presence_for(id)).collect()
+        })
+    }
+
+    /// Called by the transport when a connection closes; drop its attachments.
+    pub fn on_disconnect(&self, connection_id: &str) {
+        self.inner.with_state(|state| {
+            for session_id in state.turns.keys().cloned().collect::<Vec<_>>() {
+                state.release_turn_of(&session_id, connection_id);
+            }
+            let Some(conn) = state.connections.remove(connection_id) else { return };
+            for session_id in conn.sessions {
+                state.emit_presence(&session_id);
+            }
+        });
+    }
+
+    /// A relay-attached viewer left (3R). Retires exactly what a local socket close retires.
+    ///
+    /// Called by the forwarder from the relay's `relay.viewer.left`, because nothing local can
+    /// observe it: `on_disconnect` fires for WebSocket clients only, so a relay viewer's connection
+    /// entry outlived them and resurfaced forever as a presence ghost — and, worse, kept
+    /// [`State::has_viewers`] true, which is the test that decides whether an unanswered prompt
+    /// escalates out of band.
+    pub fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.inner.with_state(|state| {
+            let Some(conn) = state.connections.get_mut(connection_id) else { return };
+            if !conn.sessions.remove(session_id) {
+                return;
+            }
+            // Drop the whole entry once nothing is attached: an empty one is invisible to presence
+            // but keeps a name and a userId alive for a connection that no longer exists.
+            if conn.sessions.is_empty() {
+                state.connections.remove(connection_id);
+            }
+            state.release_turn_of(session_id, connection_id);
+            state.emit_presence(session_id);
+        });
+    }
+
+    /// Update a session's status and broadcast a lifecycle change. Used by discovery to flip mirrors
+    /// between running and ended on idle.
+    pub fn mark_status(&self, session_id: &str, status: SessionStatus) {
+        self.inner.with_state(|state| {
+            let Some(summary) = state.summaries.get_mut(session_id) else { return };
+            if summary.status == status {
+                return;
+            }
+            summary.status = status;
+            if status != SessionStatus::Running {
+                state.session_bindings.remove(session_id);
+            }
+            let change = match status {
+                SessionStatus::Running => SessionLifecycleChange::Created,
+                SessionStatus::Ended => SessionLifecycleChange::Ended,
+                SessionStatus::Error => SessionLifecycleChange::Error,
+            };
+            state.emit_lifecycle(session_id, change, None);
+        });
+    }
+
+    /// Record when a session's underlying transcript was last written.
+    ///
+    /// Deliberately silent: no lifecycle event, no roster push. The value rides the messages the
+    /// daemon already sends, because a broadcast per write would put the whole roster on the wire at
+    /// the rate an agent appends to a file. Monotonic, so a stat racing a newer one cannot walk it
+    /// backwards.
+    pub fn mark_modified(&self, session_id: &str, modified_at: &str) {
+        self.inner.with_state(|state| {
+            if let Some(summary) = state.summaries.get_mut(session_id) {
+                crate::state::advance_modified(summary, modified_at);
+            }
+        });
+    }
+
+    /// Re-read liveness and broadcast the sessions whose state changed.
+    ///
+    /// State is derived, which would make it *silent* without this: the process occupying a
+    /// discovered conversation exits and nothing tells anybody, so a roster keeps offering to stop a
+    /// process that is already gone instead of letting the user simply type.
+    pub async fn refresh_liveness(&self) {
+        let Some(probe) = self.inner.deps.liveness.clone() else { return };
+        probe.refresh().await;
+        self.inner.with_state(|state| {
+            for session_id in state.summaries.keys() {
+                let previous = state.last_broadcast_state.get(&session_id).cloned();
+                let current = state.state_of(&session_id);
+                let occupant = if current == SessionState::Occupied {
+                    state.occupant_of(&session_id)
+                } else {
+                    None
+                };
+                // Compared *with the occupant*, not by state alone. One `claude` exiting and another
+                // taking the same conversation leaves the state `occupied` throughout, and a client
+                // that never heard about the change would offer to stop a pid that no longer exists.
+                if Some(state_key(current, occupant.as_ref())) == previous {
+                    continue;
+                }
+                state.emit_lifecycle(&session_id, SessionLifecycleChange::Created, None);
+            }
+        });
+    }
+}
