@@ -34,7 +34,22 @@ const GooseTableName = "goose_db_version"
 // Idempotent: goose applies only what its version table says is missing, so calling this on
 // every boot is the intended usage -- the same posture as the relay's `prisma migrate deploy`
 // on start (packages/relay/package.json).
-func (d *DB) Migrate(ctx context.Context) error {
+func (d *DB) Migrate(ctx context.Context) error { return d.migrate(ctx, migrateAll) }
+
+// migrateAll is the `upTo` that means "no ceiling", distinguishable from a real version.
+const migrateAll int64 = -1
+
+// migrate is Migrate with an optional ceiling, which exists for one test rather than for callers.
+//
+// The "goose creates nothing in public" fence (migrate_test.go) is a property of the migrations
+// written with *unqualified* DDL -- 00001 and 00002, which rely on the pool's search_path to land
+// in the owned schema. 00003 is the deliberate exception: it qualifies every identifier as
+// `public."Name"` because it is the schema takeover from Prisma, so it lands in public *by
+// design*. Asserting the fence against the whole set would either fail on 00003 or need an
+// allow-list of its 23 tables and their indexes, which would then have to be maintained in step
+// with the migration and would be green when both drifted together. Applying up to 00002 and
+// checking public is untouched keeps the original property exactly, with nothing to maintain.
+func (d *DB) migrate(ctx context.Context, upTo int64) error {
 	if err := d.EnsureSchema(ctx); err != nil {
 		return err
 	}
@@ -67,7 +82,13 @@ func (d *DB) Migrate(ctx context.Context) error {
 	// controls *additional* diagnostics, not these lines, so setting it false would suppress
 	// nothing and imply otherwise.
 
-	if err := goose.UpContext(ctx, d.Writer, "."); err != nil {
+	var err error
+	if upTo == migrateAll {
+		err = goose.UpContext(ctx, d.Writer, ".")
+	} else {
+		err = goose.UpToContext(ctx, d.Writer, ".", upTo)
+	}
+	if err != nil {
 		// goose errors carry SQL text and migration names, never the DSN; redacted anyway,
 		// because a failing migration is exactly when someone pastes the error into a chat.
 		return fmt.Errorf("applying migrations to schema %q: %w", d.schema, redactError(err, ""))
