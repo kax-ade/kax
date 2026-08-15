@@ -333,6 +333,51 @@ struct Inner {
     /// the writer's `Weak<Inner>` would work, but this list must stay writable on exactly the path
     /// where `Inner` is being dropped, and a per-frame `upgrade` is a strong reference in a loop that
     /// awaits — the one thing the `Weak` exists to prevent.
+    ///
+    /// **It has no cap, and that is accepted residue rather than an oversight.** The only thing that
+    /// removes an entry short of teardown is the writer's `write_all`/`flush` *returning*, so a
+    /// writer parked forever on a transport that neither drains nor fails — a full stdin pipe whose
+    /// child stopped reading, a half-open socket — leaves one entry here per subsequent decision,
+    /// growing for as long as the consumer keeps answering. Four facts decide it, in order of
+    /// weight:
+    ///
+    /// - **The same answers are already retained, and more of each.** Every entry but one is
+    ///   co-indexed with an [`OutFrame::Line`] still in the unbounded `to_child` queue — put there
+    ///   by the same call, removed by the same write — and that frame carries *a clone of this very
+    ///   pair* plus the serialised response line: 189 bytes for the smallest decision the crate can
+    ///   produce (an `allow` with the recorded ids and no `updatedInput`) against the 66 bytes of
+    ///   ids here, and the line grows with the decision body while the pair does not. The exception
+    ///   is the frame the writer is parked on, which it owns on its own stack rather than in the
+    ///   queue — retained either way, just not there. So capping this list caps the smaller of two
+    ///   retentions that appear and vanish together: it changes the constant and not the growth. A
+    ///   real memory bound would have to be on the queue, and *Neither queue is bounded, and that is
+    ///   a decision* in the module documentation is where that was decided.
+    /// - **Growth is consumer-driven, not peer-driven.** Nothing the CLI sends adds an entry; only a
+    ///   [`Session::respond_permission`] the consumer chose to make does, and only after the CLI
+    ///   asked — so the rate is bounded by the child's ask rate and by the consumer's own answering,
+    ///   and no peer can force it. The one path that discards the queue without draining this list —
+    ///   a failed write — closes the outbound receiver first ([`refuse_further_frames`]), and from
+    ///   that instant every `enqueue` fails, so `respond_permission` takes its own record straight
+    ///   back off the list and it stops growing entirely; `request_shutdown` then starts the
+    ///   teardown that `mem::take`s what is left.
+    /// - **The obvious cap breaks the guarantee the list exists for.** Evicting the oldest entry to
+    ///   make room drops a withdrawal, leaving a human prompt open with nothing to close it — the
+    ///   precise failure four review rounds built this list to make impossible, fenced by
+    ///   `two_decisions_lost_under_one_reused_id_pair_are_two_withdrawals` and by
+    ///   `every_unconfirmed_answer_is_withdrawn_however_many_are_queued`.
+    /// - **The cap that would keep the guarantee is sound, and is rejected on cost rather than on
+    ///   correctness.** Refusing the answer *before* it commits works: `respond_permission` returns
+    ///   `Err`, the ask stays in the index, teardown withdraws it from there, and nothing deadlocks
+    ///   because that call never awaits. What it costs is a new spurious failure on the one path
+    ///   this crate documents as never blocking and never failing for a reason outside the session's
+    ///   own state, in exchange for capping the smaller half of a retention the queue beside it
+    ///   dominates — and there is no measurement anywhere here that says what the number should be.
+    ///   Note that `mutation-sweep.py` fences only the *evicting* variant, because that one is
+    ///   unsound; the absence of a mutation for this one is not an endorsement of it.
+    ///
+    /// What the consumer can do about it, with no new API: stop answering, or [`Session::close`].
+    /// Teardown `mem::take`s this list and withdraws every entry, so the residue is bounded by the
+    /// lifetime of a session the consumer already owns. Nothing else in the process is holding it.
     answers_in_flight: Arc<Mutex<Vec<(String, String)>>>,
     /// Resolves when the writer task has ended. Awaited by teardown, bounded by
     /// [`Inner::close_grace`], and taken rather than cloned because exactly one teardown runs.

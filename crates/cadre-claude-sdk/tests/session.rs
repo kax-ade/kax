@@ -1745,6 +1745,89 @@ async fn two_decisions_lost_under_one_reused_id_pair_are_two_withdrawals() {
     assert_eq!(withdrawals, 2, "two lost decisions are two withdrawals: {seen:?}");
 }
 
+/// However many answers pile up behind a wedged writer, every one of them is withdrawn.
+///
+/// **A fence on an accepted residue, not a fix.** `Inner::answers_in_flight` has no cap: the writer
+/// clears an entry only when its write returns, so a writer parked on a transport that neither
+/// drains nor fails accumulates one entry per decision for as long as the consumer keeps answering.
+/// The field documents why that is accepted — each entry is co-indexed with a strictly larger
+/// retention in the unbounded outbound queue, and the eviction-style cap that would "fix" it drops a
+/// withdrawal, which is the one thing the list exists to guarantee.
+///
+/// This is what such a cap would break. Sixty-four answers go in behind a gate that never opens; if
+/// a future round bounds the list by dropping entries, the count comes back short and this fails
+/// here instead of leaving that many human prompts open in a daemon. Sixty-four rather than two
+/// because two is under every plausible cap.
+#[tokio::test(flavor = "current_thread")]
+async fn every_unconfirmed_answer_is_withdrawn_however_many_are_queued() {
+    const ANSWERS: usize = 64;
+
+    let stdin = GatedStdin::new();
+    let (mut cli, session_stdout) = tokio::io::duplex(1 << 16);
+    let (session, mut events) = Session::over_streams(
+        stdin.clone(),
+        session_stdout,
+        None,
+        Arc::new(Mutex::new(String::new())),
+        Duration::from_millis(50),
+    );
+
+    // Distinct ids, so these are 64 separate asks rather than one ask re-answered: the index takes
+    // an entry out when it is answered, and a repeat of the same id would be refused.
+    for i in 0..ANSWERS {
+        let ask = json!({
+            "type": "control_request",
+            "request_id": format!("r-{i}"),
+            "request": {
+                "subtype": "can_use_tool",
+                "tool_name": "Bash",
+                "input": {},
+                "tool_use_id": format!("toolu_{i}")
+            }
+        });
+        feed(&mut cli, &ask).await;
+        assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+        session
+            .respond_permission(PermissionKey::request(format!("r-{i}")), PermissionResult::allow())
+            .unwrap_or_else(|e| panic!("answer {i} must be accepted: {e}"));
+    }
+
+    // The writer has been parked on the first of them since answer 0; none of the 64 ever reached
+    // the wire.
+    assert_eq!(stdin.written(), "", "the gate never opened, so nothing was written");
+    stdin.break_pipe();
+
+    let mut seen = Vec::new();
+    while let Ok(Some(event)) = tokio::time::timeout(BUDGET, events.next()).await {
+        seen.push(event);
+    }
+    let mut withdrawn: Vec<String> = seen
+        .iter()
+        .filter_map(|event| match event {
+            Event::PermissionCancelled { request_id, tool_use_id, reason }
+                if *reason == PermissionCancelReason::SessionEnded =>
+            {
+                assert_eq!(
+                    tool_use_id,
+                    &request_id.replace("r-", "toolu_"),
+                    "each withdrawal must carry its own ask's pair"
+                );
+                Some(request_id.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    withdrawn.sort();
+    withdrawn.dedup();
+    assert_eq!(
+        withdrawn.len(),
+        ANSWERS,
+        "every unconfirmed answer is one withdrawal, whatever the depth: got {} of {ANSWERS}",
+        withdrawn.len()
+    );
+    assert!(matches!(seen.last(), Some(Event::Closed { .. })), "{seen:?}");
+}
+
 /// A decision that *did* reach the wire is not withdrawn.
 ///
 /// The other half of the inversion, and the one that keeps it honest: filing every answer before it
