@@ -11,12 +11,13 @@ import (
 )
 
 /*
-The recovery routes, read side only (§10.1).
+The recovery routes (§10.1). This file is the read side; recovery_writes.go is the other six.
 
 §10.1's ownership transfer is "`cadre-api` deploys read-only against it -> verify equivalence
--> transfer the writer generation". This file is the first step for the thirteen recovery
-routes: the seven GETs are served here against the relay's tables, and the six mutating ones
-are **not** -- see notServedHere.
+-> transfer the writer generation". The seven GETs below are served against the relay's tables
+unconditionally. The six mutating ones are served **only when the generation row says this
+service holds the identity group**, and answer notServedHere's 501 until it does -- so the
+transfer is a bump rather than a deploy of this file.
 
 Every rule below is the relay's, reproduced from `app.ts:604-670`, `recovery.routes.ts` and
 `org-recovery.routes.ts` rather than reasoned about afresh. Where a rule looks wrong it is
@@ -57,6 +58,15 @@ type RecoveryRoutes struct {
 	// Identity reads devices. Three routes need the caller's device list, and internal/identity
 	// already owns that query -- a second copy here could drift from the first.
 	Identity *identity.Repository
+	// Writes serves the six mutating routes, gated by the writer generation.
+	//
+	// **Nil is the correct value until the cutover**, and is what a deployment that has not set
+	// CADRE_API_IDENTITY_WRITER_GENERATION gets: the six routes are then registered and answer
+	// 501 unconditionally, exactly as they did before this field existed. Non-nil does not mean
+	// "this service writes" either -- it means "this service will write once the generation row
+	// says so", and until then every one of those routes answers the same 501 for the same
+	// reason. See TestARefusedWriteIsIndistinguishableFromAnUnservedRoute.
+	Writes *recovery.Writer
 }
 
 // registerRecovery mounts the group on the mux.
@@ -87,35 +97,74 @@ func registerRecovery(mux *http.ServeMux, routes *RecoveryRoutes) {
 	guarded("GET /workspaces/{id}/org-recovery/shares", handlers.orgShares)
 	guarded("GET /workspaces/{id}/org-recovery/shares/me", handlers.orgSharesForMe)
 
-	// The mutating routes are registered and refused, rather than left unregistered.
-	//
-	// Leaving them out would make them 404, and 404 is a *meaningful* answer on two of these
-	// paths already -- `/auth/recovery/shares` 404s on the read side when the caller holds no
-	// share. A client that got 404 from a POST could not tell "this service does not serve
-	// writes" from "your request was understood and found nothing". 501 with an explicit body
-	// cannot be read as either.
-	//
-	// They are deliberately **not** behind RequireUser: there is nothing to authenticate for,
-	// and putting a token check in front would mean an unauthenticated caller gets 401 and
-	// concludes the route exists here in a working form.
-	for _, route := range []string{
-		"POST /auth/recovery/provision",
-		"POST /auth/recovery/wrap",
-		"POST /auth/recovery/shares",
-		"DELETE /auth/recovery/shares",
-		"POST /workspaces/{id}/org-recovery",
-		"DELETE /workspaces/{id}/org-recovery",
-	} {
-		mux.HandleFunc(route, notServedHere)
-	}
+	registerRecoveryWrites(mux, routes, guarded)
 }
 
-// notServedHere answers the mutating routes.
+// registerRecoveryWrites mounts the six mutating routes, or refuses them.
+//
+// # Registered either way, never left out
+//
+// Leaving them unregistered would make them 404, and 404 is a *meaningful* answer on two of
+// these paths already -- `/auth/recovery/shares` 404s on the read side when the caller holds no
+// share. A client that got 404 from a POST could not tell "this service does not serve writes"
+// from "your request was understood and found nothing". 501 with an explicit body cannot be
+// read as either.
+//
+// # With no writer configured, nothing else changes
+//
+// `Writes == nil` reproduces the previous behaviour exactly, including the absence of
+// RequireUser: there is nothing to authenticate for, and a token check in front would mean an
+// unauthenticated caller gets 401 and concludes the route exists here in a working form.
+func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded func(string, http.HandlerFunc)) {
+	if routes.Writes == nil {
+		for _, route := range writeRoutePatterns {
+			mux.HandleFunc(route, notServedHere)
+		}
+		return
+	}
+
+	handlers := &recoveryWriteHandlers{routes: routes}
+	// Authentication runs *before* the generation gate, and that ordering is deliberate.
+	//
+	// The gate costs a transaction and a locking read. Putting it in front of RequireUser would
+	// let any unauthenticated caller make this service open one, which turns an anonymous POST
+	// into a database round trip -- an amplifier on a path that has no rate limit of its own.
+	//
+	// What it costs is small and worth naming: an anonymous caller can tell a deployment that
+	// has a writer configured (401) from one that has not (501). That is a deployment fact, not
+	// a secret, and crucially it does **not** move when the cutover happens -- an anonymous
+	// caller sees 401 before the bump and 401 after it. The thing that must not leak is whether
+	// a *write was attempted and rejected*, and no caller, authenticated or not, can see that:
+	// see TestARefusedWriteIsIndistinguishableFromAnUnservedRoute.
+	guarded("POST /auth/recovery/provision", handlers.provision)
+	guarded("POST /auth/recovery/wrap", handlers.wrap)
+	guarded("POST /auth/recovery/shares", handlers.provisionShares)
+	guarded("DELETE /auth/recovery/shares", handlers.deleteShares)
+	guarded("POST /workspaces/{id}/org-recovery", handlers.provisionOrgRecovery)
+	guarded("DELETE /workspaces/{id}/org-recovery", handlers.clearOrgRecovery)
+}
+
+// writeRoutePatterns is the six mutating routes, in one place so the served and the refused
+// registration cannot disagree about which paths exist.
+var writeRoutePatterns = []string{
+	"POST /auth/recovery/provision",
+	"POST /auth/recovery/wrap",
+	"POST /auth/recovery/shares",
+	"DELETE /auth/recovery/shares",
+	"POST /workspaces/{id}/org-recovery",
+	"DELETE /workspaces/{id}/org-recovery",
+}
+
+// notServedHere answers a mutating route this service is not the writer for.
 //
 // The body names the situation rather than an error condition, because this is not a failure:
 // the relay is serving these routes correctly right now, and this service is the read-only half
 // of an ownership transfer that has not happened. §10.1 point 3 keeps the relay's routes in
 // place for at least one rollback window after the write flip, so this state is the design.
+//
+// It is one function with one body for two situations on purpose -- no writer configured at all,
+// and a writer configured whose generation claim the database refused. See TestARefusedWriteIsIndistinguishableFromAnUnservedRoute
+// for why those must be indistinguishable.
 func notServedHere(w http.ResponseWriter, _ *http.Request) {
 	writeJSON(w, http.StatusNotImplemented, map[string]string{
 		"error": "not served here",

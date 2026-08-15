@@ -446,3 +446,58 @@ func TestLoadNeverEchoesTheDatabasePassword(t *testing.T) {
 		}
 	}
 }
+
+// --- the identity writer generation (§10.1) --------------------------------------------------
+
+// Absent is the correct value for every deployment until the cutover, and absent must mean "no
+// write path" rather than "generation 0" or "whatever the database says".
+func TestTheIdentityWriterGenerationDefaultsToNotConfigured(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.IdentityWriterGeneration != 0 {
+		t.Errorf("generation %d with the variable unset, want 0 (not configured). A default here "+
+			"would let a deployment that never thought about the cutover start writing the "+
+			"relay's tables", cfg.IdentityWriterGeneration)
+	}
+}
+
+func TestTheIdentityWriterGenerationIsRead(t *testing.T) {
+	env := minimalEnv()
+	env[EnvIdentityWriterGeneration] = "2"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.IdentityWriterGeneration != 2 {
+		t.Errorf("generation %d, want 2", cfg.IdentityWriterGeneration)
+	}
+}
+
+// Set-but-unusable fails the boot rather than falling back to "not configured". Falling back
+// would produce a deployment that believes it is ready for the cutover, is not, and is
+// discovered when the bump lands and the routes keep refusing.
+func TestAnUnusableIdentityWriterGenerationFailsTheBoot(t *testing.T) {
+	for _, raw := range []string{"0", "-1", "two", "1.5", "1e3", " ", "99999999999999999999999"} {
+		t.Run(raw, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvIdentityWriterGeneration] = raw
+			_, err := Load(envOf(env))
+			if raw == " " {
+				// Whitespace-only reads as unset, like every other variable here: Compose
+				// expands an unset ${VAR} to an empty string.
+				if err != nil {
+					t.Fatalf("whitespace should read as unset: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatalf("Load accepted %s=%q", EnvIdentityWriterGeneration, raw)
+			}
+			if !strings.Contains(err.Error(), EnvIdentityWriterGeneration) {
+				t.Errorf("the problem does not name the variable: %v", err)
+			}
+		})
+	}
+}

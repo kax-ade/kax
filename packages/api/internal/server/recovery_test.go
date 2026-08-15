@@ -1,9 +1,11 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +18,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 /*
@@ -45,15 +48,32 @@ const (
 	unauthorizedBdy = `{"error":"unauthorized"}`
 )
 
+// apiSchema is the schema `cadre-api` owns in these tests, and the one writergen's table lives
+// in. Named rather than repeated, because the Store and the pool must agree.
+const apiSchema = "api"
+
 // recoveryHarness is a live mux over a real database, plus a token minter for it.
 type recoveryHarness struct {
 	handler http.Handler
 	issuer  *tokens.Issuer
 	dsn     string
 	ctx     context.Context
+	// database is exposed so the write tests can perform the cutover the way an operator does
+	// -- writergen.Store.Bump against the same writer pool -- rather than through a back door.
+	database *db.DB
 }
 
+// newRecoveryHarness builds the read-only wiring: no writer configured, which is what every
+// deployment runs until the cutover and therefore the state the six mutating routes must be
+// tested in by default. See newWritableHarness for the other one.
 func newRecoveryHarness(t *testing.T, name string) *recoveryHarness {
+	t.Helper()
+	return newHarness(t, name, 0)
+}
+
+// newHarness builds the mux over a real database. A positive `generation` wires the recovery
+// write path claiming it; zero leaves Writes nil.
+func newHarness(t *testing.T, name string, generation int64) *recoveryHarness {
 	t.Helper()
 	dsn := dbtest.FreshDatabase(t, name)
 	dbtest.CreateIdentityTables(t, dsn)
@@ -62,11 +82,16 @@ func newRecoveryHarness(t *testing.T, name string) *recoveryHarness {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
 
-	database, err := db.Open(ctx, db.Config{URL: dsn, Schema: "api"})
+	database, err := db.Open(ctx, db.Config{URL: dsn, Schema: apiSchema})
 	if err != nil {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
+	// Migration 00001 creates `writer_generation` and seeds `identity` at generation 1 held by
+	// `cadre-relay` -- the true state of the world, and what makes a configured writer refuse.
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
 
 	seed := sha256.Sum256([]byte("cadre-api recovery route test seed v1"))
 	signer, err := tokens.NewSignerFromSeed(seed[:])
@@ -92,15 +117,20 @@ func newRecoveryHarness(t *testing.T, name string) *recoveryHarness {
 		t.Fatalf("verifier: %v", err)
 	}
 
+	var writes *recovery.Writer
+	if generation > 0 {
+		writes = recovery.NewWriter(database.Writer, writergen.NewStore(apiSchema), generation)
+	}
 	handler := New(Config{
 		Signer: signer,
 		Recovery: &RecoveryRoutes{
 			Verifier: verifier,
 			Recovery: recovery.NewRepository(database.Reader),
 			Identity: identity.NewRepository(database.Reader),
+			Writes:   writes,
 		},
 	})
-	return &recoveryHarness{handler: handler, issuer: issuer, dsn: dsn, ctx: ctx}
+	return &recoveryHarness{handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database}
 }
 
 // token mints a bearer token for a principal of the given kind.
@@ -121,7 +151,25 @@ func (h *recoveryHarness) get(t *testing.T, path, token string) *httptest.Respon
 
 func (h *recoveryHarness) do(t *testing.T, method, path, token string) *httptest.ResponseRecorder {
 	t.Helper()
-	request := httptest.NewRequest(method, path, nil)
+	return h.send(t, method, path, token, nil)
+}
+
+// send issues a request with an optional JSON body. A nil body sends none at all, which is what
+// `DELETE /auth/recovery/shares` does.
+func (h *recoveryHarness) send(t *testing.T, method, path, token string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	var reader io.Reader
+	if body != nil {
+		encoded, err := json.Marshal(body)
+		if err != nil {
+			t.Fatalf("encoding the request body: %v", err)
+		}
+		reader = bytes.NewReader(encoded)
+	}
+	request := httptest.NewRequest(method, path, reader)
+	if body != nil {
+		request.Header.Set("Content-Type", "application/json")
+	}
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
