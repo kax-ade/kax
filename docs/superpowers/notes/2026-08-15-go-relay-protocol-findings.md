@@ -175,6 +175,26 @@ with a `*string`; found by review, not by the document.
 
 **§5 should say "no `id` member" rather than "no `id`", or forbid the empty id outright.**
 
+### B1c. The close that follows `revoked` has no code in the document, and the two implementations cannot agree on one — §3, §4.3
+
+> `fenced` and `revoked` are followed by a close. The relay writes the event before closing, so a
+> client that reads until the close sees why.
+
+Which close? §3's table is explicitly the *handshake* refusals (`4400`, `4401`, `4408`), and
+nothing covers a terminal event mid-connection. `live-core.ts` calls `connection.close()` with no
+arguments, which in `ws` sends a close frame with **no status**, so the peer observes `1005`.
+`coder/websocket` has no equivalent: every close it writes carries a code, and `1005` is one of
+the codes RFC 6455 forbids on the wire. So the Go relay cannot reproduce the TypeScript
+behaviour even in principle.
+
+It sends `1000` — normal closure — on the reasoning that a client must not treat a revocation as
+a transport error to retry through, and that the reason it needs is in the `revoked` event, which
+is written first and drained before the close. But a conformance client asserting a specific code
+would fail one implementation or the other whichever number were chosen.
+
+**§4.3 should name the close code for `fenced` and `revoked` explicitly**, and it should not be
+`1005`: that code exists only as a local "no status was received" signal and cannot be sent.
+
 ### B2. Close-code sequencing after the handshake deadline is unspecified — §3
 
 Nothing says what happens if a client's first message arrives *while* the relay is closing the
