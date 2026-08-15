@@ -30,38 +30,65 @@ func newPostgresRegistryStore(writer RegistryWriter) *PostgresRegistryStore {
 	return &PostgresRegistryStore{writer: writer}
 }
 
-// UpsertSession writes one session row.
+// UpsertSession writes one session row, refusing to move one that belongs to another machine.
 //
-// `projectId` and `checkoutId` are **not** in the column list, on either branch. They are nullable
-// foreign keys set by REST routes this service does not serve, and naming them in the UPDATE would
-// clear a session's project every time its daemon reported a state change -- the uplink message has
-// no project in it, so the only value this code could write is NULL. `ON CONFLICT DO UPDATE`
-// touching only the columns the message carries is what leaves them alone.
-func (s *PostgresRegistryStore) UpsertSession(ctx context.Context, session RegistrySession) error {
-	_, err := s.writer.exec(ctx,
+// # The WHERE on the conflict arm is an authorization check
+//
+// `sessionId` comes from the daemon, so any enrolled machine can name any session id it likes. The
+// caller checks that the payload's `machineId` is the uplink's own -- and a thief simply declares
+// itself the owner, which passes. Without the condition below the `DO UPDATE` then rewrites the
+// victim's row to point at the thief's machine, and `session.join` authorizes against the *new*
+// machine: everyone who can see the thief's machine can now attach to the victim's session, and the
+// people who could see it before cannot.
+//
+// A refused conflict updates nothing and returns no row, which is why this reports a bool: the
+// caller must not announce a `registry.session.upsert` for a write that did not happen.
+//
+// # What is not in the column list
+//
+// `projectId` and `checkoutId`, on either branch. They are nullable foreign keys set by REST routes
+// this service does not serve, and naming them in the UPDATE would clear a session's project every
+// time its daemon reported a state change -- the uplink message has no project in it, so the only
+// value this code could write is NULL.
+func (s *PostgresRegistryStore) UpsertSession(ctx context.Context, session RegistrySession) (bool, error) {
+	result, err := s.writer.exec(ctx,
 		`INSERT INTO public."Session" ("id", "machineId", "state", "status", "encryptedMeta", "updatedAt")
 		 VALUES ($1, $2, $3, $4, $5, $6)
 		 ON CONFLICT ("id") DO UPDATE SET
-		   "machineId" = EXCLUDED."machineId",
 		   "state" = EXCLUDED."state",
 		   "status" = EXCLUDED."status",
 		   "encryptedMeta" = EXCLUDED."encryptedMeta",
-		   "updatedAt" = EXCLUDED."updatedAt"`,
+		   "updatedAt" = EXCLUDED."updatedAt"
+		 WHERE public."Session"."machineId" = EXCLUDED."machineId"`,
 		session.SessionID, session.MachineID, session.State, session.Status,
 		session.EncryptedMeta, session.parsedUpdatedAt(),
 	)
 	if err != nil {
-		return fmt.Errorf("relay: writing session %q: %w", session.SessionID, err)
+		return false, fmt.Errorf("relay: writing session %q: %w", session.SessionID, err)
 	}
-	return nil
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: writing session %q: %w", session.SessionID, err)
+	}
+	return affected > 0, nil
 }
 
-// RemoveSession deletes one session row, and does not care whether there was one.
-func (s *PostgresRegistryStore) RemoveSession(ctx context.Context, sessionID string) error {
-	if _, err := s.writer.exec(ctx, `DELETE FROM public."Session" WHERE "id" = $1`, sessionID); err != nil {
-		return fmt.Errorf("relay: removing session %q: %w", sessionID, err)
+// RemoveSession deletes one of this machine's session rows, and reports whether there was one.
+//
+// The machine id is in the statement, not only in the caller's earlier ownership check: those are
+// two round trips, and a row that changed owner in between would otherwise be deleted by its former
+// machine.
+func (s *PostgresRegistryStore) RemoveSession(ctx context.Context, sessionID, machineID string) (bool, error) {
+	result, err := s.writer.exec(ctx,
+		`DELETE FROM public."Session" WHERE "id" = $1 AND "machineId" = $2`, sessionID, machineID)
+	if err != nil {
+		return false, fmt.Errorf("relay: removing session %q: %w", sessionID, err)
 	}
-	return nil
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: removing session %q: %w", sessionID, err)
+	}
+	return affected > 0, nil
 }
 
 // ListSessions reads a machine's sessions, oldest update first.

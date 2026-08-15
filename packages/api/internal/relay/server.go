@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -55,6 +56,9 @@ type Server struct {
 	handshakeTimeout time.Duration
 	maxMessageBytes  int64
 	nextID           atomic.Uint64
+	// announceStripes serialise one subject's presence transitions against each other. See
+	// Server.announce for why the announcement needs a lock of its own and why it is striped.
+	announceStripes [announceStripeCount]sync.Mutex
 	// revocations is installed by NewRevocationWatcher, before anything is served, and is nil
 	// when no watcher runs (a relay with no epoch database -- see cmd/cadre-relay). Read on every
 	// handshake; see dropIfRevoked.
@@ -234,8 +238,11 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 // uplink is closed through Conn, not through its state. The *shared* structures a handler touches
 // (the hub, the presence tracker, the machine registry) each carry their own lock.
 type connState struct {
-	user    *userState
-	machine *machineState
+	// user is nil for a machine principal. There is no machine half: an uplink's only per-connection
+	// state was the set of sessions it had reported local viewers for, and that moved to
+	// machineRegistry -- see the comment on its presenceSessions field for the leak that motivated
+	// the move.
+	user *userState
 }
 
 type userState struct {
@@ -247,14 +254,6 @@ type userState struct {
 	// viewer whose `viewer.left` would otherwise have nowhere to go.
 	joined map[string]string
 }
-
-type machineState struct {
-	// presenceSessions are the sessions this uplink has reported local viewers for, so they can be
-	// cleared when it goes.
-	presenceSessions map[string]struct{}
-}
-
-func (m *machineState) trackPresence(sessionID string) { m.presenceSessions[sessionID] = struct{}{} }
 
 // attach joins the rooms a principal's *visibility* entitles it to and announces its arrival.
 func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) *connState {
@@ -270,21 +269,25 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 		if name, err := s.store.FindUserDisplayName(ctx, userID); err == nil && name != "" {
 			state.displayName = name
 		}
-		if s.presence.AddOnline(userID) {
-			s.broadcast(userPresenceRooms(userID, visibility.WorkspaceIDs),
-				registryUserPresence{Type: "registry.user.online", UserID: userID})
-		}
+		s.announce(userID, func() {
+			if s.presence.AddOnline(userID) {
+				s.broadcast(userPresenceRooms(userID, visibility.WorkspaceIDs),
+					registryUserPresence{Type: "registry.user.online", UserID: userID})
+			}
+		})
 		return &connState{user: state}
 	}
 
 	machineID := conn.principal.ID
-	if s.machines.connect(machineID) {
-		// Announced before any `uplink.hello`, exactly as `connectMachine` does: a machine is
-		// online because its uplink is up, not because it has got around to describing itself. The
-		// hello announces it again with the advertisement attached.
-		s.announceMachineOnline(ctx, machineID)
-	}
-	return &connState{machine: &machineState{presenceSessions: map[string]struct{}{}}}
+	s.announce(machineID, func() {
+		if s.machines.connect(machineID) {
+			// Announced before any `uplink.hello`, exactly as `connectMachine` does: a machine is
+			// online because its uplink is up, not because it has got around to describing itself.
+			// The hello announces it again with the advertisement attached.
+			s.announceMachineOnline(ctx, machineID)
+		}
+	})
+	return &connState{}
 }
 
 // detach is the teardown half of attach. Runs on the read loop's goroutine.
@@ -300,27 +303,33 @@ func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
 		for sessionID, machineID := range state.user.joined {
 			s.retireRelayViewer(sessionID, userID, machineID)
 		}
-		if s.presence.RemoveOnline(userID) {
-			// The connect-time workspace list, not a re-read. `live-core.ts` re-reads because its
-			// relay re-derives visibility mid-connection from REST org events; this one has no such
-			// bridge (see the package doc), so the set captured at connect is exactly what this
-			// relay believes and a second query could only disagree with the `online` it announced.
-			s.broadcast(userPresenceRooms(userID, state.user.visibility.WorkspaceIDs),
-				registryUserPresence{Type: "registry.user.offline", UserID: userID})
-		}
+		s.announce(userID, func() {
+			if s.presence.RemoveOnline(userID) {
+				// The connect-time workspace list, not a re-read. `live-core.ts` re-reads because
+				// its relay re-derives visibility mid-connection from REST org events; this one has
+				// no such bridge (see the package doc), so the set captured at connect is exactly
+				// what this relay believes and a second query could only disagree with the `online`
+				// it announced.
+				s.broadcast(userPresenceRooms(userID, state.user.visibility.WorkspaceIDs),
+					registryUserPresence{Type: "registry.user.offline", UserID: userID})
+			}
+		})
 		return
 	}
 
 	machineID := conn.principal.ID
-	if !s.machines.disconnect(machineID) {
-		return
-	}
-	for sessionID := range state.machine.presenceSessions {
-		s.presence.SetLocalViewers(sessionID, nil)
-		s.emitPresence(sessionID, machineID)
-	}
-	s.broadcastForMachine(ctx, machineID, registryMachineOffline{
-		Type: "registry.machine.offline", MachineID: machineID,
+	s.announce(machineID, func() {
+		last, sessions := s.machines.disconnect(machineID)
+		if !last {
+			return
+		}
+		for _, sessionID := range sessions {
+			s.presence.SetLocalViewers(sessionID, nil)
+			s.emitPresence(sessionID, machineID)
+		}
+		s.broadcastForMachine(ctx, machineID, registryMachineOffline{
+			Type: "registry.machine.offline", MachineID: machineID,
+		})
 	})
 }
 
@@ -449,7 +458,7 @@ func (s *Server) dispatch(ctx context.Context, conn *Conn, state *connState, env
 		if isUser {
 			return
 		}
-		s.onUplink(ctx, conn, state.machine, envelope.Data)
+		s.onUplink(ctx, conn, envelope.Data)
 	default:
 	}
 }

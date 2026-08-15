@@ -47,13 +47,17 @@ func TestASecondConnectionKeepsAViewerWatching(t *testing.T) {
 		t.Fatalf("two tabs of one person listed as %+v", viewers)
 	}
 
-	tracker.RemoveRelayViewer("s-1", "u-1")
-	if !tracker.StillWatching("s-1", "u-1") {
+	// The departure answers "is anyone still watching" itself, out of the same lock acquisition:
+	// asking in a second call would let a fresh join land in the gap and be retired by the tab that
+	// was leaving.
+	if _, stillWatching := tracker.RemoveRelayViewer("s-1", "u-1"); !stillWatching {
 		t.Fatalf("one tab closing retired a viewer another tab still holds")
 	}
-	tracker.RemoveRelayViewer("s-1", "u-1")
-	if tracker.StillWatching("s-1", "u-1") {
+	if _, stillWatching := tracker.RemoveRelayViewer("s-1", "u-1"); stillWatching {
 		t.Fatalf("the last tab closing left the viewer behind")
+	}
+	if tracker.StillWatching("s-1", "u-1") {
+		t.Fatalf("the tracker still lists a departed viewer")
 	}
 	if viewers := tracker.ListViewers("s-1"); len(viewers) != 0 {
 		t.Fatalf("a departed viewer is still listed: %+v", viewers)

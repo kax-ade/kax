@@ -38,8 +38,8 @@ func session(sessionID, updatedAt string) RegistrySession {
 func TestTheRegistryStoreWritesTheSessionTable(t *testing.T) {
 	registry, identity, _, ctx := newRegistryStore(t, "registry_sessions")
 
-	if err := registry.UpsertSession(ctx, session("s-1", "2026-08-15T10:00:00.000Z")); err != nil {
-		t.Fatalf("UpsertSession: %v", err)
+	if written, err := registry.UpsertSession(ctx, session("s-1", "2026-08-15T10:00:00.000Z")); err != nil || !written {
+		t.Fatalf("UpsertSession: %v, %v", written, err)
 	}
 	// The lattice reads it through the *other* pool, which is what proves the two stores are
 	// looking at one database rather than at one process's memory.
@@ -50,8 +50,8 @@ func TestTheRegistryStoreWritesTheSessionTable(t *testing.T) {
 	// An upsert of the same id updates rather than duplicating.
 	updated := session("s-1", "2026-08-15T11:00:00.000Z")
 	updated.Status = SessionStatusEnded
-	if err := registry.UpsertSession(ctx, updated); err != nil {
-		t.Fatalf("UpsertSession (update): %v", err)
+	if written, err := registry.UpsertSession(ctx, updated); err != nil || !written {
+		t.Fatalf("UpsertSession (update): %v, %v", written, err)
 	}
 	sessions, err := registry.ListSessions(ctx, "m-1")
 	if err != nil {
@@ -65,15 +65,54 @@ func TestTheRegistryStoreWritesTheSessionTable(t *testing.T) {
 		t.Errorf("updatedAt read back as %q", sessions[0].UpdatedAt)
 	}
 
-	if err := registry.RemoveSession(ctx, "s-1"); err != nil {
-		t.Fatalf("RemoveSession: %v", err)
+	if removed, err := registry.RemoveSession(ctx, "s-1", "m-1"); err != nil || !removed {
+		t.Fatalf("RemoveSession: %v, %v", removed, err)
 	}
 	if _, err := identity.FindSession(ctx, "s-1"); err == nil {
 		t.Fatalf("a removed session was still readable")
 	}
-	// Removing what is not there is not an error.
-	if err := registry.RemoveSession(ctx, "s-1"); err != nil {
-		t.Fatalf("a repeated RemoveSession failed: %v", err)
+	// Removing what is not there is not an error, and reports that it removed nothing.
+	if removed, err := registry.RemoveSession(ctx, "s-1", "m-1"); err != nil || removed {
+		t.Fatalf("a repeated RemoveSession = %v, %v", removed, err)
+	}
+}
+
+// The authorization rule on the write side: a session id already in use on another machine is not
+// this machine's to take.
+//
+// `sessionId` is chosen by the daemon, so the caller's "the payload names my own machine" check is
+// satisfied by a thief simply declaring itself the owner. Without the condition on the conflict arm
+// the row is reparented, and `session.join` then authorizes against the thief's machine -- so its
+// audience can attach to the victim's session and the victim's cannot.
+func TestTheRegistryStoreRefusesToReparentASession(t *testing.T) {
+	registry, identity, dsn, ctx := newRegistryStore(t, "registry_reparent")
+	dbtest.SeedMachine(t, dsn, "m-thief", "pk-m-thief", "thief", "u-owner", "")
+
+	if written, err := registry.UpsertSession(ctx, session("s-victim", "2026-08-15T10:00:00.000Z")); err != nil || !written {
+		t.Fatalf("seeding the victim's session: %v, %v", written, err)
+	}
+
+	stolen := session("s-victim", "2026-08-15T11:00:00.000Z")
+	stolen.MachineID = "m-thief"
+	written, err := registry.UpsertSession(ctx, stolen)
+	if err != nil {
+		t.Fatalf("UpsertSession: %v", err)
+	}
+	if written {
+		t.Fatalf("a machine took over another machine's session id")
+	}
+	found, err := identity.FindSession(ctx, "s-victim")
+	if err != nil || found.MachineID != "m-1" {
+		t.Fatalf("the session is now on %+v, %v", found, err)
+	}
+
+	// The same rule on the way out: a machine may not delete a row it does not own.
+	removed, err := registry.RemoveSession(ctx, "s-victim", "m-thief")
+	if err != nil || removed {
+		t.Fatalf("a machine removed another machine's session: %v, %v", removed, err)
+	}
+	if _, err := identity.FindSession(ctx, "s-victim"); err != nil {
+		t.Fatalf("the victim's session is gone: %v", err)
 	}
 }
 
@@ -82,8 +121,8 @@ func TestTheRegistryStoreWritesTheSessionTable(t *testing.T) {
 func TestTheRegistryStoreOrdersSessionsByUpdate(t *testing.T) {
 	registry, _, _, ctx := newRegistryStore(t, "registry_order")
 	for _, stamp := range []string{"2026-08-15T12:00:00.000Z", "2026-08-15T10:00:00.000Z", "2026-08-15T11:00:00.000Z"} {
-		if err := registry.UpsertSession(ctx, session("s-"+stamp, stamp)); err != nil {
-			t.Fatalf("UpsertSession: %v", err)
+		if written, err := registry.UpsertSession(ctx, session("s-"+stamp, stamp)); err != nil || !written {
+			t.Fatalf("UpsertSession: %v, %v", written, err)
 		}
 	}
 	sessions, err := registry.ListSessions(ctx, "m-1")
