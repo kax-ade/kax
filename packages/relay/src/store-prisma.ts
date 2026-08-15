@@ -701,6 +701,10 @@ export class PrismaRelayStore implements RelayStore {
   async listShares(machineId: string): Promise<ShareRow[]> {
     return (await this.prisma.share.findMany({ where: { machineId } })).map(toShare);
   }
+
+  async listSharesForUser(userId: string): Promise<ShareRow[]> {
+    return (await this.prisma.share.findMany({ where: { userId } })).map(toShare);
+  }
   async listUsers(): Promise<UserRow[]> {
     return (await this.prisma.user.findMany({
       include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },

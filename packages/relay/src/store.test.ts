@@ -218,6 +218,27 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
     });
   });
 
+  describe("RelayStore share methods", () => {
+    /**
+     * `listSharesForUser` is the grantee-side read the registry fan-out scoping added, and it is on
+     * every socket's connect path — so it is asserted against **both** implementations here rather
+     * than only the in-memory one. `Share`'s primary key is `(machineId, userId)`, so the Prisma
+     * side needs its own `userId` index; a `findMany` that quietly returned the wrong rows would
+     * either leak a machine or blind a legitimate sharee.
+     */
+    it("lists the machines shared with one user, and nothing else", async () => {
+      const store = await makeStore();
+      await store.upsertShare("m-1", "u-1", "collaborator");
+      await store.upsertShare("m-2", "u-1", "observer");
+      await store.upsertShare("m-1", "u-2", "observer");
+
+      expect((await store.listSharesForUser("u-1")).map((share) => share.machineId).sort())
+        .toEqual(["m-1", "m-2"]);
+      expect(await store.listSharesForUser("u-2")).toMatchObject([{ machineId: "m-1", role: "observer" }]);
+      expect(await store.listSharesForUser("u-nobody")).toEqual([]);
+    });
+  });
+
   describe("RelayStore workspace methods", () => {
     it("creates a workspace with owner membership and lists it for the owner", async () => {
       const store = await makeStore();
