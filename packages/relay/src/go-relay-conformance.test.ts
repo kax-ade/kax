@@ -36,11 +36,12 @@
  *
  * ## What it does not cover, and why that is not hidden
  *
- * The Go relay serves a *slice*: handshake, rooms, and frame/signal forwarding. There is no
- * registry, no presence, no `key.grant`, no fence. So the parity suite's `events the relay pushes`
- * block has no counterpart here — not because it passes, but because the Go relay does not
- * implement it and says so. The cases below are exactly the in-scope ones, and the block comment
- * on each names the parity test it mirrors.
+ * The Go relay serves a *slice*. What it does **not** serve, and what therefore has no counterpart
+ * here: `key.grant` (refused with a log line rather than stored), the archive control plane, every
+ * REST route but `/health`, and the `share`/`org`/`session.fork` bridges. What it *does* serve is
+ * the wire, the lattice, revocation, and — since the registry landed — the whole of a machine's
+ * uplink: sessions, machine and user liveness, presence, and F1's writer fence. Those have their
+ * own block below.
  *
  * The store is the Go relay's JSON authorization fixture rather than Postgres. That is a real
  * narrowing and it is deliberate: what this suite tests is the wire and the lattice, and routing
@@ -63,12 +64,17 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { promisify } from "node:util";
 import { exportJWK, generateKeyPair, SignJWT } from "jose";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import type { RelayFrame, SignalMessage } from "@cadre/protocol";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import type {
+  MachineFencedEvent, MachineInfo, PresenceViewer, RegistrySession, RelayFrame, RelayViewerLeft, SignalMessage,
+} from "@cadre/protocol";
 import { RawWsClient } from "./raw-ws-client.js";
 import { RELAY_WS_PATH } from "./ws-envelope.js";
 
 const RUN = process.env["GO_RELAY_CONFORMANCE"] === "1";
+
+/** The `presence` event's payload. Not a protocol export; spelled here as a client would read it. */
+type PresenceEvent = { type: "presence"; sessionId: string; viewers: PresenceViewer[] };
 
 /** The `iss` the Go relay pins and this file signs. Any string, as long as both use it. */
 const ISSUER = "cadre-api-conformance";
@@ -95,8 +101,11 @@ const WORKSPACE_SESSION = "s-2"; // on WORKSPACE_MACHINE
 
 const FIXTURE = {
   machines: [
-    { id: MACHINE, ownerUserId: OWNER },
-    { id: WORKSPACE_MACHINE, ownerUserId: OWNER, workspaceId: "ws-1" },
+    // `name` and `lastSeenAt` are what `MachineInfo` carries, and the registry block below asserts
+    // both reach a client unchanged. They are optional in the fixture schema, so the lattice cases
+    // above are unaffected by their presence.
+    { id: MACHINE, ownerUserId: OWNER, name: "dev-box", lastSeenAt: "2026-08-15T10:00:00Z" },
+    { id: WORKSPACE_MACHINE, ownerUserId: OWNER, workspaceId: "ws-1", name: "ws-box" },
   ],
   sessions: [
     { id: SESSION, machineId: MACHINE },
@@ -104,12 +113,15 @@ const FIXTURE = {
   ],
   shares: [{ machineId: MACHINE, userId: SHAREE, role: "collaborator" }],
   workspaceMembers: [{ workspaceId: "ws-1", userId: WORKSPACE_VIEWER, role: "viewer" }],
+  users: [{ id: OWNER, displayName: "The Owner" }],
 };
 
 const settle = (ms = 250): Promise<unknown> => new Promise((resolve) => setTimeout(resolve, ms));
 
 type GoRelay = {
   url: string;
+  /** `http://host:port`, for the one route this binary serves that is not the WebSocket ingress. */
+  origin: string;
   stop(): Promise<void>;
   /** Everything the process wrote to stderr, for a failure message worth reading. */
   log(): string;
@@ -178,6 +190,7 @@ const startGoRelay = async (jwksPath: string, fixturePath: string, extraEnv: Rec
 
   return {
     url: `ws://${address}${RELAY_WS_PATH}`,
+    origin: `http://${address}`,
     log: () => stderr,
     stop: () =>
       new Promise<void>((done) => {
@@ -443,6 +456,338 @@ describe.skipIf(!RUN)("the Go relay answers the protocol the TypeScript clients 
     machine.send({ type: "frame", data: sessionFrame("uncorrelated-join") });
     expect((await owner.next<RelayFrame>("frame")).data.ciphertext).toBe("uncorrelated-join");
   });
+});
+
+/**
+ * The registry, presence and the writer fence, asserted by a TypeScript client against the running
+ * Go binary.
+ *
+ * This is the block whose absence the header used to explain. `live-parity.test.ts`'s "events the
+ * relay pushes" cases are the counterpart: the same event names, the same payload shapes, and the
+ * same addressing rule — a registry event reaches exactly the sockets whose workspace membership,
+ * explicit share or machine ownership entitles them to the subject.
+ *
+ * A fresh relay per case, because these tests are about *state*: a machine that came online in one
+ * case is still online in the next, and a shared process would make the order they run in part of
+ * the assertion.
+ */
+describe.skipIf(!RUN)("the Go relay serves a machine's registry", () => {
+  let relay: GoRelay;
+  let sign: (kind: "user" | "machine", id: string) => Promise<string>;
+  let clients: RawWsClient[] = [];
+
+  const connect = async (kind: "user" | "machine", id: string): Promise<RawWsClient> => {
+    const client = await RawWsClient.open(relay.url);
+    clients.push(client);
+    const refused = client.closed.then((close) => {
+      throw new Error(`the relay refused ${kind}:${id} with close ${close.code}\n${relay.log()}`);
+    });
+    await Promise.race([client.hello(await sign(kind, id), `h-${id}`), refused]);
+    return client;
+  };
+
+  /** A `RegistrySession` as a daemon sends it. */
+  const session = (sessionId: string, machineId = MACHINE, updatedAt = "2026-08-15T11:00:00.000Z"): RegistrySession => ({
+    sessionId, machineId, state: "alive", status: "running", encryptedMeta: "blob", updatedAt,
+  });
+
+  /** The next `registry` event of this domain type. */
+  const registryEvent = async <T = Record<string, unknown>>(client: RawWsClient, type: string): Promise<T> => {
+    for (;;) {
+      const event = (await client.next<{ type: string }>("registry")).data;
+      if (event.type === type) return event as T;
+    }
+  };
+
+  let jwksPath: string;
+  let fixturePath: string;
+
+  beforeAll(async () => {
+    const directory = mkdtempSync(join(tmpdir(), "cadre-go-relay-registry-"));
+    jwksPath = join(directory, "jwks.json");
+    fixturePath = join(directory, "fixture.json");
+    const { publicKey, privateKey } = await generateKeyPair("EdDSA", { extractable: true });
+    writeFileSync(jwksPath, JSON.stringify({ keys: [{ ...(await exportJWK(publicKey)), kid: KID, alg: "EdDSA", use: "sig" }] }));
+    writeFileSync(fixturePath, JSON.stringify(FIXTURE));
+
+    sign = (kind, id) =>
+      new SignJWT({ kind })
+        .setProtectedHeader({ alg: "EdDSA", kid: KID })
+        .setSubject(id)
+        .setIssuer(ISSUER)
+        .setAudience(kind === "machine" ? MACHINE_AUDIENCE : USER_AUDIENCE)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(privateKey);
+  }, 240_000);
+
+  beforeEach(async () => {
+    relay = await startGoRelay(jwksPath, fixturePath);
+  }, 240_000);
+
+  afterEach(async () => {
+    for (const client of clients) client.close();
+    clients = [];
+    await relay?.stop();
+  });
+
+  /**
+   * The whole of an uplink hello, and — the assertion that matters — the stranger hearing none of
+   * it.
+   *
+   * `registry-rooms.ts` exists because the TypeScript relay used to address every registry event to
+   * a room every user socket joined unconditionally, so a user with no workspace, no share and a
+   * *denied* `machine.join` received every machine id and every session id in the deployment. A Go
+   * relay that broadcast would pass every other case in this file and fail this one.
+   */
+  it("seeds the registry from a hello and addresses it to whoever may see the machine", async () => {
+    const owner = await connect("user", OWNER);
+    const stranger = await connect("user", STRANGER);
+    // Each user socket is told about its *own* arrival, addressed to `user:<id>`. Consumed here so
+    // the assertion at the end is about what the stranger heard of the *machine*.
+    await registryEvent(stranger, "registry.user.online");
+    const machine = await connect("machine", MACHINE);
+
+    // Online before the hello: a machine is online because its uplink is up, not because it has got
+    // around to describing itself.
+    const first = await registryEvent<{ machine: MachineInfo }>(owner, "registry.machine.online");
+    expect(first.machine.machineId).toBe(MACHINE);
+    expect(first.machine.name).toBe("dev-box");
+    expect(first.machine.online).toBe(true);
+    expect(first.machine.lastSeenAt).toBe("2026-08-15T10:00:00.000Z");
+    // Never advertised, so the key is absent rather than `[]`: "this daemon predates mode
+    // advertisement" and "this daemon can run nothing" are different messages.
+    expect(first.machine).not.toHaveProperty("adapters");
+
+    machine.send({
+      type: "uplink",
+      data: {
+        type: "uplink.hello",
+        sessions: [session("s-new")],
+        capabilities: ["claude"],
+        adapters: [{ vendor: "claude", mode: "pty" }],
+        fenceEpoch: 1,
+        writerId: "w-a",
+      },
+    });
+
+    const upsert = await registryEvent<{ session: RegistrySession }>(owner, "registry.session.upsert");
+    // Every member survives the relay, including the timestamp as the *string the daemon sent*.
+    expect(upsert.session).toEqual(session("s-new"));
+
+    const advertised = await registryEvent<{ machine: MachineInfo }>(owner, "registry.machine.online");
+    expect(advertised.machine.capabilities).toEqual(["claude"]);
+    expect(advertised.machine.adapters).toEqual([{ vendor: "claude", mode: "pty" }]);
+
+    await settle();
+    expect(stranger.received.filter((message) => message.type === "registry")).toEqual([]);
+  }, 60_000);
+
+  /** A session the uplink announced is one a client can join, which is what proves the write. */
+  it("makes an announced session joinable, and a removed one not", async () => {
+    const machine = await connect("machine", MACHINE);
+    const owner = await connect("user", OWNER);
+
+    expect(await owner.room({ type: "session.join", sessionId: "s-fresh" }, "r1")).toEqual({ ok: false });
+
+    machine.send({ type: "uplink", data: { type: "uplink.session.upsert", session: session("s-fresh") } });
+    await registryEvent(owner, "registry.session.upsert");
+    expect(await owner.room({ type: "session.join", sessionId: "s-fresh" }, "r2")).toEqual({ ok: true });
+
+    machine.send({ type: "uplink", data: { type: "uplink.session.removed", sessionId: "s-fresh" } });
+    const removed = await registryEvent<{ sessionId: string }>(owner, "registry.session.removed");
+    expect(removed.sessionId).toBe("s-fresh");
+    expect(await owner.room({ type: "session.join", sessionId: "s-fresh" }, "r3")).toEqual({ ok: false });
+  }, 60_000);
+
+  /** A machine's uplink may not write into another machine's registry. */
+  it("drops an uplink session that claims another machine", async () => {
+    const machine = await connect("machine", MACHINE);
+    const viewer = await connect("user", WORKSPACE_VIEWER);
+    await registryEvent(viewer, "registry.user.online"); // its own arrival
+
+    machine.send({
+      type: "uplink",
+      data: { type: "uplink.session.upsert", session: session("s-planted", WORKSPACE_MACHINE) },
+    });
+    machine.send({ type: "uplink", data: { type: "uplink.session.removed", sessionId: WORKSPACE_SESSION } });
+    await settle();
+    expect(viewer.received.filter((message) => message.type === "registry")).toEqual([]);
+    // The planted row is the assertion that matters, and it is a *join* rather than an event: an
+    // upsert is announced to the uplink's own machine rooms, so a relay that wrote the row without
+    // checking would emit nothing this viewer could see — and would still have put a session on
+    // m-2 that this viewer is then authorized to attach to.
+    expect(await viewer.room({ type: "session.join", sessionId: "s-planted" }, "r1")).toEqual({ ok: false });
+    // ...and the session it tried to remove is still there.
+    expect(await viewer.room({ type: "session.join", sessionId: WORKSPACE_SESSION }, "r2")).toEqual({ ok: true });
+  }, 60_000);
+
+  /**
+   * F1: a state dir copied onto a second host gives both hosts one identity, and the relay is the
+   * only place the two writers can be ordered.
+   *
+   * Two things are asserted and both are load-bearing: the superseded uplink is told *why* before
+   * it is closed, so its daemon can stop retrying rather than reconnect into a loop; and the hello
+   * it presented is dropped **whole**, because a writer that lost the lease is describing the
+   * sessions the other host is now running.
+   */
+  it("fences a superseded uplink and refuses to let it repopulate the registry", async () => {
+    const owner = await connect("user", OWNER);
+    const first = await connect("machine", MACHINE);
+    first.send({ type: "uplink", data: { type: "uplink.hello", sessions: [], fenceEpoch: 1, writerId: "w-a" } });
+    await registryEvent(owner, "registry.machine.online");
+
+    const second = await connect("machine", MACHINE);
+    second.send({ type: "uplink", data: { type: "uplink.hello", sessions: [], fenceEpoch: 2, writerId: "w-b" } });
+
+    const fenced = (await first.next<MachineFencedEvent>("fenced")).data;
+    expect(fenced).toEqual({ type: "machine.fenced", machineId: MACHINE, reason: "identity-fenced", fenceEpoch: 2 });
+    await first.closed;
+
+    // The loser reconnects with the epoch it still believes in, and brings its sessions.
+    const loser = await connect("machine", MACHINE);
+    loser.send({
+      type: "uplink",
+      data: { type: "uplink.hello", sessions: [session("s-from-the-loser")], fenceEpoch: 1, writerId: "w-a" },
+    });
+    await loser.next("fenced");
+    await loser.closed;
+
+    expect(await owner.room({ type: "session.join", sessionId: "s-from-the-loser" }, "r1")).toEqual({ ok: false });
+  }, 60_000);
+
+  /** A daemon with no lease at all — an older one, or one with no counter file — is still served. */
+  it("serves an uplink that presents no lease", async () => {
+    const owner = await connect("user", OWNER);
+    const machine = await connect("machine", MACHINE);
+    machine.send({ type: "uplink", data: { type: "uplink.hello", sessions: [session("s-no-lease")] } });
+
+    const upsert = await registryEvent<{ session: RegistrySession }>(owner, "registry.session.upsert");
+    expect(upsert.session.sessionId).toBe("s-no-lease");
+    await settle();
+    expect(machine.received.filter((message) => message.type === "fenced")).toEqual([]);
+  }, 60_000);
+
+  /**
+   * Presence, in the merge the 0c spec defines: the relay counts its own attachments as `verified`
+   * and merges the daemon's local snapshot in as `verified: false`.
+   */
+  it("merges the daemon's viewers with the relay's own, and retires a departing one", async () => {
+    const machine = await connect("machine", MACHINE);
+    machine.send({
+      type: "uplink",
+      data: { type: "uplink.presence", sessionId: SESSION, viewers: [{ userId: "u-local", name: "At the keyboard" }] },
+    });
+    const local = (await machine.next<PresenceEvent>("presence")).data;
+    expect(local.viewers).toEqual([{ userId: "u-local", name: "At the keyboard", verified: false }]);
+
+    const owner = await connect("user", OWNER);
+    expect(await owner.room({ type: "session.join", sessionId: SESSION }, "r1")).toEqual({ ok: true });
+
+    const merged = (await owner.next<PresenceEvent>("presence")).data;
+    expect(merged.sessionId).toBe(SESSION);
+    expect(merged.viewers).toEqual([
+      { userId: "u-local", name: "At the keyboard", verified: false },
+      // The display name from the identity store, not the id — a presence list is read by a person.
+      { userId: OWNER, name: "The Owner", verified: true },
+    ]);
+    // The machine hears the same list: `presence` is addressed to the session room *and* the uplink.
+    expect((await machine.next<PresenceEvent>("presence")).data.viewers).toHaveLength(2);
+
+    // Leaving retires the relay viewer and tells the machine, which is the only party that can
+    // close its own `relay:<machineId>:<userId>` attachment.
+    expect(await owner.room({ type: "session.leave", sessionId: SESSION }, "r2")).toEqual({ ok: true });
+    const left = (await machine.next<RelayViewerLeft>("viewer.left")).data;
+    expect(left).toEqual({ type: "relay.viewer.left", machineId: MACHINE, sessionId: SESSION, userId: OWNER });
+  }, 60_000);
+
+  /**
+   * A user's own online/offline transition reaches themselves and the workspaces they belong to —
+   * and not the sharees of their machines.
+   */
+  it("announces a user online to their own workspaces and nobody else's", async () => {
+    const watcher = await connect("user", WORKSPACE_VIEWER);
+    expect(await registryEvent<{ userId: string }>(watcher, "registry.user.online")).toEqual({
+      type: "registry.user.online", userId: WORKSPACE_VIEWER,
+    });
+
+    // OWNER is in no workspace, so the workspace viewer must not hear about them at all.
+    const owner = await connect("user", OWNER);
+    await settle();
+    expect(watcher.received.filter((message) => message.type === "registry")).toEqual([]);
+    owner.close();
+    await settle();
+    expect(watcher.received.filter((message) => message.type === "registry")).toEqual([]);
+  }, 60_000);
+
+  /** The machine's departure is announced to the same audience its arrival was. */
+  it("announces a machine offline when its last uplink goes", async () => {
+    const owner = await connect("user", OWNER);
+    const machine = await connect("machine", MACHINE);
+    await registryEvent(owner, "registry.machine.online");
+
+    const second = await connect("machine", MACHINE);
+    machine.close();
+    await settle();
+    // Still one uplink left: reporting offline here would blink the machine on every reconnect.
+    expect(owner.received.filter((message) => message.type === "registry")).toEqual([]);
+
+    second.close();
+    expect(await registryEvent<{ machineId: string }>(owner, "registry.machine.offline")).toEqual({
+      type: "registry.machine.offline", machineId: MACHINE,
+    });
+  }, 60_000);
+
+  /**
+   * `uplink.key.grant` is refused rather than quietly accepted.
+   *
+   * `KeyGrant` is not in the registry half of the ownership split, so storing it here would be a
+   * second writer on a table this service does not own. What a client can observe is that nothing
+   * is emitted and the connection survives; the operator gets the warning the handler logs, which
+   * is asserted here because a *silent* drop is the failure mode worth fencing — a grantee unable
+   * to decrypt an archive with nothing anywhere to say why.
+   */
+  it("refuses a key grant out loud and keeps serving the uplink", async () => {
+    const owner = await connect("user", OWNER);
+    const machine = await connect("machine", MACHINE);
+    await registryEvent(owner, "registry.machine.online");
+
+    machine.send({
+      type: "uplink",
+      data: {
+        type: "uplink.key.grant",
+        grant: {
+          machineId: MACHINE, scope: "machine", granteeUserId: OWNER,
+          boxedKey: "k", nonce: "n", senderPublicKey: "p",
+        },
+      },
+    });
+    await settle();
+    expect(owner.received.filter((message) => message.type === "key.grant")).toEqual([]);
+    expect(relay.log()).toContain("refusing an uplink key grant");
+
+    machine.send({ type: "uplink", data: { type: "uplink.session.upsert", session: session("s-after-grant") } });
+    expect((await registryEvent<{ session: RegistrySession }>(owner, "registry.session.upsert")).session.sessionId)
+      .toBe("s-after-grant");
+  }, 60_000);
+
+  /**
+   * `/health`, with the posture `health.ts` argues for: 200 whatever the dependencies are doing,
+   * and a body that is an allowlist of fixed tokens.
+   *
+   * The relay this block starts has a fixture store and no database, so `postgres` is `disabled` —
+   * a fact about the deployment rather than a failure — and `outbox` is omitted entirely because no
+   * revocation watcher is running.
+   */
+  it("answers /health with an allowlist and nothing else", async () => {
+    const response = await fetch(`${relay.origin}/health`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ status: "ok", checks: { postgres: "disabled", redis: "disabled" } });
+
+    // And still exactly two routes.
+    expect((await fetch(`${relay.origin}/`)).status).toBe(404);
+    expect((await fetch(`${relay.origin}/machines`)).status).toBe(404);
+  }, 60_000);
 });
 
 /**
