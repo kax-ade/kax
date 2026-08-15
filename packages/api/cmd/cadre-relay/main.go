@@ -190,6 +190,18 @@ func run(logger *log.Logger) error {
 	// The publisher, the subscriber and the shared-state heartbeat. A no-op on a single-node relay.
 	go server.RunCluster(ctx)
 
+	// F1's cross-node half. Runs on every deployment, single-node included -- see
+	// internal/relay/fenceguard.go for why a guard that only runs in the rarer configuration is a
+	// guard nobody exercises.
+	fence, err := relay.NewFenceGuard(relay.FenceConfig{
+		Server: server,
+		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+	})
+	if err != nil {
+		return err
+	}
+	go fence.Run(ctx)
+
 	// The watcher is primed before anything is served, which is what lets it start at the head
 	// of the outbox rather than replaying it: an event that settled before this point cannot
 	// describe a socket this process holds, because it held none. See

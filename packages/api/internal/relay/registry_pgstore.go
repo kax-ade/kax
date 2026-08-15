@@ -322,6 +322,58 @@ func bumpFenceConflict(ctx context.Context, tx *sql.Tx, machineID string, now ti
 }
 
 // scanFence reads the five fence columns, in the one order fenceColumns names.
+// ReadMachineFences reads several leases in one statement.
+//
+// `= ANY($1)` over a `text[]` rather than a generated `IN (...)` list, so the statement text is the
+// same however many machines this node holds and Postgres plans it once. `pq.Array` is not
+// available here -- pgx's stdlib driver takes a `[]string` for a `text[]` parameter directly -- and
+// the ids are still parameters rather than interpolation, which is what keeps a machine id chosen
+// by a peer out of the SQL.
+//
+// A machine with no row is simply absent from the map: the fence row is created lazily by the first
+// claim, so "no row" means "nothing has ever claimed this lease", which is not the same as an epoch
+// of zero and must not be reported as one.
+func (s *PostgresRegistryStore) ReadMachineFences(ctx context.Context, machineIDs []string) (map[string]MachineFence, error) {
+	fences := make(map[string]MachineFence, len(machineIDs))
+	if len(machineIDs) == 0 {
+		return fences, nil
+	}
+	rows, err := s.writer.query(ctx,
+		`SELECT "machineId", `+fenceColumns+`
+		   FROM public."MachineFence"
+		  WHERE "machineId" = ANY($1)`, machineIDs)
+	if err != nil {
+		return nil, fmt.Errorf("relay: reading %d machine writer leases: %w", len(machineIDs), err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	for rows.Next() {
+		var machineID string
+		var writerID sql.NullString
+		var claimedAt, conflictAt sql.NullTime
+		fence := MachineFence{}
+		if err := rows.Scan(&machineID, &fence.FenceEpoch, &writerID, &claimedAt,
+			&fence.ConflictCount, &conflictAt); err != nil {
+			return nil, fmt.Errorf("relay: reading %d machine writer leases: %w", len(machineIDs), err)
+		}
+		fence.MachineID = machineID
+		if writerID.Valid {
+			fence.WriterID = pointer(writerID.String)
+		}
+		if claimedAt.Valid {
+			fence.ClaimedAt = pointer(claimedAt.Time)
+		}
+		if conflictAt.Valid {
+			fence.ConflictAt = pointer(conflictAt.Time)
+		}
+		fences[machineID] = fence
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: reading %d machine writer leases: %w", len(machineIDs), err)
+	}
+	return fences, nil
+}
+
 func scanFence(machineID string, row *sql.Row) (MachineFence, error) {
 	fence := MachineFence{MachineID: machineID}
 	var writerID sql.NullString

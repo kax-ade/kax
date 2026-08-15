@@ -101,6 +101,19 @@ type Conn struct {
 	// claimed is set by whichever terminal path took ownership of this connection's teardown.
 	// See claimTerminal.
 	claimed atomic.Bool
+	// lease is the F1 writer lease this uplink presented, and nil until an `uplink.hello` claims
+	// one -- which is most connections, since only a machine principal can claim and a hello may
+	// legitimately omit the claim.
+	//
+	// An atomic pointer rather than a plain field because it is written by this connection's own
+	// read loop and read by FenceGuard's sweep goroutine. Written once in practice: a daemon
+	// presents one lease per process, and a re-presented claim writes the same pair.
+	//
+	// It lives here rather than in a map on the machine registry so that there is exactly one
+	// lifetime to reason about -- the connection's. A parallel map would need removing on every
+	// teardown path, and a leaked entry would be a claim compared against a socket that no longer
+	// exists.
+	lease atomic.Pointer[FenceClaim]
 }
 
 func newConn(id string, socket *websocket.Conn, hub *Hub) *Conn {

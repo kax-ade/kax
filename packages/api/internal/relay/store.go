@@ -136,6 +136,19 @@ type RegistryStore interface {
 	// RecordMachineFenceConflict increments the operator-visible conflict counter without
 	// touching the lease. Returns nil, nil for a machine id that names no machine.
 	RecordMachineFenceConflict(ctx context.Context, machineID string, now time.Time) (*MachineFence, error)
+	// ReadMachineFences reads the current lease of several machines at once, keyed by machine id,
+	// with no entry for a machine that has no fence row.
+	//
+	// A **read** on the write side, and it belongs here rather than on Store for the reason
+	// dbhandles.go gives: `public."MachineFence"` is a registry table, and putting a read of it on
+	// the read-only lattice handle would spread one table's access across two pools with two
+	// privilege sets. It is also the same handle that wrote the row, so a claim committed through
+	// this process is visible to the sweep that checks it without waiting for replication.
+	//
+	// Batched because its only caller is FenceGuard.Sweep, which asks about every machine this node
+	// holds an uplink for on a timer: one query per sweep rather than one per machine is the
+	// difference between a fixed cost and a cost that scales with the fleet.
+	ReadMachineFences(ctx context.Context, machineIDs []string) (map[string]MachineFence, error)
 	// UpsertKeyGrant writes one boxed scope key for one grantee.
 	//
 	// Keyed on the **whole** composite primary key, `keyId` included. A rotation therefore adds a
