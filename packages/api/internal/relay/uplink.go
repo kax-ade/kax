@@ -215,6 +215,114 @@ type UplinkMessage struct {
 	SessionID string
 	// Presence.
 	Viewers []PresenceViewer
+	// KeyGrant.
+	Grant KeyGrant
+}
+
+// KeyGrant is `packages/protocol/src/relay.ts`'s `KeyGrant`: one symmetric scope key, boxed from a
+// machine to a grantee user.
+//
+// The relay never opens it. `boxedKey`, `nonce` and `senderPublicKey` are opaque strings it stores
+// and hands on, which is the whole of what a zero-knowledge relay may do with key material.
+type KeyGrant struct {
+	// Scope is `machine` or `session`, the same two-value `FrameScope` a frame carries.
+	Scope     string `json:"scope"`
+	MachineID string `json:"machineId"`
+	// SessionID is present iff scope is `session`. A pointer because the schema makes it optional
+	// and the column defaults to `""`: absent and `""` are the same row, and must stay the same
+	// row, or a rotation would write a second grant nothing looks for.
+	SessionID     *string `json:"sessionId,omitempty"`
+	GranteeUserID string  `json:"granteeUserId"`
+	BoxedKey      string  `json:"boxedKey"`
+	Nonce         string  `json:"nonce"`
+	SenderPubKey  string  `json:"senderPublicKey"`
+	// KeyID is the archive key epoch, and it is **part of the row's identity**, not an attribute of
+	// it: `KeyGrant`'s composite primary key includes it, so a rotation *adds* a grant beside the
+	// old one. Collapsing that -- keying the upsert without it, or defaulting a rotation onto epoch
+	// 0 -- silently revokes the grantee's ability to read every chunk written before the rotation,
+	// with nothing anywhere to say so.
+	//
+	// Optional on the wire, because a daemon older than per-epoch grants omits it, and such a grant
+	// is epoch 0. Absent and `0` are therefore the same row, like `sessionId`.
+	KeyID *int `json:"keyId,omitempty"`
+}
+
+// Session is the `sessionId` this grant names, as the column stores it: `""` for a machine-scoped
+// grant. One spelling, so the write and the primary key cannot disagree.
+func (g KeyGrant) Session() string {
+	if g.SessionID == nil {
+		return ""
+	}
+	return *g.SessionID
+}
+
+// Epoch is the archive key epoch this grant belongs to, defaulted to 0 for a daemon that predates
+// them.
+func (g KeyGrant) Epoch() int {
+	if g.KeyID == nil {
+		return 0
+	}
+	return *g.KeyID
+}
+
+// DecodeKeyGrant reads `KeyGrant`.
+//
+// Same rules as every other payload here: exact member names, the schema's minimum lengths, and a
+// refusal rather than a default for anything malformed. A grant is the one message on this seam
+// whose failure is silent on every client -- a grantee that never receives it simply cannot read an
+// archive -- so nothing here is repaired on the way through.
+func DecodeKeyGrant(raw json.RawMessage) (KeyGrant, error) {
+	members, err := objectMembers(raw)
+	if err != nil {
+		return KeyGrant{}, err
+	}
+	scope, ok := requiredString(members, "scope", 1)
+	if !ok || (scope != "machine" && scope != "session") {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	machineID, ok := requiredString(members, "machineId", 1)
+	if !ok {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	granteeUserID, ok := requiredString(members, "granteeUserId", 1)
+	if !ok {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	boxedKey, ok := requiredString(members, "boxedKey", 1)
+	if !ok {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	nonce, ok := requiredString(members, "nonce", 1)
+	if !ok {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	senderPublicKey, ok := requiredString(members, "senderPublicKey", 1)
+	if !ok {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	sessionID, ok := optionalString(members, "sessionId", 1)
+	if !ok {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	// `z.number().int().nonnegative().optional()`, bounded here so a corrupt epoch is refused at
+	// the edge rather than failing an INSERT against an `integer` column.
+	keyID, ok := optionalNonNegativeInt(members, "keyId")
+	if !ok || (keyID != nil && *keyID > 2147483647) {
+		return KeyGrant{}, ErrMalformedPayload
+	}
+	// The schema does *not* refine "sessionId is required when scope=session" -- unlike `RelayFrame`,
+	// which does -- so a session-scoped grant with no session id is accepted there and is accepted
+	// here. It lands on the `""` row, which is what the TypeScript store writes for it too.
+	return KeyGrant{
+		Scope: scope, MachineID: machineID, SessionID: sessionID, GranteeUserID: granteeUserID,
+		BoxedKey: boxedKey, Nonce: nonce, SenderPubKey: senderPublicKey, KeyID: keyID,
+	}, nil
+}
+
+// keyGrantEvent is the `key.grant` event, as `live-core.ts` emits it to the grantee.
+type keyGrantEvent struct {
+	Type  string   `json:"type"`
+	Grant KeyGrant `json:"grant"`
 }
 
 // DecodeUplinkMessage parses one `uplink` payload.
@@ -259,11 +367,11 @@ func DecodeUplinkMessage(data json.RawMessage) (UplinkMessage, error) {
 		}
 		return UplinkMessage{Kind: UplinkPresenceKind, SessionID: sessionID, Viewers: viewers}, nil
 	case UplinkKeyGrantKind:
-		// Parsed as far as its discriminant and then refused, which is the fail-closed answer the
-		// package doc promises: `upsertKeyGrant` writes a table §10.1 does not hand this service,
-		// and a grant that looked accepted and was not would leave a grantee unable to decrypt an
-		// archive with nothing in any log to say why.
-		return UplinkMessage{Kind: UplinkKeyGrantKind}, nil
+		grant, err := DecodeKeyGrant(members["grant"])
+		if err != nil {
+			return UplinkMessage{}, err
+		}
+		return UplinkMessage{Kind: UplinkKeyGrantKind, Grant: grant}, nil
 	default:
 		return UplinkMessage{}, ErrMalformedPayload
 	}

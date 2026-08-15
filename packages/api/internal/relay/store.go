@@ -87,8 +87,16 @@ type Store interface {
 //
 // # Exactly which tables this may touch
 //
-// `public."Session"` and `public."MachineFence"`. That is the registry half of §10.1's split -- the
-// half that stays with the relay -- and nothing else in this service writes anything.
+// `public."Session"`, `public."MachineFence"` and `public."KeyGrant"`. That is the registry half of
+// §10.1's split -- the half that stays with the relay -- and nothing else in this service writes
+// anything.
+//
+// `KeyGrant` is the newest of the three and the one worth justifying, because it was previously
+// refused here. It is relay-owned by every test §10.1 applies: `cadre-api` has no route that reads
+// or writes it, the identity transfer does not name it, and its only writers are this relay's
+// uplink handler and the TypeScript relay's `POST /machines/:id/key-grants`. What refusing it cost
+// was concrete and silent -- a grantee left unable to decrypt an archive, with a log line on the
+// server as the only trace.
 //
 // # What is deliberately absent
 //
@@ -100,9 +108,6 @@ type Store interface {
 // moves the liveness columns out of `Machine`. A client sees a stale `lastSeenAt` on a machine
 // whose only uplink is to the Go relay; it does not see a wrong `online`, which is the field that
 // answers the question anyone is asking.
-//
-// `upsertKeyGrant` is absent too, and that one is a scope line rather than an ownership line: see
-// the package doc.
 type RegistryStore interface {
 	// UpsertSession writes one session row, and reports whether it wrote.
 	//
@@ -131,4 +136,15 @@ type RegistryStore interface {
 	// RecordMachineFenceConflict increments the operator-visible conflict counter without
 	// touching the lease. Returns nil, nil for a machine id that names no machine.
 	RecordMachineFenceConflict(ctx context.Context, machineID string, now time.Time) (*MachineFence, error)
+	// UpsertKeyGrant writes one boxed scope key for one grantee.
+	//
+	// Keyed on the **whole** composite primary key, `keyId` included. A rotation therefore adds a
+	// row rather than replacing one, which is the property the grantee's access to older archive
+	// chunks rests on: `listKeyGrants` hands back every epoch, and a store that overwrote would
+	// leave them holding only the newest key and unable to open anything written before it.
+	//
+	// The caller has already checked that the grant's `machineId` is the uplink's own. Nothing here
+	// re-checks it, and nothing here checks the *grantee*: a machine boxing its own scope key for
+	// whoever it likes is the machine's prerogative, and it is what the TypeScript relay does.
+	UpsertKeyGrant(ctx context.Context, grant KeyGrant) error
 }

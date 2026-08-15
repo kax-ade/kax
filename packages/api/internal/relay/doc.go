@@ -18,11 +18,6 @@
 // This is not the whole of the TypeScript relay. A caller that asks for anything below gets the
 // stated answer, and every one of these is a *fail-closed* answer rather than a silent success:
 //
-//   - **`uplink.key.grant`.** Recognised and **refused with a warning**, not ignored.
-//     `upsertKeyGrant` writes `public."KeyGrant"`, which is not in the registry half §10.1 leaves
-//     with the relay, so accepting it here would be a second writer on a table this service does
-//     not own -- and a grant that looked accepted and was not leaves a grantee unable to decrypt
-//     an archive with nothing anywhere to say why.
 //   - **The archive control plane, and every REST route.** This binary serves `/relay/v1` and
 //     `/health`. Nothing else.
 //   - **The REST-side bridges.** `share`, `session.fork`, `session.rotate-key` and `org` are
@@ -42,7 +37,16 @@
 //     path deliberately does not reach it.
 //   - **Backpressure beyond a bounded per-connection queue.** See Conn.
 //
-// Three things that *were* on this list are no longer. §4.3's revocation went first: revocation.go
+// `uplink.key.grant` used to head this list and no longer belongs on it. `public."KeyGrant"` is
+// relay-owned by every test §10.1 applies -- `cadre-api` neither reads nor writes it, and the
+// identity transfer does not name it -- so it joins `Session` and `MachineFence` on the registry
+// side of the split. What refusing it cost was a grantee unable to decrypt an archive with nothing
+// on any client to say why; what it now takes is the ownership check the reparenting escalation
+// (#101) produced, applied to a third payload that names its own subject. The *archive plane* it
+// belongs to is still absent: this relay stores and forwards the grant and serves none of the
+// routes that read chunks.
+//
+// Three more things that *were* on this list are no longer. §4.3's revocation went first: revocation.go
 // drops the live sockets a bump invalidated, and the token half is auth.LifecycleFloor read
 // straight from `authorization_epoch`. The registry followed: `uplink.hello` (including F1's fence
 // claim), `uplink.session.upsert`, `uplink.session.removed` and `uplink.presence` are all served,

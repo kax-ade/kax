@@ -340,3 +340,41 @@ func scanFence(machineID string, row *sql.Row) (MachineFence, error) {
 	}
 	return fence, nil
 }
+
+// UpsertKeyGrant writes one boxed scope key.
+//
+// # The conflict target is the whole primary key, and that is the point
+//
+// `KeyGrant`'s identity is `(machineId, scope, sessionId, granteeUserId, granteeDeviceId, keyId)`.
+// `keyId` is the archive key epoch, so a rotation produces a grant with a *different* identity and
+// this INSERT adds it beside the old one rather than replacing it. That is what keeps a grantee
+// able to open chunks written before the rotation: `listKeyGrants` returns every epoch it holds,
+// and an upsert that dropped `keyId` from the target would leave exactly one grant per (scope,
+// session, grantee) and revoke the rest without a word.
+//
+// `granteeDeviceId` is written as `”` and never anything else, matching `store-prisma.ts`: the
+// column exists for a per-device grant nothing issues yet, and it is part of the key, so a value
+// invented here would put the row somewhere no reader looks. Same for an absent `sessionId` and an
+// absent `keyId`, which are `”` and `0` -- the column defaults, spelled by KeyGrant.Session and
+// KeyGrant.Epoch so the INSERT and the ON CONFLICT cannot disagree about them.
+func (s *PostgresRegistryStore) UpsertKeyGrant(ctx context.Context, grant KeyGrant) error {
+	_, err := s.writer.exec(ctx,
+		`INSERT INTO public."KeyGrant"
+		   ("machineId", "scope", "sessionId", "granteeUserId", "granteeDeviceId", "keyId",
+		    "boxedKey", "nonce", "senderPublicKey")
+		 VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8)
+		 ON CONFLICT ("machineId", "scope", "sessionId", "granteeUserId", "granteeDeviceId", "keyId")
+		 DO UPDATE SET
+		   "boxedKey" = EXCLUDED."boxedKey",
+		   "nonce" = EXCLUDED."nonce",
+		   "senderPublicKey" = EXCLUDED."senderPublicKey"`,
+		grant.MachineID, grant.Scope, grant.Session(), grant.GranteeUserID, grant.Epoch(),
+		grant.BoxedKey, grant.Nonce, grant.SenderPubKey,
+	)
+	if err != nil {
+		// The machine id is safe to name; nothing else here is. `boxedKey` and `nonce` are key
+		// material and `granteeUserId` is a person, so neither goes into an error a caller logs.
+		return fmt.Errorf("relay: writing a key grant for machine %q: %w", grant.MachineID, err)
+	}
+	return nil
+}
