@@ -1,0 +1,58 @@
+# `cadre-transport` — the **local** daemon<->client WebSocket transport, ported from
+# `packages/transport/src/{server,client,frame,binary-frame,session-transport,host}.ts`.
+#
+# Scope is the loopback link only. `relay-client.ts` (socket.io), `multi-machine.ts` and
+# `webrtc/` are separate crates and are deliberately not stubbed here: a stub of a transport
+# whose semantics have not been read is a place for a wrong assumption to be committed.
+#
+# Notably **absent** from the dependency list:
+#
+# - `socket.io` anything. The local transport is plain `ws`; `tokio-tungstenite` is the whole
+#   of it. The relay's socket.io framing is a different wire format and a different crate.
+# - `tokio-util`. `stop()` waits for in-flight connections with an `mpsc` whose receiver
+#   returns `None` once every task has dropped its sender clone — the same guarantee
+#   `TaskTracker` gives, for no dependency.
+# - `regex`. `base64Decode`'s `^[A-Za-z0-9+/]*={0,2}$` is a five-line hand check
+#   (`base64_shape_is_canonical`); a regex engine to run one anchored character class would be
+#   the largest dependency in the crate.
+# - `url`. `connect_async` takes the URL string; nothing here inspects or rewrites it.
+[package]
+name = "cadre-transport"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "CADRE's local daemon<->client WebSocket transport: JSON frames, the CDR1 binary frame, and the loopback server/client."
+
+[dependencies]
+cadre-protocol = { path = "../cadre-protocol" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+# `SinkExt`/`StreamExt` over the split WebSocket, and `select` in the connection driver.
+futures = { workspace = true }
+base64 = { workspace = true }
+
+# Pinned here rather than in `[workspace.dependencies]`, following the precedent
+# `cadre-protocol` set for `jsonschema`: no other crate in this workspace speaks WebSocket
+# yet, and a shared pin would advertise a shared dependency that does not exist. When the
+# daemon crate lands and needs the same major, it moves up then — with two callers to keep in
+# step, which is the condition the central pin exists for.
+#
+# `default-features` is the default set (`connect` + `handshake`) and no TLS: this transport
+# binds and dials **loopback `ws://` only** (`server.ts:68` binds 127.0.0.1). Linking rustls or
+# native-tls for a link that never leaves the machine would be footprint spent on a scheme this
+# crate refuses to speak. `wss://` belongs to the relay client.
+tokio-tungstenite = "0.30"
+# Already in the tree via tungstenite's `Message::Binary(Bytes)`. Named explicitly because the
+# binary-frame decoder's payload is a **slice of the received buffer** rather than a copy —
+# `bytes.subarray(headerEnd)` in `binary-frame.ts:97` copies nothing, and a 10 MiB payload is
+# exactly the case where quietly copying it would be a regression the type system hides.
+bytes = "1"
+
+[dev-dependencies]
+# `test-util` is not in tokio's `full`: it is what lets the auth-deadline test advance the clock
+# two seconds without waiting two seconds.
+tokio = { workspace = true, features = ["test-util"] }
