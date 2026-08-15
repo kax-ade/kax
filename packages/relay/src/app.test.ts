@@ -886,8 +886,107 @@ describe("relay app", () => {
       },
     });
 
-    expect(res.statusCode).toBe(403);
+    expect(res.statusCode).toBe(401);
     expect(await store.listKeyGrants(machine.id, stranger.id)).toEqual([]);
+  });
+
+  /**
+   * Issue #104 item 4 / authorization matrix §C-1. `/machines/:id/sessions` and
+   * `/machines/:id/keys` do **not** share a ladder, and a comment on the first used to claim they
+   * did. The difference is deliberate — a key grant is addressed to a *person*, so only that
+   * person's own relationship to the machine can produce it, while a session id is not — but a
+   * port written from the comment would unify them and either leak grants to workspace members or
+   * hide sessions from them. This test is what makes the difference a decision instead of a
+   * comment nobody can check.
+   */
+  it("admits a workspace admin to a machine's sessions and refuses them its key grants", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const owner = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: owner.id });
+    const machine = await store.createMachine("pk-ladder", "box", owner.id, workspace.id);
+    const managerKp = nacl.sign.keyPair();
+    const manager = await store.createUser(b64(managerKp.publicKey), "Manager");
+    await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: manager.id, role: "admin" });
+    const managerToken = await authenticate(app, managerKp);
+
+    // Neither the machine's owner nor an explicit sharee — only a manager of its workspace.
+    const sessions = await app.inject({
+      method: "GET", url: `/machines/${machine.id}/sessions`,
+      headers: { authorization: `Bearer ${managerToken}` },
+    });
+    expect(sessions.statusCode).toBe(200);
+
+    const keys = await app.inject({
+      method: "GET", url: `/machines/${machine.id}/keys`,
+      headers: { authorization: `Bearer ${managerToken}` },
+    });
+    expect(keys.statusCode).toBe(401);
+  });
+
+  /**
+   * Issue #104 item 2 / authorization matrix §C-2. This route used to answer **404** for an unknown
+   * machine and **403** for the three refusals below, which made it a machine-enumeration oracle:
+   * with one valid user token a caller could probe ids, learn which exist, and learn which have a
+   * workspace attached. Every sibling `/machines/:id/*` route answers a uniform 401 precisely so
+   * that cannot happen.
+   *
+   * The property is that the answers are *indistinguishable*, not that the number is 401 — hence
+   * one assertion over all of them, on the raw body rather than the parsed one, rather than four
+   * separate status checks. The first three share a caller, which is what makes them an
+   * enumeration surface; the fourth is the remaining refusal branch, included so no branch can
+   * grow a distinguishing body unnoticed.
+   *
+   * What this cannot cover is timing: the branches do different amounts of database work before
+   * refusing, as every route in this relay does. The status oracle was a single-request signal;
+   * closing the timing one would mean constant-time authorization, which is a different
+   * commitment and is not what issue #104 asked for.
+   */
+  it("answers key grant refusals so an unknown machine cannot be told from an unauthorised one", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const workspace = await store.createWorkspace({ name: "Core", ownerUserId: admin.id });
+    const inWorkspace = await store.createMachine("pk-oracle-ws", "box", admin.id, workspace.id);
+    const unattached = await store.createMachine("pk-oracle-free", "box", admin.id);
+    const strangerKp = nacl.sign.keyPair();
+    const stranger = await store.createUser(b64(strangerKp.publicKey), "Stranger");
+    const strangerToken = await authenticate(app, strangerKp);
+    const insiderKp = nacl.sign.keyPair();
+    const insider = await store.createUser(b64(insiderKp.publicKey), "Insider");
+    await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: insider.id, role: "member" });
+    const insiderToken = await authenticate(app, insiderKp);
+    const grantFor = (machineId: string, granteeUserId: string) => ({
+      scope: "session" as const, machineId, sessionId: "session-1",
+      granteeUserId, boxedKey: "boxed", nonce: "nonce", senderPublicKey: "sender",
+    });
+    const unknownId = randomUUID();
+
+    const refusals = await Promise.all([
+      // a machine id that does not exist...
+      app.inject({
+        method: "POST", url: `/machines/${unknownId}/key-grants`,
+        headers: { authorization: `Bearer ${strangerToken}` }, payload: grantFor(unknownId, stranger.id),
+      }),
+      // ...one that exists but has no workspace...
+      app.inject({
+        method: "POST", url: `/machines/${unattached.id}/key-grants`,
+        headers: { authorization: `Bearer ${strangerToken}` }, payload: grantFor(unattached.id, stranger.id),
+      }),
+      // ...one that exists, has a workspace, and the caller is not in it...
+      app.inject({
+        method: "POST", url: `/machines/${inWorkspace.id}/key-grants`,
+        headers: { authorization: `Bearer ${strangerToken}` }, payload: grantFor(inWorkspace.id, stranger.id),
+      }),
+      // ...and the fourth branch: a member of the workspace posting for somebody else.
+      app.inject({
+        method: "POST", url: `/machines/${inWorkspace.id}/key-grants`,
+        headers: { authorization: `Bearer ${insiderToken}` }, payload: grantFor(inWorkspace.id, stranger.id),
+      }),
+    ]);
+
+    expect(refusals.map((res) => res.statusCode)).toEqual([401, 401, 401, 401]);
+    expect(refusals.map((res) => res.body)).toEqual(Array(4).fill('{"error":"unauthorized"}'));
+    expect(new Set(refusals.map((res) => res.headers["content-type"]))).toHaveProperty("size", 1);
+    expect(await store.listKeyGrants(inWorkspace.id, stranger.id)).toEqual([]);
   });
 
   it("rejects key grant posts for a different grantee unless the caller is admin", async () => {
@@ -917,7 +1016,7 @@ describe("relay app", () => {
       payload: grant,
     });
 
-    expect(memberRes.statusCode).toBe(403);
+    expect(memberRes.statusCode).toBe(401);
     expect(await store.listKeyGrants(machine.id, other.id)).toEqual([]);
 
     const adminRes = await app.inject({

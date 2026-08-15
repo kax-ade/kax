@@ -154,6 +154,89 @@ describe("org routes", () => {
     expect(create.json()).toEqual({ error: "machine not in this workspace" });
   });
 
+  /**
+   * Issue #104 item 5 / authorization matrix §C-5. Creating a checkout takes project `canWrite`
+   * **and** `canRead` on the machine **and** workspace containment; deleting one takes project
+   * `canWrite` alone. So the same caller can be refused the creation and allowed the deletion.
+   *
+   * The asymmetry is deliberate: a checkout is the project's bookkeeping about where its code
+   * sits, so removing a stale row is a project act, while pointing the project at a host is a claim
+   * about that host. Pinned rather than merely commented, because it is exactly the asymmetry a
+   * rewrite tidies up in whichever direction it notices first. Both dropped checks get a case,
+   * since a `DELETE` that grew only one of them back would otherwise pass.
+   */
+  it("deletes a checkout whose machine is no longer in the project's workspace", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const elsewhere = await createWorkspace(app, owner.token, "Elsewhere");
+    const projectId = await createProject(app, owner.token, workspaceId);
+    const machine = await deps.store.createMachine("pk-org-moved", "dev-box", owner.userId, workspaceId);
+    const checkout = await deps.store.createCheckout({ projectId, machineId: machine.id, path: "/repo/app" });
+    // The machine moves. The row is now unrecreatable — creation demands containment — and this is
+    // the ordinary way a checkout goes stale, so the project must still be able to drop it.
+    await deps.store.setMachineWorkspace(machine.id, elsewhere);
+
+    const recreate = await app.inject({
+      method: "POST",
+      url: `/projects/${projectId}/checkouts`,
+      headers: { authorization: `Bearer ${owner.token}` },
+      payload: { machineId: machine.id, path: "/repo/app" },
+    });
+    expect(recreate.statusCode).toBe(400);
+    expect(recreate.json()).toEqual({ error: "machine not in this workspace" });
+
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/checkouts/${checkout.id}`,
+      headers: { authorization: `Bearer ${owner.token}` },
+    });
+    expect(del.statusCode).toBe(200);
+    expect(await deps.store.findCheckout(checkout.id)).toBeNull();
+  });
+
+  /**
+   * The other dropped check, `canRead` on the machine. The caller is a project-member row with no
+   * workspace membership behind it: `effectiveRole({projectId})` answers from the project row and
+   * grants `canWrite`, while `effectiveRole({machineId})` finds no share, no ownership, and then no
+   * membership in the workspace the machine injects — so `canRead` is false.
+   *
+   * **A legacy fixture, not a state today's routes can reach.** `POST /projects/:id/members`
+   * refuses to create such a row since issue #102, and `DELETE /workspaces/:id/members/:userId`
+   * cascades into project memberships rather than orphaning them (pinned in
+   * `workspaces.routes.test.ts`), so it can only be inherited from before that fix or written
+   * directly — which the store still permits. It is used here because it is the smallest caller
+   * that isolates the machine-read check; the behaviour under test is the route's, not the row's.
+   */
+  it("lets a project writer delete a checkout on a machine they may not create one on", async () => {
+    const deps = makeDeps();
+    const app = await appFor(deps);
+    const owner = await loggedIn(app, "owner@test.co", "Owner");
+    const outsider = await loggedIn(app, "outsider@test.co", "Outsider");
+    const workspaceId = await createWorkspace(app, owner.token);
+    const projectId = await createProject(app, owner.token, workspaceId);
+    const machine = await deps.store.createMachine("pk-org-asym", "dev-box", owner.userId, workspaceId);
+    await deps.store.upsertProjectMember({ projectId, userId: outsider.userId, role: "member" });
+
+    const create = await app.inject({
+      method: "POST",
+      url: `/projects/${projectId}/checkouts`,
+      headers: { authorization: `Bearer ${outsider.token}` },
+      payload: { machineId: machine.id, path: "/repo/app" },
+    });
+    expect(create.statusCode).toBe(401); // creation asks about the machine...
+
+    const checkout = await deps.store.createCheckout({ projectId, machineId: machine.id, path: "/repo/other" });
+    const del = await app.inject({
+      method: "DELETE",
+      url: `/checkouts/${checkout.id}`,
+      headers: { authorization: `Bearer ${outsider.token}` },
+    });
+    expect(del.statusCode).toBe(200); // ...and deletion does not ask at all.
+    expect(await deps.store.findCheckout(checkout.id)).toBeNull();
+  });
+
   it("creates a checkout and emits checkout.created to all workspace members", async () => {
     const deps = makeDeps();
     const listener = vi.fn();
