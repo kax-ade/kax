@@ -22,8 +22,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/config"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
@@ -89,11 +93,6 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
-	// internal/identity is deliberately *not* constructed here. It has no route in front of it
-	// in this slice, and unlike tokens.NewIssuer below there is no policy for its constructor
-	// to validate at startup - so building one and discarding it would be a line that only
-	// looks like a check. It is wired when the first authenticated route lands.
-
 	// The generation the relay holds, logged so a cutover is auditable from the boot line of
 	// whichever service was running when it happened. Reading it at startup also proves the
 	// migration actually seeded it, rather than discovering that on a later write.
@@ -114,6 +113,27 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
+	// The verifier authenticates callers of the recovery routes. Its key set is *this* process's
+	// published JWKS rather than a fetch of it, so what this service serves at
+	// /.well-known/jwks.json and what it accepts cannot drift apart.
+	keys, err := auth.NewKeySet(signer.JWKS())
+	if err != nil {
+		return err
+	}
+	verifier, err := auth.NewVerifier(auth.VerifierConfig{
+		Keys:            keys,
+		Issuer:          cfg.Issuer,
+		UserAudience:    cfg.UserAudience,
+		MachineAudience: cfg.MachineAudience,
+		// §4.3's revocation floor, read straight from `authorization_epoch` rather than through
+		// the outbox the relay has to consume - this process owns the table, so it has no
+		// consumer lag to account for. On the read-only pool: checking a token must not write.
+		Floor: auth.NewLifecycleFloor(lifecycle.NewStore(cfg.DatabaseSchema), database.Reader),
+	})
+	if err != nil {
+		return err
+	}
+
 	httpServer := &http.Server{
 		Addr: cfg.Addr,
 		Handler: server.New(server.Config{
@@ -122,6 +142,14 @@ func run(logger *log.Logger) error {
 			// the reporter, so this route cannot be turned into a database amplifier by an
 			// anonymous caller.
 			Health: server.HealthProbes{Postgres: database.Ping},
+			// The read-only half of the recovery routes (§10.1). Both repositories take the
+			// *reader*, so Postgres refuses a write on their sessions even if the code grew one
+			// -- see internal/db.DB.Reader and internal/recovery's package doc.
+			Recovery: &server.RecoveryRoutes{
+				Verifier: verifier,
+				Recovery: recovery.NewRepository(database.Reader),
+				Identity: identity.NewRepository(database.Reader),
+			},
 		}),
 		// A client that opens a connection and never finishes its request headers would
 		// otherwise hold a goroutine indefinitely; net/http has no default.

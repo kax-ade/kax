@@ -1,8 +1,11 @@
-// Package server is `cadre-api`'s HTTP surface. In spec 2b that is two unauthenticated
-// routes and nothing else: liveness, and the public key set the relay verifies against.
+// Package server is `cadre-api`'s HTTP surface: two unauthenticated routes -- liveness and the
+// public key set the relay verifies against -- plus, when a database is configured, the
+// read-only half of the recovery routes (§10.1). See recovery.go for that group and for the six
+// mutating routes it deliberately does not serve.
 //
-// Token issuance is deliberately *not* here. There is no way to authenticate a caller until
-// accounts and the challenge/verify flow land (spec 2b's later slices), and a mint route
+// Token issuance is still deliberately *not* here. Spec 4 gave this service a way to *verify*
+// a caller's token (internal/auth), which is what made an authenticated route possible; minting
+// one needs the accounts and challenge/verify flow that has not moved yet, and a mint route
 // with nothing in front of it is a token oracle for whoever can reach the port.
 package server
 
@@ -53,6 +56,10 @@ type Config struct {
 	// dependency as `disabled`, which is the honest answer for a deployment with no database
 	// wired up - and keeps the route working in the tests that only care about JWKS.
 	Health HealthProbes
+	// Recovery mounts the read-only recovery routes of §10.1. Nil leaves them unmounted
+	// entirely rather than mounted-and-failing: a deployment with no database should 404 those
+	// paths, not answer 500 to every one of them. See recovery.go.
+	Recovery *RecoveryRoutes
 }
 
 // DefaultJWKSMaxAge matches the relay's DEFAULT_JWKS_CACHE_MAX_AGE_MS (300s), so the
@@ -95,6 +102,9 @@ func New(config Config) http.Handler {
 		w.Header().Set("Cache-Control", "public, max-age="+durationSeconds(maxAge))
 		writeJSON(w, http.StatusOK, config.Signer.JWKS())
 	}))
+	if config.Recovery != nil {
+		registerRecovery(mux, config.Recovery)
+	}
 	return mux
 }
 

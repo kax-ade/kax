@@ -1,0 +1,496 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"sort"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
+)
+
+/*
+The recovery routes, read side only (§10.1).
+
+§10.1's ownership transfer is "`cadre-api` deploys read-only against it -> verify equivalence
+-> transfer the writer generation". This file is the first step for the thirteen recovery
+routes: the seven GETs are served here against the relay's tables, and the six mutating ones
+are **not** -- see notServedHere.
+
+Every rule below is the relay's, reproduced from `app.ts:604-670`, `recovery.routes.ts` and
+`org-recovery.routes.ts` rather than reasoned about afresh. Where a rule looks wrong it is
+still reproduced, with a comment saying so: a recovery route that behaves subtly differently
+from the one it is shadowing is worse than one that is missing, because the divergence surfaces
+during someone's account recovery.
+
+# Authorization is not uniform across these seven routes
+
+Worth stating up front, because it is the thing a reader is most likely to assume away:
+
+  - Five routes are "the caller, about themselves": status, code-wrap, wrap/:deviceId, and the
+    caller's own shares. The principal's id *is* the scope, and there is nothing further to
+    check.
+  - `GET /auth/recovery/shares/:userId` is a **guardian** reading a share held for somebody
+    else, and requires no relationship to that user whatsoever. Holding a device that a share
+    was sealed to is the authorization; that is what a guardian scheme means. The filter is the
+    check.
+  - The two org-recovery routes are **workspace-admin gated**, and `/shares/me` is *both*
+    admin-gated and device-filtered.
+
+# 404 versus 403, deliberately
+
+The guardian route answers 404 when the caller holds no matching share, and the org routes
+answer 403 when the caller cannot manage the workspace. Both are the relay's choices and both
+carry information: a 403 on the guardian route would confirm that the target user has a quorum,
+and a 404 on the org route would tell a non-admin whether the workspace has an org key.
+*/
+
+// RecoveryRoutes is what the recovery surface needs. Nil in Config leaves the routes unmounted
+// entirely, which is the honest state for a deployment with no database wired up.
+type RecoveryRoutes struct {
+	// Verifier authenticates the caller. Every route below is behind RequireUser, so a machine
+	// token is refused before any handler runs (§4.1).
+	Verifier *auth.Verifier
+	// Recovery reads the recovery tables. Read-only by construction.
+	Recovery *recovery.Repository
+	// Identity reads devices. Three routes need the caller's device list, and internal/identity
+	// already owns that query -- a second copy here could drift from the first.
+	Identity *identity.Repository
+}
+
+// registerRecovery mounts the group on the mux.
+//
+// Method-qualified patterns, so `http.ServeMux` answers 405 with an `Allow` header for a wrong
+// method rather than 404 -- and so that the six unserved mutating routes can be registered on
+// the same paths as their read counterparts.
+func registerRecovery(mux *http.ServeMux, routes *RecoveryRoutes) {
+	if routes.Verifier == nil || routes.Recovery == nil || routes.Identity == nil {
+		// A programming error at wire-up, not a configuration one: a partially built
+		// RecoveryRoutes would produce a mux that starts, serves health, and nil-derefs on the
+		// first authenticated request.
+		panic("server.New: Config.Recovery needs a Verifier, a Recovery repository and an Identity repository")
+	}
+	handlers := &recoveryHandlers{routes: routes}
+
+	// Guarded reads. RequireUser is applied once per route rather than to a subtree, because
+	// `http.ServeMux` has no subtree middleware and a hand-rolled prefix check is exactly the
+	// kind of thing that grows an exception.
+	guarded := func(pattern string, handler http.HandlerFunc) {
+		mux.Handle(pattern, routes.Verifier.RequireUser(handler))
+	}
+	guarded("GET /auth/recovery/status", handlers.status)
+	guarded("GET /auth/recovery/code-wrap", handlers.codeWrap)
+	guarded("GET /auth/recovery/wrap/{deviceId}", handlers.wrapForDevice)
+	guarded("GET /auth/recovery/shares", handlers.ownShares)
+	guarded("GET /auth/recovery/shares/{userId}", handlers.guardianShares)
+	guarded("GET /workspaces/{id}/org-recovery/shares", handlers.orgShares)
+	guarded("GET /workspaces/{id}/org-recovery/shares/me", handlers.orgSharesForMe)
+
+	// The mutating routes are registered and refused, rather than left unregistered.
+	//
+	// Leaving them out would make them 404, and 404 is a *meaningful* answer on two of these
+	// paths already -- `/auth/recovery/shares` 404s on the read side when the caller holds no
+	// share. A client that got 404 from a POST could not tell "this service does not serve
+	// writes" from "your request was understood and found nothing". 501 with an explicit body
+	// cannot be read as either.
+	//
+	// They are deliberately **not** behind RequireUser: there is nothing to authenticate for,
+	// and putting a token check in front would mean an unauthenticated caller gets 401 and
+	// concludes the route exists here in a working form.
+	for _, route := range []string{
+		"POST /auth/recovery/provision",
+		"POST /auth/recovery/wrap",
+		"POST /auth/recovery/shares",
+		"DELETE /auth/recovery/shares",
+		"POST /workspaces/{id}/org-recovery",
+		"DELETE /workspaces/{id}/org-recovery",
+	} {
+		mux.HandleFunc(route, notServedHere)
+	}
+}
+
+// notServedHere answers the mutating routes.
+//
+// The body names the situation rather than an error condition, because this is not a failure:
+// the relay is serving these routes correctly right now, and this service is the read-only half
+// of an ownership transfer that has not happened. §10.1 point 3 keeps the relay's routes in
+// place for at least one rollback window after the write flip, so this state is the design.
+func notServedHere(w http.ResponseWriter, _ *http.Request) {
+	writeJSON(w, http.StatusNotImplemented, map[string]string{
+		"error": "not served here",
+		"detail": "cadre-api reads the recovery tables and does not write them; the relay holds " +
+			"the writer generation for this table group and still serves this route",
+	})
+}
+
+type recoveryHandlers struct {
+	routes *RecoveryRoutes
+}
+
+// --- response bodies -----------------------------------------------------------------------
+//
+// Shaped to match the relay's byte for byte, because §3.2 puts both services behind one origin
+// specifically so that moving a route needs no client change. A field renamed or a null turned
+// into an omission would be a client change smuggled in as a refactor.
+
+type statusResponse struct {
+	Provisioned bool `json:"provisioned"`
+	// A pointer with no `omitempty`: the relay sends `recoveryPublicKey: null` for an
+	// un-provisioned account, and a client should not have to tell absent from null.
+	RecoveryPublicKey *string `json:"recoveryPublicKey"`
+	// Never nil -- see devicesMissingWrap. A nil slice marshals to `null`, and the relay sends
+	// `[]`.
+	DevicesMissingWrap []string `json:"devicesMissingWrap"`
+}
+
+type codeWrapResponse struct {
+	RecoveryPublicKey string `json:"recoveryPublicKey"`
+	RecoveryCodeWrap  string `json:"recoveryCodeWrap"`
+}
+
+type wrapResponse struct {
+	RecoveryPublicKey string `json:"recoveryPublicKey"`
+	Boxed             string `json:"boxed"`
+	Nonce             string `json:"nonce"`
+	SenderPublicKey   string `json:"senderPublicKey"`
+}
+
+type shareResponse struct {
+	ID               string `json:"id"`
+	UserID           string `json:"userId"`
+	GuardianDeviceID string `json:"guardianDeviceId"`
+	Threshold        int    `json:"threshold"`
+	TotalShares      int    `json:"totalShares"`
+	SealedShare      string `json:"sealedShare"`
+	Nonce            string `json:"nonce"`
+	SenderPublicKey  string `json:"senderPublicKey"`
+}
+
+type orgShareResponse struct {
+	ID          string `json:"id"`
+	WorkspaceID string `json:"workspaceId"`
+	// `omitempty` on a pointer omits the field when nil, which is what
+	// `toOrgRecoveryShareInfo`'s conditional spread does for a NULL generation -- and what the
+	// protocol schema expects, since it types this as `.optional()` rather than nullable.
+	OrgRecoveryPublicKey *string `json:"orgRecoveryPublicKey,omitempty"`
+	AdminDeviceID        string  `json:"adminDeviceId"`
+	Threshold            int     `json:"threshold"`
+	TotalShares          int     `json:"totalShares"`
+	SealedShare          string  `json:"sealedShare"`
+	Nonce                string  `json:"nonce"`
+	SenderPublicKey      string  `json:"senderPublicKey"`
+}
+
+func toShareResponse(share recovery.Share) shareResponse {
+	return shareResponse{
+		ID: share.ID, UserID: share.UserID, GuardianDeviceID: share.GuardianDeviceID,
+		Threshold: share.Threshold, TotalShares: share.TotalShares,
+		SealedShare: share.SealedShare, Nonce: share.Nonce, SenderPublicKey: share.SenderPublicKey,
+	}
+}
+
+func toOrgShareResponse(share recovery.OrgShare) orgShareResponse {
+	body := orgShareResponse{
+		ID: share.ID, WorkspaceID: share.WorkspaceID, AdminDeviceID: share.AdminDeviceID,
+		Threshold: share.Threshold, TotalShares: share.TotalShares,
+		SealedShare: share.SealedShare, Nonce: share.Nonce, SenderPublicKey: share.SenderPublicKey,
+	}
+	if share.OrgRecoveryPublicKey.Valid {
+		generation := share.OrgRecoveryPublicKey.String
+		body.OrgRecoveryPublicKey = &generation
+	}
+	return body
+}
+
+// --- handlers -------------------------------------------------------------------------------
+
+// status reproduces `GET /auth/recovery/status` (app.ts).
+//
+//	provisioned:        the user has both recovery blobs
+//	recoveryPublicKey:  that key, or null
+//	devicesMissingWrap: [] when unprovisioned, else the *live* devices with no wrap
+//
+// The revocation filter is the relay's and is load-bearing: without it a user who revoked a
+// laptop is told forever that it needs a wrap it can never receive.
+func (h *recoveryHandlers) status(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+
+	key, err := h.routes.Recovery.UserKey(r.Context(), principal.ID)
+	provisioned := err == nil
+	if err != nil && !errors.Is(err, recovery.ErrNotFound) {
+		writeInternalError(w)
+		return
+	}
+
+	body := statusResponse{
+		Provisioned: provisioned,
+		// Non-nil, always: an un-provisioned account still gets `[]` rather than `null`.
+		DevicesMissingWrap: []string{},
+	}
+	if provisioned {
+		publicKey := key.RecoveryPublicKey
+		body.RecoveryPublicKey = &publicKey
+
+		devices, err := h.routes.Identity.DevicesByUser(r.Context(), principal.ID)
+		if err != nil {
+			writeInternalError(w)
+			return
+		}
+		wrapped, err := h.routes.Recovery.WrappedDeviceIDs(r.Context(), principal.ID)
+		if err != nil {
+			writeInternalError(w)
+			return
+		}
+		missing := make([]identity.Device, 0, len(devices))
+		for _, device := range devices {
+			if !device.Revoked() && !wrapped[device.ID] {
+				missing = append(missing, device)
+			}
+		}
+		// Sorted oldest-first, which the relay does not do: its `listDevices` has no `orderBy`
+		// at all, so Prisma returns whatever order Postgres finds the rows in. That is a real
+		// difference in *behaviour* and not in *rule*, and deterministic is the safe direction
+		// -- a client rendering a checklist against a list that reshuffles between requests is
+		// a bug this cannot have. Oldest-first rather than newest, since it is the closest
+		// stable analogue of the insertion order the relay usually happens to return.
+		sort.Slice(missing, func(i, j int) bool {
+			if !missing[i].CreatedAt.Equal(missing[j].CreatedAt) {
+				return missing[i].CreatedAt.Before(missing[j].CreatedAt)
+			}
+			return missing[i].ID < missing[j].ID
+		})
+		for _, device := range missing {
+			body.DevicesMissingWrap = append(body.DevicesMissingWrap, device.ID)
+		}
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// codeWrap reproduces `GET /auth/recovery/code-wrap`: the key pair of blobs, or 404.
+func (h *recoveryHandlers) codeWrap(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+
+	key, err := h.routes.Recovery.UserKey(r.Context(), principal.ID)
+	if errors.Is(err, recovery.ErrNotFound) {
+		writeNotFound(w)
+		return
+	}
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, codeWrapResponse{
+		RecoveryPublicKey: key.RecoveryPublicKey,
+		RecoveryCodeWrap:  key.RecoveryCodeWrap,
+	})
+}
+
+// wrapForDevice reproduces `GET /auth/recovery/wrap/:deviceId`.
+//
+// 404 when *either* the key or the wrap is missing (`if (key === null || wrap === null)`), so
+// both lookups happen before the answer. The device is not checked for ownership separately:
+// `UserRecoveryWrap`'s primary key is (userId, deviceId), so the caller's own id is the scope.
+func (h *recoveryHandlers) wrapForDevice(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	deviceID := r.PathValue("deviceId")
+
+	key, err := h.routes.Recovery.UserKey(r.Context(), principal.ID)
+	if errors.Is(err, recovery.ErrNotFound) {
+		writeNotFound(w)
+		return
+	}
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	wrap, err := h.routes.Recovery.WrapForDevice(r.Context(), principal.ID, deviceID)
+	if errors.Is(err, recovery.ErrNotFound) {
+		writeNotFound(w)
+		return
+	}
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, wrapResponse{
+		RecoveryPublicKey: key.RecoveryPublicKey,
+		Boxed:             wrap.Boxed,
+		Nonce:             wrap.Nonce,
+		SenderPublicKey:   wrap.SenderPublicKey,
+	})
+}
+
+// ownShares reproduces `GET /auth/recovery/shares`: the caller's own quorum, 200 even when
+// empty. There is no 404 on this route -- the relay returns the mapped list unguarded.
+func (h *recoveryHandlers) ownShares(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+
+	shares, err := h.routes.Recovery.SharesByUser(r.Context(), principal.ID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	body := make([]shareResponse, 0, len(shares))
+	for _, share := range shares {
+		body = append(body, toShareResponse(share))
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// guardianShares reproduces `GET /auth/recovery/shares/:userId`.
+//
+// The rule, exactly: take the target user's shares, keep those whose `guardianDeviceId` is one
+// of the *caller's* device ids, and 404 if none remain. No relationship to the target user is
+// required -- holding a device a share was sealed to is the authorization.
+//
+// The caller's devices are taken **unfiltered**, revoked ones included. That is the relay's
+// behaviour (`store.listDevices` with no filter, unlike `/status` twenty lines earlier) and
+// reproducing it is the requirement: being stricter would mean a guardian who can complete a
+// recovery through the relay cannot through `cadre-api`, discovered mid-recovery. Tightening it
+// belongs with the write flip, when both services can change together.
+func (h *recoveryHandlers) guardianShares(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	targetUserID := r.PathValue("userId")
+
+	callerDevices, err := h.callerDeviceIDs(r, principal.ID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	shares, err := h.routes.Recovery.SharesByUser(r.Context(), targetUserID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	body := make([]shareResponse, 0, len(shares))
+	for _, share := range shares {
+		if callerDevices[share.GuardianDeviceID] {
+			body = append(body, toShareResponse(share))
+		}
+	}
+	if len(body) == 0 {
+		// 404, not 403 and not an empty list: a 403 would confirm the target user has a quorum
+		// at all, and an empty 200 would say the same thing more quietly.
+		writeNotFound(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// orgShares reproduces `GET /workspaces/:id/org-recovery/shares`: admin-gated, then every
+// share for the workspace across every key generation.
+func (h *recoveryHandlers) orgShares(w http.ResponseWriter, r *http.Request) {
+	shares, ok := h.adminOrgShares(w, r)
+	if !ok {
+		return
+	}
+	body := make([]orgShareResponse, 0, len(shares))
+	for _, share := range shares {
+		body = append(body, toOrgShareResponse(share))
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// orgSharesForMe reproduces `GET /workspaces/:id/org-recovery/shares/me`: admin-gated **and**
+// filtered to the caller's own devices, 404 when none match.
+//
+// Both checks, in that order. The gate first is what keeps a non-admin from learning whether
+// the workspace has an org key at all.
+func (h *recoveryHandlers) orgSharesForMe(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+
+	shares, ok := h.adminOrgShares(w, r)
+	if !ok {
+		return
+	}
+	callerDevices, err := h.callerDeviceIDs(r, principal.ID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	body := make([]orgShareResponse, 0, len(shares))
+	for _, share := range shares {
+		if callerDevices[share.AdminDeviceID] {
+			body = append(body, toOrgShareResponse(share))
+		}
+	}
+	if len(body) == 0 {
+		writeNotFound(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
+}
+
+// adminOrgShares is the shared prologue of the two org routes: enforce the admin gate, then
+// read the workspace's shares. Returns false once it has written a response.
+//
+// The gate is `canManage(effectiveRole(store, userId, { workspaceId }))`, which for a
+// workspace-only scope is exactly one membership read -- see recovery.Repository.WorkspaceRole
+// for why that reduction holds and when it would stop holding.
+func (h *recoveryHandlers) adminOrgShares(w http.ResponseWriter, r *http.Request) ([]recovery.OrgShare, bool) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	workspaceID := r.PathValue("id")
+
+	role, err := h.routes.Recovery.WorkspaceRole(r.Context(), workspaceID, principal.ID)
+	if errors.Is(err, recovery.ErrNotFound) {
+		// Not a member. The relay reaches the same 403 through `effectiveRole` returning null,
+		// which is also what a workspace that does not exist produces -- so a probe cannot
+		// distinguish "no such workspace" from "not your workspace".
+		writeForbidden(w)
+		return nil, false
+	}
+	if err != nil {
+		writeInternalError(w)
+		return nil, false
+	}
+	if !recovery.CanManage(role) {
+		writeForbidden(w)
+		return nil, false
+	}
+	shares, err := h.routes.Recovery.OrgSharesByWorkspace(r.Context(), workspaceID)
+	if err != nil {
+		writeInternalError(w)
+		return nil, false
+	}
+	return shares, true
+}
+
+// callerDeviceIDs is the caller's device id set, revoked devices included.
+//
+// The inclusion is deliberate and is documented at both call sites; it is factored here so the
+// two guardian filters cannot drift apart, which is the failure mode where one of them quietly
+// starts filtering revocations and the other does not.
+func (h *recoveryHandlers) callerDeviceIDs(r *http.Request, userID string) (map[string]bool, error) {
+	devices, err := h.routes.Identity.DevicesByUser(r.Context(), userID)
+	if err != nil {
+		return nil, err
+	}
+	ids := make(map[string]bool, len(devices))
+	for _, device := range devices {
+		ids[device.ID] = true
+	}
+	return ids, nil
+}
+
+// --- error bodies ---------------------------------------------------------------------------
+//
+// The relay's exact strings (`{ error: "not found" }`, `{ error: "forbidden" }`), because
+// clients already parse them and §3.2 moves these routes with no client change.
+
+func writeNotFound(w http.ResponseWriter) {
+	writeJSON(w, http.StatusNotFound, map[string]string{"error": "not found"})
+}
+
+func writeForbidden(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden"})
+}
+
+// writeInternalError answers a failed read.
+//
+// A fixed string with no detail: a driver error quotes the statement and sometimes the
+// connection string, and these routes are reachable by any authenticated user. The reason
+// belongs in a log, and the caller gets a status code.
+func writeInternalError(w http.ResponseWriter) {
+	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "internal error"})
+}
