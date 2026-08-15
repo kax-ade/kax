@@ -10,7 +10,10 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MAX_RELAY_FRAME_BYTES, MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@cadre/protocol";
 import { RelayAuth } from "./auth.js";
 import { attachLive } from "./live.js";
-import { attachRawWebSocketIngress, MAX_PENDING_HANDSHAKE_BYTES, type RawWebSocketIngress } from "./live-ws.js";
+import {
+  attachRawWebSocketIngress, MAX_PENDING_HANDSHAKE_BYTES, MAX_PENDING_HANDSHAKE_MESSAGES,
+  type RawWebSocketIngress,
+} from "./live-ws.js";
 import { InMemoryPresenceTracker } from "./presence.js";
 import { InMemoryRelayStore } from "./store.js";
 import { RawWsClient } from "./raw-ws-client.js";
@@ -327,6 +330,19 @@ describe("the raw ingress while a handshake is in flight", () => {
     await client.next("ready", "h");
     expect((await client.next<{ ok: boolean }>("ack", "r1")).data).toEqual({ ok: true });
     expect((await client.next<{ ok: boolean }>("ack", "r2")).data).toEqual({ ok: false });
+  });
+
+  /**
+   * A byte budget alone is not a bound: an empty frame costs zero bytes and one array entry, so
+   * without a count limit an unauthenticated peer could queue as many as the handshake timeout
+   * allowed. Found by review, not by the byte test above, which is exactly why both exist.
+   */
+  it("closes 4400 when the queue's message budget is overrun by zero-byte frames", async () => {
+    const client = await open();
+    client.send({ type: "hello", data: { token: await fixture.auth.issueToken({ kind: "user", id: fixture.ownerId }) } });
+    await settle(50);
+    for (let i = 0; i <= MAX_PENDING_HANDSHAKE_MESSAGES; i += 1) client.sendRaw("");
+    expect((await client.closed).code).toBe(RELAY_WS_CLOSE.PROTOCOL);
   });
 
   it("closes 4400 when the queue's byte budget is overrun", async () => {
