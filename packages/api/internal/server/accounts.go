@@ -8,6 +8,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/accounts"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/challenge"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
@@ -24,7 +25,8 @@ served unconditionally.**
 
 # Which routes are gated, and why challenge/verify is not
 
-	POST   /auth/register        gated -- INSERT public."User"
+	POST   /auth/register        gated -- INSERT public."User" (+ "EmailVerification")
+	GET    /auth/verify?token=   gated -- UPDATE "EmailVerification" + "User"."emailVerifiedAt"
 	POST   /auth/login           gated -- INSERT public."RefreshToken"
 	POST   /auth/refresh         gated -- UPDATE + INSERT public."RefreshToken"
 	POST   /auth/logout          gated -- UPDATE public."RefreshToken"
@@ -33,6 +35,10 @@ served unconditionally.**
 	GET    /auth/devices         served -- one SELECT
 	POST   /auth/challenge       served -- in-process state only
 	POST   /auth/verify          served -- two SELECTs and a mint
+
+The two `/auth/verify` entries are different routes that share a path, which the relay gave them:
+the GET confirms an email address and the POST verifies a signed challenge. `http.ServeMux`'s
+method-prefixed patterns keep them apart, so one is gated and the other is not.
 
 `POST /auth/login` is a *write* and it is worth saying why, because it reads like a read: it
 issues a refresh token, and a refresh token is a row. That is the whole reason the cutover was
@@ -98,10 +104,20 @@ type AccountRoutes struct {
 	Writes *accounts.Writer
 	// RefreshTokenTTL is how long an issued refresh token lasts.
 	RefreshTokenTTL time.Duration
-	// RequireEmailVerification mirrors the relay's flag. True withdraws `POST /auth/register`
-	// (this service cannot send verification mail) and turns on login's 403 for an unverified
-	// address. See internal/config.
+	// RequireEmailVerification mirrors the relay's flag. True makes `POST /auth/register` create
+	// an **unverified** account and mail a confirmation link, and turns on login's 403 for an
+	// address that has not been confirmed.
+	//
+	// It used to *withdraw* the register route, because this service could not send the mail.
+	// That is what internal/email changed. See registerAccountWrites.
 	RequireEmailVerification bool
+	// Email delivers the confirmation link. Required when RequireEmailVerification is true, and
+	// unused otherwise -- internal/config enforces that pairing, so a nil here in a verifying
+	// deployment is a wire-up bug rather than a configuration one.
+	Email email.Transport
+	// WebBaseURL is the origin the confirmation link points at, with no trailing slash. Same
+	// pairing as Email.
+	WebBaseURL string
 }
 
 // registerAccounts mounts the group.

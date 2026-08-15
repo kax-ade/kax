@@ -8,10 +8,12 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,6 +22,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/challenge"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
@@ -46,6 +49,7 @@ type accountHarness struct {
 	dsn      string
 	ctx      context.Context
 	database *db.DB
+	mailer   *recordingMailer
 }
 
 type harnessOptions struct {
@@ -54,6 +58,62 @@ type harnessOptions struct {
 	// happened, which is the state §10.1 puts a service in before the flip.
 	generation               int64
 	requireEmailVerification bool
+}
+
+// recordingMailer is the mail transport the verifying harness sends through.
+//
+// A recorder rather than internal/email's console transport, because these tests assert on the
+// *link* -- and the only place a link exists after a send is whatever the transport did with it.
+// internal/email has its own tests for what each transport does with a message; this one exists
+// to check what the route puts into one.
+type recordingMailer struct {
+	mu       sync.Mutex
+	messages []email.Message
+	// fail, when set, is returned instead of sending: the "the account committed and the mail did
+	// not" path, which is a 500 with rows already in the database.
+	fail error
+}
+
+func (m *recordingMailer) Send(_ context.Context, message email.Message) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.fail != nil {
+		return m.fail
+	}
+	m.messages = append(m.messages, message)
+	return nil
+}
+
+func (m *recordingMailer) sent(t *testing.T) []email.Message {
+	t.Helper()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return append([]email.Message(nil), m.messages...)
+}
+
+// only returns the single message sent, failing if there is not exactly one.
+func (m *recordingMailer) only(t *testing.T) email.Message {
+	t.Helper()
+	sent := m.sent(t)
+	if len(sent) != 1 {
+		t.Fatalf("%d messages were sent, want exactly 1: %+v", len(sent), sent)
+	}
+	return sent[0]
+}
+
+// testWebBaseURL is the origin the confirmation link is built on, with no trailing slash --
+// internal/config guarantees that shape, so the route may append to it directly.
+const testWebBaseURL = "https://cadre.example"
+
+// verificationTokenFrom pulls the raw token out of a link, which is the only place it exists:
+// the route keeps a hash and mails the token.
+func verificationTokenFrom(t *testing.T, message email.Message) string {
+	t.Helper()
+	const prefix = testWebBaseURL + "/auth/verify?token="
+	if !strings.HasPrefix(message.Text, prefix) {
+		t.Fatalf("the mail body %q does not carry a %s link", message.Text, prefix)
+	}
+	return strings.TrimPrefix(message.Text, prefix)
 }
 
 func newAccountHarness(t *testing.T, name string, options harnessOptions) *accountHarness {
@@ -110,6 +170,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	if options.generation > 0 {
 		writes = accounts.NewWriter(database.Writer, writergen.NewStore(apiSchema), options.generation)
 	}
+	mailer := &recordingMailer{}
 	handler := New(Config{
 		Signer: signer,
 		Accounts: &AccountRoutes{
@@ -122,9 +183,13 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 			Writes:                   writes,
 			RefreshTokenTTL:          30 * 24 * time.Hour,
 			RequireEmailVerification: options.requireEmailVerification,
+			Email:                    mailer,
+			WebBaseURL:               testWebBaseURL,
 		},
 	})
-	return &accountHarness{handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database}
+	return &accountHarness{
+		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, mailer: mailer,
+	}
 }
 
 // cutover is §10.1 step 5's bump, run the way an operator runs it. Nothing about the running
@@ -554,31 +619,281 @@ func TestRegisterValidatesTheProtocolSchema(t *testing.T) {
 	}
 }
 
-// A deployment that requires email verification does not serve register here at all, and the
-// refusal is byte-identical to a pre-cutover one -- so the flag does not leak either.
-func TestRegisterIsWithdrawnWhenTheDeploymentRequiresEmailVerification(t *testing.T) {
-	verifying := newAccountHarness(t, "acct_verifying",
+// A deployment that requires email verification now creates an **unverified** account and mails
+// the link, which is what the relay does. This route used to answer 501 here, because
+// `cadre-api` had no mail transport and the only alternatives were to create verified accounts
+// in a verifying deployment or unverifiable ones.
+//
+// Four things have to be true together, and each of them is a way this could be wrong while
+// looking right: the account exists, it is **not** verified, a token row exists, and the link
+// carries a token whose hash is that row's key.
+func TestRegisterCreatesAnUnverifiedAccountAndMailsTheLinkWhenVerificationIsRequired(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_register",
 		harnessOptions{generation: 2, requireEmailVerification: true})
-	verifying.cutover(t)
+	h.cutover(t)
 
-	body := map[string]any{
+	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
 		"email": "v@example.com", "password": "hunter2-Long-enough", "displayName": "V",
+	}), http.StatusOK)
+	if !registered.EmailVerificationRequired {
+		t.Error("the response says no verification is required in a deployment that requires it")
 	}
-	recorder := verifying.post(t, "/auth/register", "", body)
-	if recorder.Code != http.StatusNotImplemented {
-		t.Fatalf("status %d, want 501: this service cannot send verification mail, so it must "+
-			"not create accounts in a deployment that requires it", recorder.Code)
-	}
-	if count := verifying.countUsers(t); count != 0 {
-		t.Errorf("a withdrawn register route wrote %d rows", count)
+	if registered.UserID == "" {
+		t.Fatal("no user id was returned")
 	}
 
-	// Indistinguishable from the pre-cutover refusal.
-	pending := newAccountHarness(t, "acct_verifying_pending", harnessOptions{generation: 2})
-	before := pending.post(t, "/auth/register", "", body)
-	if before.Body.String() != recorder.Body.String() || before.Code != recorder.Code {
-		t.Errorf("a withdrawn register is distinguishable from a pre-cutover one:\n  %d %s\n  %d %s",
-			before.Code, before.Body.String(), recorder.Code, recorder.Body.String())
+	// Unverified: the column is NULL, which is what `POST /auth/login` turns into its 403.
+	if verifiedAt := dbtest.ReadUserEmailVerifiedAt(t, h.dsn, registered.UserID); verifiedAt.Valid {
+		t.Errorf("the account was created already verified (emailVerifiedAt=%v). That is the "+
+			"security regression the withdrawal of this route existed to prevent.", verifiedAt.Time)
+	}
+	if recorder := h.post(t, "/auth/login", "", map[string]any{
+		"email": "v@example.com", "password": "hunter2-Long-enough",
+	}); recorder.Code != http.StatusForbidden {
+		t.Errorf("a freshly registered account could log in (%d); it must not until it confirms",
+			recorder.Code)
+	}
+
+	// The link, and the row it names. `tokenHash` is `sha256(token)` base64url -- the same mint
+	// and the same digest the relay uses, which is what lets a link mailed by one service be
+	// clicked at the other.
+	message := h.mailer.only(t)
+	if message.To != "v@example.com" || message.Subject != "Verify your email" {
+		t.Errorf("the mail is to=%q subject=%q, want the relay's", message.To, message.Subject)
+	}
+	token := verificationTokenFrom(t, message)
+	row := dbtest.ReadEmailVerification(t, h.dsn, hashBearerToken(token))
+	if !row.Found {
+		t.Fatal("no EmailVerification row is keyed by the hash of the mailed token, so the link " +
+			"cannot ever be redeemed")
+	}
+	if row.UserID != registered.UserID {
+		t.Errorf("the token confirms user %q, want the registered %q", row.UserID, registered.UserID)
+	}
+	if row.ConsumedAt.Valid {
+		t.Error("a freshly issued token is already marked consumed")
+	}
+	// 24 hours, which is EMAIL_VERIFICATION_TTL_MS. Checked as a window rather than an instant
+	// because the route reads its own clock.
+	ttl := time.Until(row.ExpiresAt)
+	if ttl < accounts.EmailVerificationTTL-time.Minute || ttl > accounts.EmailVerificationTTL+time.Minute {
+		t.Errorf("the token expires in %s, want the relay's %s", ttl, accounts.EmailVerificationTTL)
+	}
+}
+
+// Round trip: register, click, log in. The property the whole slice exists for.
+func TestTheMailedLinkConfirmsTheAddressAndUnblocksLogin(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_roundtrip",
+		harnessOptions{generation: 2, requireEmailVerification: true})
+	h.cutover(t)
+
+	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
+		"email": "round@example.com", "password": "hunter2-Long-enough", "displayName": "R",
+	}), http.StatusOK)
+	token := verificationTokenFrom(t, h.mailer.only(t))
+
+	confirmed := h.request(t, http.MethodGet, "/auth/verify?token="+token, "", nil)
+	if confirmed.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200: %s", confirmed.Code, confirmed.Body.String())
+	}
+	if got := confirmed.Body.String(); got != `{"ok":true}` {
+		t.Errorf("body %s, want the relay's {ok:true}", got)
+	}
+	if verifiedAt := dbtest.ReadUserEmailVerifiedAt(t, h.dsn, registered.UserID); !verifiedAt.Valid {
+		t.Error("the address is still unverified after the link was clicked")
+	}
+	if row := dbtest.ReadEmailVerification(t, h.dsn, hashBearerToken(token)); !row.ConsumedAt.Valid {
+		t.Error("the token was not marked consumed, so the link is still live")
+	}
+
+	if recorder := h.post(t, "/auth/login", "", map[string]any{
+		"email": "round@example.com", "password": "hunter2-Long-enough",
+	}); recorder.Code != http.StatusOK {
+		t.Errorf("login answered %d after a successful confirmation: %s",
+			recorder.Code, recorder.Body.String())
+	}
+}
+
+// Single-use, and the second click is answered exactly as an invented token would be.
+//
+// Both halves matter. A link that works twice is a credential that survives being forwarded,
+// pasted into a chat or logged by a mail scanner; and a *distinguishable* second answer tells the
+// holder of a leaked link that it was real, which is the account-existence oracle the relay's
+// uniform body avoids.
+func TestAConfirmationLinkIsSingleUseAndTheThreeFailuresAreIndistinguishable(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_single_use",
+		harnessOptions{generation: 2, requireEmailVerification: true})
+	h.cutover(t)
+
+	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
+		"email": "once@example.com", "password": "hunter2-Long-enough", "displayName": "O",
+	}), http.StatusOK)
+	token := verificationTokenFrom(t, h.mailer.only(t))
+
+	if first := h.request(t, http.MethodGet, "/auth/verify?token="+token, "", nil); first.Code != http.StatusOK {
+		t.Fatalf("the first click answered %d: %s", first.Code, first.Body.String())
+	}
+	used := h.request(t, http.MethodGet, "/auth/verify?token="+token, "", nil)
+
+	// An expired token, seeded directly: the route reads its own clock, so the only way to test
+	// the boundary is to put a row on the far side of it.
+	dbtest.SeedEmailVerification(t, h.dsn, hashBearerToken("expired-token"), registered.UserID,
+		time.Now().Add(-time.Second), time.Time{})
+	expired := h.request(t, http.MethodGet, "/auth/verify?token=expired-token", "", nil)
+	unknown := h.request(t, http.MethodGet, "/auth/verify?token=never-issued", "", nil)
+
+	for name, recorder := range map[string]*httptest.ResponseRecorder{
+		"used": used, "expired": expired, "unknown": unknown,
+	} {
+		if recorder.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400: %s", name, recorder.Code, recorder.Body.String())
+		}
+		if got := recorder.Body.String(); got != `{"error":"invalid or expired token"}` {
+			t.Errorf("%s: body %s, want the relay's INVALID_OR_EXPIRED_TOKEN", name, got)
+		}
+	}
+	if used.Body.String() != unknown.Body.String() || expired.Body.String() != unknown.Body.String() {
+		t.Error("the three failures are distinguishable, so a leaked link can be classified")
+	}
+	// The expired token is left unconsumed: a refusal must not spend a row it refused.
+	if row := dbtest.ReadEmailVerification(t, h.dsn, hashBearerToken("expired-token")); row.ConsumedAt.Valid {
+		t.Error("a refused expired token was marked consumed")
+	}
+}
+
+// A token that expires exactly now is spent, matching `expiresAt.getTime() <= now`. The boundary
+// is reproduced to the operator because a link arriving on it must be answered the same way by
+// both services.
+func TestAConfirmationLinkThatExpiresExactlyNowIsRefused(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_boundary",
+		harnessOptions{generation: 2, requireEmailVerification: true})
+	h.cutover(t)
+	userID := dbtest.SeedUser(t, h.dsn, "u-boundary", "Boundary", "boundary@example.com")
+
+	// Expiring a whisker ago rather than at an instant this test can name: the route reads
+	// `time.Now()` itself, so "exactly now" is only expressible as "already, by the smallest
+	// margin the column stores" -- Prisma's millisecond precision.
+	dbtest.SeedEmailVerification(t, h.dsn, hashBearerToken("boundary-token"), userID,
+		time.Now().Add(-time.Millisecond), time.Time{})
+
+	recorder := h.request(t, http.MethodGet, "/auth/verify?token=boundary-token", "", nil)
+	if recorder.Code != http.StatusBadRequest {
+		t.Fatalf("status %d, want 400: %s", recorder.Code, recorder.Body.String())
+	}
+	if verifiedAt := dbtest.ReadUserEmailVerifiedAt(t, h.dsn, userID); verifiedAt.Valid {
+		t.Error("an expired link confirmed the address")
+	}
+}
+
+// The relay's 400 for a link with no token at all.
+func TestVerifyRefusesARequestWithNoToken(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_no_token",
+		harnessOptions{generation: 2, requireEmailVerification: true})
+	h.cutover(t)
+
+	for _, path := range []string{"/auth/verify", "/auth/verify?token="} {
+		recorder := h.request(t, http.MethodGet, path, "", nil)
+		if recorder.Code != http.StatusBadRequest {
+			t.Errorf("%s: status %d, want 400: %s", path, recorder.Code, recorder.Body.String())
+		}
+		if got := recorder.Body.String(); got != `{"error":"bad request"}` {
+			t.Errorf("%s: body %s, want the relay's BAD_REQUEST", path, got)
+		}
+	}
+}
+
+// Both new routes are gated, so before the bump they answer the same 501 as any route this
+// service does not serve -- and write nothing, including no `EmailVerification` row and no mail.
+//
+// The mail matters as much as the row: a refused registration that still sent a link would tell a
+// stranger their address had been registered somewhere they never signed up.
+func TestTheVerificationRoutesAreRefusedUntilTheBump(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_gated",
+		harnessOptions{generation: 2, requireEmailVerification: true})
+
+	register := h.post(t, "/auth/register", "", map[string]any{
+		"email": "pending@example.com", "password": "hunter2-Long-enough", "displayName": "P",
+	})
+	verify := h.request(t, http.MethodGet, "/auth/verify?token=anything", "", nil)
+	for name, recorder := range map[string]*httptest.ResponseRecorder{
+		"register": register, "verify": verify,
+	} {
+		if recorder.Code != http.StatusNotImplemented {
+			t.Errorf("%s: status %d, want 501: %s", name, recorder.Code, recorder.Body.String())
+		}
+	}
+	// Byte-identical to a route this deployment does not serve at all, so a caller cannot map
+	// which side of the cutover this process is on.
+	unconfigured := newAccountHarness(t, "acct_verify_unconfigured",
+		harnessOptions{requireEmailVerification: true})
+	baseline := unconfigured.request(t, http.MethodGet, "/auth/verify?token=anything", "", nil)
+	if baseline.Body.String() != verify.Body.String() || baseline.Code != verify.Code {
+		t.Errorf("a gated refusal differs from an unconfigured one:\n  %d %s\n  %d %s",
+			baseline.Code, baseline.Body.String(), verify.Code, verify.Body.String())
+	}
+
+	if count := h.countUsers(t); count != 0 {
+		t.Errorf("a refused registration wrote %d users", count)
+	}
+	if rows := dbtest.CountEmailVerifications(t, h.dsn); rows != 0 {
+		t.Errorf("a refused registration wrote %d EmailVerification rows", rows)
+	}
+	if sent := h.mailer.sent(t); len(sent) != 0 {
+		t.Errorf("a refused registration sent %d messages; a stranger must not be told their "+
+			"address was registered by a request that was refused", len(sent))
+	}
+}
+
+// The mail is sent **after** the commit, so a transport failure answers 500 with the account
+// already created -- which is what the relay does, and is the outcome a client must be able to
+// distinguish from "your registration was rejected".
+func TestAFailedSendAnswers500WithTheAccountAlreadyCommitted(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_send_fails",
+		harnessOptions{generation: 2, requireEmailVerification: true})
+	h.cutover(t)
+	h.mailer.fail = errors.New("the mail server refused the connection")
+
+	recorder := h.post(t, "/auth/register", "", map[string]any{
+		"email": "unsent@example.com", "password": "hunter2-Long-enough", "displayName": "U",
+	})
+	if recorder.Code != http.StatusInternalServerError {
+		t.Fatalf("status %d, want 500: %s", recorder.Code, recorder.Body.String())
+	}
+	// The rows are there. Not because that is desirable -- it is the relay's behaviour, and the
+	// alternative (roll the account back) would mean holding an SMTP round trip inside the write
+	// transaction, which blocks a cutover bump for as long as the mail server takes to answer.
+	if count := h.countUsers(t); count != 1 {
+		t.Errorf("%d accounts after a failed send, want the 1 that was committed before it", count)
+	}
+	if rows := dbtest.CountEmailVerifications(t, h.dsn); rows != 1 {
+		t.Errorf("%d EmailVerification rows after a failed send, want 1", rows)
+	}
+	// And the message never reached anybody.
+	if sent := h.mailer.sent(t); len(sent) != 0 {
+		t.Errorf("%d messages were recorded despite the transport failing", len(sent))
+	}
+}
+
+// The non-verifying deployment is unchanged: a verified account, no token row, no mail.
+func TestRegisterSendsNoMailWhenVerificationIsNotRequired(t *testing.T) {
+	h := newAccountHarness(t, "acct_verify_off", harnessOptions{generation: 2})
+	h.cutover(t)
+
+	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
+		"email": "plain@example.com", "password": "hunter2-Long-enough", "displayName": "P",
+	}), http.StatusOK)
+	if registered.EmailVerificationRequired {
+		t.Error("the response claims verification is required in a deployment that does not")
+	}
+	if verifiedAt := dbtest.ReadUserEmailVerifiedAt(t, h.dsn, registered.UserID); !verifiedAt.Valid {
+		t.Error("the account was created unverified in a deployment that does not verify, so " +
+			"nobody can ever log into it")
+	}
+	if rows := dbtest.CountEmailVerifications(t, h.dsn); rows != 0 {
+		t.Errorf("%d EmailVerification rows in a non-verifying deployment, want 0", rows)
+	}
+	if sent := h.mailer.sent(t); len(sent) != 0 {
+		t.Errorf("%d messages were sent by a non-verifying registration", len(sent))
 	}
 }
 

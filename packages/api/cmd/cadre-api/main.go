@@ -29,6 +29,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/challenge"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/config"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
@@ -166,6 +167,22 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
+	// Outbound mail, for the one route that sends any: `POST /auth/register` in a verifying
+	// deployment. Console unless EMAIL_TRANSPORT says otherwise -- the relay's default, and the
+	// reason a deployment that has configured no mail still starts. See internal/email.
+	//
+	// The SMTP transport is built *here*, before the listener, so an unusable SMTP_URL fails the
+	// boot rather than the first registration. The console one takes this process's logger, so a
+	// verification link lands in the same stream as everything else this service writes.
+	var mailer email.Transport = email.NewConsoleTransport(logger)
+	if cfg.EmailTransport == config.EmailTransportSMTP {
+		smtpTransport, err := email.NewSMTPTransport(email.SMTPConfig{URL: cfg.SMTPURL, From: cfg.EmailFrom})
+		if err != nil {
+			return err
+		}
+		mailer = smtpTransport
+	}
+
 	// The verifier authenticates callers of the recovery routes. Its key set is *this* process's
 	// published JWKS rather than a fetch of it, so what this service serves at
 	// /.well-known/jwks.json and what it accepts cannot drift apart.
@@ -230,6 +247,8 @@ func run(logger *log.Logger) error {
 				Writes:                   accountWrites,
 				RefreshTokenTTL:          cfg.RefreshTokenTTL,
 				RequireEmailVerification: cfg.RequireEmailVerification,
+				Email:                    mailer,
+				WebBaseURL:               cfg.WebBaseURL,
 			},
 		}),
 		// A client that opens a connection and never finishes its request headers would
@@ -259,12 +278,13 @@ func run(logger *log.Logger) error {
 		claim := recoveryWrites.Claim()
 		identityClaim = fmt.Sprintf("%s@%d", claim.Holder, claim.Generation)
 	}
-	// `register` is on the line because it is the one route whose availability is decided by
-	// configuration rather than by the generation row, and "registration is 501 and nobody knows
-	// why" is a support ticket this prevents.
+	// `register` is on the line because its *behaviour* is decided by configuration rather than
+	// by the generation row. It used to read `withdrawn` in a verifying deployment, which was the
+	// single most confusing thing about that mode; now it says which of the two shapes a
+	// registration takes, and through what.
 	registerRoute := "served"
 	if cfg.RequireEmailVerification {
-		registerRoute = "withdrawn (email verification required; cadre-api sends no mail)"
+		registerRoute = fmt.Sprintf("served, unverified + %s mail", cfg.EmailTransport)
 	}
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
 		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s bootstrap-admin=%s)",
