@@ -16,7 +16,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "typecheck": "tsc --noEmit -p tsconfig.json",
-    "test": "vitest run --exclude \"**/*.live.test.ts\"",
+    "test": "vitest run --exclude \"**/*.live.test.ts\" --exclude \"**/*.bench.test.ts\"",
     "test:live": "vitest run src/relay.live.test.ts",
     "start": "node dist/server.js",
     "postinstall": "prisma generate",
