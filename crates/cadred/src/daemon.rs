@@ -336,7 +336,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 }
             }),
         )
-        .with_fs(fs)
+        // Cloned rather than moved: the relay uplinks get the same manager below, and an
+        // `FsManager` clone shares one pending-write table -- so a chunked `fs.writeFile` that
+        // starts on the local socket and is cancelled over the relay refers to the same entry.
+        // Two managers would compile and would silently disagree about which writes are in flight.
+        .with_fs(fs.clone())
         .with_shells(Arc::clone(&shells)),
     );
 
@@ -414,6 +418,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             Arc::clone(&registry),
             Arc::clone(&session_keys),
             Arc::clone(&shells),
+            fs.clone(),
         )
     };
 
@@ -535,6 +540,13 @@ fn start_forwarders(
     // transcripts — see where it is built in `start_daemon`.
     session_keys: Arc<cadre_archive::SessionKeyStore>,
     shells: Arc<ShellManager>,
+    // The same `FsManager` the local transport answers with, not a second one. Its authorizer is
+    // built from the daemon's own projects, worktrees and session cwds, so a second instance
+    // would grant a different set of roots to a remote collaborator than to a local client --
+    // and, like the session key store above, it would compile.
+    // Cheap to clone, and every clone shares one pending-write table -- so a clone is the
+    // same manager, not a second one.
+    fs: cadre_fs::FsManager,
 ) -> Vec<Arc<cadre_forwarder::RelayForwarder>> {
     // One client, one trust policy, shared by every binding: two would resolve the platform trust
     // store twice and could disagree about it.
@@ -549,6 +561,11 @@ fn start_forwarders(
                 }),
             shells: Arc::clone(&shells),
         };
+        // `RelayFsHost` wraps rather than replaces: it answers the eight `fs.*` commands,
+        // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
+        // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
+        // which is what `cadre-forwarder`'s live relay test was written against.
+        let host = crate::fs::RelayFsHost::new(Arc::new(host), fs.clone());
         let options = forwarder_options(
             binding,
             Arc::new(host),

@@ -4,10 +4,10 @@
 //! `session.rs`: the pacing, the pressure poll and the pending batch are internal, and widening the
 //! API so an integration test could reach them would make the tests the reason for the surface.
 //!
-//! **The shell half of `bridge.test.ts` is not here**, and that is a scope statement rather than an
-//! omission: this crate carries no `shell.*` subsystem, so a kinded target whose second kind nothing
-//! can construct would be exactly the stub `lib.rs` refuses. What the shell half fences — that a
-//! shell frame carries a `terminalId` and never a `sessionId` — belongs with `shell/` when it lands.
+//! **The shell half of `bridge.test.ts` is here too**, at the bottom: [`PtyTarget`] is the kinded
+//! target the TypeScript has, so the one thing that half fences — that a shell message carries a
+//! `terminalId` and a shell *frame* carries no `sessionId` at all — is a property of this type
+//! rather than of a translation somewhere above it.
 
 use super::*;
 use std::sync::atomic::{AtomicI64, AtomicUsize, Ordering};
@@ -255,9 +255,38 @@ impl Sink {
                 DaemonEvent::PtyOutput(_) => "pty.output",
                 DaemonEvent::PtyActivity(_) => "pty.activity",
                 DaemonEvent::SessionEvent(_) => "session.event",
+                DaemonEvent::ShellSnapshot(_) => "shell.snapshot",
+                DaemonEvent::ShellOutput(_) => "shell.output",
+                DaemonEvent::ShellActivity(_) => "shell.activity",
+                DaemonEvent::ShellError(_) => "shell.error",
                 _ => "other",
             })
             .map(str::to_string)
+            .collect()
+    }
+
+    /// Every frame's *addressing*, as `(kind, id)` — the pair the kinded target decides.
+    ///
+    /// Read out of the message rather than asserted field by field, because the defect this fences
+    /// is a message going out under the wrong spelling *and* the wrong id together.
+    fn addressing(&self) -> Vec<(String, String)> {
+        self.frames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                DaemonEvent::PtySnapshot(s) => Some(("pty.snapshot", s.session_id.clone())),
+                DaemonEvent::PtyOutput(o) => Some(("pty.output", o.session_id.clone())),
+                DaemonEvent::PtyActivity(a) => Some(("pty.activity", a.session_id.clone())),
+                DaemonEvent::ShellSnapshot(s) => Some(("shell.snapshot", s.terminal_id.clone())),
+                DaemonEvent::ShellOutput(o) => Some(("shell.output", o.terminal_id.clone())),
+                DaemonEvent::ShellActivity(a) => Some(("shell.activity", a.terminal_id.clone())),
+                DaemonEvent::ShellError(e) => {
+                    Some(("shell.error", e.terminal_id.clone().unwrap_or_default()))
+                }
+                _ => None,
+            })
+            .map(|(kind, id)| (kind.to_string(), id))
             .collect()
     }
 }
@@ -278,6 +307,8 @@ struct Harness {
 }
 
 struct Opts {
+    /// Agent by default, because that is what every test here but the shell block drives.
+    target: PtyTarget,
     coalesce_ms: Option<u64>,
     idle_debounce_ms: Option<u64>,
     high_water_bytes: Option<u64>,
@@ -291,6 +322,7 @@ struct Opts {
 impl Default for Opts {
     fn default() -> Self {
         Self {
+            target: PtyTarget::agent("s-1"),
             coalesce_ms: None,
             idle_debounce_ms: None,
             high_water_bytes: None,
@@ -310,8 +342,14 @@ fn harness(opts: Opts) -> Harness {
     let seen = Arc::clone(&broadcast);
     let mut options = PtyBridgeOptions::new(Arc::clone(&clock) as Arc<dyn Timers>);
     options.now = Arc::new(|| "T".to_string());
-    options.on_activity = Some(Arc::new(move |activity: PtyActivity| {
-        seen.lock().unwrap().push(activity.idle);
+    // The broadcast edge is kinded too, so the harness reads `idle` out of whichever spelling this
+    // bridge's target produces rather than assuming the agent one.
+    options.on_activity = Some(Arc::new(move |activity: DaemonEvent| {
+        seen.lock().unwrap().push(match activity {
+            DaemonEvent::PtyActivity(a) => a.idle,
+            DaemonEvent::ShellActivity(a) => a.idle,
+            other => panic!("a bridge broadcast something that is not an activity edge: {other:?}"),
+        });
     }));
     if let Some(ms) = opts.coalesce_ms {
         options.coalesce_ms = ms;
@@ -329,7 +367,7 @@ fn harness(opts: Opts) -> Harness {
         options.max_pause_ms = ms;
     }
     options.ring_bytes = opts.ring_bytes;
-    let bridge = PtyBridge::new("s-1", Arc::clone(&channel) as Arc<dyn PtyChannel>, options);
+    let bridge = PtyBridge::new(opts.target, Arc::clone(&channel) as Arc<dyn PtyChannel>, options);
     Harness { bridge, channel, clock, broadcast }
 }
 
@@ -552,7 +590,9 @@ fn tells_a_mid_burst_joiner_the_current_state_instead_of_leaving_it_to_assume_id
     let sink = Sink::new();
     h.bridge.attach("late", sink.subscriber(false, false));
     assert_eq!(sink.types(), vec!["pty.snapshot", "pty.activity"]);
-    let activity = h.bridge.activity();
+    let DaemonEvent::PtyActivity(activity) = h.bridge.activity() else {
+        panic!("an agent binding's edge is a pty.activity")
+    };
     assert!(!activity.idle);
 }
 
@@ -878,4 +918,132 @@ fn writes_reach_the_master_and_stop_at_dispose() {
     h.bridge.dispose();
     h.bridge.write(b"after");
     assert_eq!(String::from_utf8_lossy(&h.channel.written.lock().unwrap()), "ls\r");
+}
+
+// ------------------------------------------- the shell half of `bridge.test.ts`
+//
+// One bridge, two spellings. Everything above drives the agent kind; these drive the shell kind
+// through the *same* type, which is the point — the coalescing window, the ring, the backpressure
+// policy and the activity debounce are shared, and only the addressing differs.
+
+#[test]
+fn a_shell_target_spells_every_text_message_shell_and_addresses_it_to_the_terminal() {
+    // A client branches on `type` before it reads anything else, so a `pty.output` on a shell's
+    // stream is a terminal that renders nothing at all — and a `shell.output` carrying somebody's
+    // session id is a message addressed to the wrong namespace.
+    let h = harness(Opts { target: PtyTarget::shell("t-1"), ..Opts::default() });
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
+    h.channel.emit("hello");
+    assert_eq!(
+        sink.addressing(),
+        vec![
+            ("shell.snapshot".to_string(), "t-1".to_string()),
+            ("shell.activity".to_string(), "t-1".to_string()),
+            ("shell.output".to_string(), "t-1".to_string()),
+        ]
+    );
+    // …and the standalone accessors agree with the fan-out, because `ShellManager` reads them
+    // directly (`shell.snapshot` answers `shell.snapshot`, and the activity replay on attach).
+    let DaemonEvent::ShellSnapshot(snapshot) = h.bridge.snapshot() else {
+        panic!("a shell's snapshot is a shell.snapshot")
+    };
+    assert_eq!(snapshot.terminal_id, "t-1");
+    let DaemonEvent::ShellActivity(activity) = h.bridge.activity() else {
+        panic!("a shell's edge is a shell.activity")
+    };
+    assert_eq!(activity.terminal_id, "t-1");
+    assert!(!activity.idle);
+    // The broadcast edge is the same message, so a view that never subscribed is told about the
+    // terminal it is watching rather than about a session that does not exist.
+    assert_eq!(*h.broadcast.lock().unwrap(), vec![false]);
+}
+
+#[test]
+fn a_shell_binary_frame_takes_the_shell_stream_id_and_carries_no_session_id() {
+    // The `sessionId` clearing is the load-bearing half: `BinaryFrameHeader` refuses a session id on
+    // any `shell.`-typed frame, so a frame that kept one is dropped by the decoder at the far end —
+    // a terminal that renders nothing, with nothing logged anywhere. (`cadred::shell` fences the
+    // rewritten header against the transport's own schema check; this crate links no transport.)
+    let h = harness(Opts { target: PtyTarget::shell("t-2"), ..Opts::default() });
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(true, false));
+    h.channel.emit("bytes");
+    let binary = sink.binary.lock().unwrap();
+    assert_eq!(binary.len(), 2, "the snapshot and then the output, on one stream");
+    assert_eq!(binary[0].0.r#type, SHELL_SNAPSHOT_BINARY_TYPE);
+    assert_eq!(binary[0].0.request_id, "shell:t-2");
+    assert_eq!(binary[0].0.session_id, None);
+    assert_eq!(binary[0].0.cols, Some(80));
+    assert_eq!(binary[1].0.r#type, SHELL_OUTPUT_BINARY_TYPE);
+    assert_eq!(binary[1].0.request_id, "shell:t-2");
+    assert_eq!(binary[1].0.session_id, None);
+    assert_eq!(binary[1].0.seq, Some(0));
+    assert_eq!(String::from_utf8_lossy(&binary[1].1), "bytes");
+    drop(binary);
+    // Nothing *encoded* on the text path — paying for both is exactly what the byte path avoids.
+    // The activity edge still rides it, because it is a state change rather than terminal bytes and
+    // there is no binary spelling of it.
+    assert_eq!(sink.types(), vec!["shell.activity"]);
+    // …and `snapshot_frame`, the standalone accessor, is bound the same way.
+    let (header, _) = h.bridge.snapshot_frame();
+    assert_eq!(header.r#type, SHELL_SNAPSHOT_BINARY_TYPE);
+    assert_eq!(header.request_id, "shell:t-2");
+    assert_eq!(header.session_id, None);
+}
+
+#[test]
+fn a_shell_subscriber_cut_loose_is_told_on_its_own_channel_not_through_a_session_event() {
+    // The cut-loose is what tells a viewer *why* its terminal went quiet. Routing it through
+    // `session.event` would mean inventing a session id for a terminal that has none, and every
+    // consumer of that stream would then have to know some of its session ids are not sessions.
+    let h = harness(Opts {
+        target: PtyTarget::shell("t-3"),
+        subscriber_limit_bytes: Some(100),
+        ..Opts::default()
+    });
+    let stuck = Sink::new();
+    h.bridge.attach("stuck", stuck.subscriber(false, true));
+    stuck.behind(101);
+    h.channel.emit("more output");
+    assert_eq!(h.bridge.subscriber_count(), 0, "the subscription must actually end");
+    let last = stuck.addressing().pop().expect("a reason");
+    assert_eq!(last, ("shell.error".to_string(), "t-3".to_string()));
+    let DaemonEvent::ShellError(error) = stuck.frames.lock().unwrap().pop().expect("a reason")
+    else {
+        panic!("a shell's cut-loose is a shell.error")
+    };
+    assert!(error.message.contains("101 bytes behind"), "{}", error.message);
+}
+
+#[test]
+fn a_snapshot_flushes_the_coalescing_window_so_a_resize_cannot_show_a_stale_screen() {
+    // `ShellManager::resize` reads `snapshot()` and broadcasts it. Without the flush a batch held by
+    // the window is not in the ring, so that snapshot is stale by exactly those bytes and the viewer
+    // renders one frame behind until the delta lands on top of it.
+    //
+    // Separate from `snapshot()` on purpose: the agent path's `pty.resize` answers a *refusal* with
+    // `snapshot()`, and forcing a frame out of the coalescer to answer a request that changed
+    // nothing would be a behaviour change nobody asked for.
+    let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
+    h.channel.emit("first"); // sent immediately, and opens the window
+    h.channel.emit("held by the window");
+    assert!(
+        !from_b64(&snapshot_of(&h.bridge).data_b64).contains("held by the window"),
+        "the pending batch is not in the ring until something flushes it"
+    );
+    h.bridge.flush_pending();
+    assert!(from_b64(&snapshot_of(&h.bridge).data_b64).contains("held by the window"));
+    // The flush *delivered* as well as retained: the subscribers that exist now have already seen
+    // the batch, which is why the snapshot may contain it without double-delivering.
+    assert_eq!(sink.outputs(), vec![(0, "first".into()), (1, "held by the window".into())]);
+}
+
+fn snapshot_of(bridge: &PtyBridge) -> PtySnapshot {
+    match bridge.snapshot() {
+        DaemonEvent::PtySnapshot(s) => s,
+        other => panic!("{other:?}"),
+    }
 }

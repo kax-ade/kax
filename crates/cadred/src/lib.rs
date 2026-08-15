@@ -91,11 +91,12 @@
 //! 7. **`ShellBytes` had no implementation, and `PtyBridge` was the implementation.** The shell
 //!    crate names the byte path as a trait rather than porting `pty/bridge.ts`, precisely so the
 //!    coalescing window, the backpressure policy and the ring's age bound are not forked; the daemon
-//!    crate has the one implementation and models it as agent-shaped. Only this crate has both, so
-//!    [`shell::ShellBridge`] is the join — and the part of it that is a *translation* rather than a
-//!    bridge (`pty.output` -> `shell.output`, and clearing the session id off a `shell.`-typed
-//!    binary frame) is recorded there as belonging in `cadre-daemon`, whose TypeScript original
-//!    already carries the kinded target that would delete it.
+//!    crate has the one implementation. Only this crate has both, so [`shell::ShellBridge`] is the
+//!    join. It used to *translate* as well as join — `pty.output` into `shell.output`, and the
+//!    session id off a `shell.`-typed binary frame — because the bridge was modelled as
+//!    agent-shaped; that half was pushed down into `cadre_daemon::pty::PtyTarget`, the kinded target
+//!    the TypeScript original always carried, and both rewrite functions were deleted. What is left
+//!    here is shape adaptation only, and it is the smaller and duller thing a join should be.
 //! 5. **One `SessionKeyStore`, and nothing makes you share it.** `Deps::session_key_store` and
 //!    `RelayForwarderOptions::session_key_store` are both required and both default-constructible,
 //!    so wiring two different stores compiles and runs — and then the manager seals a chunk with one

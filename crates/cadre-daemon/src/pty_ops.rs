@@ -7,7 +7,7 @@
 //! other way round and never both at once. See [`crate::pty::bridge`]'s header for the measured
 //! reason.
 
-use cadre_protocol::generated::{DaemonEvent, PtyAttach, PtyInput, PtyResize, Role};
+use cadre_protocol::generated::{PtyAttach, PtyInput, PtyResize, Role};
 
 use crate::manager::{ReplyContext, SessionManager};
 use crate::pty::is_terminal_report_only;
@@ -119,7 +119,7 @@ impl SessionManager {
         });
         // Outside the lock, exactly as every other delivery is: `reply` is a connection's own
         // channel and over the relay it re-enters the manager.
-        let refuse = || (ctx.reply)(DaemonEvent::PtySnapshot(bridge.snapshot()));
+        let refuse = || (ctx.reply)(bridge.snapshot());
         if !allowed {
             refuse();
             return;
@@ -155,7 +155,7 @@ impl SessionManager {
     /// has been working since before it connected, until the next transition contradicted it.
     pub(crate) fn replay_pty_activity(&self, session_id: &str, ctx: &ReplyContext) {
         let Some(bridge) = self.inner.pty_bridge(session_id) else { return };
-        (ctx.reply)(DaemonEvent::PtyActivity(bridge.activity()));
+        (ctx.reply)(bridge.activity());
     }
 
     /// Does this session's current binding run under a terminal? The question `session.input` asks

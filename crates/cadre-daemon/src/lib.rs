@@ -76,21 +76,23 @@
 //! epoch-0 grant release, `session.rotate-key` and archive fork restore; and transcript durability
 //! ([`durability`]) — the vault capture loop, restore-before-resume, `live_session` and the
 //! foreign-PTY refusal; and **the terminal channel** ([`pty`]) — the snapshot ring and its boundary
-//! scanner, the coalescing/backpressure bridge, `pty.attach` / `pty.detach` / `pty.input` /
-//! `pty.resize`, the `pty.activity` broadcast and its replay on `session.attach`, §7.2 R3's
-//! keystroke arbitration, and §7.2 R2's no-optimistic-rendering rule (a `pty`-mode `session.input`
-//! parks its sender rather than emitting a turn the transcript tail will report anyway).
+//! scanner, the coalescing/backpressure bridge and **both of its target kinds**
+//! ([`pty::PtyTarget`]), `pty.attach` / `pty.detach` / `pty.input` / `pty.resize`, the
+//! `pty.activity` broadcast and its replay on `session.attach`, §7.2 R3's keystroke arbitration, and
+//! §7.2 R2's no-optimistic-rendering rule (a `pty`-mode `session.input` parks its sender rather than
+//! emitting a turn the transcript tail will report anyway).
 //!
-//! **Not ported** — one named subsystem, and it is not stubbed:
+//! **Not ported** — nothing named, and nothing stubbed.
 //!
-//! - **The shell terminal** (`packages/daemon/src/shell/`, and the shell half of `pty/bridge.test.ts`).
-//!   [`pty::PtyBridge`] is an *agent* binding's terminal: its messages are `pty.*`, keyed by
-//!   `sessionId`. The TypeScript's bridge is kinded — the same class also serves a `shell.*` target
-//!   keyed by `terminalId`, and spec §3 makes that kind structural so a shell can never enter session
-//!   bookkeeping. Adding the second kind here with nothing able to construct it would be exactly the
-//!   stub this header refuses; it lands with `shell/`, along with the ring's age bound
-//!   ([`pty::DEFAULT_SHELL_RING_AGE_MS`]), which is implemented and unit-tested because it belongs to
-//!   the ring, and which no agent binding switches on.
+//! The one entry that used to stand here was the shell terminal's bridge kind, and it is gone:
+//! [`pty::PtyBridge`] takes the kinded target its TypeScript original always had, so a `shell.*`
+//! binding keyed by `terminalId` is spelled by this crate rather than rewritten above it, and spec
+//! §3's rule that the kind is *structural* — a shell can never enter session bookkeeping — is a
+//! property of the enum. The shell **subsystem** (`packages/daemon/src/shell/`: who may open a
+//! terminal, the caps, the crash registry) is `cadre-shell`'s, which is a different crate rather
+//! than a gap here; `cadred::shell` composes the two. The ring's age bound
+//! ([`pty::DEFAULT_SHELL_RING_AGE_MS`]) has always lived here, because it belongs to the ring, and
+//! no agent binding switches on it.
 //!
 //! # §7.2 R3: what the terminal channel's `claim_turn` adds over `turn.acquire`
 //!

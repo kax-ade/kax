@@ -411,6 +411,7 @@ dependencies = [
  "cadre-archive",
  "cadre-crypto",
  "cadre-daemon",
+ "cadre-fs",
  "cadre-protocol",
  "cadre-relay-client",
  "cadre-transport",
@@ -431,6 +432,7 @@ name = "cadre-fs"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "bytes",
  "cadre-protocol",
  "futures",
  "serde_json",
@@ -542,6 +544,7 @@ version = "0.0.0"
 dependencies = [
  "async-trait",
  "base64",
+ "bytes",
  "cadre-adapter",
  "cadre-archive",
  "cadre-daemon",

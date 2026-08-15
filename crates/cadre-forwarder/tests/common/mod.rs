@@ -384,6 +384,12 @@ pub struct TestHost {
     pub echo: Mutex<Option<cadre_protocol::generated::DaemonEvent>>,
     /// The same, on the bulk path.
     pub echo_binary: Mutex<Option<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)>>,
+    /// An **owned** copy of every caller `handle` was given, kept past the end of the borrow.
+    ///
+    /// This is not bookkeeping: it is the capability `fs.writeFile` needs. Its bytes arrive as
+    /// binary frames *after* the command, so `FsManager` stores the reply context in its pending
+    /// table and answers minutes later — which a `&Caller` cannot express.
+    pub retained: Mutex<Vec<Caller>>,
 }
 
 impl std::fmt::Debug for TestHost {
@@ -406,7 +412,13 @@ impl TestHost {
             binary: true,
             echo: Mutex::new(None),
             echo_binary: Mutex::new(None),
+            retained: Mutex::new(Vec::new()),
         })
+    }
+
+    /// The owned callers `handle` kept, in arrival order.
+    pub fn retained(&self) -> Vec<Caller> {
+        self.retained.lock().expect("retained mutex").clone()
     }
 
     pub fn commands(&self) -> Vec<ClientCommand> {
@@ -429,6 +441,7 @@ impl ForwarderHost for TestHost {
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            self.retained.lock().expect("retained mutex").push(caller.clone());
             self.log.lock().expect("log mutex").commands.push((
                 command,
                 caller.connection_id().to_owned(),

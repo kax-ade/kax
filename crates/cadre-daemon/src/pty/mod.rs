@@ -22,9 +22,9 @@ pub mod bridge;
 pub mod ring;
 
 pub use bridge::{
-    PtyBridge, PtyBridgeOptions, PtySubscriber, DEFAULT_PTY_COALESCE_MS,
-    DEFAULT_PTY_HIGH_WATER_BYTES, DEFAULT_PTY_IDLE_DEBOUNCE_MS, DEFAULT_PTY_MAX_PAUSE_MS,
-    DEFAULT_PTY_SUBSCRIBER_LIMIT_BYTES, MAX_PENDING_BATCH_BYTES,
+    BacklogProbe, BinarySender, EventSender, PtyBridge, PtyBridgeOptions, PtySubscriber,
+    DEFAULT_PTY_COALESCE_MS, DEFAULT_PTY_HIGH_WATER_BYTES, DEFAULT_PTY_IDLE_DEBOUNCE_MS,
+    DEFAULT_PTY_MAX_PAUSE_MS, DEFAULT_PTY_SUBSCRIBER_LIMIT_BYTES, MAX_PENDING_BATCH_BYTES,
 };
 pub use ring::{
     PtyRing, PtyRingOptions, PtySnapshotBytes, DEFAULT_PTY_RING_BYTES, DEFAULT_SHELL_RING_AGE_MS,
@@ -40,6 +40,17 @@ pub const PTY_OUTPUT_BINARY_TYPE: &str = "pty.output";
 /// on the same principle as [`PTY_OUTPUT_BINARY_TYPE`].
 pub const PTY_SNAPSHOT_BINARY_TYPE: &str = "pty.snapshot";
 
+/// `BinaryFrameHeader.type` for a chunk of **shell** output — `packages/protocol/src/shell.ts`.
+///
+/// Distinct from [`PTY_OUTPUT_BINARY_TYPE`] deliberately. A receiver branches on `header.type`
+/// first, and the two streams carry different addressing — `pty.output` names a session, this names
+/// a terminal — so sharing the string would make a frame's target depend on which field the reader
+/// happened to read.
+pub const SHELL_OUTPUT_BINARY_TYPE: &str = "shell.output";
+
+/// `BinaryFrameHeader.type` for a shell's **snapshot**, on the same principle.
+pub const SHELL_SNAPSHOT_BINARY_TYPE: &str = "shell.snapshot";
+
 /// The `requestId` a session's terminal stream travels under.
 ///
 /// `BinaryFrameHeader.requestId` is documented as "correlates with the text command that requested
@@ -54,6 +65,85 @@ pub const PTY_SNAPSHOT_BINARY_TYPE: &str = "pty.snapshot";
 #[must_use]
 pub fn pty_stream_request_id(session_id: &str) -> String {
     format!("pty:{session_id}")
+}
+
+/// The `requestId` a **shell's** byte stream travels under — `shellStreamRequestId`.
+///
+/// The `shell:` prefix cannot collide with `pty:` however a session or a terminal is named, which is
+/// the property that matters: a binary frame must stay bound to the target it was negotiated for.
+#[must_use]
+pub fn shell_stream_request_id(terminal_id: &str) -> String {
+    format!("shell:{terminal_id}")
+}
+
+/// What a bridge is a terminal *of*, **kinded** — `PtyTarget` in `packages/protocol/src/shell.ts`.
+///
+/// Not a bare id, and that is spec §3: every internal key gains the kind, not merely the stamped
+/// message. The failure this shape exists to make unrepresentable is authorizing against one object
+/// and dispatching to another — with `{ session_id: Option, terminal_id: Option }` a caller can set
+/// both, or neither, and every reader then has to agree on which one wins.
+///
+/// The observable consequence for [`PtyBridge`] is that **one enum decides four things at once**:
+/// the `type` of every text message, the field the id is written into, the `type` and `requestId` of
+/// every binary frame, and — the one that is a protocol rule rather than a rename — whether the
+/// frame carries a `sessionId` at all. `BinaryFrameHeader` *refuses* a session id on any frame whose
+/// `type` starts with `shell.` (`cadre_transport::binary_frame`'s `superRefine`), so a shell frame
+/// that kept one would be dropped by the decoder at the far end: a terminal that renders nothing,
+/// with nothing logged anywhere. Deriving all four from one discriminant is what makes that
+/// unrepresentable rather than merely tested.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PtyTarget {
+    /// A session's terminal: `pty.*`, keyed by `sessionId`.
+    Agent { session_id: String },
+    /// A plain shell terminal: `shell.*`, keyed by `terminalId`.
+    Shell { terminal_id: String },
+}
+
+impl PtyTarget {
+    #[must_use]
+    pub fn agent(session_id: impl Into<String>) -> Self {
+        Self::Agent { session_id: session_id.into() }
+    }
+
+    #[must_use]
+    pub fn shell(terminal_id: impl Into<String>) -> Self {
+        Self::Shell { terminal_id: terminal_id.into() }
+    }
+
+    /// The id, whichever kind it is — for a log line or a `Debug`, never for addressing a message.
+    #[must_use]
+    pub fn id(&self) -> &str {
+        match self {
+            Self::Agent { session_id } => session_id,
+            Self::Shell { terminal_id } => terminal_id,
+        }
+    }
+
+    /// The `requestId` this target's byte stream travels under.
+    #[must_use]
+    pub fn stream_request_id(&self) -> String {
+        match self {
+            Self::Agent { session_id } => pty_stream_request_id(session_id),
+            Self::Shell { terminal_id } => shell_stream_request_id(terminal_id),
+        }
+    }
+}
+
+/// A bare id is an **agent** binding.
+///
+/// Deliberate, and the same allowance the TypeScript makes: every existing caller in this crate
+/// names a session, and rewriting them all would be churn that hides the one thing that matters —
+/// that a *shell* must arrive kinded and can never be spelled as a bare id.
+impl From<&str> for PtyTarget {
+    fn from(session_id: &str) -> Self {
+        Self::agent(session_id)
+    }
+}
+
+impl From<String> for PtyTarget {
+    fn from(session_id: String) -> Self {
+        Self::agent(session_id)
+    }
 }
 
 /// Above this, a chunk is not an answer whatever it looks like.

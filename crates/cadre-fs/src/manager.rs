@@ -21,6 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use bytes::Bytes;
 use cadre_protocol::generated::{
     BinaryFrameHeader, ClientCommand, DaemonEvent, FsDeleteCmd, FsDeleteResult, FsEntry, FsError,
     FsListDirCmd, FsListDirResult, FsMkdirCmd, FsMkdirResult, FsReadFileCmd, FsReadFileResult,
@@ -66,23 +67,47 @@ pub enum FsCommand {
 }
 
 impl FsCommand {
-    /// Narrow a client command to one this manager owns.
+    /// Narrow a client command to one this manager owns, **handing it back** when it is not.
     ///
     /// Exported for the same reason `isFsCommand` is: a composition root routes by one predicate
     /// instead of a hand-maintained list that silently drops a new operation.
-    #[must_use]
-    pub fn from_client(command: ClientCommand) -> Option<Self> {
-        match command {
-            ClientCommand::FsListDirCmd(c) => Some(Self::ListDir(c)),
-            ClientCommand::FsRootsCmd(c) => Some(Self::Roots(c)),
-            ClientCommand::FsStatCmd(c) => Some(Self::Stat(c)),
-            ClientCommand::FsReadFileCmd(c) => Some(Self::ReadFile(c)),
-            ClientCommand::FsWriteFileCmd(c) => Some(Self::WriteFile(c)),
-            ClientCommand::FsMkdirCmd(c) => Some(Self::Mkdir(c)),
-            ClientCommand::FsDeleteCmd(c) => Some(Self::Delete(c)),
-            ClientCommand::FsRenameCmd(c) => Some(Self::Rename(c)),
-            _ => None,
-        }
+    ///
+    /// # Why `Result` and not `Option`
+    ///
+    /// A router asks this question of *every* command and passes the ones it does not own to the
+    /// session manager, which needs them by value. With an `Option` the only way to ask without
+    /// losing the command was to `clone()` it first — which every router did, on every command,
+    /// including the ~200 that are never `fs.*`. The `Err` arm is the same command, unmoved: one
+    /// `match` replaces a clone per command, and no caller has to keep a second list of the eight
+    /// `fs.*` variants to avoid it.
+    ///
+    /// # Errors
+    ///
+    /// Returns the command untouched when it is not one of the eight `fs.*` commands. Not a failure
+    /// — `Result` is being used for its move semantics, which is the only thing in Rust that can
+    /// return ownership on the negative branch.
+    // `clippy::result_large_err` asks for the `Err` to be boxed, and here that is backwards.
+    // Measured on this workspace: `ClientCommand` is 424 bytes, `FsCommand` is 128, and the
+    // `Result` is 424 — the same as the argument that was already being moved in, because the
+    // *`Ok`* side carries the same command payloads. Boxing the `Err` would shrink the return to
+    // ~136 bytes and buy it with a heap allocation on the **pass-through** path, which is the
+    // common one (eight `fs.*` variants out of the protocol's whole command union) and the exact
+    // path this signature exists to make free. The lint's premise — that an error is rare and a
+    // large one is a hidden cost on every call — does not hold for a `Result` used as a
+    // give-it-back channel.
+    #[allow(clippy::result_large_err)]
+    pub fn from_client(command: ClientCommand) -> Result<Self, ClientCommand> {
+        Ok(match command {
+            ClientCommand::FsListDirCmd(c) => Self::ListDir(c),
+            ClientCommand::FsRootsCmd(c) => Self::Roots(c),
+            ClientCommand::FsStatCmd(c) => Self::Stat(c),
+            ClientCommand::FsReadFileCmd(c) => Self::ReadFile(c),
+            ClientCommand::FsWriteFileCmd(c) => Self::WriteFile(c),
+            ClientCommand::FsMkdirCmd(c) => Self::Mkdir(c),
+            ClientCommand::FsDeleteCmd(c) => Self::Delete(c),
+            ClientCommand::FsRenameCmd(c) => Self::Rename(c),
+            other => return Err(other),
+        })
     }
 
     #[must_use]
@@ -128,7 +153,10 @@ struct PendingWrite {
     command: Option<FsWriteFileCmd>,
     ctx: Arc<dyn ReplyContext>,
     /// Ordered, so reassembly is a walk rather than a sort.
-    chunks: BTreeMap<i64, Vec<u8>>,
+    ///
+    /// `Bytes` for the type the frame arrives in, but **never the frame's own slice** — every entry
+    /// here has been through [`detach`], which is where the reason is written down.
+    chunks: BTreeMap<i64, Bytes>,
     final_seq: Option<i64>,
     /// Highest index seen, so completeness is O(1) rather than a walk to `final_seq`.
     max_seq: i64,
@@ -417,9 +445,9 @@ impl FsManager {
             if pending.rejected.is_none() {
                 // Replace, and account for the replacement, so a re-sent chunk is not charged
                 // twice against the ceiling and does not leave the older bytes in place.
-                let previous = pending.chunks.get(&seq).map_or(0, Vec::len);
+                let previous = pending.chunks.get(&seq).map_or(0, Bytes::len);
                 pending.bytes = pending.bytes + frame.payload.len() - previous;
-                pending.chunks.insert(seq, frame.payload.clone());
+                pending.chunks.insert(seq, detach(&frame.payload));
                 pending.max_seq = pending.max_seq.max(seq);
                 match (is_final, pending.final_seq) {
                     (true, Some(previous_final)) if previous_final != seq => {
@@ -1269,6 +1297,29 @@ fn reject(pending: &mut PendingWrite, error: FsError) {
     pending.rejected = Some(error);
 }
 
+/// Copy a payload out of whatever buffer it arrived in, before parking it.
+///
+/// **The one place a `Bytes` must not be kept as-is**, and the reason is the property that makes it
+/// worth taking in the first place: a `Bytes` produced by `cadre_transport::decode_binary_frame` is
+/// a *slice* of the whole inbound message, and it keeps that message alive for as long as the slice
+/// lives — the frame prefix and a header of up to 64 KiB along with it. A pending write holds its
+/// chunks for up to the transfer TTL while `pending.bytes` charges only `payload.len()`, so parking
+/// the slice would make the byte ceiling and the transfer count describe something other than the
+/// memory actually held: 65 536 one-byte chunks (the `MAX_CHUNK_SEQ` bound) each carrying a fat
+/// header would be charged 65 KiB and retain up to 4 GiB.
+///
+/// `cadre_webrtc::chunking::BinaryChunkReassembler::accept` reached the same conclusion for its own
+/// group table and copies there for the same stated reason; this is that rule, applied to the
+/// second buffering table in the daemon.
+///
+/// What this does **not** undo is the change that introduced it. The copy this crate used to force
+/// was at the seam (`cadred`'s `handle_binary` did `payload.to_vec()`), so it ran for every frame
+/// and was then cloned again into this table — two copies. One remains, and it happens only where a
+/// payload stops being transient.
+fn detach(payload: &Bytes) -> Bytes {
+    Bytes::copy_from_slice(payload)
+}
+
 fn pending_key(connection_id: &str, request_id: &str) -> String {
     format!("{connection_id}{KEY_SEP}{request_id}")
 }
@@ -1278,7 +1329,7 @@ fn count_pending_for(table: &HashMap<String, PendingWrite>, connection_id: &str)
     table.keys().filter(|k| k.starts_with(&prefix)).count()
 }
 
-fn concat(chunks: &BTreeMap<i64, Vec<u8>>, final_seq: i64) -> Vec<u8> {
+fn concat(chunks: &BTreeMap<i64, Bytes>, final_seq: i64) -> Vec<u8> {
     let mut out = Vec::new();
     for seq in 0..=final_seq {
         if let Some(part) = chunks.get(&seq) {
@@ -1411,4 +1462,44 @@ fn locale_compare(a: &str, b: &str) -> std::cmp::Ordering {
         return folded;
     }
     a.cmp(b)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A parked chunk must not point into the buffer the frame arrived in.
+    ///
+    /// The property, not the call: `Bytes` keeps its whole parent allocation alive for as long as
+    /// any slice of it lives, so a table that holds slices holds far more than it charges for. The
+    /// assertion is on the *address*, because that is the only observable difference between a
+    /// clone and a copy — a `clone()` here passes every value comparison and every length check
+    /// while pinning a megabyte per byte stored.
+    ///
+    /// Watched failing with `detach` returning `payload.clone()`.
+    #[test]
+    fn a_parked_chunk_does_not_alias_the_buffer_the_frame_arrived_in() {
+        // The shape `decode_binary_frame` produces: one received message, of which the payload is
+        // the tail slice.
+        let message = Bytes::from(vec![9u8; 64 * 1024]);
+        let payload = message.slice(65_000..65_010);
+        assert!(
+            ptr_within(&payload, &message),
+            "the fixture is not a slice of the message, so it proves nothing"
+        );
+
+        let parked = detach(&payload);
+        assert_eq!(parked.as_ref(), payload.as_ref(), "the bytes are unchanged");
+        assert!(
+            !ptr_within(&parked, &message),
+            "a parked chunk still points into the transport's buffer, pinning all {} bytes of it",
+            message.len()
+        );
+    }
+
+    fn ptr_within(part: &Bytes, whole: &Bytes) -> bool {
+        let base = whole.as_ptr() as usize;
+        let at = part.as_ptr() as usize;
+        (base..base + whole.len()).contains(&at)
+    }
 }

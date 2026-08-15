@@ -13,12 +13,17 @@
 //! A copy of it inside a shell-only crate would be a fork of all three. The first time the agent
 //! path's high-water mark moved and the shell path's did not, the daemon would have two answers to
 //! "how far behind may a viewer get", and nothing would say so. So the bridge is named here as
-//! [`ShellBytes`] and left to whoever ports `pty/bridge.ts`; that port implements this trait and
-//! nothing in [`crate::manager`] changes.
+//! [`ShellBytes`] and implemented elsewhere: `cadre_daemon::pty::PtyBridge` is that one
+//! implementation, kinded with a `shell` target so it spells `shell.*` itself, and
+//! `cadred::shell::ShellBridge` is the adapter that wears this trait over it. Nothing in
+//! [`crate::manager`] changed when it landed, which was the point of naming the seam.
 //!
-//! What the trait pins down, so the eventual implementer cannot get it wrong silently, is the
-//! ordering rule the manager depends on and cannot enforce: [`ShellBytes::dispose`] flushes, and
-//! it is called **before** `shell.closed` reaches anybody. See [`ShellBytes::dispose`].
+//! What the trait pins down, so an implementer cannot get it wrong silently, are the two rules the
+//! manager depends on and cannot enforce: [`ShellBytes::dispose`] flushes and is called **before**
+//! `shell.closed` reaches anybody, and [`ShellBytes::snapshot`] flushes too. The second is not
+//! free — `PtyBridge::snapshot` deliberately does not flush on its own, so the adapter asks — and
+//! without it `ShellManager::resize` broadcasts a screen missing whatever the coalescing window was
+//! holding.
 //!
 //! # Why the process is a trait too
 //!
@@ -43,9 +48,25 @@ use cadre_protocol::generated::{BinaryFrameHeader, DaemonEvent};
 pub trait ShellSink: Send + Sync {
     fn send(&self, event: &DaemonEvent);
 
+    /// **Does this sink have a genuinely raw byte path?**
+    ///
+    /// `false` by default, which is the same statement `sendBinary?: undefined` makes — and the
+    /// question has to be *askable* rather than merely answerable. A [`ShellBytes`] implementation
+    /// over a shared fan-out (`PtyBridge`) prefers the byte path whenever the subscriber it is
+    /// handed has one, so it must be able to decide per subscriber which path to build. Handing it
+    /// an unconditional [`Self::send_binary`] is the worse of the two errors and the one this method
+    /// exists to prevent: every text-only viewer would then be sent frames it drops on the floor and
+    /// would receive **nothing at all**, silently.
+    ///
+    /// A defaulted `send_binary` cannot answer this. `Option<BinarySender>` on `PtySubscriber` can,
+    /// which is why the two shapes differ; this is the seam that lets one be built from the other.
+    fn accepts_binary(&self) -> bool {
+        false
+    }
+
     /// The raw-frame path, used only when the client asked for binary **and** the transport carries
-    /// bytes without re-encoding. Absent by default, which is the same statement
-    /// `sendBinary?:` makes.
+    /// bytes without re-encoding — i.e. only when [`Self::accepts_binary`] is `true`. Defaulted to a
+    /// no-op so a text-only sink states its shape once, in `accepts_binary`.
     fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) {
         let _ = (header, payload);
     }
