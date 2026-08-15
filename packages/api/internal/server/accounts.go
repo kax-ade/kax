@@ -201,6 +201,14 @@ type challengeRequest struct {
 	PublicKey string `json:"publicKey"`
 }
 
+// decodeChallengeRequest is `AuthChallengeRequest`. The `.min(1)` is the handler's, so that an
+// empty key is refused where the relay refuses it.
+func decodeChallengeRequest(raw []byte) (challengeRequest, error) {
+	return decodeObject(raw, func(r reader) challengeRequest {
+		return challengeRequest{PublicKey: r.str("publicKey")}
+	})
+}
+
 // challenge reproduces `POST /auth/challenge` (app.ts:722): a nonce to sign.
 //
 // The public key is stored unvalidated, matching `createChallenge` -- see internal/challenge
@@ -210,7 +218,7 @@ type challengeRequest struct {
 // bounded where the relay's map is not: a full pending map is a transient condition an
 // unauthenticated flood can produce, and "try again" is the true thing to say about it.
 func (h *accountHandlers) challenge(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[challengeRequest](r)
+	body, parseErr := decodeBody(r, decodeChallengeRequest)
 	if parseErr != nil || body.PublicKey == "" {
 		writeBadRequest(w)
 		return
@@ -240,6 +248,20 @@ type verifyRequest struct {
 	Signature   string `json:"signature"`
 }
 
+// decodeVerifyRequest is `AuthVerifyRequest`: two required members that may be `""`.
+//
+// Required is the whole rule here, since there is no length to check: `{"CHALLENGEID":"…"}` has
+// no `challengeId` and is a 400, where a struct decode read the variant and reached the challenge
+// lookup's 401 instead.
+func decodeVerifyRequest(raw []byte) (verifyRequest, error) {
+	return decodeObject(raw, func(r reader) verifyRequest {
+		return verifyRequest{
+			ChallengeID: r.str("challengeId"),
+			Signature:   r.str("signature"),
+		}
+	})
+}
+
 type principalResponse struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`
@@ -264,7 +286,7 @@ type verifyResponse struct {
 // *valid* body and is refused by the challenge lookup rather than by the parse. Reproduced
 // exactly: making it stricter would answer 400 where the relay answers 401.
 func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[verifyRequest](r)
+	body, parseErr := decodeBody(r, decodeVerifyRequest)
 	if parseErr != nil {
 		writeBadRequest(w)
 		return
