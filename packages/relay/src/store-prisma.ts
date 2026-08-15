@@ -1813,9 +1813,16 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean> {
-    const result = await this.prisma.workspaceMember.deleteMany({
-      where: { workspaceId, userId },
-    });
+    // One transaction: a project row surviving a failed membership delete would leave exactly the
+    // invisible-grant state the cascade exists to prevent. See the interface doc for why (#102).
+    const [, result] = await this.prisma.$transaction([
+      this.prisma.workspaceProjectMember.deleteMany({
+        where: { userId, project: { workspaceId } },
+      }),
+      this.prisma.workspaceMember.deleteMany({
+        where: { workspaceId, userId },
+      }),
+    ]);
     return result.count > 0;
   }
 

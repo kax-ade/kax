@@ -235,12 +235,12 @@ Easy to mistake for concealment when porting; they are deliberate and they carry
 
 | # | Class as given | Verdict | Correction |
 |---|---|---|---|
-| 1 | `canManageProject` | **Correct, incomplete** | It is `canManage(workspaceRole) ∨ canManage(projectMemberRole)` (`app.ts:262-270`). Two things must be added: (a) the `workspaceId` argument is always the **row's** `project.workspaceId`, never the path parameter (`:1156`, `:1280`, `:1310`, `:1340`); (b) the project-member role can be **`"owner"`**, because `OrgProjectMemberRequest` uses the unclamped `WorkspaceRole` (protocol `relay.ts:482-485`) — so this predicate is self-grantable within a project. See §C-4. |
+| 1 | `canManageProject` | **Correct, incomplete** | It is `canManage(workspaceRole) ∨ canManage(projectMemberRole)` (`app.ts:262-270`). Two things must be added: (a) the `workspaceId` argument is always the **row's** `project.workspaceId`, never the path parameter (`:1156`, `:1280`, `:1310`, `:1340`); (b) the project-member role **could be `"owner"`** while `OrgProjectMemberRequest` used the unclamped `WorkspaceRole`, which made this predicate self-grantable within a project; issue #102 clamped that schema to `RedeemableRole`, so a project-member row now tops out at `admin`. See §C-4. |
 | 2 | self-machine bypass | **Imprecise** | It is not a general bypass. It applies to exactly **four** routes — `/machines/:id/sessions` (`:1625`), `/owner` (`:1669`), `/fence` (`:1691`), `GET /shares` (`:1748`) — and means *a **machine-kind** principal whose `id` equals the path id*. On `/machines/:id/keys` (`:1634`) and `POST /machines/:id/shares` (`:1725`) a machine principal is refused outright, and on `GET /machines` the "bypass" is inverted into a **restriction** (`:1604-1606`: a machine sees only itself). |
 | 3 | owner-only | **Imprecise — needs renaming** | Every instance is **machine-owner-only** (`/owner` `:1670`, `/fence` `:1692`, `GET /shares` `:1749`, `POST /shares` `:1728`). There is **no workspace-owner-only route among the 40**: `owner` and `admin` are indistinguishable everywhere because every workspace gate is `canManage`. The only place `owner` differs from `admin` is as a **target** (the 409s of §A.3) and as a *forbidden value* in mint schemas. |
 | 4 | sharee-or-owner | **Correct, one route** | `GET /machines/:id/keys` only (`:1638-1639`). Its defining property is that it **bypasses `effectiveRole` entirely**, so workspace membership grants nothing — which is the divergence in §C-1, not an incidental implementation detail. |
 | 5 | grantee-or-manager | **Correct, incomplete** | `POST /machines/:id/key-grants` is a **conjunction**: `canWrite(workspaceRole)` (`:1656`) **and** `self-grantee ∨ owner ∨ admin` (`:1657`). The manager half is written inline as `role === "owner" \|\| role === "admin"` rather than `canManage(role)` — equivalent today, and a port using `canManage` is faithful. The scope is the **workspace**, not the machine. |
-| 6 | owner-target refusal | **Correct, and its absence is the finding** | Present on all three workspace-member routes (`:992`, `:1037`, `:1082`), **absent on all three project-member routes**. §C-4. |
+| 6 | owner-target refusal | **Correct, and its absence was the finding** | Present on all three workspace-member routes (`:992`, `:1037`, `:1082`); **was absent on all three project-member routes**, and is now present there too (issue #102). §C-4. |
 | 7 | redeemable-role clamp | **Correct, understated** | It exists at **three** independent sites and the port needs all three: **mint** (schema, protocol `relay.ts:460`/`:464`/`:519`/`:527`), **redemption in the store** (`store-prisma.ts:1985-1986`, checked *before* the invite is burned), and **redemption in the handler** (`app.ts:1564`, where a bad key still enrols the machine but grants no membership). It is **not** the same rule as the `role === "owner" → 400` clamp on workspace-member writes (`:976`, `:1023`), which is a distinct hand-written check on a schema that permits `owner`. |
 | 8 | uniform 401 concealment | **Wrong as stated — it is not uniform** | Two routes break it: `POST /machines/:id/key-grants` (403 + 404) and `PUT /workspaces/:id/archive-settings` (403 + 404 + 409). See §A.2. Stating the class as "uniform" is exactly how a port would normalise the two exceptions away or, worse, normalise the other 28 towards them. |
 | 9 | row-level collection filtering | **Correct, incomplete** | The filters are: `GET /machines` (per-row `canRead`, in the handler, `:1608-1611`); `GET /org` + `GET /workspaces` (membership join in the store, `:1704`); `GET /machines/:id/keys` (grantee predicate in the store, `:1173`); `GET /workspaces/:id/auth-keys` (workspace predicate in the store, `:2069`); `GET /machines/:id/shares` (derivation, `effective-role.ts:61-86`). Two *non-authorization* row drops must also be reproduced or the payloads differ: member rows with an unresolvable `User` are dropped silently (`:961-964`, `:1258-1263`). And `GET /users` (`:1699`) is the one collection with **no** filter at all. |
@@ -368,6 +368,13 @@ routes as a family use 403/404 (`:279`, `:281`, `:305`, `:324`, `:364`, `:403`, 
 conventions or unifies — and if it unifies, which way.
 
 ### C-4. Project-member routes are missing both owner guards that workspace-member routes have
+
+> **Resolved in the TypeScript relay** (issue #102). `OrgProjectMemberRequest.role` is now
+> `RedeemableRole`, so `owner` is a 400 on `POST` and `PATCH`; all three project-member routes
+> refuse an `owner` **target** with 409; and `POST` requires the target to be a member of the
+> project's workspace (400 `user not in this workspace`). **The port must reproduce the fixed
+> behaviour, not the behaviour described below** — which is kept as the statement of what was
+> wrong and why. Everything from here to the end of §C-4 describes the pre-fix code.
 
 Compare:
 
@@ -500,8 +507,11 @@ three optional-chained routes of C-11, which admit `null`.
 
 Stated explicitly rather than guessed:
 
-1. **Whether project-member `role: "owner"` is intentional** (§C-4). No comment, no test, and no
-   schema bound either way. `RedeemableRole`'s rationale argues against it; the code permits it.
+1. ~~**Whether project-member `role: "owner"` is intentional** (§C-4). No comment, no test, and no
+   schema bound either way. `RedeemableRole`'s rationale argues against it; the code permits it.~~
+   **Settled: it was not intentional.** Issue #102 fixed it in the TypeScript relay — the schema
+   bound, the owner-target refusals and the workspace-membership requirement now all exist, with
+   tests. See the note at the head of §C-4.
 2. **Whether the `/sessions` vs `/keys` ladder difference is intentional** (§C-1). The comment
    at `:1622` asserts they are the same, which is false, so the comment cannot settle it.
 3. **What the daemon does with a stale `setDefaultRole` after member removal** (§C-9). That is
