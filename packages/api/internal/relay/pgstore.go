@@ -5,23 +5,29 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 )
 
-// PostgresStore reads the authorization lattice from the tables the relay still owns.
+// PostgresStore reads the authorization lattice and the identity facts a registry event carries.
 //
-// # Read-only, enforced twice
+// # Read-only, enforced three times now
 //
 // The pattern is internal/identity's, and so is the reason (§10.1: `cadre-api` deploys
 // read-only against a table group, equivalence is verified, and only then does the writer
-// generation move). Both layers fail independently:
+// generation move). Each layer fails independently:
 //
-//  1. **No write path in the code.** Every method here is a SELECT. There is no Insert,
-//     Update, Delete or Exec, and the type holds a `*sql.DB` it was handed rather than a DSN it
-//     could reopen with different settings.
-//  2. **The server refuses writes anyway.** The pool this is constructed with runs
+//  1. **No write path in the code.** Every method here is a SELECT.
+//  2. **No write path in the *handle*.** The type holds an IdentityReader, which exposes
+//     `queryRow` and `query` and nothing else -- no Exec, no BeginTx, and no way back to the
+//     `*sql.DB`. Since the registry write side arrived this is the layer that matters: layer 1 is
+//     protected by code review, and a review is exactly what a second writer in this file would
+//     have to get past. It cannot compile.
+//  3. **The server refuses writes anyway.** The pool behind that handle runs
 //     `default_transaction_read_only=on` (internal/db.Open), so Postgres answers SQLSTATE 25006
-//     regardless of what this code asks for. Layer 1 is protected by code review; layer 2
-//     protects against the review that misses something.
+//     regardless of what this code asks for.
+//
+// See dbhandles.go for the whole split and for what it does *not* enforce.
 //
 // # Quoted identifiers, and `public` written out
 //
@@ -38,28 +44,37 @@ import (
 // `workspaceId` that distinction is load-bearing: an empty workspace id would make the lattice
 // ask `WorkspaceMember` about the workspace named "", and a row could exist there.
 type PostgresStore struct {
-	reader *sql.DB
+	reader IdentityReader
 }
 
-// NewPostgresStore wraps a read-only pool.
+// NewPostgresStores builds both halves of §10.1's split over one `*db.DB`, and is the **only**
+// exported way to build either.
 //
-// It must be the read-only one (`internal/db.DB.Reader`). Passing the writer would still
-// produce a store that never writes -- layer 1 holds -- but would forfeit layer 2, so the call
-// site passes Reader and this doc says why.
-func NewPostgresStore(reader *sql.DB) *PostgresStore {
-	if reader == nil {
-		panic("relay.NewPostgresStore: a read-only *sql.DB is required")
+// The pairing is the point. A separate `NewPostgresStore(pool)` and `NewPostgresRegistryStore(pool)`
+// would let a call site hand the writer to the lattice or the reader to the registry, and the
+// second of those fails at runtime with SQLSTATE 25006 on the first fence claim -- at whichever
+// hour a duplicate identity first appears, which is the worst possible time to discover a wiring
+// mistake. Here the mistake is not expressible: the constructors that take a pool are unexported,
+// and this one reads `database.Reader` and `database.Writer` itself.
+func NewPostgresStores(database *db.DB) (*PostgresStore, *PostgresRegistryStore) {
+	if database == nil {
+		panic("relay.NewPostgresStores: a *db.DB is required")
 	}
+	return newPostgresStore(newIdentityReader(database.Reader)),
+		newPostgresRegistryStore(newRegistryWriter(database.Writer))
+}
+
+func newPostgresStore(reader IdentityReader) *PostgresStore {
 	return &PostgresStore{reader: reader}
 }
 
 func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Machine, error) {
 	var machine Machine
 	var workspaceID sql.NullString
-	err := s.reader.QueryRowContext(ctx,
-		`SELECT "id", "ownerUserId", "workspaceId" FROM public."Machine" WHERE "id" = $1`,
+	err := s.reader.queryRow(ctx,
+		`SELECT "id", "ownerUserId", "workspaceId", "name", "lastSeenAt" FROM public."Machine" WHERE "id" = $1`,
 		machineID,
-	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID)
+	).Scan(&machine.ID, &machine.OwnerUserID, &workspaceID, &machine.Name, &machine.LastSeenAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Machine{}, fmt.Errorf("%w: machine %q", ErrNotFound, machineID)
 	}
@@ -77,7 +92,7 @@ func (s *PostgresStore) FindMachine(ctx context.Context, machineID string) (Mach
 // type rather than the schema would query a column that does not exist.
 func (s *PostgresStore) FindSession(ctx context.Context, sessionID string) (Session, error) {
 	var session Session
-	err := s.reader.QueryRowContext(ctx,
+	err := s.reader.queryRow(ctx,
 		`SELECT "id", "machineId" FROM public."Session" WHERE "id" = $1`,
 		sessionID,
 	).Scan(&session.ID, &session.MachineID)
@@ -92,7 +107,7 @@ func (s *PostgresStore) FindSession(ctx context.Context, sessionID string) (Sess
 
 func (s *PostgresStore) FindShare(ctx context.Context, machineID, userID string) (ShareRole, error) {
 	var role string
-	err := s.reader.QueryRowContext(ctx,
+	err := s.reader.queryRow(ctx,
 		`SELECT "role" FROM public."Share" WHERE "machineId" = $1 AND "userId" = $2`,
 		machineID, userID,
 	).Scan(&role)
@@ -109,7 +124,7 @@ func (s *PostgresStore) FindShare(ctx context.Context, machineID, userID string)
 
 func (s *PostgresStore) FindWorkspaceMember(ctx context.Context, workspaceID, userID string) (Role, error) {
 	var role string
-	err := s.reader.QueryRowContext(ctx,
+	err := s.reader.queryRow(ctx,
 		`SELECT "role" FROM public."WorkspaceMember" WHERE "workspaceId" = $1 AND "userId" = $2`,
 		workspaceID, userID,
 	).Scan(&role)
@@ -124,7 +139,7 @@ func (s *PostgresStore) FindWorkspaceMember(ctx context.Context, workspaceID, us
 
 func (s *PostgresStore) FindProjectMember(ctx context.Context, projectID, userID string) (Role, error) {
 	var role string
-	err := s.reader.QueryRowContext(ctx,
+	err := s.reader.queryRow(ctx,
 		`SELECT "role" FROM public."WorkspaceProjectMember" WHERE "projectId" = $1 AND "userId" = $2`,
 		projectID, userID,
 	).Scan(&role)
@@ -139,7 +154,7 @@ func (s *PostgresStore) FindProjectMember(ctx context.Context, projectID, userID
 
 func (s *PostgresStore) FindProjectWorkspace(ctx context.Context, projectID string) (string, error) {
 	var workspaceID string
-	err := s.reader.QueryRowContext(ctx,
+	err := s.reader.queryRow(ctx,
 		`SELECT "workspaceId" FROM public."WorkspaceProject" WHERE "id" = $1`,
 		projectID,
 	).Scan(&workspaceID)
@@ -150,4 +165,74 @@ func (s *PostgresStore) FindProjectWorkspace(ctx context.Context, projectID stri
 		return "", fmt.Errorf("relay: reading the workspace of project %q: %w", projectID, err)
 	}
 	return workspaceID, nil
+}
+
+// FindUserDisplayName reads the name a presence list shows.
+//
+// `public."User"` is identity, and §10.1 hands it to `cadre-api` -- but the transfer is of the
+// *writer* generation, not of the right to read. This service still reads it, read-only, exactly as
+// it reads `Machine`.
+func (s *PostgresStore) FindUserDisplayName(ctx context.Context, userID string) (string, error) {
+	var displayName string
+	err := s.reader.queryRow(ctx,
+		`SELECT "displayName" FROM public."User" WHERE "id" = $1`,
+		userID,
+	).Scan(&displayName)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: user %q", ErrNotFound, userID)
+	}
+	if err != nil {
+		return "", fmt.Errorf("relay: reading the display name of user %q: %w", userID, err)
+	}
+	return displayName, nil
+}
+
+// ListWorkspacesForUser and ListSharedMachinesForUser are the two reads behind a socket's
+// visibility rooms.
+//
+// Both are indexed by `userId` and both return O(this user's memberships) rows. `Share`'s primary
+// key is `(machineId, userId)` and cannot serve a `userId`-only predicate, which is why the schema
+// carries a second index on `userId` alone -- without it this read is a sequential scan on every
+// socket connect, and it runs once per connection rather than once per machine.
+func (s *PostgresStore) ListWorkspacesForUser(ctx context.Context, userID string) ([]string, error) {
+	return s.listIDs(ctx,
+		`SELECT "workspaceId" FROM public."WorkspaceMember" WHERE "userId" = $1`,
+		userID, "the workspaces of user")
+}
+
+func (s *PostgresStore) ListSharedMachinesForUser(ctx context.Context, userID string) ([]string, error) {
+	return s.listIDs(ctx,
+		`SELECT "machineId" FROM public."Share" WHERE "userId" = $1`,
+		userID, "the shared machines of user")
+}
+
+// listIDs runs a one-column read and collects it.
+//
+// A missing row is not ErrNotFound here and that is the difference between the two shapes in this
+// file: "which workspaces is this user in" has the answer "none", while "what role does this user
+// hold in that workspace" has the answer "there is no such row", and only the second is a presence
+// question. An empty visibility is a user who may hear about nothing, which is a legitimate state
+// and the one a brand new account is in.
+func (s *PostgresStore) listIDs(ctx context.Context, query, userID, what string) ([]string, error) {
+	rows, err := s.reader.query(ctx, query, userID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: reading %s %q: %w", what, userID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	ids := []string{}
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, fmt.Errorf("relay: reading %s %q: %w", what, userID, err)
+		}
+		ids = append(ids, id)
+	}
+	// Checked rather than assumed: a connection dropped mid-iteration ends the loop with no rows
+	// and no error from Scan, so without this a network failure reads as "this user is in no
+	// workspace" -- which is a *narrower* visibility and therefore fails silently and closed.
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: reading %s %q: %w", what, userID, err)
+	}
+	return ids, nil
 }

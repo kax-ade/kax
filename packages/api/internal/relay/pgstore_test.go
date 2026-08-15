@@ -28,9 +28,9 @@ func relayTestContext(t *testing.T) context.Context {
 	return ctx
 }
 
-// newPostgresStore builds a throwaway database with the three fixtures applied and a store over
+// newTestPostgresStores builds a throwaway database with the three fixtures applied and a store over
 // the read-only pool -- the same wiring cmd/cadre-relay uses.
-func newPostgresStore(t *testing.T, name string) (*PostgresStore, string, context.Context) {
+func newTestPostgresStores(t *testing.T, name string) (*PostgresStore, *PostgresRegistryStore, string, context.Context) {
 	t.Helper()
 	dsn := dbtest.FreshDatabase(t, name)
 	dbtest.CreateIdentityTables(t, dsn)
@@ -44,11 +44,12 @@ func newPostgresStore(t *testing.T, name string) (*PostgresStore, string, contex
 	}
 	t.Cleanup(func() { _ = database.Close() })
 
-	return NewPostgresStore(database.Reader), dsn, ctx
+	identity, registry := NewPostgresStores(database)
+	return identity, registry, dsn, ctx
 }
 
 func TestPostgresStoreReadsThePrismaTables(t *testing.T) {
-	store, dsn, ctx := newPostgresStore(t, "reads")
+	store, _, dsn, ctx := newTestPostgresStores(t, "reads")
 	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
 	dbtest.SeedUser(t, dsn, "u-member", "Member", "")
 	dbtest.SeedWorkspace(t, dsn, "ws-1", "Core")
@@ -113,7 +114,7 @@ func TestPostgresStoreReadsThePrismaTables(t *testing.T) {
 // difference: ErrNotFound means "try the next layer", anything else aborts and is logged as an
 // outage.
 func TestPostgresStoreReportsMissingRowsAsNotFound(t *testing.T) {
-	store, _, ctx := newPostgresStore(t, "not_found")
+	store, _, _, ctx := newTestPostgresStores(t, "not_found")
 
 	if _, err := store.FindMachine(ctx, "nope"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("FindMachine error = %v, want ErrNotFound", err)
@@ -141,7 +142,7 @@ func TestPostgresStoreReportsMissingRowsAsNotFound(t *testing.T) {
 // lattice would set `scope.WorkspaceID = ""`, and it would then ask WorkspaceMember about a
 // workspace id an attacker can create a row for.
 func TestANullWorkspaceIsAbsentRatherThanEmpty(t *testing.T) {
-	store, dsn, ctx := newPostgresStore(t, "null_workspace")
+	store, _, dsn, ctx := newTestPostgresStores(t, "null_workspace")
 	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
 	dbtest.SeedMachine(t, dsn, "m-personal", "pk-m-personal", "laptop", "u-owner", "")
 
@@ -166,7 +167,7 @@ func TestANullWorkspaceIsAbsentRatherThanEmpty(t *testing.T) {
 // room path actually exercises, so a divergence between the two stores is a failure here rather
 // than a surprise in production.
 func TestEffectiveRoleOverPostgres(t *testing.T) {
-	store, dsn, ctx := newPostgresStore(t, "lattice")
+	store, _, dsn, ctx := newTestPostgresStores(t, "lattice")
 	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
 	dbtest.SeedUser(t, dsn, "u-viewer", "Viewer", "")
 	dbtest.SeedUser(t, dsn, "u-sharee", "Sharee", "")
@@ -200,13 +201,38 @@ func TestEffectiveRoleOverPostgres(t *testing.T) {
 	}
 }
 
-// The read-only pool is the second layer, and it is asserted rather than assumed: the store has
-// no write path, and the session it runs on would refuse one anyway.
-func TestTheStorePoolRefusesAWrite(t *testing.T) {
-	store, _, ctx := newPostgresStore(t, "read_only")
-	if _, err := store.reader.ExecContext(ctx,
+// The pool behind the identity handle refuses a write, asserted rather than assumed.
+//
+// This used to run through `store.reader.ExecContext`, and it no longer compiles that way: since
+// the registry write side arrived, IdentityReader exposes no Exec at all. That is the stronger
+// layer and it needs no test -- a test cannot express the call. What still needs one is the layer
+// *underneath*: that NewPostgresStores really paired the identity store with the read-only pool
+// rather than the writer, which nothing about the types can say.
+func TestTheIdentityPoolRefusesAWrite(t *testing.T) {
+	dsn := dbtest.FreshDatabase(t, "read_only")
+	dbtest.CreateIdentityTables(t, dsn)
+	dbtest.CreateRecoveryTables(t, dsn)
+	dbtest.CreateRelayTables(t, dsn)
+
+	ctx := relayTestContext(t)
+	database, err := db.Open(ctx, db.Config{URL: dsn, Schema: "api"})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+
+	identity, registry := NewPostgresStores(database)
+	// The handle the identity store holds is the read-only pool: the same `*sql.DB`, which is what
+	// this comparison pins. Without it the split would be a naming convention.
+	if identity.reader.pool != database.Reader {
+		t.Fatalf("the identity store was not paired with the read-only pool")
+	}
+	if registry.writer.pool != database.Writer {
+		t.Fatalf("the registry store was not paired with the read-write pool")
+	}
+	if _, err := database.Reader.ExecContext(ctx,
 		`INSERT INTO public."Share" ("machineId", "userId", "role") VALUES ('m', 'u', 'observer')`,
 	); err == nil {
-		t.Fatalf("the store's pool accepted a write; default_transaction_read_only is not in effect")
+		t.Fatalf("the identity pool accepted a write; default_transaction_read_only is not in effect")
 	}
 }

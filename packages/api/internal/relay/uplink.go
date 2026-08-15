@@ -1,0 +1,480 @@
+package relay
+
+import (
+	"encoding/json"
+	"time"
+)
+
+// The uplink half of `packages/protocol/src/relay.ts`: what a machine says, and what the relay
+// says back about it.
+//
+// Same rules as payloads.go -- exact member names through jsonmembers.go, pointers where zod
+// distinguishes absent from empty, and a re-marshal from a struct so unknown members are stripped
+// exactly as zod strips them. The uplink is the one seam where a *stripped* member would be
+// invisible until a client somewhere failed to render a machine, so the strip is reproduced rather
+// than approximated.
+
+// Vendor is `z.enum(["claude","codex"])`.
+type Vendor string
+
+// SessionMode is `z.enum(["sdk","pty","acp"])`.
+type SessionMode string
+
+// SessionState is `z.enum(["dead","alive","occupied"])`, defaulted to `dead`.
+//
+// The default is the design's requirement that a machine which does not report a state is **not
+// assumed alive**, and it is why the zero value here is never written: an absent `state` decodes to
+// SessionStateDead explicitly.
+const (
+	SessionStateDead     = "dead"
+	SessionStateAlive    = "alive"
+	SessionStateOccupied = "occupied"
+)
+
+// The three `RegistrySessionStatus` values.
+const (
+	SessionStatusRunning = "running"
+	SessionStatusEnded   = "ended"
+	SessionStatusError   = "error"
+)
+
+// RegistrySession is the relay's index row for one session: routing and liveness in the clear,
+// everything else in an opaque blob it never decrypts.
+type RegistrySession struct {
+	SessionID     string `json:"sessionId"`
+	MachineID     string `json:"machineId"`
+	State         string `json:"state"`
+	Status        string `json:"status"`
+	EncryptedMeta string `json:"encryptedMeta"`
+	// UpdatedAt is carried as the **string the daemon sent**, not as a time.Time re-formatted on
+	// the way out.
+	//
+	// The schema is `z.string().datetime({offset:true})`, which admits `+02:00` as readily as `Z`
+	// and admits any number of fractional digits. Parsing to a time.Time and formatting it back
+	// would normalise all of that, so a client comparing the `updatedAt` it sent with the one the
+	// registry echoes would see a different string from the same instant. Parsed once for the
+	// database (see parsedUpdatedAt), never for the wire.
+	UpdatedAt string `json:"updatedAt"`
+}
+
+// parsedUpdatedAt is the instant UpdatedAt names. Only DecodeRegistrySession builds a
+// RegistrySession, and it refuses anything that does not parse, so this cannot fail here.
+func (s RegistrySession) parsedUpdatedAt() time.Time {
+	parsed, err := time.Parse(time.RFC3339, s.UpdatedAt)
+	if err != nil {
+		return time.Time{}
+	}
+	return parsed
+}
+
+// DecodeRegistrySession reads one `RegistrySession`.
+//
+// The zod schema runs a `preprocess` first, and it is ported rather than dropped: a daemon older
+// than the liveness model reports only `class`, and mapping it is the difference between showing
+// that machine's sessions and showing none of them.
+func DecodeRegistrySession(raw json.RawMessage) (RegistrySession, error) {
+	members, err := objectMembers(raw)
+	if err != nil {
+		return RegistrySession{}, err
+	}
+
+	sessionID, ok := requiredString(members, "sessionId", 1)
+	if !ok {
+		return RegistrySession{}, ErrMalformedPayload
+	}
+	machineID, ok := requiredString(members, "machineId", 1)
+	if !ok {
+		return RegistrySession{}, ErrMalformedPayload
+	}
+	status, ok := requiredString(members, "status", 1)
+	if !ok || !isSessionStatus(status) {
+		return RegistrySession{}, ErrMalformedPayload
+	}
+	encryptedMeta, ok := requiredString(members, "encryptedMeta", 0)
+	if !ok {
+		return RegistrySession{}, ErrMalformedPayload
+	}
+	updatedAt, ok := requiredString(members, "updatedAt", 1)
+	if !ok {
+		return RegistrySession{}, ErrMalformedPayload
+	}
+	if _, err := time.Parse(time.RFC3339, updatedAt); err != nil {
+		// `z.string().datetime({offset:true})`. Refused rather than defaulted: `updatedAt` is what
+		// orders a machine's sessions, and a row with an unparseable one would sort arbitrarily.
+		return RegistrySession{}, ErrMalformedPayload
+	}
+
+	state, err := decodeSessionState(members)
+	if err != nil {
+		return RegistrySession{}, err
+	}
+
+	return RegistrySession{
+		SessionID: sessionID, MachineID: machineID, State: state, Status: status,
+		EncryptedMeta: encryptedMeta, UpdatedAt: updatedAt,
+	}, nil
+}
+
+// decodeSessionState applies the schema's `preprocess` and then its `.default("dead")`.
+//
+// Order matters and it is the schema's: `state` present wins outright; otherwise a legacy `class`
+// is mapped through stateFromLegacyClass; otherwise the default. A daemon that sends both is
+// treated as one that sends `state`, which is what the preprocess's `row.state !== undefined`
+// guard does.
+func decodeSessionState(members map[string]json.RawMessage) (string, error) {
+	if raw, present := members["state"]; present {
+		state, ok := stringMember(raw)
+		if !ok || !isSessionState(state) {
+			return "", ErrMalformedPayload
+		}
+		return state, nil
+	}
+	legacy, present := members["class"]
+	if !present {
+		return SessionStateDead, nil
+	}
+	class, ok := stringMember(legacy)
+	if !ok {
+		// The preprocess reads `row.class` untyped and passes anything that is not one of the two
+		// known strings as `undefined`, so a non-string is not a refusal there either.
+		class = ""
+	}
+	status, _ := requiredString(members, "status", 1)
+	return stateFromLegacyClass(class, status), nil
+}
+
+// stateFromLegacyClass is `events.ts`'s function of the same name: what a daemon that reports only
+// who *started* a session must be assumed to be running.
+func stateFromLegacyClass(sessionClass, status string) string {
+	running := status == SessionStatusRunning
+	if sessionClass == "human-started" {
+		if running {
+			return SessionStateOccupied
+		}
+		return SessionStateDead
+	}
+	if running {
+		return SessionStateAlive
+	}
+	return SessionStateDead
+}
+
+func isSessionState(value string) bool {
+	return value == SessionStateDead || value == SessionStateAlive || value == SessionStateOccupied
+}
+
+func isSessionStatus(value string) bool {
+	return value == SessionStatusRunning || value == SessionStatusEnded || value == SessionStatusError
+}
+
+func isVendor(value string) bool { return value == "claude" || value == "codex" }
+
+func isSessionMode(value string) bool {
+	return value == "sdk" || value == "pty" || value == "acp"
+}
+
+// MachineCapability is one `(vendor, mode)` pair a machine can actually execute.
+type MachineCapability struct {
+	Vendor Vendor      `json:"vendor"`
+	Mode   SessionMode `json:"mode"`
+}
+
+// UplinkKind is the discriminant of `UplinkMessage`.
+type UplinkKind string
+
+const (
+	UplinkHelloKind          UplinkKind = "uplink.hello"
+	UplinkSessionUpsertKind  UplinkKind = "uplink.session.upsert"
+	UplinkSessionRemovedKind UplinkKind = "uplink.session.removed"
+	UplinkPresenceKind       UplinkKind = "uplink.presence"
+	UplinkKeyGrantKind       UplinkKind = "uplink.key.grant"
+)
+
+// UplinkMessage is the decoded union. One struct with the discriminant checked, like RoomRequest:
+// the arms differ only in which members they carry, and every unserved arm has to produce one
+// answer that is not "silently accepted".
+type UplinkMessage struct {
+	Kind UplinkKind
+
+	// Hello.
+	Sessions     []RegistrySession
+	Capabilities []Vendor
+	// Adapters is nil when the hello did not carry the member, and non-nil-but-empty when it
+	// carried `[]`. The distinction is the whole reason `MachineAdvertisement.adapters` is
+	// optional: absent means "this daemon predates mode advertisement, fall back to what you
+	// assumed", and empty means "this daemon advertises modes and has none".
+	Adapters []MachineCapability
+	// FenceEpoch and WriterID are the F1 lease, both optional and both required *together* --
+	// `live-core.ts` claims only when neither is undefined.
+	FenceEpoch *int
+	WriterID   *string
+
+	// SessionUpsert.
+	Session RegistrySession
+	// SessionRemoved.
+	SessionID string
+	// Presence.
+	Viewers []PresenceViewer
+}
+
+// DecodeUplinkMessage parses one `uplink` payload.
+//
+// An unknown `type` is ErrMalformedPayload, which the caller drops with a log line. That is the
+// same answer zod's discriminated union gives, and it is deliberately *not* silence: a machine
+// speaking an uplink message this relay does not serve is a thing an operator has to be able to
+// find out about, since the symptom on the client is an empty registry.
+func DecodeUplinkMessage(data json.RawMessage) (UplinkMessage, error) {
+	members, err := objectMembers(data)
+	if err != nil {
+		return UplinkMessage{}, err
+	}
+	kind, ok := requiredString(members, "type", 1)
+	if !ok {
+		return UplinkMessage{}, ErrMalformedPayload
+	}
+
+	switch UplinkKind(kind) {
+	case UplinkHelloKind:
+		return decodeUplinkHello(members)
+	case UplinkSessionUpsertKind:
+		session, err := DecodeRegistrySession(members["session"])
+		if err != nil {
+			return UplinkMessage{}, err
+		}
+		return UplinkMessage{Kind: UplinkSessionUpsertKind, Session: session}, nil
+	case UplinkSessionRemovedKind:
+		sessionID, ok := requiredString(members, "sessionId", 1)
+		if !ok {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		return UplinkMessage{Kind: UplinkSessionRemovedKind, SessionID: sessionID}, nil
+	case UplinkPresenceKind:
+		sessionID, ok := requiredString(members, "sessionId", 1)
+		if !ok {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		viewers, err := decodeViewers(members["viewers"])
+		if err != nil {
+			return UplinkMessage{}, err
+		}
+		return UplinkMessage{Kind: UplinkPresenceKind, SessionID: sessionID, Viewers: viewers}, nil
+	case UplinkKeyGrantKind:
+		// Parsed as far as its discriminant and then refused, which is the fail-closed answer the
+		// package doc promises: `upsertKeyGrant` writes a table §10.1 does not hand this service,
+		// and a grant that looked accepted and was not would leave a grantee unable to decrypt an
+		// archive with nothing in any log to say why.
+		return UplinkMessage{Kind: UplinkKeyGrantKind}, nil
+	default:
+		return UplinkMessage{}, ErrMalformedPayload
+	}
+}
+
+func decodeUplinkHello(members map[string]json.RawMessage) (UplinkMessage, error) {
+	message := UplinkMessage{Kind: UplinkHelloKind}
+
+	// `z.array(RegistrySession)`: required, and one bad row fails the whole hello rather than
+	// being skipped. A partially applied hello is worse than a refused one -- it looks like a
+	// machine with fewer sessions than it has.
+	var rawSessions []json.RawMessage
+	if err := json.Unmarshal(members["sessions"], &rawSessions); err != nil {
+		return UplinkMessage{}, ErrMalformedPayload
+	}
+	message.Sessions = make([]RegistrySession, 0, len(rawSessions))
+	for _, raw := range rawSessions {
+		session, err := DecodeRegistrySession(raw)
+		if err != nil {
+			return UplinkMessage{}, err
+		}
+		message.Sessions = append(message.Sessions, session)
+	}
+
+	// `.default([])`: an absent member is an empty list, a present one must be an array of
+	// vendors.
+	message.Capabilities = []Vendor{}
+	if raw, present := members["capabilities"]; present {
+		var vendors []string
+		if err := json.Unmarshal(raw, &vendors); err != nil {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		for _, vendor := range vendors {
+			if !isVendor(vendor) {
+				return UplinkMessage{}, ErrMalformedPayload
+			}
+			message.Capabilities = append(message.Capabilities, Vendor(vendor))
+		}
+	}
+
+	// `.optional()` with **no** default. nil stays nil.
+	if raw, present := members["adapters"]; present {
+		var pairs []json.RawMessage
+		if err := json.Unmarshal(raw, &pairs); err != nil {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		message.Adapters = make([]MachineCapability, 0, len(pairs))
+		for _, pair := range pairs {
+			fields, err := objectMembers(pair)
+			if err != nil {
+				return UplinkMessage{}, err
+			}
+			vendor, ok := requiredString(fields, "vendor", 1)
+			if !ok || !isVendor(vendor) {
+				return UplinkMessage{}, ErrMalformedPayload
+			}
+			mode, ok := requiredString(fields, "mode", 1)
+			if !ok || !isSessionMode(mode) {
+				return UplinkMessage{}, ErrMalformedPayload
+			}
+			message.Adapters = append(message.Adapters, MachineCapability{Vendor: Vendor(vendor), Mode: SessionMode(mode)})
+		}
+	}
+
+	// `WriterLeaseFields`: `fenceEpoch` is a positive int32, `writerId` is 1..64 characters.
+	// Bounded at the edge so a corrupt counter file is refused here rather than failing an INSERT
+	// against an `integer` column.
+	epoch, ok := optionalNonNegativeInt(members, "fenceEpoch")
+	if !ok || (epoch != nil && (*epoch < 1 || *epoch > 2147483647)) {
+		return UplinkMessage{}, ErrMalformedPayload
+	}
+	writerID, ok := optionalString(members, "writerId", 1)
+	if !ok || (writerID != nil && len(*writerID) > 64) {
+		return UplinkMessage{}, ErrMalformedPayload
+	}
+	message.FenceEpoch = epoch
+	message.WriterID = writerID
+	return message, nil
+}
+
+// PresenceViewer is one entry in a session's viewer list.
+type PresenceViewer struct {
+	UserID string `json:"userId"`
+	Name   string `json:"name"`
+	// Verified is true for a relay-authenticated principal and false for a daemon-local
+	// self-declared one (3a). A pointer because the schema's third state -- absent -- means a
+	// legacy local viewer, and a daemon still sends those.
+	Verified *bool `json:"verified,omitempty"`
+}
+
+// decodeViewers reads `z.array(PresenceViewer)`.
+//
+// Only `userId` and `name` survive: `live-core.ts` maps the array down to those two before handing
+// it to the tracker, because `verified` is the relay's own verdict and a daemon that claimed it
+// would be claiming its local viewers are relay-authenticated.
+func decodeViewers(raw json.RawMessage) ([]PresenceViewer, error) {
+	var entries []json.RawMessage
+	if err := json.Unmarshal(raw, &entries); err != nil {
+		return nil, ErrMalformedPayload
+	}
+	viewers := make([]PresenceViewer, 0, len(entries))
+	for _, entry := range entries {
+		fields, err := objectMembers(entry)
+		if err != nil {
+			return nil, err
+		}
+		userID, ok := requiredString(fields, "userId", 1)
+		if !ok {
+			return nil, ErrMalformedPayload
+		}
+		name, ok := requiredString(fields, "name", 1)
+		if !ok {
+			return nil, ErrMalformedPayload
+		}
+		viewers = append(viewers, PresenceViewer{UserID: userID, Name: name})
+	}
+	return viewers, nil
+}
+
+// MachineInfo is what a client is told about a machine.
+type MachineInfo struct {
+	MachineID    string   `json:"machineId"`
+	Name         string   `json:"name"`
+	Online       bool     `json:"online"`
+	LastSeenAt   string   `json:"lastSeenAt"`
+	Capabilities []Vendor `json:"capabilities"`
+	// Adapters is omitted entirely when the machine never advertised modes. Never `[]` in that
+	// case: `omitempty` on a nil slice drops the key, which is the only spelling that means "not
+	// advertised" identically on both implementations.
+	Adapters []MachineCapability `json:"adapters,omitempty"`
+}
+
+// toMachineInfo is `advertisements.ts`'s builder: the one place a MachineInfo is made, so the
+// registry broadcast and any future REST list cannot drift apart.
+func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool) MachineInfo {
+	capabilities := advertised.Capabilities
+	if capabilities == nil {
+		capabilities = []Vendor{}
+	}
+	return MachineInfo{
+		MachineID: machine.ID,
+		Name:      machine.Name,
+		Online:    online,
+		// UTC with a `Z` offset, which is what `new Date(ms).toISOString()` produces and what
+		// `Timestamp`'s `{offset:true}` requires. Millisecond precision, matching the column.
+		LastSeenAt:   machine.LastSeenAt.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
+		Capabilities: capabilities,
+		Adapters:     advertised.Adapters,
+	}
+}
+
+// MachineAdvertisement is what one machine's uplink last said it can run. See
+// `packages/relay/src/advertisements.ts` for why both halves are here and why a missing `adapters`
+// must never be substituted with `[]`.
+type MachineAdvertisement struct {
+	Capabilities []Vendor
+	Adapters     []MachineCapability
+}
+
+// The registry events, as they go on the wire. Each is the payload of an envelope whose `type` is
+// `registry`, exactly as on the socket.io side -- the envelope carries the event name and the
+// payload carries the domain type.
+type registrySessionUpsert struct {
+	Type    string          `json:"type"`
+	Session RegistrySession `json:"session"`
+}
+
+type registrySessionRemoved struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+}
+
+type registryMachineOnline struct {
+	Type    string      `json:"type"`
+	Machine MachineInfo `json:"machine"`
+}
+
+type registryMachineOffline struct {
+	Type      string `json:"type"`
+	MachineID string `json:"machineId"`
+}
+
+type registryUserPresence struct {
+	Type   string `json:"type"`
+	UserID string `json:"userId"`
+}
+
+// presenceEvent is the `presence` event: a session's merged viewer list.
+type presenceEvent struct {
+	Type      string           `json:"type"`
+	SessionID string           `json:"sessionId"`
+	Viewers   []PresenceViewer `json:"viewers"`
+}
+
+// machineFencedEvent is F1's terminal reason.
+type machineFencedEvent struct {
+	Type       string `json:"type"`
+	MachineID  string `json:"machineId"`
+	Reason     string `json:"reason"`
+	FenceEpoch int    `json:"fenceEpoch"`
+}
+
+// relayViewerLeft tells a machine that a relay-attached viewer is gone.
+//
+// The relay is the only party that can see this: a relay attach registers a daemon-side connection
+// keyed `relay:<machineId>:<userId>`, and the daemon's own disconnect handler never fires for it.
+// Without this event the daemon believes someone is still watching, which is the condition it uses
+// to decide *not* to escalate an unanswered permission prompt.
+type relayViewerLeft struct {
+	Type      string `json:"type"`
+	MachineID string `json:"machineId"`
+	SessionID string `json:"sessionId"`
+	UserID    string `json:"userId"`
+}

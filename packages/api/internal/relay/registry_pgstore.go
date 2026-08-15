@@ -1,0 +1,315 @@
+package relay
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// PostgresRegistryStore is the write side: `public."Session"` and `public."MachineFence"`, and
+// nothing else in this service writes anything at all.
+//
+// # Why this is a separate type from PostgresStore
+//
+// dbhandles.go has the argument in full. The short version is that the two run on pools with
+// different privileges, so which one a query lands on has to be a fact about the *type*, not about
+// which field a method happened to reach for.
+//
+// # Quoted identifiers, `public` written out
+//
+// Same rule as PostgresStore, and here it is doubly load-bearing: the Writer pool's `search_path`
+// is `cadre-api`'s own schema and deliberately does not contain `public`, so an unqualified
+// `"Session"` would not resolve at all.
+type PostgresRegistryStore struct {
+	writer RegistryWriter
+}
+
+func newPostgresRegistryStore(writer RegistryWriter) *PostgresRegistryStore {
+	return &PostgresRegistryStore{writer: writer}
+}
+
+// UpsertSession writes one session row.
+//
+// `projectId` and `checkoutId` are **not** in the column list, on either branch. They are nullable
+// foreign keys set by REST routes this service does not serve, and naming them in the UPDATE would
+// clear a session's project every time its daemon reported a state change -- the uplink message has
+// no project in it, so the only value this code could write is NULL. `ON CONFLICT DO UPDATE`
+// touching only the columns the message carries is what leaves them alone.
+func (s *PostgresRegistryStore) UpsertSession(ctx context.Context, session RegistrySession) error {
+	_, err := s.writer.exec(ctx,
+		`INSERT INTO public."Session" ("id", "machineId", "state", "status", "encryptedMeta", "updatedAt")
+		 VALUES ($1, $2, $3, $4, $5, $6)
+		 ON CONFLICT ("id") DO UPDATE SET
+		   "machineId" = EXCLUDED."machineId",
+		   "state" = EXCLUDED."state",
+		   "status" = EXCLUDED."status",
+		   "encryptedMeta" = EXCLUDED."encryptedMeta",
+		   "updatedAt" = EXCLUDED."updatedAt"`,
+		session.SessionID, session.MachineID, session.State, session.Status,
+		session.EncryptedMeta, session.parsedUpdatedAt(),
+	)
+	if err != nil {
+		return fmt.Errorf("relay: writing session %q: %w", session.SessionID, err)
+	}
+	return nil
+}
+
+// RemoveSession deletes one session row, and does not care whether there was one.
+func (s *PostgresRegistryStore) RemoveSession(ctx context.Context, sessionID string) error {
+	if _, err := s.writer.exec(ctx, `DELETE FROM public."Session" WHERE "id" = $1`, sessionID); err != nil {
+		return fmt.Errorf("relay: removing session %q: %w", sessionID, err)
+	}
+	return nil
+}
+
+// ListSessions reads a machine's sessions, oldest update first.
+func (s *PostgresRegistryStore) ListSessions(ctx context.Context, machineID string) ([]RegistrySession, error) {
+	rows, err := s.writer.query(ctx,
+		`SELECT "id", "machineId", "state", "status", "encryptedMeta", "updatedAt"
+		   FROM public."Session" WHERE "machineId" = $1 ORDER BY "updatedAt" ASC`,
+		machineID,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing the sessions of machine %q: %w", machineID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	sessions := []RegistrySession{}
+	for rows.Next() {
+		var session RegistrySession
+		var updatedAt time.Time
+		if err := rows.Scan(&session.SessionID, &session.MachineID, &session.State,
+			&session.Status, &session.EncryptedMeta, &updatedAt); err != nil {
+			return nil, fmt.Errorf("relay: listing the sessions of machine %q: %w", machineID, err)
+		}
+		session.UpdatedAt = updatedAt.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+		sessions = append(sessions, session)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing the sessions of machine %q: %w", machineID, err)
+	}
+	return sessions, nil
+}
+
+// fenceColumns is the row shape every read below scans, written once so the three call sites
+// cannot disagree about the order.
+const fenceColumns = `"fenceEpoch", "fenceWriterId", "fenceClaimedAt", "fenceConflictCount", "fenceConflictAt"`
+
+// ClaimMachineFence is F1's compare-and-set.
+//
+// # Serializable, and why that word is the whole of the correctness
+//
+// Two hosts racing their claims must not both read the old mark and both conclude they took the
+// lease. That is not a rare interleaving to guard against defensively -- it is the *expected* shape
+// of the event this code exists for, because a state dir copied onto a second host produces two
+// daemons that start at the same time, present the same epoch, and reconnect together after a
+// network blip.
+//
+// Under READ COMMITTED all four of four racing writers read the pre-claim row, all four decide
+// `claimed`, and all four write: the row lock serialises the *writes* and does nothing about the
+// decisions that were already made. Every one of them is then told it holds the lease, which is
+// precisely the duplicate-writer state the fence exists to prevent. Under SERIALIZABLE the losers
+// are refused by Postgres with SQLSTATE 40001 and the caller sees an error rather than a false
+// `claimed`.
+//
+// `registry_fence_test.go`'s race is the proof, and it is written so that weakening this line makes
+// it report four winners rather than one.
+//
+// # No retry on 40001, deliberately
+//
+// A serialization failure here means another uplink for this machine id committed a claim in the
+// same instant. Retrying would re-decide against the *new* mark and usually answer `fenced`, which
+// is the correct verdict -- but arriving at it a round trip later, on a connection whose daemon has
+// already been told nothing. The caller drops the hello and logs; the daemon's reconnect presents
+// the claim again. That is the same at-least-once posture the revocation watcher takes, and it
+// keeps this function a single transaction with a single outcome.
+//
+// # The transaction spans two tables
+//
+// It reads `Machine` (identity, to tell "no such machine" from "no lease yet") and reads-then-writes
+// `MachineFence` in the same snapshot. The identity read is a SELECT on the *writer* pool, which is
+// the one place this file touches an identity table -- it is a read, it is inside the transaction
+// that needs it, and the alternative (asking PostgresStore on the read-only pool) would put the
+// existence check outside the serializable unit and reintroduce the check-then-act this whole
+// function is about.
+func (s *PostgresRegistryStore) ClaimMachineFence(ctx context.Context, input FenceClaimInput) (*FenceClaimResult, error) {
+	tx, err := s.writer.begin(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
+	if err != nil {
+		return nil, fmt.Errorf("relay: claiming the fence of machine %q: %w", input.MachineID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	exists, err := machineExists(ctx, tx, input.MachineID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: claiming the fence of machine %q: %w", input.MachineID, err)
+	}
+	if !exists {
+		return nil, nil
+	}
+
+	current, err := readFence(ctx, tx, input.MachineID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: claiming the fence of machine %q: %w", input.MachineID, err)
+	}
+
+	outcome := DecideFenceClaim(current.state(), FenceClaim{FenceEpoch: input.FenceEpoch, WriterID: input.WriterID})
+
+	var updated MachineFence
+	if outcome == FenceFenced {
+		// The refusal is the operator's evidence, so it is recorded even though nothing about the
+		// lease changes. The insert arm is unreachable in practice -- an unclaimed fence never
+		// decides `fenced` -- and is written out so the statement is correct rather than merely
+		// unexercised.
+		updated, err = bumpFenceConflict(ctx, tx, input.MachineID, input.Now)
+		if err != nil {
+			return nil, fmt.Errorf("relay: claiming the fence of machine %q: %w", input.MachineID, err)
+		}
+		if err := tx.Commit(); err != nil {
+			return nil, fmt.Errorf("relay: claiming the fence of machine %q: %w", input.MachineID, err)
+		}
+		return &FenceClaimResult{Outcome: outcome, Fence: updated}, nil
+	}
+
+	var superseded *string
+	if outcome == FenceClaimed && current.WriterID != nil && *current.WriterID != input.WriterID {
+		superseded = current.WriterID
+	}
+	updated, err = writeFenceClaim(ctx, tx, input)
+	if err != nil {
+		return nil, fmt.Errorf("relay: claiming the fence of machine %q: %w", input.MachineID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("relay: claiming the fence of machine %q: %w", input.MachineID, err)
+	}
+	return &FenceClaimResult{Outcome: outcome, Fence: updated, SupersededWriterID: superseded}, nil
+}
+
+// RecordMachineFenceConflict increments the conflict counter without touching the lease.
+//
+// A single upsert, so the increment is atomic against a concurrent refusal. A machine that has
+// never claimed still records the conflict: the refusal is the operator's evidence, and losing it
+// because no daemon ever reached the uplink is precisely the case worth seeing. A machine id with
+// no identity row answers nil -- the insert would violate the foreign key, and "no such machine" is
+// not an error here for the same reason it is not one in ClaimMachineFence.
+func (s *PostgresRegistryStore) RecordMachineFenceConflict(ctx context.Context, machineID string, now time.Time) (*MachineFence, error) {
+	tx, err := s.writer.begin(ctx, nil)
+	if err != nil {
+		return nil, fmt.Errorf("relay: recording a fence conflict for machine %q: %w", machineID, err)
+	}
+	defer func() { _ = tx.Rollback() }()
+
+	exists, err := machineExists(ctx, tx, machineID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: recording a fence conflict for machine %q: %w", machineID, err)
+	}
+	if !exists {
+		return nil, nil
+	}
+	updated, err := bumpFenceConflict(ctx, tx, machineID, now)
+	if err != nil {
+		return nil, fmt.Errorf("relay: recording a fence conflict for machine %q: %w", machineID, err)
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, fmt.Errorf("relay: recording a fence conflict for machine %q: %w", machineID, err)
+	}
+	return &updated, nil
+}
+
+// GetMachineFence reads the mark. Not on the RegistryStore interface -- nothing on the connection
+// path asks for it, and the archive plane that would is out of scope -- but it is what a test
+// asserts the committed state with, and leaving it out would mean asserting through the claim that
+// is under test.
+func (s *PostgresRegistryStore) GetMachineFence(ctx context.Context, machineID string) (*MachineFence, error) {
+	tx, err := s.writer.begin(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	exists, err := machineExists(ctx, tx, machineID)
+	if err != nil || !exists {
+		return nil, err
+	}
+	fence, err := readFence(ctx, tx, machineID)
+	if err != nil {
+		return nil, err
+	}
+	return &fence, tx.Commit()
+}
+
+func machineExists(ctx context.Context, tx *sql.Tx, machineID string) (bool, error) {
+	var id string
+	err := tx.QueryRowContext(ctx, `SELECT "id" FROM public."Machine" WHERE "id" = $1`, machineID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
+// readFence reads the mark, answering the unclaimed default for a machine with no fence row.
+//
+// The row is created lazily -- the F2 split left every pre-existing machine without one, and a
+// machine enrolled since acquires one on its first claim -- so "no row" has to mean the same thing
+// the pre-split column defaults described: epoch 0, no writer, no conflicts.
+func readFence(ctx context.Context, tx *sql.Tx, machineID string) (MachineFence, error) {
+	fence, err := scanFence(machineID, tx.QueryRowContext(ctx,
+		`SELECT `+fenceColumns+` FROM public."MachineFence" WHERE "machineId" = $1`, machineID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return MachineFence{MachineID: machineID}, nil
+	}
+	return fence, err
+}
+
+// writeFenceClaim raises the mark and returns the row it left behind.
+//
+// `ON CONFLICT DO UPDATE` rather than an UPDATE, because the fence row is created lazily: a machine
+// enrolled before the F2 split has none until its first claim, and once identity moved to
+// `cadre-api` this service can no longer assume anything created it on the relay's behalf.
+func writeFenceClaim(ctx context.Context, tx *sql.Tx, input FenceClaimInput) (MachineFence, error) {
+	return scanFence(input.MachineID, tx.QueryRowContext(ctx,
+		`INSERT INTO public."MachineFence" ("machineId", "fenceEpoch", "fenceWriterId", "fenceClaimedAt")
+		 VALUES ($1, $2, $3, $4)
+		 ON CONFLICT ("machineId") DO UPDATE SET
+		   "fenceEpoch" = EXCLUDED."fenceEpoch",
+		   "fenceWriterId" = EXCLUDED."fenceWriterId",
+		   "fenceClaimedAt" = EXCLUDED."fenceClaimedAt"
+		 RETURNING `+fenceColumns,
+		input.MachineID, input.FenceEpoch, input.WriterID, input.Now))
+}
+
+// bumpFenceConflict increments the conflict counter and leaves the lease alone.
+//
+// The existing row is referenced by the *unqualified* table name in the `DO UPDATE SET` clause --
+// `"MachineFence"."fenceConflictCount"`, not `public."MachineFence".…` -- because that is the only
+// spelling Postgres accepts there for the conflict target.
+func bumpFenceConflict(ctx context.Context, tx *sql.Tx, machineID string, now time.Time) (MachineFence, error) {
+	return scanFence(machineID, tx.QueryRowContext(ctx,
+		`INSERT INTO public."MachineFence" ("machineId", "fenceConflictCount", "fenceConflictAt")
+		 VALUES ($1, 1, $2)
+		 ON CONFLICT ("machineId") DO UPDATE SET
+		   "fenceConflictCount" = "MachineFence"."fenceConflictCount" + 1,
+		   "fenceConflictAt" = EXCLUDED."fenceConflictAt"
+		 RETURNING `+fenceColumns,
+		machineID, now))
+}
+
+// scanFence reads the five fence columns, in the one order fenceColumns names.
+func scanFence(machineID string, row *sql.Row) (MachineFence, error) {
+	fence := MachineFence{MachineID: machineID}
+	var writerID sql.NullString
+	var claimedAt, conflictAt sql.NullTime
+	if err := row.Scan(&fence.FenceEpoch, &writerID, &claimedAt, &fence.ConflictCount, &conflictAt); err != nil {
+		return MachineFence{}, err
+	}
+	if writerID.Valid {
+		fence.WriterID = pointer(writerID.String)
+	}
+	if claimedAt.Valid {
+		fence.ClaimedAt = pointer(claimedAt.Time)
+	}
+	if conflictAt.Valid {
+		fence.ConflictAt = pointer(conflictAt.Time)
+	}
+	return fence, nil
+}

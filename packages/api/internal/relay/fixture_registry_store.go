@@ -1,0 +1,153 @@
+package relay
+
+import (
+	"context"
+	"sort"
+	"sync"
+	"time"
+)
+
+// FixtureRegistryStore is the RegistryStore held in memory, for the relay a test starts.
+//
+// # Why the write side gets a fixture too
+//
+// The same argument FixtureStore makes, sharpened. The acceptance oracle for this work is
+// TypeScript clients driving the running Go binary, and what they need to observe is a *registry*:
+// an uplink says hello, a client hears `registry.session.upsert`. Making that observable through
+// Postgres would put `prisma db push`, a 19-migration history and a live `DATABASE_URL` into the
+// loop of every conformance case rather than only the revocation block's.
+//
+// What it does **not** prove is the SQL, and in particular it does not prove the fence's isolation:
+// this implementation takes a mutex, which is trivially correct and says nothing about what
+// Postgres does with four concurrent claims. That is proved separately, against a real server, in
+// registry_fence_test.go. A fixture that quietly stood in for a serializable transaction would be
+// the worst kind of green.
+type FixtureRegistryStore struct {
+	mu       sync.Mutex
+	sessions map[string]RegistrySession
+	fences   map[string]MachineFence
+	// machines is the set of machine ids the document declares, because "no such machine" is an
+	// outcome of a claim (nil, nil) and not an error, and a fixture that answered every claim would
+	// hide the case where a daemon presents a lease for an identity nobody enrolled.
+	machines map[string]struct{}
+}
+
+func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
+	store := &FixtureRegistryStore{
+		sessions: make(map[string]RegistrySession, len(fixture.Sessions)),
+		fences:   make(map[string]MachineFence),
+		machines: make(map[string]struct{}, len(fixture.Machines)),
+	}
+	for _, machine := range fixture.Machines {
+		store.machines[machine.ID] = struct{}{}
+	}
+	for _, session := range fixture.Sessions {
+		status := session.Status
+		if status == "" {
+			status = SessionStatusRunning
+		}
+		state := session.State
+		if state == "" {
+			state = SessionStateDead
+		}
+		updatedAt := session.UpdatedAt
+		if updatedAt == "" {
+			updatedAt = time.Time{}.UTC().Format("2006-01-02T15:04:05.000Z07:00")
+		}
+		store.sessions[session.ID] = RegistrySession{
+			SessionID: session.ID, MachineID: session.MachineID, State: state,
+			Status: status, EncryptedMeta: session.EncryptedMeta, UpdatedAt: updatedAt,
+		}
+	}
+	return store
+}
+
+func (s *FixtureRegistryStore) find(sessionID string) (RegistrySession, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	session, ok := s.sessions[sessionID]
+	return session, ok
+}
+
+func (s *FixtureRegistryStore) UpsertSession(_ context.Context, session RegistrySession) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.sessions[session.SessionID] = session
+	return nil
+}
+
+func (s *FixtureRegistryStore) RemoveSession(_ context.Context, sessionID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.sessions, sessionID)
+	return nil
+}
+
+// ListSessions returns a machine's sessions, oldest update first -- the SQL store's `ORDER BY
+// "updatedAt" ASC`, reproduced because a caller that relied on the order would otherwise pass here
+// and fail there.
+func (s *FixtureRegistryStore) ListSessions(_ context.Context, machineID string) ([]RegistrySession, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	sessions := []RegistrySession{}
+	for _, session := range s.sessions {
+		if session.MachineID == machineID {
+			sessions = append(sessions, session)
+		}
+	}
+	sort.Slice(sessions, func(i, j int) bool {
+		if sessions[i].UpdatedAt == sessions[j].UpdatedAt {
+			return sessions[i].SessionID < sessions[j].SessionID
+		}
+		return sessions[i].UpdatedAt < sessions[j].UpdatedAt
+	})
+	return sessions, nil
+}
+
+// ClaimMachineFence applies DecideFenceClaim under a mutex.
+//
+// The mutex is not an approximation of SERIALIZABLE and is not offered as one: it is a single
+// process's map. What it does preserve is the *decision table*, which is the half a conformance
+// client can see -- a superseded uplink is told `machine.fenced` and closed whichever store is
+// behind it.
+func (s *FixtureRegistryStore) ClaimMachineFence(_ context.Context, input FenceClaimInput) (*FenceClaimResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.machines[input.MachineID]; !ok {
+		return nil, nil
+	}
+	current := s.fences[input.MachineID]
+	current.MachineID = input.MachineID
+	outcome := DecideFenceClaim(current.state(), FenceClaim{FenceEpoch: input.FenceEpoch, WriterID: input.WriterID})
+
+	if outcome == FenceFenced {
+		current.ConflictCount++
+		current.ConflictAt = pointer(input.Now)
+		s.fences[input.MachineID] = current
+		return &FenceClaimResult{Outcome: outcome, Fence: current}, nil
+	}
+
+	var superseded *string
+	if outcome == FenceClaimed && current.WriterID != nil && *current.WriterID != input.WriterID {
+		superseded = current.WriterID
+	}
+	current.FenceEpoch = input.FenceEpoch
+	current.WriterID = pointer(input.WriterID)
+	current.ClaimedAt = pointer(input.Now)
+	s.fences[input.MachineID] = current
+	return &FenceClaimResult{Outcome: outcome, Fence: current, SupersededWriterID: superseded}, nil
+}
+
+func (s *FixtureRegistryStore) RecordMachineFenceConflict(_ context.Context, machineID string, now time.Time) (*MachineFence, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if _, ok := s.machines[machineID]; !ok {
+		return nil, nil
+	}
+	fence := s.fences[machineID]
+	fence.MachineID = machineID
+	fence.ConflictCount++
+	fence.ConflictAt = pointer(now)
+	s.fences[machineID] = fence
+	return &fence, nil
+}

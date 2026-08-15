@@ -21,7 +21,9 @@ import (
 //
 // `Machine` carries the identity columns and the F1 lease columns, because a `SELECT *` is not
 // what the store issues but a missing column would let a query that names one pass here and
-// fail in production. `Session` carries the routing columns and the three nullable foreign keys
+// fail in production. The lease columns on `Machine` are the *superseded* copies (§10.1.2's
+// expand/contract split): `MachineFence` beside it is the one the fence reads and writes, and both
+// are here so a query naming the wrong one fails against this fixture rather than in production. `Session` carries the routing columns and the three nullable foreign keys
 // -- `projectId` and `checkoutId` are the `ON DELETE SET NULL` pair the constraint inventory
 // calls the dangerous ones (§10.1.2), so a fixture that omitted them would hide the shape.
 //
@@ -53,6 +55,18 @@ CREATE TABLE "Machine" (
     ON UPDATE CASCADE ON DELETE SET NULL
 );
 CREATE UNIQUE INDEX "Machine_publicKey_key" ON "Machine"("publicKey");
+
+CREATE TABLE "MachineFence" (
+  "machineId"          TEXT NOT NULL,
+  "fenceEpoch"         INTEGER NOT NULL DEFAULT 0,
+  "fenceWriterId"      TEXT,
+  "fenceClaimedAt"     TIMESTAMP(3),
+  "fenceConflictCount" INTEGER NOT NULL DEFAULT 0,
+  "fenceConflictAt"    TIMESTAMP(3),
+  CONSTRAINT "MachineFence_pkey" PRIMARY KEY ("machineId"),
+  CONSTRAINT "MachineFence_machineId_fkey" FOREIGN KEY ("machineId") REFERENCES "Machine"("id")
+    ON UPDATE CASCADE ON DELETE RESTRICT
+);
 
 CREATE TABLE "WorkspaceProject" (
   "id"          TEXT NOT NULL,

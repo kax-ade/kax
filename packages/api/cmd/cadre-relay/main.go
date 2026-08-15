@@ -127,9 +127,9 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, and the audiences that
 	// appear in every token. Not here: the DSN, which carries a password and is described by
 	// `describe` without naming a host or a user.
-	logger.Printf("listening on %s path=%s (iss=%q aud=%q/%q store=%s floor=%s)",
+	logger.Printf("listening on %s path=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s)",
 		listener.Addr(), relay.Path, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
-		databases.describeStore, databases.describeFloor)
+		databases.describeStore, databases.describeRegistry, databases.describeFloor)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -191,6 +191,12 @@ func run(logger *log.Logger) error {
 // schema behind §4.3's floor and the lifecycle outbox.
 type databases struct {
 	store relay.Store
+	// registry is the **write** side: `public."Session"` and `public."MachineFence"`, the registry
+	// half §10.1 leaves with the relay. Backed by the read-write pool, and by a distinct type that
+	// cannot reach the lattice -- see internal/relay/dbhandles.go.
+	registry relay.RegistryStore
+	// ping is the health route's probe, nil when there is no database to probe.
+	ping func(ctx context.Context) error
 	// floor is nil when there is no database to read `authorization_epoch` from, which means no
 	// revocation is enforced. Reachable only with a fixture store.
 	floor     auth.EpochFloor
@@ -198,9 +204,10 @@ type databases struct {
 	// epoch is the read-only handle the floor and the watcher share, nil alongside floor.
 	epoch *sql.DB
 
-	describeStore string
-	describeFloor string
-	closers       []func()
+	describeStore    string
+	describeRegistry string
+	describeFloor    string
+	closers          []func()
 }
 
 func (d *databases) close() {
@@ -230,7 +237,9 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 			return nil, err
 		}
 		resolved.store = fixture
+		resolved.registry = fixture.Registry()
 		resolved.describeStore = "FIXTURE (" + cfg.FixturePath + ") - not for production"
+		resolved.describeRegistry = "FIXTURE (in memory) - not for production"
 	} else {
 		// The schema is named because internal/db requires one and refuses `public`. What this
 		// process uses is the *Reader*, whose sessions run `default_transaction_read_only=on` --
@@ -242,8 +251,13 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		}
 		resolved.closers = append(resolved.closers, func() { _ = database.Close() })
 		latticeDB = database
-		resolved.store = relay.NewPostgresStore(database.Reader)
+		// One call, both stores, and the pools paired inside it. See relay.NewPostgresStores for
+		// why handing each store its own pool at this call site is a mistake worth making
+		// impossible rather than a convention worth documenting.
+		resolved.store, resolved.registry = relay.NewPostgresStores(database)
+		resolved.ping = database.Ping
 		resolved.describeStore = "postgres (read-only)"
+		resolved.describeRegistry = `postgres public."Session" + public."MachineFence" (read-write)`
 	}
 
 	switch {
