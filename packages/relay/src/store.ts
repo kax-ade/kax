@@ -311,6 +311,15 @@ export interface RelayStore {
   /** Idempotent upsert keyed by (machineId, userId); re-share updates the role. */
   upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow>;
   findShare(machineId: string, userId: string): Promise<ShareRow | null>;
+  /**
+   * Drop an explicit share. `false` when there was none — the row is the whole state, so the
+   * caller can tell "revoked" from "there was nothing to revoke" without a prior read.
+   *
+   * Scoped by both ids, deliberately. A `deleteMany where: { id }` shape would look complete on
+   * its own and rely on the handler for containment, which is the porting hole §C-7 of the
+   * authorization matrix describes for `revokeAuthKey`.
+   */
+  deleteShare(machineId: string, userId: string): Promise<boolean>;
   listShares(machineId: string): Promise<ShareRow[]>;
   /**
    * The other direction of {@link listShares}: every machine explicitly shared *with* one user.
@@ -561,6 +570,10 @@ export class InMemoryRelayStore implements RelayStore {
   async findShare(machineId: string, userId: string): Promise<ShareRow | null> {
     const row = this.shares.get(InMemoryRelayStore.shareKey(machineId, userId));
     return row ? { ...row } : null;
+  }
+
+  async deleteShare(machineId: string, userId: string): Promise<boolean> {
+    return this.shares.delete(InMemoryRelayStore.shareKey(machineId, userId));
   }
 
   async listShares(machineId: string): Promise<ShareRow[]> {

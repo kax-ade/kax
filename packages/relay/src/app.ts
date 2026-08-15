@@ -35,6 +35,7 @@ import {
   type IceServersResponse,
   type AuthKeyInfo,
   type MachineShareInfo,
+  type MachineShareRevoked,
   type OrgEvent,
   type OrgProjectInfo,
   type OrgTree,
@@ -58,7 +59,7 @@ import { registerOrgRecoveryRoutes } from "./org-recovery.routes.js";
 import { registerRecoveryShareRoutes } from "./recovery.routes.js";
 import { isRedeemableRole } from "./store.js";
 import { isWriterGenerationRefusal } from "./writer-generation.js";
-import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
+import type { AuthKeyRow, DeviceKind, DeviceRow, MachineRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -294,6 +295,43 @@ async function workspaceMemberUserIds(store: RelayStore, workspaceId: string): P
 
 function emitOrg(deps: AppDeps, event: OrgEvent, userIds: string[]): void {
   deps.orgEvents?.emit("org", { event, userIds });
+}
+
+/**
+ * Tell one machine's daemon what a user's role there is **now**, after a change that can only take
+ * access away (issue #103).
+ *
+ * Not a bare revocation, because losing one grant is not losing all of them: leaving a workspace
+ * leaves an explicit `Share` row standing, and dropping a `Share` leaves workspace membership
+ * standing. `effectiveRole` is the same ladder `computeMachineShares` walks, so what the daemon is
+ * told here is exactly what its next reconnect would tell it — which is what keeps the live signal
+ * and the reconciliation from disagreeing.
+ *
+ * The machine's owner is skipped entirely. The daemon seeds its owner as a grantee from
+ * `GET /machines/:id/owner`, not from a share, so a revocation naming them would be a message the
+ * daemon must refuse anyway — and one it would be dangerous to honour.
+ *
+ * A grant needs a `publicKey` to seal keys to and is skipped without one, matching the add/patch
+ * fan-out; a **revocation needs nothing**, so it is unconditional. That asymmetry is deliberate: a
+ * user who cannot be granted anything can still be holding a role the daemon was told earlier.
+ */
+async function emitDerivedMachineRole(deps: AppDeps, machine: MachineRow, userId: string): Promise<void> {
+  if (machine.ownerUserId === userId) return;
+  const role = await effectiveRole(deps.store, userId, { machineId: machine.id });
+  if (role !== null) {
+    const user = await deps.store.findUserById(userId);
+    if (user?.publicKey) {
+      deps.shareEvents?.emit("share", {
+        machineId: machine.id,
+        userId,
+        role: toDaemonShareRole(role),
+        publicKey: user.publicKey,
+        displayName: user.displayName,
+      } satisfies MachineShareInfo);
+      return;
+    }
+  }
+  deps.shareEvents?.emit("share.revoked", { machineId: machine.id, userId } satisfies MachineShareRevoked);
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -1112,7 +1150,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     await deps.store.removeWorkspaceMember(id, userId);
+    // Before the fan-out, unlike POST/PATCH, which emit it last. The row is already gone, so both
+    // halves of the revocation are owed; this one needs no further reads and must not be lost to a
+    // failure in the half that does. It is what re-derives the removed user's visibility rooms.
     emitOrg(deps, { type: "org", change: "member.changed", workspaceId: id }, [userId]);
+    // The mirror image of the `share` fan-out on POST/PATCH above (issue #103). Without it the
+    // relay stopped routing this user's traffic while every daemon in the workspace kept the role
+    // it was last told, with no mechanism that could ever retract it.
+    for (const machine of await deps.store.listMachinesInWorkspace(id)) {
+      await emitDerivedMachineRole(deps, machine, userId);
+    }
     return { ok: true };
   });
 
@@ -1795,6 +1842,36 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       publicKey: sharee.publicKey, displayName: sharee.displayName,
     } satisfies MachineShareInfo);
     return { machineId: share.machineId, userId: share.userId, role: share.role };
+  });
+
+  /**
+   * Withdraw an explicit share (issue #104 item 6; authorization matrix §C-8).
+   *
+   * There was no revocation path at all before this: `POST /machines/:id/shares` writes a `Share`
+   * row and nothing removed one, so a share — including the `observer` share that downgrades a
+   * workspace `admin` to `viewer`, which `effective-role.test.ts` pins as intended — was permanent
+   * short of a database edit. The signal issue #103 needed for workspace-member removal is exactly
+   * the one this route needs, which is why they land together.
+   *
+   * Owner-only and a uniform 401 on every refusal, matching `POST` above: an unknown machine, one
+   * that belongs to somebody else, one with no such share, and a machine principal are one answer,
+   * so this route cannot be used to enumerate machines or their sharees.
+   *
+   * The user id is a path parameter rather than a body: DELETE with a body is poorly supported
+   * across proxies and clients, and `(machineId, userId)` is the share's identity — the same
+   * compound key the store is indexed by.
+   */
+  app.delete("/machines/:id/shares/:userId", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (!principal || principal.kind !== "user") return sendUnauthorized(reply);
+    const { id, userId } = request.params as { id: string; userId: string };
+    const machine = await deps.store.findMachine(id);
+    if (!machine || machine.ownerUserId !== principal.id) return sendUnauthorized(reply); // uniform deny
+    if (!(await deps.store.deleteShare(machine.id, userId))) return sendUnauthorized(reply);
+    // Not necessarily a revocation: the sharee may be a member of this machine's workspace, whose
+    // role the share was overriding. `emitDerivedMachineRole` re-derives instead of assuming.
+    await emitDerivedMachineRole(deps, machine, userId);
+    return { ok: true };
   });
 
   app.get("/machines/:id/shares", async (request, reply) => {

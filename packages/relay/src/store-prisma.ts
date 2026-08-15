@@ -704,6 +704,13 @@ export class PrismaRelayStore implements RelayStore {
     return row ? toShare(row) : null;
   }
 
+  async deleteShare(machineId: string, userId: string): Promise<boolean> {
+    // `deleteMany` rather than `delete`: the compound unique makes them equivalent for a row that
+    // exists, and this one answers "nothing to delete" with a count instead of throwing P2025.
+    const { count } = await this.prisma.share.deleteMany({ where: { machineId, userId } });
+    return count > 0;
+  }
+
   async listShares(machineId: string): Promise<ShareRow[]> {
     return (await this.prisma.share.findMany({ where: { machineId } })).map(toShare);
   }

@@ -98,6 +98,7 @@ function makeHarness(extra: {
   adapters?: () => MachineCapability[];
   handleSessionFork?: (event: SessionForkEvent) => void;
   handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
+  shareFetchGate?: () => Promise<void>;
   claimWriterLease?: () => Promise<{ fenceEpoch: number; writerId: string }>;
   onFenced?: (event: { fenceEpoch: number }) => void;
   releaseRelayViewer?: (connectionId: string, sessionId: string) => void;
@@ -109,6 +110,7 @@ function makeHarness(extra: {
   const machineId = extra.machineId ?? "m-relay";
   const harnessShares: { machineId: string; userId: string; role: string; publicKey: string; displayName: string }[] = [];
   const roleCalls: { userId: string; role: string }[] = [];
+  const revokeCalls: string[] = [];
   const nonce = b64(crypto.getRandomValues(new Uint8Array(32)));
   const fetchImpl = vi.fn(async (url: string, init?: { headers?: Record<string, string>; body?: string }) => {
     if (url.endsWith("/auth/challenge")) {
@@ -121,7 +123,10 @@ function makeHarness(extra: {
       return { ok: true, json: async () => ({ iceServers: [{ urls: ["stun:s:3478"] }], ttlSeconds: 3600 }) };
     }
     if (url.endsWith(`/machines/${machineId}/shares`)) {
-      return { ok: true, json: async () => harnessShares };
+      // The response body is snapshotted at request time and handed over only once the gate
+      // opens, so a test can land a live share event *inside* the reconciliation's fetch window.
+      const snapshot = harnessShares.map((share) => ({ ...share }));
+      return { ok: true, json: async () => { await (extra.shareFetchGate?.() ?? Promise.resolve()); return snapshot; } };
     }
     if (url.endsWith(`/machines/${machineId}/owner`)) {
       expect(init?.headers?.authorization).toBe("Bearer jwt-token");
@@ -149,6 +154,7 @@ function makeHarness(extra: {
     adapters: extra.adapters,
     emitExternalPresence: (msg) => injected.push(msg),
     setDefaultRole: (userId, role) => roleCalls.push({ userId, role }),
+    revokeDefaultRole: (userId) => revokeCalls.push(userId),
     releaseRelayViewer: extra.releaseRelayViewer ?? ((connectionId, sessionId) => released.push({ connectionId, sessionId })),
     handleSessionFork: extra.handleSessionFork,
     handleSessionRotateKey: extra.handleSessionRotateKey,
@@ -169,7 +175,7 @@ function makeHarness(extra: {
     .filter((m) => m.event === "uplink" && (m.payload as { type: string }).type === "uplink.key.grant")
     .map((m) => (m.payload as { grant: KeyGrant }).grant);
   const frames = () => socket.sent.filter((m) => m.event === "frame").map((m) => m.payload as RelayFrame);
-  return { forwarder, socket, lifecycle, handled, binaries, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, released, shareeKp, harnessShares, roleCalls, sessionKeyStore };
+  return { forwarder, socket, lifecycle, handled, binaries, fetchImpl, openGrant, grants, frames, machineKp, ownerKp, injected, released, shareeKp, harnessShares, roleCalls, revokeCalls, sessionKeyStore };
 }
 
 function openAdapter(): AgentAdapter {
@@ -641,6 +647,122 @@ describe("RelayForwarder", () => {
       publicKey: h.shareeKp.publicKey, displayName: "Evil",
     });
     expect(h.grants().some((g) => g.granteeUserId === "u-evil")).toBe(false);
+  });
+
+  // Issue #103. Before this, the only share signal was additive: a user removed from the workspace
+  // kept whatever role the daemon was last told, for the lifetime of the process.
+  it("revokes a sharee named by a share.revoked event, and stops granting them keys", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    h.socket.emit("share", {
+      machineId: "m-relay", userId: "u-late", role: "collaborator",
+      publicKey: h.shareeKp.publicKey, displayName: "Late",
+    });
+    expect(h.grants().some((g) => g.granteeUserId === "u-late")).toBe(true);
+
+    h.socket.emit("share.revoked", { machineId: "m-relay", userId: "u-late" });
+    expect(h.revokeCalls).toEqual(["u-late"]);
+
+    // ...and they are off the grantee list, so the next publication skips them. Keys already
+    // published cannot be unpublished; what revocation buys is that no *further* key reaches them.
+    const before = h.grants().length;
+    h.socket.emit("connect");
+    await settle();
+    expect(h.grants().slice(before).some((g) => g.granteeUserId === "u-late")).toBe(false);
+    expect(h.grants().slice(before).some((g) => g.granteeUserId === "u-owner")).toBe(true);
+  });
+
+  it("ignores a share.revoked for another machine, or for the machine owner", async () => {
+    const h = makeHarness();
+    await h.forwarder.start();
+    h.socket.emit("share.revoked", { machineId: "other", userId: "u-late" });
+    // The owner's access comes from ownership, not from a share; a revocation naming them is
+    // either a relay bug or a spoof, and applying it would lock the machine's own user out.
+    h.socket.emit("share.revoked", { machineId: "m-relay", userId: "u-owner" });
+    h.socket.emit("share.revoked", { machineId: "m-relay", userId: 42 });
+    expect(h.revokeCalls).toEqual([]);
+  });
+
+  // The half a live event cannot cover: an event that fired while this daemon was offline, or a
+  // relay too old to send one at all. `syncShares` is the reconciliation point, so it is where
+  // "the relay no longer lists you" has to mean something.
+  it("revokes a sharee the relay has stopped listing, on reconnect", async () => {
+    const h = makeHarness();
+    h.harnessShares.push({
+      machineId: "m-relay", userId: "u-sharee", role: "observer",
+      publicKey: h.shareeKp.publicKey, displayName: "Bob",
+    });
+    await h.forwarder.start();
+    expect(h.roleCalls).toContainEqual({ userId: "u-sharee", role: "observer" });
+    expect(h.revokeCalls).toEqual([]);
+
+    h.harnessShares.length = 0;
+    h.socket.emit("connect");
+    await settle();
+    expect(h.revokeCalls).toEqual(["u-sharee"]);
+
+    const before = h.grants().length;
+    h.socket.emit("connect");
+    await settle();
+    expect(h.grants().slice(before).some((g) => g.granteeUserId === "u-sharee")).toBe(false);
+  });
+
+  // Reconciliation reads an unversioned snapshot over HTTP, so a live event can land while it is
+  // in flight. Once `syncShares` became subtractive it could act on a stale list in *both*
+  // directions, so the live event — which is strictly newer than any snapshot taken before it —
+  // wins for the users it names.
+  describe("a live share event that races the reconnect snapshot", () => {
+    const gated = () => {
+      let open: (() => void) | undefined;
+      let gate: Promise<void> | null = null;
+      return {
+        arm: () => { gate = new Promise<void>((resolve) => { open = resolve; }); },
+        release: () => { gate = null; open?.(); },
+        hook: () => gate ?? Promise.resolve(),
+      };
+    };
+
+    it("keeps a grant the snapshot predates", async () => {
+      const gate = gated();
+      const h = makeHarness({ shareFetchGate: gate.hook });
+      await h.forwarder.start();
+
+      gate.arm();
+      h.socket.emit("connect");
+      await settle();
+      h.socket.emit("share", {
+        machineId: "m-relay", userId: "u-new", role: "collaborator",
+        publicKey: h.shareeKp.publicKey, displayName: "New",
+      });
+      gate.release();
+      await settle();
+
+      expect(h.revokeCalls).toEqual([]);
+      expect(h.grants().some((g) => g.granteeUserId === "u-new")).toBe(true);
+    });
+
+    it("keeps a revocation the snapshot predates", async () => {
+      const gate = gated();
+      const h = makeHarness({ shareFetchGate: gate.hook });
+      h.harnessShares.push({
+        machineId: "m-relay", userId: "u-sharee", role: "observer",
+        publicKey: h.shareeKp.publicKey, displayName: "Bob",
+      });
+      await h.forwarder.start();
+      const admitsBefore = h.roleCalls.filter((call) => call.userId === "u-sharee").length;
+      expect(admitsBefore).toBeGreaterThan(0);
+
+      gate.arm();
+      h.socket.emit("connect");
+      await settle();
+      h.socket.emit("share.revoked", { machineId: "m-relay", userId: "u-sharee" });
+      gate.release();
+      await settle();
+
+      expect(h.revokeCalls).toEqual(["u-sharee"]);
+      // ...and the snapshot, which still listed them, did not put the role back.
+      expect(h.roleCalls.filter((call) => call.userId === "u-sharee")).toHaveLength(admitsBefore);
+    });
   });
 
   it("re-publishes a rotated session key only to current relay sharees", async () => {

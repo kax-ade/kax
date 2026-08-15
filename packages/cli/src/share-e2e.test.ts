@@ -92,6 +92,7 @@ describe("share e2e (3R two users, real manager)", () => {
       onEvent: (cb) => manager.onEvent(cb),
       handle: (command, ctx) => manager.handle(command, ctx),
       setDefaultRole: (userId, role) => manager.setDefaultRole(userId, role),
+      revokeDefaultRole: (userId) => manager.revokeDefaultRole(userId),
       sessionKeyStore: new SessionKeyStore(),
       // Tests must not write to the developer's real ~/.cadre: the default claim bumps a persistent
       // counter in the state dir. A fixed lease exercises the same fencing path with no side effect.
@@ -181,5 +182,24 @@ describe("share e2e (3R two users, real manager)", () => {
     }, { timeout: 10_000 });
     // the rejection is a targeted reply, not a broadcast
     expect(ownerEvents.some((e) => e.type === "session.event" && e.event.kind === "error")).toBe(false);
+  }, 20_000);
+
+  /**
+   * Issue #103 end to end: the whole point of the new signal is that a role can be *taken back*.
+   * Until `DELETE /machines/:id/shares/:userId` and `share.revoked` existed, this test could not
+   * have been written — there was no revocation route, and the daemon had no way to be told.
+   */
+  it("retracts the machine role when the share is deleted", async () => {
+    expect(manager.machineRoleFor(shareeUserId)).toBe("observer");
+
+    const removed = await fetch(`${relayUrl}/machines/${machineId}/shares/${shareeUserId}`, {
+      method: "DELETE",
+      headers: { authorization: `Bearer ${adminToken}` },
+    });
+    expect(removed.status).toBe(200);
+
+    // The sharee belongs to no workspace here, so nothing survives the share: `machineRoleFor`
+    // goes back to `undefined`, which is what makes `FsAuthorizer` deny.
+    await vi.waitFor(() => expect(manager.machineRoleFor(shareeUserId)).toBeUndefined(), { timeout: 10_000 });
   }, 20_000);
 });

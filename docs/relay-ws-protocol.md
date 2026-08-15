@@ -159,7 +159,7 @@ are identical to the socket.io event of the same name:
 | `presence` | the session room and the owning uplink |
 | `viewer.left` | the owning uplink |
 | `key.grant` | the grantee |
-| `share`, `session.fork`, `session.rotate-key` | the target machine's uplink |
+| `share`, `share.revoked`, `session.fork`, `session.rotate-key` | the target machine's uplink |
 | `org` | the affected users |
 | `fenced` | an uplink superseded under the writer lease; terminal, the relay closes next |
 | `revoked` | a principal whose authorization epoch fell below the floor; terminal |
