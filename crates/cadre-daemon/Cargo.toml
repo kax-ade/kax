@@ -5,6 +5,9 @@
 # the turn lease), what is executing a conversation (the derived state), who answered which
 # permission prompt (the audit ledger), and the numbered event stream every client replays from.
 #
+# It also owns the conversation/binding split (§2): which binding executes a conversation now, what
+# a change to it costs, and the lineage of rows behind it.
+#
 # **What it deliberately does not own is listed in `lib.rs` under "Not ported".** A crate that
 # stubs a subsystem it has not read is a place for a wrong assumption to be committed, and the
 # manager has nineteen of them; naming the gap is worth more than an empty function with the right
@@ -32,6 +35,19 @@ description = "CADRE's session state machine: turn arbitration, role enforcement
 
 [dependencies]
 cadre-protocol = { path = "../cadre-protocol" }
+# For `ConversationStore` **only** — the trait, not `SqliteConversationStore`.
+#
+# The alternative was a second declaration of the same six methods here, and it was rejected for
+# the reason `cadre-daemon-support` gives for taking `VcsProvider` from `cadre-vcs` rather than
+# redefining it: two spellings of one contract is a fork of the contract, and the half that drifts
+# is the half nothing compiles against. A rebind's `open_binding` has to be *the* `open_binding`
+# the store implements, or invariant I1's partial unique index is enforced against a different
+# call than the one the daemon makes.
+#
+# The direction is safe: `cadre-daemon-support` deliberately depends on nothing of this crate (it
+# spells the manager as `MirrorManager` / `ProjectEventSink` traits precisely so it need not), so
+# this edge cannot close a cycle.
+cadre-daemon-support = { path = "../cadre-daemon-support" }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }

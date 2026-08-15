@@ -10,16 +10,17 @@
 //!   handlers re-enter the manager, and a re-entrant lock is a deadlock rather than a bug you can
 //!   see.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
+use cadre_protocol::binding::redact_endpoint;
 use cadre_protocol::generated::{
-    ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, DaemonEvent,
-    EventKind, PermissionWithdrawalCause, PermissionWithdrawnData, Presence, PresenceViewer, Role,
-    SessionEvent, SessionEventEvent, SessionLifecycle, SessionLifecycleChange, SessionMode,
-    SessionOccupant, SessionOccupantKind, SessionState, SessionStatus, SessionSummary, Turn, Vendor,
-    Viewer,
+    ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, BindingSpec,
+    DaemonEvent, EventKind, McpServerConfig, PermissionWithdrawalCause, PermissionWithdrawnData,
+    Presence, PresenceViewer, Role, SessionEvent, SessionEventEvent, SessionLifecycle,
+    SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
+    SessionStatus, SessionSummary, Turn, Vendor, Viewer,
 };
 use serde_json::{json, Value};
 
@@ -98,16 +99,44 @@ pub(crate) struct LiveMirror {
     pub last_attached_tick: u64,
 }
 
-/// The engine half of the conversation/binding split, per live session — **reduced**.
+/// The engine half of the conversation/binding split, per live session.
 ///
-/// The full `LiveConversation` carries the ingredients for the *next* binding (env, mcpServers, the
-/// passthrough args, the `BindingSpec`, the cwd and the owner), because rebind rebuilds a command
-/// line from them. Rebind is not ported (see `lib.rs`), so this carries only the two fields the
-/// ported paths actually read — the durable id, and the vendor-native id an awakening resumes.
-/// Carrying the rest unread would be a claim that they are maintained.
+/// `conversation_id` is durable and survives every rebind; everything else describes the *current*
+/// binding and holds the ingredients for building the next one, because that is exactly what a T1
+/// does — it relaunches *these* args, under *this* cwd, with the endpoint materialised into *this*
+/// env. Note the naming hazard the TypeScript records too: `binding_id` elsewhere in this crate is
+/// a **relay** binding (which daemon↔relay connection a session belongs to) and has nothing to do
+/// with a [`BindingSpec`].
+///
+/// **Two fields of the TypeScript's are deliberately absent**: `machineId` and `ownerUserId`. Both
+/// exist there for the archive and fork paths, which this crate does not carry (see `lib.rs`), and
+/// both are already answerable — the machine id from the summary, the owner from `roles`. Carrying
+/// them here unread would be a claim that a rebind maintains them.
 pub(crate) struct LiveConversation {
     pub conversation_id: String,
+    /// The live binding. Holds the endpoint **unredacted** — it is what the next process gets and
+    /// what the next tier calculation compares against. Everything leaving the daemon goes through
+    /// [`redact_binding`].
+    pub binding: BindingSpec,
+    pub cwd: String,
+    /// Passthrough adapter args: everything except the typed binding keys.
+    pub args: BTreeMap<String, Value>,
+    /// Empty rather than `Option`, because every read merges it; `SpawnOptions::env` is a map too.
+    pub env: BTreeMap<String, String>,
+    /// `None` and `Some(empty)` are different answers: `None` means the caller never named any, and
+    /// [`cadre_protocol::binding::rebind_tier`] prices a target's servers against "nothing known"
+    /// rather than against "known to be empty".
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+    /// The vendor transcript this conversation resumes from. Known late for Codex.
     pub native_session_id: Option<String>,
+    /// Which incarnation of this row a rebind started against.
+    ///
+    /// The TypeScript compares object identity (`this.conversationOf.get(id) !== live`) to answer
+    /// "was the conversation torn down while the new process was starting". Rust cannot: the row is
+    /// owned by the state map and a rebind holds no reference to it across the `.await`. A
+    /// monotonic stamp answers the same question by value — the same trick the permission rollback
+    /// already plays with `epoch`, and for the same reason.
+    pub generation: u64,
 }
 
 pub(crate) struct TurnLease {
@@ -255,6 +284,43 @@ pub(crate) struct State {
     pub default_roles: HashMap<String, Role>,
 
     pub conversation_of: HashMap<String, LiveConversation>,
+    /// Sessions whose agent is being torn down for a rebind.
+    ///
+    /// **This is the one suppression the epoch match cannot express**, and the difference is worth
+    /// stating because an eviction *is* expressed by it. `evict_mirror` takes the session out of
+    /// `sessions` before stopping the agent, so `finish_session` finds no registration and returns
+    /// without a word. A T1 cannot do that: it has to emit the `rebound` withdrawals **into the
+    /// outgoing session's own stream** (they belong where the requests did), and it has to read the
+    /// outgoing seq and replay ring afterwards to hand them to the replacement — so the outgoing
+    /// registration must still be reachable while its pump ends. With the id still in `sessions` at
+    /// the outgoing epoch, `finish_session` would match and broadcast `ended` for a conversation
+    /// that is not ending. Hence an explicit set, exactly as the TypeScript has one.
+    pub rebinding: HashSet<String>,
+    /// Sessions with a rebind **anywhere** inside `do_rebind` right now — wider than
+    /// [`Self::rebinding`], and answering a different question.
+    ///
+    /// `stop` waits for an in-flight rebind to settle, and the wait is a lock acquisition, so it
+    /// must never run on a task that already holds that lock. Two paths do: the T1 failure branch
+    /// calls `stop` itself, and `do_rebind`'s "awaken a discovered conversation into the mode asked
+    /// for" branch calls `awaken`, which calls `stop`. The TypeScript guards only the first (its
+    /// `rebinding` set), which leaves the second awaiting the very promise it is running inside —
+    /// a hang. This set covers both.
+    ///
+    /// Skipping the wait costs nothing that matters: what actually protects a rebind from a
+    /// concurrent teardown is [`LiveConversation::generation`], not the ordering. A `stop` that
+    /// lands mid-rebind removes the conversation row, the generation check then fails, and the
+    /// replacement agent is stopped instead of being registered over a session that is gone.
+    pub rebind_active: HashSet<String>,
+    /// One in-flight rebind per session — invariant I1.
+    ///
+    /// A `tokio::sync::Mutex` because it is **fair**: waiters are served in the order they started
+    /// waiting, which is what makes "each request recomputes its tier against the binding the
+    /// previous one produced" a property rather than a hope. The TypeScript gets the same ordering
+    /// from chaining promises.
+    pub rebind_gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// How many callers are holding or queued on each gate, so the map can be pruned. See
+    /// `SessionManager::acquire_rebind_gate` for why `Arc::strong_count` is not the answer.
+    pub rebind_waiters: HashMap<String, usize>,
     pub spawn_requests: HashMap<String, String>,
     /// Awakenings in flight. Invariant I1 at the one entry that is triggered *implicitly*: two
     /// messages typed into a dead conversation in quick succession must not start two agents against
@@ -265,6 +331,9 @@ pub(crate) struct State {
     pub tracked_sessions: HashMap<String, bool>,
     pub stopping_all: bool,
     pub next_epoch: u64,
+    /// Stamps [`LiveConversation::generation`]. Separate from `next_epoch`, which counts agent
+    /// registrations: a T1 mints one of each and they answer different questions.
+    pub next_generation: u64,
 
     pub out: Vec<Outgoing>,
 }
@@ -294,6 +363,10 @@ impl State {
             roles: HashMap::new(),
             default_roles: HashMap::new(),
             conversation_of: HashMap::new(),
+            rebinding: HashSet::new(),
+            rebind_active: HashSet::new(),
+            rebind_gates: HashMap::new(),
+            rebind_waiters: HashMap::new(),
             spawn_requests: HashMap::new(),
             awakening: HashMap::new(),
             turns: HashMap::new(),
@@ -301,6 +374,7 @@ impl State {
             tracked_sessions: HashMap::new(),
             stopping_all: false,
             next_epoch: 0,
+            next_generation: 0,
             out: Vec::new(),
         }
     }
@@ -369,6 +443,39 @@ impl State {
                     data: Some(json!({ "message": message })),
                 },
                 request_id: answers.map(str::to_string),
+            }),
+        );
+    }
+
+    /// A refusal that names its reason twice: once for a person, once for a program.
+    ///
+    /// Separate from [`Self::reply_error`] because most refusals are *failures* — a git command
+    /// that returned non-zero, a session id nobody knows — and inventing a reason code for those
+    /// would put a vocabulary on the wire that means nothing. This is for the ones where the daemon
+    /// knows **which kind** of no it is saying, and where a client must be able to tell a permanent
+    /// boundary ("CADRE has no codex terminal adapter") from a local one ("this install registered
+    /// none") without matching on English.
+    pub fn reply_refusal(
+        &mut self,
+        ctx: &ReplyContext,
+        session_id: &str,
+        refusal: &cadre_protocol::binding::ModeRefusal,
+    ) {
+        let ts = self.now();
+        self.reply(
+            ctx,
+            DaemonEvent::SessionEvent(SessionEvent {
+                r#type: SessionEvent::TYPE.to_string(),
+                session_id: session_id.to_string(),
+                seq: OUT_OF_BAND_SEQ,
+                ts,
+                event: SessionEventEvent {
+                    kind: EventKind::Error,
+                    data: Some(
+                        json!({ "message": refusal.message, "denied": refusal.reason.as_str() }),
+                    ),
+                },
+                request_id: None,
             }),
         );
     }
@@ -678,6 +785,12 @@ impl State {
     /// Drain an agent's event stream into this session, and record its end exactly once.
     fn spawn_pump(&self, session_id: String, epoch: u64, mut events: crate::adapter::EventStream) {
         let me = self.me.clone();
+        // Registered *before* the task exists, not by whoever waits. See `Inner::pump_done` — a
+        // waiter-minted entry cannot tell "not started yet" from "already finished", and the
+        // difference between those is a return and a hang.
+        if let Some(inner) = me.upgrade() {
+            inner.pump_started(&session_id, epoch);
+        }
         tokio::spawn(async move {
             use futures::StreamExt;
             let mut status = SessionStatus::Ended;
@@ -797,6 +910,11 @@ impl State {
     /// `materialising_past_the_cap_evicts_the_least_recently_attached_unwatched_mirror`, which
     /// asserts both that nothing is emitted and that the summary stays on the roster.
     pub fn finish_session(&mut self, session_id: &str, epoch: u64, status: SessionStatus) {
+        // The conversation is not ending, it is changing how it runs. See [`State::rebinding`] for
+        // why this cannot be folded into the epoch match below the way eviction is.
+        if self.rebinding.contains(session_id) {
+            return;
+        }
         let known = self
             .closing
             .get(session_id)
@@ -1165,6 +1283,39 @@ pub(crate) fn state_key(state: SessionState, occupant: Option<&SessionOccupant>)
             o.pid.map(|p| p.to_string()).unwrap_or_default(),
             o.proc_start.clone().unwrap_or_default()
         ),
+    }
+}
+
+/// Flatten a binding onto a summary, so a roster row says how a conversation is being executed.
+///
+/// The endpoint is **redacted here rather than at the emit boundary**, because a summary is not one
+/// boundary: it is broadcast in `session.lifecycle`, replied to in `session.list.result`, and read
+/// by the relay forwarder. Redacting at each of those is three places to forget; redacting where
+/// the value is written down is one.
+pub(crate) fn apply_binding(
+    summary: &mut SessionSummary,
+    conversation_id: &str,
+    binding: &BindingSpec,
+) {
+    summary.conversation_id = Some(conversation_id.to_string());
+    summary.mode = Some(binding.mode);
+    summary.model.clone_from(&binding.model);
+    summary.endpoint = binding.endpoint.as_deref().map(|e| redact_endpoint(e).into_owned());
+}
+
+/// A binding safe to broadcast, archive or persist.
+///
+/// The live [`BindingSpec`] holds the endpoint exactly as the user gave it, because that is what
+/// the agent process must receive and what the next rebind compares against. Everything that leaves
+/// the daemon gets the credential-free form instead — `SessionSummary` reaches every viewer of a
+/// shared machine, and `binding_changed` is archived.
+pub(crate) fn redact_binding(binding: &BindingSpec) -> BindingSpec {
+    match binding.endpoint.as_deref() {
+        None => binding.clone(),
+        Some(endpoint) => BindingSpec {
+            endpoint: Some(redact_endpoint(endpoint).into_owned()),
+            ..binding.clone()
+        },
     }
 }
 

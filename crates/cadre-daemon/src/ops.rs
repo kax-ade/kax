@@ -3,36 +3,116 @@
 //! Split from `manager.rs` only for length. The lock discipline is the same one stated in `lib.rs`:
 //! state is mutated inside `with_state`, agent handles are cloned out and awaited afterwards.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::Arc;
 
 use cadre_protocol::binding::{
-    reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg, reserved_spawn_arg_refusal,
+    endpoint_env, mcp_names, reserved_cli_flag, reserved_cli_flag_refusal, reserved_spawn_arg,
+    reserved_spawn_arg_refusal,
 };
 use cadre_protocol::generated::{
-    EventKind, PermissionDecision, PermissionDecisionScope, Role, SessionInput,
-    SessionLifecycleChange, SessionMode, SessionSpawn, SessionState, SessionStatus, SessionSummary,
-    SessionTakeover, Vendor,
+    BindingSpec, EventKind, McpServerConfig, PermissionDecision, PermissionDecisionScope, Role,
+    SessionInput, SessionLifecycleChange, SessionMode, SessionSpawn, SessionState, SessionStatus,
+    SessionSummary, SessionTakeover, SpawnArgs, Vendor,
 };
 use serde_json::{json, Value};
 
 use crate::adapter::{AgentAdapter, AgentError, SpawnOptions, StartedAgent};
 use crate::manager::{ReplyContext, SessionManager};
 use crate::state::{
-    basename, discovered_summary, identity_of, spawned_summary, Connection, DeferredMirror,
-    LiveConversation, LiveMirror, MirrorFactory, Origin,
+    apply_binding, basename, discovered_summary, identity_of, redact_binding, spawned_summary,
+    Connection, DeferredMirror, LiveConversation, LiveMirror, MirrorFactory, Origin,
 };
 
 /// Ingredients for `startManaged`: everything a spawn, a fork or an awakening has in common.
-struct StartParams {
-    machine_id: String,
+pub(crate) struct StartParams {
+    pub machine_id: String,
+    pub vendor: Vendor,
+    pub cwd: String,
+    /// The whole `SpawnArgs`, typed keys included — [`binding_from`] is what splits it, and it is
+    /// deliberately not split by the caller: a caller that pre-split would decide the binding, and
+    /// the binding is decided by the *adapter that was resolved* (its mode) as well as by the args.
+    pub args: SpawnArgs,
+    pub name: Option<String>,
+    pub binding_id: Option<String>,
+    pub conversation_id: Option<String>,
+    pub project_id: Option<String>,
+    pub worktree_id: Option<String>,
+}
+
+/// `SpawnArgs` split into the binding (§2) and the adapter passthrough.
+pub(crate) struct BindingSplit {
+    pub binding: BindingSpec,
+    /// Empty means "nothing to set", which is what the adapter's default already is.
+    pub env: BTreeMap<String, String>,
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+    pub rest: BTreeMap<String, Value>,
+}
+
+/// Split `session.spawn` args into the binding and the adapter passthrough.
+///
+/// `endpoint` materialises into `env` **last**, so it wins over a hand-written `ANTHROPIC_BASE_URL`.
+/// The alternative — letting the raw escape hatch win — would let the recorded binding disagree with
+/// the process actually running, and the whole point of recording it is that it does not.
+///
+/// The **adapter's** mode is the default, not `sdk`. A caller naming `adapterId: "claude-pty"` and
+/// no mode gets the pty adapter from `resolve`, and defaulting the binding to `sdk` there would
+/// record a binding that disagrees with the process — the same lie the rebind path refuses, arrived
+/// at through the other door.
+///
+/// `adapterId` stays in `rest` although it is a modelled field here and an overflow key in
+/// TypeScript. That is not tidiness: a T1 resolves the replacement adapter from `live.args`, so an
+/// `adapterId` dropped at spawn would silently become "any adapter for this vendor and mode" on the
+/// next restart.
+pub(crate) fn binding_from(
     vendor: Vendor,
-    cwd: String,
-    args: std::collections::BTreeMap<String, Value>,
-    model: Option<String>,
-    name: Option<String>,
-    binding_id: Option<String>,
-    conversation_id: Option<String>,
+    args: &SpawnArgs,
+    adapter_mode: SessionMode,
+) -> BindingSplit {
+    let mut env = args.env.clone().unwrap_or_default();
+    if let Some(endpoint) = &args.endpoint {
+        env.extend(endpoint_env(vendor, endpoint));
+    }
+    let mode = args.mode.unwrap_or(adapter_mode);
+    let mut rest = args.extra.clone();
+    if let Some(adapter_id) = &args.adapter_id {
+        rest.insert("adapterId".to_string(), Value::String(adapter_id.clone()));
+    }
+    BindingSplit {
+        binding: BindingSpec {
+            vendor,
+            mode,
+            model: args.model.clone(),
+            endpoint: args.endpoint.clone(),
+            mcp: mcp_names(args.mcp_servers.as_ref()),
+            // Only for a terminal-backed binding: recording a size on an `sdk` binding would make a
+            // later `{ cols }` rebind compute a restart for a process that has no screen.
+            cols: if mode == SessionMode::Pty { args.cols } else { None },
+            rows: if mode == SessionMode::Pty { args.rows } else { None },
+        },
+        env,
+        mcp_servers: args.mcp_servers.clone(),
+        rest,
+    }
+}
+
+/// `SpawnArgs` with nothing set — the base every daemon-built arg list starts from.
+///
+/// The artifact gives `SpawnArgs` no `default`, so the generated type derives none. Spelled once
+/// here rather than at each of the three daemon-owned call sites (awaken, fork, a T1's relaunch),
+/// because a hand-written literal that forgets a field would be a *typed* key silently defaulting.
+pub(crate) fn bare_spawn_args() -> SpawnArgs {
+    SpawnArgs {
+        adapter_id: None,
+        cols: None,
+        endpoint: None,
+        env: None,
+        mcp_servers: None,
+        mode: None,
+        model: None,
+        rows: None,
+        extra: BTreeMap::new(),
+    }
 }
 
 impl SessionManager {
@@ -61,13 +141,12 @@ impl SessionManager {
         // goes looking for a machine that has one.
         //
         // **Two gates cover every command line this daemon builds**, and the list is short enough
-        // to state: `adapter.start` is reached from exactly [`Self::start_managed`], whose callers
-        // are this method, `takeover` and the fork path — and the last two build `args` themselves
-        // out of daemon-owned fields, so no caller `cliArgs` reaches them. A T1 rebind relaunches
-        // the stored args and is checked where the tier is decided; it is **not ported here** (see
-        // `lib.rs`), so this crate has one gate for the one door it opens. **A new caller of
-        // `start_managed` that forwards caller args must add a check, or move both to
-        // `start_managed`.**
+        // to state: `adapter.start` is reached from exactly [`Self::start_managed`] and
+        // `rebind_t1`. `start_managed`'s callers are this method and `awaken` — and `awaken` builds
+        // `args` itself out of daemon-owned fields (`resume`, `resumeThreadId`), so no caller
+        // `cliArgs` reaches it. `rebind_t1` relaunches the conversation's *stored* args, and is
+        // checked in `rebind.rs` where the tier is decided. **A new caller of `start_managed` that
+        // forwards caller args must add a check, or move both to `start_managed`.**
         //
         // Read from `args.extra` because that is where a passthrough key lands: `cliArgs` and
         // `persistSession` are unmodelled, and `reserved_keys_are_never_modelled_fields` in the
@@ -117,14 +196,41 @@ impl SessionManager {
             return;
         };
 
-        let Some(cwd) = command.cwd.clone().filter(|c| !c.is_empty()) else {
-            // `target` resolution (project/worktree) is not ported; a caller that sends only a target
-            // gets the same refusal an unconfigured daemon gives.
+        // `target` resolution (project / worktree). Injected rather than reached for, because the
+        // project registry lives in another crate and the manager's only interest in it is one
+        // question: which directory, and under which project, does this target name?
+        let mut cwd = command.cwd.clone();
+        let mut project_id = None;
+        let mut worktree_id = None;
+        let mut r#ref = None;
+        if let (Some(target), Some(resolver)) =
+            (command.target.as_ref(), self.inner.deps.resolve_target.clone())
+        {
+            match resolver.resolve(target).await {
+                Ok(resolved) => {
+                    cwd = Some(resolved.cwd);
+                    project_id = resolved.project_id;
+                    worktree_id = resolved.worktree_id;
+                    r#ref = resolved.r#ref;
+                }
+                Err(message) => {
+                    // The TypeScript wraps the whole of `resolveAndStart` in one `try`, so a
+                    // resolver that throws answers with its own message. Same answer, narrower
+                    // scope: only the resolver's failure is caught here, because everything else on
+                    // this path reports its own refusals and swallowing those would turn a precise
+                    // sentence into a generic one.
+                    self.inner.with_state(|state| state.emit_error(&session_id, &message, None));
+                    return;
+                }
+            }
+        }
+        let Some(cwd) = cwd.filter(|c| !c.is_empty()) else {
             self.inner
                 .with_state(|state| state.emit_error(&session_id, "spawn requires cwd or target", None));
             return;
         };
 
+        let owner_user_id = identity_of(ctx, None).user_id;
         let refused = self.inner.with_state(|state| {
             if let Some(conversation_id) = &command.conversation_id {
                 // Invariant I1: a caller may continue a conversation, but not run a second agent for
@@ -142,7 +248,7 @@ impl SessionManager {
                     return true;
                 }
             }
-            state.set_role(&session_id, &identity_of(ctx, None).user_id, Role::Owner);
+            state.set_role(&session_id, &owner_user_id, Role::Owner);
             false
         });
         if refused {
@@ -153,14 +259,25 @@ impl SessionManager {
             .conversation_id
             .clone()
             .unwrap_or_else(|| (self.inner.deps.new_conversation_id)());
+        if let Some(store) = self.inner.deps.conversations.clone() {
+            let record = cadre_daemon_support::conversation::store::NewConversation {
+                id: conversation_id.clone(),
+                project_id: project_id.clone(),
+                title: None,
+                cwd: Some(cwd.clone()),
+                at: (self.inner.deps.now)(),
+            };
+            if let Err(err) = store.create_conversation(record).await {
+                self.inner
+                    .with_state(|state| state.emit_error(&session_id, &err.to_string(), None));
+                return;
+            }
+        }
         // Pass our own id to the Claude SDK so the persisted transcript stem is a known id, which
         // lets discovery skip cadred's own sessions via `is_claimed`.
-        let mut args = command.args.extra.clone();
+        let mut args = command.args.clone();
         if command.vendor == Vendor::Claude {
-            args.insert("sessionId".to_string(), Value::String(session_id.clone()));
-        }
-        if let Some(adapter_id) = &command.args.adapter_id {
-            args.insert("adapterId".to_string(), Value::String(adapter_id.clone()));
+            args.extra.insert("sessionId".to_string(), Value::String(session_id.clone()));
         }
         self.start_managed(
             &session_id,
@@ -170,23 +287,33 @@ impl SessionManager {
                 vendor: command.vendor,
                 cwd: cwd.clone(),
                 args,
-                model: command.args.model.clone(),
-                name: Some(basename(&cwd)),
+                name: Some(r#ref.unwrap_or_else(|| basename(&cwd))),
                 binding_id: ctx.binding_id.clone(),
                 conversation_id: Some(conversation_id),
+                project_id,
+                worktree_id,
             },
         )
         .await;
     }
 
-    async fn start_managed(&self, session_id: &str, adapter: &dyn AgentAdapter, p: StartParams) {
-        let mode = adapter.capabilities().mode.unwrap_or(SessionMode::Sdk);
+    pub(crate) async fn start_managed(
+        &self,
+        session_id: &str,
+        adapter: &dyn AgentAdapter,
+        p: StartParams,
+    ) {
+        let split =
+            binding_from(p.vendor, &p.args, adapter.capabilities().mode.unwrap_or(SessionMode::Sdk));
         let started = adapter
             .start(SpawnOptions {
                 cwd: p.cwd.clone(),
-                args: p.args.clone(),
-                model: p.model.clone(),
-                ..SpawnOptions::default()
+                args: split.rest.clone(),
+                model: split.binding.model.clone(),
+                env: split.env.clone(),
+                mcp_servers: split.mcp_servers.clone().unwrap_or_default(),
+                cols: split.binding.cols,
+                rows: split.binding.rows,
             })
             .await;
         let started = match started {
@@ -210,7 +337,7 @@ impl SessionManager {
             self.stop(&bogus).await;
         }
         let started_at = (self.inner.deps.now)();
-        self.inner.with_state(|state| {
+        let opened = self.inner.with_state(|state| {
             if let Some(native_id) = &native_id {
                 state.claimed_native_ids.insert(native_id.clone());
             }
@@ -220,26 +347,51 @@ impl SessionManager {
                 p.vendor,
                 &p.cwd,
                 p.name.clone(),
-                mode,
-                p.model.clone(),
-                started_at,
+                split.binding.mode,
+                split.binding.model.clone(),
+                started_at.clone(),
             );
+            summary.project_id = p.project_id.clone();
+            summary.worktree_id = p.worktree_id.clone();
             let conversation_id = p
                 .conversation_id
                 .clone()
                 .or_else(|| state.conversation_of.get(session_id).map(|c| c.conversation_id.clone()))
                 .unwrap_or_else(|| (state.deps.new_conversation_id)());
-            summary.conversation_id = Some(conversation_id.clone());
+            apply_binding(&mut summary, &conversation_id, &split.binding);
             // CADRE launched this process, so its transcript is CADRE's to claim from discovery. Set
             // *before* `register`, because the `created` lifecycle it emits derives the state from
             // exactly this.
             state.origins.insert(session_id.to_string(), Origin::Spawned);
+            let generation = state.next_generation;
+            state.next_generation += 1;
             state.conversation_of.insert(
                 session_id.to_string(),
-                LiveConversation { conversation_id, native_session_id: native_id.clone() },
+                LiveConversation {
+                    conversation_id: conversation_id.clone(),
+                    binding: split.binding.clone(),
+                    cwd: p.cwd.clone(),
+                    args: split.rest.clone(),
+                    env: split.env.clone(),
+                    mcp_servers: split.mcp_servers.clone(),
+                    native_session_id: native_id.clone(),
+                    generation,
+                },
             );
             state.register(session_id, summary, started, p.binding_id.clone(), None);
+            conversation_id
         });
+        // Outside the guard, because it awaits — the rule this crate is built on. The binding row is
+        // metadata: a store that fails must not take the live session down with it, so the failure
+        // goes into the session's own stream and the agent keeps running.
+        if let Some(store) = self.inner.deps.conversations.clone() {
+            if let Err(err) =
+                store.open_binding(&opened, redact_binding(&split.binding), &started_at).await
+            {
+                self.inner
+                    .with_state(|state| state.emit_error(session_id, &err.to_string(), None));
+            }
+        }
     }
 
     // ---------------------------------------------------------------- mirror
@@ -430,11 +582,9 @@ impl SessionManager {
             Some((live, session))
         });
         let Some((live, session)) = taken else { return };
-        let waiter = self.inner.pump_waiter(session_id, session.epoch);
         let agent = Arc::clone(&session.agent);
-        let notified = waiter.notified();
         let _ = agent.stop().await;
-        notified.await;
+        self.inner.await_pump(session_id, session.epoch).await;
         self.inner.with_state(|state| {
             // Snapshot AFTER stopping: `stop` drains lines already read from the file, and those
             // consume seqs and are covered by the tailer's offset.
@@ -616,7 +766,7 @@ impl SessionManager {
                     let _ = agent.send(&command.text).await;
                 }
                 Next::Awaken => {
-                    self.awaken(&session_id, ctx).await;
+                    self.awaken(&session_id, ctx, None).await;
                     // Run the action the awakening was performed *for*, but only if it took. This
                     // guard is load-bearing, not defensive: the action that triggers an awakening is
                     // the same one that gets retried after it.
@@ -644,7 +794,16 @@ impl SessionManager {
     /// The single most important property is what it is not: a resume at the *same* id, never a
     /// fork. The old take-over minted a new session id and forked the transcript, which left two
     /// roster entries and split one conversation's history across two files. One entry, one history.
-    async fn awaken(&self, session_id: &str, ctx: &ReplyContext) {
+    /// `mode` is the mode the caller asked to be woken *into*, or `None` for the default `sdk`. It
+    /// is what makes "switch this discovered conversation to the terminal view" a real operation
+    /// rather than a refusal: that click arrives as a `session.rebind` against something with no
+    /// binding to rebind, and the honest answer is to start one in the mode that was asked for.
+    pub(crate) async fn awaken(
+        &self,
+        session_id: &str,
+        ctx: &ReplyContext,
+        mode: Option<SessionMode>,
+    ) {
         enum Plan {
             Refused,
             Run(Box<AwakenPlan>),
@@ -655,7 +814,22 @@ impl SessionManager {
             adapter: Arc<dyn AgentAdapter>,
             binding_id: Option<String>,
             owner_user_id: String,
+            /// The durable conversation this session already belonged to, if any.
+            ///
+            /// Read **before** the `stop` below, which is the whole point: `stop` removes the
+            /// conversation row, so `start_managed`'s own fallback would then mint a fresh id and
+            /// the awakened conversation would lose its lineage — a new `conversationId` on the
+            /// roster, and a binding row opened against a conversation the store has never heard
+            /// of. `None` here is a genuinely untracked discovered conversation, which is the one
+            /// case that *should* get a new id.
+            ///
+            /// The TypeScript reaches this through `enrol`, which also writes the `conversation`
+            /// row and looks one up by native id. `enrol` belongs to the durability subsystem this
+            /// crate does not carry (see `lib.rs`), so what is ported is the half that does not
+            /// need the store: continuity for a conversation this daemon already knows.
+            conversation_id: Option<String>,
         }
+        let mode = mode.unwrap_or(SessionMode::Sdk);
         let registry = Arc::clone(&self.inner.deps.registry);
         // I1 at the one entry that is triggered *implicitly*: two messages typed into a dead
         // conversation in quick succession must not start two agents against one transcript. The
@@ -713,21 +887,39 @@ impl SessionManager {
                 );
                 return Plan::Refused;
             }
-            let Some(adapter) = registry.resolve_for_mode(summary.vendor, SessionMode::Sdk, None)
-                .or_else(|| registry.resolve(summary.vendor, None))
+            // **The refusal is built in the protocol, not here**, so that this and the rebind path —
+            // the two routes one "Terminal" click can take, depending only on whether anything is
+            // currently executing the conversation — cannot answer the same question two different
+            // ways. It is also what separates "no adapter loaded on this machine" from "CADRE has
+            // none for this vendor at all", which used to be one hand-written sentence covering
+            // both: a Codex conversation was told `no adapter can execute mode sdk`, which reads as
+            // a broken install and sends the reader to retry on another machine.
+            let Some(adapter) = registry
+                .resolve_for_mode(summary.vendor, mode, None)
+                .or_else(|| {
+                    if mode == SessionMode::Sdk {
+                        registry.resolve(summary.vendor, None)
+                    } else {
+                        None
+                    }
+                })
             else {
-                let vendor = crate::state::vendor_name(summary.vendor);
-                state.reply_error(
-                    ctx,
-                    session_id,
-                    &format!("no adapter can execute mode sdk for {vendor}"),
-                    None,
+                let refusal = cadre_protocol::binding::mode_refusal(
+                    summary.vendor,
+                    mode,
+                    &registry.modes_for(summary.vendor),
                 );
+                state.reply_refusal(ctx, session_id, &refusal);
                 return Plan::Refused;
             };
             Plan::Run(Box::new(AwakenPlan {
                 binding_id: ctx.binding_id.clone().or_else(|| state.session_bindings.get(session_id).cloned()),
                 owner_user_id: who.user_id,
+                conversation_id: state
+                    .conversation_of
+                    .get(session_id)
+                    .map(|live| live.conversation_id.clone())
+                    .or_else(|| summary.conversation_id.clone()),
                 summary,
                 resume_id,
                 adapter,
@@ -744,12 +936,14 @@ impl SessionManager {
             state.taken_over.insert(plan.resume_id.clone());
         });
         self.stop(session_id).await;
-        let mut args: std::collections::BTreeMap<String, Value> = std::collections::BTreeMap::new();
+        let mut args = bare_spawn_args();
+        args.mode = Some(mode);
         if plan.summary.vendor == Vendor::Claude {
             // No `forkSession`, and no fresh `sessionId`: both are what made the old take-over a fork.
-            args.insert("resume".to_string(), Value::String(plan.resume_id.clone()));
+            args.extra.insert("resume".to_string(), Value::String(plan.resume_id.clone()));
         } else {
-            args.insert("resumeThreadId".to_string(), Value::String(plan.resume_id.clone()));
+            args.extra
+                .insert("resumeThreadId".to_string(), Value::String(plan.resume_id.clone()));
         }
         self.inner.with_state(|state| {
             state.origins.insert(session_id.to_string(), Origin::Spawned);
@@ -763,10 +957,11 @@ impl SessionManager {
                 vendor: plan.summary.vendor,
                 cwd: plan.summary.cwd.clone(),
                 args,
-                model: None,
                 name: Some(plan.summary.name.clone()),
                 binding_id: plan.binding_id.clone(),
-                conversation_id: None,
+                conversation_id: plan.conversation_id.clone(),
+                project_id: plan.summary.project_id.clone(),
+                worktree_id: plan.summary.worktree_id.clone(),
             },
         )
         .await;
@@ -867,10 +1062,10 @@ impl SessionManager {
         match route {
             Route::Done => {}
             Route::Lease => self.take_lease(command, ctx),
-            Route::Awaken => self.awaken(&session_id, ctx).await,
+            Route::Awaken => self.awaken(&session_id, ctx, None).await,
             Route::StopAndAwaken => {
                 if self.stop_occupant(&session_id, ctx).await {
-                    self.awaken(&session_id, ctx).await;
+                    self.awaken(&session_id, ctx, None).await;
                 }
             }
         }
@@ -1036,6 +1231,11 @@ impl SessionManager {
 
     /// Retire a session: stop its agent, then drop everything derived from it.
     pub async fn stop(&self, session_id: &str) {
+        // A rebind in flight owns this session's agent; retiring it underneath would leave the
+        // replacement running with no summary. It aborts itself once this returns — the generation
+        // check in `rebind_t1` is what notices. Skipped when *this* call came from inside the
+        // rebind's own failure path, which `settle_rebind` decides.
+        self.settle_rebind(session_id).await;
         let taken = self.inner.with_state(|state| {
             let deferred = state.deferred_mirrors.remove(session_id).is_some();
             // A conversation that has neither a session nor a deferred mirror still has a summary
@@ -1059,10 +1259,8 @@ impl SessionManager {
         });
         let Some(handle) = taken else { return };
         if let Some((agent, epoch)) = handle {
-            let waiter = self.inner.pump_waiter(session_id, epoch);
-            let notified = waiter.notified();
             let _ = agent.stop().await;
-            notified.await;
+            self.inner.await_pump(session_id, epoch).await;
         } else {
             // A never-materialised mirror has no agent to stop, but its summary must still be
             // retired — otherwise the roster keeps a phantom.
@@ -1108,7 +1306,7 @@ impl SessionManager {
     /// Tear down every session. Sets `stopping_all` **before** awaiting anything, so work queued
     /// behind this sees it and declines to start an agent that would outlive the daemon.
     pub async fn stop_all(&self) {
-        let ids = self.inner.with_state(|state| {
+        let (ids, rebinding) = self.inner.with_state(|state| {
             state.stopping_all = true;
             let mut ids = state.sessions.keys();
             for id in state.summaries.keys() {
@@ -1116,8 +1314,15 @@ impl SessionManager {
                     ids.push(id);
                 }
             }
-            ids
+            let rebinding: Vec<String> = state.rebind_gates.keys().cloned().collect();
+            (ids, rebinding)
         });
+        // `stopping_all` is set above, *before* awaiting anything, so a rebind queued behind one of
+        // these gates sees it and declines to start an agent that would outlive the daemon. A gate
+        // can name a session with no summary left, so this is a separate list rather than a subset.
+        for id in rebinding {
+            self.settle_rebind_all(&id).await;
+        }
         for id in ids {
             self.stop(&id).await;
         }
@@ -1137,6 +1342,10 @@ impl SessionManager {
             state.pending_requests.clear();
             state.roles.clear();
             state.connections.clear();
+            state.conversation_of.clear();
+            state.rebind_gates.clear();
+            state.rebind_waiters.clear();
+            state.rebind_active.clear();
         });
     }
 }
