@@ -18,10 +18,17 @@
 // This is not the whole of the TypeScript relay. A caller that asks for anything below gets the
 // stated answer, and every one of these is a *fail-closed* answer rather than a silent success:
 //
-//   - **The archive control plane, and every REST route.** This binary serves `/relay/v1` and
-//     `/health`. Nothing else.
-//   - **The REST-side bridges.** `share`, `session.fork`, `session.rotate-key` and `org` are
-//     never emitted, because the routes that emit them are not served here. The consequence that
+//   - **Every REST route but the archive control plane.** This binary serves `/relay/v1`,
+//     `/health` and the nine `/archives` routes of §6, and nothing else. The archive plane is here
+//     rather than in `cadre-api` because every chunk operation is authorised against
+//     `public."MachineFence"` -- this service's own table, advanced only by a machine-authenticated
+//     uplink -- and a service that had to ask another one "does this writer still hold the lease?"
+//     would be deciding against a value that could move between the answer and the write. Archive
+//     *settings* are `cadre-api`'s (§6) and are read here, never written. See archive_routes.go for
+//     the route list and for the two things it deliberately does not port.
+//   - **Two of the four REST-side bridges.** `share` and `org` are never emitted, because the
+//     routes that emit them are not served here. `session.fork` and `session.rotate-key` **are**,
+//     since the archive routes that emit them arrived with the archive plane. The consequence that
 //     used to be listed with them -- visibility rooms derived once at the handshake and never
 //     re-derived -- is no longer one: visibility.go polls the lattice and applies the difference to
 //     live sockets, so a membership revoked mid-connection is enforced without the bridge and
