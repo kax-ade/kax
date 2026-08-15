@@ -309,6 +309,19 @@ func TestTheWriterRolePermitsEveryWriteTheAccountPathIssues(t *testing.T) {
 		// ... and the count that decides whether it writes at all, which comes from the *reader*
 		// group role: the writer file grants no SELECT on `public`.
 		`SELECT count(*) FROM public."User"`,
+		// accounts.Session.CreateEmailVerification -- POST /auth/register in a verifying
+		// deployment.
+		`INSERT INTO public."EmailVerification" ("tokenHash","userId","expiresAt")
+		 SELECT 'h','u',now() WHERE false`,
+		// accounts.Session.ConsumeEmailVerification -- GET /auth/verify?token=. The whole
+		// statement, because its WHERE and its RETURNING both need SELECT (from the reader role)
+		// while the SET needs the single-column UPDATE granted in the writer file. A version of
+		// this test that only exercised the SET would pass with the read privileges missing.
+		`UPDATE public."EmailVerification" SET "consumedAt" = now()
+		  WHERE "tokenHash" = 'nobody' AND "consumedAt" IS NULL AND "expiresAt" > now()
+		 RETURNING "userId"`,
+		// accounts.Session.SetUserEmailVerified -- the stamp that lets the account log in.
+		`UPDATE public."User" SET "emailVerifiedAt" = now() WHERE "id" = 'nobody'`,
 	} {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			t.Errorf("the writer role cannot issue a statement the account write path issues:\n"+
@@ -351,6 +364,16 @@ func TestTheWriterRoleCannotWriteAnythingElse(t *testing.T) {
 		`UPDATE public."User" SET "email" = 'attacker@example.com'`: "email is not part of the recovery write path",
 		`UPDATE public."User" SET "passwordHash" = 'x'`:             "a password is not recovery material",
 		`UPDATE public."User" SET "isAdmin" = true`:                 "privilege escalation through a recovery route",
+		// The confirmation route may stamp `emailVerifiedAt` and may not touch the address it is
+		// confirming. Without the column-level split, a verification link would be an
+		// account-takeover primitive: confirm a token, rewrite the account's email, own it.
+		`UPDATE public."User" SET "email" = 'attacker@example.com' WHERE "emailVerifiedAt" IS NULL`: "confirming an address is not permission to change one",
+		// `EmailVerification`'s grants are column-level for the same reason. Extending a token's
+		// life or pointing it at another account are the two writes that would turn a spent link
+		// back into a live credential, or into somebody else's.
+		`UPDATE public."EmailVerification" SET "expiresAt" = now() + interval '1 day'`: "consuming a token is not permission to extend one",
+		`UPDATE public."EmailVerification" SET "userId" = 'somebody-else'`:             "a confirmation token is bound to the account it was issued for",
+		`DELETE FROM public."EmailVerification"`:                                       "a spent token's row is retained, so a second click is answered from a row rather than an absence",
 		// `POST /auth/register` creates accounts now, so the INSERT case is no longer "no
 		// accounts" -- it is "not these columns". `recoveryPublicKey` is the one that matters:
 		// an account inserted with recovery material already set is an account whose recovery
