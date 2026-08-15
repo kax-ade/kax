@@ -32,6 +32,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/org"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
@@ -138,12 +139,19 @@ func run(logger *log.Logger) error {
 	// bump, not a deploy.
 	var recoveryWrites *recovery.Writer
 	var accountWrites *accounts.Writer
+	var orgWrites *org.Writer
 	if cfg.IdentityWriterGeneration > 0 {
 		recoveryWrites = recovery.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
 		// The same generation and the same claim, through a second gated writer -- see
 		// internal/accounts for why the account tables get their own type rather than six more
 		// methods on the recovery one. They flip together, because the generation is one row.
 		accountWrites = accounts.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
+		// And a third, for the org tables. Same row, same flip: `Workspace`, `WorkspaceMember`,
+		// `WorkspaceProject`, `ProjectCheckout`, `AuthKey`, `WorkspaceInvite` and `Machine` are
+		// all in `public` and are all written by the relay today, so they transfer together or
+		// the group is not the unit that flips -- transferring `Workspace` without
+		// `WorkspaceMember` would leave a foreign key with a writer on each side.
+		orgWrites = org.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
 	}
 	// The first admin (§10.1), on the boot path, and non-fatal by construction.
 	//
@@ -267,6 +275,30 @@ func run(logger *log.Logger) error {
 				RequireEmailVerification: cfg.RequireEmailVerification,
 				Email:                    mailer,
 				WebBaseURL:               cfg.WebBaseURL,
+			},
+			// The org surface (spec §3): workspaces, projects, members, checkouts, invites,
+			// auth keys, enrolment and the user directory. Same shape again -- reads through the
+			// read-only pool, writes through the generation-gated path.
+			//
+			// Two dependencies are deliberately left nil and both are behavioural gaps rather
+			// than options:
+			//
+			//   - **Events.** The `org` and `share` decisions these routes make have to reach the
+			//     relay's live layer, and no cross-process carrier exists yet -- the Go relay has
+			//     no inbound org-event path. Until one lands, a daemon keeps the role it was last
+			//     told until it reconnects. See server.OrgEventSink.
+			//   - **Presence.** `GET /users` reports `online` from the relay's socket view, which
+			//     this process does not have, so every user reads as offline. See
+			//     server.OnlineUsers.
+			//
+			// ArchiveConfigured is false for the same reason and with a smaller consequence:
+			// object storage is the relay binary's configuration (`S3_BUCKET` and friends), so
+			// this service answers 409 to a request that *enables* the archive. Disabling it, and
+			// every other archive setting, is unaffected.
+			Org: &server.OrgRoutes{
+				Verifier: verifier,
+				Org:      org.NewRepository(database.Reader),
+				Writes:   orgWrites,
 			},
 			// The per-client bound, in front of everything and before authentication. It is not
 			// optional and has no "off": see internal/ratelimit. `Trust` decides whether

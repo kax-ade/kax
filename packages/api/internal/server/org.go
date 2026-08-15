@@ -75,7 +75,12 @@ type OrgRoutes struct {
 	Events OrgEventSink
 	// InviteTTL is `deps.inviteTtlMs`: how long a minted workspace invite lasts, and the fallback
 	// lifetime of an auth key whose request names none. **The fallback is clamped** to
-	// AuthKeyMaxTTL; see mintAuthKey.
+	// AuthKeyMaxTTL; see createAuthKey.
+	//
+	// Zero takes DefaultInviteTTL rather than meaning "already expired". The relay has no
+	// environment variable for this -- `server.ts` passes a literal 15 minutes -- so a zero value
+	// here is an unset field rather than an operator's decision, and reading it literally would
+	// mint credentials that are dead on arrival.
 	InviteTTL time.Duration
 	// ArchiveConfigured mirrors `deps.archive !== undefined`. False makes
 	// `PUT /workspaces/{id}/archive-settings` answer 409 to a request that enables the archive,

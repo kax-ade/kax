@@ -50,6 +50,7 @@ enumerate ids just as well as one reading a 404.
 //
 //	users     u_owner, u_admin, u_member, u_viewer  (workspace w1)
 //	          u_project  -- in w1 as a `viewer`, and a project `admin` on p1
+//	          u_pviewer  -- in w1 as a `member`, and a project `viewer` on p1
 //	          u_stranger -- in no workspace at all
 //	w1        "Workspace One"; w2 "Workspace Two", owned by u_stranger alone
 //	p1        project in w1; p2 project in w2
@@ -59,7 +60,9 @@ const unknownID = "does-not-exist"
 
 func seedOrgWorld(t *testing.T, dsn string) {
 	t.Helper()
-	for _, id := range []string{"u_owner", "u_admin", "u_member", "u_viewer", "u_project", "u_stranger"} {
+	for _, id := range []string{
+		"u_owner", "u_admin", "u_member", "u_viewer", "u_project", "u_pviewer", "u_stranger",
+	} {
 		dbtest.SeedUser(t, dsn, id, id, id+"@example.test")
 	}
 	// A live device gives u_member a public key, so the `share` fan-out has something to send.
@@ -71,8 +74,13 @@ func seedOrgWorld(t *testing.T, dsn string) {
 	dbtest.SeedWorkspaceMember(t, dsn, "w1", "u_member", "member")
 	dbtest.SeedWorkspaceMember(t, dsn, "w1", "u_viewer", "viewer")
 	dbtest.SeedWorkspaceMember(t, dsn, "w1", "u_project", "viewer")
+	dbtest.SeedWorkspaceMember(t, dsn, "w1", "u_pviewer", "member")
 	dbtest.SeedWorkspaceProject(t, dsn, "p1", "w1", "Project One")
 	dbtest.SeedProjectMember(t, dsn, "p1", "u_project", "admin")
+	// A project-member row at a role that does **not** manage. Without it, widening
+	// `canManageProject`'s project half from `canManage` to any grant is invisible: every other
+	// caller in this world either manages the project or holds no project row at all.
+	dbtest.SeedProjectMember(t, dsn, "p1", "u_pviewer", "viewer")
 
 	dbtest.SeedWorkspace(t, dsn, "w2", "Workspace Two")
 	dbtest.SeedWorkspaceMember(t, dsn, "w2", "u_stranger", "owner")
@@ -422,6 +430,7 @@ func TestTheOrgAuthorizationMatrix(t *testing.T) {
 				map[string]string{"name": "third"}, 200},
 
 			{"DELETE a project: a workspace member may not", "DELETE", "/projects/p1", "u_member", nil, 401},
+			{"DELETE a project: a project viewer may not", "DELETE", "/projects/p1", "u_pviewer", nil, 401},
 			{"DELETE a project: an unknown id is concealed", "DELETE", "/projects/" + unknownID,
 				"u_owner", nil, 401},
 			{"DELETE a project: a project admin may", "DELETE", "/projects/p1", "u_project", nil, 200},
@@ -436,6 +445,15 @@ func TestTheOrgAuthorizationMatrix(t *testing.T) {
 				map[string]string{"userId": "u_member", "role": "owner"}, 400},
 			{"POST a project member: a workspace viewer may not", "POST", "/projects/p1/members",
 				"u_viewer", map[string]string{"userId": "u_member", "role": "member"}, 401},
+			// A project-member row that is not a managing one. `canManageProject`'s project half
+			// is `canManage(projectRole)`, not "holds a project row", and this is the only cell
+			// that can tell the two apart.
+			{"POST a project member: a project viewer may not", "POST", "/projects/p1/members",
+				"u_pviewer", map[string]string{"userId": "u_member", "role": "member"}, 401},
+			{"PATCH a project member: a project viewer may not", "PATCH",
+				"/projects/p1/members/u_pviewer", "u_pviewer", map[string]string{"role": "member"}, 401},
+			{"DELETE a project member: a project viewer may not", "DELETE",
+				"/projects/p1/members/u_pviewer", "u_pviewer", nil, 401},
 			{"POST a project member: an unknown target is 400", "POST", "/projects/p1/members",
 				"u_owner", map[string]string{"userId": unknownID, "role": "member"}, 400},
 			{"POST a project member: a non-workspace-member target is 400", "POST",

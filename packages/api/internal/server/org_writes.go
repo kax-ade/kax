@@ -134,6 +134,12 @@ var (
 // configured fallback as well as to a requested TTL -- see mintAuthKey.
 const AuthKeyMaxTTL = 30 * 24 * time.Hour
 
+// DefaultInviteTTL is `server.ts`'s literal `inviteTtlMs: 15 * 60 * 1000`.
+//
+// A constant rather than an environment variable, because the relay has none: the value is passed
+// at the one construction site. An operator who wants a different one sets OrgRoutes.InviteTTL.
+const DefaultInviteTTL = 15 * time.Minute
+
 // --- registration -------------------------------------------------------------------------------
 
 type orgWriteHandlers struct {
@@ -268,6 +274,14 @@ type droppedEvents struct{}
 func (droppedEvents) Org(context.Context, OrgEvent, []string)      {}
 func (droppedEvents) Share(context.Context, MachineShare)          {}
 func (droppedEvents) ShareRevoked(context.Context, string, string) {}
+
+// inviteTTL is the configured lifetime, or the relay's literal.
+func (h *orgWriteHandlers) inviteTTL() time.Duration {
+	if h.routes.InviteTTL <= 0 {
+		return DefaultInviteTTL
+	}
+	return h.routes.InviteTTL
+}
 
 func (h *orgWriteHandlers) now() time.Time {
 	if h.routes.Now != nil {
@@ -1396,7 +1410,7 @@ func (h *orgWriteHandlers) createInvite(w http.ResponseWriter, r *http.Request) 
 			WorkspaceID:     workspaceID,
 			Role:            org.Role(body.Role),
 			CreatedByUserID: principal.ID,
-			ExpiresAt:       h.now().Add(h.routes.InviteTTL),
+			ExpiresAt:       h.now().Add(h.inviteTTL()),
 		})
 		if err != nil {
 			return err
@@ -1501,7 +1515,7 @@ func (h *orgWriteHandlers) createAuthKey(w http.ResponseWriter, r *http.Request)
 		if err != nil {
 			return err
 		}
-		ttl := h.routes.InviteTTL
+		ttl := h.inviteTTL()
 		if body.TTLSeconds != nil {
 			ttl = time.Duration(*body.TTLSeconds) * time.Second
 		}
@@ -1567,13 +1581,22 @@ func (h *orgWriteHandlers) revokeAuthKey(w http.ResponseWriter, r *http.Request)
 // an expired one, or a non-`Bearer` scheme silently spending a single-use key is the failure that
 // rule exists to prevent, and it is unrecoverable once the key is spent.
 //
-// # The order is load-bearing
+// # The order the relay needs, and why it is no longer what protects the key
 //
 //	validate the key (400) -> duplicate public key (409) -> spend a use -> create the machine
 //
-// Any other order burns a single-use key on a re-enrolment. The spend itself is a single
-// conditional UPDATE in the store; the handler's identical pre-check is advisory, and the store's
-// is what makes "single-use" true for two callers arriving together.
+// Over there any other order burns a single-use key on a re-enrolment: the checks and the spend
+// are separate awaits with no transaction around them, so a 409 raised after the increment leaves
+// the key spent and the operator has to mint a new one.
+//
+// **Here the whole route is one transaction**, so a refusal after the spend rolls the spend back
+// and the ordering cannot burn anything. The order is kept anyway -- it is the cheaper path and it
+// is what a reader comparing the two services expects -- but the property is now provided by
+// Writer.Do rather than by the sequence, and a mutation that swaps the two checks is *correctly*
+// undetectable. That is recorded because it looks like a missing test and is not.
+//
+// The spend itself is a single conditional UPDATE in the store; the handler's identical pre-check
+// is advisory, and the store's is what makes "single-use" true for two callers arriving together.
 //
 // # The role bound is re-checked at redemption
 //
