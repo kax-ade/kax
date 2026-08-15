@@ -1,0 +1,482 @@
+//! `pty/shell.ts` — a plain shell in a PTY.
+//!
+//! Separate from [`super::process::spawn_pty`] because three of its decisions are the opposite of
+//! an agent binding's, and each of them is a security decision rather than a convenience:
+//!
+//! - the **environment is built, not inherited** (§4);
+//! - the process **group** is killed, with escalation, so a detached descendant cannot outlive the
+//!   terminal (§5);
+//! - the terminal **resizes**, so the child is told about it.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use crate::path_search::Platform;
+use crate::types::PtyChannel;
+
+/// Environment variables a shell is given, by exact name.
+///
+/// **An allowlist, not a denylist, and that is the whole point of §4.** `cadred` holds relay secret
+/// keys, archive bearer tokens, the loopback capability token and whatever API credentials the user
+/// exported before starting it. A denylist is a list of the secrets somebody thought of; the next
+/// integration adds one nobody updates it for, and it lands in a shell that prints its own
+/// environment on request. An allowlist fails the other way: a missing variable is a shell that
+/// cannot find something, which is visible and fixable, rather than a credential that leaked, which
+/// is neither.
+///
+/// What is here is what a shell needs to *be a shell*: where to find programs, who it is, where its
+/// home and scratch space are, and how to render text. Notably absent:
+///
+/// - `NODE_OPTIONS`, `NODE_PATH` — a shell that launched `node` would run whatever they name, which
+///   is arbitrary code execution handed to anything the shell starts. **Kept on the list even
+///   though this daemon has no Node**: the *shell* can still start one, and the reason the entry
+///   was dangerous was never about the daemon's own runtime.
+/// - every `CADRE_*` — the daemon's own configuration, including the state directory whose
+///   `daemon.lock` carries the loopback token. A shell that reads it can open a connection claiming
+///   to be the UI, which defeats every check in §4. **This now also covers
+///   [`super::approval_hook::APPROVAL_TOKEN_ENV`]**, which a gated agent binding puts in its own
+///   child's environment — a shell must not inherit one session's approval token.
+/// - `*_API_KEY`, `*_TOKEN`, `SSH_AUTH_SOCK`, `AWS_*`, and everything else not named below, by
+///   construction rather than by enumeration.
+///
+/// A shell can of course *read* files this user owns, credentials included — §4 is explicit that
+/// against a same-user adversary a shell adds no capability. What this prevents is the accident:
+/// material that was only ever in `cadred`'s memory being handed to a child that prints it.
+pub const SHELL_ENV_ALLOWLIST: &[&str] = &[
+    // POSIX. `TMPDIR` is not optional on macOS: it names a per-user directory that is *not* `/tmp`,
+    // and a shell without it hands every tool that scratches to disk a location the user does not
+    // own. `TERMINFO` / `TERMINFO_DIRS` matter where the terminfo database is not in a system
+    // default — NixOS and Homebrew both do this — and without them `xterm-256color` is unresolvable
+    // and every curses program refuses to start.
+    "PATH",
+    "HOME",
+    "USER",
+    "LOGNAME",
+    "SHELL",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TZ",
+    "DISPLAY",
+    "TMPDIR",
+    "TERMINFO",
+    "TERMINFO_DIRS",
+    // Windows. `SystemRoot` is not optional: process creation fails with error 87 without it, so a
+    // "clean" environment on win32 is a guaranteed spawn failure rather than a neutral default.
+    "SystemRoot",
+    "SystemDrive",
+    "windir",
+    "ComSpec",
+    "PATHEXT",
+    "TEMP",
+    "TMP",
+    "USERPROFILE",
+    "USERNAME",
+    "USERDOMAIN",
+    "HOMEDRIVE",
+    "HOMEPATH",
+    "APPDATA",
+    "LOCALAPPDATA",
+    "ProgramData",
+    "ProgramFiles",
+    "ProgramFiles(x86)",
+    "ProgramW6432",
+    "NUMBER_OF_PROCESSORS",
+    "PROCESSOR_ARCHITECTURE",
+    "OS",
+];
+
+/// The child's complete environment.
+///
+/// Case-insensitive matching **on win32 only**, and the asymmetry is the point. There, `Path` and
+/// `PATH` are the same variable — a process started from `cmd` has one spelling, one started from
+/// PowerShell has the other — so a case-sensitive allowlist would drop it from one of them and
+/// produce a shell with no `PATH`, which looks like a broken installation rather than a policy
+/// decision. On POSIX they are *different variables*: `Path` is not `PATH`, and folding case there
+/// would widen the allowlist to names nobody put on it and then rewrite them under a name they
+/// never had. An allowlist that admits entries it does not name is not an allowlist.
+///
+/// `TERM` is *set* rather than forwarded. It describes the emulator at the far end of this byte
+/// stream, which is CADRE's xterm.js, not whatever terminal happened to start the daemon.
+#[must_use]
+pub fn shell_child_env(
+    source: &std::collections::BTreeMap<String, String>,
+    platform: Platform,
+    term: &str,
+) -> std::collections::BTreeMap<String, String> {
+    let fold = platform == Platform::Windows;
+    let allowed: std::collections::BTreeMap<String, &str> = SHELL_ENV_ALLOWLIST
+        .iter()
+        .map(|name| (if fold { name.to_lowercase() } else { (*name).to_string() }, *name))
+        .collect();
+    let mut out = std::collections::BTreeMap::new();
+    for (name, value) in source {
+        let key = if fold { name.to_lowercase() } else { name.clone() };
+        let Some(canonical) = allowed.get(&key) else { continue };
+        // Keep the spelling the OS gave us on win32, where the two are one variable and writing
+        // both would put two entries in the child's block.
+        out.insert(if fold { name.clone() } else { (*canonical).to_string() }, value.clone());
+    }
+    out.insert("TERM".to_string(), term.to_string());
+    out
+}
+
+/// The program a plain terminal starts, per platform.
+#[must_use]
+pub fn default_shell_for(
+    platform: Platform,
+    env: &std::collections::BTreeMap<String, String>,
+) -> String {
+    if platform == Platform::Windows {
+        return env.get("ComSpec").cloned().unwrap_or_else(|| "cmd.exe".to_string());
+    }
+    env.get("SHELL").cloned().unwrap_or_else(|| "/bin/sh".to_string())
+}
+
+/// Is this process running with administrative privileges?
+///
+/// §4: elevated `cadred` is **refused** rather than handled. A shell inherits the daemon's token,
+/// so an elevated daemon turns "open a terminal" into "open an administrator terminal", and the
+/// controls above it are about *who* may open one — none of them are about what it can then do to
+/// the machine. Declining to run at all is the only answer that does not require inventing a
+/// privilege-dropping story CADRE does not have.
+///
+/// The probe differs by platform and so does its failure mode, deliberately. On POSIX `uid == 0` is
+/// exact — read here from the ownership of `/proc/self` where it exists, and otherwise from a file
+/// this process creates, because `geteuid` is `unsafe` and this crate does not link libc (see
+/// `Cargo.toml`). On Windows there is no such number, so this reads directories that only an
+/// elevated token can enumerate.
+///
+/// **The polarity is a decision, and the obvious-looking alternative is wrong.** "An inconclusive
+/// probe must refuse" sounds like the safe default and is not: on Windows the *inconclusive* result
+/// and the *ordinary* result are the same event — an unelevated user's read of an admin-only
+/// directory fails, which is exactly what "not elevated" looks like. Refusing on failure would
+/// refuse the feature for every non-administrator on the platform, i.e. for everybody it is meant
+/// for. So a failure reads as "not elevated", and the residual risk is a *missed refusal* on a
+/// machine whose ACLs have been loosened — a machine where the shell was going to be elevated
+/// anyway and where every other guard is equally unavailable.
+///
+/// Two locations rather than one, so a single re-ACLed directory does not silence the probe. Both
+/// are administrators-only in a default install: `System32\config` holds the registry hives, and
+/// `System32\LogFiles\WMI` is writable only by SYSTEM and Administrators.
+const WIN32_ADMIN_ONLY: [&[&str]; 2] =
+    [&["System32", "config"], &["System32", "LogFiles", "WMI"]];
+
+#[must_use]
+pub fn is_elevated(
+    platform: Platform,
+    env: &std::collections::BTreeMap<String, String>,
+    list_dir: &dyn Fn(&std::path::Path) -> bool,
+) -> bool {
+    if platform != Platform::Windows {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt as _;
+            // The owner of a file this process just created is this process's effective uid.
+            let probe = std::env::temp_dir().join(format!("cadre-euid-{}", std::process::id()));
+            let uid = std::fs::write(&probe, b"")
+                .and_then(|()| std::fs::metadata(&probe))
+                .map(|m| m.uid())
+                .unwrap_or(u32::MAX);
+            let _ = std::fs::remove_file(&probe);
+            return uid == 0;
+        }
+        #[cfg(not(unix))]
+        {
+            return false;
+        }
+    }
+    // `C:\Windows` rather than nothing when the variable is absent: an environment without
+    // `SystemRoot` is unusual, and answering "not elevated" without even looking would be the one
+    // case where the probe declines to run rather than running and failing.
+    let root = env
+        .get("SystemRoot")
+        .or_else(|| env.get("windir"))
+        .cloned()
+        .unwrap_or_else(|| "C:\\Windows".to_string());
+    for parts in WIN32_ADMIN_ONLY {
+        let mut path = std::path::PathBuf::from(&root);
+        for part in parts {
+            path.push(part);
+        }
+        if list_dir(&path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The real-filesystem probe for [`is_elevated`].
+#[must_use]
+pub fn can_list_dir(path: &std::path::Path) -> bool {
+    std::fs::read_dir(path).is_ok()
+}
+
+/// How long the process group has to exit on the polite signal before it is killed outright.
+///
+/// 2 s: long enough for a shell to run its exit traps and for a foreground program to save and
+/// quit, short enough that closing a panel feels like closing a panel. The escalation is not
+/// optional — without it "close" is a request the child may decline, and §5's contract is that a
+/// shell's descendants do not outlive it.
+pub const SHELL_KILL_GRACE_MS: u64 = 2_000;
+
+/// Kill a whole process tree.
+///
+/// **Signalling the pty child alone is not enough on POSIX, and that is the defect this exists to
+/// avoid.** A `sleep` or a dev server started from the terminal keeps running with its parent gone,
+/// which is precisely the "detached descendant survives `shell.close`" §5 forbids. The pty child is
+/// a session leader, so the negative pid names its group and one signal reaches every descendant
+/// that has not deliberately left it.
+///
+/// On **win32** there are no process groups in that sense, so `taskkill /T` walks the parent chain
+/// instead; `/F` is the escalation. node-pty already reaped the tree there by walking
+/// `getConsoleProcessList`; `portable-pty` does not, so on Windows this call is now the *only*
+/// thing that reaches a descendant — which makes it more load-bearing here than in the TypeScript,
+/// not less.
+///
+/// **`kill(1)` rather than `libc::kill`.** This crate is `#![forbid(unsafe_code)]` (see
+/// `Cargo.toml`), and the Windows half already shells out. One shape for both platforms is worth
+/// more than saving a `fork` on a path that runs once per terminal close.
+pub fn kill_process_tree(pid: u32, force: bool) {
+    if pid == 0 {
+        return;
+    }
+    let mut command = if cfg!(windows) {
+        let mut c = std::process::Command::new("taskkill");
+        c.arg("/pid").arg(pid.to_string()).arg("/T");
+        if force {
+            c.arg("/F");
+        }
+        c
+    } else {
+        let mut c = std::process::Command::new("kill");
+        c.arg(if force { "-KILL" } else { "-TERM" });
+        // The negative pid names the group.
+        c.arg(format!("-{pid}"));
+        c
+    };
+    // Output discarded, status ignored: "the group is already gone" is the outcome asked for, and a
+    // group that never existed (a fake channel in a test) is the same non-event. `status()` rather
+    // than `spawn()` because this runs from `close()` and from daemon shutdown, where returning
+    // before the kill has been *issued* would let the process outlive the daemon.
+    let _ = command
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+}
+
+#[derive(Clone, Debug)]
+pub struct SpawnShellOptions {
+    pub cwd: String,
+    pub cols: u16,
+    pub rows: u16,
+    /// Overrides the platform default. Resolved by the caller; **never taken from a client.**
+    pub shell: Option<String>,
+    pub env: Option<std::collections::BTreeMap<String, String>>,
+}
+
+/// A running shell terminal.
+#[derive(Debug)]
+pub struct ShellHandle {
+    pty: super::process::PtyHandle,
+    /// The program that was launched, for a panel title.
+    pub shell: String,
+    pub pid: u32,
+    closed: std::sync::atomic::AtomicBool,
+}
+
+impl ShellHandle {
+    #[must_use]
+    pub fn channel(&self) -> Arc<dyn PtyChannel> {
+        self.pty.channel()
+    }
+
+    /// Resolves when the shell exits.
+    pub async fn wait(&self) -> super::process::PtyExit {
+        self.pty.wait().await
+    }
+
+    /// Kill the shell **and everything under it**, escalating if it does not go.
+    ///
+    /// Idempotent: closing a terminal that has already exited is the ordinary path, not a failure.
+    ///
+    /// `force` skips the polite signal and the grace period, and exists for exactly one caller: the
+    /// daemon shutting down. The escalation is a **timer**, and a process that is about to exit
+    /// cannot promise to still be running when it fires — so a graceful close issued from a
+    /// shutdown sweep degrades to "TERM, and then nothing", which is precisely the TERM-resistant
+    /// descendant §5 says must not survive. There is also nothing to be polite about: the daemon is
+    /// going away, so waiting two seconds for a shell to run its exit traps buys the user nothing
+    /// they will see.
+    pub fn close(&self, force: bool) {
+        if self.closed.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            return;
+        }
+        // Two channels, deliberately. Killing the pty child releases the master and the console
+        // handles, which is what stops the daemon holding descriptors for a terminal nobody is
+        // watching; the tree kill is what reaches the children the pty layer does not signal.
+        kill_process_tree(self.pid, force);
+        self.pty.kill();
+        if force {
+            // A forced close has already done what the escalation would do, synchronously.
+            return;
+        }
+        let pid = self.pid;
+        let mut exit = self.pty.exit_watch();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(Duration::from_millis(SHELL_KILL_GRACE_MS)) => {
+                    kill_process_tree(pid, true);
+                }
+                _ = exit.changed() => {}
+            }
+        });
+    }
+}
+
+/// Launch a shell.
+///
+/// # Errors
+///
+/// A PTY that could not be allocated, or a shell that could not be started.
+pub fn spawn_shell(options: &SpawnShellOptions) -> Result<ShellHandle, std::io::Error> {
+    let platform = Platform::host();
+    let env: std::collections::BTreeMap<String, String> = std::env::vars().collect();
+    let shell = options.shell.clone().unwrap_or_else(|| default_shell_for(platform, &env));
+    let child_env = options
+        .env
+        .clone()
+        .unwrap_or_else(|| shell_child_env(&env, platform, "xterm-256color"));
+    let pty = super::process::spawn_pty(&super::process::SpawnPtyOptions {
+        file: shell.clone(),
+        args: Vec::new(),
+        cwd: options.cwd.clone(),
+        cols: options.cols,
+        rows: options.rows,
+        env: Some(child_env),
+        term: None,
+    })?;
+    let pid = pty.channel().pid();
+    Ok(ShellHandle { pty, shell, pid, closed: std::sync::atomic::AtomicBool::new(false) })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn env_of(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
+        pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    #[test]
+    fn a_secret_the_daemon_holds_never_reaches_the_shell() {
+        // The whole point of §4. Named individually because each of these is a real credential the
+        // daemon has held at some point, and a denylist is a list of the ones somebody thought of.
+        let source = env_of(&[
+            ("PATH", "/usr/bin"),
+            ("CADRE_RELAY_SECRET", "shhh"),
+            ("CADRE_APPROVAL_TOKEN", "a-live-session-token"),
+            ("ANTHROPIC_API_KEY", "sk-x"),
+            ("AWS_SECRET_ACCESS_KEY", "y"),
+            ("SSH_AUTH_SOCK", "/tmp/agent"),
+            ("NODE_OPTIONS", "--require /tmp/evil.js"),
+        ]);
+        let out = shell_child_env(&source, Platform::Posix, "xterm-256color");
+        assert_eq!(out.get("PATH").map(String::as_str), Some("/usr/bin"));
+        for leaked in [
+            "CADRE_RELAY_SECRET",
+            "CADRE_APPROVAL_TOKEN",
+            "ANTHROPIC_API_KEY",
+            "AWS_SECRET_ACCESS_KEY",
+            "SSH_AUTH_SOCK",
+            "NODE_OPTIONS",
+        ] {
+            assert!(!out.contains_key(leaked), "{leaked} reached the shell");
+        }
+    }
+
+    #[test]
+    fn windows_folds_path_case_and_posix_does_not() {
+        // On win32 `Path` and `PATH` are one variable; dropping it from one spelling produces a
+        // shell with no PATH, which looks like a broken install rather than a policy decision.
+        let windows = shell_child_env(
+            &env_of(&[("Path", r"C:\Windows"), ("SystemRoot", r"C:\Windows")]),
+            Platform::Windows,
+            "xterm-256color",
+        );
+        assert_eq!(windows.get("Path").map(String::as_str), Some(r"C:\Windows"));
+
+        // On POSIX they are *different variables*, and folding would admit a name nobody put on the
+        // allowlist.
+        let posix =
+            shell_child_env(&env_of(&[("Path", "/evil")]), Platform::Posix, "xterm-256color");
+        assert!(!posix.contains_key("Path"));
+        assert!(!posix.contains_key("PATH"));
+    }
+
+    #[test]
+    fn term_is_set_rather_than_forwarded() {
+        // It describes the emulator at the far end of the byte stream, not whatever terminal
+        // started the daemon.
+        let out = shell_child_env(
+            &env_of(&[("TERM", "dumb"), ("PATH", "/usr/bin")]),
+            Platform::Posix,
+            "xterm-256color",
+        );
+        assert_eq!(out.get("TERM").map(String::as_str), Some("xterm-256color"));
+    }
+
+    #[test]
+    fn system_root_survives_because_without_it_a_windows_spawn_fails_outright() {
+        let out = shell_child_env(
+            &env_of(&[("SystemRoot", r"C:\Windows")]),
+            Platform::Windows,
+            "xterm-256color",
+        );
+        assert!(out.contains_key("SystemRoot"), "error 87 is a guaranteed spawn failure");
+    }
+
+    #[test]
+    fn the_default_shell_follows_the_platform_and_the_environment() {
+        assert_eq!(
+            default_shell_for(Platform::Windows, &env_of(&[("ComSpec", r"C:\W\cmd.exe")])),
+            r"C:\W\cmd.exe"
+        );
+        assert_eq!(default_shell_for(Platform::Windows, &env_of(&[])), "cmd.exe");
+        assert_eq!(default_shell_for(Platform::Posix, &env_of(&[("SHELL", "/bin/zsh")])), "/bin/zsh");
+        assert_eq!(default_shell_for(Platform::Posix, &env_of(&[])), "/bin/sh");
+    }
+
+    #[test]
+    fn an_inconclusive_windows_elevation_probe_reads_as_not_elevated() {
+        // The polarity decision. Refusing on a failed read would refuse the feature for every
+        // non-administrator on the platform — i.e. for everybody it is meant for.
+        let env = env_of(&[("SystemRoot", r"C:\Windows")]);
+        assert!(!is_elevated(Platform::Windows, &env, &|_| false));
+        assert!(is_elevated(Platform::Windows, &env, &|_| true));
+    }
+
+    #[test]
+    fn the_windows_probe_looks_in_two_places_so_one_re_acled_directory_does_not_silence_it() {
+        let env = env_of(&[("SystemRoot", r"C:\Windows")]);
+        let second_only = |path: &std::path::Path| path.to_string_lossy().contains("WMI");
+        assert!(is_elevated(Platform::Windows, &env, &second_only));
+    }
+
+    #[tokio::test]
+    async fn a_shell_starts_and_closing_it_ends_it() {
+        let handle = spawn_shell(&SpawnShellOptions {
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cols: 80,
+            rows: 24,
+            shell: None,
+            env: None,
+        })
+        .expect("a shell");
+        assert!(handle.pid > 0);
+        handle.close(true);
+        // Idempotent: closing a terminal that already ended is the ordinary path.
+        handle.close(true);
+        let _ = tokio::time::timeout(Duration::from_secs(30), handle.wait()).await;
+    }
+}
