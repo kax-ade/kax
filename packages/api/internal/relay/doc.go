@@ -27,11 +27,6 @@
 //     live sockets, so a membership revoked mid-connection is enforced without the bridge and
 //     without a reconnect. What is still missing is the *notification*: a daemon does not learn
 //     from this relay that a share changed.
-//   - **Redis-backed presence and cross-node fan-out.** Rooms, presence and the machine-liveness
-//     map all live in this process's memory, exactly as the TypeScript raw ingress's rooms do
-//     (protocol doc §8). One node, or a pinned client and machine. presence.go states the three
-//     specific things that costs. This is also the bound on revocation.go's sweep: it drops the
-//     sockets *this* process holds, and another node drops its own by running its own watcher.
 //   - **`Machine.lastSeenAt`.** Read, never written: `touchMachine` is not ported. See
 //     RegistryStore for why -- that column lives on the identity table, and this service's write
 //     path deliberately does not reach it.
@@ -45,6 +40,19 @@
 // (#101) produced, applied to a third payload that names its own subject. The *archive plane* it
 // belongs to is still absent: this relay stores and forwards the grant and serves none of the
 // routes that read chunks.
+//
+// # More than one node
+//
+// **Redis-backed presence and cross-node fan-out** used to head the list above and no longer belong
+// on it. cluster.go is the whole design and the whole argument; the two sentences worth having here
+// are: room fan-out crosses over Redis pub/sub because a missed registry event is corrected by the
+// next one, and **no enforcement crosses at all** -- revocation, visibility re-derivation and F1's
+// writer fence are each a node-local loop over authoritative Postgres state, so each is exactly as
+// durable with ten nodes as with one. Multi-node is opt-in (`CADRE_RELAY_REDIS_URL`); with it unset
+// this is byte for byte the single-node relay it was, which is why nothing that was already tested
+// changed.
+//
+// What is still missing with two nodes is listed at the end of cluster.go rather than here.
 //
 // Three more things that *were* on this list are no longer. §4.3's revocation went first: revocation.go
 // drops the live sockets a bump invalidated, and the token half is auth.LifecycleFloor read
@@ -86,4 +94,12 @@
 // must not carry -- an S3 SDK for the archive plane, a Redis client for cross-node fan-out --
 // that is the point to revisit it, and the split then costs a `go.mod` plus whatever
 // arrangement `internal/auth` needs at that time.
+//
+// The Redis client has since arrived (redisbus.go), and the answer was still (3). Go links what is
+// imported: `cmd/cadre-api` imports nothing from this package, so its binary contains no Redis code
+// whatever `go.mod` says. What the shared module actually costs `cadre-api` is one line of
+// dependency graph and one checksum -- a supply-chain surface, not a runtime one -- against a
+// refactor of a shipped service to relocate `internal/auth`. The trade has not moved. It would move
+// if `cadre-api` acquired a *conflicting* version constraint, which is the condition to watch for
+// rather than the dependency count.
 package relay

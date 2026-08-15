@@ -34,10 +34,15 @@ type Config struct {
 	Registry RegistryStore
 	Verifier Verifier
 	Logger   *slog.Logger
-	// Presence defaults to a fresh in-process tracker. Injectable so a test can inspect one; there
-	// is deliberately no interface here, because there is one implementation and the Redis-backed
-	// alternative is out of scope -- see presence.go for what that costs.
+	// Presence defaults to a fresh tracker. Injectable so a test can inspect one; there is
+	// deliberately no interface here, because there is one implementation -- the Redis-backed
+	// variant is the *same* tracker with a Cluster attached (presence.go), rather than a second
+	// type with a second set of bugs.
 	Presence *PresenceTracker
+	// Cluster is the multi-node seam. **Nil is the supported single-node configuration**, not a
+	// degraded one: with no cluster this server behaves exactly as it did before cluster.go
+	// existed, which is why no pre-existing test needed changing. See cluster.go.
+	Cluster *Cluster
 	// HandshakeTimeout defaults to the protocol's HandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// MaxMessageBytes defaults to the protocol's MaxMessageBytes.
@@ -50,6 +55,7 @@ type Server struct {
 	registry         RegistryStore
 	presence         *PresenceTracker
 	machines         *machineRegistry
+	cluster          *Cluster
 	verifier         Verifier
 	log              *slog.Logger
 	hub              *Hub
@@ -90,17 +96,87 @@ func NewServer(config Config) (*Server, error) {
 	if presence == nil {
 		presence = NewPresenceTracker()
 	}
+	// Attached before the server is returned and therefore before anything is served, so nothing
+	// reads `cluster` while it is being written.
+	presence.shareVia(config.Cluster)
 	return &Server{
 		store:            config.Store,
 		registry:         config.Registry,
 		presence:         presence,
-		machines:         newMachineRegistry(),
+		machines:         newMachineRegistry(config.Cluster),
+		cluster:          config.Cluster,
 		verifier:         config.Verifier,
 		log:              logger,
 		hub:              NewHub(),
 		handshakeTimeout: timeout,
 		maxMessageBytes:  limit,
 	}, nil
+}
+
+// fanout delivers one already-serialized payload to the rooms it names, here and on every other
+// node.
+//
+// # This is the *only* thing that crosses, and it crosses as an address
+//
+// Every cross-node delivery in this relay goes through this one function, so the answer to "what
+// can another node cause to be delivered to my sockets" is a single call site's worth of reading.
+// What travels is the payload and the room names; the *membership* stays where it was derived. A
+// socket receives a crossed event because this node's own handshake or this node's own visibility
+// sweep put it in that room -- see FanoutMessage for why that is what keeps the lattice from
+// widening.
+//
+// Local delivery happens first and unconditionally. A Redis that is down, slow, or misconfigured
+// therefore costs other nodes' clients, never this node's, and a single-node relay never enters the
+// second branch at all.
+func (s *Server) fanout(payload []byte, rooms ...string) {
+	s.hub.emit(payload, rooms...)
+	s.cluster.publish(payload, rooms)
+}
+
+// deliverFanout applies another node's message to this node's rooms. Never re-publishes: the
+// publisher already addressed every node, and a re-publish would be a broadcast storm with no
+// hop count to stop it.
+func (s *Server) deliverFanout(message FanoutMessage) {
+	if s.cluster == nil || len(message.Payload) == 0 || len(message.Rooms) == 0 {
+		return
+	}
+	s.cluster.received.Add(1)
+	s.hub.emit(message.Payload, message.Rooms...)
+}
+
+// RunCluster runs the cross-node publisher, subscriber and heartbeat until ctx is done. Blocks;
+// start it in a goroutine. A single-node relay returns immediately.
+func (s *Server) RunCluster(ctx context.Context) {
+	if s.cluster == nil {
+		return
+	}
+	go s.runHeartbeat(ctx)
+	s.cluster.Run(ctx, s.deliverFanout)
+}
+
+// runHeartbeat renews every shared field this node holds, so nothing it is holding is evicted while
+// it is alive.
+//
+// Derived from the trackers rather than from a list maintained alongside them, for the reason
+// Hub.connectionsByUser gives: a second index is a second place for the same fact to be wrong, and
+// the failure it produces here -- a key missing from the renewal set -- is a live machine going
+// silently offline ninety seconds later, which is exactly the kind of bug a periodic task hides
+// well.
+func (s *Server) runHeartbeat(ctx context.Context) {
+	if !s.cluster.hasShared() {
+		return
+	}
+	ticker := time.NewTicker(s.cluster.heartbeat)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			keys := append(s.presence.sharedKeys(), s.machines.sharedKeys()...)
+			s.cluster.touch(ctx, keys)
+		}
+	}
 }
 
 // Handler mounts the ingress on Path, the health route on HealthPath, and nothing else.
@@ -579,7 +655,7 @@ func (s *Server) onUserFrame(conn *Conn, data []byte) {
 	// identity, and is why these two lines are the ones the conformance suite asserts on.
 	frame.SenderUserID = pointer(conn.principal.ID)
 	frame.TargetUserID = nil
-	s.hub.emit(event("frame", frame), "uplink:"+frame.MachineID)
+	s.fanout(event("frame", frame), "uplink:"+frame.MachineID)
 }
 
 // onUserSignal forwards a client's signal to the machine's uplink, under the same
@@ -594,7 +670,7 @@ func (s *Server) onUserSignal(conn *Conn, data []byte) {
 	}
 	signal.SenderUserID = pointer(conn.principal.ID)
 	signal.TargetUserID = nil
-	s.hub.emit(event("signal", signal), "uplink:"+signal.MachineID)
+	s.fanout(event("signal", signal), "uplink:"+signal.MachineID)
 }
 
 // onMachineFrame forwards a machine's frame to the room it addresses, or to one user (§4.2).
@@ -608,10 +684,10 @@ func (s *Server) onMachineFrame(conn *Conn, data []byte) {
 		return
 	}
 	if frame.TargetUserID != nil && *frame.TargetUserID != "" {
-		s.hub.emit(event("frame", frame), "user:"+*frame.TargetUserID)
+		s.fanout(event("frame", frame), "user:"+*frame.TargetUserID)
 		return
 	}
-	s.hub.emit(event("frame", frame), frame.Room(conn.principal.ID))
+	s.fanout(event("frame", frame), frame.Room(conn.principal.ID))
 }
 
 // onMachineSignal returns a machine's answer to the addressed user alone (§4.2).
@@ -626,7 +702,7 @@ func (s *Server) onMachineSignal(conn *Conn, data []byte) {
 	if signal.TargetUserID == nil || *signal.TargetUserID == "" {
 		return
 	}
-	s.hub.emit(event("signal", signal), "user:"+*signal.TargetUserID)
+	s.fanout(event("signal", signal), "user:"+*signal.TargetUserID)
 }
 
 // logStoreError records the difference the wire cannot carry.
