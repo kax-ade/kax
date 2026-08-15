@@ -1,0 +1,581 @@
+//! `startDaemon` — the order in which a daemon comes up, and why that order is not a preference.
+//!
+//! Four orderings here are load-bearing, and each is a bug that has already been paid for once:
+//!
+//! 1. **The lock is taken before the port is bound.** So the operator gets the lock's actionable
+//!    error (holder pid, port) rather than a bare `EADDRINUSE`. The port stays the OS-enforced
+//!    backstop underneath it (§7.6).
+//! 2. **The lock's port is published after `start()` returns.** A client must never dial a port
+//!    that is bound but not yet serving (§7.4) — and the staleness rule reads that port.
+//! 3. **Discovery starts after the server is answering.** The TypeScript additionally stops the
+//!    server again if `discovery.start()` throws; `MirrorDiscovery::start` here returns `()` and
+//!    cannot fail (an unreadable root is a root with no transcripts, which is discovery's ordinary
+//!    case), so there is no failure to unwind. Recorded rather than transcribed as dead code.
+//! 4. **The relay uplinks start last.** They advertise this machine's sessions; advertising before
+//!    the local surface can answer would publish a machine that cannot be reached.
+//!
+//! # What `startDaemon` does that this does not
+//!
+//! Both absences are subsystems `cadre-daemon` does not carry yet, and both are *orderings* rather
+//! than features — which is why they are marked here, at the position they must occupy, rather than
+//! left to be rediscovered:
+//!
+//! - **`live_session` reconciliation**, which must run *before* `server.start()` so the very first
+//!   `session.spawn` is judged against a populated table rather than an empty one.
+//! - **shell orphan reaping**, same position, same reason: a shell a crashed daemon left running
+//!   must be gone before this daemon starts handing out terminals.
+
+use std::sync::atomic::{AtomicU16, Ordering};
+use std::sync::{Arc, Mutex};
+
+use cadre_daemon::{Deps, SessionManager};
+use cadre_daemon_support::mirror::MirrorDiscovery;
+use cadre_daemon_support::projects::{ProjectManager, ProjectManagerDeps};
+use cadre_protocol::generated::{DaemonBindingInfo, DaemonInfoResult, DaemonInfoResultStartedBy};
+use cadre_transport::{TransportServer, TransportServerOptions};
+
+use crate::adapters::create_adapter_registry;
+use crate::host::DaemonHost;
+use crate::paths::Binding;
+
+/// `cadre up`'s daemon half, as options.
+#[derive(Clone, Debug)]
+pub struct DaemonOptions {
+    /// `0` asks the OS for a free port. `cadre up`'s default is 7878.
+    pub port: u16,
+    /// Discovery of conversations started outside CADRE. **On by default**, as in the TypeScript;
+    /// `--no-mirror` wins over `config.json`, which wins over this.
+    pub mirror: bool,
+    /// Read `bindings/` and start a relay uplink per binding.
+    pub relay: bool,
+    /// `CADRE_CONFIG_DIR ?? ~/.cadre` when `None`.
+    pub state_dir: Option<std::path::PathBuf>,
+    /// Enforce one daemon per state directory (§7.6). `cadre up` sets it; tests do not.
+    pub lock: bool,
+    /// Require the loopback capability token in `client.hello` (§12.3).
+    pub require_token: bool,
+    pub started_by: DaemonInfoResultStartedBy,
+}
+
+impl Default for DaemonOptions {
+    fn default() -> Self {
+        Self {
+            port: 7878,
+            mirror: true,
+            relay: false,
+            state_dir: None,
+            lock: false,
+            require_token: false,
+            started_by: DaemonInfoResultStartedBy::Foreground,
+        }
+    }
+}
+
+/// A running daemon.
+pub struct DaemonHandle {
+    pub port: u16,
+    /// The loopback capability token, also written into `daemon.lock` (§12.3).
+    pub token: String,
+    /// Resolves when a client asks for a graceful exit with `daemon.shutdown` (§7.5).
+    shutdown_rx: tokio::sync::Mutex<tokio::sync::oneshot::Receiver<()>>,
+    info: crate::host::InfoFn,
+    server: Arc<TransportServer>,
+    manager: SessionManager,
+    projects: Option<Arc<ProjectManager>>,
+    discovery: Option<Arc<MirrorDiscovery<crate::mirror::Tail>>>,
+    forwarders: Vec<Arc<cadre_forwarder::RelayForwarder>>,
+    lock: Option<crate::lock::DaemonLock>,
+}
+
+impl std::fmt::Debug for DaemonHandle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonHandle")
+            .field("port", &self.port)
+            .field("forwarders", &self.forwarders.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DaemonHandle {
+    /// The `daemon.info` payload (§7.3), as a client would receive it.
+    #[must_use]
+    pub fn info(&self) -> DaemonInfoResult {
+        (self.info)()
+    }
+
+    #[must_use]
+    pub fn manager(&self) -> &SessionManager {
+        &self.manager
+    }
+
+    /// Wait for a client's `daemon.shutdown`.
+    pub async fn shutdown_requested(&self) {
+        let mut rx = self.shutdown_rx.lock().await;
+        let _ = (&mut *rx).await;
+    }
+
+    /// Stop everything, in the reverse of the order it came up.
+    pub async fn stop(&self) {
+        for forwarder in &self.forwarders {
+            forwarder.stop().await;
+        }
+        if let Some(discovery) = &self.discovery {
+            discovery.stop();
+        }
+        if let Some(projects) = &self.projects {
+            projects.stop_all().await;
+        }
+        self.manager.stop_all().await;
+        let _ = self.server.stop().await;
+        if let Some(lock) = &self.lock {
+            lock.release();
+        }
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum StartError {
+    #[error(transparent)]
+    Lock(#[from] crate::lock::LockError),
+    #[error("the daemon could not bind its port: {0}")]
+    Bind(#[from] cadre_transport::ServerError),
+    #[error("the state directory {path} could not be created: {source}")]
+    StateDir {
+        path: std::path::PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+}
+
+/// Compose and start.
+///
+/// # Errors
+///
+/// The state dir cannot be created, the lock is held by a live daemon, or the port is taken.
+pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartError> {
+    let config_dir = crate::paths::default_config_dir();
+    let state_dir = options.state_dir.clone().unwrap_or_else(|| config_dir.clone());
+    crate::paths::ensure_state_dir(&state_dir)
+        .map_err(|source| StartError::StateDir { path: state_dir.clone(), source })?;
+
+    // 16 random bytes per boot: the tie-breaker that tells a live lock holder from a recycled pid
+    // (§7.6). 32 for the loopback token (§12.3). `uuid::Uuid::new_v4` is the workspace's only
+    // pinned CSPRNG consumer, and two of them concatenated is 32 bytes of the same entropy source
+    // `getrandom` gives — which is what `randomBytes` is. Recorded because "a uuid as a token"
+    // looks like a shortcut and is not: what matters is the source, not the formatting.
+    let nonce = uuid::Uuid::new_v4().simple().to_string();
+    let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
+    let started_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+
+    let bindings = if options.relay { crate::paths::read_bindings(&config_dir) } else { Vec::new() };
+
+    // (1) Before the bind, so the operator gets the lock's error rather than EADDRINUSE.
+    let lock = if options.lock {
+        Some(
+            crate::lock::acquire(&crate::lock::AcquireOptions {
+                state_dir: state_dir.clone(),
+                port: options.port,
+                nonce: nonce.clone(),
+                token: token.clone(),
+                started_at: started_at.clone(),
+                started_by: options.started_by,
+            })
+            .await?,
+        )
+    } else {
+        None
+    };
+
+    let registry = Arc::new(create_adapter_registry());
+    let projects = Arc::new(ProjectManager::new(ProjectManagerDeps {
+        vcs: Arc::new(create_vcs_registry()),
+        store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+            state_dir.join("state.json"),
+        )),
+        worktree_root: Some(state_dir.join("worktrees")),
+        new_id: cadre_daemon_support::projects::uuid_ids(),
+        now: cadre_daemon_support::projects::iso_clock(),
+        create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+    }));
+
+    let mut deps = Deps::new(Arc::clone(&registry));
+    // What tells `occupied` from `dead` for a conversation this daemon does not execute. Always
+    // constructed, never conditional on mirroring being on: without it every discovered session
+    // reads `occupied` forever, which is the cautious answer but also a permanently unusable one.
+    deps.liveness = Some(Arc::new(BridgedLiveness(Arc::new(
+        cadre_daemon_support::liveness::VendorLiveness::new()
+            .with(
+                cadre_protocol::generated::Vendor::Claude,
+                Arc::new(cadre_daemon_support::liveness::ClaudeLiveness::new(
+                    cadre_daemon_support::liveness::ClaudeLivenessOptions::default(),
+                )),
+            )
+            .with(
+                cadre_protocol::generated::Vendor::Codex,
+                Arc::new(cadre_daemon_support::liveness::CodexLiveness::new(None)),
+            ),
+    ))));
+    deps.resolve_target = Some(Arc::new(ProjectTargets(Arc::clone(&projects))));
+    // **One store, shared by `Arc` with every forwarder.** Two stores are two epochs for one
+    // archive, and the archive epoch invariant — the key that sealed a chunk must be the key
+    // wrapped at `(archiveId, chunk.keyId, recipient)` — then breaks *silently*: the manifest looks
+    // healthy and the loss surfaces when someone tries to recover a transcript months later.
+    // `Deps::new` defaults to a fresh store, so a wrong wiring here compiles and is invisible at
+    // build time; `the_manager_and_every_forwarder_share_one_session_key_store` is the fence.
+    let session_keys = wire_session_keys(&mut deps);
+    // §2.2's durable half. Both open lazily — the SQLite file is not created until something is
+    // written, so a daemon started and stopped leaves no database behind.
+    deps.conversations = Some(Arc::new(
+        cadre_daemon_support::conversation::SqliteConversationStore::new(state_dir.join("cadre.db")),
+    ));
+    deps.vault = Some(Arc::new(cadre_daemon_support::conversation::TranscriptVault::new(
+        state_dir.join("transcripts"),
+    )));
+    deps.locate_transcript = Some(Arc::new(crate::transcripts::VendorTranscripts));
+    deps.vendor_transcript_path = Some(Arc::new(crate::transcripts::VendorTranscripts));
+    // `archive` stays `None`, which `cadre-daemon` documents as a *supported* configuration rather
+    // than a degraded one: grants release at epoch 0 and everything else is unchanged. It is not
+    // wired because `archiveDepsFor` needs a relay-authenticated `ArchiveClient` — a signed
+    // challenge against `user.json` — and this crate has no relay credential flow (`cadre login` is
+    // among the CLI commands deliberately not ported here). The key store above is shared anyway,
+    // so turning archiving on later is one field, not a re-plumbing.
+    let mirror_config = crate::paths::read_mirror_config(&state_dir);
+    if let Some(max) = mirror_config.max_live_mirrors {
+        deps.max_live_mirrors = max;
+    }
+    let manager = SessionManager::new(deps);
+
+    // The port is not known until `start()` returns, and `daemon.info` must report the bound one.
+    let bound_port = Arc::new(AtomicU16::new(0));
+    let info: crate::host::InfoFn = {
+        let bound_port = Arc::clone(&bound_port);
+        let registry = Arc::clone(&registry);
+        let state_dir = state_dir.clone();
+        let bindings = bindings.clone();
+        let nonce = nonce.clone();
+        let started_at = started_at.clone();
+        Arc::new(move || {
+            // One probe pass for all three fields: `capabilities`, `adapters` and `unavailable` are
+            // one statement about this machine, and asking three times would walk `PATH` three
+            // times per call — and could answer differently within one message.
+            let advertisement = registry.advertisement();
+            let port = bound_port.load(Ordering::SeqCst);
+            DaemonInfoResult {
+                r#type: DaemonInfoResult::TYPE.to_string(),
+                pid: i64::from(std::process::id()),
+                port: i64::from(port),
+                url: format!("ws://127.0.0.1:{port}"),
+                state_dir: state_dir.to_string_lossy().into_owned(),
+                log_file: crate::paths::log_path(&state_dir).to_string_lossy().into_owned(),
+                nonce: nonce.clone(),
+                cadre_version: crate::CADRE_VERSION.to_string(),
+                protocol_version: cadre_transport::PROTOCOL_VERSION.to_string(),
+                // The protocol requires this field and there is no Node under this daemon. The
+                // honest answer is the one that cannot be mistaken for a version string: a client
+                // printing "node none (rust cadred)" tells its reader exactly what it is looking
+                // at, where "v0.0.0" would read as a broken Node install.
+                node_version: format!("none (rust cadred {})", crate::CADRE_VERSION),
+                started_by: options.started_by,
+                started_at: started_at.clone(),
+                capabilities: advertisement.capabilities.clone(),
+                // An empty list is the *absence* of an advertisement, not an advertisement of
+                // absence — the same rule the relay hello uses, so a daemon cannot describe itself
+                // one way locally and another way remotely.
+                adapters: (!advertisement.adapters.is_empty())
+                    .then(|| advertisement.adapters.clone()),
+                unavailable: (!advertisement.unavailable.is_empty())
+                    .then(|| advertisement.unavailable.clone()),
+                // Ids and URLs only — never key material (§7.3).
+                bindings: bindings
+                    .iter()
+                    .map(|binding| DaemonBindingInfo {
+                        binding_id: binding.binding_id.clone(),
+                        relay_url: binding.relay_url.clone(),
+                        machine_id: binding.machine_id.clone(),
+                        workspace_id: (!binding.workspace_id.is_empty())
+                            .then(|| binding.workspace_id.clone()),
+                    })
+                    .collect(),
+            }
+        })
+    };
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
+    let shutdown_tx = Arc::new(Mutex::new(Some(shutdown_tx)));
+    let host = Arc::new(DaemonHost::new(
+        manager.clone(),
+        Some(Arc::clone(&projects)),
+        Arc::clone(&info),
+        Arc::new(move || {
+            if let Some(tx) = shutdown_tx.lock().expect("shutdown channel").take() {
+                let _ = tx.send(());
+            }
+        }),
+    ));
+
+    // **Before `server.start()`**, and that ordering is the point: this reads §2.2's `live_session`
+    // table, and what it populates is a *refusal* — the manager declines to launch a second CLI
+    // against a transcript a surviving terminal still holds (invariant I1 across a restart). Run
+    // after the port is answering, it would leave a window in which the very first `session.spawn`
+    // is judged against an empty table, which is precisely the spawn most likely to be the resume
+    // of whatever the dead daemon was running.
+    //
+    // Rows only survive a daemon that *died*, so each is either a PTY whose process went with it —
+    // reaped inside — or one somehow still running, which this daemon cannot adopt (a PTY master is
+    // not inheritable). Non-fatal by construction: `reconcile_live_sessions` never returns an error,
+    // because a metadata read must not stop a daemon from serving.
+    for row in manager.reconcile_live_sessions().await {
+        eprintln!(
+            "[cadre] {} is still running as pid {} in {}, from a terminal an earlier daemon owned. \
+             CADRE cannot drive it; resuming that conversation is refused until it exits.",
+            row.native_session_id, row.pid, row.cwd
+        );
+    }
+    // Shell-orphan reaping belongs at this same line, for the same reason — a shell a crashed daemon
+    // left running must be gone before this one starts handing out terminals. There is no
+    // `ShellManager` to ask (see this crate's `lib.rs`), so there is nothing to call, not a call
+    // that was forgotten.
+
+    let server = Arc::new(TransportServer::new(
+        Arc::clone(&host) as Arc<dyn cadre_transport::SessionHost>,
+        TransportServerOptions {
+            port: options.port,
+            require_token: options.require_token.then(|| token.clone()),
+            ..Default::default()
+        },
+    ));
+    server.start().await?;
+    bound_port.store(server.port(), Ordering::SeqCst);
+    // (2) Only now: a client must never dial a bound-but-not-serving port (§7.4).
+    if let Some(lock) = &lock {
+        if let Err(err) = lock.set_port(server.port()) {
+            eprintln!("[cadre] the daemon lock's port could not be published: {err}");
+        }
+    }
+
+    // (3) `--no-mirror` wins over `config.json`, which wins over the default on.
+    let discovery = if options.mirror && mirror_config.enabled != Some(false) {
+        let discovery = crate::mirror::create_discovery(
+            &manager,
+            bindings.first().map_or_else(|| "local".to_string(), |b| b.machine_id.clone()),
+            bindings.first().map(|b| b.binding_id.clone()),
+            mirror_config.tuning(),
+        );
+        discovery.start().await;
+        Some(discovery)
+    } else {
+        None
+    };
+
+    // (4) Last: an uplink advertises a machine that must already be able to answer.
+    let forwarders = if bindings.is_empty() {
+        Vec::new()
+    } else {
+        start_forwarders(&bindings, &manager, Arc::clone(&registry), Arc::clone(&session_keys))
+    };
+
+    Ok(DaemonHandle {
+        port: server.port(),
+        token,
+        shutdown_rx: tokio::sync::Mutex::new(shutdown_rx),
+        info,
+        server,
+        manager,
+        projects: Some(projects),
+        discovery,
+        forwarders,
+        lock,
+    })
+}
+
+/// The VCS providers, in the order `host.ts` registers them.
+fn create_vcs_registry() -> cadre_vcs::VcsRegistry {
+    let mut registry = cadre_vcs::VcsRegistry::new();
+    registry.register(Arc::new(cadre_vcs::GitProvider::default()));
+    registry.register(Arc::new(cadre_vcs::NoneProvider));
+    registry
+}
+
+/// Give the manager the key store the uplinks will read, and hand it back so they get *that* one.
+///
+/// A function rather than two lines inline, because a returned `Arc` is a thing a test can compare
+/// against `deps.session_key_store`; two lines inline are a thing a reader has to notice. `Deps::new`
+/// defaults to a fresh store, so the failure this exists to prevent compiles cleanly and shows no
+/// symptom until a transcript cannot be recovered.
+fn wire_session_keys(deps: &mut Deps) -> Arc<cadre_archive::SessionKeyStore> {
+    let keys = Arc::new(cadre_archive::SessionKeyStore::new());
+    deps.session_key_store = Arc::clone(&keys);
+    keys
+}
+
+/// One uplink's options. Extracted from [`start_forwarders`] so the key-store wiring is assertable
+/// without a relay to connect to.
+fn forwarder_options(
+    binding: &Binding,
+    host: Arc<dyn cadre_forwarder::ForwarderHost>,
+    http: Arc<dyn cadre_archive::HttpTransport>,
+    session_keys: Arc<cadre_archive::SessionKeyStore>,
+) -> cadre_forwarder::RelayForwarderOptions {
+    cadre_forwarder::RelayForwarderOptions::new(
+        binding.relay_url.clone(),
+        binding.binding_id.clone(),
+        cadre_forwarder::MachineIdentity {
+            machine_id: binding.machine_id.clone(),
+            public_key: binding.public_key.clone(),
+            secret_key: binding.secret_key.clone(),
+        },
+        host,
+        http,
+        session_keys,
+    )
+}
+
+/// One uplink per binding, each advertising only its own sessions.
+fn start_forwarders(
+    bindings: &[Binding],
+    manager: &SessionManager,
+    registry: Arc<cadre_daemon::AdapterRegistry>,
+    // Taken as a parameter rather than constructed here, and that is the whole point: it is the
+    // manager's store. A `SessionKeyStore::new()` on this line would compile, run, and lose
+    // transcripts — see where it is built in `start_daemon`.
+    session_keys: Arc<cadre_archive::SessionKeyStore>,
+) -> Vec<Arc<cadre_forwarder::RelayForwarder>> {
+    let http = Arc::new(crate::http::PlainHttpTransport) as Arc<dyn cadre_archive::HttpTransport>;
+    let mut forwarders = Vec::new();
+    for binding in bindings {
+        let host = cadre_forwarder::ManagerHost::new(manager.clone(), binding.binding_id.clone())
+            .with_advertisement({
+                let registry = Arc::clone(&registry);
+                move || registry.advertisement()
+            });
+        let options = forwarder_options(
+            binding,
+            Arc::new(host),
+            Arc::clone(&http),
+            Arc::clone(&session_keys),
+        );
+        let forwarder = Arc::new(cadre_forwarder::RelayForwarder::new(options));
+        let started = Arc::clone(&forwarder);
+        let binding_id = binding.binding_id.clone();
+        tokio::spawn(async move {
+            if let Err(err) = started.start().await {
+                eprintln!("[cadred] relay forwarder {binding_id} failed: {err}");
+            }
+        });
+        forwarders.push(forwarder);
+    }
+    forwarders
+}
+
+/// `resolveSpawnTarget`, as the manager's injected resolver.
+struct ProjectTargets(Arc<ProjectManager>);
+
+#[async_trait::async_trait]
+impl cadre_daemon::SpawnTargetResolver for ProjectTargets {
+    async fn resolve(
+        &self,
+        target: &cadre_protocol::generated::SpawnTarget,
+    ) -> Result<cadre_daemon::ResolvedTarget, String> {
+        let resolved = self.0.resolve_spawn_target(target).await.map_err(|e| e.to_string())?;
+        Ok(cadre_daemon::ResolvedTarget {
+            cwd: resolved.cwd,
+            // `SpawnResolution.project_id` is not optional — a resolution always belongs to a
+            // project — where the manager's is, because a spawn with no `target` belongs to none.
+            project_id: Some(resolved.project_id),
+            worktree_id: resolved.worktree_id,
+            r#ref: resolved.git_ref,
+        })
+    }
+}
+
+/// The third trait this crate had to bridge: two identical `LivenessProbe`s.
+///
+/// `cadre_daemon::LivenessProbe` and `cadre_daemon_support::liveness::LivenessProbe` declare the
+/// same three methods with the same signatures, for the same reason the two `AgentAdapter`s exist —
+/// `cadre-daemon` takes only `ConversationStore` from the support crate and models everything else
+/// as its own trait, so the arbitration core is testable without a filesystem. The bridge is
+/// mechanical *because* the two agree; if they ever stop agreeing, this is where it fails to
+/// compile, which is the point of writing it out rather than adding a dependency edge between them.
+struct BridgedLiveness(Arc<dyn cadre_daemon_support::liveness::LivenessProbe>);
+
+#[async_trait::async_trait]
+impl cadre_daemon::LivenessProbe for BridgedLiveness {
+    fn occupant_of(
+        &self,
+        vendor: cadre_protocol::generated::Vendor,
+        native_id: &str,
+    ) -> Option<cadre_protocol::generated::SessionOccupant> {
+        self.0.occupant_of(vendor, native_id)
+    }
+
+    async fn refresh(&self) -> bool {
+        self.0.refresh().await
+    }
+
+    async fn stop(
+        &self,
+        vendor: cadre_protocol::generated::Vendor,
+        occupant: cadre_protocol::generated::SessionOccupant,
+    ) -> Option<String> {
+        // The one place the two traits are *not* identical: the support crate borrows the occupant
+        // and the manager's trait takes it by value. Borrowing here is free; the reverse would have
+        // needed a clone.
+        self.0.stop(vendor, &occupant).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn binding() -> Binding {
+        Binding {
+            relay_url: "http://relay.invalid".into(),
+            machine_id: "m1".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            workspace_id: "w1".into(),
+            binding_id: "b1".into(),
+        }
+    }
+
+    #[test]
+    fn the_manager_and_every_forwarder_share_one_session_key_store() {
+        // The archive epoch invariant, at the only place it can be broken: the key that sealed a
+        // chunk must be the key wrapped at `(archiveId, chunk.keyId, recipient)`. Two stores means
+        // the manager seals with one key and the forwarder publishes a grant for another, and
+        // **nothing reports it** — the manifest looks healthy and the loss surfaces months later,
+        // when somebody tries to recover the transcript. `Deps::new` hands out a fresh store, so
+        // the wrong wiring is a *compiling* wrong wiring.
+        let mut deps = Deps::new(Arc::new(create_adapter_registry()));
+        let default_store = Arc::clone(&deps.session_key_store);
+        let keys = wire_session_keys(&mut deps);
+        assert!(
+            Arc::ptr_eq(&keys, &deps.session_key_store),
+            "the manager did not get the store this daemon hands its uplinks"
+        );
+        assert!(
+            !Arc::ptr_eq(&default_store, &deps.session_key_store),
+            "wire_session_keys left `Deps::new`'s default in place, which is the exact bug"
+        );
+
+        let manager = SessionManager::new(deps);
+        let host = Arc::new(cadre_forwarder::ManagerHost::new(manager, "b1"))
+            as Arc<dyn cadre_forwarder::ForwarderHost>;
+        let options = forwarder_options(
+            &binding(),
+            host,
+            Arc::new(crate::http::PlainHttpTransport),
+            Arc::clone(&keys),
+        );
+        assert!(
+            Arc::ptr_eq(&options.session_key_store, &keys),
+            "the forwarder was given a different store from the manager's"
+        );
+
+        // Pointer equality is the mechanism; this is the consequence, asserted so the test fails
+        // for a reason a reader recognises rather than for an identity comparison.
+        keys.set_key_id("s1", 7);
+        assert_eq!(options.session_key_store.key_id_of("s1"), 7);
+    }
+}

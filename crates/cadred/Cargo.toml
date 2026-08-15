@@ -1,0 +1,70 @@
+# `cadred` — the composition root: `packages/cli/src/{host,daemon}.ts` and `cadre up`'s daemon half.
+#
+# Twelve crates existed before this one and nothing wired them into a process. That is why this
+# crate is worth more than its line count: it is the first evidence that the port is a *system*
+# rather than twelve libraries, and it is the only place the daemon's own footprint can be weighed
+# (`cadre-daemon-support`'s mirror measurement is explicit that "only the composition root can be
+# weighed against" the whole-process target).
+#
+# # Why the dependency list is exactly this
+#
+# Each edge is a subsystem the TypeScript `startDaemon` composes, and nothing else is here:
+#
+# - `cadre-adapter` — the vendor drivers, plus `pty::run_approval_shim`, which `src/main.rs`
+#   dispatches to. That dependency is not optional in any sense: `ClaudePtyAdapter` writes
+#   `"<current_exe>" --approve-hook` into every gated session's `--settings`, so a `cadred` that
+#   does not implement the flag ships a hook command that cannot work.
+# - `cadre-daemon` — the session state machine.
+# - `cadre-daemon-support` — mirror discovery, the project registry, the conversation store.
+# - `cadre-transport` — the loopback WebSocket server.
+# - `cadre-forwarder` — the relay uplink, constructed only when a binding is configured.
+# - `cadre-archive` — for `HttpTransport` **only**, the trait `RelayForwarderOptions::http` needs.
+#   That crate's own header says the daemon is the party expected to own an HTTP client; `src/http.rs`
+#   is that client, and it is 200 lines rather than reqwest's ~80 crates for the reason the same
+#   header gives.
+#
+# Notably **absent**: `clap`. The daemon half of `cadre up` takes four flags (`--port`,
+# `--no-mirror`, `--state-dir`, `--approve-hook`), the TypeScript parses them with `node:util`'s
+# `parseArgs` rather than a framework, and a derive-macro argument parser would be a build-time
+# dependency and a binary-size cost for a hand-written `match` over `args()`. If this ever grows
+# the whole `cadre` CLI (`ps`, `attach`, `spawn`, the auth flows — all deliberately not here), that
+# decision should be revisited *then*, with the surface that justifies it.
+[package]
+name = "cadred"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "CADRE's daemon: the composition root that wires the adapters, the session manager, the local transport and the relay uplink into one process."
+
+[dependencies]
+cadre-adapter = { path = "../cadre-adapter" }
+cadre-archive = { path = "../cadre-archive" }
+cadre-daemon = { path = "../cadre-daemon" }
+cadre-daemon-support = { path = "../cadre-daemon-support" }
+cadre-forwarder = { path = "../cadre-forwarder" }
+cadre-protocol = { path = "../cadre-protocol" }
+cadre-transport = { path = "../cadre-transport" }
+cadre-vcs = { path = "../cadre-vcs" }
+
+async-trait = { workspace = true }
+chrono = { workspace = true }
+futures = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }
+
+# The footprint sampler (`src/bin/idle_footprint.rs`) measures the daemon **from outside**, so it
+# needs `OpenProcess` + `GetProcessMemoryInfo`. Same pin and same features as
+# `cadre-daemon-support`, which measures itself from inside with the same API.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.60", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
