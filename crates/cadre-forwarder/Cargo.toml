@@ -22,12 +22,12 @@
 #   reuses **`cadre_archive::HttpTransport`** rather than inventing a second injection point: a
 #   daemon that had one transport for archive traffic and another for the uplink would have two
 #   proxy configurations, and the one that silently disagrees is whichever is not being watched.
-# - `cadre-webrtc`'s `data_path` / `peer`. Only [`chunking`] is used. See `lib.rs`'s "Scope" for
-#   what that means and does not mean — the summary is that the WebRTC *data path* is a
-#   preference over the socket floor, the socket floor is the reliability floor, and wiring a peer
-#   in needs a design decision (a per-path outbound queue and a synchronous openness mirror,
-#   because `sendEvent` is synchronous and re-entrant from `on_event` while `WebRtcDataPath::send`
-#   is `async`) rather than a transcription. Signaling *is* carried, so the peer can be wired above.
+# - `cadre-webrtc`'s `peer`. `chunking` and `data_path` are both used — `src/channel.rs` drives the
+#   signaling state machine and prefers the resulting channel over the socket floor — but the
+#   `webrtc-rs` **peer** is built by the embedder and injected as a `PeerFactory`. That keeps a
+#   daemon that does not want P2P (`peer_factory: None`, every reply on the relay socket, which
+#   §7.13 requires to work anyway) from linking an SCTP/DTLS/ICE stack it never calls, and it is
+#   what lets this crate's own tests drive the whole path without a UDP socket in the loop.
 [package]
 name = "cadre-forwarder"
 version.workspace = true
