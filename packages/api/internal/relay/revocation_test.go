@@ -48,6 +48,20 @@ type revocationHarness struct {
 // connections join.
 func newRevocationHarness(t *testing.T, name string) *revocationHarness {
 	t.Helper()
+	return buildRevocationHarness(t, name, true)
+}
+
+// newRevocationHarnessWithoutFloor leaves the *verifier* with no floor while still running a
+// watcher. That is not a deployment shape -- cmd/cadre-relay wires both from one database -- it
+// is how a test reaches the state a handshake is in when it has already read the floor and the
+// floor has since risen. See the publish-race test.
+func newRevocationHarnessWithoutFloor(t *testing.T, name string) *revocationHarness {
+	t.Helper()
+	return buildRevocationHarness(t, name, false)
+}
+
+func buildRevocationHarness(t *testing.T, name string, withFloor bool) *revocationHarness {
+	t.Helper()
 	dsn := dbtest.FreshDatabase(t, name)
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
@@ -64,7 +78,11 @@ func newRevocationHarness(t *testing.T, name string) *revocationHarness {
 	store := lifecycle.NewStore(revocationSchema)
 	// The read-only pool, both for the floor and for the watcher: §10.1 gives the writer
 	// generation for these tables to `cadre-api`, and this service is the read-only side.
-	base := newHarnessWithFloor(t, testFixture(), auth.NewLifecycleFloor(store, database.Reader), nil)
+	var floor auth.EpochFloor
+	if withFloor {
+		floor = auth.NewLifecycleFloor(store, database.Reader)
+	}
+	base := newHarnessWithFloor(t, testFixture(), floor, nil)
 
 	watcher, err := NewRevocationWatcher(RevocationConfig{
 		Server: base.relay, Store: store, Reader: database.Reader,
@@ -359,6 +377,55 @@ func TestAFreshWatcherEnforcesARevocationItNeverSaw(t *testing.T) {
 	admitted.expectNothing(250 * time.Millisecond)
 }
 
+// --- the publish race ---------------------------------------------------------------------
+
+// A connection that authenticated against a floor read *before* it was in any room must still be
+// dropped, even though the sweep that applied that floor passed over an empty room.
+//
+// That interleaving is a real one -- the token check and the room join are two steps with a
+// database round trip between them -- and nothing re-reads a consumed event, so the socket would
+// otherwise live on below the floor for as long as it liked. It is also hard to schedule on
+// purpose, so the mechanism is tested rather than the race: the verifier is given **no** floor,
+// which is exactly what a verifier that read the old value behaves like, and the connection is
+// made after the sweep has already run against an empty room.
+//
+// Found by an independent review, not by the suite.
+func TestAConnectionThatAuthenticatedIntoARevocationIsDroppedAfterJoining(t *testing.T) {
+	h := newRevocationHarnessWithoutFloor(t, "relay_revoke_race")
+	h.primeAtHead(t)
+
+	epoch := h.bump(t, lifecycle.KindUser, testOwner, lifecycle.ReasonSuspended)
+
+	// The sweep runs while the principal holds no connection: the room is empty, and this is the
+	// moment a handshake would be in flight between its floor read and its join.
+	deadline := time.Now().Add(revocationSettleTimeout)
+	for h.watcher.Status().Cursor == lifecycle.Start {
+		if _, err := h.watcher.Poll(h.ctx); err != nil {
+			t.Fatalf("Poll: %v", err)
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the bump never became readable; cursor %s", h.watcher.Status().Cursor)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+
+	// Admitted by a verifier that knows nothing of the floor -- and dropped anyway, by the
+	// re-check that runs after the join.
+	late := h.dial(t)
+	late.hello(h.token(t, tokens.KindUser, testOwner), "h-late")
+	if payload := revokedPayload(t, late.next(5*time.Second)); payload.Epoch != epoch {
+		t.Errorf("the revoked event names epoch %d, want %d", payload.Epoch, epoch)
+	}
+	if code := late.closeCode(5 * time.Second); code != websocket.StatusCode(CloseRevoked) {
+		t.Errorf("the late connection closed with %d, want %d", code, CloseRevoked)
+	}
+
+	// ...and a connection that clears the floor is not touched by the same re-check.
+	current := h.dial(t)
+	current.hello(h.tokenAt(t, tokens.KindUser, testOwner, epoch), "h-current")
+	current.expectNothing(250 * time.Millisecond)
+}
+
 // --- failure modes ------------------------------------------------------------------------
 
 // A poll that cannot read the outbox must fail **open**: the cursor stays put, the connections
@@ -418,6 +485,41 @@ func TestAFailedPollLeavesTheCursorAndRetries(t *testing.T) {
 	}
 	if code := live.closeCode(5 * time.Second); code != websocket.StatusCode(CloseRevoked) {
 		t.Errorf("the connection closed with %d, want %d", code, CloseRevoked)
+	}
+}
+
+// A bump event with no row behind it must not wedge the stream.
+//
+// The schema's CHECKs make it unreachable through `lifecycle.BumpEpoch`, which writes the counter
+// and the event in one transaction -- but this relay does not own that database, and a restore or
+// an incident repair can produce a row nothing in Go validated. Refusing to advance the cursor
+// past it would be a poison pill: every *later* revocation would stop reaching live sockets,
+// permanently, to enforce a revocation `authorization_epoch` does not claim.
+func TestAnEpochEventWithNoEpochRowDoesNotWedgeTheStream(t *testing.T) {
+	h := newRevocationHarness(t, "relay_revoke_orphan")
+	h.primeAtHead(t)
+
+	live := h.dial(t)
+	live.hello(h.token(t, tokens.KindUser, testOwner), "h1")
+
+	// The orphan, written straight into the outbox with no counter behind it. A principal that
+	// has no `authorization_epoch` row at all, so the sweep reads a floor of zero -- "nothing has
+	// been revoked" -- for an event that claims a revocation.
+	if _, err := h.database.Writer.ExecContext(h.ctx,
+		`INSERT INTO `+revocationSchema+`.lifecycle_event
+		        (event_type, subject_kind, subject_id, reason, epoch)
+		 VALUES ('authorization.epoch.bumped', 'user', 'u-orphan', 'deleted', 9)`); err != nil {
+		t.Fatalf("writing the orphan event: %v", err)
+	}
+	// ...then a real bump, behind it in the stream. This is the one that must still land.
+	epoch := h.bump(t, lifecycle.KindUser, testOwner, lifecycle.ReasonShareRevoked)
+
+	if dropped := h.pollUntilDropped(t, 1); dropped != 1 {
+		t.Fatalf("the watcher dropped %d connection(s), want 1; a stalled cursor would report 0", dropped)
+	}
+	if payload := revokedPayload(t, live.next(5*time.Second)); payload.Epoch != epoch {
+		t.Errorf("the revoked event names epoch %d, want the real floor %d -- the orphan's epoch "+
+			"column must never be what is swept against", payload.Epoch, epoch)
 	}
 }
 

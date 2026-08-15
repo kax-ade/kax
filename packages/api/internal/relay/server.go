@@ -44,6 +44,10 @@ type Server struct {
 	handshakeTimeout time.Duration
 	maxMessageBytes  int64
 	nextID           atomic.Uint64
+	// revocations is installed by NewRevocationWatcher, before anything is served, and is nil
+	// when no watcher runs (a relay with no epoch database -- see cmd/cadre-relay). Read on every
+	// handshake; see dropIfRevoked.
+	revocations atomic.Pointer[RevocationWatcher]
 }
 
 func NewServer(config Config) (*Server, error) {
@@ -154,6 +158,13 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	// revocation ends up sweeping a room nothing joins.
 	if room, ok := principalRoom(principal.Kind, principal.ID); ok {
 		s.hub.join(conn, room)
+		// Publish, then re-check. The token was verified against a floor read *before* this
+		// connection was in any room, so a revocation that landed in between would have swept an
+		// empty room and been consumed. RevocationWatcher's package comment has the ordering
+		// argument in full; the short version is that one of the two always sees the other.
+		if s.dropIfRevoked(conn, room) {
+			return
+		}
 	}
 
 	for {
@@ -442,6 +453,40 @@ func (s *Server) logStoreError(err error, what string, conn *Conn) {
 	}
 	s.log.Warn("relay: a store read failed, denying the request",
 		"operation", what, "connection", conn.id, "error", err)
+}
+
+// dropIfRevoked closes a just-joined connection that a revocation already passed over, and
+// reports whether it did.
+//
+// The second half of the publish-then-re-check pair described on RevocationWatcher. It is a map
+// lookup, not a database read: the authoritative floor was already read by the verifier, and what
+// this closes is the window between that read and the join.
+//
+// It runs *after* `ready` has been sent, which is not a problem worth reordering for: the client
+// receives `ready` and then `revoked` and then the close, which is a client that was admitted and
+// immediately revoked -- an accurate account of what happened, and one it already has to handle,
+// since a bump one millisecond later produces exactly the same three messages.
+func (s *Server) dropIfRevoked(conn *Conn, room string) bool {
+	watcher := s.revocations.Load()
+	if watcher == nil {
+		return false
+	}
+	notice, ok := watcher.notice(room)
+	if !ok {
+		return false
+	}
+	if aze := conn.principal.Aze; aze != nil && *aze >= notice.Epoch {
+		return false
+	}
+	// Losing the claim means a sweep is already dropping this connection, so the terminal event
+	// is on its way and this goroutine's job is only to stop serving it.
+	if conn.claimTerminal() {
+		conn.send(event("revoked", notice))
+		conn.closeWith(CloseRevoked, "revoked")
+	}
+	s.log.Info("relay: dropped a connection that authenticated into a revocation",
+		"connection", conn.id, "principal", conn.principal.ID, "epoch", notice.Epoch)
+	return true
 }
 
 // readyData is the `ready` payload: the principal the relay authenticated (§3).
