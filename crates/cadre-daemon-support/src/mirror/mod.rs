@@ -1,0 +1,915 @@
+//! Discovery of human-started transcripts — `packages/daemon/src/mirror-discovery.ts`.
+//!
+//! Walks each vendor source's roots, registers every *fresh* transcript into the manager as a
+//! summary, and keeps that summary's status honest as the file grows and goes quiet. Whether a
+//! discovered conversation is readable-only is **not** decided here: it follows from the
+//! session's derived state, which discovery neither knows nor asserts.
+//!
+//! # The algorithm, as ported
+//!
+//! Unchanged from the TypeScript, in the order it runs:
+//!
+//! 1. **`scan_once`** — for every source, for every root, walk the tree for `*.jsonl`
+//!    ([`walk::find_jsonl`]) and `visit` each. Guarded against re-entry, because it is invoked
+//!    un-awaited from both the interval and the watcher flush.
+//! 2. **`scan_paths`** — the same `visit`, over exactly the paths a watcher reported, with no
+//!    sweep. A full sweep costs ~74 ms over 1,245 files and a live agent writes continuously, so
+//!    sweeping per wakeup would burn several percent of a core.
+//! 3. **`visit`** — `stat`; for a tracked path, advance `modifiedAt` monotonically and, on
+//!    *growth*, either re-list it or flip it back to running; for an untracked one, adopt it if
+//!    its mtime is inside the freshness window.
+//! 4. **`adopt`** — `locate()` (a bounded 64 KiB read in the adapter), then register a **summary
+//!    only**: the tail adapter is handed over as a factory the manager runs on the first
+//!    `session.attach`. A machine with hundreds of fresh transcripts therefore costs a `readdir`
+//!    + `stat` + one bounded read per candidate and nothing more.
+//! 5. **`make_room`** — the listed set is capped globally across sources at
+//!    [`DEFAULT_MAX_LISTED_MIRRORS`], evicting the least-recently-active listed mirror. A
+//!    candidate that is itself the least recently active stays tracked-but-unlisted rather than
+//!    displacing something newer.
+//! 6. **`check_idle`** — a mirror with no growth for `idleMs` flips to `ended`. Deliberately does
+//!    **not** stop its tailer, so a file that grows again flips back seamlessly.
+//!
+//! # What the briefing said, and what is actually true
+//!
+//! The task this port was given described `MirrorDiscovery.start()` as installing "a `chokidar`
+//! watch at `depth: 4`", costing "425–460 MB of RSS". **That describes the code as it was when
+//! `2026-08-06-rust-engine-port-evaluation.md` §3.4 measured it, not the code being ported.** The
+//! companion design (`2026-08-06-mirror-indexing-footprint-design.md`) has since been
+//! implemented in TypeScript, and this port follows the *current* file:
+//!
+//! | design item | status in the TypeScript being ported |
+//! | --- | --- |
+//! | D1 deferred adoption (register the summary, not the tailer) | **done** — `registerDeferredMirror`, and `adopt` no longer calls `adapter.start()` |
+//! | D5 native recursive watch, `rescanMs` split from `pollMs` | **done** — `fs.watch(root, {recursive:true})`, `rescanMs` defaults to 15 s |
+//! | D6 `maxListedMirrors`, LRU, global across sources | **done** — `makeRoom` |
+//! | D2/D3/D4 (bounded backfill, flat lines, byte-capped ring) | **in `@cadre/adapter` and `session.ts`**, outside this file |
+//! | §3.4 "nothing is ever released" | **partly open** — see below |
+//!
+//! So the 425–460 MB is not a number this code can still produce: the allocation was
+//! `adapter.start()` reading whole transcripts at offset 0, and it is no longer called at
+//! discovery time. What *is* still open from §3.4 is the [`Tracked`] table and `claimed_paths`:
+//! neither has a delete, so both grow monotonically with the number of distinct transcript paths
+//! a daemon has ever seen. `make_room` un-*lists* an entry but deliberately keeps it tracked, so
+//! the next sweep does not re-adopt it and thrash the roster. At ~200 bytes an entry that is
+//! ~250 KB for the 1,245-file corpus — real, bounded by the filesystem rather than by uptime, and
+//! two orders of magnitude below what the design was about.
+//!
+//! # Room left for the rest of the design
+//!
+//! Deliberate seams, each so that the remaining work is a change of strategy and not a rewrite:
+//!
+//! * **[`MirrorTuning`] is exactly the `~/.cadre/config.json` shape D7 proposes** (`freshness`,
+//!   `idle`, `poll`, `rescan`, `backfill_bytes`, `max_listed_mirrors`). Wiring the config file up
+//!   is a `serde` derive on that struct.
+//! * **[`walk::find_jsonl`] streams** rather than returning a `Vec<PathBuf>`, so a walk that
+//!   filters by directory mtime, caps its own work, or yields between subtrees is a change inside
+//!   `walk.rs`.
+//! * **The tracked table is one struct with methods** ([`Tracked`] behind [`State`]), so §3.4's
+//!   eviction is a policy added there rather than pointer surgery across `visit`/`adopt`/`relist`.
+//! * **The watcher is [`watch::RootWatcher`]**, so the fallback-rescan decision and the
+//!   event→path translation are one file, and the platform divergence is documented where it
+//!   lives.
+//! * **The manager is a trait** ([`MirrorManager`]), so D6's "the caps live on `SessionManager`"
+//!   stays true: this crate has the *listed* cap because the TypeScript does, and the *live
+//!   tailer* cap (`maxLiveMirrors`) is on the other side of the seam, where it belongs.
+//!
+//! What is **not** here, deliberately: a different walk, a different freshness rule, or an
+//! eviction the TypeScript does not have. A behaviour change hidden inside a port is the worst
+//! outcome available.
+//!
+//! # Measured, on this machine
+//!
+//! `examples/mirror_footprint.rs`, release build, against the real vendor roots — **1,067 files /
+//! 3.40 GB** under `~/.claude/projects` and **858 files / 1.98 GB** under `~/.codex/sessions`
+//! (1,925 files, 5.38 GB, a ~55% larger corpus than the 1,245 / 4.67 GB the footprint design
+//! measured), Windows 11 Pro 26200, 2026-08-15:
+//!
+//! | | cold | warm | warm |
+//! | --- | --- | --- | --- |
+//! | sweep | 1,435.9 ms | 98.0 ms | 96.1 ms |
+//! | mirrors adopted | 137 | 137 | 137 |
+//! | process RSS | 7.5 MB | 7.4 MB | 7.5 MB |
+//! | RSS above pre-scan baseline (6.4 MB) | +1.1 MB | +1.0 MB | +1.1 MB |
+//!
+//! Read it as three separate claims, because they are:
+//!
+//! 1. **+1.1 MB for 137 adopted mirrors, flat across passes.** The design's own prediction for the
+//!    post-D1 TypeScript is "~1 MB at idle" (§5 D7), so this is not a language win — it is the
+//!    algorithm change, reproduced. The 417–425 MB is *not* a number this code can produce in
+//!    either language, because the allocation was `adapter.start()` and it is no longer called.
+//! 2. **96–98 ms warm per sweep**, against the TypeScript's measured 74 ms — but over 1,925 files
+//!    rather than 1,245, i.e. **50 µs/file here against 59 µs/file there**. Per file this port is
+//!    slightly cheaper; per sweep it is slower because the corpus grew. At the 15 s `rescanMs` that
+//!    is 0.65% of one core.
+//! 3. **This measures discovery, not a daemon.** It is `scan_once` + `locate` against a recording
+//!    manager. The 6.4 MB baseline is a `tokio` runtime and this crate, not `cadred`; T1's
+//!    "< 150 MB for `cadre up`" is a whole-process target and only the composition root can be
+//!    weighed against it.
+
+mod walk;
+mod watch;
+
+#[cfg(test)]
+mod tests;
+
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use cadre_protocol::generated::Vendor;
+
+use watch::{RootWatcher, Wakeup};
+
+/// Only adopt transcripts modified within this window.
+pub const DEFAULT_FRESHNESS: Duration = Duration::from_secs(60 * 60 * 24);
+/// Flip a mirror to `ended` after this much idle time.
+pub const DEFAULT_IDLE: Duration = Duration::from_secs(60 * 5);
+/// Tail poll interval handed to the tail adapter.
+pub const DEFAULT_POLL: Duration = Duration::from_millis(250);
+/// Full `readdir`+`stat` sweep interval. The watchers provide liveness; this is the safety net,
+/// so it is slow on purpose: 1,245 files cost ~74 ms, which at 250 ms was ~30% of a core.
+pub const DEFAULT_RESCAN: Duration = Duration::from_secs(15);
+/// Used instead when a root's recursive watch is unavailable (see [`MirrorDiscovery::start`]).
+pub const FALLBACK_RESCAN: Duration = Duration::from_secs(2);
+/// Debounce for watcher wakeups: an agent writing a transcript fires many events.
+pub const WATCH_DEBOUNCE: Duration = Duration::from_millis(200);
+/// Listed mirrors across all sources. Generous: 200 summaries are ~60 KB, and the busiest machine
+/// measured had 39. Bounds roster growth over long uptime.
+pub const DEFAULT_MAX_LISTED_MIRRORS: usize = 200;
+
+/// Where a transcript's session metadata was found. `@cadre/adapter`'s `MirrorLocation`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorLocation {
+    pub vendor: Vendor,
+    pub session_id: String,
+    pub resume_id: String,
+    pub cwd: String,
+}
+
+/// Running or ended. The manager's `markStatus` also accepts `"error"`; discovery never sends it,
+/// so the seam does not carry it — a variant no caller can produce is a variant no reader can
+/// trust.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MirrorStatus {
+    Running,
+    Ended,
+}
+
+/// What the adapter needs to start tailing one transcript.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MirrorStartOptions {
+    pub cwd: String,
+    pub transcript_path: PathBuf,
+    pub poll: Duration,
+    /// How far back from EOF a materialised tailer backfills. `None` is the tailer's own default.
+    pub backfill_bytes: Option<u64>,
+    /// Resume point after an eviction. `None` means "derive from `backfill_bytes`".
+    pub start_offset: Option<u64>,
+}
+
+type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Reads a transcript's session metadata. `locateClaude` / `locateCodex` in `@cadre/adapter`.
+///
+/// A bounded read: the implementations read at most 64 KiB and parse one line, which is why
+/// eager `locate()` for every fresh candidate is affordable and eager `adapter.start()` was not.
+#[async_trait::async_trait]
+pub trait MirrorLocator: Send + Sync {
+    async fn locate(&self, path: &Path) -> Option<MirrorLocation>;
+}
+
+/// Builds the tailer for one transcript. **Never called by discovery** — it is handed to the
+/// manager, which runs it on the first `session.attach` (design D1).
+///
+/// `Tail` is the adapter's session handle and is opaque here: `@cadre/adapter`'s `AgentSession`
+/// is not part of this crate, and inventing a shape for it would fork that contract.
+pub type MirrorTailFactory<Tail> =
+    Arc<dyn Fn(Option<u64>) -> BoxFuture<'static, Result<Tail, String>> + Send + Sync>;
+
+/// Starts a tail session. The adapter half of a [`MirrorSource`].
+#[async_trait::async_trait]
+pub trait MirrorAdapter<Tail>: Send + Sync {
+    async fn start(&self, options: MirrorStartOptions) -> Result<Tail, String>;
+}
+
+/// A per-vendor scan target: which roots to walk, how to locate a transcript's session metadata,
+/// and which tail adapter mirrors it.
+///
+/// **Source roots must be DISJOINT**: `tracked`/`claimed_paths` are keyed by file path, so a path
+/// must belong to exactly one source. Overlapping roots would let the first matching source claim
+/// a path under the wrong locator and adapter.
+pub struct MirrorSource<Tail> {
+    pub vendor: Vendor,
+    pub roots: Vec<PathBuf>,
+    pub locate: Arc<dyn MirrorLocator>,
+    pub adapter: Arc<dyn MirrorAdapter<Tail>>,
+}
+
+/// One deferred mirror registration — `SessionManager.registerDeferredMirror`'s parameter object.
+pub struct DeferredMirror<Tail> {
+    pub session_id: String,
+    pub machine_id: String,
+    pub vendor: Vendor,
+    pub cwd: String,
+    pub factory: MirrorTailFactory<Tail>,
+    pub resume_id: Option<String>,
+    pub binding_id: Option<String>,
+    /// The transcript file's mtime, as an ISO-8601 instant.
+    pub modified_at: String,
+}
+
+/// The six methods `MirrorDiscovery` calls on `SessionManager`, and nothing else.
+///
+/// Cut this narrow on purpose. The TypeScript's `mirror-discovery.test.ts` constructs a real
+/// `SessionManager` for every case, so a manager change reds discovery's suite and a discovery
+/// failure has two possible authors. Here it cannot.
+#[async_trait::async_trait]
+pub trait MirrorManager<Tail>: Send + Sync {
+    /// True if a transcript with this id should NOT be discovered: CADRE spawned the process
+    /// writing it, or it was awakened/taken over in place. An **origin** question, not a state
+    /// one — a session CADRE spawned and which has since died still owns its transcript path.
+    fn is_claimed(&self, id: &str) -> bool;
+    /// Record when a session's underlying transcript was last written. Monotonic on the manager's
+    /// side, and deliberately silent: the value rides messages the daemon already sends.
+    fn mark_modified(&self, session_id: &str, modified_at: &str);
+    fn mark_status(&self, session_id: &str, status: MirrorStatus);
+    fn register_deferred_mirror(&self, mirror: DeferredMirror<Tail>);
+    /// Retire a mirror completely: emits `ended`, then drops the summary and any tailer.
+    async fn drop_mirror(&self, session_id: &str);
+    async fn refresh_liveness(&self);
+}
+
+/// The knobs. Exactly the shape design D7 proposes for `~/.cadre/config.json`'s `mirror` key, so
+/// that reading one is a `serde` derive rather than a re-plumbing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MirrorTuning {
+    pub freshness: Duration,
+    pub idle: Duration,
+    pub poll: Duration,
+    pub rescan: Duration,
+    pub backfill_bytes: Option<u64>,
+    pub max_listed_mirrors: usize,
+}
+
+impl Default for MirrorTuning {
+    fn default() -> Self {
+        Self {
+            freshness: DEFAULT_FRESHNESS,
+            idle: DEFAULT_IDLE,
+            poll: DEFAULT_POLL,
+            rescan: DEFAULT_RESCAN,
+            backfill_bytes: None,
+            max_listed_mirrors: DEFAULT_MAX_LISTED_MIRRORS,
+        }
+    }
+}
+
+/// Wall-clock milliseconds. Injected so tests need no filesystem clock — `nowMs` in the
+/// TypeScript.
+pub type Clock = Arc<dyn Fn() -> i64 + Send + Sync>;
+
+pub struct MirrorDiscoveryOptions<Tail> {
+    pub manager: Arc<dyn MirrorManager<Tail>>,
+    /// Per-vendor scan sources (Claude, Codex, …). Roots must be disjoint; see [`MirrorSource`].
+    pub sources: Vec<MirrorSource<Tail>>,
+    pub machine_id: String,
+    /// Binding that owns discovered conversations. `None` keeps them local-only.
+    pub binding_id: Option<String>,
+    pub tuning: MirrorTuning,
+    pub now_ms: Option<Clock>,
+}
+
+/// One tracked transcript file.
+#[derive(Clone, Debug)]
+struct Tracked {
+    session_id: String,
+    /// Insertion order, and the reason it is stored rather than implied.
+    ///
+    /// The TypeScript's `tracked` is a `Map`, which iterates in insertion order, so `makeRoom`'s
+    /// `entry.lastActivityMs < victim.lastActivityMs` (**strict**) breaks a tie by keeping the
+    /// first-inserted candidate, and `checkIdle` emits its `ended` events in adoption order. A
+    /// `HashMap` iterates arbitrarily, so without this a tie -- which is the *common* case, since
+    /// every mirror adopted in one sweep shares that sweep's `now` -- would evict an arbitrary
+    /// session, and a different one on each run. Ordering by `(last_activity_ms, seq)` reproduces
+    /// the `Map` exactly.
+    seq: u64,
+    last_size: u64,
+    last_activity_ms: i64,
+    /// The transcript file's mtime as of the last stat. Distinct from `last_activity_ms`, which
+    /// is this daemon's clock at the moment it *noticed*: the file may have been written while
+    /// the daemon was down, and "when was this session last worked on" is a question only the
+    /// file can answer.
+    modified_ms: i64,
+    status: MirrorStatus,
+    /// False once the summary was dropped to stay under `max_listed_mirrors`. The entry stays
+    /// tracked so the next sweep does not re-adopt it and thrash the roster.
+    listed: bool,
+}
+
+/// Everything mutable, in one lock.
+///
+/// **The lock is never held across an `await`.** It does not need to be: `scan_once` and
+/// `scan_paths` are both behind the re-entrancy guard, so at most one `visit` is in flight at a
+/// time and the sequence "read the entry, do I/O, write it back" is as atomic as the
+/// TypeScript's single-threaded equivalent. Holding it across `locate()` — a file read — would
+/// block `check_idle` and every other reader for the duration.
+#[derive(Default)]
+struct State {
+    /// Keyed by file path.
+    tracked: HashMap<PathBuf, Tracked>,
+    /// Next value for [`Tracked::seq`]. Monotonic for the life of the process.
+    next_seq: u64,
+    /// Paths whose stem is claimed (CADRE spawned it, or it was awakened/taken over). **Never
+    /// evicted**: a transcript path is stable for a session's lifetime and takeover claims
+    /// persist. This is half of the footprint design's §3.4; see the module docs for the size.
+    claimed_paths: HashSet<PathBuf>,
+}
+
+/// Discovers transcripts under each vendor source's roots and registers each into the manager.
+///
+/// `scan_once`, `scan_paths` and `check_idle` are deterministic and unit-tested directly;
+/// `start`/`stop` drive them on native recursive watchers plus an interval.
+pub struct MirrorDiscovery<Tail> {
+    opts: MirrorDiscoveryOptions<Tail>,
+    now_ms: Clock,
+    state: Mutex<State>,
+    /// Re-entrancy guard. `scan_once` is invoked un-awaited from the interval *and* from the
+    /// watcher flush; without this, two overlapping runs could both adopt the same new file and
+    /// orphan a duplicate mirror registration. `compare_exchange` is what makes the check-and-set
+    /// atomic here, which in the TypeScript is free because the runtime is single-threaded.
+    scanning: AtomicBool,
+    /// Paths reported changed since the last flush, and whether a watcher reported a change it
+    /// could not name (which needs a full sweep instead).
+    pending: Mutex<HashSet<PathBuf>>,
+    pending_sweep: AtomicBool,
+    /// Signalled by the watcher callback; awaited by the flush task. `Notify` stores one permit,
+    /// so an event that arrives while the task is mid-flush is not lost.
+    wakeup: tokio::sync::Notify,
+    /// The live watchers and background tasks, dropped by [`MirrorDiscovery::stop`].
+    running: Mutex<Option<Running>>,
+}
+
+struct Running {
+    _watchers: Vec<RootWatcher>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
+}
+
+impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
+    #[must_use]
+    pub fn new(opts: MirrorDiscoveryOptions<Tail>) -> Self {
+        let now_ms = opts.now_ms.clone().unwrap_or_else(|| Arc::new(now_ms));
+        Self {
+            opts,
+            now_ms,
+            state: Mutex::new(State::default()),
+            scanning: AtomicBool::new(false),
+            pending: Mutex::new(HashSet::new()),
+            pending_sweep: AtomicBool::new(false),
+            wakeup: tokio::sync::Notify::new(),
+            running: Mutex::new(None),
+        }
+    }
+
+    /// One deterministic scan pass over every root: adopt new fresh transcripts, refresh activity.
+    /// This is the safety net; watchers drive the common case.
+    pub async fn scan_once(&self) {
+        let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
+            return;
+        };
+        let now = (self.now_ms)();
+        for source in &self.opts.sources {
+            for root in &source.roots {
+                // Collected per root rather than visited inline: `visit` awaits (stat, locate,
+                // drop_mirror) and interleaving those with the tree walk would change which
+                // files a concurrently-written directory yields. The TypeScript collects for the
+                // same reason, whether or not it knows it.
+                let mut paths = Vec::new();
+                walk::find_jsonl(root, |path| paths.push(path)).await;
+                for path in paths {
+                    self.visit(source, &path, now).await;
+                }
+            }
+        }
+    }
+
+    /// Handle exactly the paths a watcher reported, with no `readdir` sweep. A full sweep costs
+    /// ~74 ms over 1,245 files; a live agent writes its transcript continuously, so sweeping per
+    /// wakeup would burn several percent of a core.
+    pub async fn scan_paths(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        let Some(_guard) = ScanGuard::acquire(&self.scanning) else {
+            return;
+        };
+        let now = (self.now_ms)();
+        for path in paths {
+            if let Some(source) = self.source_for(&path) {
+                self.visit(source, &path, now).await;
+            }
+        }
+    }
+
+    /// Flip mirrors with no growth within `idle` to ended.
+    ///
+    /// Phase-2 tradeoff: flipping a mirror to ended deliberately does **not** stop its tailer, so
+    /// if the file grows again `scan_once` flips it back to running seamlessly. A tailer only
+    /// exists for a mirror someone attached to, and the manager evicts the least-recently-attached
+    /// one when `maxLiveMirrors` is reached, so idle polling is bounded by that cap rather than by
+    /// the freshness window.
+    pub fn check_idle(&self) {
+        let now = (self.now_ms)();
+        let idle_ms = i64::try_from(self.opts.tuning.idle.as_millis()).unwrap_or(i64::MAX);
+        let mut ended = Vec::new();
+        {
+            let mut state = self.state.lock().expect("mirror state");
+            for entry in state.tracked.values_mut() {
+                if entry.status == MirrorStatus::Running && now - entry.last_activity_ms > idle_ms {
+                    entry.status = MirrorStatus::Ended;
+                    ended.push((entry.seq, entry.session_id.clone()));
+                }
+            }
+        }
+        // Sorted, because a `HashMap` is not a `Map`: the TypeScript emits these in adoption order
+        // and a roster whose `ended` events reorder between runs is a difference a client can see.
+        // The status flips happen under the lock and the callbacks after it -- calling out to the
+        // manager while holding it would invite a deadlock through any handler that reads back.
+        ended.sort_unstable_by_key(|(seq, _)| *seq);
+        for (_, session_id) in ended {
+            self.opts
+                .manager
+                .mark_status(&session_id, MirrorStatus::Ended);
+        }
+    }
+
+    fn source_for(&self, path: &Path) -> Option<&MirrorSource<Tail>> {
+        // Source roots are disjoint (see `MirrorSource`), so the first match owns it.
+        //
+        // **`Path::starts_with` is a component match; the TypeScript's `path.startsWith(root)` is
+        // a string one, and they disagree.** With a root of `~/.claude/projects`, the TypeScript
+        // also claims `~/.claude/projects-old/x.jsonl` -- a *sibling* whose name merely begins
+        // with the root's -- and then locates and adopts it under that source's vendor and
+        // adapter. This is the one place the port declines to reproduce the TypeScript exactly,
+        // because reproducing it means running a Claude locator over a file in no Claude root.
+        // Listed in the crate's TypeScript defect list, and pinned by
+        // `a_sibling_directory_whose_name_starts_with_a_root_is_not_that_root`.
+        self.opts
+            .sources
+            .iter()
+            .find(|source| source.roots.iter().any(|root| path.starts_with(root)))
+    }
+
+    async fn visit(&self, source: &MirrorSource<Tail>, path: &Path, now: i64) {
+        if self
+            .state
+            .lock()
+            .expect("mirror state")
+            .claimed_paths
+            .contains(path)
+        {
+            return;
+        }
+        let Some(info) = safe_stat(path).await else {
+            return;
+        };
+
+        let existing = self
+            .state
+            .lock()
+            .expect("mirror state")
+            .tracked
+            .get(path)
+            .cloned();
+
+        if let Some(existing) = existing {
+            if self.opts.manager.is_claimed(&existing.session_id) {
+                self.state
+                    .lock()
+                    .expect("mirror state")
+                    .claimed_paths
+                    .insert(path.to_path_buf());
+                return;
+            }
+            // Outside the growth branch below, and monotonic. Growth is what says a session is
+            // *live* (and drives the idle flip), but "when was it last written" is a question the
+            // mtime answers on its own — a rewrite that does not grow the file is still work. Kept
+            // on the entry as well as on the summary because an unlisted mirror has no summary to
+            // hold it.
+            if info.modified_ms > existing.modified_ms {
+                if let Some(entry) = self
+                    .state
+                    .lock()
+                    .expect("mirror state")
+                    .tracked
+                    .get_mut(path)
+                {
+                    entry.modified_ms = info.modified_ms;
+                }
+                self.opts
+                    .manager
+                    .mark_modified(&existing.session_id, &iso_8601(info.modified_ms));
+            }
+            if info.size > existing.last_size {
+                {
+                    let mut state = self.state.lock().expect("mirror state");
+                    if let Some(entry) = state.tracked.get_mut(path) {
+                        entry.last_size = info.size;
+                        entry.last_activity_ms = now;
+                    }
+                }
+                if !existing.listed {
+                    self.relist(source, path).await;
+                } else if existing.status == MirrorStatus::Ended {
+                    if let Some(entry) = self
+                        .state
+                        .lock()
+                        .expect("mirror state")
+                        .tracked
+                        .get_mut(path)
+                    {
+                        entry.status = MirrorStatus::Running;
+                    }
+                    self.opts
+                        .manager
+                        .mark_status(&existing.session_id, MirrorStatus::Running);
+                }
+            }
+            return;
+        }
+
+        let freshness_ms =
+            i64::try_from(self.opts.tuning.freshness.as_millis()).unwrap_or(i64::MAX);
+        if now - info.modified_ms > freshness_ms {
+            return; // stale
+        }
+        self.adopt(source, path, info.size, info.modified_ms, now)
+            .await;
+    }
+
+    async fn adopt(
+        &self,
+        source: &MirrorSource<Tail>,
+        path: &Path,
+        size: u64,
+        modified_ms: i64,
+        now: i64,
+    ) {
+        let Some(loc) = source.locate.locate(path).await else {
+            return;
+        };
+        {
+            let mut state = self.state.lock().expect("mirror state");
+            // Re-checked after the `await`, exactly as the TypeScript re-checks after `locate()`:
+            // a watcher flush and the interval sweep can both reach the same new file.
+            if state.tracked.contains_key(path) {
+                return;
+            }
+            if self.opts.manager.is_claimed(&loc.session_id) {
+                state.claimed_paths.insert(path.to_path_buf());
+                return;
+            }
+            let seq = state.next_seq;
+            state.next_seq += 1;
+            state.tracked.insert(
+                path.to_path_buf(),
+                Tracked {
+                    session_id: loc.session_id.clone(),
+                    seq,
+                    last_size: size,
+                    last_activity_ms: now,
+                    modified_ms,
+                    status: MirrorStatus::Running,
+                    listed: false,
+                },
+            );
+        }
+        if !self.make_room(now).await {
+            return; // every listed mirror is more recent than this one
+        }
+        self.list(source, path, &loc);
+    }
+
+    /// Re-list a tracked mirror that had been dropped for the listed cap but is active again.
+    async fn relist(&self, source: &MirrorSource<Tail>, path: &Path) {
+        let Some(loc) = source.locate.locate(path).await else {
+            return;
+        };
+        let Some(activity_ms) = self
+            .state
+            .lock()
+            .expect("mirror state")
+            .tracked
+            .get(path)
+            .map(|entry| entry.last_activity_ms)
+        else {
+            return;
+        };
+        if !self.make_room(activity_ms).await {
+            return;
+        }
+        if let Some(entry) = self
+            .state
+            .lock()
+            .expect("mirror state")
+            .tracked
+            .get_mut(path)
+        {
+            entry.status = MirrorStatus::Running;
+        }
+        self.list(source, path, &loc);
+    }
+
+    fn list(&self, source: &MirrorSource<Tail>, path: &Path, loc: &MirrorLocation) {
+        let modified_ms = {
+            let mut state = self.state.lock().expect("mirror state");
+            let Some(entry) = state.tracked.get_mut(path) else {
+                return;
+            };
+            entry.listed = true;
+            entry.modified_ms
+        };
+
+        // Deferred: the tailer is built on the first `session.attach`, never at discovery. This
+        // closure *is* design D1 — it is the whole reason the 417 MB of §2.1 is not allocated
+        // here.
+        let adapter = Arc::clone(&source.adapter);
+        let cwd = loc.cwd.clone();
+        let transcript_path = path.to_path_buf();
+        let poll = self.opts.tuning.poll;
+        let backfill_bytes = self.opts.tuning.backfill_bytes;
+        let factory: MirrorTailFactory<Tail> = Arc::new(move |start_offset| {
+            let adapter = Arc::clone(&adapter);
+            let options = MirrorStartOptions {
+                cwd: cwd.clone(),
+                transcript_path: transcript_path.clone(),
+                poll,
+                backfill_bytes,
+                start_offset,
+            };
+            Box::pin(async move { adapter.start(options).await })
+        });
+
+        self.opts.manager.register_deferred_mirror(DeferredMirror {
+            session_id: loc.session_id.clone(),
+            machine_id: self.opts.machine_id.clone(),
+            vendor: loc.vendor,
+            cwd: loc.cwd.clone(),
+            factory,
+            resume_id: Some(loc.resume_id.clone()),
+            binding_id: self.opts.binding_id.clone(),
+            modified_at: iso_8601(modified_ms),
+        });
+    }
+
+    /// Drop the least-recently-active listed mirror if the cap is full.
+    ///
+    /// Returns false when the incoming candidate is itself the least recently active, in which
+    /// case it stays tracked-but-unlisted rather than displacing something newer.
+    async fn make_room(&self, activity_ms: i64) -> bool {
+        let victim = {
+            let mut state = self.state.lock().expect("mirror state");
+            let mut listed = 0usize;
+            let mut victim: Option<(PathBuf, i64, u64, String)> = None;
+            for (path, entry) in &state.tracked {
+                if !entry.listed {
+                    continue;
+                }
+                listed += 1;
+                // `(last_activity_ms, seq)`, strictly less. The second component is what makes a
+                // tie resolve to the first-adopted entry, which the TypeScript's insertion-ordered
+                // `Map` plus a strict `<` gives for free. See [`Tracked::seq`].
+                if victim.as_ref().is_none_or(|(_, best, best_seq, _)| {
+                    (entry.last_activity_ms, entry.seq) < (*best, *best_seq)
+                }) {
+                    victim = Some((
+                        path.clone(),
+                        entry.last_activity_ms,
+                        entry.seq,
+                        entry.session_id.clone(),
+                    ));
+                }
+            }
+            if listed < self.opts.tuning.max_listed_mirrors {
+                return true;
+            }
+            match victim {
+                Some((path, last, _, session_id)) if last < activity_ms => {
+                    if let Some(entry) = state.tracked.get_mut(&path) {
+                        entry.listed = false;
+                    }
+                    session_id
+                }
+                _ => return false,
+            }
+        };
+        self.opts.manager.drop_mirror(&victim).await;
+        true
+    }
+
+    /// Install the watchers and the rescan interval, then do the initial discovery.
+    ///
+    /// Takes `Arc<Self>` because both the interval and the watcher flush outlive the call: in the
+    /// TypeScript they are closures over `this`, and this is the same ownership expressed where a
+    /// reader can see it.
+    pub async fn start(self: &Arc<Self>) {
+        let mut rescan = self.opts.tuning.rescan;
+        let mut watchers = Vec::new();
+        let roots: Vec<PathBuf> = self
+            .opts
+            .sources
+            .iter()
+            .flat_map(|source| source.roots.iter().cloned())
+            .collect();
+        for root in roots {
+            let discovery = Arc::clone(self);
+            let on_wakeup: Arc<dyn Fn(Wakeup) + Send + Sync> = Arc::new(move |wakeup| {
+                match wakeup {
+                    Wakeup::Sweep => discovery.pending_sweep.store(true, Ordering::SeqCst),
+                    Wakeup::Path(path) => {
+                        discovery
+                            .pending
+                            .lock()
+                            .expect("mirror pending")
+                            .insert(path);
+                    }
+                }
+                discovery.wakeup.notify_one();
+            });
+            match RootWatcher::start(root.clone(), on_wakeup) {
+                Ok(watcher) => watchers.push(watcher),
+                Err(err) => {
+                    // Unsupported platform/filesystem, or the root does not exist yet: lean on
+                    // the sweep.
+                    rescan = rescan.min(FALLBACK_RESCAN);
+                    eprintln!(
+                        "[cadred] recursive watch unavailable for {} ({err}); falling back to a \
+                         {}ms rescan",
+                        root.display(),
+                        FALLBACK_RESCAN.as_millis()
+                    );
+                }
+            }
+        }
+
+        let interval = {
+            let discovery = Arc::clone(self);
+            tokio::spawn(async move {
+                let mut ticker = tokio::time::interval(rescan);
+                // `setInterval` does not fire immediately; `tokio::time::interval` does. Burning
+                // the first tick is what makes the two equivalent — and it matters, because the
+                // explicit initial `scan_once` below would otherwise race a tick-zero sweep.
+                ticker.tick().await;
+                loop {
+                    ticker.tick().await;
+                    discovery.scan_once().await;
+                    discovery.opts.manager.refresh_liveness().await;
+                    discovery.check_idle();
+                }
+            })
+        };
+
+        let flusher = {
+            let discovery = Arc::clone(self);
+            tokio::spawn(async move {
+                loop {
+                    discovery.wakeup.notified().await;
+                    loop {
+                        tokio::time::sleep(WATCH_DEBOUNCE).await;
+                        if discovery.flush_pending().await {
+                            break;
+                        }
+                        // A sweep in flight covers these paths, but it may already have passed
+                        // them: keep them queued and retry once it finishes.
+                    }
+                }
+            })
+        };
+
+        *self.running.lock().expect("mirror running") = Some(Running {
+            _watchers: watchers,
+            tasks: vec![interval, flusher],
+        });
+
+        self.scan_once().await; // initial discovery
+                                // **Before the first scan publishes anything.** A probe that has never been read reports
+                                // no occupants, and no occupants is `dead` — so without this every conversation
+                                // discovered in the first sweep would be published as awakenable while its process is
+                                // running, which is exactly the second-writer hazard the model is meant to make visible.
+        self.opts.manager.refresh_liveness().await;
+    }
+
+    /// Returns false when a scan was in flight, meaning the caller should retry.
+    async fn flush_pending(&self) -> bool {
+        if self.scanning.load(Ordering::SeqCst) {
+            return false;
+        }
+        if self.pending_sweep.swap(false, Ordering::SeqCst) {
+            self.pending.lock().expect("mirror pending").clear();
+            self.scan_once().await;
+            return true;
+        }
+        let paths: Vec<PathBuf> = self
+            .pending
+            .lock()
+            .expect("mirror pending")
+            .drain()
+            .collect();
+        self.scan_paths(paths).await;
+        true
+    }
+
+    pub fn stop(&self) {
+        if let Some(running) = self.running.lock().expect("mirror running").take() {
+            for task in running.tasks {
+                task.abort();
+            }
+            // `running._watchers` drops here, which is `watcher.close()`.
+        }
+    }
+
+    /// How many transcript paths are tracked. The TypeScript's tests reach into the private
+    /// `tracked` map to prove discovery short-circuited *before* tracking rather than relying on
+    /// manager dedup; this is that assertion's supported form.
+    #[must_use]
+    pub fn tracked_len(&self) -> usize {
+        self.state.lock().expect("mirror state").tracked.len()
+    }
+}
+
+impl<Tail> Drop for MirrorDiscovery<Tail> {
+    fn drop(&mut self) {
+        if let Some(running) = self.running.get_mut().expect("mirror running").take() {
+            for task in running.tasks {
+                task.abort();
+            }
+        }
+    }
+}
+
+/// RAII form of `this.scanning = true; try { … } finally { this.scanning = false; }`.
+///
+/// A `finally` is easy to write and easy to forget; a guard cannot be forgotten, and an early
+/// `return` (of which `visit` has several) cannot leave the flag stuck true.
+struct ScanGuard<'a>(&'a AtomicBool);
+
+impl<'a> ScanGuard<'a> {
+    fn acquire(flag: &'a AtomicBool) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .ok()
+            .map(|_| Self(flag))
+    }
+}
+
+impl Drop for ScanGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+struct StatInfo {
+    size: u64,
+    modified_ms: i64,
+}
+
+async fn safe_stat(path: &Path) -> Option<StatInfo> {
+    let meta = tokio::fs::metadata(path).await.ok()?;
+    let modified = meta.modified().ok()?;
+    Some(StatInfo {
+        size: meta.len(),
+        modified_ms: system_time_ms(modified),
+    })
+}
+
+/// A `SystemTime` as whole milliseconds since the epoch.
+///
+/// **Truncating, where Node's `stat().mtimeMs` is a float with sub-millisecond precision.** Two
+/// writes inside one millisecond are therefore `>` on the TypeScript side and `==` here, so the
+/// TypeScript emits a `markModified` that this does not. The value that reaches the wire is
+/// [`iso_8601`], which is millisecond-resolution on both sides -- so the suppressed call would
+/// have carried a byte-identical `modifiedAt`, and no client can tell. Recorded because it is a
+/// real difference; not chased, because chasing it means carrying float timestamps in order to
+/// emit a duplicate.
+fn system_time_ms(time: SystemTime) -> i64 {
+    match time.duration_since(UNIX_EPOCH) {
+        Ok(delta) => i64::try_from(delta.as_millis()).unwrap_or(i64::MAX),
+        // Before 1970. `Date.prototype.getTime()` would return a negative number here, and so
+        // does this; a transcript with a pre-epoch mtime is stale under any freshness window.
+        Err(err) => -i64::try_from(err.duration().as_millis()).unwrap_or(i64::MAX),
+    }
+}
+
+fn now_ms() -> i64 {
+    system_time_ms(SystemTime::now())
+}
+
+/// `new Date(ms).toISOString()` — always UTC, always three fractional digits, always `Z`.
+///
+/// The summary's `modifiedAt` is compared for equality against timestamps the TypeScript
+/// produced, so the format is part of the contract rather than a rendering choice.
+fn iso_8601(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_else(|| chrono::DateTime::from_timestamp_nanos(0))
+        .format("%Y-%m-%dT%H:%M:%S%.3fZ")
+        .to_string()
+}
