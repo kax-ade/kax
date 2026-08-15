@@ -1,0 +1,45 @@
+//! The parts of `packages/daemon/src` that do not need the session state machine.
+//!
+//! `manager.ts` is 2,000 lines of interlocking state and is not here. What *is* here is
+//! everything it depends on that can be reasoned about alone:
+//!
+//! | module | TypeScript | what it answers |
+//! | --- | --- | --- |
+//! | [`liveness`] | `liveness.ts`, `liveness-codex.ts` | is something else executing this conversation? |
+//! | [`mirror`] | `mirror-discovery.ts` | which human-started transcripts exist, and are they growing? |
+//! | [`projects`] | `projects/` | which repositories and worktrees does this daemon know? |
+//! | [`conversation`] | `conversation/` | the durable conversation/binding rows, and the transcript vault |
+//!
+//! # The seams where the manager used to be
+//!
+//! Two of these modules call into `SessionManager` in the TypeScript. Rather than port a
+//! stub of it, each dependency is a trait the composition root implements:
+//!
+//! * [`mirror::MirrorManager`] — the six methods `MirrorDiscovery` actually calls
+//!   (`isClaimed`, `markModified`, `markStatus`, `registerDeferredMirror`, `dropMirror`,
+//!   `refreshLiveness`). Nothing else about the manager is visible from here.
+//! * [`projects::ProjectEventSink`] — `ProjectManager`'s `onEvent` fan-out and the `ReplyContext`
+//!   it answers commands through.
+//!
+//! That is not decoration for testability. The TypeScript's `mirror-discovery.test.ts` builds a
+//! *real* `SessionManager` for every case, which is why those tests are slow and why a manager
+//! change reds them; here the same cases run against a recording fake in microseconds, and a
+//! failure can only be discovery's.
+//!
+//! # Ownership and mutation
+//!
+//! The TypeScript objects mutate themselves behind a shared reference — `probe.refresh()` and
+//! `probe.occupantOf()` are called on one instance from several places, and `MirrorDiscovery`'s
+//! interval fires into the same object a caller is holding. The port keeps that shape with
+//! interior mutability (`Mutex` / `RwLock`) rather than threading `&mut self` through, because
+//! `&mut self` would force the callers to serialise on the *outside*, which is a different
+//! concurrency contract wearing the same method names.
+
+pub mod conversation;
+pub mod home;
+pub mod liveness;
+pub mod mirror;
+pub mod projects;
+
+#[cfg(test)]
+mod testing;

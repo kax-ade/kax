@@ -1,0 +1,743 @@
+//! `conversation/store.ts` — the durable half of the split.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use cadre_protocol::generated::{BindingSpec, SessionMode, Vendor};
+use rusqlite::{params, Connection, OptionalExtension};
+
+/// One vendor transcript belonging to a conversation.
+///
+/// `native_session_id` is the dedup key (§3.3 "Identity"): resuming in place keeps it stable, so
+/// rediscovery is idempotent and rescanning cannot mint a second conversation for one thread.
+/// `owned` is the guard that stops CADRE copying or GC'ing a human's own files (§2.2).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ArtifactRecord {
+    pub conversation_id: String,
+    pub vendor: Vendor,
+    pub native_session_id: String,
+    pub machine_id: String,
+    /// Where the vendor keeps it. Never relocated — the anti-lock-in property of §2.2.
+    pub path: String,
+    pub project_key: Option<String>,
+    /// Set for subagent transcripts, which live beside the main one (§8.7).
+    pub subpath: Option<String>,
+    pub seq_from: Option<i64>,
+    pub seq_to: Option<i64>,
+    pub owned: bool,
+}
+
+/// One row of the lineage that lets a conversation span vendors (§2.2).
+///
+/// The TypeScript writes `interface BindingRecord extends BindingSpec`; here the spec is a field,
+/// because `liveBinding` immediately destructures the extra keys back off it and a nested struct
+/// says that plainly.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BindingRecord {
+    pub conversation_id: String,
+    pub spec: BindingSpec,
+    pub started_at: String,
+    pub ended_at: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConversationRecord {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// What `createConversation` is given.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub struct NewConversation {
+    pub id: String,
+    pub project_id: Option<String>,
+    pub title: Option<String>,
+    pub cwd: Option<String>,
+    pub at: String,
+}
+
+/// One PTY-backed process, keyed by the vendor session it is executing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct LiveSessionRecord {
+    pub native_session_id: String,
+    pub pid: i64,
+    pub cwd: String,
+    pub started_at: String,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ConversationError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    /// A `vendor` or `mode` column holding something the protocol does not define. Distinct from
+    /// [`ConversationError::Sqlite`] because the database is fine and the *data* is not, which is
+    /// the difference between "retry" and "somebody wrote to this file by hand".
+    #[error("unrecognised {field} in the database: {value:?}")]
+    Unrecognised { field: &'static str, value: String },
+}
+
+/// The durable half of the split (§2.2).
+///
+/// Async even though SQLite is synchronous — see [`SqliteConversationStore`] for what the async
+/// is actually buying (a `spawn_blocking` hop and a lazy open), and why the TypeScript's reason
+/// for it does not carry over.
+#[async_trait::async_trait]
+pub trait ConversationStore: Send + Sync {
+    async fn create_conversation(&self, record: NewConversation) -> Result<(), ConversationError>;
+    async fn get_conversation(
+        &self,
+        id: &str,
+    ) -> Result<Option<ConversationRecord>, ConversationError>;
+    async fn record_artifact(&self, artifact: ArtifactRecord) -> Result<(), ConversationError>;
+    async fn artifacts_for(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<ArtifactRecord>, ConversationError>;
+    /// The conversation owning this vendor transcript, or `None`. Idempotent rediscovery (§3.3).
+    async fn conversation_for_native_id(
+        &self,
+        native_session_id: &str,
+    ) -> Result<Option<String>, ConversationError>;
+    /// End the live binding, if any, and open a new one — **in one transaction**.
+    ///
+    /// Atomicity is invariant I1: two live bindings mean two processes with the same
+    /// `--session-id` writing the same transcript in the same cwd, which is corruption rather
+    /// than a tunable race.
+    async fn open_binding(
+        &self,
+        conversation_id: &str,
+        binding: BindingSpec,
+        at: &str,
+    ) -> Result<(), ConversationError>;
+    async fn close_binding(
+        &self,
+        conversation_id: &str,
+        at: &str,
+    ) -> Result<(), ConversationError>;
+    async fn live_binding(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<BindingSpec>, ConversationError>;
+    async fn binding_history(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<BindingRecord>, ConversationError>;
+    async fn close(&self) -> Result<(), ConversationError>;
+
+    /// PTY-backed processes this daemon owns (§2.2's `live_session`).
+    ///
+    /// **Optional**, unlike everything above it. The conversation/binding rows are what the split
+    /// *is* — a store that cannot hold them is not a store — whereas this table answers a question
+    /// only a daemon that launches processes has, and several in-memory stores (in tests, and in
+    /// anything embedding the manager) have no business growing a process table to stay valid.
+    ///
+    /// Modelled as a downcast rather than as three methods that might fail: the TypeScript's
+    /// `recordLiveSession?:` lets a caller *ask* whether the capability is there, and a default
+    /// method returning an error would only let it find out by trying.
+    fn as_live_sessions(&self) -> Option<&dyn LiveSessionStore> {
+        None
+    }
+}
+
+#[async_trait::async_trait]
+pub trait LiveSessionStore: Send + Sync {
+    async fn record_live_session(
+        &self,
+        record: LiveSessionRecord,
+    ) -> Result<(), ConversationError>;
+    async fn clear_live_session(&self, native_session_id: &str)
+        -> Result<(), ConversationError>;
+    async fn live_sessions(&self) -> Result<Vec<LiveSessionRecord>, ConversationError>;
+}
+
+/// **Byte-identical to `store.ts`'s `SCHEMA`.** The same file has to satisfy both readers, so this
+/// is a copy and not a re-derivation; the comments are the TypeScript's too, because they explain
+/// choices this port did not make.
+const SCHEMA: &str = r"
+CREATE TABLE IF NOT EXISTS conversation (
+  id TEXT PRIMARY KEY,
+  project_id TEXT,
+  title TEXT,
+  -- Not in the design's literal schema (§2.2), and the schema cannot do its job without it: every
+  -- resume path -- native --resume, transcript restore, project association -- needs the working
+  -- directory, and no other table carries it (artifact.path is the transcript, not the cwd).
+  cwd TEXT,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS artifact (
+  conversation_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  -- (vendor, native_session_id) rather than the design's bare UNIQUE on the id: the id namespaces
+  -- are the vendors' own — Claude UUIDs, Codex ULIDs — and nothing guarantees they never collide.
+  -- A collision under the bare constraint would silently rewrite one vendor's artifact row with
+  -- another's path.
+  native_session_id TEXT NOT NULL,
+  project_key TEXT,
+  subpath TEXT,
+  machine_id TEXT NOT NULL,
+  path TEXT NOT NULL,
+  seq_from INTEGER,
+  seq_to INTEGER,
+  owned INTEGER NOT NULL
+);
+CREATE UNIQUE INDEX IF NOT EXISTS artifact_native_id ON artifact (vendor, native_session_id);
+CREATE INDEX IF NOT EXISTS artifact_by_conversation ON artifact (conversation_id);
+CREATE TABLE IF NOT EXISTS binding (
+  conversation_id TEXT NOT NULL,
+  vendor TEXT NOT NULL,
+  mode TEXT NOT NULL,
+  model TEXT,
+  endpoint TEXT,
+  mcp TEXT,
+  started_at TEXT NOT NULL,
+  ended_at TEXT
+);
+-- Terminal size (§7.3) is added by MIGRATIONS below as term_cols / term_rows -- not here, because
+-- CREATE TABLE IF NOT EXISTS does nothing to a database that already exists, so a P1 cadre.db would
+-- keep the old shape and every INSERT would fail with 'no such column'. Named term_* because ROWS is
+-- a SQL keyword (window-frame syntax) and a bare column of that name is a trap for the next query.
+-- Invariant I1, as a database constraint rather than a code convention: at most one row per
+-- conversation may have ended_at IS NULL.
+CREATE UNIQUE INDEX IF NOT EXISTS binding_one_live
+  ON binding (conversation_id) WHERE ended_at IS NULL;
+CREATE INDEX IF NOT EXISTS binding_by_conversation ON binding (conversation_id, started_at);
+-- §2.2 specifies this 'from the SessionStart hook'; §3.3 then measures that
+-- ~/.claude/sessions/<pid>.json is already an accurate live registry and the hook is unnecessary
+-- for liveness. P2 fills it from the other side: a PTY this daemon launched appears in no vendor
+-- registry, so its liveness is CADRE's own to record.
+CREATE TABLE IF NOT EXISTS live_session (
+  native_session_id TEXT PRIMARY KEY,
+  pid INTEGER NOT NULL,
+  cwd TEXT NOT NULL,
+  started_at TEXT NOT NULL
+);
+";
+
+/// Additive column migrations, applied after [`SCHEMA`] and each ignored when it has already run.
+///
+/// SQLite has no `ADD COLUMN IF NOT EXISTS`, and it raises a plain error for a duplicate column,
+/// so "try it and swallow the failure" *is* the idempotent form. Kept to additive changes only:
+/// anything that rewrites data needs a version counter, and nothing here does yet.
+const MIGRATIONS: &[&str] = &[
+    "ALTER TABLE binding ADD COLUMN term_cols INTEGER",
+    "ALTER TABLE binding ADD COLUMN term_rows INTEGER",
+];
+
+/// SQLite's own wording for a column that is already there — the one failure a rerun may ignore.
+fn is_duplicate_column(err: &rusqlite::Error) -> bool {
+    err.to_string().to_lowercase().contains("duplicate column")
+}
+
+/// SQLite under `~/.cadre/`, through `rusqlite` — the same file `node:sqlite` writes (§1.2, §2.2).
+///
+/// **Opened lazily.** The TypeScript has two reasons and only one of them survives the port:
+/// `node:sqlite` is unflagged only from Node 24 and this repo supports Node 22, which `rusqlite`
+/// makes irrelevant. The reason that does carry over is the one with a test: *a store constructed
+/// by a test harness that then writes nothing must not leave a database file behind in a real home
+/// directory.*
+///
+/// # What the `async` is buying
+///
+/// Not what it buys in the TypeScript (there it is the lazy `import`). Here every statement runs
+/// under [`tokio::task::spawn_blocking`], because `rusqlite` is synchronous and a `PRAGMA
+/// synchronous` fsync on a slow disk would otherwise stall a runtime worker — including the one
+/// pumping transcript events. The `Mutex` is what makes one connection usable from many tasks;
+/// SQLite's own threading modes are not something to rely on across a C-binding boundary.
+///
+/// Holds paths and ids, never transcript content (§2.2).
+pub struct SqliteConversationStore {
+    path: PathBuf,
+    db: tokio::sync::Mutex<Option<Arc<Mutex<Connection>>>>,
+}
+
+impl SqliteConversationStore {
+    #[must_use]
+    pub fn new(path: impl Into<PathBuf>) -> Self {
+        Self {
+            path: path.into(),
+            db: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// The default location, `~/.cadre/cadre.db`.
+    #[must_use]
+    pub fn at_home() -> Self {
+        Self::new(crate::home::home_dir().join(".cadre").join("cadre.db"))
+    }
+
+    async fn open(&self) -> Result<Arc<Mutex<Connection>>, ConversationError> {
+        let mut guard = self.db.lock().await;
+        if let Some(existing) = guard.as_ref() {
+            return Ok(Arc::clone(existing));
+        }
+        let path = self.path.clone();
+        // A failed open must not poison every later call — the TypeScript drops its rejected
+        // promise for the same reason. Here that is free: nothing is stored unless it succeeded.
+        let connection = tokio::task::spawn_blocking(move || -> Result<Connection, ConversationError> {
+            // `:memory:` is SQLite's in-memory database, not a path — creating a directory for it
+            // would leave a stray `:memory:`-shaped folder wherever the process happened to run.
+            if path != Path::new(":memory:") {
+                if let Some(parent) = path.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+            }
+            let db = Connection::open(&path)?;
+            db.execute_batch(SCHEMA)?;
+            for migration in MIGRATIONS {
+                if let Err(err) = db.execute_batch(migration) {
+                    // Only "already applied" is tolerable. Swallowing everything would let a
+                    // locked, corrupt or permission-denied database open successfully and then
+                    // fail on the first binding write, with the error surfacing somewhere that
+                    // cannot explain it.
+                    if !is_duplicate_column(&err) {
+                        return Err(err.into());
+                    }
+                }
+            }
+            Ok(db)
+        })
+        .await
+        .expect("sqlite open task")?;
+        let shared = Arc::new(Mutex::new(connection));
+        *guard = Some(Arc::clone(&shared));
+        Ok(shared)
+    }
+
+    async fn with_db<T, F>(&self, work: F) -> Result<T, ConversationError>
+    where
+        F: FnOnce(&Connection) -> Result<T, ConversationError> + Send + 'static,
+        T: Send + 'static,
+    {
+        let db = self.open().await?;
+        tokio::task::spawn_blocking(move || {
+            let connection = db.lock().expect("sqlite connection");
+            work(&connection)
+        })
+        .await
+        .expect("sqlite task")
+    }
+}
+
+fn vendor_str(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Claude => "claude",
+        Vendor::Codex => "codex",
+    }
+}
+
+fn parse_vendor(raw: &str) -> Result<Vendor, ConversationError> {
+    match raw {
+        "claude" => Ok(Vendor::Claude),
+        "codex" => Ok(Vendor::Codex),
+        other => Err(ConversationError::Unrecognised {
+            field: "vendor",
+            value: other.to_string(),
+        }),
+    }
+}
+
+fn mode_str(mode: SessionMode) -> &'static str {
+    match mode {
+        SessionMode::Sdk => "sdk",
+        SessionMode::Pty => "pty",
+        SessionMode::Acp => "acp",
+    }
+}
+
+fn parse_mode(raw: &str) -> Result<SessionMode, ConversationError> {
+    match raw {
+        "sdk" => Ok(SessionMode::Sdk),
+        "pty" => Ok(SessionMode::Pty),
+        "acp" => Ok(SessionMode::Acp),
+        other => Err(ConversationError::Unrecognised {
+            field: "mode",
+            value: other.to_string(),
+        }),
+    }
+}
+
+
+/// The three statements `openBinding` runs between `BEGIN IMMEDIATE` and `COMMIT`.
+///
+/// Split out so the caller's rollback path is one `if`, rather than a `?` in the middle of a
+/// transaction that would leave it open.
+fn open_binding_body(
+    db: &Connection,
+    conversation_id: &str,
+    binding: &BindingSpec,
+    at: &str,
+) -> Result<(), ConversationError> {
+    db.execute(
+        "UPDATE binding SET ended_at = ? WHERE conversation_id = ? AND ended_at IS NULL",
+        params![at, conversation_id],
+    )?;
+    db.execute(
+        "INSERT INTO binding (conversation_id, vendor, mode, model, endpoint, mcp,          term_cols, term_rows, started_at, ended_at)          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NULL)",
+        params![
+            conversation_id,
+            vendor_str(binding.vendor),
+            mode_str(binding.mode),
+            binding.model,
+            binding.endpoint,
+            binding
+                .mcp
+                .as_ref()
+                .map(|mcp| serde_json::to_string(mcp).expect("mcp names are strings")),
+            binding.cols,
+            binding.rows,
+            at,
+        ],
+    )?;
+    db.execute(
+        "UPDATE conversation SET updated_at = ? WHERE id = ?",
+        params![at, conversation_id],
+    )?;
+    Ok(())
+}
+
+#[async_trait::async_trait]
+impl ConversationStore for SqliteConversationStore {
+    async fn create_conversation(&self, record: NewConversation) -> Result<(), ConversationError> {
+        self.with_db(move |db| {
+            db.execute(
+                "INSERT INTO conversation (id, project_id, title, cwd, created_at, updated_at) \
+                 VALUES (?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(id) DO UPDATE SET updated_at = excluded.updated_at",
+                params![
+                    record.id,
+                    record.project_id,
+                    record.title,
+                    record.cwd,
+                    record.at,
+                    record.at
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn get_conversation(
+        &self,
+        id: &str,
+    ) -> Result<Option<ConversationRecord>, ConversationError> {
+        let id = id.to_string();
+        self.with_db(move |db| {
+            let row = db
+                .query_row(
+                    "SELECT id, project_id, title, cwd, created_at, updated_at FROM conversation \
+                     WHERE id = ?",
+                    params![id],
+                    |row| {
+                        Ok(ConversationRecord {
+                            id: row.get(0)?,
+                            project_id: row.get(1)?,
+                            title: row.get(2)?,
+                            cwd: row.get(3)?,
+                            created_at: row.get(4)?,
+                            updated_at: row.get(5)?,
+                        })
+                    },
+                )
+                .optional()?;
+            Ok(row)
+        })
+        .await
+    }
+
+    async fn record_artifact(&self, artifact: ArtifactRecord) -> Result<(), ConversationError> {
+        self.with_db(move |db| {
+            // `(vendor, native_session_id)` is UNIQUE, so rediscovery of the same transcript
+            // updates rather than duplicating — the idempotency §2.2 asks the constraint to
+            // provide.
+            db.execute(
+                "INSERT INTO artifact (conversation_id, vendor, native_session_id, project_key, \
+                 subpath, machine_id, path, seq_from, seq_to, owned) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) \
+                 ON CONFLICT(vendor, native_session_id) DO UPDATE SET \
+                   conversation_id = excluded.conversation_id, path = excluded.path, \
+                   project_key = excluded.project_key, subpath = excluded.subpath, \
+                   machine_id = excluded.machine_id, \
+                   seq_from = excluded.seq_from, seq_to = excluded.seq_to, owned = excluded.owned",
+                params![
+                    artifact.conversation_id,
+                    vendor_str(artifact.vendor),
+                    artifact.native_session_id,
+                    artifact.project_key,
+                    artifact.subpath,
+                    artifact.machine_id,
+                    artifact.path,
+                    artifact.seq_from,
+                    artifact.seq_to,
+                    i64::from(artifact.owned),
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn artifacts_for(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<ArtifactRecord>, ConversationError> {
+        let conversation_id = conversation_id.to_string();
+        self.with_db(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT conversation_id, vendor, native_session_id, project_key, subpath, \
+                 machine_id, path, seq_from, seq_to, owned FROM artifact WHERE conversation_id = ?",
+            )?;
+            let rows = stmt.query_map(params![conversation_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, Option<i64>>(8)?,
+                    row.get::<_, i64>(9)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let row = row?;
+                out.push(ArtifactRecord {
+                    conversation_id: row.0,
+                    vendor: parse_vendor(&row.1)?,
+                    native_session_id: row.2,
+                    project_key: row.3,
+                    subpath: row.4,
+                    machine_id: row.5,
+                    path: row.6,
+                    seq_from: row.7,
+                    seq_to: row.8,
+                    owned: row.9 != 0,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn conversation_for_native_id(
+        &self,
+        native_session_id: &str,
+    ) -> Result<Option<String>, ConversationError> {
+        let native_session_id = native_session_id.to_string();
+        self.with_db(move |db| {
+            Ok(db
+                .query_row(
+                    "SELECT conversation_id FROM artifact WHERE native_session_id = ?",
+                    params![native_session_id],
+                    |row| row.get::<_, String>(0),
+                )
+                .optional()?)
+        })
+        .await
+    }
+
+    async fn open_binding(
+        &self,
+        conversation_id: &str,
+        binding: BindingSpec,
+        at: &str,
+    ) -> Result<(), ConversationError> {
+        let conversation_id = conversation_id.to_string();
+        let at = at.to_string();
+        self.with_db(move |db| {
+            // `BEGIN IMMEDIATE`, as the TypeScript writes, and **not** `rusqlite`'s
+            // `unchecked_transaction()` — that issues `BEGIN DEFERRED`, which takes its write lock
+            // at the first write, i.e. *after* the `UPDATE` has already decided which binding to
+            // end. Under concurrency that is how two writers both read "one live binding", both
+            // end it, and both insert — which the partial unique index would then reject as a
+            // confusing constraint failure instead of a clean serialisation.
+            db.execute_batch("BEGIN IMMEDIATE")?;
+            let outcome = open_binding_body(db, &conversation_id, &binding, &at);
+            if outcome.is_err() {
+                // Best effort: if the rollback also fails the connection is unusable anyway, and
+                // the original error is the one worth reporting.
+                let _ = db.execute_batch("ROLLBACK");
+                return outcome;
+            }
+            db.execute_batch("COMMIT")?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn close_binding(
+        &self,
+        conversation_id: &str,
+        at: &str,
+    ) -> Result<(), ConversationError> {
+        let conversation_id = conversation_id.to_string();
+        let at = at.to_string();
+        self.with_db(move |db| {
+            db.execute(
+                "UPDATE binding SET ended_at = ? WHERE conversation_id = ? AND ended_at IS NULL",
+                params![at, conversation_id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn live_binding(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<BindingSpec>, ConversationError> {
+        Ok(self
+            .binding_history(conversation_id)
+            .await?
+            .into_iter()
+            .find(|row| row.ended_at.is_none())
+            .map(|row| row.spec))
+    }
+
+    async fn binding_history(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Vec<BindingRecord>, ConversationError> {
+        let conversation_id = conversation_id.to_string();
+        self.with_db(move |db| {
+            // `ORDER BY started_at, rowid` — the timestamps are caller-supplied and two bindings
+            // opened in the same millisecond would otherwise come back in an arbitrary order,
+            // which is exactly the pair a rebind produces.
+            let mut stmt = db.prepare(
+                "SELECT conversation_id, vendor, mode, model, endpoint, mcp, term_cols, \
+                 term_rows, started_at, ended_at FROM binding WHERE conversation_id = ? \
+                 ORDER BY started_at, rowid",
+            )?;
+            let rows = stmt.query_map(params![conversation_id], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, Option<String>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
+                    row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<i64>>(6)?,
+                    row.get::<_, Option<i64>>(7)?,
+                    row.get::<_, String>(8)?,
+                    row.get::<_, Option<String>>(9)?,
+                ))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let row = row?;
+                out.push(BindingRecord {
+                    conversation_id: row.0,
+                    spec: BindingSpec {
+                        vendor: parse_vendor(&row.1)?,
+                        mode: parse_mode(&row.2)?,
+                        model: row.3,
+                        endpoint: row.4,
+                        mcp: row
+                            .5
+                            .as_deref()
+                            .map(serde_json::from_str::<Vec<String>>)
+                            .transpose()
+                            .map_err(|err| ConversationError::Unrecognised {
+                                field: "mcp",
+                                value: err.to_string(),
+                            })?,
+                        cols: row.6,
+                        rows: row.7,
+                    },
+                    started_at: row.8,
+                    ended_at: row.9,
+                });
+            }
+            Ok(out)
+        })
+        .await
+    }
+
+    async fn close(&self) -> Result<(), ConversationError> {
+        // Awaited, not ignored: closing while an open is in flight would leave the freshly created
+        // handle owned by nobody, and on Windows an unclosed handle makes the state directory
+        // undeletable — a leak that surfaces as an unrelated failure somewhere else. The async
+        // mutex is what serialises against a concurrent `open()`.
+        let taken = self.db.lock().await.take();
+        if let Some(db) = taken {
+            // Dropping the last `Arc` closes the connection. Any statement still running holds a
+            // clone, so this cannot pull the file out from under one.
+            drop(db);
+        }
+        Ok(())
+    }
+
+    fn as_live_sessions(&self) -> Option<&dyn LiveSessionStore> {
+        Some(self)
+    }
+}
+
+/// §2.2's `live_session`: the PTY-backed processes this daemon owns.
+#[async_trait::async_trait]
+impl LiveSessionStore for SqliteConversationStore {
+    async fn record_live_session(
+        &self,
+        record: LiveSessionRecord,
+    ) -> Result<(), ConversationError> {
+        self.with_db(move |db| {
+            db.execute(
+                "INSERT INTO live_session (native_session_id, pid, cwd, started_at) \
+                 VALUES (?, ?, ?, ?) \
+                 ON CONFLICT(native_session_id) DO UPDATE SET \
+                   pid = excluded.pid, cwd = excluded.cwd, started_at = excluded.started_at",
+                params![
+                    record.native_session_id,
+                    record.pid,
+                    record.cwd,
+                    record.started_at
+                ],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn clear_live_session(
+        &self,
+        native_session_id: &str,
+    ) -> Result<(), ConversationError> {
+        let native_session_id = native_session_id.to_string();
+        self.with_db(move |db| {
+            db.execute(
+                "DELETE FROM live_session WHERE native_session_id = ?",
+                params![native_session_id],
+            )?;
+            Ok(())
+        })
+        .await
+    }
+
+    async fn live_sessions(&self) -> Result<Vec<LiveSessionRecord>, ConversationError> {
+        self.with_db(move |db| {
+            let mut stmt = db.prepare(
+                "SELECT native_session_id, pid, cwd, started_at FROM live_session \
+                 ORDER BY started_at",
+            )?;
+            let rows = stmt.query_map([], |row| {
+                Ok(LiveSessionRecord {
+                    native_session_id: row.get(0)?,
+                    pid: row.get(1)?,
+                    cwd: row.get(2)?,
+                    started_at: row.get(3)?,
+                })
+            })?;
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
+        .await
+    }
+}
