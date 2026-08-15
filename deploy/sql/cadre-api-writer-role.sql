@@ -5,9 +5,18 @@
 -- `cadre-api` serve the recovery *read* routes; on its own, every write after a cutover fails
 -- with SQLSTATE 42501 -- authorised by the generation row and forbidden by Postgres.
 --
--- Apply as a Postgres superuser (or as the owner of the tables below, with CREATEROLE):
+-- Apply as a Postgres superuser, or as the owner of the tables below with CREATEROLE:
 --
 --     psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/sql/cadre-api-writer-role.sql
+--
+-- CREATEROLE is enough on every ordinary run. It is **not** enough to *correct* a
+-- `cadre_api_writer` that somebody left SUPERUSER, REPLICATION or BYPASSRLS: PostgreSQL reserves
+-- those three attributes to a superuser, measured on 17.10 -- a CREATEROLE owner gets
+-- `permission denied to alter role`. So the attribute reset below runs only when an attribute is
+-- actually wrong, and when one is, this file demands a superuser and says so rather than
+-- silently converging on a role that bypasses every privilege check granted here.
+-- (`cadre-api-reader-role.sql` has the same statement and an unconditional version of it; its
+-- header's claim about CREATEROLE is optimistic for the same reason.)
 --
 -- Idempotent and safe to re-run. **Re-run it after any `prisma migrate reset` and after any
 -- relay migration that recreates a table below** -- see "When to re-run".
@@ -130,12 +139,30 @@ BEGIN
 END
 $$;
 
--- Re-asserted unconditionally, not left to the CREATE above. Same finding as the reader file: a
+-- Re-asserted, not left to the CREATE above. Same finding as the reader file: a
 -- `cadre_api_writer` that already exists keeps whatever attributes it had, and one left
 -- SUPERUSER by a hurried incident or a restored dump bypasses every check below while
 -- `information_schema` still shows a tidy list.
-ALTER ROLE cadre_api_writer
-  NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT;
+--
+-- Issued only when something is actually wrong, which is what lets a CREATEROLE owner run this
+-- file at all: `ALTER ROLE ... NOSUPERUSER` is refused for anyone who is not a superuser, even
+-- when the role is *already* NOSUPERUSER and the statement would change nothing. Checking first
+-- means the common path needs no superuser and the one path that does gets Postgres's own
+-- `permission denied to alter role` -- which is the correct place to stop, because the
+-- alternative is a `cadre_api_writer` with SUPERUSER and a script that reported success.
+DO $$
+BEGIN
+  IF EXISTS (
+    SELECT 1 FROM pg_roles
+     WHERE rolname = 'cadre_api_writer'
+       AND (rolcanlogin OR rolsuper OR rolcreatedb OR rolcreaterole
+            OR rolreplication OR rolbypassrls OR NOT rolinherit)
+  ) THEN
+    ALTER ROLE cadre_api_writer
+      NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT;
+  END IF;
+END
+$$;
 
 -- Memberships are privileges too, and additive: one write-capable parent undoes this file's
 -- whole point of being narrow. This role is managed entirely here and holds none.
@@ -157,23 +184,27 @@ $$;
 
 -- Re-runnable means "converges", not "adds". Revoking first is what makes a *removal* from the
 -- list below take effect on the next run; without it, a table dropped from this file would keep
--- its grant forever and the file would stop describing reality. Both schemas, for the reason
--- the reader file gives: a schema-scoped REVOKE reaches nothing outside that schema.
-REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM cadre_api_writer;
-REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM cadre_api_writer;
-REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM cadre_api_writer;
-REVOKE ALL PRIVILEGES ON SCHEMA public FROM cadre_api_writer;
-
+-- its grant forever and the file would stop describing reality.
+--
+-- **Every schema, not the two this file grants in.** Raised in review, and the case is real: the
+-- footer says to re-run after changing CADRE_API_DB_SCHEMA, and a revoke scoped to the *new*
+-- schema name leaves every privilege granted under the old one standing, invisibly, forever.
+-- Since this role is created and owned entirely here and is granted nothing anywhere else, the
+-- converging move is to strip it everywhere first and then grant what this file names -- which
+-- also makes the run independent of what any previous run's settings were.
 DO $$
+DECLARE
+  target TEXT;
 BEGIN
-  EXECUTE format('REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA %I FROM cadre_api_writer',
-                 current_setting('cadre.api_schema'));
-  EXECUTE format('REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA %I FROM cadre_api_writer',
-                 current_setting('cadre.api_schema'));
-  EXECUTE format('REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA %I FROM cadre_api_writer',
-                 current_setting('cadre.api_schema'));
-  EXECUTE format('REVOKE ALL PRIVILEGES ON SCHEMA %I FROM cadre_api_writer',
-                 current_setting('cadre.api_schema'));
+  FOR target IN
+    SELECT nspname FROM pg_namespace
+     WHERE nspname NOT LIKE 'pg\_%' AND nspname <> 'information_schema'
+  LOOP
+    EXECUTE format('REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA %I FROM cadre_api_writer', target);
+    EXECUTE format('REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA %I FROM cadre_api_writer', target);
+    EXECUTE format('REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA %I FROM cadre_api_writer', target);
+    EXECUTE format('REVOKE ALL PRIVILEGES ON SCHEMA %I FROM cadre_api_writer', target);
+  END LOOP;
 END
 $$;
 
@@ -198,12 +229,18 @@ $$;
 -- must not depend on which of two group roles a login happens to hold.
 GRANT USAGE ON SCHEMA public TO cadre_api_writer;
 
--- `Session.SetUserRecoveryKey` writes `recoveryPublicKey` / `recoveryCodeWrap`.
+-- `Session.SetUserRecoveryKey` writes `recoveryPublicKey` / `recoveryCodeWrap`, and nothing else
+-- on this table -- so the grant names those two columns and not the table.
 --
--- UPDATE also covers `Session.HasRecoveryKey`, which reads `WHERE "id" = $1 FOR UPDATE` -- a row
--- lock requires UPDATE privilege, not SELECT, which is measured below on `writer_generation`.
--- No INSERT and no DELETE: `cadre-api` creates no accounts and deletes none.
-GRANT UPDATE ON TABLE public."User" TO cadre_api_writer;
+-- Column-level, raised in review, and it is worth more than tidiness: a table-level UPDATE would
+-- let `cadre-api` rewrite `email`, `passwordHash` and `isAdmin` on every account, which is an
+-- account-takeover surface for a service whose entire write path here is two opaque blobs.
+--
+-- It still covers `Session.HasRecoveryKey`, which reads `WHERE "id" = $1 FOR UPDATE`: a
+-- row-locking clause requires UPDATE on *at least one column*, not on the table, measured on
+-- PostgreSQL 17.10. No INSERT and no DELETE either: `cadre-api` creates no accounts and deletes
+-- none.
+GRANT UPDATE ("recoveryPublicKey", "recoveryCodeWrap") ON TABLE public."User" TO cadre_api_writer;
 
 -- `Session.UpsertUserRecoveryWrap`: INSERT ... ON CONFLICT DO UPDATE, which needs both verbs.
 -- No DELETE -- a wrap is replaced, never removed.
@@ -214,9 +251,10 @@ GRANT INSERT, UPDATE ON TABLE public."UserRecoveryWrap" TO cadre_api_writer;
 GRANT INSERT, DELETE ON TABLE public."RecoveryShare" TO cadre_api_writer;
 
 -- `Session.ProvisionOrgRecovery` / `ClearOrgRecovery` set `recoveryMode` and
--- `orgRecoveryPublicKey`. `Workspace` is not an identity table, but it is written by the same
--- two routes and in the same transaction, so it is here.
-GRANT UPDATE ON TABLE public."Workspace" TO cadre_api_writer;
+-- `orgRecoveryPublicKey`, and again only those. `Workspace` is not an identity table, but it is
+-- written by the same two routes in the same transaction, so it is here -- with `name`,
+-- `archiveEnabled` and `archiveRetentionDays` left out of reach.
+GRANT UPDATE ("recoveryMode", "orgRecoveryPublicKey") ON TABLE public."Workspace" TO cadre_api_writer;
 
 -- The org quorum, same delete-then-insert shape as the guardian one.
 GRANT INSERT, DELETE ON TABLE public."OrgRecoveryShare" TO cadre_api_writer;
@@ -230,25 +268,31 @@ GRANT INSERT, DELETE ON TABLE public."OrgRecoveryShare" TO cadre_api_writer;
 -- The generation row itself
 -- --------------------------------------------------------------------------------------------
 --
--- Both services need it, and both need **SELECT and UPDATE**, which is not what one would guess:
+-- Both services need SELECT, and -- this is the surprise -- both need some form of **UPDATE**,
+-- including the one that never writes the row:
 --
---   * `cadre-api` reads it with `SELECT ... FOR SHARE` in every write transaction and writes it
---     in `Store.Bump`;
---   * `cadre-relay` reads it with `SELECT ... FOR SHARE` in every write transaction and never
---     writes it.
+--   * `cadre-api` reads it with `SELECT ... FOR SHARE` in every write transaction and writes
+--     `generation`, `holder` and `updated_at` in `Store.Bump`;
+--   * `cadre-relay` reads it with `SELECT ... FOR SHARE` in every write transaction and writes
+--     nothing at all.
 --
--- UPDATE for the relay is not an oversight. **A row-locking clause requires UPDATE privilege**,
--- measured on PostgreSQL 17.10: with SELECT alone, `SELECT ... FOR SHARE` fails
--- `permission denied for table writer_generation`; SELECT + DELETE also fails; SELECT + UPDATE
--- succeeds. `FOR KEY SHARE` is refused on SELECT alone too, so there is no weaker lock that
--- would do.
+-- **A row-locking clause requires UPDATE privilege**, measured on PostgreSQL 17.10: with SELECT
+-- alone `SELECT ... FOR SHARE` fails `permission denied for table writer_generation`, SELECT +
+-- DELETE fails too, and `FOR KEY SHARE` is refused on SELECT alone as well -- there is no weaker
+-- lock that would do. A locking read is therefore impossible for a role that holds no UPDATE.
 --
--- State the consequence plainly rather than leave it implied: **privileges do not stop the relay
--- bumping its own generation.** They cannot, given the above. What the fence guarantees is the
--- property §10.1 actually asks for -- a writer that *has been* bumped away cannot commit -- and
--- that guarantee comes from the assertion being in the write's transaction, not from an ACL. The
--- relay's code issues no UPDATE against this table at all, which is checkable by reading
--- `packages/relay/src/writer-generation.ts`: the one statement it builds is a locking read.
+-- The relay's UPDATE is narrowed to `updated_at`, which is the whole point: UPDATE on *at least
+-- one column* is enough to take the lock (measured), so granting the one column nobody's
+-- correctness depends on buys the lock and nothing else. A relay holding this cannot bump itself
+-- -- `UPDATE ... SET generation = 99, holder = 'cadre-relay'` is refused with 42501, checked --
+-- so the ACL is a real second layer here rather than a formality it would have been under a
+-- table-level grant.
+--
+-- It is a *second* layer and not the mechanism. §10.1's guarantee -- a writer that has been
+-- bumped away cannot commit -- comes from the assertion living inside the write's transaction,
+-- and would hold even if this grant were wider. The relay's code issues no UPDATE against this
+-- table at all: `packages/relay/src/writer-generation.ts` builds one statement and it is a
+-- locking read.
 DO $$
 DECLARE
   api_schema TEXT := current_setting('cadre.api_schema');
@@ -262,7 +306,8 @@ BEGIN
   -- and inventing a `cadre_relay_*` group here would claim ownership of a role this file does
   -- not create.
   EXECUTE format('GRANT USAGE ON SCHEMA %I TO %I', api_schema, relay_role);
-  EXECUTE format('GRANT SELECT, UPDATE ON TABLE %I.writer_generation TO %I', api_schema, relay_role);
+  EXECUTE format('GRANT SELECT, UPDATE (updated_at) ON TABLE %I.writer_generation TO %I',
+                 api_schema, relay_role);
 END
 $$;
 
@@ -275,6 +320,15 @@ COMMIT;
 -- Not done here, because this file does not know the login role's name and must not invent one:
 --
 --     GRANT cadre_api_writer TO <the cadre-api login role>;
+--
+-- The *relay's* grants are direct, to the role named at the top of this file, and are the one
+-- thing here that does not converge on its own: changing `cadre.relay_role` grants the new role
+-- and leaves the old one holding the generation row. Raised in review. Revoking a role this file
+-- did not create is not something it will do unasked, so do it by hand when the relay's account
+-- changes:
+--
+--     REVOKE ALL ON <api schema>.writer_generation FROM <the old relay login role>;
+--     REVOKE USAGE ON SCHEMA <api schema> FROM <the old relay login role>;
 --
 -- Revoking it is the fastest available rollback of the write half, and it leaves the reads
 -- working:
@@ -304,8 +358,24 @@ COMMIT;
 --      WHERE grantee IN ('cadre_api_writer', 'cadre_api_reader')
 --      ORDER BY grantee, table_schema, table_name, privilege_type;
 --
--- Expect exactly: every `cadre_api_reader` row SELECT; `cadre_api_writer` holding UPDATE on
--- `User` and `Workspace`, INSERT+UPDATE on `UserRecoveryWrap`, INSERT+DELETE on `RecoveryShare`
--- and `OrgRecoveryShare`, and SELECT+UPDATE on `writer_generation`. Anything else means
--- something granted more than these two files do -- including a grant to `PUBLIC`, which both
--- files deliberately leave alone and which the reader file explains how to check.
+-- Expect exactly: every `cadre_api_reader` row SELECT; `cadre_api_writer` holding INSERT+UPDATE
+-- on `UserRecoveryWrap`, INSERT+DELETE on `RecoveryShare` and `OrgRecoveryShare`, and
+-- SELECT+UPDATE on `writer_generation`. `User` and `Workspace` appear here as UPDATE, but the
+-- privilege is *column-level*, which this view cannot show -- see the next query.
+--
+-- Column-level grants, including the relay's, which the query above does not cover at all:
+--
+--     SELECT grantee, table_schema, table_name, column_name, privilege_type
+--       FROM information_schema.column_privileges
+--      WHERE grantee NOT IN ('PUBLIC')
+--        AND table_name IN ('User', 'Workspace', 'writer_generation')
+--      ORDER BY grantee, table_name, column_name;
+--
+-- Expect `cadre_api_writer` on `User` limited to `recoveryPublicKey` / `recoveryCodeWrap`, on
+-- `Workspace` limited to `recoveryMode` / `orgRecoveryPublicKey`, and the relay's login role
+-- holding UPDATE on `writer_generation.updated_at` and on no other column of it. A relay role
+-- holding UPDATE on `generation` or `holder` can bump itself.
+--
+-- Anything else means something granted more than these two files do -- including a grant to
+-- `PUBLIC`, which both files deliberately leave alone and which the reader file explains how to
+-- check.
