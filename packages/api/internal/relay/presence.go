@@ -127,6 +127,7 @@ func (p *PresenceTracker) merged(sessionID string) []PresenceViewer {
 // because Apply returns the surviving state -- so a join is one Redis call, not the seven
 // `presence-redis.ts` makes.
 func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer) []PresenceViewer {
+	defer p.cluster.lockSubject(sessionKey(sessionID))()
 	p.mu.Lock()
 	session, ok := p.relayViewers[sessionID]
 	if !ok {
@@ -172,6 +173,7 @@ func (p *PresenceTracker) AddRelayViewer(sessionID string, viewer PresenceViewer
 // attachment another tab still holds -- reappears one process boundary out the moment the other tab
 // is on another node. See sharedStillWatching.
 func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) (viewers []PresenceViewer, stillWatching bool) {
+	defer p.cluster.lockSubject(sessionKey(sessionID))()
 	p.mu.Lock()
 	session := p.relayViewers[sessionID]
 	if entry, ok := session[userID]; ok {
@@ -196,6 +198,13 @@ func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) (viewers [
 	}
 	fields, ok := p.cluster.apply(sessionKey(sessionID), nil, deletes)
 	if !ok {
+		// This node's own answer, which during a Redis outage is single-node behaviour -- the same
+		// degradation every other shared call takes. The specific cost, because it is worth naming:
+		// if the same person is watching from another node this reports them gone, and the daemon
+		// retires their attachment, taking a turn away from someone still typing. The alternative
+		// is to report them present and leak an attachment on every departure for as long as Redis
+		// is down, which blocks the machine for everyone rather than for one person. Neither is
+		// good; this one is bounded by the outage and self-corrects on that user's next join.
 		return local, heldHere
 	}
 	return mergeSharedViewers(fields), sharedStillWatching(fields, userID)
@@ -207,6 +216,7 @@ func (p *PresenceTracker) RemoveRelayViewer(sessionID, userID string) (viewers [
 // uplink is the only node that received it, and `uplink.presence` replaces rather than adds, so
 // there is nothing to merge on the write side.
 func (p *PresenceTracker) SetLocalViewers(sessionID string, viewers []PresenceViewer) []PresenceViewer {
+	defer p.cluster.lockSubject(sessionKey(sessionID))()
 	p.mu.Lock()
 	if len(viewers) == 0 {
 		delete(p.localViewers, sessionID)
@@ -279,6 +289,7 @@ func (p *PresenceTracker) StillWatching(sessionID, userID string) bool {
 // got there first. The second node's write finds a set of two and says nothing, which is what
 // stops a client's online-user set from being told about the same arrival twice.
 func (p *PresenceTracker) AddOnline(userID string) bool {
+	defer p.cluster.lockSubject(onlineKey(userID))()
 	p.mu.Lock()
 	p.online[userID]++
 	first := p.online[userID] == 1
@@ -300,6 +311,7 @@ func (p *PresenceTracker) AddOnline(userID string) bool {
 // RemoveOnline drops one of a user's connections. Returns true on the transition that should be
 // announced: 1 -> 0 here, and 1 -> 0 across the cluster when one is configured.
 func (p *PresenceTracker) RemoveOnline(userID string) bool {
+	defer p.cluster.lockSubject(onlineKey(userID))()
 	p.mu.Lock()
 	current := p.online[userID]
 	if current <= 1 {
@@ -323,29 +335,53 @@ func (p *PresenceTracker) RemoveOnline(userID string) bool {
 	return len(fields) == 0
 }
 
-// sharedKeys lists the keys this node currently holds a field in, for the heartbeat to renew.
+// sharedState is everything this node believes it holds in the shared hashes, as the fields it
+// would write to assert it.
 //
-// Derived from the same maps the transitions are decided from, so a key this node holds cannot be
-// missing from the renewal set -- a second index would be a second place for the same fact to be
-// wrong, which is the argument Hub.connectionsByUser makes for deriving from the rooms.
-func (p *PresenceTracker) sharedKeys() []string {
+// # A statement of truth, not a renewal
+//
+// The heartbeat re-*writes* these rather than only refreshing their deadlines, and the difference
+// is what makes it self-healing. A refresh can only extend a field that exists, so a shared write
+// that failed -- Redis restarting, a network blip, a timeout at exactly the moment a node's first
+// uplink arrived -- would leave that node invisible in the shared set **forever**: the next
+// connection for the same subject is not a 0 -> 1 transition, so nothing retries, and the node
+// stays uncounted until every local connection for it has gone. Found by an independent review.
+//
+// Writing the full truth on every beat costs the same round trip and converges from any lost write,
+// any lost eviction, and any interleaving that slipped past lockSubject. `HSET` is idempotent, so
+// re-asserting a field that is already correct changes nothing but its deadline.
+//
+// Derived from the same maps the transitions are decided from, so a subject this node holds cannot
+// be missing from it -- a second index would be a second place for the same fact to be wrong, which
+// is the argument Hub.connectionsByUser makes for deriving from the rooms.
+func (p *PresenceTracker) sharedState() map[string]map[string]string {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	keys := make([]string, 0, len(p.online)+len(p.relayViewers)+len(p.localViewers))
+	node := p.node()
+	state := make(map[string]map[string]string, len(p.online)+len(p.relayViewers)+len(p.localViewers))
 	for userID := range p.online {
-		keys = append(keys, onlineKey(userID))
+		state[onlineKey(userID)] = map[string]string{nodeField(node): ""}
 	}
-	seen := make(map[string]struct{}, len(p.relayViewers)+len(p.localViewers))
-	for sessionID := range p.relayViewers {
-		seen[sessionID] = struct{}{}
+	for sessionID, viewers := range p.relayViewers {
+		fields := make(map[string]string, len(viewers))
+		for userID, entry := range viewers {
+			fields[relayViewerField(node, userID)] = entry.name
+		}
+		state[sessionKey(sessionID)] = fields
 	}
-	for sessionID := range p.localViewers {
-		seen[sessionID] = struct{}{}
+	for sessionID, snapshot := range p.localViewers {
+		encoded, err := json.Marshal(snapshot)
+		if err != nil {
+			continue
+		}
+		fields, ok := state[sessionKey(sessionID)]
+		if !ok {
+			fields = make(map[string]string, 1)
+			state[sessionKey(sessionID)] = fields
+		}
+		fields[localViewerField(node)] = string(encoded)
 	}
-	for sessionID := range seen {
-		keys = append(keys, sessionKey(sessionID))
-	}
-	return keys
+	return state
 }
 
 // sortViewers orders a merged list by user id.

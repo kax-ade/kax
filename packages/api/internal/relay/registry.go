@@ -71,6 +71,7 @@ func newMachineRegistry(cluster *Cluster) *machineRegistry {
 // Redis is touched only on this node's first uplink for the machine. The daemon reconnect that
 // overlaps two uplinks on one node is answered from the count under this mutex and costs nothing.
 func (m *machineRegistry) connect(machineID string) bool {
+	defer m.cluster.lockSubject(machineKey(machineID))()
 	m.mu.Lock()
 	m.uplinks[machineID]++
 	first := m.uplinks[machineID] == 1
@@ -105,6 +106,7 @@ func (m *machineRegistry) connect(machineID string) bool {
 // The local half still comes out of one lock acquisition, for the reason it always did: the set is
 // only safe to clear precisely when no uplink of this node's remains to have reported it.
 func (m *machineRegistry) disconnect(machineID string) (last bool, sessions []string) {
+	defer m.cluster.lockSubject(machineKey(machineID))()
 	m.mu.Lock()
 	current := m.uplinks[machineID]
 	if current > 1 {
@@ -135,14 +137,17 @@ func (m *machineRegistry) disconnect(machineID string) (last bool, sessions []st
 	return len(fields) == 0, sessions
 }
 
-// sharedKeys lists the machine keys this node holds a membership in, for the heartbeat to renew.
-func (m *machineRegistry) sharedKeys() []string {
-	ids := m.machinesWithUplinks()
-	keys := make([]string, 0, len(ids))
-	for _, machineID := range ids {
-		keys = append(keys, machineKey(machineID))
+// sharedState is the machine memberships this node holds, as the fields it would write to assert
+// them. See PresenceTracker.sharedState for why the heartbeat re-writes rather than refreshes.
+func (m *machineRegistry) sharedState() map[string]map[string]string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	node := m.cluster.NodeID()
+	state := make(map[string]map[string]string, len(m.uplinks))
+	for machineID := range m.uplinks {
+		state[machineKey(machineID)] = map[string]string{nodeField(node): ""}
 	}
-	return keys
+	return state
 }
 
 // machinesWithUplinks lists the machines this node currently holds at least one uplink for.

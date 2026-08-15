@@ -156,6 +156,17 @@ type FenceSweep struct {
 // enforce. Closing it on the strength of somebody else's lease would disconnect a working daemon
 // for a claim it never made.
 //
+// **This is asymmetric with the synchronous guard, and the asymmetry is real rather than an
+// oversight.** `fenceOtherUplinks` closes every other uplink in the room at the moment a claim
+// supersedes, lease or no lease, because at that instant it *knows* a newer writer has just taken
+// over. A periodic sweep knows no such thing: it sees a lease-less uplink and a row, and cannot
+// tell a pre-F1 daemon that connected after the claim -- which must be left alone -- from one that
+// connected before it, which should go. So a pre-F1 daemon on node A, superseded by a claim that
+// landed on node B, keeps its uplink. Closing that would need the fence row observed at *this*
+// connection's hello kept as a baseline, which is one more read on every hello for a case that
+// needs a pre-F1 daemon, a duplicated state dir and two nodes at once. Named rather than closed.
+// Found by an independent review.
+//
 // # Failing to read fails open
 //
 // The uplinks are left exactly as they are and the next tick retries, which is the visibility

@@ -198,6 +198,14 @@ type ClusterConfig struct {
 	Heartbeat time.Duration
 }
 
+// MinSharedTTL is the shortest TTL the shared hash will work with.
+//
+// The script's arithmetic is in milliseconds, so anything below one would round to zero and become
+// "delete the key you just wrote". A second is far below any sensible deployment value and far
+// above the rounding cliff; the tests that want a short TTL use hundreds of milliseconds and are
+// clamped up to this, which is why they sleep past it rather than assuming their exact number.
+const MinSharedTTL = time.Second
+
 // SharedTTL is how long a shared field survives without a heartbeat.
 //
 // Ninety seconds, the same number `presence-redis.ts` chose, and for the same reason: it has to be
@@ -206,9 +214,15 @@ type ClusterConfig struct {
 // enough to matter to a person looking at the UI.
 const SharedTTL = 90 * time.Second
 
-// DefaultClusterHeartbeat is how often a node renews everything it holds. A third of SharedTTL, so
-// two consecutive heartbeats may be lost without anything being evicted.
+// DefaultClusterHeartbeat is how often a node re-asserts everything it holds. A third of SharedTTL,
+// so two consecutive heartbeats may be lost without anything being evicted.
 const DefaultClusterHeartbeat = 30 * time.Second
+
+// assertPassBudget bounds one whole heartbeat pass, not one call within it. See Cluster.assert for
+// the failure it prevents. Two thirds of the TTL: long enough that an ordinary pass never hits it,
+// short enough that a pass which does is abandoned while there is still time for the next one to
+// renew something.
+const assertPassBudget = 2 * SharedTTL / 3
 
 // DefaultPublishQueueDepth bounds how many fan-out messages may be waiting for the publisher
 // goroutine.
@@ -251,6 +265,10 @@ type Cluster struct {
 	received  atomic.Uint64
 	failed    atomic.Uint64
 
+	// subjectStripes serialise one shared key's local transition against its shared write. See
+	// lockSubject.
+	subjectStripes [subjectStripeCount]sync.Mutex
+
 	closeOnce sync.Once
 	done      chan struct{}
 }
@@ -271,9 +289,24 @@ func NewCluster(config ClusterConfig) *Cluster {
 	if beat <= 0 {
 		beat = DefaultClusterHeartbeat
 	}
-	nodeID := strings.TrimSpace(config.NodeID)
-	if nodeID == "" {
+	// Sanitised, not merely trimmed. The id is written into shared-hash field names and compared
+	// against the ones the script reads back, so it must round-trip through fieldSeparator -- see
+	// RedisCluster.NodeID, which applies the same function to the same value.
+	nodeID := sanitiseNodeID(strings.TrimSpace(config.NodeID))
+	if config.NodeID == "" {
 		nodeID = NewNodeID()
+	}
+	// The node id is written into shared-hash fields by the SharedHash and compared against the
+	// publisher of every fan-out message by the Bus, so a Cluster and its handles must agree about
+	// it. Nothing in the type system enforces that -- Bus and SharedHash are interfaces, and adding
+	// an id to either would put a cluster concern into a transport -- so it is checked against the
+	// one implementation that has one, loudly, rather than left to be discovered as "events arrive
+	// twice and machines go offline for no reason". Found by an independent review.
+	if named, ok := config.Shared.(interface{ NodeID() string }); ok && named.NodeID() != nodeID {
+		logger.Error("relay: the cluster and its shared-state handle disagree about this node's id; "+
+			"this node will not recognise its own fields to renew them, and will deliver its own "+
+			"published events back to itself. Build both from one value",
+			"cluster", nodeID, "shared", named.NodeID())
 	}
 	return &Cluster{
 		nodeID: nodeID, bus: config.Bus, shared: config.Shared, log: logger,
@@ -422,6 +455,39 @@ func (c *Cluster) Status() (ClusterStatus, bool) {
 	}, true
 }
 
+// subjectStripeCount is how many locks serialise a subject's local transition against its shared
+// write. A power of two well above the number of transitions in flight at once on one node, for the
+// reason announceStripeCount is.
+const subjectStripeCount = 128
+
+// lockSubject serialises everything that happens to one shared key **on this node**, and returns the
+// unlock.
+//
+// # The race this closes, which an independent review found
+//
+// Every transition below is "mutate a counter under a Go mutex, release it, then tell Redis". Those
+// are two steps, and for one subject they can interleave in the wrong order: a departure decrements
+// to zero, releases the mutex, and is descheduled; an arrival increments to one and HSETs this
+// node's field; the departure then wakes and HDELs it. The node now holds a live connection and is
+// absent from the shared set, so another node reads the subject as gone -- a machine reported
+// offline while its uplink is up, or a viewer dropped from the list while they are watching.
+//
+// Serialising per *subject* rather than per tracker is what makes it safe to hold this across the
+// Redis round trip. Two different sessions, or two different users, never wait for each other; only
+// the operations that would have raced do. The tracker's own mutex is still never held across I/O,
+// and the lock order is always stripe -> tracker mutex, so there is no cycle.
+//
+// A nil Cluster returns a no-op: with no shared state there is no second step to order, and a
+// single-node relay pays nothing for this.
+func (c *Cluster) lockSubject(key string) func() {
+	if !c.hasShared() {
+		return func() {}
+	}
+	stripe := &c.subjectStripes[stripeOf(key)%subjectStripeCount]
+	stripe.Lock()
+	return stripe.Unlock
+}
+
 // apply is the nil-safe, deadline-bounded wrapper around SharedHash.Apply.
 //
 // Returns ok=false when there is no shared state or the call failed, and every caller reads that as
@@ -445,24 +511,44 @@ func (c *Cluster) apply(key string, sets map[string]string, deletes []string) ([
 	return fields, true
 }
 
-// touch renews this node's fields in each key, so nothing this process holds is evicted while it is
-// alive. One round trip per key, every heartbeat; see Cluster.Heartbeat.
-func (c *Cluster) touch(ctx context.Context, keys []string) {
+// assert re-writes everything this node holds, one key at a time, and renews it in the same call.
+//
+// # Bounded as a whole, not only per call
+//
+// One round trip per key, and a *pass* budget over all of them. Without the pass budget a node
+// holding many keys against a Redis that is answering slowly can spend far longer than the TTL on a
+// single beat -- a thousand keys each taking the full sharedTimeout is most of an hour -- so the
+// fields at the end of the pass expire while the pass that would have renewed them is still on the
+// fields at the start. An independent review found that; the budget turns it into a truncated pass
+// that says so, and the next beat starts again from a map whose iteration order Go randomises, so
+// no subject is systematically last.
+func (c *Cluster) assert(ctx context.Context, state map[string]map[string]string) {
 	if !c.hasShared() {
 		return
 	}
-	for _, key := range keys {
+	deadline := time.Now().Add(assertPassBudget)
+	asserted := 0
+	for key, fields := range state {
 		if ctx.Err() != nil {
 			return
 		}
+		if time.Now().After(deadline) {
+			c.log.Warn("relay: the shared-presence heartbeat ran out of time before it had "+
+				"re-asserted everything this node holds; some of it may be treated as gone by other "+
+				"nodes until a later beat reaches it",
+				"node", c.nodeID, "asserted", asserted, "held", len(state), "budget", assertPassBudget)
+			return
+		}
 		callCtx, cancel := context.WithTimeout(ctx, sharedTimeout)
-		_, err := c.shared.Apply(callCtx, key, nil, nil)
+		_, err := c.shared.Apply(callCtx, key, fields, nil)
 		cancel()
 		if err != nil && ctx.Err() == nil {
-			c.log.Warn("relay: could not renew a shared presence key; if this keeps failing for "+
+			c.log.Warn("relay: could not re-assert a shared presence key; if this keeps failing for "+
 				"longer than the TTL, other nodes will treat what this node holds as gone",
 				"node", c.nodeID, "key", key, "ttl", SharedTTL, "error", err)
+			continue
 		}
+		asserted++
 	}
 }
 
@@ -486,14 +572,31 @@ func (c *Cluster) touch(ctx context.Context, keys []string) {
 //     for up to SharedTTL other nodes report unverified viewers that a dead daemon connection
 //     reported. Bounded, self-correcting, and strictly better than the alternative before this
 //     change, which was reporting nothing at all.
-//  4. **Fan-out is best-effort and its failure is only visible in aggregate.** A dropped message is
+//  4. **Expiry reclaims state but announces nothing.** When a node dies its fields lapse and the
+//     next node to touch that key removes them, so the shared state becomes right. No
+//     `registry.machine.offline` or `registry.user.offline` is emitted for it, because nothing
+//     *watches* for an expiry: a surviving node has no reason to look at a key for a machine it
+//     never held, and finding one would mean scanning a key space this relay deliberately never
+//     scans. A client therefore keeps showing a crashed node's machine online until its next REST
+//     snapshot. Named by an independent review; the honest fix is a REST snapshot that reads the
+//     shared set, which belongs with the REST surface rather than here.
+//  5. **A failed departure degrades to this node's own answer.** Every shared call falls back to
+//     local state, and for a *departure* that means a node whose Redis is unreachable announces
+//     `offline` and sends `viewer.left` on its own last connection, even though another node may
+//     still hold one. It is the same degradation as everywhere else in this file -- a node that
+//     cannot reach Redis behaves as a single-node relay -- and it is the direction that
+//     self-corrects: a wrong `offline` is fixed by the next event or snapshot, while a swallowed
+//     one leaves a ghost for the life of the process. The specific cost is that a person watching
+//     from another node can have their turn released by their own departing tab during an outage.
+//  6. **Fan-out is best-effort and its failure is only visible in aggregate.** A dropped message is
 //     counted (ClusterStatus.Dropped / .Failed) and sampled into the log, and nothing tells you
 //     *which* event was lost. That is inherent to the choice; the mitigation is that no decision
 //     rides on it.
-//  5. **The heartbeat is one round trip per key.** A node holding a thousand sessions issues a
-//     thousand small calls every 30 seconds. It is a pipeline away from being one, and it has not
-//     been measured under that load.
-//  6. **Two nodes' clocks decide expiry together.** Each Apply passes its own `now`, so a node with
+//  7. **The heartbeat is one round trip per key.** A node holding a thousand sessions issues a
+//     thousand small calls every 30 seconds. assertPassBudget stops a slow pass from outliving the
+//     TTL it is meant to defend, and a truncated pass says so in the log -- but the real answer is
+//     a pipeline, and this has not been measured under that load.
+//  8. **Two nodes' clocks decide expiry together.** Each Apply passes its own `now`, so a node with
 //     a badly skewed clock can evict a live node's field early or renew its own late. NTP-level
 //     skew is far inside SharedTTL; minutes of skew is not, and would show as machines flapping
 //     offline.
