@@ -626,4 +626,69 @@ describe("loadRelayConfig", () => {
       ).toContain("CADRE_API_OUTBOX_CONSUMER");
     });
   });
+
+  /**
+   * The identity writer generation (architecture §10.1). Unlike every other optional block, this
+   * one has no dormant state: there is no environment that turns the fence off, because a fence
+   * an operator can forget to arm is not a fence.
+   */
+  describe("the identity writer generation", () => {
+    it("claims the state migration 00001 seeds when nothing is configured", () => {
+      expect(load(baseEnv()).identityWriter).toEqual({ schema: "api", generation: 1 });
+    });
+
+    it("reads the schema from the same variable cadre-api reads", () => {
+      // One value, two services: a schema name that could drift between them would point the
+      // relay's assertion at a table nobody writes, which looks exactly like absence.
+      expect(load(baseEnv({ CADRE_API_DB_SCHEMA: "cadre_api" })).identityWriter.schema).toBe("cadre_api");
+    });
+
+    it("falls back to the outbox schema a deployment already told it about", () => {
+      const env = baseEnv({
+        CADRE_API_OUTBOX_SCHEMA: "cadre_api",
+        CADRE_API_JWKS_URL: "https://api.example/jwks",
+        CADRE_API_ISSUER: "cadre-api",
+        RELAY_ACCEPT_HS256: "false",
+      });
+      expect(load(env).identityWriter.schema).toBe("cadre_api");
+    });
+
+    it("prefers the explicit schema over the outbox one", () => {
+      const env = baseEnv({
+        CADRE_API_DB_SCHEMA: "explicit",
+        CADRE_API_OUTBOX_SCHEMA: "cadre_api",
+        CADRE_API_JWKS_URL: "https://api.example/jwks",
+        CADRE_API_ISSUER: "cadre-api",
+        RELAY_ACCEPT_HS256: "false",
+      });
+      expect(load(env).identityWriter.schema).toBe("explicit");
+    });
+
+    it("refuses a schema name it could not interpolate safely", () => {
+      for (const schema of ['api"; DROP SCHEMA public; --', "API", "1api", "a".repeat(64)]) {
+        expect(problems(baseEnv({ CADRE_API_DB_SCHEMA: schema })).join("\n"), schema).toContain(
+          "CADRE_API_DB_SCHEMA",
+        );
+      }
+    });
+
+    it('refuses "public", where the assertion would find nothing and look installed', () => {
+      expect(problems(baseEnv({ CADRE_API_DB_SCHEMA: "public" })).join("\n")).toContain(
+        'CADRE_API_DB_SCHEMA must not be "public"',
+      );
+    });
+
+    it("takes the claimed generation from the environment, for a deployment past a handoff", () => {
+      expect(load(baseEnv({ CADRE_RELAY_IDENTITY_WRITER_GENERATION: "3" })).identityWriter.generation).toBe(3);
+    });
+
+    it("refuses a generation that is not a positive integer", () => {
+      for (const value of ["0", "-1", "1.5", "two"]) {
+        expect(
+          problems(baseEnv({ CADRE_RELAY_IDENTITY_WRITER_GENERATION: value })).join("\n"),
+          value,
+        ).toContain("CADRE_RELAY_IDENTITY_WRITER_GENERATION");
+      }
+    });
+  });
 });

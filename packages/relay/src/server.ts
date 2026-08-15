@@ -18,6 +18,7 @@ import { ConsoleEmailTransport, SmtpEmailTransport, type EmailTransport } from "
 import { PrismaRelayStore } from "./store-prisma.js";
 import { S3ArchiveStorage } from "./archive/s3.js";
 import { sweepExpiredArchives, sweepUnconfirmedChunks } from "./archive/gc.js";
+import { locateWriterGeneration, misconfiguredSchemaProblem } from "./writer-generation.js";
 
 // One env read for the whole process (issue #4): every variable is validated here, and
 // a relay whose configured mode is missing a value it needs refuses to start instead of
@@ -36,7 +37,28 @@ try {
 
 const PORT = config.port;
 const prisma = new PrismaClient();
-const store = new PrismaRelayStore(prisma);
+// The writer generation (§10.1) is not optional and has no dormant mode: every identity write
+// asserts it, and a deployment with no `api` schema takes the assertion's absent branch and
+// behaves exactly as it always did. See writer-generation.ts.
+const store = new PrismaRelayStore(prisma, config.identityWriter);
+{
+  // The misconfiguration check belongs here and not on the write path: a schema name matching
+  // nothing looks exactly like "cadre-api was never introduced", and the cheapest place to tell
+  // those apart is once, at boot, in front of an operator.
+  const location = await locateWriterGeneration(prisma, config.identityWriter.schema);
+  const problem = misconfiguredSchemaProblem(location, config.identityWriter.schema);
+  if (problem !== null) {
+    console.error(`[relay] ${problem}`);
+    process.exit(1);
+  }
+  console.log(
+    location.configured
+      ? `[relay] identity writer generation: asserting ${config.identityWriter.schema}.writer_generation, ` +
+        `claiming generation ${config.identityWriter.generation} as cadre-relay`
+      : "[relay] identity writer generation: no writer_generation table in this database, so the " +
+        "assertion is a no-op and identity writes behave as they always have",
+  );
+}
 let archive: S3ArchiveStorage | undefined;
 if (config.archive) {
   archive = new S3ArchiveStorage({
