@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"sort"
 	"testing"
 	"time"
@@ -76,12 +77,30 @@ func TestMigrateBringsAnEmptyDatabaseToHead(t *testing.T) {
 	}
 }
 
-// The fence for the whole design.
+// The fence for the schema separation, scoped to the migrations it is a property of.
 //
-// If goose ever creates an object in `public`, Prisma's drift detection sees it and the
-// `prisma migrate dev` at deploy/README.md:640 offers to reset the database. That is the
-// failure this entire schema-separation approach exists to prevent, so it is asserted
-// directly rather than inferred from the migrations being written correctly.
+// If a migration written with *unqualified* DDL creates an object in `public`, Prisma's drift
+// detection sees it and the `prisma migrate dev` at deploy/README.md:640 offers to reset the
+// database. That is the failure the schema-separation approach exists to prevent, so it is
+// asserted directly rather than inferred from the migrations being written correctly.
+//
+// # Why this stops at version 2
+//
+// 00001 and 00002 name every object unqualified and rely on the pool's `search_path` to land
+// them in the owned schema; a forgotten qualification is exactly the accident this catches.
+// 00003 is the deliberate opposite -- the takeover of `public` from Prisma, qualifying every
+// identifier as `public."Name"` -- so it lands 23 tables, 57 indexes and `pgcrypto` here on
+// purpose.
+//
+// Running the fence over the whole set would therefore need an allow-list of everything 00003
+// creates. That list would have to be maintained in step with the migration, and would be green
+// in the one case that matters: the migration and the list drifting together. Scoping to the
+// migrations that can leak keeps the original property with nothing to maintain, and 00003's
+// contents are checked where they belong -- against the committed Prisma reference, in
+// dbtest/baseline_test.go.
+//
+// The complementary half, that no migration *removes* anything from public, still applies to
+// the whole set and lives in TestMigrateRemovesNothingFromPublic below.
 //
 // # Before and after, not "public is empty"
 //
@@ -92,7 +111,7 @@ func TestMigrateBringsAnEmptyDatabaseToHead(t *testing.T) {
 // -- 26 tables, their indexes, and `pgcrypto`'s 30-odd routines -- and the emptiness form fails
 // on objects goose never touched. Snapshotting first and diffing keeps the property under both
 // modes and states it more exactly besides: *goose* created nothing here, whoever else did.
-func TestMigrateCreatesNothingInPublic(t *testing.T) {
+func TestUnqualifiedMigrationsCreateNothingInPublic(t *testing.T) {
 	database, _ := openTestDB(t, "migrate_public_clean")
 	ctx := testContext(t)
 
@@ -131,8 +150,9 @@ func TestMigrateCreatesNothingInPublic(t *testing.T) {
 		before[i] = countObjectsInPublic(t, database, ctx, probe.what, probe.query)
 	}
 
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate: %v", err)
+	// Up to 00002 only -- the migrations that name objects unqualified. See the doc comment.
+	if err := database.migrate(ctx, lastUnqualifiedMigration); err != nil {
+		t.Fatalf("migrate to %d: %v", lastUnqualifiedMigration, err)
 	}
 
 	for i, probe := range probes {
@@ -166,6 +186,69 @@ func TestMigrateCreatesNothingInPublic(t *testing.T) {
 			t.Errorf("migrations removed %s from public: %v\n"+
 				"`public` is the relay's schema. A cadre-api migration that drops something in it "+
 				"is not drift, it is data loss in another service's tables.", probe.what, removed)
+		}
+	}
+}
+
+// lastUnqualifiedMigration is the newest migration that names its objects unqualified and so
+// depends on `search_path` to land them in the owned schema. 00003 qualifies everything as
+// `public."Name"` deliberately. Raise this when a new unqualified migration is added -- and if a
+// new migration writes to public on purpose, it belongs above this line, not below it.
+const lastUnqualifiedMigration int64 = 2
+
+// The other half of the fence, which does apply to every migration.
+//
+// `public` was the relay's schema and is becoming this service's, and through the whole
+// transition a cadre-api migration that *drops* something there is not drift -- it is data loss
+// in tables another process is still writing. The "created nothing" half above cannot see this:
+// a migration that dropped `public."User"` would leave it perfectly green.
+//
+// Kept separate from the creation fence rather than folded in, because their scopes now differ:
+// creation is checked up to 00002, removal across the whole set.
+func TestMigrateRemovesNothingFromPublic(t *testing.T) {
+	database, dsn := openTestDB(t, "migrate_public_keeps")
+	ctx := testContext(t)
+
+	// Give public something to lose. Without this the test passes on an empty schema no matter
+	// what the migrations do, which is the shape of a test that has never failed.
+	seeded, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("opening a seeding connection: %v", err)
+	}
+	defer func() { _ = seeded.Close() }()
+	if _, err := seeded.ExecContext(ctx,
+		`CREATE TABLE public.canary (id text PRIMARY KEY)`); err != nil {
+		t.Fatalf("seeding public.canary: %v", err)
+	}
+
+	probes := []struct{ what, query string }{
+		{"relations of any kind", `
+			SELECT c.relname || ' (relkind=' || c.relkind::text || ')'
+			FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+			WHERE n.nspname = 'public'`},
+	}
+	before := make([]map[string]int, len(probes))
+	for i, probe := range probes {
+		before[i] = countObjectsInPublic(t, database, ctx, probe.what, probe.query)
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	for i, probe := range probes {
+		after := countObjectsInPublic(t, database, ctx, probe.what, probe.query)
+		var removed []string
+		for name, count := range before[i] {
+			for n := after[name]; n < count; n++ {
+				removed = append(removed, name)
+			}
+		}
+		if len(removed) > 0 {
+			sort.Strings(removed)
+			t.Errorf("migrations removed %s from public: %v\n"+
+				"A cadre-api migration that drops something in public is not drift, it is data "+
+				"loss in tables another service may still be writing.", probe.what, removed)
 		}
 	}
 }
