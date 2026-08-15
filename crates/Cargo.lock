@@ -372,6 +372,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "cadre-forwarder"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "base64",
+ "cadre-archive",
+ "cadre-crypto",
+ "cadre-daemon",
+ "cadre-protocol",
+ "cadre-relay-client",
+ "cadre-transport",
+ "cadre-webrtc",
+ "chrono",
+ "ed25519-dalek",
+ "futures",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.20",
+ "tokio",
+ "tokio-tungstenite",
+]
+
+[[package]]
 name = "cadre-fs"
 version = "0.0.0"
 dependencies = [
