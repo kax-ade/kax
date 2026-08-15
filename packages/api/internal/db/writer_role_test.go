@@ -26,8 +26,10 @@ Three of those claims are load-bearing and are asserted here rather than believe
 
  1. **The permitted statements are permitted.** A role that refused everything would pass every
     rejection test and break the service after the cutover.
- 2. **Nothing else is.** The grants are column-level on `User` and `Workspace`, so a service whose
-    whole write surface is four opaque blobs cannot rewrite `email`, `passwordHash` or `isAdmin`.
+ 2. **Nothing else is.** Every grant on a relay table is column-level, so a service that may
+    stamp `Device."revokedAt"` cannot rewrite `Device."publicKey"`, one that may insert an
+    account cannot later flip its `isAdmin`, and one that may revoke a refresh token cannot
+    extend its `expiresAt`. Each of those is a route's whole write surface stated as an ACL.
  3. **The relay can lock the generation row and cannot bump it.** This is the surprising one and
     the reason the file is shaped the way it is: a row-locking clause requires UPDATE privilege,
     so `SELECT ... FOR SHARE` is impossible for a role holding only SELECT -- and granting UPDATE
@@ -115,6 +117,9 @@ func applyWriterRole(t *testing.T, name string) *writerRoleFixture {
 	dsn := dbtest.FreshDatabase(t, name)
 	dbtest.CreateIdentityTables(t, dsn)
 	dbtest.CreateRecoveryTables(t, dsn)
+	// `Machine` lives here: `POST /auth/verify` resolves a public key that is not a device's
+	// against it, so the reader role grants SELECT on it and this fixture has to have it.
+	dbtest.CreateRelayTables(t, dsn)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
 	t.Cleanup(cancel)
@@ -257,6 +262,62 @@ func TestTheWriterRolePermitsEveryWriteTheRecoveryPathIssues(t *testing.T) {
 	}
 }
 
+// Every statement `internal/accounts`'s write path issues -- the account half of the identity
+// group, which moved in a later slice than the recovery half.
+//
+// Separate from the recovery test above rather than folded into it, because the two are granted
+// by different paragraphs of the script for different routes: a failure here names the account
+// routes and a failure there names the recovery ones.
+func TestTheWriterRolePermitsEveryWriteTheAccountPathIssues(t *testing.T) {
+	fixture := applyWriterRole(t, "writer_role_accounts")
+	conn := fixture.open(t, fixture.writerDSN)
+	ctx := fixture.ctx
+
+	// `WHERE false` on the INSERTs so the privilege is what is under test and no fixture row is
+	// needed; the UPDATEs match nothing for the same reason.
+	for _, statement := range []string{
+		// accounts.Session.CreateUser -- POST /auth/register.
+		`INSERT INTO public."User" ("id","email","passwordHash","displayName","isAdmin","emailVerifiedAt")
+		 SELECT 'i','e','h','d',false,NULL WHERE false`,
+		// accounts.Session.CreateDevice -- POST /auth/devices. RETURNING exercises the reader
+		// role's SELECT in the same statement, which is how the two group roles are used.
+		`INSERT INTO public."Device" ("id","userId","publicKey","kind","name")
+		 SELECT 'i','u','p','desktop','n' WHERE false
+		 RETURNING "id","userId","publicKey","kind","name","createdAt","lastSeenAt","revokedAt"`,
+		// accounts.Session.RevokeDevice -- DELETE /auth/devices/:id.
+		`UPDATE public."Device" SET "revokedAt" = now() WHERE "id" = 'nobody'`,
+		// accounts.Session.CreateRefreshToken -- POST /auth/login and /auth/refresh.
+		`INSERT INTO public."RefreshToken" ("tokenHash","userId","deviceId","expiresAt")
+		 SELECT 'h','u',NULL,now() WHERE false`,
+		// accounts.Session.RevokeRefreshTokenOnce -- POST /auth/refresh and /auth/logout.
+		`UPDATE public."RefreshToken" SET "revokedAt" = now()
+		  WHERE "tokenHash" = 'nobody' AND "revokedAt" IS NULL`,
+	} {
+		if _, err := conn.ExecContext(ctx, statement); err != nil {
+			t.Errorf("the writer role cannot issue a statement the account write path issues:\n"+
+				"  %s\n  %v\n  Add the grant to deploy/sql/cadre-api-writer-role.sql.", statement, err)
+		}
+	}
+
+	// The two row locks the account routes take. Each needs UPDATE on at least one column of its
+	// table, which is what the `revokedAt` grants buy beyond the revocation itself -- and without
+	// them rotation is not single-use and device enrolment races the unique index.
+	for _, locking := range []string{
+		`SELECT "id" FROM public."Device" WHERE "id" = 'nobody' FOR UPDATE`,
+		`SELECT "userId" FROM public."RefreshToken" WHERE "tokenHash" = 'nobody' FOR UPDATE`,
+	} {
+		tx, err := conn.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatalf("begin: %v", err)
+		}
+		if _, err := tx.ExecContext(ctx, locking); err != nil {
+			t.Errorf("the writer role cannot take a row lock the account path needs:\n  %s\n  %v",
+				locking, err)
+		}
+		_ = tx.Rollback()
+	}
+}
+
 // The other direction, and the one a grant of `INSERT, UPDATE, DELETE ON ALL TABLES` would fail.
 func TestTheWriterRoleCannotWriteAnythingElse(t *testing.T) {
 	fixture := applyWriterRole(t, "writer_role_refuses")
@@ -266,24 +327,40 @@ func TestTheWriterRoleCannotWriteAnythingElse(t *testing.T) {
 	for statement, why := range map[string]string{
 		// Column-level grants on `User`: the recovery blobs and nothing else. A table-level
 		// UPDATE here would be an account-takeover surface.
-		`UPDATE public."User" SET "email" = 'attacker@example.com'`:              "email is not part of the recovery write path",
-		`UPDATE public."User" SET "passwordHash" = 'x'`:                          "a password is not recovery material",
-		`UPDATE public."User" SET "isAdmin" = true`:                              "privilege escalation through a recovery route",
-		`INSERT INTO public."User" ("id","displayName") VALUES ('x','x')`:        "cadre-api creates no accounts",
-		`DELETE FROM public."User"`:                                              "cadre-api deletes no accounts",
+		`UPDATE public."User" SET "email" = 'attacker@example.com'`: "email is not part of the recovery write path",
+		`UPDATE public."User" SET "passwordHash" = 'x'`:             "a password is not recovery material",
+		`UPDATE public."User" SET "isAdmin" = true`:                 "privilege escalation through a recovery route",
+		// `POST /auth/register` creates accounts now, so the INSERT case is no longer "no
+		// accounts" -- it is "not these columns". `recoveryPublicKey` is the one that matters:
+		// an account inserted with recovery material already set is an account whose recovery
+		// key was chosen by whoever created it.
+		`INSERT INTO public."User" ("id","displayName","recoveryPublicKey") VALUES ('x','x','k')`: "registration does not set recovery material",
+		`DELETE FROM public."User"`: "cadre-api deletes no accounts",
 		// Same shape on `Workspace`.
-		`UPDATE public."Workspace" SET "name" = 'renamed'`:                       "renaming a workspace is not a recovery write",
-		`UPDATE public."Workspace" SET "archiveEnabled" = false`:                 "archive settings are a different route on a different service",
-		// Identity tables in the group that `cadre-api` has no code for. Deliberately not
-		// granted ahead of the code -- see the file.
-		`INSERT INTO public."Device" ("id","userId","publicKey","kind","name") VALUES ('d','u','p','desktop','n')`: "cadre-api enrols no devices",
-		`DELETE FROM public."RefreshToken"`:                                      "cadre-api issues and revokes no tokens",
+		`UPDATE public."Workspace" SET "name" = 'renamed'`:       "renaming a workspace is not a recovery write",
+		`UPDATE public."Workspace" SET "archiveEnabled" = false`: "archive settings are a different route on a different service",
+		// The account grants are column-level too, and these are the columns whose absence is the
+		// point: a route that may stamp `revokedAt` must not be able to rewrite the credential
+		// the row exists to carry.
+		`UPDATE public."Device" SET "publicKey" = 'attacker-key'`:     "revoking a device is not permission to rewrite its key",
+		`UPDATE public."Device" SET "userId" = 'somebody-else'`:       "revoking a device is not permission to move it between accounts",
+		`UPDATE public."Device" SET "name" = 'renamed'`:               "cadre-api serves no device-rename route",
+		`DELETE FROM public."Device"`:                                 "a revoked device's row is retained, not removed",
+		`UPDATE public."RefreshToken" SET "expiresAt" = now()`:        "rotation must not be able to extend a token's life",
+		`UPDATE public."RefreshToken" SET "userId" = 'somebody-else'`: "rotation must not be able to move a token between accounts",
+		`DELETE FROM public."RefreshToken"`:                           "revocation is a stamp, not a removal; the row is the replay evidence",
+		// `Machine` is the newest table the *reader* role names -- `POST /auth/verify` resolves a
+		// machine's public key through it -- and is the current best case for "a table this
+		// service reads and must not write", since a grant widened to follow the reader file is
+		// exactly how a read-only lookup becomes a machine-enrolment surface.
+		`UPDATE public."Machine" SET "publicKey" = 'attacker-key'`:                                      "resolving a machine is not permission to re-key one",
+		`INSERT INTO public."Machine" ("id","publicKey","name","ownerUserId") VALUES ('m','p','n','u')`: "cadre-api enrols no machines",
 		// A table `cadre-api` genuinely reads -- `WorkspaceMember` is the whole of the org
 		// routes' authorization gate -- and must still not write. This is the case a grant of
 		// "INSERT, UPDATE, DELETE ON ALL TABLES" would open, since the reader file already has
 		// to name this table.
-		`UPDATE public."WorkspaceMember" SET "role" = 'owner'`:                   "reading a role is not permission to award one",
-		`DELETE FROM public."WorkspaceMember"`:                                   "reading a membership is not permission to end one",
+		`UPDATE public."WorkspaceMember" SET "role" = 'owner'`: "reading a role is not permission to award one",
+		`DELETE FROM public."WorkspaceMember"`:                 "reading a membership is not permission to end one",
 	} {
 		insufficientPrivilege(t, conn, ctx, statement, why)
 	}
@@ -320,10 +397,10 @@ func TestTheRelayCanLockTheGenerationRowAndCannotBumpIt(t *testing.T) {
 	// And the thing that grant must not buy. A relay that can raise its own generation, or hand
 	// the group to itself after a cutover, is a fence with a handle on the inside.
 	for statement, why := range map[string]string{
-		`UPDATE api.writer_generation SET generation = 99`:            "the relay could fence cadre-api out",
-		`UPDATE api.writer_generation SET holder = 'cadre-relay'`:     "the relay could hand itself the tables back",
-		`DELETE FROM api.writer_generation`:                           "an absent row must not be something a writer can arrange",
-		`INSERT INTO api.writer_generation VALUES ('x', 1, 'x')`:      "table groups are not the relay's to create",
+		`UPDATE api.writer_generation SET generation = 99`:        "the relay could fence cadre-api out",
+		`UPDATE api.writer_generation SET holder = 'cadre-relay'`: "the relay could hand itself the tables back",
+		`DELETE FROM api.writer_generation`:                       "an absent row must not be something a writer can arrange",
+		`INSERT INTO api.writer_generation VALUES ('x', 1, 'x')`:  "table groups are not the relay's to create",
 	} {
 		insufficientPrivilege(t, conn, ctx, statement, why)
 	}

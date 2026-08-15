@@ -157,6 +157,16 @@ GRANT SELECT ON TABLE
   public."RefreshToken"
 TO cadre_api_reader;
 
+-- `POST /auth/verify` resolves a signed challenge to a principal, and a public key that is not a
+-- device's may still be a *machine's* -- that second lookup is the whole of how a machine
+-- authenticates. Without this grant the route answers 401 to every uplink, which is an outage
+-- that looks like a credential problem on every machine at once.
+--
+-- SELECT on the table and no more: `Machine` is not in the `identity` table group and does not
+-- flip with it, so `cadre-api` reading it is a read across a boundary the relay still owns
+-- entirely.
+GRANT SELECT ON TABLE public."Machine" TO cadre_api_reader;
+
 -- Personal recovery (internal/recovery): the wraps and the guardian shares. `User` above also
 -- carries `recoveryPublicKey` / `recoveryCodeWrap`.
 GRANT SELECT ON TABLE
