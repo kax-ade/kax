@@ -8,6 +8,12 @@
 // the REST surface) is deliberately absent; internal/relay's package doc lists it and says what
 // a caller asking for it gets.
 //
+// Off the connection path it also enforces §4.3's revocation, in the two halves that need each
+// other: the verifier refuses a token below the principal's floor, and a watcher over
+// `cadre-api`'s lifecycle outbox drops the sockets a bump invalidated. See openDatabases for
+// where each half's data comes from and internal/relay/revocation.go for why the floor is read
+// rather than accumulated.
+//
 // A separate binary from cadre-api, in the same Go module. internal/relay's package doc
 // explains why the module is shared: Go's internal rule keys on the import path, so a module of
 // its own could not import internal/auth without either duplicating the token verifier or
@@ -16,6 +22,7 @@ package main
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"log"
 	"log/slog"
@@ -28,6 +35,7 @@ import (
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/relay"
 )
 
@@ -64,30 +72,33 @@ func run(logger *log.Logger) error {
 	if err != nil {
 		return err
 	}
+
+	databases, err := openDatabases(cfg)
+	if err != nil {
+		return err
+	}
+	defer databases.close()
+
 	verifier, err := auth.NewVerifier(auth.VerifierConfig{
 		Keys:            keys,
 		Issuer:          cfg.Issuer,
 		UserAudience:    cfg.UserAudience,
 		MachineAudience: cfg.MachineAudience,
-		// No epoch floor. §4.3's floor lives in `api.authorization_epoch`, which this process
-		// does not own and does not read in this slice, so a revoked principal keeps its access
-		// here until the token expires. Named rather than defaulted silently: this is the single
-		// most important thing missing from this binary's security posture, and the TypeScript
-		// relay -- which does consume the outbox -- remains the enforcement point.
-		Floor: nil,
+		// §4.3's revocation floor, read straight from `api.authorization_epoch` -- the same
+		// table `cadre-api` stamps `aze` from when it mints a token, so the two services cannot
+		// disagree about what is revoked and there is no consumer lag between them.
+		//
+		// Nil only when there is no database at all to read it from, which is reachable only
+		// with a fixture store. The startup line below says which of the two is live, because a
+		// relay enforcing no revocation must not look like a relay enforcing it.
+		Floor: databases.floor,
 	})
 	if err != nil {
 		return err
 	}
 
-	store, describeStore, closeStore, err := openStore(cfg)
-	if err != nil {
-		return err
-	}
-	defer closeStore()
-
 	server, err := relay.NewServer(relay.Config{
-		Store:    store,
+		Store:    databases.store,
 		Verifier: verifier,
 		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	})
@@ -115,12 +126,40 @@ func run(logger *log.Logger) error {
 
 	// Everything on this line is public: the address, the pinned `iss`, and the audiences that
 	// appear in every token. Not here: the DSN, which carries a password and is described by
-	// `describeStore` without naming a host or a user.
-	logger.Printf("listening on %s path=%s (iss=%q aud=%q/%q store=%s)",
-		listener.Addr(), relay.Path, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, describeStore)
+	// `describe` without naming a host or a user.
+	logger.Printf("listening on %s path=%s (iss=%q aud=%q/%q store=%s floor=%s)",
+		listener.Addr(), relay.Path, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
+		databases.describeStore, databases.describeFloor)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// The watcher is primed before anything is served, which is what lets it start at the head
+	// of the outbox rather than replaying it: an event that settled before this point cannot
+	// describe a socket this process holds, because it held none. See
+	// relay.RevocationWatcher.Prime.
+	if databases.epoch != nil {
+		watcher, err := relay.NewRevocationWatcher(relay.RevocationConfig{
+			Server: server,
+			Store:  databases.lifecycle,
+			Reader: databases.epoch,
+			Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		})
+		if err != nil {
+			return err
+		}
+		primeCtx, cancel := context.WithTimeout(ctx, startupBudget)
+		err = watcher.Prime(primeCtx)
+		cancel()
+		if err != nil {
+			// Fatal, unlike a poll failure at runtime. A relay that cannot reach the outbox at
+			// boot has also not proved it can read the floor, and the floor is what refuses a
+			// revoked token -- so this is "the database is unreachable" rather than "the stream
+			// is late", and a deploy should fail on it instead of coming up half-armed.
+			return err
+		}
+		go watcher.Run(ctx)
+	}
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.Serve(listener) }()
@@ -148,30 +187,84 @@ func run(logger *log.Logger) error {
 	}
 }
 
-// openStore builds the lattice's store and returns a description safe to log.
+// databases is everything this binary reads: the authorization lattice, and `cadre-api`'s
+// schema behind §4.3's floor and the lifecycle outbox.
+type databases struct {
+	store relay.Store
+	// floor is nil when there is no database to read `authorization_epoch` from, which means no
+	// revocation is enforced. Reachable only with a fixture store.
+	floor     auth.EpochFloor
+	lifecycle *lifecycle.Store
+	// epoch is the read-only handle the floor and the watcher share, nil alongside floor.
+	epoch *sql.DB
+
+	describeStore string
+	describeFloor string
+	closers       []func()
+}
+
+func (d *databases) close() {
+	for _, closer := range d.closers {
+		closer()
+	}
+}
+
+// openDatabases resolves both, and returns descriptions safe to log.
 //
-// The two stores are not interchangeable in seriousness and the log line says which is live:
-// a relay accidentally started against a fixture would authorize against a file, and the only
-// symptom would be verdicts that look plausible.
-func openStore(cfg *relay.ServiceConfig) (store relay.Store, describe string, closeStore func(), err error) {
+// The alternatives are not interchangeable in seriousness and the log line says which is live:
+// a relay accidentally started against a fixture would authorize against a file, and a relay
+// started with no floor would accept a revoked principal's token for the rest of its TTL. Both
+// symptoms are verdicts that look plausible, so neither may be silent.
+func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
+	defer cancel()
+
+	resolved := &databases{lifecycle: lifecycle.NewStore(cfg.Schema)}
+
+	// One pool when the lattice and the floor are the same database, which is the production
+	// shape today. Two only when they have genuinely been split.
+	var latticeDB *db.DB
 	if cfg.FixturePath != "" {
 		fixture, err := relay.LoadFixtureStore(cfg.FixturePath)
 		if err != nil {
-			return nil, "", nil, err
+			return nil, err
 		}
-		return fixture, "FIXTURE (" + cfg.FixturePath + ") - not for production", func() {}, nil
+		resolved.store = fixture
+		resolved.describeStore = "FIXTURE (" + cfg.FixturePath + ") - not for production"
+	} else {
+		// The schema is named because internal/db requires one and refuses `public`. What this
+		// process uses is the *Reader*, whose sessions run `default_transaction_read_only=on` --
+		// see relay.PostgresStore for the two layers that keep this service off the relay's
+		// writer generation (§10.1).
+		database, err := db.Open(ctx, db.Config{URL: cfg.DatabaseURL, Schema: cfg.Schema})
+		if err != nil {
+			return nil, err
+		}
+		resolved.closers = append(resolved.closers, func() { _ = database.Close() })
+		latticeDB = database
+		resolved.store = relay.NewPostgresStore(database.Reader)
+		resolved.describeStore = "postgres (read-only)"
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
-	defer cancel()
-	// The `api` schema is named because internal/db requires one and refuses `public`; nothing
-	// in this binary reads or writes it. What this process actually uses is the *Reader*, whose
-	// sessions run `default_transaction_read_only=on` -- see relay.PostgresStore for the two
-	// layers that keep this service off the relay's writer generation (§10.1).
-	database, err := db.Open(ctx, db.Config{URL: cfg.DatabaseURL, Schema: "api"})
-	if err != nil {
-		return nil, "", nil, err
+	switch {
+	case cfg.EpochURL == "":
+		// No database at all. LoadConfig defaults EpochURL to DATABASE_URL, so this is only
+		// reachable with a fixture store and no override -- i.e. a test relay.
+		resolved.describeFloor = "NONE - revocation is not enforced"
+	case latticeDB != nil && cfg.EpochURL == cfg.DatabaseURL:
+		resolved.epoch = latticeDB.Reader
+		resolved.describeFloor = cfg.Schema + ".authorization_epoch (read-only, shared pool)"
+	default:
+		database, err := db.Open(ctx, db.Config{URL: cfg.EpochURL, Schema: cfg.Schema})
+		if err != nil {
+			return nil, err
+		}
+		resolved.closers = append(resolved.closers, func() { _ = database.Close() })
+		resolved.epoch = database.Reader
+		resolved.describeFloor = cfg.Schema + ".authorization_epoch (read-only, own pool)"
 	}
-	return relay.NewPostgresStore(database.Reader), "postgres (read-only)",
-		func() { _ = database.Close() }, nil
+	if resolved.epoch != nil {
+		resolved.floor = auth.NewLifecycleFloor(resolved.lifecycle, resolved.epoch)
+	}
+	return resolved, nil
 }
