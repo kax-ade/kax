@@ -104,6 +104,21 @@ pub enum ClientError {
     /// The handshake was refused or failed.
     #[error("websocket connection error")]
     Connect(#[source] tokio_tungstenite::tungstenite::Error),
+    /// The peer's certificate was refused, or the URL could not be reached with the TLS this build
+    /// has.
+    ///
+    /// Separate from [`Self::Connect`] on purpose: a certificate this client will not accept is
+    /// **not** a transient network fault, and a caller that retried it on the same schedule as a
+    /// dropped connection would present a misconfiguration as an outage. It also carries the
+    /// reason, because "the daemon is not running" and "the daemon's certificate is signed by a CA
+    /// this process does not trust" are the same `websocket connection error` otherwise.
+    #[error("TLS to {url} was refused: {detail}")]
+    Tls {
+        /// The URL that was dialled.
+        url: String,
+        /// The certificate/trust/proxy failure, as rustls or this crate's policy described it.
+        detail: String,
+    },
 }
 
 /// Options for [`TransportClient`].
@@ -174,6 +189,22 @@ enum Outgoing {
 struct Inner {
     url: String,
     connect_timeout: Duration,
+    /// How a `wss://` peer's certificate is verified. Unused for a `ws://` URL, which is still the
+    /// overwhelming majority of this client's traffic (the loopback daemon link).
+    tls: crate::tls::TlsPolicy,
+    /// The resolved trust decision, computed at most once.
+    ///
+    /// Resolving reads the platform trust store, which is milliseconds and a pile of syscalls;
+    /// doing it per dial would put that on every reconnect. Caching the `Err` too is deliberate: a
+    /// policy that cannot produce anchors is a configuration problem, and re-reading the store on
+    /// each attempt to get the same answer just makes the failure slower. The cost, stated because
+    /// it is real: a root added to the machine's store after this client was built is not picked
+    /// up until a new client is built. Rebuilding the `TransportClient` is the refresh.
+    ///
+    /// The whole [`crate::tls::TrustDecision`] is kept rather than just the connector, because its
+    /// `refusal_note` is what turns a later "UnknownIssuer" into a sentence that says whether this
+    /// process ever managed to read the machine's trust store.
+    trust: std::sync::OnceLock<Result<crate::tls::TrustDecision, crate::tls::TlsError>>,
     conn: Mutex<Conn>,
     events: Arc<HandlerSet<EventHandler>>,
     binaries: Arc<HandlerSet<BinaryHandler>>,
@@ -218,12 +249,33 @@ pub struct TransportClient {
 
 impl TransportClient {
     /// Build a client for `url`. Nothing is dialled until [`Self::connect`].
+    ///
+    /// A `wss://` URL is verified against the machine's trust store
+    /// ([`crate::tls::TlsPolicy::default`]). Use [`Self::with_tls`] to say otherwise.
     #[must_use]
     pub fn new(url: impl Into<String>, options: TransportClientOptions) -> Self {
+        Self::with_tls(url, options, crate::tls::TlsPolicy::default())
+    }
+
+    /// Build a client with an explicit TLS trust policy.
+    ///
+    /// A separate constructor rather than a field on [`TransportClientOptions`] for a boring
+    /// reason worth writing down: that struct is `Copy` and is built with struct literals at
+    /// several call sites in this workspace, so adding a `Vec`-carrying field to it would be a
+    /// breaking change to every one of them for a setting almost none of them has an opinion
+    /// about. The loopback link is `ws://` and never consults this.
+    #[must_use]
+    pub fn with_tls(
+        url: impl Into<String>,
+        options: TransportClientOptions,
+        tls: crate::tls::TlsPolicy,
+    ) -> Self {
         Self {
             inner: Arc::new(Inner {
                 url: url.into(),
                 connect_timeout: Duration::from_millis(options.connect_timeout_ms),
+                tls,
+                trust: std::sync::OnceLock::new(),
                 conn: Mutex::new(Conn::Idle),
                 events: Arc::new(HandlerSet::new()),
                 binaries: Arc::new(HandlerSet::new()),
@@ -247,6 +299,10 @@ impl TransportClient {
     /// without a deadline the caller would wait with no way to report why.
     ///
     /// [`ClientError::Connect`] for a refused or failed handshake.
+    ///
+    /// [`ClientError::Tls`] for a URL this build cannot reach at all (a non-WebSocket scheme, a
+    /// configured proxy) or a `wss://` peer whose certificate is not trusted. Never a silent
+    /// downgrade to plaintext; see [`crate::tls`].
     pub fn connect(&self) -> impl std::future::Future<Output = Result<(), ClientError>> + Send + '_ {
         // Claimed at call time, with the state change, so a `send` or a second `connect` racing
         // this line is ordered against it rather than around it.
@@ -337,15 +393,66 @@ impl std::fmt::Debug for TransportClient {
 }
 
 impl Inner {
+    /// The connector for this client's URL, and the note to attach to a later TLS failure.
+    ///
+    /// `(None, None)` means plaintext: a `ws://` URL needs no TLS configuration and must not pay
+    /// for reading the trust store. `tokio-tungstenite` would treat `Connector::Rustls` on a
+    /// `ws://` URL as `Mode::Plain` anyway, but resolving it would still hit the platform store on
+    /// every loopback connect — which is the whole of this client's normal traffic.
+    fn connector(
+        &self,
+    ) -> Result<(Option<tokio_tungstenite::Connector>, Option<String>), crate::tls::TlsError> {
+        if !self.url.to_ascii_lowercase().starts_with("wss://") {
+            return Ok((None, None));
+        }
+        let decision = self.trust.get_or_init(|| self.tls.resolve()).clone()?;
+        Ok((Some(decision.connector()), decision.refusal_note()))
+    }
+
     async fn finish_connect(inner: Arc<Self>, generation: u64) -> Result<(), ClientError> {
         let url = inner.url.clone();
-        let attempt = tokio::time::timeout(inner.connect_timeout, tokio_tungstenite::connect_async(&url));
+        // Refuse before dialling. A scheme this client cannot speak, or a proxy it would silently
+        // bypass, is a configuration answer rather than a network one — and dialling first would
+        // report it as `websocket connection error`, which names nothing. See `crate::tls`.
+        let (connector, tls_note) = match crate::tls::refuse_unreachable_url(&url)
+            .and_then(|()| inner.connector())
+        {
+            Ok(resolved) => resolved,
+            Err(err) => {
+                inner.fail_connect(generation);
+                let detail = err.to_string();
+                inner.announce_close(
+                    generation,
+                    &TransportCloseInfo { code: None, reason: Some(detail.clone()) },
+                );
+                return Err(ClientError::Tls { url, detail });
+            }
+        };
+        let attempt = tokio::time::timeout(
+            inner.connect_timeout,
+            tokio_tungstenite::connect_async_tls_with_config(&url, None, false, connector),
+        );
         let socket = match attempt.await {
             Ok(Ok((socket, _response))) => socket,
             Ok(Err(err)) => {
                 // The `error` event path. Nothing will carry the held commands now; keeping them
                 // would replay a dead session's work onto whatever socket comes next.
                 inner.fail_connect(generation);
+                // A refused certificate is reported as itself. Folding it into
+                // `websocket connection error` would leave an operator with a message that fits an
+                // absent daemon equally well, when the two need opposite fixes.
+                if let Some(refusal) = crate::tls::certificate_refusal(&err) {
+                    // The note says *which* trust store was consulted. Without it "UnknownIssuer"
+                    // is equally consistent with "this relay's CA is private" and "this process
+                    // could not read your corporate root", which need opposite fixes.
+                    let detail = tls_note
+                        .map_or_else(|| refusal.clone(), |note| format!("{refusal} — {note}"));
+                    inner.announce_close(
+                        generation,
+                        &TransportCloseInfo { code: None, reason: Some(detail.clone()) },
+                    );
+                    return Err(ClientError::Tls { url, detail });
+                }
                 inner.announce_close(generation, &TransportCloseInfo {
                     code: None,
                     reason: Some("websocket connection error".to_owned()),

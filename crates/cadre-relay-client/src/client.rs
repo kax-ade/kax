@@ -165,8 +165,16 @@ impl Default for ReconnectPolicy {
 /// How to reach a relay, and how to behave once there.
 #[derive(Clone, Debug)]
 pub struct RelayClientOptions {
-    /// `ws://host:port`. [`PATH`] is appended unless the URL already ends with it.
+    /// `ws://host:port` or `wss://host`. [`PATH`] is appended unless the URL already ends with it.
+    ///
+    /// A production relay is `wss://`. There is no automatic upgrade and no automatic downgrade:
+    /// the scheme written here is the scheme dialled, and anything else is refused by name.
     pub url: String,
+    /// How a `wss://` relay's certificate is verified. Defaults to the machine's trust store; see
+    /// [`cadre_transport::tls`] for the backend, the fallback and the one escape hatch.
+    ///
+    /// Ignored for a `ws://` URL, which is what the live fence in `tests/live_relay.rs` uses.
+    pub tls: cadre_transport::TlsPolicy,
     /// Redial policy.
     pub reconnect: ReconnectPolicy,
     /// How long to wait for `ready` after sending `hello`. Defaults to the relay's own
@@ -183,10 +191,23 @@ impl RelayClientOptions {
     pub fn new(url: impl Into<String>) -> Self {
         Self {
             url: url.into(),
+            tls: cadre_transport::TlsPolicy::default(),
             reconnect: ReconnectPolicy::default(),
             handshake_timeout: crate::envelope::HANDSHAKE_TIMEOUT,
             ack_timeout: Duration::from_secs(10),
         }
+    }
+
+    /// Replace the TLS trust policy.
+    ///
+    /// The reason to reach for this is a development relay with a self-signed certificate, and the
+    /// way to do it is [`cadre_transport::TlsPolicy::trusting_additional_root_pem`] — which adds
+    /// an anchor and leaves verification on. There is no way to turn verification off; read that
+    /// method's documentation for what trusting an extra root costs.
+    #[must_use]
+    pub fn with_tls(mut self, tls: cadre_transport::TlsPolicy) -> Self {
+        self.tls = tls;
+        self
     }
 }
 
@@ -220,6 +241,17 @@ pub enum CloseCause {
     Transport(String),
     /// The [`TokenSource`] could not produce a credential.
     TokenUnavailable(String),
+    /// TLS could not be established: the relay's certificate was refused, the URL is one this
+    /// build cannot reach (a non-WebSocket scheme, a configured proxy it cannot use), or no trust
+    /// anchors could be assembled. Carries the reason.
+    ///
+    /// **Terminal**, unlike [`Self::Transport`], and that distinction is the whole reason it is a
+    /// separate variant. A certificate this client will not accept gives the same answer on every
+    /// redial, so a client that folded it into `Transport` would back off to 30 seconds and
+    /// re-refuse forever — presenting a misconfiguration as an outage, with the cause buried in a
+    /// string nobody classified. `cadre_transport::tls::certificate_refusal` is what recognises
+    /// it, by downcasting to `rustls::Error` rather than by matching message text.
+    TlsRefused(String),
 }
 
 impl CloseCause {
@@ -231,7 +263,8 @@ impl CloseCause {
             | Self::Protocol(_)
             | Self::Revoked
             | Self::Fenced
-            | Self::ProtocolMismatch => true,
+            | Self::ProtocolMismatch
+            | Self::TlsRefused(_) => true,
             Self::Unauthorized => !policy.retry_unauthorized,
             // A 1009 is the *peer's* verdict on a message this client sent, so redialling is
             // right: the connection is unusable, the client is not. `send_frame` refuses
@@ -343,10 +376,15 @@ pub enum ConnectError {
     /// disconnect would.
     #[error("relay connect failed: {0:?}")]
     Refused(CloseCause),
-    /// `wss://` is not compiled in. See this crate's manifest: no TLS backend is linked, and
-    /// refusing is better than a silent downgrade.
-    #[error("wss:// is not supported by this build: no TLS backend is linked")]
-    TlsNotSupported,
+    /// The URL cannot be reached by this build at all, or its TLS configuration cannot be
+    /// satisfied, and nothing was dialled.
+    ///
+    /// This variant replaces the old `TlsNotSupported`, which existed because no TLS backend was
+    /// linked and refusing `wss://` outright beat downgrading it in silence. TLS is linked now;
+    /// the *property* that variant protected is kept — a URL this client cannot honour fails with
+    /// a message naming the cause, rather than being quietly connected some other way.
+    #[error("{0}")]
+    Unreachable(#[from] cadre_transport::TlsError),
 }
 
 /// A relay connection.
@@ -394,17 +432,47 @@ impl RelayClient {
     /// it classifies 4426 ([`CloseCause::ProtocolMismatch`]) so that the day the seam grows one,
     /// a client built today reports it correctly instead of as an unexplained drop.
     ///
+    /// # `wss://`, and what is still refused
+    ///
+    /// `wss://` is dialled with the connector [`RelayClientOptions::tls`] resolves to, and the
+    /// relay's certificate is verified against the machine's trust store. Nothing downgrades: a
+    /// `wss://` URL whose certificate does not verify fails, it does not retry as plaintext.
+    ///
+    /// Refused before anything is dialled, each with a message naming the cause:
+    ///
+    /// - a scheme that is not `ws://` or `wss://` — `https://relay.example` is the mistake people
+    ///   make, and it now says "did you mean wss://" instead of `UnsupportedUrlScheme`;
+    /// - a host that must be reached through an `HTTPS_PROXY`/`ALL_PROXY`. `tokio-tungstenite`
+    ///   has no proxy support and dials the origin directly, so honouring the variable is not an
+    ///   option and ignoring it is the same silent-downgrade shape this method used to refuse
+    ///   `wss://` to avoid. Loopback and `NO_PROXY` are exempt;
+    /// - a trust configuration that produces no anchors.
+    ///
     /// # Errors
     ///
-    /// [`ConnectError::TlsNotSupported`] for a `wss://` URL, and [`ConnectError::Refused`] for
-    /// everything else, carrying the same [`CloseCause`] a later disconnect would.
+    /// [`ConnectError::Unreachable`] for the refusals above, and [`ConnectError::Refused`] for
+    /// everything that got as far as a socket, carrying the same [`CloseCause`] a later
+    /// disconnect would — including [`CloseCause::TlsRefused`] for a certificate.
     pub async fn connect<T: TokenSource>(
         options: RelayClientOptions,
         tokens: T,
     ) -> Result<(Self, Principal, RelayEvents), ConnectError> {
-        if options.url.starts_with("wss://") {
-            return Err(ConnectError::TlsNotSupported);
-        }
+        cadre_transport::refuse_unreachable_url(&options.url)?;
+        // Resolved once, here, rather than per dial. The redial loop below can run for hours, and
+        // re-reading the platform trust store on every attempt would put a pile of syscalls on the
+        // reconnect path to reach the same answer. Resolving eagerly also means a policy that
+        // cannot produce anchors is reported by `connect` — the call that asks "may I talk to this
+        // relay at all" — instead of surfacing as an unexplained failure on the third retry.
+        let (connector, tls_note) = if options.url.to_ascii_lowercase().starts_with("wss://") {
+            let decision = options.tls.resolve()?;
+            // The note travels with the connector so that a later "UnknownIssuer" can say *which*
+            // trust store answered. Without it that message is equally consistent with "this
+            // relay's CA is private" and "this process never managed to read your corporate root",
+            // and those need opposite fixes.
+            (Some(decision.connector()), decision.refusal_note())
+        } else {
+            (None, None)
+        };
         let (commands_tx, commands_rx) = mpsc::unbounded_channel();
         let (shutdown_tx, shutdown_rx) = mpsc::channel(1);
         let (events_tx, events_rx) = mpsc::unbounded_channel();
@@ -412,6 +480,8 @@ impl RelayClient {
 
         let mut driver = Driver {
             endpoint: endpoint(&options.url),
+            connector,
+            tls_note,
             options,
             tokens: Arc::new(tokens),
             commands: commands_rx,
@@ -609,6 +679,12 @@ struct PendingRoom {
 
 struct Driver<T: TokenSource> {
     endpoint: String,
+    /// The TLS connector for a `wss://` endpoint, resolved once in [`RelayClient::connect`].
+    /// `None` for `ws://`, where `tokio-tungstenite` needs none.
+    connector: Option<tokio_tungstenite::Connector>,
+    /// Where the anchors came from, when that is worth saying in a refusal. See
+    /// `cadre_transport::tls::TrustDecision::refusal_note`.
+    tls_note: Option<String>,
     options: RelayClientOptions,
     tokens: Arc<T>,
     commands: mpsc::UnboundedReceiver<Command>,
@@ -737,12 +813,31 @@ impl<T: TokenSource> Driver<T> {
         };
         let socket = match tokio::time::timeout(
             budget,
-            tokio_tungstenite::connect_async(&self.endpoint),
+            tokio_tungstenite::connect_async_tls_with_config(
+                &self.endpoint,
+                None,
+                false,
+                self.connector.clone(),
+            ),
         )
         .await
         {
             Ok(Ok((socket, _response))) => socket,
-            Ok(Err(err)) => return Err(CloseCause::Transport(err.to_string())),
+            // A refused certificate is classified as itself, and therefore as **terminal**. Left
+            // as `Transport` it would be retried on the reconnect schedule forever: the same
+            // certificate, the same verdict, once every 30 seconds, reported to the caller as a
+            // flapping network rather than as a relay this client will not talk to.
+            Ok(Err(err)) => {
+                return Err(cadre_transport::certificate_refusal(&err).map_or_else(
+                    || CloseCause::Transport(err.to_string()),
+                    |refusal| {
+                        CloseCause::TlsRefused(self.tls_note.as_ref().map_or_else(
+                            || refusal.clone(),
+                            |note| format!("{refusal} - {note}"),
+                        ))
+                    },
+                ))
+            }
             Err(_elapsed) => {
                 return Err(CloseCause::Transport(format!(
                     "the relay did not complete the upgrade within {budget:?}"
@@ -1251,6 +1346,12 @@ mod tests {
         assert!(CloseCause::Fenced.is_terminal(&default));
         assert!(CloseCause::ProtocolMismatch.is_terminal(&default));
         assert!(CloseCause::Unauthorized.is_terminal(&default));
+        // The one added with TLS. A certificate this client refuses gives the same verdict on
+        // every redial, so retrying it is a 30-second loop that reports a misconfiguration as an
+        // outage — which is exactly what would happen if it were classified as `Transport`, one
+        // line above.
+        assert!(CloseCause::TlsRefused("UnknownIssuer".into()).is_terminal(&default));
+        assert!(!CloseCause::Transport("UnknownIssuer".into()).is_terminal(&default));
 
         let minting = ReconnectPolicy { retry_unauthorized: true, ..default };
         assert!(!CloseCause::Unauthorized.is_terminal(&minting));
