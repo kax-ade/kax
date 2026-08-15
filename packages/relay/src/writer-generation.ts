@@ -73,6 +73,17 @@
  * self-explaining, and `deploy/sql/cadre-api-writer-role.sql` grants what is needed. The
  * ordering is: **grant, then deploy this relay, then bump**.
  *
+ * What is needed is `USAGE` on the schema and **`SELECT` *and* `UPDATE`** on
+ * `writer_generation` — also measured, and also not what one would guess. A row-locking clause
+ * requires UPDATE privilege: with SELECT alone `SELECT ... FOR SHARE` fails
+ * `permission denied`, SELECT + DELETE fails too, and `FOR KEY SHARE` is no weaker.
+ *
+ * State the consequence rather than leave it implied: **privileges cannot stop the relay
+ * bumping its own generation.** They cannot, given the above. The property §10.1 asks for is
+ * that a writer which *has been* bumped away cannot commit, and that comes from the assertion
+ * living in the write's transaction, not from an ACL. The one statement this module builds is a
+ * locking read; it issues no UPDATE against that table anywhere.
+ *
  * # What the relay claims
  *
  * A generation and a holder, exactly as `recovery.NewWriter` does on the Go side, and for the
@@ -172,9 +183,10 @@ export class WriterGenerationUnreadable extends Error {
     // toward grants when the problem is a migration (raised in review). Both still fail closed.
     const remedy =
       sqlstate === "42501"
-        ? `Grant the relay's database role USAGE on "${schema}" and SELECT on ` +
-          `"${schema}".writer_generation (deploy/sql/cadre-api-writer-role.sql) — this must land ` +
-          "before cadre-api is deployed, not before the cutover."
+        ? `Grant the relay's database role USAGE on "${schema}" and SELECT, UPDATE on ` +
+          `"${schema}".writer_generation (deploy/sql/cadre-api-writer-role.sql) — UPDATE because a ` +
+          "row-locking clause requires it, measured; and it must land before cadre-api is " +
+          "deployed, not before the cutover."
         : `The table resolved and then could not be read, so "${schema}".writer_generation was ` +
           "dropped or replaced underneath this transaction. Check what is migrating this schema " +
           "rather than reaching for a grant.";
