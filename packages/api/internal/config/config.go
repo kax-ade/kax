@@ -25,6 +25,7 @@ import (
 	"net"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -94,6 +95,10 @@ const (
 	EnvRefreshTokenTTL = "CADRE_API_REFRESH_TOKEN_TTL"
 	// EnvRequireEmailVerification mirrors the relay's REQUIRE_EMAIL_VERIFICATION. See the field.
 	EnvRequireEmailVerification = "CADRE_API_REQUIRE_EMAIL_VERIFICATION"
+
+	// EnvBootstrapAdminPublicKey is the relay's own variable name, **unprefixed on purpose**
+	// where everything else here is prefixed. See the field for why.
+	EnvBootstrapAdminPublicKey = "CADRE_BOOTSTRAP_ADMIN_PUBKEY"
 )
 
 // ReservedSchema is the schema Prisma manages, and the one value CADRE_API_DB_SCHEMA may not
@@ -183,6 +188,22 @@ type Config struct {
 	// routes and the JWKS, and taking those down to object to a register route it is not
 	// necessarily even routed is a larger outage than the thing it is objecting to.
 	RequireEmailVerification bool
+	// BootstrapAdminPublicKey seeds the first admin account, and only while the users table is
+	// empty. Empty means seed nothing, which is every deployment that has one already.
+	//
+	// # Why this one variable is *not* prefixed
+	//
+	// Every other name here is `CADRE_API_*` so the two services can hold different values
+	// during a cutover. This one deliberately is not: there is one first admin, one keypair an
+	// operator generated, and one slot in the database to put it in. Two variables would let a
+	// deployment name two different keys and get whichever service happened to boot while it
+	// held the generation -- a coin toss deciding who administers the deployment.
+	//
+	// Both services may hold it at once and it is safe, because both check `count(*) = 0` inside
+	// the write's own transaction: whichever holds the generation seeds, the other finds a
+	// non-empty table (or is refused before it looks) and does nothing. See
+	// internal/accounts/bootstrap.go, and app.ts for the relay's half.
+	BootstrapAdminPublicKey string
 }
 
 // Error is an invalid configuration, carrying every problem found rather than the first.
@@ -369,6 +390,18 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	// --- the bootstrap admin key --------------------------------------------------------
+	//
+	// Validated with the relay's own rule (`BASE64_ED25519_KEY` in config.ts), transcribed
+	// rather than approximated for the reason that applies to every shared value here: the two
+	// services read the *same variable*, so a spelling one accepts and the other refuses is a
+	// deployment where the admin depends on which process booted.
+	bootstrapAdminPublicKey := read(EnvBootstrapAdminPublicKey)
+	if bootstrapAdminPublicKey != "" && !base64Ed25519Key.MatchString(bootstrapAdminPublicKey) {
+		fail(`%s=%q is not a base64 ed25519 public key (32 bytes). Leave it unset to seed no `+
+			`admin; deploy/README.md prints a keypair`, EnvBootstrapAdminPublicKey, bootstrapAdminPublicKey)
+	}
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
@@ -389,8 +422,19 @@ func Load(env Env) (*Config, error) {
 		IdentityWriterGeneration: identityWriterGeneration,
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
+		BootstrapAdminPublicKey:  bootstrapAdminPublicKey,
 	}, nil
 }
+
+// base64Ed25519Key is the relay's `BASE64_ED25519_KEY`, character for character.
+//
+// 43 base64 characters is 32 bytes, and the optional `=` is the padding the standard alphabet
+// adds. The class spans both alphabets (`+/` and `-_`) because that is what the relay accepts,
+// and a key an operator pasted from one tool must not be readable by one service and not the
+// other. It is a *shape* check, not a decode: the relay never decodes it either -- the column is
+// TEXT and the comparison against a presented key is a string comparison, so a key that decoded
+// but was spelled differently would fail to authenticate anyway.
+var base64Ed25519Key = regexp.MustCompile(`^[A-Za-z0-9+/_-]{43}=?$`)
 
 // validateDatabaseURL checks the DSN without ever returning the value in the error.
 //

@@ -126,6 +126,33 @@ func run(logger *log.Logger) error {
 		// methods on the recovery one. They flip together, because the generation is one row.
 		accountWrites = accounts.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
 	}
+	// The first admin (§10.1), on the boot path, and non-fatal by construction.
+	//
+	// This is the same seed the relay performs from `CADRE_BOOTSTRAP_ADMIN_PUBKEY` -- the same
+	// variable, deliberately, so one .env configures both and the outcome does not depend on
+	// which process boots first. Whichever service holds the generation writes; the other finds
+	// a non-empty table or is refused, and does nothing.
+	//
+	// It runs *before* the listener, matching the relay, so an operator watching a first boot
+	// sees the seed reported on the same line as everything else rather than discovering it on
+	// the first login attempt. An error here **does** stop the boot -- an unexplained failure of
+	// a write this process was entitled to make is not something to serve through -- but the
+	// three ordinary outcomes are not errors. See internal/accounts/bootstrap.go.
+	bootstrap := "unconfigured"
+	if cfg.BootstrapAdminPublicKey != "" {
+		outcome, adminID, err := accounts.BootstrapFirstAdmin(startupCtx, accountWrites,
+			cfg.BootstrapAdminPublicKey, "admin")
+		if err != nil {
+			return err
+		}
+		bootstrap = string(outcome)
+		if outcome == accounts.BootstrapSeeded {
+			// The id, because it is the one fact about this deployment's admin that is not
+			// otherwise recoverable without a query, and the key itself is public.
+			bootstrap = fmt.Sprintf("%s (user %s)", outcome, adminID)
+		}
+	}
+
 	// The issuer has a route now: `POST /auth/login`, `/auth/refresh` and `/auth/verify` mint
 	// through it. It is still built before the listener so an issuer policy the config allows
 	// but the issuer refuses fails at boot rather than on the first login.
@@ -240,10 +267,10 @@ func run(logger *log.Logger) error {
 		registerRoute = "withdrawn (email verification required; cadre-api sends no mail)"
 	}
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
-		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s)",
+		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s bootstrap-admin=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
-		generation.Holder, generation.Generation, identityClaim, registerRoute)
+		generation.Holder, generation.Generation, identityClaim, registerRoute, bootstrap)
 
 	// Signal handling is set up *before* Serve, so a SIGTERM arriving during startup is
 	// still honoured rather than killing the process by default disposition.

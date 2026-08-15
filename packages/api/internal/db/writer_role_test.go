@@ -296,6 +296,19 @@ func TestTheWriterRolePermitsEveryWriteTheAccountPathIssues(t *testing.T) {
 		// this service makes to a table the relay goes on writing after the bump.
 		`UPDATE public."DeviceAuthRequest" SET "status" = 'consumed'
 		  WHERE "id" = 'nobody' AND "status" = 'approved' AND "expiresAt" > now()`,
+		// accounts.Session.BootstrapAdmin -- CADRE_BOOTSTRAP_ADMIN_PUBKEY, on the boot path.
+		//
+		// The interesting one is `isAdmin = true`: this is the *only* statement in the service
+		// that sets it, and `TestTheWriterRoleCannotWriteAnythingElse` asserts the matching
+		// UPDATE is refused. Insert-only admin creation is exactly the shape wanted -- an
+		// account can be born an admin on an empty database, and no route can promote one
+		// afterwards.
+		`INSERT INTO public."User" ("id","displayName","isAdmin") SELECT 'i','admin',true WHERE false`,
+		`INSERT INTO public."Device" ("id","userId","publicKey","kind","name")
+		 SELECT 'i','u','p','desktop','legacy' WHERE false`,
+		// ... and the count that decides whether it writes at all, which comes from the *reader*
+		// group role: the writer file grants no SELECT on `public`.
+		`SELECT count(*) FROM public."User"`,
 	} {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			t.Errorf("the writer role cannot issue a statement the account write path issues:\n"+

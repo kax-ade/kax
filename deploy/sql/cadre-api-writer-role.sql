@@ -88,9 +88,9 @@
 -- "approved" in the browser and never returning in the terminal. It is served here now, and the
 -- `DeviceAuthRequest` grant below is what it needs.
 --
--- Three identity writes are **still the relay's, and are still refused after a bump**. Each is a
--- route that stops working at step 5 until it moves; none of them is a privilege problem and no
--- grant below fixes any of them:
+-- Two identity writes are **still the relay's, and are still refused after a bump**. Each is a
+-- route that stops working at step 5 until it moves; neither is a privilege problem and no
+-- grant below fixes either of them:
 --
 --   1. **`GET /auth/verify?token=...`** -- email confirmation, which calls
 --      `setUserEmailVerified`. Only reachable in a deployment that requires verification.
@@ -101,14 +101,30 @@
 --      addresses were never confirmed. `EmailVerification` is therefore not granted below.
 --      Giving `cadre-api` a mail transport is a bigger decision than a route move, and it has
 --      not been taken.
---   3. **`bootstrapAdmin` at relay boot**, when `RELAY_BOOTSTRAP_ADMIN_PUBLIC_KEY` is set. It is
---      an identity write on the relay's *startup path* rather than a route, so after a bump the
---      relay fails to boot rather than failing a request -- and the fix is therefore a change to
---      the relay, not a `cadre-api` route to add. Unset that variable before step 5.
 --
--- So: **a deployment that requires email verification, or that boots the relay with a bootstrap
--- admin key, must not perform step 5 yet.** A deployment that does neither now loses nothing at
--- the bump.
+-- **`CADRE_BOOTSTRAP_ADMIN_PUBKEY` no longer blocks the bump, and this is the entry that
+-- changed.** An earlier version of this list said the relay's boot-time `bootstrapAdmin` was a
+-- third refused write and told an operator to unset the variable before step 5. That was correct
+-- and it was also the worst-shaped failure in the cutover: the seed is an identity write on the
+-- relay's *startup path*, so a bump made the relay fail to **boot** -- taking sessions,
+-- forwarding and presence down over a table it had just been told it no longer owned -- and
+-- every deployment walked into it, because a bump is an UPDATE an operator runs and not an env
+-- file anybody edits.
+--
+-- Both halves are fixed and neither needs a grant here:
+--
+--   * the relay tolerates the refusal, logs one `warn` naming the verdict, and starts (`app.ts`);
+--   * `cadre-api` performs the same seed from the same variable when it holds the generation
+--     (`internal/accounts/bootstrap.go`), so the capability does not vanish at the flip.
+--
+-- Both check `count(*) = 0` inside the write's own transaction, so having both services
+-- configured with the key is safe and needs no ordering. The grants it uses are already below:
+-- column-level INSERT on `User` (which carries `isAdmin`, and note that the matching *UPDATE* is
+-- deliberately not granted -- an account may be born an admin and none may be promoted) and on
+-- `Device`.
+--
+-- So: **a deployment that requires email verification must not perform step 5 yet.** A bootstrap
+-- admin key is no longer a reason to hold off.
 
 BEGIN;
 
