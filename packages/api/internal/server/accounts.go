@@ -195,6 +195,14 @@ func (h *accountHandlers) challenge(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	issued, err := h.routes.Challenges.Create(body.PublicKey)
+	if errors.Is(err, challenge.ErrPublicKeyTooLong) {
+		// A divergence from the relay, which stores any string and fails the verification a
+		// request later. See challenge.MaxPublicKeyLength: without the bound, the pending map's
+		// count-only cap lets an anonymous caller retain gigabytes for a minute. Nothing in the
+		// permitted range is refused that any real client sends.
+		writeBadRequest(w)
+		return
+	}
 	if errors.Is(err, challenge.ErrTooManyPending) {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service unavailable"})
 		return

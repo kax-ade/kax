@@ -66,24 +66,35 @@ const (
 	defaultKeyLength   uint32 = 32
 )
 
-// maxMemoryCost bounds the `m=` a *stored* hash may ask for: 1 GiB, two orders of magnitude
-// above the relay's 19 MiB.
+// maxMemoryCost bounds the `m=` a *stored* hash may ask for: 128 MiB, about seven times the
+// relay's 19 MiB.
 //
-// The parameters of a verification come from the database, and `POST /auth/login` is
-// unauthenticated. Without a bound, a `passwordHash` reading `m=4294967295` is one request that
-// asks this process to allocate 4 TiB -- so the bound is not a policy about hashing cost, it is
-// what keeps a corrupt row from being a remote OOM. Anything under it that the relay could have
-// written still verifies.
-const maxMemoryCost uint32 = 1 << 20
+// The parameters of a verification come from the database and `POST /auth/login` is
+// unauthenticated, so without a bound a `passwordHash` reading `m=4294967295` is one request that
+// asks this process to allocate 4 TiB. The bound is therefore not a policy about hashing cost;
+// it is what keeps a corrupt row from being a remote OOM.
+//
+// **The number that matters is this times MaxConcurrentHashes**, not this on its own -- 8 x
+// 128 MiB = 1 GiB, which is the whole worst case. An earlier version allowed 1 GiB here, which
+// made that worst case 8 GiB; raised in review and corrected. The headroom over the relay's
+// current cost is deliberate (a deployment may raise `memoryCost` and this must keep verifying
+// what it writes) and it is finite for the same reason.
+const maxMemoryCost uint32 = 128 << 10
 
-// The other bounds a stored hash is held to. All of them admit every hash `@node-rs/argon2`
-// can produce; they exist to bound work and allocation, not to have an opinion.
+// The other bounds a stored hash is held to. All of them admit every hash `@node-rs/argon2` can
+// produce at any plausible configuration; they exist to bound work and allocation.
 const (
-	maxTimeCost  uint32 = 1 << 12
+	// 64 passes, against the relay's 2. Time cost is linear in CPU, so an unbounded `t=` is the
+	// same denial of service as an unbounded `m=` with the memory left out.
+	maxTimeCost  uint32 = 64
 	minSaltBytes        = 8
 	maxSaltBytes        = 1 << 10
 	minKeyBytes         = 16
 	maxKeyBytes         = 1 << 10
+	// maxEncodedFieldLength bounds the *encoded* salt and digest before either is decoded, so a
+	// column holding a megabyte of base64 is refused rather than decoded and then measured.
+	// 4/3 of maxKeyBytes, rounded up, which admits every field the length bounds above accept.
+	maxEncodedFieldLength = (maxKeyBytes*4)/3 + 4
 )
 
 // b64 is the PHC alphabet: standard base64, **unpadded**. Not base64url -- a real hash carries
@@ -106,9 +117,23 @@ var b64 = base64.RawStdEncoding
 // that depends on a reverse proxy being configured a particular way is not a bound.
 //
 // 8 is chosen as "more than any real login rate needs, small enough that the worst case is
-// 152 MiB". Excess callers wait rather than fail, and wait only until their own request context
-// is cancelled -- so a flood degrades into latency and then into dropped connections, which is
-// what a queue is for, instead of into a restart.
+// 152 MiB at the relay's cost and 1 GiB at the largest cost maxMemoryCost admits". Excess
+// callers wait rather than fail, and wait only until their own request context is cancelled --
+// so a flood degrades into latency and then into dropped connections, which is what a queue is
+// for, instead of into a restart.
+//
+// # It must stay below the database pool's size, and that is not a coincidence
+//
+// The gated routes hash **inside** a write transaction, which holds a share lock on the
+// `writer_generation` row -- so a request queued for a hashing slot is a request holding that
+// lock and making an operator's cutover bump wait behind it. The queue is bounded by the pool,
+// not by this: at most `db.DefaultMaxOpenConns` transactions can be open at once, so at most
+// that many callers can be waiting here, and the excess over MaxConcurrentHashes is what a bump
+// waits for. With 8 < 10 that excess is two hashes, about 80 ms.
+//
+// Raised in review as an unbounded cutover delay; it is bounded, but only by a constant in
+// another package, so TestTheHashingBoundStaysBelowTheDatabasePoolSize asserts the relationship
+// rather than leaving it to whoever next tunes the pool.
 const MaxConcurrentHashes = 8
 
 // hashSlots is the semaphore. A buffered channel rather than `golang.org/x/sync/semaphore`
@@ -295,6 +320,11 @@ func decode(encoded string) (argonParams, []byte, []byte, error) {
 	params.timeCost = uint32(timeCost)
 	params.parallelism = uint8(parallelism)
 
+	// Measured before decoding, not after: decoding first would allocate proportionally to a
+	// value that is about to be rejected. Raised in review.
+	if len(fields[4]) > maxEncodedFieldLength || len(fields[5]) > maxEncodedFieldLength {
+		return argonParams{}, nil, nil, errors.New("password: encoded salt or digest is too long")
+	}
 	salt, err := b64.DecodeString(fields[4])
 	if err != nil {
 		return argonParams{}, nil, nil, fmt.Errorf("password: undecodable salt: %w", err)

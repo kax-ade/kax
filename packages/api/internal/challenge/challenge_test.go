@@ -252,3 +252,28 @@ func TestConcurrentIssueAndVerify(t *testing.T) {
 		t.Errorf("%d challenges leaked", count)
 	}
 }
+
+// The bound the count-only cap does not give. `publicKey` is stored verbatim and unvalidated for
+// the whole TTL, so without a length limit `DefaultMaxPending` bounds the number of entries and
+// not their size: 10,000 megabyte keys is 10 GB of retained heap an anonymous caller can arrange.
+// Found in review.
+func TestCreateRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
+	store := New(Config{})
+
+	atTheLimit := strings.Repeat("A", MaxPublicKeyLength)
+	if _, err := store.Create(atTheLimit); err != nil {
+		t.Fatalf("a key at exactly the limit was refused: %v", err)
+	}
+	if _, err := store.Create(atTheLimit + "A"); !errors.Is(err, ErrPublicKeyTooLong) {
+		t.Fatalf("a key one byte over the limit returned %v, want ErrPublicKeyTooLong", err)
+	}
+	// Distinct from the full-map refusal, because the caller's answer differs: this one is a 400
+	// and that one is a 503.
+	if errors.Is(ErrPublicKeyTooLong, ErrTooManyPending) {
+		t.Error("the two refusals are the same error, so the route cannot answer them differently")
+	}
+	// A real key is nowhere near the limit -- this is a size bound, not a shape check.
+	if MaxPublicKeyLength < 44 {
+		t.Error("the limit is below a base64 Ed25519 public key, so it refuses real clients")
+	}
+}

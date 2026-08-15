@@ -29,10 +29,15 @@
 //     one for both. §3.2's single origin makes that a routing rule rather than a client change.
 //   - **Two `cadre-api` replicas do not share them either**, exactly as two relay replicas do
 //     not today. A client that hits replica A for the challenge and replica B for the verify is
-//     told 401 and retries; with a round-robin balancer that is a 50% first-attempt failure
-//     rate, which is tolerable for a retrying client and *not* tolerable silently -- so it is
-//     written here. Fixing it needs either sticky routing or shared state, and shared state is
-//     the table this package declined.
+//     told 401; with a round-robin balancer that is a 50% failure rate. Note that **a retry does
+//     not converge**: each attempt is an independent draw over the replicas, so a client
+//     retrying is flipping a coin rather than making progress -- it succeeds eventually with
+//     probability 1 and it never becomes reliable. Raised in review, and the correction matters,
+//     because "the client retries" reads like a mitigation and is not one. **A multi-replica
+//     deployment therefore needs session affinity on `/auth/challenge` and `/auth/verify`, or
+//     one replica.** The alternative is shared state, which is the table this package declined,
+//     and if affinity ever becomes impossible that trade should be revisited rather than
+//     patched around.
 //
 // # The relay's O(n) sweep is not reproduced
 //
@@ -67,6 +72,27 @@ const DefaultMaxPending = 10_000
 
 // ErrTooManyPending reports that the pending map is full. Retryable: entries expire.
 var ErrTooManyPending = errors.New("challenge: too many challenges are pending")
+
+// MaxPublicKeyLength bounds the key a caller may ask for a challenge over.
+//
+// # Why a length limit exists on a value that is otherwise unvalidated
+//
+// The key is stored verbatim for up to 60 seconds and is **not** validated -- see Create for why
+// checking its shape would make the route an oracle. A count-only bound (DefaultMaxPending) then
+// bounds the number of entries and not their size: with a 1 MiB request body, 10,000 pending
+// challenges is 10 GB of retained heap that an anonymous caller can arrange. Raised in review;
+// the "roughly 1 MB" this package used to claim assumed every key was a normal 44-byte one.
+//
+// 1 KiB is about twenty times an Ed25519 key's base64 encoding and is not a shape check: nothing
+// in that range is refused that any real client sends, and nothing above it is a public key. It
+// is a divergence from the relay, which accepts any string and fails the verification later --
+// accepted deliberately, because the alternative is an unauthenticated memory amplifier.
+const MaxPublicKeyLength = 1024
+
+// ErrPublicKeyTooLong reports a key above MaxPublicKeyLength. Distinct from ErrTooManyPending
+// because the caller's answer differs: this one is the caller's fault (400) and that one is not
+// (503).
+var ErrPublicKeyTooLong = errors.New("challenge: that public key is too long to be one")
 
 // b64 is the encoding the relay's `@cadre/crypto` uses: standard alphabet, **padded** (`btoa`).
 // A nonce this service emits is decoded by `b64decode` on the client, so the padding is part of
@@ -132,6 +158,11 @@ type Issued struct {
 // rather than a degraded nonce: a predictable challenge is a signature an attacker can prepare
 // in advance.
 func (s *Store) Create(publicKey string) (Issued, error) {
+	// The one property of the key this checks, and it is a size and not a shape. See
+	// MaxPublicKeyLength.
+	if len(publicKey) > MaxPublicKeyLength {
+		return Issued{}, ErrPublicKeyTooLong
+	}
 	nonce := make([]byte, 32)
 	if _, err := rand.Read(nonce); err != nil {
 		return Issued{}, fmt.Errorf("challenge: cannot read a nonce: %w", err)

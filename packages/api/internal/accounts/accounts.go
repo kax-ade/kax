@@ -194,11 +194,22 @@ type NewDevice struct {
 // carries all three. Reconstructing them would put a Go clock's idea of "now" in a field a
 // later read serves from the column.
 //
-// A unique-key collision here is a **live** device already holding that key, which the caller's
-// own LiveDeviceByPublicKey did not see -- i.e. a concurrent registration -- or a *revoked*
-// device holding it, which `Device_publicKey_key` covers because the index has no partial
-// predicate. Both are returned as ErrPublicKeyInUse rather than as a driver error; see that
-// sentinel for why the second case is a divergence from the relay, and why it is the right one.
+// A key already held by another row -- a live device the caller's own LiveDeviceByPublicKey did
+// not see (a concurrent registration), or a *revoked* device, which `Device_publicKey_key`
+// covers because the index has no partial predicate -- is reported as ErrPublicKeyInUse.
+//
+// # `ON CONFLICT DO NOTHING` rather than letting the constraint fire
+//
+// The two produce the same answer from this method and *completely different* options for the
+// caller. A raised 23505 aborts the transaction: nothing further can be read on it, and
+// Session deliberately offers no savepoint to escape that (see writer.go). So the route could
+// only answer 409 -- including to the loser of two concurrent registrations of **the caller's
+// own key**, which sequentially is a 200 with the existing device. A client retrying a request
+// it was unsure about would get a conflict for a device it owns. Found in review.
+//
+// `DO NOTHING` leaves the transaction usable: it waits for the concurrent inserter to commit,
+// inserts nothing, and returns no row -- and the caller can then re-read the winner and decide.
+// See registerDevice, which does exactly that.
 func (s *Session) CreateDevice(ctx context.Context, device NewDevice) (identity.Device, error) {
 	id, err := cuid.New()
 	if err != nil {
@@ -207,12 +218,14 @@ func (s *Session) CreateDevice(ctx context.Context, device NewDevice) (identity.
 	created, err := scanDevice(s.tx.QueryRowContext(ctx,
 		`INSERT INTO public."Device" ("id", "userId", "publicKey", "kind", "name")
 		 VALUES ($1, $2, $3, $4, $5)
+		 ON CONFLICT ("publicKey") DO NOTHING
 		 RETURNING `+deviceColumns,
 		id, device.UserID, device.PublicKey, device.Kind, device.Name))
+	if errors.Is(err, sql.ErrNoRows) {
+		// No row inserted and no row returned: something else holds that key.
+		return identity.Device{}, ErrPublicKeyInUse
+	}
 	if err != nil {
-		if isUniqueViolation(err, "Device_publicKey_key") {
-			return identity.Device{}, fmt.Errorf("%w", ErrPublicKeyInUse)
-		}
 		return identity.Device{}, fmt.Errorf("accounts: creating a device: %w", err)
 	}
 	return created, nil

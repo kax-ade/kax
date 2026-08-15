@@ -4,6 +4,8 @@ import (
 	"context"
 	"strings"
 	"testing"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 )
 
 func TestHashRoundTrips(t *testing.T) {
@@ -166,12 +168,31 @@ func TestACancelledContextDoesNotWaitForAHashingSlot(t *testing.T) {
 // `POST /auth/login`. The relay has no such bound because the Rust crate imposes its own; this
 // states one, well above anything a real deployment would configure.
 func TestMaxMemoryCostIsBelowTheAllocationATamperedRowCouldAskFor(t *testing.T) {
+	// The bound that matters is the *concurrent* one: one hash at maxMemoryCost is survivable
+	// and MaxConcurrentHashes of them is the real worst case.
 	const oneGiBInKiB = 1 << 20
-	if maxMemoryCost > oneGiBInKiB {
-		t.Errorf("maxMemoryCost is %d KiB, which lets one login allocate more than 1 GiB", maxMemoryCost)
+	if worstCase := uint64(maxMemoryCost) * MaxConcurrentHashes; worstCase > oneGiBInKiB {
+		t.Errorf("%d concurrent hashes at %d KiB is %d KiB, more than 1 GiB of live heap that "+
+			"an unauthenticated caller can ask for", MaxConcurrentHashes, maxMemoryCost, worstCase)
 	}
 	if maxMemoryCost < defaultMemoryCost {
 		t.Errorf("maxMemoryCost %d is below the relay's own memory cost %d, so real hashes fail",
 			maxMemoryCost, defaultMemoryCost)
+	}
+	if maxTimeCost < defaultTimeCost {
+		t.Errorf("maxTimeCost %d is below the relay's own %d", maxTimeCost, defaultTimeCost)
+	}
+}
+
+// The gated routes hash inside a transaction holding the generation row's share lock, so a
+// caller queued for a hashing slot is a caller delaying an operator's cutover bump. The queue
+// depth is bounded by the *pool*, not by the semaphore -- so the two constants have to stay in
+// this order, and they live in different packages.
+func TestTheHashingBoundStaysBelowTheDatabasePoolSize(t *testing.T) {
+	if MaxConcurrentHashes >= db.DefaultMaxOpenConns {
+		t.Errorf("MaxConcurrentHashes is %d and the pool allows %d connections. With the "+
+			"semaphore at or above the pool size the hashing queue is unbounded by the pool, "+
+			"and a bump waits behind every queued login rather than behind %d of them.",
+			MaxConcurrentHashes, db.DefaultMaxOpenConns, MaxConcurrentHashes)
 	}
 }
