@@ -827,3 +827,79 @@ func orgQuorum(deviceIDs ...string) []NewOrgShare {
 	}
 	return shares
 }
+
+// Two provisions of one account must not both succeed.
+//
+// The generation row's lock is a *share* lock and deliberately does not serialise two
+// `cadre-api` writers against each other, so nothing in Writer.Do stops both from reading "not
+// provisioned". Session.HasRecoveryKey's `FOR UPDATE` on the user row is what does, and this
+// test is the fence: drop the `FOR UPDATE` and the second reader returns immediately with
+// `false`, which is the state where two provisions both answer 200 and the first one's device
+// wraps are sealed to a key that was overwritten.
+//
+// Deterministic rather than racy: the second transaction is required to *block* while the first
+// holds the row, which is the property, and a check-then-act implementation fails that
+// assertion rather than failing it one run in twenty.
+func TestTwoConcurrentProvisionsCannotBothSeeAnUnprovisionedAccount(t *testing.T) {
+	writer, _, dsn, ctx := afterTheCutover(t, "wr_provision_race")
+	dbtest.SeedUser(t, dsn, "u-1", "Ada", "")
+
+	type reading struct {
+		provisioned bool
+		err         error
+	}
+	second := make(chan reading, 1)
+
+	err := writer.Do(ctx, func(ctx context.Context, s *Session) error {
+		provisioned, err := s.HasRecoveryKey(ctx, "u-1")
+		if err != nil {
+			return err
+		}
+		if provisioned {
+			t.Error("a fresh account reports as provisioned")
+		}
+		if err := s.SetUserRecoveryKey(ctx, "u-1", "UPK-first", "WRAP-first"); err != nil {
+			return err
+		}
+
+		// A second provisioning of the same account, concurrently.
+		go func() {
+			var got reading
+			got.err = writer.Do(context.Background(), func(ctx context.Context, s *Session) error {
+				var err error
+				got.provisioned, err = s.HasRecoveryKey(ctx, "u-1")
+				return err
+			})
+			second <- got
+		}()
+
+		const graceForAnUnblockedRead = 750 * time.Millisecond
+		select {
+		case got := <-second:
+			t.Errorf("the second provisioning read the account (provisioned=%v, err=%v) while the "+
+				"first was still open. Both would pass the 409 check and both would write, and "+
+				"the first request's device wraps would be sealed to an overwritten key. "+
+				"Session.HasRecoveryKey must lock the user row with FOR UPDATE.",
+				got.provisioned, got.err)
+		case <-time.After(graceForAnUnblockedRead):
+			// Still blocked, which is the property under test.
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("the first provisioning failed: %v", err)
+	}
+
+	select {
+	case got := <-second:
+		if got.err != nil {
+			t.Fatalf("the second provisioning failed once unblocked: %v", got.err)
+		}
+		if !got.provisioned {
+			t.Error("the second provisioning still sees an unprovisioned account after the first " +
+				"committed, so it would overwrite the key instead of answering 409")
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the second provisioning never completed; the row lock was not released")
+	}
+}

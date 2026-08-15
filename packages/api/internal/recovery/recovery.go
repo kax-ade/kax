@@ -65,14 +65,21 @@ import (
 // route can answer 404 without inspecting driver errors.
 var ErrNotFound = errors.New("recovery: not found")
 
-// userKeyPredicate is what "this user is provisioned" means, in one place.
+// userKeyProvisioned is what "this user is provisioned" means, in one place.
 //
 // Shared by the read path (Repository.UserKey) and the write path (Session.HasRecoveryKey,
 // which is the 409 on `POST /auth/recovery/provision`) because the two must agree: a row with
 // only one of the two columns set is *not* provisioned -- see UserKey -- and if the writer read
 // that differently from the reader, an account could be re-provisioned through one service and
 // refused by the other.
-const userKeyPredicate = `"id" = $1 AND "recoveryPublicKey" IS NOT NULL AND "recoveryCodeWrap" IS NOT NULL`
+//
+// An expression rather than a whole predicate, because the write path needs it as a *projection*
+// (`SELECT <this> FROM "User" WHERE "id" = $1 FOR UPDATE`) so that it locks the user row whether
+// or not the account is provisioned -- see Session.HasRecoveryKey.
+const userKeyProvisioned = `"recoveryPublicKey" IS NOT NULL AND "recoveryCodeWrap" IS NOT NULL`
+
+// userKeyPredicate is the read path's form: that user, and provisioned.
+const userKeyPredicate = `"id" = $1 AND ` + userKeyProvisioned
 
 // workspaceRoleQuery is the org-recovery authorization rule as a statement, shared by
 // Repository.WorkspaceRole (which gates the two org read routes) and Session.WorkspaceRole

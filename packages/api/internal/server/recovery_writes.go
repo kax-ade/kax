@@ -4,8 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
@@ -38,7 +41,16 @@ writes at all. Each alternative leaks or misleads:
 
 501 already means "this service does not implement this", and after the bump it stops appearing
 at all. A refusal and an unconfigured deployment being byte-identical is the property, not a
-coincidence -- see TestARefusedWriteIsIndistinguishableFromAnUnservedRoute.
+coincidence -- see TestARefusedWriteIsIndistinguishableFromAnUnservedRoute, which asserts it for
+an anonymous caller, a user token and a machine token.
+
+What that property covers is the **response**: status, body and content type. It does not cover
+*timing*, and cannot: a refused deployment opens a transaction and does two round trips to
+Postgres before answering, and an unconfigured one answers from memory. Equalising that would
+mean making a deployment with no write path query the database on every POST it is going to
+refuse anyway. Raised in review and accepted deliberately, because what the timing reveals is
+which of two deployment configurations is in force -- not the outcome of anyone's request, and
+not anything about the account or workspace named in it.
 
 # 2. Nothing observable happens before the gate
 
@@ -73,6 +85,35 @@ shares are sealed to, because a share is ciphertext only that device can open. `
 /auth/recovery/shares` has no check beyond authentication: it deletes the caller's own quorum.
 The two org routes are workspace-admin gated through the same one membership read the org read
 routes use (recovery.workspaceRoleQuery), so the four cannot drift apart.
+
+# 5. Where `encoding/json` is looser than zod, and why that is left alone
+
+Four divergences were found in review, all of them this service **accepting** something Fastify
+plus zod refuses. Each is recorded rather than fixed, and the common reason is that closing them
+means writing a second JSON layer whose job is to imitate a first one -- which is a larger and
+more permanent drift risk than the thing it closes. None of them lets a caller reach a state
+they could not reach through the relay with a canonical request.
+
+  - **`"deviceWraps": null`.** zod's `.default([])` applies to an absent field, not to an
+    explicit null, so the relay 400s. Go cannot tell the two apart for a slice, and treats both
+    as none. The resulting state -- provisioned, no device wraps -- is exactly what omitting the
+    field produces, and the wraps can still be added afterwards through `POST
+    /auth/recovery/wrap`, which is the route that exists for it.
+  - **Field names are matched case-insensitively.** `{"RecoveryPublicKey": ...}` is accepted here
+    and stripped-then-rejected by zod. Making it case-sensitive means decoding into a map first
+    and re-checking every key, i.e. a hand-rolled object validator.
+  - **A duplicated key whose last value is null** keeps the earlier value here (a JSON null does
+    not clear a Go `string`), where JavaScript keeps the null and zod rejects it.
+  - **Content-Type is not checked.** Fastify parses only its registered types and answers 415
+    otherwise. Reproducing that would mean reproducing Fastify's *error envelope*
+    (`{statusCode, code, error, message}`), which is framework default rather than anything
+    written in `packages/relay`, so an approximation would introduce a new divergence in the
+    response body to remove one in the request handling. These routes are Bearer-authenticated,
+    so nothing about content-type sniffing has a CSRF consequence here.
+
+The oversized-body case belongs in the same bucket: Fastify answers 413 for a body over its 1
+MiB limit and this answers 400, for the same "cannot read the envelope from the relay's source"
+reason.
 */
 
 // maxWriteBody bounds a request body.
@@ -158,6 +199,42 @@ func (r provisionRequest) valid() bool {
 	return true
 }
 
+// jsonInt is `z.number().int()`: any JSON number with no fractional part.
+//
+// A plain Go `int` is **stricter than zod**, which is the direction this slice must not go.
+// `encoding/json` refuses `2.0` and `2e0` into an `int` ("cannot unmarshal number 2.0"), while
+// JavaScript parses both as the number 2 and `Number.isInteger(2)` is true, so the relay accepts
+// them. A client that spells its counts that way is provisioned by the relay and rejected here.
+//
+// Worse than the rejection itself is where it lands: a parse failure is reported as 400 from the
+// first line of every handler's callback, so a request with `threshold: 2.0` *and* another user's
+// `userId` would answer 400 where the relay answers 403 -- a divergence in the check order the
+// routes take care to reproduce. Found in review.
+//
+// The bound is left to the callers' own `>= 2` checks and to Postgres's `integer` column, exactly
+// as it is for the relay: zod's `.int()` does not bound magnitude either, and a value too large
+// for the column is a database error on both services rather than a validation rule on one.
+type jsonInt int
+
+func (v *jsonInt) UnmarshalJSON(raw []byte) error {
+	number, err := strconv.ParseFloat(string(raw), 64)
+	if err != nil {
+		return fmt.Errorf("not a JSON number: %q", raw)
+	}
+	if math.IsInf(number, 0) || math.IsNaN(number) || number != math.Trunc(number) {
+		return fmt.Errorf("not an integer: %q", raw)
+	}
+	if number > math.MaxInt32 || number < math.MinInt32 {
+		// Refused rather than truncated. The columns are `integer`, so anything outside this
+		// range fails at the database on both services; failing here keeps a silently wrapped
+		// count from ever reaching the cross-field checks that decide whether a quorum is
+		// consistent.
+		return fmt.Errorf("out of range for an integer column: %q", raw)
+	}
+	*v = jsonInt(number)
+	return nil
+}
+
 type shareEntryRequest struct {
 	GuardianDeviceID string `json:"guardianDeviceId"`
 	SealedShare      string `json:"sealedShare"`
@@ -167,8 +244,8 @@ type shareEntryRequest struct {
 
 type shareProvisionRequest struct {
 	UserID      string              `json:"userId"`
-	Threshold   int                 `json:"threshold"`
-	TotalShares int                 `json:"totalShares"`
+	Threshold   jsonInt             `json:"threshold"`
+	TotalShares jsonInt             `json:"totalShares"`
 	Shares      []shareEntryRequest `json:"shares"`
 }
 
@@ -200,8 +277,8 @@ type orgShareEntryRequest struct {
 
 type orgProvisionRequest struct {
 	OrgRecoveryPublicKey string                 `json:"orgRecoveryPublicKey"`
-	Threshold            int                    `json:"threshold"`
-	TotalShares          int                    `json:"totalShares"`
+	Threshold            jsonInt                `json:"threshold"`
+	TotalShares          jsonInt                `json:"totalShares"`
 	Shares               []orgShareEntryRequest `json:"shares"`
 }
 
@@ -235,9 +312,20 @@ func (r orgProvisionRequest) valid() bool {
 //     that matches nothing and the relay still answers `{ok:true}`; behind an authenticated
 //     route that cannot happen, and inventing a 404 would be a client-visible divergence.
 //
-// The 409 read now happens *inside* the write transaction, which the relay's does not. That is
-// stricter in the only direction that matters: two concurrent provisions can no longer both
-// read "not provisioned" and both write.
+// One divergence is deliberate and worth naming, because it is a *strengthening*: the relay
+// commits the key before it upserts each wrap, so a failure part-way through the loop leaves the
+// key committed and some wraps missing. Here the whole thing is one transaction. Raised in
+// review as a compatibility question; the answer is that the failure it changes the shape of is
+// not reachable -- `UserRecoveryWrap` carries a foreign key on `userId` only, verified against
+// the live schema, so a device disappearing mid-request cannot fail an upsert. What remains is
+// that a genuine database failure rolls back rather than half-commits, and a half-provisioned
+// account is precisely the state UserKey has to treat as un-provisioned.
+//
+// The 409 read happens *inside* the write transaction and takes a row lock, which the relay's
+// does not. Being inside the transaction is not by itself enough -- the generation row's lock is
+// a *share* lock and does not serialise two `cadre-api` writers -- so Session.HasRecoveryKey
+// locks the user row; see its comment for the un-recoverable account that results without it.
+// Stricter than the relay, in the direction "provisions once" already promises.
 func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	body, parseErr := decodeBody[provisionRequest](r)
@@ -329,15 +417,15 @@ func (h *recoveryWriteHandlers) provisionShares(w http.ResponseWriter, r *http.R
 		if body.UserID != principal.ID {
 			return errRouteForbidden
 		}
-		if body.Threshold > body.TotalShares || len(body.Shares) != body.TotalShares {
+		if body.Threshold > body.TotalShares || len(body.Shares) != int(body.TotalShares) {
 			return errRouteBadRequest
 		}
 		shares := make([]recovery.NewShare, 0, len(body.Shares))
 		for _, share := range body.Shares {
 			shares = append(shares, recovery.NewShare{
 				GuardianDeviceID: share.GuardianDeviceID,
-				Threshold:        body.Threshold,
-				TotalShares:      body.TotalShares,
+				Threshold:        int(body.Threshold),
+				TotalShares:      int(body.TotalShares),
 				SealedShare:      share.SealedShare,
 				Nonce:            share.Nonce,
 				SenderPublicKey:  share.SenderPublicKey,
@@ -379,15 +467,15 @@ func (h *recoveryWriteHandlers) provisionOrgRecovery(w http.ResponseWriter, r *h
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
-		if body.Threshold > body.TotalShares || len(body.Shares) != body.TotalShares {
+		if body.Threshold > body.TotalShares || len(body.Shares) != int(body.TotalShares) {
 			return errRouteBadRequest
 		}
 		shares := make([]recovery.NewOrgShare, 0, len(body.Shares))
 		for _, share := range body.Shares {
 			shares = append(shares, recovery.NewOrgShare{
 				AdminDeviceID:   share.AdminDeviceID,
-				Threshold:       body.Threshold,
-				TotalShares:     body.TotalShares,
+				Threshold:       int(body.Threshold),
+				TotalShares:     int(body.TotalShares),
 				SealedShare:     share.SealedShare,
 				Nonce:           share.Nonce,
 				SenderPublicKey: share.SenderPublicKey,

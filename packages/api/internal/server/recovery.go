@@ -110,32 +110,36 @@ func registerRecovery(mux *http.ServeMux, routes *RecoveryRoutes) {
 // from "your request was understood and found nothing". 501 with an explicit body cannot be
 // read as either.
 //
-// # With no writer configured, nothing else changes
+// # With no writer configured, the routes are authenticated anyway
 //
-// `Writes == nil` reproduces the previous behaviour exactly, including the absence of
-// RequireUser: there is nothing to authenticate for, and a token check in front would mean an
-// unauthenticated caller gets 401 and concludes the route exists here in a working form.
+// `Writes == nil` mounts notServedHere **behind RequireUser**, which is a change from the
+// version of this file that served no writes at all. That version reasoned that there was
+// nothing to authenticate for, so authenticating would only tell an anonymous caller the route
+// exists. The reasoning inverted once a writer could be configured: with the guard on one branch
+// and not the other, an anonymous POST answered 501 from an unconfigured deployment and 401
+// from a configured-but-refused one, which is a prober's read on whether a cutover is pending.
+// Found in review.
+//
+// So both branches authenticate, and the two states answer identically to every class of
+// caller: 401 anonymous, 401 with a machine token, 501 with a user token. The cost is that a
+// deployment with no write path now requires a token to be told so, which is a fact about the
+// route rather than about the deployment.
 func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded func(string, http.HandlerFunc)) {
 	if routes.Writes == nil {
 		for _, route := range writeRoutePatterns {
-			mux.HandleFunc(route, notServedHere)
+			guarded(route, notServedHere)
 		}
 		return
 	}
 
 	handlers := &recoveryWriteHandlers{routes: routes}
-	// Authentication runs *before* the generation gate, and that ordering is deliberate.
+	// Authentication runs *before* the generation gate, and that ordering is deliberate: the
+	// gate costs a transaction and a locking read, and an unauthenticated caller must not be
+	// able to make this service open one. An anonymous POST is answered from memory.
 	//
-	// The gate costs a transaction and a locking read. Putting it in front of RequireUser would
-	// let any unauthenticated caller make this service open one, which turns an anonymous POST
-	// into a database round trip -- an amplifier on a path that has no rate limit of its own.
-	//
-	// What it costs is small and worth naming: an anonymous caller can tell a deployment that
-	// has a writer configured (401) from one that has not (501). That is a deployment fact, not
-	// a secret, and crucially it does **not** move when the cutover happens -- an anonymous
-	// caller sees 401 before the bump and 401 after it. The thing that must not leak is whether
-	// a *write was attempted and rejected*, and no caller, authenticated or not, can see that:
-	// see TestARefusedWriteIsIndistinguishableFromAnUnservedRoute.
+	// What that ordering does not cost, since the branch above authenticates too, is a
+	// distinguisher: 401 is the answer to an anonymous caller whether or not a writer is
+	// configured, and whether or not the cutover has happened.
 	guarded("POST /auth/recovery/provision", handlers.provision)
 	guarded("POST /auth/recovery/wrap", handlers.wrap)
 	guarded("POST /auth/recovery/shares", handlers.provisionShares)

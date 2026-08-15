@@ -214,10 +214,15 @@ func TestEveryWriteRouteIsRefusedBeforeTheCutover(t *testing.T) {
 
 // # The property that makes 501 the right answer
 //
-// A configured-but-refused deployment and a deployment with no write path at all must be
-// **byte-identical** from outside. If they differed, a prober could establish that a write was
-// understood and rejected -- which is to say, which service holds the writer generation for the
-// identity tables -- by sending one request to each.
+// A configured-but-refused deployment and a deployment with no write path at all must answer
+// **identically** -- same status, same bytes, same content type. If they differed, a prober
+// could establish that a write was understood and rejected, which is to say which service holds
+// the writer generation for the identity tables, by sending one request to each.
+//
+// Asserted for every class of caller, not only an authenticated one. The anonymous case is the
+// one review caught: an earlier version mounted the unconfigured routes without RequireUser, so
+// an anonymous POST answered 501 there and 401 from a configured-but-refused deployment -- a
+// read on whether a cutover was pending, available without any credential at all.
 //
 // Asserted on the bytes rather than on the status alone, because the status is the easy half:
 // two handlers both answering 501 with different bodies would still be distinguishable.
@@ -227,25 +232,32 @@ func TestARefusedWriteIsIndistinguishableFromAnUnservedRoute(t *testing.T) {
 	unserved := newRecoveryHarness(t, "refused_vs_unserved_b")
 	seedWriteFixtures(t, unserved)
 
-	for _, route := range everyWriteRoute() {
-		t.Run(route.name, func(t *testing.T) {
-			fromRefusal := refusing.send(t, route.method, route.path,
-				refusing.token(t, tokens.KindUser, "u-1"), route.body)
-			fromUnserved := unserved.send(t, route.method, route.path,
-				unserved.token(t, tokens.KindUser, "u-1"), route.body)
+	for _, caller := range []struct {
+		name  string
+		token func(h *recoveryHarness) string
+	}{
+		{"anonymous", func(*recoveryHarness) string { return "" }},
+		{"a user token", func(h *recoveryHarness) string { return h.token(t, tokens.KindUser, "u-1") }},
+		{"a machine token", func(h *recoveryHarness) string { return h.token(t, tokens.KindMachine, "u-1") }},
+	} {
+		for _, route := range everyWriteRoute() {
+			t.Run(caller.name+" "+route.name, func(t *testing.T) {
+				fromRefusal := refusing.send(t, route.method, route.path, caller.token(refusing), route.body)
+				fromUnserved := unserved.send(t, route.method, route.path, caller.token(unserved), route.body)
 
-			if fromRefusal.Code != fromUnserved.Code {
-				t.Errorf("a refused write answers %d and an unserved route answers %d; the two "+
-					"must not be distinguishable", fromRefusal.Code, fromUnserved.Code)
-			}
-			if fromRefusal.Body.String() != fromUnserved.Body.String() {
-				t.Errorf("a refused write answers %q and an unserved route answers %q",
-					fromRefusal.Body.String(), fromUnserved.Body.String())
-			}
-			if got := fromRefusal.Header().Get("Content-Type"); got != fromUnserved.Header().Get("Content-Type") {
-				t.Errorf("content types differ: %q vs %q", got, fromUnserved.Header().Get("Content-Type"))
-			}
-		})
+				if fromRefusal.Code != fromUnserved.Code {
+					t.Errorf("a refused write answers %d and an unserved route answers %d; the two "+
+						"must not be distinguishable", fromRefusal.Code, fromUnserved.Code)
+				}
+				if fromRefusal.Body.String() != fromUnserved.Body.String() {
+					t.Errorf("a refused write answers %q and an unserved route answers %q",
+						fromRefusal.Body.String(), fromUnserved.Body.String())
+				}
+				if got := fromRefusal.Header().Get("Content-Type"); got != fromUnserved.Header().Get("Content-Type") {
+					t.Errorf("content types differ: %q vs %q", got, fromUnserved.Header().Get("Content-Type"))
+				}
+			})
+		}
 	}
 }
 
@@ -768,5 +780,72 @@ func TestARejectedWriteCommitsNothing(t *testing.T) {
 	shares := decode[[]shareBody](t, h.get(t, "/auth/recovery/shares", token), 200)
 	if len(shares) != 2 || shares[0].GuardianDeviceID != "g-1" {
 		t.Errorf("shares are %+v, want the original quorum: a rejected write destroyed it", shares)
+	}
+}
+
+// The counts must accept every JSON spelling of an integer, because zod does.
+//
+// `z.number().int()` sees JavaScript numbers: `2`, `2.0` and `2e0` are all the number 2 and all
+// pass `Number.isInteger`. A Go `int` field refuses the last two outright, which would make this
+// service reject a quorum the relay provisions -- and, because a parse failure is answered before
+// the ownership check, would turn a 403 into a 400 for a request that is wrong in both ways.
+func TestCountsAcceptEveryIntegerSpellingZodAccepts(t *testing.T) {
+	h := newWritableHarness(t, "w_int_spellings")
+	seedWriteFixtures(t, h)
+	h.cutover(t)
+	token := h.token(t, tokens.KindUser, "u-1")
+
+	for _, spelling := range []string{"2", "2.0", "2e0", "0.2e1"} {
+		t.Run(spelling, func(t *testing.T) {
+			raw := `{"userId":"u-1","threshold":` + spelling + `,"totalShares":` + spelling + `,` +
+				`"shares":[{"guardianDeviceId":"g-1","sealedShare":"s","nonce":"n","senderPublicKey":"k"},` +
+				`{"guardianDeviceId":"g-2","sealedShare":"s","nonce":"n","senderPublicKey":"k"}]}`
+			got := h.sendRaw(t, http.MethodPost, "/auth/recovery/shares", token, raw)
+			if got.Code != 200 {
+				t.Fatalf("status %d for threshold %s, want 200: %s", got.Code, spelling, got.Body.String())
+			}
+			shares := decode[[]shareBody](t, h.get(t, "/auth/recovery/shares", token), 200)
+			if len(shares) != 2 || shares[0].Threshold != 2 || shares[0].TotalShares != 2 {
+				t.Errorf("stored %+v, want a 2-of-2 quorum", shares)
+			}
+		})
+	}
+}
+
+// ...and still reject what zod rejects: a non-integer, and a value no `integer` column can hold.
+func TestCountsRejectWhatZodRejects(t *testing.T) {
+	h := newWritableHarness(t, "w_int_rejects")
+	seedWriteFixtures(t, h)
+	h.cutover(t)
+	token := h.token(t, tokens.KindUser, "u-1")
+
+	for _, spelling := range []string{"2.5", `"2"`, "null", "1e30"} {
+		t.Run(spelling, func(t *testing.T) {
+			raw := `{"userId":"u-1","threshold":` + spelling + `,"totalShares":2,` +
+				`"shares":[{"guardianDeviceId":"g-1","sealedShare":"s","nonce":"n","senderPublicKey":"k"},` +
+				`{"guardianDeviceId":"g-2","sealedShare":"s","nonce":"n","senderPublicKey":"k"}]}`
+			if got := h.sendRaw(t, http.MethodPost, "/auth/recovery/shares", token, raw); got.Code != 400 {
+				t.Errorf("status %d for threshold %s, want 400", got.Code, spelling)
+			}
+		})
+	}
+}
+
+// The ordering consequence of the above, stated on its own: a request that is wrong in the
+// counts *and* names another user must answer 403, because the relay checks ownership first.
+// Before jsonInt this was a 400, since `threshold: 2.0` failed the Go decoder outright.
+func TestAnIntegerSpellingDoesNotOvertakeTheOwnershipCheck(t *testing.T) {
+	h := newWritableHarness(t, "w_int_order")
+	seedWriteFixtures(t, h)
+	dbtest.SeedUser(t, h.dsn, "u-2", "Grace", "")
+	h.cutover(t)
+
+	raw := `{"userId":"u-2","threshold":2.0,"totalShares":2,` +
+		`"shares":[{"guardianDeviceId":"g-1","sealedShare":"s","nonce":"n","senderPublicKey":"k"},` +
+		`{"guardianDeviceId":"g-2","sealedShare":"s","nonce":"n","senderPublicKey":"k"}]}`
+	got := h.sendRaw(t, http.MethodPost, "/auth/recovery/shares", h.token(t, tokens.KindUser, "u-1"), raw)
+	if got.Code != http.StatusForbidden {
+		t.Errorf("status %d, want 403: a spelling the relay accepts must not overtake the "+
+			"ownership check and answer 400", got.Code)
 	}
 }
