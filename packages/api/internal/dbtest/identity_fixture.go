@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// IdentityDDL creates the three `public` identity tables `cadre-api` reads.
+// IdentityDDL creates the four `public` identity tables `cadre-api` reads.
 //
 // # Why hand-written DDL and not Prisma
 //
@@ -74,6 +74,32 @@ CREATE TABLE "RefreshToken" (
   CONSTRAINT "RefreshToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id")
     ON UPDATE CASCADE ON DELETE RESTRICT
 );
+
+-- The device-authorization grant's state, read and consumed by ` + "`POST /auth/device/poll`" + `.
+--
+-- **No foreign key on "userId", and that is the live schema rather than a thin fixture.** The
+-- column is a bare nullable TEXT: NULL until an approval stamps it, and never constrained to an
+-- account that exists. Same unenforced cross-row reference RecoveryDDL documents for
+-- "RecoveryShare", and the reason the poll route reads the approver's id and writes rows keyed
+-- by it without the database vouching for either.
+--
+-- "status" is likewise bare text with no CHECK, so "pending" | "approved" | "denied" |
+-- "consumed" is a vocabulary the code holds and the schema does not -- which is what lets a test
+-- seed a status outside it and check that the route does not treat it as approved.
+CREATE TABLE "DeviceAuthRequest" (
+  "id"              TEXT NOT NULL,
+  "deviceCodeHash"  TEXT NOT NULL,
+  "userCode"        TEXT NOT NULL,
+  "status"          TEXT NOT NULL,
+  "deviceKind"      TEXT NOT NULL,
+  "devicePublicKey" TEXT,
+  "userId"          TEXT,
+  "expiresAt"       TIMESTAMP(3) NOT NULL,
+  "createdAt"       TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT "DeviceAuthRequest_pkey" PRIMARY KEY ("id")
+);
+CREATE UNIQUE INDEX "DeviceAuthRequest_deviceCodeHash_key" ON "DeviceAuthRequest"("deviceCodeHash");
+CREATE UNIQUE INDEX "DeviceAuthRequest_userCode_key" ON "DeviceAuthRequest"("userCode");
 `
 
 // CreateIdentityTables applies IdentityDDL to `public` in the given database, **or does nothing
@@ -135,6 +161,30 @@ func SeedDevice(t *testing.T, dsn, id, userID, publicKey, kind, name string, rev
 		id, userID, publicKey, kind, name, revokedAt); err != nil {
 		t.Fatalf("cannot seed device %q: %v", id, redact(err, dsn))
 	}
+}
+
+// SeedDeviceAuthRequest inserts one device-authorization request in whatever state a test needs.
+//
+// Every field is a parameter, including `status` and `expiresAt`, because the poll route's whole
+// behaviour is a function of those two and a helper that only produced valid states could not
+// express the cases that matter -- an approved request that has expired, or one whose status is a
+// word the vocabulary does not contain.
+//
+// An empty `userID` or `devicePublicKey` stores NULL: the first is what every unapproved request
+// looks like, and the second is a `/auth/device/start` that carried no key, which is the branch
+// that issues a token bound to no device.
+func SeedDeviceAuthRequest(t *testing.T, dsn, id, deviceCodeHash, userCode, status, deviceKind,
+	devicePublicKey, userID string, expiresAt time.Time,
+) {
+	t.Helper()
+	execFixture(t, dsn,
+		`INSERT INTO public."DeviceAuthRequest"
+		   ("id", "deviceCodeHash", "userCode", "status", "deviceKind", "devicePublicKey",
+		    "userId", "expiresAt")
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+		"seed a device auth request",
+		id, deviceCodeHash, userCode, status, deviceKind,
+		nullable(devicePublicKey), nullable(userID), expiresAt.UTC())
 }
 
 // SeedRefreshToken inserts one refresh token for a user.

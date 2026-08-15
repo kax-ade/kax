@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
 	"fmt"
@@ -20,18 +21,18 @@ import (
 )
 
 /*
-The six mutating account routes, each gated by the writer generation.
+The seven mutating account routes, each gated by the writer generation.
 
 Everything recovery_writes.go's preamble says about the shape applies here unchanged and is not
 repeated: why a refusal is 501 and byte-identical to an unserved route, why nothing observable
 happens before the gate, and where `encoding/json` is looser than zod. What follows is what is
-different about *these* six.
+different about *these* seven.
 
-# 1. Three of them are unauthenticated, and that changes where the work goes
+# 1. Five of them are unauthenticated, and that changes where the work goes
 
-`/auth/register`, `/auth/login`, `/auth/refresh` and `/auth/logout` have no bearer token -- they
-are how a caller gets one. The recovery writes could put authentication in front of the gate
-("an anonymous caller must not be able to buy a transaction"); these cannot.
+`/auth/register`, `/auth/login`, `/auth/refresh`, `/auth/logout` and `/auth/device/poll` have no
+bearer token -- they are how a caller gets one. The recovery writes could put authentication in
+front of the gate ("an anonymous caller must not be able to buy a transaction"); these cannot.
 
 So the protection is elsewhere and is stated rather than assumed:
 
@@ -66,6 +67,19 @@ serve. `cadre-api` has no `EmailVerification` write and no mail transport, so th
 were to create verified accounts in a deployment that requires verification (a security
 regression introduced by a routing change) or to create unverifiable ones (an account nobody can
 ever log into). Refusing is the only answer that is true.
+
+# 5. `POST /auth/device/poll` is here because it was the flip-breaker
+
+Nothing about its shape is special -- it is one more gated write. It is called out because it is
+the route whose absence broke an ordinary cutover: `/auth/device/start` and `/auth/device/approve`
+write only `DeviceAuthRequest`, which is not in the `identity` group and does not flip, so a bump
+left a CLI login reaching "approved" and unable to collect its token. See devicePoll.
+
+What is still **not** here after it: `GET /auth/verify` and `POST /auth/register` under
+`REQUIRE_EMAIL_VERIFICATION` (both need a mail transport this service does not have), and
+`bootstrapAdmin`, which is an identity write on the *relay's boot path* and so is a relay change
+rather than a route to add here. `deploy/sql/cadre-api-writer-role.sql` carries the operator's
+version of that list.
 */
 
 // The relay's error bodies, byte for byte.
@@ -111,12 +125,12 @@ type accountWriteHandlers struct {
 	routes *AccountRoutes
 }
 
-// registerAccountWrites mounts the six mutating routes, or refuses them.
+// registerAccountWrites mounts the seven mutating routes, or refuses them.
 //
 // Registered either way, never left out, for the reason registerRecoveryWrites gives: 404 is a
 // meaningful answer on some of these paths and 501 cannot be misread as one.
 //
-// Unlike the recovery writes, the four unauthenticated ones are registered *without* a guard on
+// Unlike the recovery writes, the five unauthenticated ones are registered *without* a guard on
 // both branches -- there is no token to check, so there is nothing to make identical. The two
 // device routes are behind RequireUser on both branches, which is what keeps an anonymous
 // `POST /auth/devices` answering 401 whether or not a writer is configured.
@@ -147,6 +161,7 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	mux.HandleFunc("POST /auth/login", handlers.login)
 	mux.HandleFunc("POST /auth/refresh", handlers.refresh)
 	mux.HandleFunc("POST /auth/logout", handlers.logout)
+	mux.HandleFunc("POST /auth/device/poll", handlers.devicePoll)
 	guarded("POST /auth/devices", handlers.registerDevice)
 	guarded("DELETE /auth/devices/{id}", handlers.revokeDevice)
 }
@@ -159,6 +174,9 @@ var (
 		"POST /auth/login",
 		"POST /auth/refresh",
 		"POST /auth/logout",
+		// Unauthenticated on purpose, and the clearest case of the five: the caller is a CLI
+		// that has no token, and collecting one is the whole point of the flow.
+		"POST /auth/device/poll",
 	}
 	authenticatedWritePatterns = []string{
 		"POST /auth/devices",
@@ -222,6 +240,13 @@ type refreshTokenRequest struct {
 
 // valid is `RefreshRequest` and `LogoutRequest`, which are the same schema.
 func (r refreshTokenRequest) valid() bool { return r.RefreshToken != "" }
+
+type devicePollRequest struct {
+	DeviceCode string `json:"deviceCode"`
+}
+
+// valid is `DeviceAuthPollRequest`: `z.object({ deviceCode: z.string().min(1) })`.
+func (r devicePollRequest) valid() bool { return r.DeviceCode != "" }
 
 type deviceRegisterRequest struct {
 	PublicKey string `json:"publicKey"`
@@ -394,7 +419,7 @@ func (h *accountWriteHandlers) login(w http.ResponseWriter, r *http.Request) {
 		}
 		// No `deviceId`: the relay's login does not bind one either -- it has no device to bind
 		// to, since a password login carries no key. Device binding arrives through
-		// `/auth/device/poll`, which is still the relay's.
+		// `/auth/device/poll`, which is served below and does bind one.
 		token, err := h.mint(ctx, session, user.ID)
 		if err != nil {
 			return err
@@ -510,6 +535,216 @@ func (h *accountWriteHandlers) logout(w http.ResponseWriter, r *http.Request) {
 		_, err := session.RevokeRefreshTokenOnce(ctx, hashBearerToken(body.RefreshToken), time.Now())
 		return err
 	}, func() { writeOK(w) })
+}
+
+// The four answers `POST /auth/device/poll` gives, all of them with **status 200**.
+//
+// That is the device-authorization grant's shape (RFC 8628) rather than a laxity: the client
+// polls on an interval and reads the body, so "not yet" and "no" are successful responses and an
+// HTTP error would mean something else entirely -- that the poll itself failed.
+const (
+	pollPending  = "authorization_pending"
+	pollDenied   = "denied"
+	pollExpired  = "expired"
+	pollRedeemed = "ok"
+)
+
+// devicePollResponse is the relay's discriminated union flattened.
+//
+// `omitempty` on everything but `status` is what reproduces the union rather than approximating
+// it: a pending answer is exactly `{"status":"authorization_pending"}`, and an `ok` answer omits
+// `deviceId` when the request carried no device key -- which is the relay's
+// `...(deviceId !== undefined ? { deviceId } : {})` spread. A client testing `"deviceId" in body`
+// must not find a device that does not exist.
+type devicePollResponse struct {
+	Status       string `json:"status"`
+	Token        string `json:"token,omitempty"`
+	RefreshToken string `json:"refreshToken,omitempty"`
+	UserID       string `json:"userId,omitempty"`
+	DeviceID     string `json:"deviceId,omitempty"`
+}
+
+// devicePoll reproduces `POST /auth/device/poll` (app.ts:520).
+//
+//	parse (400) -> no such code, or expired -> {expired}
+//	           -> denied                    -> {denied}
+//	           -> approved                  -> consume, enrol, issue -> {ok, token, ...}
+//	           -> anything else             -> {authorization_pending}
+//
+// # Why this route had to move, and why it is the only one that had to
+//
+// `/auth/device/start` and `/auth/device/approve` write `DeviceAuthRequest`, which is not in the
+// `identity` table group and does not flip. This one writes a `Device` and a `RefreshToken`, both
+// of which do. So before it moved, the bump left a CLI login reaching "approved" in the browser
+// and never returning in the terminal -- the one flip-breaker an ordinary deployment actually
+// loses. See `deploy/sql/cadre-api-writer-role.sql`.
+//
+// # The gate is in front of the read-only branches too, and that is deliberate
+//
+// A pending poll writes nothing, so it could in principle be served before the cutover. It is
+// not: every branch goes through Writer.Do, so a pre-flip poll is 501 whatever the request's
+// state is. Serving the read-only answers early would make the response a probe for where a
+// deployment is in its cutover -- and would answer `authorization_pending` for a request that is
+// in fact approved and redeemable, which is worse than refusing.
+//
+// # The `consumed` status is not an error
+//
+// A second poll of a redeemed grant answers `authorization_pending`, because the relay's final
+// `return` catches every status that is not `denied` or `approved`. Reproduced exactly: it is
+// what makes redemption single-use *without* telling a second caller that it lost a race, which
+// would confirm to whoever stole a device code that it was genuine.
+func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody[devicePollRequest](r)
+
+	var response devicePollResponse
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		now := time.Now()
+
+		request, err := session.DeviceAuthRequestByCodeHash(ctx, hashBearerToken(body.DeviceCode))
+		if errors.Is(err, accounts.ErrNotFound) {
+			// "No such code" and "the code timed out" are one answer, exactly as the relay's
+			// `row === null || row.expiresAt <= now` makes them. Splitting them would turn an
+			// unauthenticated route into an oracle for whether a device code is live.
+			response = devicePollResponse{Status: pollExpired}
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if !request.ExpiresAt.After(now) {
+			// `expiresAt <= now`, and checked **before** the status: an approval that timed out
+			// is expired rather than redeemable.
+			response = devicePollResponse{Status: pollExpired}
+			return nil
+		}
+		switch request.Status {
+		case accounts.DeviceAuthDenied:
+			response = devicePollResponse{Status: pollDenied}
+			return nil
+		case accounts.DeviceAuthApproved:
+			// Fall through to the redemption below.
+		default:
+			// `pending`, `consumed`, and anything the column holds that the vocabulary does not
+			// -- the column is bare text with no CHECK, so "anything else" is reachable.
+			response = devicePollResponse{Status: pollPending}
+			return nil
+		}
+
+		consumed, err := session.ConsumeDeviceAuthRequest(ctx, request.ID, now)
+		if err != nil {
+			return err
+		}
+		if !consumed || !request.UserID.Valid {
+			// `consumed === null || consumed.userId === undefined`. The first is unreachable
+			// under the row lock DeviceAuthRequestByCodeHash takes and is checked anyway,
+			// because the guarantee belongs to the statement rather than to the caller; the
+			// second is a row marked approved that names nobody to issue a token for.
+			response = devicePollResponse{Status: pollExpired}
+			return nil
+		}
+		userID := request.UserID.String
+
+		deviceID, err := h.enrolPolledDevice(ctx, session, userID, request)
+		if err != nil {
+			return err
+		}
+
+		refreshToken, err := newBearerToken()
+		if err != nil {
+			return err
+		}
+		if err := session.CreateRefreshToken(ctx, accounts.NewRefreshToken{
+			TokenHash: hashBearerToken(refreshToken),
+			UserID:    userID,
+			// Bound to the device, unlike `/auth/login`'s: this flow *has* a device, and a
+			// token that was not bound to it could not be revoked by revoking the device.
+			DeviceID:  sql.NullString{String: deviceID, Valid: deviceID != ""},
+			ExpiresAt: now.Add(h.routes.RefreshTokenTTL),
+		}); err != nil {
+			return err
+		}
+		token, err := h.mint(ctx, session, userID)
+		if err != nil {
+			return err
+		}
+		response = devicePollResponse{
+			Status: pollRedeemed, Token: token, RefreshToken: refreshToken,
+			UserID: userID, DeviceID: deviceID,
+		}
+		return nil
+	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// enrolPolledDevice resolves the device a redeemed grant binds to, creating one if needed, and
+// returns "" when the request carried no device public key.
+//
+// The relay's branch, unchanged:
+//
+//	no key            -> no device, and no `deviceId` in the response
+//	the caller's live device with that key -> that device, no write
+//	anything else     -> createDevice
+//
+// # The collision the relay does not handle
+//
+// `findDeviceByPublicKey` filters `revokedAt IS NULL`, so "anything else" covers two cases the
+// relay treats identically and lumps into `createDevice`: **somebody else's** live device, and
+// **anybody's revoked** device. Both fail `Device_publicKey_key`, which Prisma raises as P2002
+// and Fastify answers 500.
+//
+// That 500 is reproduced here rather than improved, and the divergence from
+// `accounts.ErrPublicKeyInUse` -- where `POST /auth/devices` deliberately answers 409 instead --
+// is worth stating because it looks inconsistent. It is not: that route *has* a 409 in its
+// vocabulary and this one has none. Its four answers are pending, denied, expired and ok, and
+// each of the three refusals is a claim about the grant: `denied` says a human refused this
+// login, and a client that showed a user "your login was denied" for a key collision would send
+// them to argue with somebody who did nothing. There is no true answer in the union, so the
+// honest one is the error the relay already gives.
+//
+// **What is not reproduced is the side effect.** Over there the consumption committed in its own
+// transaction before the insert failed, so a request that returned 500 has destroyed the grant
+// and no retry can ever succeed. Here the whole poll is one transaction: the failure rolls the
+// consumption back, and a retry after the conflicting device is revoked and re-enrolled works.
+func (h *accountWriteHandlers) enrolPolledDevice(ctx context.Context, session *accounts.Session,
+	userID string, request accounts.DeviceAuthRequest,
+) (string, error) {
+	if !request.DevicePublicKey.Valid {
+		// `/auth/device/start` makes the key optional. The token is still issued; it is simply
+		// bound to no device, and the response omits `deviceId`.
+		return "", nil
+	}
+	publicKey := request.DevicePublicKey.String
+
+	existing, err := session.LiveDeviceByPublicKey(ctx, publicKey)
+	switch {
+	case err == nil && existing.UserID == userID:
+		// Re-authorising a device the caller already has: bind to it, write nothing. This is a
+		// CLI that was enrolled, logged out, and is logging in again with the same key.
+		return existing.ID, nil
+	case err != nil && !errors.Is(err, accounts.ErrNotFound):
+		return "", err
+	}
+
+	device, err := session.CreateDevice(ctx, accounts.NewDevice{
+		UserID: userID, PublicKey: publicKey,
+		// From the request row, not from this request: the kind was fixed by
+		// `/auth/device/start`, which is the route that validated it against the closed enum.
+		// The relay's `consumed.deviceKind as DeviceKind` is that same unchecked pass-through.
+		Kind: request.DeviceKind,
+		// Hard-coded by the relay. A device enrolled this way carries no name of its own until
+		// something renames it, and inventing a better one here would give the two services
+		// different rows for the same flow.
+		Name: "device",
+	})
+	if err != nil {
+		// Includes accounts.ErrPublicKeyInUse, which reaches h.write's default branch and
+		// answers 500. See this function's doc comment for why that is the reproduction rather
+		// than an oversight.
+		return "", err
+	}
+	return device.ID, nil
 }
 
 // registerDevice reproduces `POST /auth/devices` (app.ts:601).
