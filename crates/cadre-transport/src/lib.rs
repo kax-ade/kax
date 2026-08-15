@@ -11,6 +11,15 @@
 //! | `host.ts` | [`host`] — `ReplyContext`, `SessionHost` |
 //! | `session-transport.ts` | [`session_transport`] — the structural client surface |
 //! | `version.ts` (from `@cadre/protocol`) | [`version`] — the skew gate, on loan; see there |
+//! | *(no TypeScript counterpart)* | [`tls`] — the workspace's one TLS trust policy |
+//!
+//! [`tls`] is the one module here with no TypeScript ancestor, and it is deliberately not in
+//! `cadre-relay-client` where `wss://` is actually needed. `cadre-archive` already refused to
+//! bring its own HTTP client on the grounds that a second one would mean "two TLS backends and two
+//! sets of proxy/CA settings that can disagree"; `cadre-relay-client` and `cadred` both already
+//! depend on this crate, so putting the policy here is what keeps that from happening. Read it for
+//! the rustls-versus-native-tls trade and for the list of things that are refused rather than
+//! silently downgraded.
 //!
 //! `relay-client.ts` (socket.io), `multi-machine.ts` and `webrtc/` are **out of scope** and are not
 //! stubbed: a stub of a transport whose semantics nobody has read yet is a place for a wrong
@@ -47,6 +56,7 @@ pub mod frame;
 pub mod host;
 pub mod server;
 pub mod session_transport;
+pub mod tls;
 pub mod version;
 
 pub use binary_frame::{
@@ -72,6 +82,9 @@ pub use server::{
 pub use session_transport::{
     can_receive_binary_frames, BinaryHandler, CloseHandler, SessionTransport, TransportCloseInfo,
     TransportInfo, TransportMode,
+};
+pub use tls::{
+    certificate_refusal, refuse_unreachable_url, TlsError, TlsPolicy, TrustAnchors, TrustDecision,
 };
 pub use version::{
     describe_protocol_mismatch, is_protocol_compatible, parse_protocol_version,

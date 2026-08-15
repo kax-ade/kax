@@ -32,6 +32,28 @@
 //! # }
 //! ```
 //!
+//! # `wss://`
+//!
+//! A production relay is `wss://` and this client reaches one. The TLS backend, the trust anchors
+//! and the one escape hatch live in [`cadre_transport::tls`] rather than here, because `cadred`'s
+//! HTTP transport needs the identical policy and two independently-configured TLS stacks in one
+//! daemon is what `cadre-archive/src/http.rs` already argued against. In short: rustls over the
+//! `ring` provider that `webrtc` already puts in this workspace, verifying against the machine's
+//! trust store with the bundled Mozilla roots as a floor.
+//!
+//! `connect` used to refuse `wss://` outright — no TLS was linked, and refusing beat downgrading in
+//! silence. The *property* survives the feature: nothing here ever falls back to plaintext, and
+//! what this build genuinely cannot do still fails by name. A URL whose scheme is not `ws`/`wss`,
+//! a host that an `HTTPS_PROXY`/`ALL_PROXY` says must be proxied (`tokio-tungstenite` has no proxy
+//! support and would have dialled straight past it), and a trust configuration with no anchors are
+//! all [`client::ConnectError::Unreachable`] before a socket is opened. A certificate that does not
+//! verify is [`client::CloseCause::TlsRefused`] and is **terminal** — it is the same certificate on
+//! every redial.
+//!
+//! The Go relay serves plain `ws://`, so there is no end-to-end TLS run against it and none is
+//! claimed; `tests/tls.rs` proves the path against an in-process rustls relay stub that refuses
+//! plaintext, and `tests/live_relay.rs` continues to prove everything else against the real binary.
+//!
 //! # Scope: what is deliberately absent
 //!
 //! Three things `relay-client.ts` does are **not** here, and none of them is an oversight:
