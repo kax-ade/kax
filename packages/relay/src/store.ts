@@ -278,6 +278,25 @@ export type DeviceAuthRequestRow = {
 
 export interface RelayStore {
   listUsers(): Promise<UserRow[]>;
+  /**
+   * The users a caller is allowed to see: those sharing at least one workspace with them, plus
+   * themselves.
+   *
+   * `listUsers` returns **every user on the relay** and is what `GET /users` used to serve to any
+   * principal, machine tokens included. `GET /machines` was narrowed for exactly this reason --
+   * "every enrolled user saw every machine on the relay, which on a shared deployment leaks the
+   * names and liveness of other tenants' hosts to anybody who can log in" (app.ts) -- and the same
+   * argument applies verbatim to the people. The directory is also the enumeration surface that
+   * made the project-member escalation of #102 practical.
+   *
+   * Self is always included: the caller already knows they exist, and a share picker that omitted
+   * them would be reporting something false rather than concealing something true.
+   *
+   * `listUsers` now has **no route consumer at all** — this replaced its only one. It stays
+   * because the store suite covers it and because the Go port has to decide deliberately whether
+   * an unfiltered read exists there, rather than inheriting one by transcription.
+   */
+  listUsersVisibleTo(userId: string): Promise<UserRow[]>;
 
   bootstrapAdmin(publicKey: string, displayName: string): Promise<UserRow | null>;
   findUserByPublicKey(publicKey: string): Promise<UserRow | null>;
@@ -589,6 +608,23 @@ export class InMemoryRelayStore implements RelayStore {
   }
   async listUsers(): Promise<UserRow[]> {
     return [...this.users.values()].map((user) => this.copyUser(user));
+  }
+
+  async listUsersVisibleTo(userId: string): Promise<UserRow[]> {
+    const mine = new Set(
+      [...this.workspaceMembers.values()]
+        .filter((row) => row.userId === userId)
+        .map((row) => row.workspaceId),
+    );
+    const visible = new Set(
+      [...this.workspaceMembers.values()]
+        .filter((row) => mine.has(row.workspaceId))
+        .map((row) => row.userId),
+    );
+    visible.add(userId);
+    return [...this.users.values()]
+      .filter((user) => visible.has(user.id))
+      .map((user) => this.copyUser(user));
   }
 
   private readonly users = new Map<string, UserRow>();

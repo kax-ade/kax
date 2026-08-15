@@ -428,6 +428,40 @@ describe("relay app", () => {
     expect((await app.inject({ method: "GET", url: "/users" })).statusCode).toBe(401);
   });
 
+  // The tenancy boundary. Before this, `GET /users` answered every principal with every user on
+  // the relay -- the enumeration surface that made #102's escalation practical, and the same leak
+  // `GET /machines` was narrowed to close.
+  it("shows only the users the caller shares a workspace with", async () => {
+    const adminToken = await authenticate(app, adminKp);
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+
+    const colleague = await store.createUser("pk-colleague", "colleague");
+    const stranger = await store.createUser("pk-stranger", "stranger");
+
+    const ours = await store.createWorkspace({ name: "Ours", ownerUserId: admin.id });
+    await store.upsertWorkspaceMember({ workspaceId: ours.id, userId: colleague.id, role: "member" });
+    // The stranger is in a workspace of their own, so they exist and are invisible -- which is a
+    // different assertion from "no other users exist".
+    const theirs = await store.createWorkspace({ name: "Theirs", ownerUserId: stranger.id });
+    expect(theirs.id).not.toBe(ours.id);
+
+    const res = await app.inject({ method: "GET", url: "/users", headers: { authorization: `Bearer ${adminToken}` } });
+    expect(res.statusCode).toBe(200);
+    const names = (res.json() as { displayName: string }[]).map((u) => u.displayName).sort();
+    expect(names).toEqual(["admin", "colleague"]);
+  });
+
+  // No daemon path reads this route, and a machine token carrying the whole user directory was
+  // the widest reach any credential had here.
+  it("refuses a machine token", async () => {
+    const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+    const machineKp = nacl.sign.keyPair();
+    await store.createMachine(b64(machineKp.publicKey), "box", admin.id);
+    const machineToken = await authenticate(app, machineKp);
+    const res = await app.inject({ method: "GET", url: "/users", headers: { authorization: `Bearer ${machineToken}` } });
+    expect(res.statusCode).toBe(401);
+  });
+
   it("serves STUN-only ICE servers when TURN is unconfigured", async () => {
     const stunApp = await buildApp({
       store, auth, online, advertisements, presence, shareEvents, inviteTtlMs: 900_000,
