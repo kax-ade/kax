@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"sync"
+	"time"
 
 	"github.com/coder/websocket"
 
@@ -27,6 +28,31 @@ import (
 // *queued* rather than unbounded memory. The right long-term answer is per-socket rate
 // limiting, which is not this slice.
 const OutboundQueueDepth = 64
+
+// WriteTimeout bounds one write to one peer.
+//
+// # This is not a nicety; without it the teardown deadlocks
+//
+// A peer that stops reading fills its TCP window, and `ws.Write` then blocks for as long as the
+// peer likes. The first version of this file wrote with `context.Background()` and had
+// `closeWith` wait for the writer to finish before closing the socket -- so the wait could never
+// end, because closing the socket was the only thing that would have unblocked the write. The
+// read loop's deferred teardown never ran, the connection stayed in its rooms forever, and a
+// concurrent `send` overflowing into `closeOnce.Do` blocked *another* connection's goroutine
+// behind it. Found by an independent review of the first slice, not by a test.
+//
+// Two things close that hole and both are here: every write carries a deadline, and closeWith's
+// drain is bounded (CloseDrainTimeout). Ten seconds is far longer than a healthy peer needs for
+// a message bounded at 1 MiB and short enough that a wedged one is reclaimed rather than leaked.
+const WriteTimeout = 10 * time.Second
+
+// CloseDrainTimeout bounds how long a coded close waits for the queue to reach the wire.
+//
+// The wait exists so a terminal event is *seen*: §4.3's `fenced` and `revoked` are written
+// before the close, and a close frame that overtook them would leave a client with no reason.
+// The bound exists so that guarantee is best-effort rather than unbounded -- a peer that is not
+// reading gets closed instead of pinning a goroutine.
+const CloseDrainTimeout = 2 * time.Second
 
 // Conn is one live WebSocket connection.
 //
@@ -79,10 +105,6 @@ func newConn(id string, socket *websocket.Conn, hub *Hub) *Conn {
 }
 
 // writeLoop is the only writer.
-//
-// context.Background rather than a per-connection context: a write has to complete or fail on
-// its own, and cancelling it mid-message would leave the peer holding half a frame with no
-// close frame to explain it. The socket's own failure is the bound.
 func (c *Conn) writeLoop() {
 	defer close(c.writerDone)
 	for {
@@ -93,7 +115,7 @@ func (c *Conn) writeLoop() {
 			for {
 				select {
 				case payload := <-c.out:
-					if err := c.ws.Write(context.Background(), websocket.MessageText, payload); err != nil {
+					if !c.write(payload) {
 						return
 					}
 				default:
@@ -101,14 +123,37 @@ func (c *Conn) writeLoop() {
 				}
 			}
 		case payload := <-c.out:
-			if err := c.ws.Write(context.Background(), websocket.MessageText, payload); err != nil {
-				// The peer is gone. Returning stops the writes; the read loop is what notices
-				// and tears the connection down. Senders are never blocked by this because
-				// `send` never blocks.
+			if !c.write(payload) {
 				return
 			}
 		}
 	}
+}
+
+// write puts one message on the wire, and reports whether the connection is still usable.
+//
+// A failed or timed-out write tears the connection down here rather than leaving it to the read
+// loop. coder/websocket does close the socket on any method error, including a context
+// expiry -- so the read loop *would* unblock -- but relying on that would make this file's
+// correctness a property of the library's error handling. Closing `done` explicitly also stops
+// further sends queueing into a connection nothing will drain.
+func (c *Conn) write(payload []byte) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), WriteTimeout)
+	defer cancel()
+	if err := c.ws.Write(ctx, websocket.MessageText, payload); err != nil {
+		c.abort()
+		return false
+	}
+	return true
+}
+
+// abort severs the connection with no close frame. Used where a coded close cannot be
+// delivered: the peer is not reading, or the write that would carry it has just failed.
+func (c *Conn) abort() {
+	c.closeOnce.Do(func() {
+		close(c.done)
+		_ = c.ws.CloseNow()
+	})
 }
 
 // send queues one already-serialized message.
@@ -129,21 +174,28 @@ func (c *Conn) send(payload []byte) {
 	case c.out <- payload:
 	case <-c.done:
 	default:
-		// No close frame with a reason: the peer is by definition not reading, so a coded
-		// close would be one more message into a queue that is already full. CloseNow is
-		// honest about that.
-		c.closeOnce.Do(func() {
-			close(c.done)
-			_ = c.ws.CloseNow()
-		})
+		// No close frame with a reason: the peer is by definition not reading, so a coded close
+		// would be one more message into a queue that is already full. abort is honest about
+		// that -- and, unlike closeWith, it does not wait for the writer, so a fan-out goroutine
+		// serving a whole room cannot be parked here by one wedged peer.
+		c.abort()
 	}
 }
 
 // closeWith closes the connection with a protocol close code, once.
+//
+// The order is the one `live-core.ts` arrived at for its terminal events: what is already
+// queued is written first, then the close frame -- bounded by CloseDrainTimeout, so a peer that
+// is not reading is severed rather than allowed to hold this goroutine.
 func (c *Conn) closeWith(code int, reason string) {
 	c.closeOnce.Do(func() {
 		close(c.done)
-		<-c.writerDone
+		select {
+		case <-c.writerDone:
+		case <-time.After(CloseDrainTimeout):
+			// The writer is stuck on a peer that stopped reading. Its own WriteTimeout will
+			// reclaim it; this close does not wait for that.
+		}
 		// The error is dropped: every caller is already on a teardown path, and a close that
 		// cannot be written is a socket that is already gone.
 		_ = c.ws.Close(websocket.StatusCode(code), reason)

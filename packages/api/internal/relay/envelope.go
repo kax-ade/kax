@@ -48,9 +48,14 @@ const (
 // Data stays raw. The envelope layer does not know what a `frame` payload looks like and must
 // not: §2 says a payload that fails its schema is *dropped silently* while a malformed
 // envelope is *ignored*, and those are only distinguishable if the two decodes are separate.
+// ID is a **pointer** so that absent and `""` are different, which they are on the other
+// implementation: `decodeEnvelope` admits an empty id (a string, and 0 <= 64), and `live-ws.ts`
+// acks whenever `envelope.id !== undefined` -- so a client correlating on `""` is answered
+// there. A plain string with `omitempty` would silently drop such a request's ack and leave that
+// client waiting forever.
 type Envelope struct {
 	Type string          `json:"type"`
-	ID   string          `json:"id,omitempty"`
+	ID   *string         `json:"id,omitempty"`
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
@@ -99,7 +104,7 @@ func DecodeEnvelope(raw []byte) (Envelope, error) {
 		if !ok || utf16Length(id) > MaxCorrelationIDLength {
 			return Envelope{}, ErrMalformedEnvelope
 		}
-		envelope.ID = id
+		envelope.ID = &id
 	}
 	return envelope, nil
 }
@@ -170,7 +175,7 @@ func event(name string, payload any) []byte {
 }
 
 // ack builds the correlated reply to a `room` request (§5).
-func ack(id string, ok bool) []byte {
+func ack(id *string, ok bool) []byte {
 	data, err := json.Marshal(struct {
 		OK bool `json:"ok"`
 	}{OK: ok})
@@ -187,15 +192,20 @@ type Hello struct {
 
 // DecodeHello reads a `hello` payload, or reports that there is no usable token in it.
 //
-// Absent, empty, non-string and not-an-object are one answer, because §3 gives them one close
-// code: 4401 says the token was refused and nothing else.
+// Absent, empty, null, non-string and not-an-object are one answer, because §3 gives them one
+// close code: 4401 says the token was refused and nothing else.
+//
+// Read by exact name through jsonmembers.go, like every other payload here. A struct decode
+// would accept `{"Token":"…"}` -- `encoding/json` matches field names case-insensitively -- and
+// that spelling is a credential the TypeScript relay refuses.
 func DecodeHello(data json.RawMessage) (Hello, bool) {
-	var hello Hello
-	if err := json.Unmarshal(data, &hello); err != nil {
+	members, err := objectMembers(data)
+	if err != nil {
 		return Hello{}, false
 	}
-	if hello.Token == "" {
+	token, ok := requiredString(members, "token", 1)
+	if !ok {
 		return Hello{}, false
 	}
-	return hello, true
+	return Hello{Token: token}, true
 }
