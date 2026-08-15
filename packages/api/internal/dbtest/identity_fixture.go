@@ -3,11 +3,12 @@ package dbtest
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"testing"
 	"time"
 )
 
-// IdentityDDL creates the four `public` identity tables `cadre-api` reads.
+// IdentityDDL creates the five `public` identity tables `cadre-api` reads and writes.
 //
 // # Why hand-written DDL and not Prisma
 //
@@ -72,6 +73,27 @@ CREATE TABLE "RefreshToken" (
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "RefreshToken_pkey" PRIMARY KEY ("tokenHash"),
   CONSTRAINT "RefreshToken_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id")
+    ON UPDATE CASCADE ON DELETE RESTRICT
+);
+
+-- The email-confirmation token, written by ` + "`POST /auth/register`" + ` in a verifying deployment and
+-- spent by ` + "`GET /auth/verify?token=`" + `.
+--
+-- **The token itself is never stored.** ` + "`tokenHash`" + ` is the primary key and it is
+-- ` + "`sha256(token)`" + ` base64url -- the same treatment ` + "`RefreshToken`" + ` and
+-- ` + "`DeviceAuthRequest`" + ` give their credentials, and the reason a dump of this table hands nobody
+-- an account.
+--
+-- ` + "`consumedAt`" + ` is what makes a link single-use, and it is nullable because "spent" and "never
+-- issued" have to be different rows: a consumed token still exists so a second click is answered
+-- from a row rather than from an absence.
+CREATE TABLE "EmailVerification" (
+  "tokenHash"  TEXT NOT NULL,
+  "userId"     TEXT NOT NULL,
+  "expiresAt"  TIMESTAMP(3) NOT NULL,
+  "consumedAt" TIMESTAMP(3),
+  CONSTRAINT "EmailVerification_pkey" PRIMARY KEY ("tokenHash"),
+  CONSTRAINT "EmailVerification_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id")
     ON UPDATE CASCADE ON DELETE RESTRICT
 );
 
@@ -212,4 +234,95 @@ func SeedRefreshToken(t *testing.T, dsn, tokenHash, userID, deviceID string, exp
 		tokenHash, userID, device, expiresAt, revokedAt); err != nil {
 		t.Fatalf("cannot seed refresh token: %v", redact(err, dsn))
 	}
+}
+
+// SeedEmailVerification inserts one email-confirmation token in whatever state a test needs.
+//
+// `expiresAt` and `consumedAt` are both parameters, because the route's whole behaviour is a
+// function of those two: a helper that only produced live tokens could not express the used and
+// expired cases, which are the ones that must be indistinguishable from an unknown token.
+//
+// A zero `consumedAt` stores NULL, which is what an unspent token looks like.
+func SeedEmailVerification(t *testing.T, dsn, tokenHash, userID string, expiresAt, consumedAt time.Time) {
+	t.Helper()
+	var consumed any
+	if !consumedAt.IsZero() {
+		consumed = consumedAt.UTC()
+	}
+	execFixture(t, dsn,
+		`INSERT INTO public."EmailVerification" ("tokenHash", "userId", "expiresAt", "consumedAt")
+		 VALUES ($1, $2, $3, $4)`,
+		"seed an email verification",
+		tokenHash, userID, expiresAt.UTC(), consumed)
+}
+
+// EmailVerificationRow is what a test can observe about a token after a route has touched it.
+type EmailVerificationRow struct {
+	UserID     string
+	ExpiresAt  time.Time
+	ConsumedAt sql.NullTime
+	Found      bool
+}
+
+// ReadEmailVerification reads one token row on a plain connection, so an assertion about
+// single-use consumption does not depend on the write path it is checking.
+func ReadEmailVerification(t *testing.T, dsn, tokenHash string) EmailVerificationRow {
+	t.Helper()
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("cannot open a fixture connection: %v", redact(err, dsn))
+	}
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var row EmailVerificationRow
+	err = conn.QueryRowContext(ctx,
+		`SELECT "userId", "expiresAt", "consumedAt" FROM public."EmailVerification" WHERE "tokenHash" = $1`,
+		tokenHash).Scan(&row.UserID, &row.ExpiresAt, &row.ConsumedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return EmailVerificationRow{}
+	}
+	if err != nil {
+		t.Fatalf("cannot read the email verification: %v", redact(err, dsn))
+	}
+	row.Found = true
+	return row
+}
+
+// CountEmailVerifications is how a test asserts that a refused register wrote nothing.
+func CountEmailVerifications(t *testing.T, dsn string) int {
+	t.Helper()
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("cannot open a fixture connection: %v", redact(err, dsn))
+	}
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var rows int
+	if err := conn.QueryRowContext(ctx, `SELECT count(*) FROM public."EmailVerification"`).Scan(&rows); err != nil {
+		t.Fatalf("cannot count email verifications: %v", redact(err, dsn))
+	}
+	return rows
+}
+
+// ReadUserEmailVerifiedAt reports whether an account's address has been confirmed.
+func ReadUserEmailVerifiedAt(t *testing.T, dsn, userID string) sql.NullTime {
+	t.Helper()
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("cannot open a fixture connection: %v", redact(err, dsn))
+	}
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	var verifiedAt sql.NullTime
+	if err := conn.QueryRowContext(ctx,
+		`SELECT "emailVerifiedAt" FROM public."User" WHERE "id" = $1`, userID).Scan(&verifiedAt); err != nil {
+		t.Fatalf("cannot read emailVerifiedAt for %q: %v", userID, redact(err, dsn))
+	}
+	return verifiedAt
 }

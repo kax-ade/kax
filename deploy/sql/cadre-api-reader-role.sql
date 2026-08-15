@@ -157,6 +157,16 @@ GRANT SELECT ON TABLE
   public."RefreshToken"
 TO cadre_api_reader;
 
+-- `GET /auth/verify?token=` resolves a confirmation token to the account it confirms, on the
+-- *write* pool -- which draws its SELECT from this role, since the writer file grants none on
+-- `public`. The consume statement's WHERE clause reads `tokenHash`, `consumedAt` and `expiresAt`
+-- and its RETURNING reads `userId`, so without this the route answers 500 to every confirmation
+-- link in a verifying deployment.
+--
+-- SELECT only. The INSERT and the single-column UPDATE that spends a token are granted in
+-- `cadre-api-writer-role.sql`; nothing here may write this table.
+GRANT SELECT ON TABLE public."EmailVerification" TO cadre_api_reader;
+
 -- `POST /auth/device/poll` resolves a device code to the request row it names, on the write
 -- pool -- which draws its SELECT from this role, since the writer file grants none on `public`.
 -- Without this the poll answers 500 to every CLI login the moment the route flips.

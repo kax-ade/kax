@@ -286,6 +286,15 @@ GRANT USAGE ON SCHEMA public TO cadre_api_writer;
 -- none.
 GRANT UPDATE ("recoveryPublicKey", "recoveryCodeWrap") ON TABLE public."User" TO cadre_api_writer;
 
+-- `accounts.Session.SetUserEmailVerified` -- `GET /auth/verify?token=`, the confirmation link.
+--
+-- A third column on the same table and still not a table-level grant, which is the whole point of
+-- writing them one at a time: this is the *only* thing the confirmation route may do to an
+-- account. It cannot change the address it is confirming (`email`), which would turn a
+-- verification link into an account-takeover primitive, and it cannot touch `passwordHash` or
+-- `isAdmin`.
+GRANT UPDATE ("emailVerifiedAt") ON TABLE public."User" TO cadre_api_writer;
+
 -- `accounts.Session.CreateUser`, which is `POST /auth/register`. Column-level INSERT for the
 -- same reason the UPDATE above is column-level, and the omissions are the interesting part:
 --
@@ -317,6 +326,28 @@ GRANT INSERT ("id", "email", "passwordHash", "displayName", "isAdmin", "emailVer
 -- recovery routes' ownership checks count it.
 GRANT INSERT ("id", "userId", "publicKey", "kind", "name") ON TABLE public."Device" TO cadre_api_writer;
 GRANT UPDATE ("revokedAt") ON TABLE public."Device" TO cadre_api_writer;
+
+-- `accounts.Session.CreateEmailVerification` (`POST /auth/register` in a verifying deployment)
+-- and `ConsumeEmailVerification` (`GET /auth/verify?token=`).
+--
+-- **This table was deliberately ungranted until now**, and the entry above in "What this does NOT
+-- unblock" said so: without a mail transport, `cadre-api` could not serve the routes that write
+-- it, so granting it would have been permission for a write that could never happen. It has one
+-- now (`packages/api/internal/email`), so the two routes moved and the grant follows them.
+--
+-- The UPDATE is one column, and it is the one that makes a link single-use. `expiresAt` is not
+-- granted, so the consumption cannot extend a token's life; `userId` is not granted, so it cannot
+-- redirect a token at another account -- which would be a confirmation link that verifies
+-- somebody else's address. The consume statement is
+-- `UPDATE ... SET "consumedAt" = $2 WHERE "tokenHash" = $1 AND "consumedAt" IS NULL AND
+-- "expiresAt" > $2 RETURNING "userId"`, whose WHERE and RETURNING draw their SELECT from the
+-- reader role, as every read on this pool does.
+--
+-- No DELETE: a spent token's row is retained so a second click is answered from a row rather than
+-- from an absence -- and the answer is the same either way, which is what keeps a used link and
+-- an invented one indistinguishable.
+GRANT INSERT ("tokenHash", "userId", "expiresAt") ON TABLE public."EmailVerification" TO cadre_api_writer;
+GRANT UPDATE ("consumedAt") ON TABLE public."EmailVerification" TO cadre_api_writer;
 
 -- `accounts.Session.CreateRefreshToken` (`/auth/login`, `/auth/refresh`) and
 -- `RevokeRefreshTokenOnce` (`/auth/refresh`, `/auth/logout`).
