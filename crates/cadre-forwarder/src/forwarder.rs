@@ -1059,6 +1059,9 @@ impl RelayForwarder {
             adapters: if advertised.adapters.is_empty() { None } else { Some(advertised.adapters) },
             capabilities: advertised.capabilities,
             fence_epoch: lease.as_ref().map(|lease| lease.fence_epoch),
+            // Stated, never inferred: a client on the far side of the relay cannot read this
+            // machine's platform, and guessing from its own is issue #33.
+            path_style: Some(cadre_protocol::host_path_style()),
             sessions,
             r#type: UplinkHello::TYPE.to_owned(),
             writer_id: lease.as_ref().map(|lease| lease.writer_id.clone()),

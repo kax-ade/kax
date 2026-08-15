@@ -404,6 +404,11 @@ mod tests {
             log_file: String::new(),
             node_version: "none".into(),
             nonce: "n".into(),
+            // Deliberately absent, like `adapters` above: this fixture stands for a daemon that
+            // did not state a path style, which is the compatibility case worth holding open in
+            // the tests. Filling it from `host_path_style()` would also make any assertion about
+            // it circular, since production derives the value the same way.
+            path_style: None,
             pid: 1,
             port: 0,
             protocol_version: "1".into(),
