@@ -1157,7 +1157,7 @@ fn check_default(
     value: &Value,
     path: &str,
 ) -> Result<()> {
-    fits(artifacts, schema, permissive, value, &mut BTreeSet::new()).map_err(|reason| {
+    fits(artifacts, schema, permissive, value, &mut BTreeSet::new(), 0).map_err(|reason| {
         let literal = serde_json::to_string(value).unwrap_or_else(|_| value.to_string());
         format!(
             "{path}: the `default` {literal} is not a value this field's own type can hold — \
@@ -1165,6 +1165,71 @@ fn check_default(
              `Deserialize` impl, so it would compile and panic the first time a peer omits the key."
         )
     })
+}
+
+/// How deep [`fits`] will follow a schema before it gives up.
+///
+/// A robustness fence, not a correctness one: what it stops is a *crash*, not wrong output. Past
+/// this depth the walk would keep recursing until the thread's stack ran out, and a stack
+/// overflow aborts the process — no message, no exit code the caller can act on, and none of the
+/// "refuse rather than guess" reporting the rest of this module is built on.
+///
+/// Measured, on the real artifact:
+///
+/// - the deepest of the 20 `default` sites takes **2** [`fits`] frames (`AuthKeyCreateRequest`'s
+///   `role`, `WorkspaceInviteRequest`'s `role` and three others: one `$ref` hop into a string
+///   enum);
+/// - the deepest node anywhere in the 279 `$defs` — i.e. the most any *future* default could
+///   need, wherever it were put — is **12** (`DaemonEvent`);
+/// - the document's own JSON nesting is **9**, and `serde_json` refuses outright to parse
+///   anything nested past **127** (`recursion limit exceeded`, measured against
+///   `serde_json` 1.0.151, which is how both artifacts are read);
+/// - the walk crashes a debug test thread's 2 MiB stack somewhere between **600** and **650**
+///   frames.
+///
+/// So 128: an order of magnitude over the deepest node the `$defs` graph has (12) and 64x the
+/// deepest a real default reaches (2), while sitting ~5x below the measured crash floor. It is
+/// also exactly the ceiling `serde_json` already imposes on nesting, which is the number this
+/// walk would inherit for free if it only ever descended the document.
+///
+/// It does not, and that is the whole gap. Every other recursive walker here —
+/// [`Generator::type_of`] and the [`Generator::object_type`]/[`Generator::anyof_type`]/
+/// [`Generator::render_struct`]/[`Generator::render_field`] cycle it drives, plus
+/// [`check_keywords_deep`] and [`lockstep`] — descends only into `properties`, `items`, `anyOf`
+/// and `additionalProperties`, so its depth is bounded by the document's own nesting and
+/// `serde_json` has already refused anything past 127 before the generator is handed a `Value`.
+/// [`Generator::type_of`] in particular does **not** follow a `$ref`: it returns the target's
+/// identifier and stops. [`fits`] is the only walk that resolves refs, and a `$ref` chain is
+/// *flat* in the document — `A0 -> A1 -> ... -> A20000` is 20001 sibling `$defs`, JSON nesting
+/// depth 3, which parses fine and then recurses 20001 deep. Hence the bound lives here and
+/// nowhere else.
+///
+/// **The counter is total frames, not `$ref` hops, and it has to be.** A hop lands on a `$def`'s
+/// own root, from which the walk descends that document again — so a hop-only bound of `n`
+/// permits `n` × 127 frames, ~16 000 at this constant, which is 25x past the crash floor and
+/// stops nothing. Counting every frame is the only thing that bounds the stack.
+///
+/// The price is a false positive that no bound below the crash floor can avoid: a schema whose
+/// *structural* nesting and `$ref` chain together exceed 128 — say 90 levels of nested properties
+/// plus a 40-hop chain — parses fine and is refused here. Both halves are far outside anything
+/// this emitter produces (9 and 0 respectively; the artifact has no `$ref`-to-`$ref` chain at
+/// all), the combination is what would be needed rather than either alone, and the failure is a
+/// named error naming this constant rather than a wrong type. Raising the constant moves the line
+/// without removing it; only a walk that did not recurse would.
+const MAX_FITS_DEPTH: usize = 128;
+
+/// [`MAX_FITS_DEPTH`], enforced. A function rather than eight lines inline so [`fits`] stays
+/// under `clippy::too_many_lines`, which this crate runs with `-W clippy::pedantic`.
+fn check_depth(depth: usize) -> Result<()> {
+    if depth > MAX_FITS_DEPTH {
+        return Err(format!(
+            "checking it means following more than {MAX_FITS_DEPTH} levels of schema, which is \
+             deeper than anything in this artifact goes, so whether it fits cannot be decided \
+             here. Raising `MAX_FITS_DEPTH` is a decision about how much stack this walk may \
+             have; recursing past it is a crash rather than an answer."
+        ));
+    }
+    Ok(())
 }
 
 /// The two artifacts, walked together by [`fits`].
@@ -1215,13 +1280,20 @@ struct Artifacts<'a> {
 /// dispatch rule is its own drift hazard. Measured: 11 unions, of which exactly one
 /// (`McpServerConfig`) has an arm that leaves the discriminant optional and could diverge, and 0
 /// of the artifact's 20 defaults sit on a union-typed field, so nothing reaches it today.
+///
+/// `refs` and `depth` are two different fences and neither subsumes the other: `refs` catches a
+/// `$ref` *cycle*, which never terminates and whose message can name the culprit, and `depth`
+/// catches an acyclic chain long enough to exhaust the stack. See [`MAX_FITS_DEPTH`].
 fn fits(
     artifacts: Artifacts<'_>,
     schema: &Value,
     permissive: &Value,
     value: &Value,
     refs: &mut BTreeSet<String>,
+    depth: usize,
 ) -> Result<()> {
+    check_depth(depth)?;
+
     // Before `strip_null`, which drops the siblings of an `anyOf` it peels, and before every
     // early return below. `const` is conjunctive with all of them.
     if let Some(literal) = schema.get("const") {
@@ -1264,7 +1336,7 @@ fn fits(
                  default fits it cannot be decided here"
             ));
         }
-        return fits(artifacts, resolved, resolved_permissive, value, refs);
+        return fits(artifacts, resolved, resolved_permissive, value, refs, depth + 1);
     }
 
     if let Some(arms) = schema.get("anyOf").and_then(Value::as_array) {
@@ -1276,7 +1348,7 @@ fn fits(
         for (index, arm) in &live {
             let permissive_arm =
                 permissive_arms.and_then(|arms| arms.get(*index)).unwrap_or(&Value::Null);
-            match fits(artifacts, arm, permissive_arm, value, &mut refs.clone()) {
+            match fits(artifacts, arm, permissive_arm, value, &mut refs.clone(), depth + 1) {
                 Ok(()) => return Ok(()),
                 Err(reason) => reasons.push(format!("arm {}: {reason}", index + 1)),
             }
@@ -1322,12 +1394,12 @@ fn fits(
             let Some(item_schema) = schema.get("items") else { return Ok(()) };
             let permissive_items = permissive.get("items").unwrap_or(&Value::Null);
             for (index, item) in items.iter().enumerate() {
-                fits(artifacts, item_schema, permissive_items, item, &mut BTreeSet::new())
+                fits(artifacts, item_schema, permissive_items, item, &mut BTreeSet::new(), depth + 1)
                     .map_err(|reason| format!("at index {index}: {reason}"))?;
             }
             Ok(())
         }
-        "object" => fits_object(artifacts, &schema, &permissive, value),
+        "object" => fits_object(artifacts, &schema, &permissive, value, depth),
         // The remaining scalars, and the mismatches for them. An unsupported `type` cannot reach
         // here: `type_of` has already refused it.
         "string" | "boolean" | "null" | "number" | "integer" => Err(format!(
@@ -1345,6 +1417,7 @@ fn fits_object(
     schema: &Value,
     permissive: &Value,
     value: &Value,
+    depth: usize,
 ) -> Result<()> {
     let Some(object) = value.as_object() else {
         return Err(format!("the field is an object and this is {}", json_kind(value)));
@@ -1394,7 +1467,7 @@ fn fits_object(
             if let Some(child) = object.get(name) {
                 let permissive_sub =
                     permissive_properties.and_then(|p| p.get(name)).unwrap_or(&Value::Null);
-                fits(artifacts, sub, permissive_sub, child, &mut BTreeSet::new())
+                fits(artifacts, sub, permissive_sub, child, &mut BTreeSet::new(), depth + 1)
                     .map_err(|reason| format!("at `{name}`: {reason}"))?;
             }
         }
@@ -1405,7 +1478,7 @@ fn fits_object(
     if let Some(value_schema @ Value::Object(_)) = schema.get("additionalProperties") {
         let permissive_value = permissive.get("additionalProperties").unwrap_or(&Value::Null);
         for (name, child) in object {
-            fits(artifacts, value_schema, permissive_value, child, &mut BTreeSet::new())
+            fits(artifacts, value_schema, permissive_value, child, &mut BTreeSet::new(), depth + 1)
                 .map_err(|reason| format!("at `{name}`: {reason}"))?;
         }
     }
@@ -2215,6 +2288,62 @@ mod tests {
         assert!(ok.contains("fn default_probe_args() -> Args"), "{ok}");
     }
 
+    /// A `$ref` chain too long to walk stops the generator instead of exhausting the stack.
+    ///
+    /// [`fits`]'s `refs` set records only *cycles*, so an acyclic `A0 -> A1 -> ... -> An` was
+    /// followed to the end however long it was. The chain is flat in the document — `n + 1`
+    /// sibling `$defs`, JSON nesting depth 3 — so `serde_json`'s own 127-deep parse ceiling,
+    /// which is what bounds every other walker in this module, does not touch it. Measured: the
+    /// walk overflows a debug test thread's 2 MiB stack somewhere between 600 and 650 hops, and
+    /// a stack overflow aborts the process rather than returning an error anyone can read.
+    ///
+    /// Nothing reaches this today — the deepest of the artifact's 20 defaults takes 2 frames and
+    /// the deepest node in its 279 `$defs` is 12 — so this is a robustness fence against an
+    /// artifact no emitter writes, not a live bug. It is asserted below the crash floor rather
+    /// than at it: a fence that fires only once the stack is already gone is not a fence.
+    #[test]
+    fn a_ref_chain_deeper_than_the_walk_allows_stops_the_generator() {
+        // The other walkers' bound, asserted rather than assumed: both artifacts are read with
+        // `serde_json::from_str`, so a document-tree recursion can never be handed more nesting
+        // than this. A `$ref` chain is the one shape that escapes it.
+        let brackets = |depth: usize| format!("{}{}", "[".repeat(depth), "]".repeat(depth));
+        let error = serde_json::from_str::<Value>(&brackets(200))
+            .expect_err("serde_json bounds document nesting, which is why only `fits` needs this");
+        assert!(error.to_string().contains("recursion limit exceeded"), "{error}");
+        assert!(serde_json::from_str::<Value>(&brackets(127)).is_ok(), "127 is the last it takes");
+
+        // `$defs` for `Probe.deep -> A0 -> A1 -> ... -> A{links} -> string`, which is `links + 1`
+        // hops from the field, i.e. terminal depth `links + 1`.
+        let probe = json!({"type": "object", "additionalProperties": false,
+                           "properties": {"deep": {"$ref": "#/$defs/A0", "default": "x"}}});
+        let chain = |links: usize| {
+            let mut defs = Map::new();
+            for i in 0..links {
+                defs.insert(format!("A{i}"), json!({"$ref": format!("#/$defs/A{}", i + 1)}));
+            }
+            defs.insert(format!("A{links}"), json!({"type": "string"}));
+            defs.insert("Probe".to_owned(), probe.clone());
+            Value::Object(defs)
+        };
+
+        // Over the limit, and still well under the 600-650 crash floor — so the *red* form of
+        // this test is a plain `Ok(_)` where an error was expected, not an aborted test binary.
+        let error = generate_defs(&chain(MAX_FITS_DEPTH + 40))
+            .expect_err("a chain this long is a stack overflow waiting to happen, not an answer");
+        assert!(error.contains("Probe.deep"), "the message must name the field: {error}");
+        assert!(
+            error.contains(&MAX_FITS_DEPTH.to_string()),
+            "the message must name the limit that fired: {error}"
+        );
+
+        // And the fence is not also a refusal of an ordinary chain: the longest one that still
+        // fits generates, which pins where the boundary is rather than only that there is one.
+        generate_defs(&chain(MAX_FITS_DEPTH - 1))
+            .expect("a chain that lands exactly on the limit is checked, not refused");
+        generate_defs(&chain(MAX_FITS_DEPTH))
+            .expect_err("one link further is one frame past it");
+    }
+
     /// An object `default` may not carry a key the type it defaults would reject.
     ///
     /// The mirror of the required-property check, and the one direction this fence was too
@@ -2285,19 +2414,19 @@ mod tests {
 
         // No `additionalProperties` in either artifact: the policy is unreadable.
         let unreadable = json!({"type": "object", "properties": {"a": {"type": "string"}}});
-        fits_object(artifacts, &unreadable, &unreadable, &json!({"a": "x"}))
+        fits_object(artifacts, &unreadable, &unreadable, &json!({"a": "x"}), 0)
             .expect("a declared-only default does not depend on the policy");
-        let error = fits_object(artifacts, &unreadable, &unreadable, &json!({"b": 1}))
+        let error = fits_object(artifacts, &unreadable, &unreadable, &json!({"b": 1}), 0)
             .expect_err("an unknown key does depend on it");
         assert!(error.contains("unknown-key policy"), "{error}");
 
         // With a readable `Strict` pair the key itself is the refusal.
         let strict = json!({"type": "object", "additionalProperties": false,
                             "properties": {"a": {"type": "string"}}});
-        let error = fits_object(artifacts, &strict, &strict, &json!({"b": 1}))
+        let error = fits_object(artifacts, &strict, &strict, &json!({"b": 1}), 0)
             .expect_err("`Strict` rejects the key");
         assert!(error.contains("deny_unknown_fields"), "{error}");
-        fits_object(artifacts, &strict, &strict, &json!({"a": "x"}))
+        fits_object(artifacts, &strict, &strict, &json!({"a": "x"}), 0)
             .expect("`a` is a declared property");
     }
 

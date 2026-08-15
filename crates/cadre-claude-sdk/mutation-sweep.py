@@ -134,6 +134,17 @@ MUTATIONS = [
      "            if let Some(at) = in_flight.iter().rposition(|entry| *entry == answer) {\n                in_flight.swap_remove(at);\n            }",
      "",
      "an_answer_the_queue_refuses"),
+    # ---------------------------------------------------------------- fifth review round
+    # The bound this round *declined* to add, applied. `answers_in_flight` grows once per decision
+    # while the writer is parked, and the reflex is to cap it — but the only cap that does not
+    # change the API evicts, and an evicted entry is a human prompt with nothing left to close it.
+    # `Inner::answers_in_flight` argues why the residue is accepted instead; this is the argument
+    # made executable.
+    ("the in-flight list is bounded by evicting the oldest",
+     SESSION,
+     "        self.inner\n            .answers_in_flight\n            .lock()\n            .expect(\"in-flight answers poisoned\")\n            .push(answer.clone());",
+     "        {\n            let mut in_flight =\n                self.inner.answers_in_flight.lock().expect(\"in-flight answers poisoned\");\n            in_flight.push(answer.clone());\n            while in_flight.len() > 8 {\n                in_flight.remove(0);\n            }\n        }",
+     "every_unconfirmed_answer_is_withdrawn"),
 ]
 
 
