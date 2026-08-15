@@ -252,7 +252,17 @@ impl dm::AgentSession for BridgedSession {
 /// the adapter speaks `u16` because that is what a ConPTY/termios window is, and the protocol
 /// speaks `i64` because that is what JSON gives. A resize whose numbers do not fit `u16` is
 /// refused here rather than truncated into a window nobody asked for.
-struct BridgedPty(Arc<dyn ad::PtyChannel>);
+pub(crate) struct BridgedPty(Arc<dyn ad::PtyChannel>);
+
+impl BridgedPty {
+    /// Wrap an adapter channel. `pub(crate)` for [`crate::shell`], which crosses this **same** seam
+    /// for a plain shell terminal: a second copy of these two numeric conversions is exactly the
+    /// fork `lib.rs` warns about, and the day one of them clamped differently from the other, an
+    /// agent terminal and a shell terminal would disagree about what a legal window is.
+    pub(crate) fn new(channel: Arc<dyn ad::PtyChannel>) -> Self {
+        Self(channel)
+    }
+}
 
 impl dm::PtyChannel for BridgedPty {
     fn cols(&self) -> Option<i64> {

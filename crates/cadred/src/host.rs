@@ -30,22 +30,47 @@
 //!   bindings all live at this level, and `TransportServer` only exempts `daemon.info` from the
 //!   token requirement rather than answering it.
 //! - the nine `project.*` / `worktree.*` commands — [`cadre_daemon_support::projects`].
+//! - the eight `fs.*` commands — [`cadre_fs::FsManager`], plus `request.cancel` (see below) and
+//!   every inbound binary frame, which is where `fs.writeFile`'s bytes arrive.
+//! - the nine `shell.*` commands — [`cadre_shell::ShellManager`]. Routed here rather than into the
+//!   session manager because a shell has **no session**: every lookup there is keyed by one, and
+//!   `None` is a key — which is how two terminals end up sharing an entry.
 //! - everything else — [`cadre_daemon::SessionManager`].
 //!
-//! `fs.*` and `shell.*` reach the session manager, which does not answer them, because neither
-//! subsystem has been ported (see this crate's `lib.rs`). An unanswered command is a client that
-//! waits; the alternative — a synthetic error naming a feature that will exist — would be a lie
-//! with a longer shelf life.
+//! `request.cancel` goes to the filesystem manager, and that is not a filesystem decision:
+//! cancellation is registry-wide, and `FsManager` happens to own the `RequestRegistry` because it is
+//! the only thing registering work in it today. The session manager does not handle
+//! `request.cancel` at all, so there is nothing here to arbitrate between.
+//!
+//! # Where the relay path stops, which is not here
+//!
+//! The uplink in `daemon.rs` drives `cadre_forwarder::ManagerHost`, which routes to the
+//! `SessionManager` alone — so `fs.*`, `shell.*` and `project.*` over a relay binding are still
+//! unanswered. That is the state this file inherited for `project.*` and does not change; the
+//! TypeScript hands the forwarder its `compositeHost`, and the Rust forwarder cannot be handed this
+//! one yet for a specific, small reason worth recording rather than rediscovering:
+//! `ForwarderHost::handle` receives a **borrowed** `&Caller`, `FsManager::handle` requires an owned
+//! `Arc<dyn cadre_fs::ReplyContext>`, and `Caller`'s binary reply channel is reachable only through
+//! that borrow (the `BinaryReplier` field is private and `Caller` is not `Clone`). So an `fs.readFile`
+//! routed over the relay today would have to declare itself binary-less and refuse every read.
+//! Closing it is one line in `cadre-forwarder` — derive `Clone`, or expose the replier — and not a
+//! redesign. `shell.*` over the relay is a different matter and needs no fix at all: `ShellManager`
+//! requires a server-verified **local** transport, so a relay caller is refused by the authorizer
+//! whether or not it is routed.
 
 use std::sync::Arc;
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::{ProjectCommand, ProjectEvent, ProjectManager, Reply};
+use cadre_fs::FsManager;
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, DaemonInfoResult, DaemonShutdownAck, EventKind, ProjectListResult,
     SessionEvent, SessionEventEvent, Viewer, WorktreeListResult,
 };
-use cadre_transport::{EventHandler, ReplyContext, SessionHost, Subscription};
+use cadre_shell::ShellManager;
+use cadre_transport::{BinaryFrameMessage, EventHandler, ReplyContext, SessionHost, Subscription};
+
+use crate::fs::FsContext;
 
 /// Builds the `daemon.info` payload. A closure because every field but the port is known before the
 /// server binds, and the port is known only after — see [`crate::daemon::start_daemon`].
@@ -62,6 +87,8 @@ const VCS_SESSION_ID: &str = "vcs";
 pub struct DaemonHost {
     manager: SessionManager,
     projects: Option<Arc<ProjectManager>>,
+    fs: Option<FsManager>,
+    shells: Option<Arc<ShellManager>>,
     info: InfoFn,
     request_shutdown: Arc<dyn Fn() + Send + Sync>,
     now: Arc<dyn Fn() -> String + Send + Sync>,
@@ -69,7 +96,11 @@ pub struct DaemonHost {
 
 impl std::fmt::Debug for DaemonHost {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DaemonHost").field("projects", &self.projects.is_some()).finish_non_exhaustive()
+        f.debug_struct("DaemonHost")
+            .field("projects", &self.projects.is_some())
+            .field("fs", &self.fs.is_some())
+            .field("shells", &self.shells.is_some())
+            .finish_non_exhaustive()
     }
 }
 
@@ -77,6 +108,11 @@ impl DaemonHost {
     /// Compose. `projects` is optional so a daemon can be built without a VCS registry (the tests
     /// that only exercise `daemon.info` do exactly that, as `startDaemon`'s `options.host` embedders
     /// do).
+    ///
+    /// The filesystem and shell managers are supplied afterwards rather than as two more positional
+    /// arguments, for one reason: a six-argument constructor of same-shaped `Option`s is a
+    /// constructor whose arguments can be swapped silently, and this one is called from exactly two
+    /// places.
     #[must_use]
     pub fn new(
         manager: SessionManager,
@@ -87,10 +123,29 @@ impl DaemonHost {
         Self {
             manager,
             projects,
+            fs: None,
+            shells: None,
             info,
             request_shutdown,
             now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
         }
+    }
+
+    /// Answer `fs.*`, `request.cancel` and inbound binary frames.
+    ///
+    /// Absent means those commands reach the session manager and are not answered — which is what a
+    /// host built for a `daemon.info` test wants, and what a real daemon must never ship.
+    #[must_use]
+    pub fn with_fs(mut self, fs: FsManager) -> Self {
+        self.fs = Some(fs);
+        self
+    }
+
+    /// Answer `shell.*`.
+    #[must_use]
+    pub fn with_shells(mut self, shells: Arc<ShellManager>) -> Self {
+        self.shells = Some(shells);
+        self
     }
 
     /// The manager, for the relay uplink and for `stop`.
@@ -227,6 +282,36 @@ impl SessionHost for DaemonHost {
             });
             return;
         }
+        // **Synchronous**, unlike every other branch here, and that is `ShellManager`'s design
+        // rather than an inconsistency: §5 asks for the per-principal caps to be "enforced
+        // atomically against concurrent opens", which holds only while no await sits between
+        // counting and reserving. It answers `false` for anything that is not a `shell.*` command.
+        if let Some(shells) = &self.shells {
+            if shells.handle(&command, ctx) {
+                return;
+            }
+        }
+        if let Some(fs) = &self.fs {
+            if let ClientCommand::RequestCancel(cancel) = &command {
+                // Registry-wide, not filesystem-specific — see the module header.
+                fs.cancel(cancel, FsContext::of(ctx).as_ref());
+                return;
+            }
+            // `FsCommand::from_client` **consumes** the command, and the session manager needs it
+            // back when this is not one. So the command is cloned to ask. That is one clone of a
+            // message this connection deserialized a moment ago — strictly cheaper than the parse
+            // that produced it — and the alternative is a second hand-maintained list of the eight
+            // `fs.*` variants, which is exactly what that constructor exists to remove. (The tidy
+            // fix is `cadre-fs`'s: `from_client` returning `Result<FsCommand, ClientCommand>`.)
+            if let Some(fs_command) = cadre_fs::FsCommand::from_client(command.clone()) {
+                let fs = fs.clone();
+                let fs_ctx = FsContext::of(ctx);
+                tokio::spawn(async move {
+                    fs.handle(fs_command, fs_ctx).await;
+                });
+                return;
+            }
+        }
         let manager = self.manager.clone();
         let daemon_ctx = daemon_context(ctx);
         tokio::spawn(async move {
@@ -258,8 +343,36 @@ impl SessionHost for DaemonHost {
         Subscription::new(unsubscribe)
     }
 
+    fn handle_binary(&self, frame: BinaryFrameMessage, ctx: &Arc<ReplyContext>) {
+        // File content arrives **here**, not in `handle`: `fs.writeFile` receives its bytes as
+        // binary frames. Without this the command parses, authorizes and then waits for a payload
+        // that never arrives — the routing missing, not the feature.
+        let Some(fs) = &self.fs else { return };
+        let fs = fs.clone();
+        let fs_ctx = FsContext::of(ctx);
+        // One copy, at the one place the two crates disagree about ownership: `cadre-transport`
+        // hands out a `Bytes` slice of the received buffer *precisely* so a 10 MiB payload is not
+        // copied, and `cadre_fs::BinaryFrame` owns a `Vec<u8>`. Recorded rather than hidden — it is
+        // a real regression against that crate's stated intent, and the fix is `cadre-fs` taking
+        // `Bytes` (or any `Into<Vec<u8>>`), not a copy elided here.
+        let frame = cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload.to_vec() };
+        tokio::spawn(async move {
+            fs.handle_binary(&frame, fs_ctx).await;
+        });
+    }
+
     fn on_disconnect(&self, connection_id: &str) {
         self.manager.on_disconnect(connection_id);
+        // A closed connection cancels everything it was waiting for — nothing will read the
+        // replies — and abandons every half-finished upload.
+        if let Some(fs) = &self.fs {
+            fs.on_disconnect(connection_id);
+        }
+        // A terminal is **not** closed here: ownership is by principal, so a panel survives a
+        // reload. What goes is the byte subscription and the keyboard.
+        if let Some(shells) = &self.shells {
+            shells.on_disconnect(connection_id);
+        }
     }
 }
 

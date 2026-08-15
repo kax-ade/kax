@@ -14,16 +14,15 @@
 //! 4. **The relay uplinks start last.** They advertise this machine's sessions; advertising before
 //!    the local surface can answer would publish a machine that cannot be reached.
 //!
-//! # What `startDaemon` does that this does not
+//! Two more orderings, both of which arrived with `fs.*` and `shell.*`:
 //!
-//! Both absences are subsystems `cadre-daemon` does not carry yet, and both are *orderings* rather
-//! than features — which is why they are marked here, at the position they must occupy, rather than
-//! left to be rediscovered:
-//!
-//! - **`live_session` reconciliation**, which must run *before* `server.start()` so the very first
-//!   `session.spawn` is judged against a populated table rather than an empty one.
-//! - **shell orphan reaping**, same position, same reason: a shell a crashed daemon left running
-//!   must be gone before this daemon starts handing out terminals.
+//! 5. **`live_session` reconciliation and shell-orphan reaping both run before `server.start()`**,
+//!    and for the same reason: the first is a *refusal* the manager must be able to make against the
+//!    very first `session.spawn`, the second is a process a crashed daemon left behind that must be
+//!    gone before this one starts handing out terminals.
+//! 6. **The shell manager is stopped before the port closes, not after.** §5's contract is "all
+//!    shells die with `cadred`", and a terminal outliving the socket that owned it is exactly the
+//!    orphan reaping above, one boot early.
 
 use std::sync::atomic::{AtomicU16, Ordering};
 use std::sync::{Arc, Mutex};
@@ -32,6 +31,7 @@ use cadre_daemon::{Deps, SessionManager};
 use cadre_daemon_support::mirror::MirrorDiscovery;
 use cadre_daemon_support::projects::{ProjectManager, ProjectManagerDeps};
 use cadre_protocol::generated::{DaemonBindingInfo, DaemonInfoResult, DaemonInfoResultStartedBy};
+use cadre_shell::ShellManager;
 use cadre_transport::{TransportServer, TransportServerOptions};
 
 use crate::adapters::create_adapter_registry;
@@ -82,6 +82,7 @@ pub struct DaemonHandle {
     server: Arc<TransportServer>,
     manager: SessionManager,
     projects: Option<Arc<ProjectManager>>,
+    shells: Arc<ShellManager>,
     discovery: Option<Arc<MirrorDiscovery<crate::mirror::Tail>>>,
     forwarders: Vec<Arc<cadre_forwarder::RelayForwarder>>,
     lock: Option<crate::lock::DaemonLock>,
@@ -108,6 +109,12 @@ impl DaemonHandle {
         &self.manager
     }
 
+    /// The terminals this daemon is running, for diagnostics and for tests.
+    #[must_use]
+    pub fn shells(&self) -> &Arc<ShellManager> {
+        &self.shells
+    }
+
     /// Wait for a client's `daemon.shutdown`.
     pub async fn shutdown_requested(&self) {
         let mut rx = self.shutdown_rx.lock().await;
@@ -125,6 +132,10 @@ impl DaemonHandle {
         if let Some(projects) = &self.projects {
             projects.stop_all().await;
         }
+        // §5: all shells die with `cadred`, and they die **before** the port closes. Synchronous by
+        // design — `ShellManager::stop_all` issues the kills rather than waiting for them, because a
+        // `Future` here would only add a way for a shutdown path to forget to poll it.
+        self.shells.stop_all();
         self.manager.stop_all().await;
         let _ = self.server.stop().await;
         if let Some(lock) = &self.lock {
@@ -243,7 +254,19 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(max) = mirror_config.max_live_mirrors {
         deps.max_live_mirrors = max;
     }
+    // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
+    // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
+    // answers to "how long may a burst accumulate", discoverable only by watching two terminals
+    // behave differently.
+    let timers = Arc::clone(&deps.timers);
     let manager = SessionManager::new(deps);
+
+    // The two subsystems `lib.rs` used to name as absent. Both are constructed unconditionally: an
+    // `fs.*` or `shell.*` command reaching a daemon that has neither is not refused, it is
+    // *unanswered*, and a client waits forever for a reply nothing will send.
+    let fs = crate::fs::create_fs_manager(&projects, &manager);
+    let shells =
+        Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
 
     // The port is not known until `start()` returns, and `daemon.info` must report the bound one.
     let bound_port = Arc::new(AtomicU16::new(0));
@@ -302,16 +325,20 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
 
     let (shutdown_tx, shutdown_rx) = tokio::sync::oneshot::channel();
     let shutdown_tx = Arc::new(Mutex::new(Some(shutdown_tx)));
-    let host = Arc::new(DaemonHost::new(
-        manager.clone(),
-        Some(Arc::clone(&projects)),
-        Arc::clone(&info),
-        Arc::new(move || {
-            if let Some(tx) = shutdown_tx.lock().expect("shutdown channel").take() {
-                let _ = tx.send(());
-            }
-        }),
-    ));
+    let host = Arc::new(
+        DaemonHost::new(
+            manager.clone(),
+            Some(Arc::clone(&projects)),
+            Arc::clone(&info),
+            Arc::new(move || {
+                if let Some(tx) = shutdown_tx.lock().expect("shutdown channel").take() {
+                    let _ = tx.send(());
+                }
+            }),
+        )
+        .with_fs(fs)
+        .with_shells(Arc::clone(&shells)),
+    );
 
     // **Before `server.start()`**, and that ordering is the point: this reads §2.2's `live_session`
     // table, and what it populates is a *refusal* — the manager declines to launch a second CLI
@@ -331,10 +358,20 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
             row.native_session_id, row.pid, row.cwd
         );
     }
-    // Shell-orphan reaping belongs at this same line, for the same reason — a shell a crashed daemon
-    // left running must be gone before this one starts handing out terminals. There is no
-    // `ShellManager` to ask (see this crate's `lib.rs`), so there is nothing to call, not a call
-    // that was forgotten.
+    // Shell-orphan reaping, at this same line and for the same reason: `stop_all` keeps "all shells
+    // die with `cadred`" on every ordinary exit and cannot keep it on a crash — the PTY master going
+    // away does not kill the child on either platform — so without this the machine accumulates one
+    // live orphan per crash, each holding a terminal nobody can name.
+    //
+    // The safety argument is `ShellProcessRegistry`'s, not this line's: a recorded pid is killed only
+    // when the live process's *image* still matches what was recorded and its boot time is
+    // consistent, so a recycled pid belonging to something else is left alone.
+    for orphan in shells.reconcile_orphans() {
+        eprintln!(
+            "[cadre] killed terminal {} (pid {}, {}) left running by an earlier daemon",
+            orphan.terminal_id, orphan.pid, orphan.image
+        );
+    }
 
     let server = Arc::new(TransportServer::new(
         Arc::clone(&host) as Arc<dyn cadre_transport::SessionHost>,
@@ -371,7 +408,13 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let forwarders = if bindings.is_empty() {
         Vec::new()
     } else {
-        start_forwarders(&bindings, &manager, Arc::clone(&registry), Arc::clone(&session_keys))
+        start_forwarders(
+            &bindings,
+            &manager,
+            Arc::clone(&registry),
+            Arc::clone(&session_keys),
+            Arc::clone(&shells),
+        )
     };
 
     Ok(DaemonHandle {
@@ -382,6 +425,7 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         server,
         manager,
         projects: Some(projects),
+        shells,
         discovery,
         forwarders,
         lock,
@@ -430,6 +474,57 @@ fn forwarder_options(
     )
 }
 
+/// A machine share also takes that principal's terminals — **and the output they retained**.
+///
+/// §7 requires a shell's ring cleared on revocation as well as on close: a ring cleared only on
+/// close would hand back the pre-revocation screen the next time that principal regained access.
+/// `ManagerHost` answers every other `ForwarderHost` method and this is the one it cannot, because
+/// it holds a `SessionManager` and terminals are not the manager's.
+///
+/// Unconditional, because `ShareRole` is `collaborator | observer` and never `owner` — so a share
+/// can only ever *lower* what `machine_role_for` reports, never raise it to what a terminal needs.
+/// An `if role != owner` here would read as though `owner` were a share the relay can issue.
+struct SharedMachineHost {
+    inner: cadre_forwarder::ManagerHost,
+    shells: Arc<ShellManager>,
+}
+
+impl cadre_forwarder::ForwarderHost for SharedMachineHost {
+    fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+        self.inner.list_sessions()
+    }
+
+    fn handle<'a>(
+        &'a self,
+        command: cadre_protocol::generated::ClientCommand,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        // Session commands only — see `host.rs`'s note on where the relay path stops.
+        self.inner.handle(command, caller)
+    }
+
+    fn list_local_presence(&self) -> Vec<cadre_protocol::generated::Presence> {
+        self.inner.list_local_presence()
+    }
+
+    fn advertisement(&self) -> cadre_daemon::registry::AdapterAdvertisement {
+        self.inner.advertisement()
+    }
+
+    fn emit_external_presence(&self, presence: cadre_protocol::generated::Presence) {
+        self.inner.emit_external_presence(presence);
+    }
+
+    fn set_default_role(&self, user_id: &str, role: cadre_protocol::generated::ShareRole) {
+        self.inner.set_default_role(user_id, role);
+        self.shells.revoke(user_id);
+    }
+
+    fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.inner.release_relay_viewer(connection_id, session_id);
+    }
+}
+
 /// One uplink per binding, each advertising only its own sessions.
 fn start_forwarders(
     bindings: &[Binding],
@@ -439,15 +534,21 @@ fn start_forwarders(
     // manager's store. A `SessionKeyStore::new()` on this line would compile, run, and lose
     // transcripts — see where it is built in `start_daemon`.
     session_keys: Arc<cadre_archive::SessionKeyStore>,
+    shells: Arc<ShellManager>,
 ) -> Vec<Arc<cadre_forwarder::RelayForwarder>> {
-    let http = Arc::new(crate::http::PlainHttpTransport) as Arc<dyn cadre_archive::HttpTransport>;
+    // One client, one trust policy, shared by every binding: two would resolve the platform trust
+    // store twice and could disagree about it.
+    let http = Arc::new(crate::http::DaemonHttpTransport::new()) as Arc<dyn cadre_archive::HttpTransport>;
     let mut forwarders = Vec::new();
     for binding in bindings {
-        let host = cadre_forwarder::ManagerHost::new(manager.clone(), binding.binding_id.clone())
-            .with_advertisement({
-                let registry = Arc::clone(&registry);
-                move || registry.advertisement()
-            });
+        let host = SharedMachineHost {
+            inner: cadre_forwarder::ManagerHost::new(manager.clone(), binding.binding_id.clone())
+                .with_advertisement({
+                    let registry = Arc::clone(&registry);
+                    move || registry.advertisement()
+                }),
+            shells: Arc::clone(&shells),
+        };
         let options = forwarder_options(
             binding,
             Arc::new(host),
@@ -565,7 +666,7 @@ mod tests {
         let options = forwarder_options(
             &binding(),
             host,
-            Arc::new(crate::http::PlainHttpTransport),
+            Arc::new(crate::http::DaemonHttpTransport::new()),
             Arc::clone(&keys),
         );
         assert!(

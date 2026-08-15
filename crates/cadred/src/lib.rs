@@ -15,9 +15,11 @@
 //! | [`host::DaemonHost`] | `daemon.ts`'s `controlHost` + `compositeHost` |
 //! | [`daemon::start_daemon`] | `daemon.ts`'s `startDaemon` |
 //! | [`mirror::start_discovery`] | `host.ts`'s `MirrorDiscovery` construction |
+//! | [`fs`] | `host.ts`'s `FsManager` + `FsAuthorizer` construction, and `@cadre/transport`'s `ReplyContext` as `cadre-fs` needs it |
+//! | [`shell`] | `host.ts`'s `ShellManager` construction, and the `PtyBridge` the shell byte path had no implementation of |
 //! | [`paths`] | `pair.ts`'s `defaultConfigDir`, `daemon-control/paths.ts`, `host.ts`'s `readMirrorConfig` |
 //! | [`lock`] | `daemon-control/lock.ts` |
-//! | [`http`] | the ambient `fetch` `cadre-archive` refuses to link |
+//! | [`http`] | the ambient `fetch` `cadre-archive` refuses to link, now over TLS as well |
 //! | [`transcripts`] | `host.ts`'s `locateTranscriptById` + `vendorTranscriptPath` |
 //! | `main.rs`'s first two lines | `approval-hook.ts`'s inlined-JS program, deleted |
 //!
@@ -33,11 +35,14 @@
 //!   not silently break autostart. A static binary is its own runtime: there is nothing to locate,
 //!   nothing to re-validate and nothing to record. This is the first of the port's premises to pay
 //!   out in deleted code rather than in a benchmark.
-//! - **`FsManager` / `ShellManager`.** `fs.*` and `shell.*` have no Rust port yet
-//!   (`cadre-daemon-support` ports liveness, mirror, projects and conversation, and says so), so
-//!   `compositeHost`'s two other branches have nothing to route to. [`host::DaemonHost`] therefore
-//!   routes VCS commands and nothing else, and an `fs.listDir` reaches the session manager, which
-//!   does not answer it. That is the honest state: an unanswered command, not a fabricated reply.
+//! - **`fs.*`, `shell.*` and `project.*` over a *relay* binding.** They are answered on the local
+//!   transport (see [`fs`] and [`shell`]) and the uplink still routes only session commands, because
+//!   `cadre_forwarder::ManagerHost` holds a `SessionManager` and nothing else. `host.rs` names the
+//!   one concrete thing that blocks the filesystem half — `ForwarderHost::handle` hands out a
+//!   *borrowed* `&Caller` and `FsManager` needs an owned reply context, and `Caller`'s binary
+//!   replier is unreachable through that borrow — so an `fs.readFile` routed there today would have
+//!   to declare itself binary-less and refuse every read. `shell.*` needs no such fix: a relay
+//!   caller is refused by the shell authorizer on locality whether or not it is routed.
 //! - **The relay archive environment (`archiveDepsFor`).** `cadre-daemon` now takes a
 //!   `Deps::archive`, and this crate leaves it `None` — which that crate documents as a *supported*
 //!   configuration rather than a degraded one (grants release at epoch 0, nothing else changes).
@@ -46,11 +51,13 @@
 //!   (`cadre login`) is among the CLI commands deliberately not ported here. What *is* wired is the
 //!   piece that cannot be added later without risk: the session key store the manager and every
 //!   uplink share (see below).
-//! - **Shell-orphan reaping.** `startDaemon` kills the terminals a crashed daemon left behind,
-//!   before the port opens. There is no `ShellManager` to ask, so there is nothing to call — which
-//!   is a different thing from a call that was forgotten, and [`daemon::start_daemon`] says so at
-//!   the line it would occupy. `live_session` reconciliation, which shares that position, **is**
-//!   wired: `cadre-daemon` maintains the table now.
+//! - **A raw byte path for shell output.** Terminal bytes reach a shell viewer as base64
+//!   `shell.output`, never as binary frames, because `cadre_shell::bytes::ShellSink` exposes
+//!   `send_binary` as a *defaulted method* rather than as the `Option` its `pty.*` counterpart is —
+//!   so an implementation of `ShellBytes` cannot ask whether a subscriber accepts bytes, and
+//!   guessing "yes" would deliver silence to every text-only client. [`shell`] states it, tests the
+//!   safe choice, and names the one-method fix that belongs in `cadre-shell`. The agent `pty.*`
+//!   path is unaffected and keeps its byte path.
 //!
 //! # The seam mismatches this crate found
 //!
@@ -74,8 +81,21 @@
 //!    unanswered: a `pty` session spawns, gates its tool calls, records its process and mirrors its
 //!    transcript into the event log, and nobody can watch or type into the terminal.
 //! 4. **No HTTP client existed.** `RelayForwarderOptions::http` is required and no crate here
-//!    implements `HttpTransport` outside of tests. [`http`] is the production one, and its TLS gap
-//!    is the same gap `cadre-relay-client`'s TLS-less `tokio-tungstenite` already had.
+//!    implements `HttpTransport` outside of tests. [`http`] is the production one. It now speaks
+//!    `https://` over `cadre_transport::tls` — resolving that crate's trust policy **once** rather
+//!    than per request, and gaining the proxy refusal the WebSocket side already had — so the relay
+//!    uplink can reach a production relay rather than only a local fixture. What is refused is
+//!    unchanged in kind and larger in number: a non-`http(s)` scheme, a configured proxy, a trust
+//!    configuration with no anchors, and a certificate this process will not accept. None of them
+//!    has a path back to plaintext.
+//! 7. **`ShellBytes` had no implementation, and `PtyBridge` was the implementation.** The shell
+//!    crate names the byte path as a trait rather than porting `pty/bridge.ts`, precisely so the
+//!    coalescing window, the backpressure policy and the ring's age bound are not forked; the daemon
+//!    crate has the one implementation and models it as agent-shaped. Only this crate has both, so
+//!    [`shell::ShellBridge`] is the join — and the part of it that is a *translation* rather than a
+//!    bridge (`pty.output` -> `shell.output`, and clearing the session id off a `shell.`-typed
+//!    binary frame) is recorded there as belonging in `cadre-daemon`, whose TypeScript original
+//!    already carries the kinded target that would delete it.
 //! 5. **One `SessionKeyStore`, and nothing makes you share it.** `Deps::session_key_store` and
 //!    `RelayForwarderOptions::session_key_store` are both required and both default-constructible,
 //!    so wiring two different stores compiles and runs — and then the manager seals a chunk with one
@@ -97,33 +117,48 @@
 //! `PROCESS_MEMORY_COUNTERS_EX` at all, and would have to come from `QueryWorkingSetEx`. MB below
 //! is 10⁶ bytes.
 //!
-//! | | |
-//! | --- | --- |
-//! | idle private committed bytes (`PrivateUsage`) | **4.8 – 5.2 MB**, flat over 45 s |
-//! | working set (`WorkingSetSize`, includes shared pages) | 11.6 – 11.8 MB |
-//! | corpus swept | 1,091 files / 3.43 GB (`~/.claude/projects`) + 877 files / 1.99 GB (`~/.codex/sessions`) |
-//! | mirrors adopted | **111**, read back over the daemon's own `session.list`, equal before and after the sampling window |
-//! | sessions spawned | 0 |
-//! | clients attached during sampling | 0 |
-//! | release binary on disk | 12.9 MB |
-//! | threads | 38 (cross-checked with `Get-Process cadred`, whose `PrivateMemorySize64` read 4.61 MiB = 4.8 MB) |
+//! Re-measured 2026-08-16, with `fs.*`, `shell.*` and TLS wired. **Three runs**, because the
+//! previous entry recorded a band and one run cannot say whether a band moved:
 //!
-//! An earlier run of the same program, before durability (the SQLite conversation store, the
-//! transcript vault, `live_session` reconciliation) was wired, read **4.4 – 4.6 MB** over a 10.3 MB
-//! working set with an 11.0 MB binary. So the whole of §2.2's durable half costs roughly **+0.4 MB
-//! resident and +1.9 MB on disk**, which is the one before/after this crate is in a position to
-//! report.
+//! | | 2026-08-15 (before) | run 1 | run 2 | run 3 |
+//! | --- | --- | --- | --- | --- |
+//! | idle private committed bytes (`PrivateUsage`) | **4.8 – 5.2 MB** | 4.9 – 5.4 MB | 4.8 – 5.1 MB | 4.9 – 5.3 MB |
+//! | working set (`WorkingSetSize`, includes shared pages) | 11.6 – 11.8 MB | 12.7 – 12.9 MB | 12.2 – 12.3 MB | 12.2 – 12.3 MB |
+//! | corpus swept | 1,091 files / 3.43 GB + 877 / 1.99 GB | 1,099 / 3.45 GB + 884 / 2.00 GB | same | same |
+//! | mirrors adopted (`session.list`, equal before and after the window) | **111** | **116** | **116** | **117** |
+//! | sessions spawned / clients attached | 0 / 0 | 0 / 0 | 0 / 0 | 0 / 0 |
+//! | release binary on disk | 12.9 MB | **15.3 MB** | 15.3 MB | 15.3 MB |
+//!
+//! **So the three additions cost nothing measurable at idle and +2.4 MB on disk.** Both halves of
+//! that need saying precisely:
+//!
+//! - The idle bands overlap and the run-to-run spread (±0.3 MB across three runs) is wider than the
+//!   difference between them, so the honest statement is *no detectable change*, not "+0.1 MB". The
+//!   corpus also grew by five or six mirrors between the two dates, which pushes the same way and is
+//!   not separated here.
+//! - That it is ~zero is a *consequence of a decision*, not luck. An `FsManager` with no roots
+//!   consulted and a `ShellManager` with no terminals are a few `Arc`s; the ring, the coalescer and
+//!   the process registry cost nothing until a terminal exists. And the trust store is read **lazily
+//!   on the first `https://` request** rather than at construction ([`http`]) — resolving eagerly
+//!   would have put ~150 platform anchors into every daemon's heap, including every daemon that
+//!   never makes an HTTPS request, and would have shown up here.
+//! - **+2.4 MB on disk** is the number that is real and not noise: `rustls` + `ring` +
+//!   `rustls-native-certs` + `webpki-roots` + `tokio-rustls`, plus `cadre-fs` and `cadre-shell`.
+//!   `cadre-transport`'s own measurement predicted +1.38 MiB for the TLS half alone on a binary that
+//!   dials, which is consistent with the rest being the two feature crates.
 //!
 //! Read it as four separate claims, because they are:
 //!
 //! 1. **This is the whole daemon**, not a subsystem: the adapter registry with its `PATH` probes
-//!    warmed, the session manager, the project manager, the transport server bound and answering,
-//!    and mirror discovery **on** against the real corpus. What is *not* running is named above the
-//!    table — no relay uplink (none is configured), no `fs`/`shell` managers (not ported), and no
-//!    archiver (`Deps::archive` is `None`, for the reason given above). Durability *is* wired: the
+//!    warmed, the session manager, the project manager, the filesystem and shell managers, the
+//!    transport server bound and answering, and mirror discovery **on** against the real corpus.
+//!    What is *not* running is named above the table — no relay uplink (none is configured) and no
+//!    archiver (`Deps::archive` is `None`, for the reason given above) — and what is wired but idle
+//!    is `fs`/`shell`: no root was consulted and no terminal was opened during the window, which is
+//!    the ordinary state of a daemon nobody is browsing files on. Durability *is* wired: the
 //!    conversation store, the transcript vault and `live_session` reconciliation all ran. The
-//!    forwarder and WebRTC stacks are **linked into the binary** and contribute to the 11.0 MB on
-//!    disk, but no uplink task exists in these samples.
+//!    forwarder, TLS and WebRTC stacks are **linked into the binary** and contribute to the 15.3 MB
+//!    on disk, but no uplink task exists in these samples.
 //! 2. **Against `2026-08-06-rust-engine-port-evaluation.md` §3.4's ~129–135 MB for Node `cadred`**
 //!    (post-eager-indexing-fix, which `bb1a50a` shipped) this is ~1/28th — but that is a *loose*
 //!    comparison and saying so is part of reporting it. The Node figure is **quoted, not re-measured
@@ -133,9 +168,11 @@
 //!    digit.
 //! 3. **The evaluation's estimate was 15–40 MB at "low-medium confidence, not measured for this
 //!    workload".** The measurement comes in *below* the low end, by 3–9×. The estimate was not
-//!    wrong so much as sized for a daemon carrying subsystems this one does not yet carry; the
-//!    honest reading is "the port's footprint premise holds with room to spare, on a daemon that is
-//!    not yet feature-complete".
+//!    wrong so much as sized for a daemon carrying subsystems this one does not yet carry — and two
+//!    of the three it was missing (`fs.*`, `shell.*`) have now been added at no measurable idle
+//!    cost, which is a small piece of evidence that the gap is not simply "features not written yet".
+//!    The honest reading is still "the port's footprint premise holds with room to spare, on a
+//!    daemon that is not yet feature-complete".
 //! 4. **It is not a claim about mirror discovery's cost.** `cadre-daemon-support` measured that
 //!    separately at +1.1 MB and said plainly that it is *the algorithm, not the language* — design
 //!    D1's deferred tailer, which the TypeScript also has now. Nothing here re-litigates that. What
@@ -146,11 +183,13 @@
 
 pub mod adapters;
 pub mod daemon;
+pub mod fs;
 pub mod host;
 pub mod http;
 pub mod lock;
 pub mod mirror;
 pub mod paths;
+pub mod shell;
 pub mod transcripts;
 
 pub use daemon::{start_daemon, DaemonHandle, DaemonOptions};
