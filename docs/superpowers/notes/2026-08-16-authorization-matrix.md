@@ -4,6 +4,38 @@
 **Status:** acceptance criterion for the TypeScript → Go port of the relay's REST surface.
 A rule absent from this document is a privilege hole nothing downstream will catch.
 
+> ## Corrections — read before trusting a row
+>
+> This document was written against the relay as it stood on the morning of 2026-08-16. The
+> port then changed the relay, partly *because* of what this document found, and executing it
+> turned up places where it was wrong to begin with. **It is a hypothesis that was checked, not
+> scripture.** Six known divergences, all found by re-reading the source rather than the table:
+>
+> 1. **§C-5's example does not hold.** It claims a project member "downgraded to `viewer` by an
+>    `observer` share cannot create a checkout". Creation's machine gate is `canRead`, `canRead`
+>    is `role !== null`, and every share role maps to at least `viewer` — so a share cannot
+>    produce that refusal at all. The reachable asymmetry is a machine that has **moved
+>    workspace**: 400 on create, 200 on delete. The asymmetry §C-5 reports is real; the route to
+>    it is not.
+> 2. **§1.7 and §C-6 describe a `GET /users` that no longer exists.** It now uses
+>    `listUsersVisibleTo` and `readUserPrincipal` (commit `fee6b60`). Porting the description
+>    would have re-published the whole relay's directory to any principal, machine tokens
+>    included — the exact defect §C-6 identified.
+> 3. **§1.4's `DELETE /projects/:id/members/:userId` row is stale.** It records "no owner-target
+>    refusal"; the route now answers 409 (commit `b2ea0d5`). §C-4's resolution note contradicts
+>    the table row — the note is right.
+> 4. **§1.2's archive-settings row still says 403** in the table body while §C-3 records the
+>    unification to 401. The note is right.
+> 5. **Line numbers have drifted by roughly 120 lines** throughout — `POST /enroll/machine` is at
+>    `:1645`, not `:1526`. Cite by symbol, not by line.
+> 6. **§1.5 omits a decoder-level rule**: `POST /workspaces/:id/invites` must treat an explicit
+>    `role: null` as a 400 rather than falling back to the default. Zod rejects `null` for an
+>    optional; Go's exact-name decoder must too.
+>
+> Rows 2, 3 and 4 are the same shape: **a fix landed and the document did not move.** That is the
+> expected failure mode of an acceptance criterion written before the work, and the reason the
+> port re-read every rule against current source instead of transcribing this file.
+
 **Sources read in full, and the only sources this document asserts from:**
 
 - `packages/relay/src/app.ts` (1773 lines) — 39 of the 40 handlers.
