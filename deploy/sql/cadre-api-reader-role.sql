@@ -91,12 +91,56 @@ BEGIN
 END
 $$;
 
+-- The attributes are re-asserted **unconditionally**, not left to the CREATE above.
+--
+-- Found in review, and it matters: `CREATE ROLE ... NOLOGIN` runs only when the role is absent,
+-- so a `cadre_api_reader` that already exists keeps whatever it had. A role left SUPERUSER --
+-- from a hurried incident, a restored dump, or a name collision -- bypasses every privilege
+-- check below while `information_schema` still shows a tidy list of SELECTs. The script would
+-- claim to converge and would not.
+ALTER ROLE cadre_api_reader
+  NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS INHERIT;
+
+-- Memberships are privileges too, and they are additive: membership in one write-capable role
+-- undoes this whole file. This role exists for exactly one purpose and is managed entirely by
+-- this script, so it holds no memberships at all.
+--
+-- (Membership *of* this role -- the login account created by the operator -- is granted the
+-- other way round and is untouched by this.)
+DO $$
+DECLARE
+  parent TEXT;
+BEGIN
+  FOR parent IN
+    SELECT g.rolname
+      FROM pg_auth_members m
+      JOIN pg_roles g ON g.oid = m.roleid
+      JOIN pg_roles r ON r.oid = m.member
+     WHERE r.rolname = 'cadre_api_reader'
+  LOOP
+    EXECUTE format('REVOKE %I FROM cadre_api_reader', parent);
+  END LOOP;
+END
+$$;
+
 -- Re-runnable means "converges", not "adds". Revoking first is what makes a *removal* from the
 -- table list below take effect on the next run: without it, a table dropped from this file
 -- would keep its grant forever, and the file would stop describing reality.
+--
+-- Both schemas, not just `public`. Another review finding, and measured: a table-level
+-- `REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public` *does* take column-level grants in that
+-- schema with it (checked against `information_schema.column_privileges`), but it reaches
+-- nothing outside `public` -- so a stray grant on `api.lifecycle_event` or `api.writer_generation`
+-- would have survived every re-run of this file.
 REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA public FROM cadre_api_reader;
 REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA public FROM cadre_api_reader;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA public FROM cadre_api_reader;
 REVOKE ALL PRIVILEGES ON SCHEMA public FROM cadre_api_reader;
+
+REVOKE ALL PRIVILEGES ON ALL TABLES IN SCHEMA api FROM cadre_api_reader;
+REVOKE ALL PRIVILEGES ON ALL SEQUENCES IN SCHEMA api FROM cadre_api_reader;
+REVOKE ALL PRIVILEGES ON ALL FUNCTIONS IN SCHEMA api FROM cadre_api_reader;
+REVOKE ALL PRIVILEGES ON SCHEMA api FROM cadre_api_reader;
 
 -- --------------------------------------------------------------------------------------------
 -- The relay's tables: SELECT and nothing else
@@ -168,3 +212,25 @@ COMMIT;
 --      ORDER BY table_schema, table_name;
 --
 -- Every row must say SELECT. Anything else means something granted more than this file does.
+--
+--
+-- ============================================================================================
+-- What this file cannot do for you
+-- ============================================================================================
+--
+-- Postgres privileges are **additive**: a role holds what it was granted, plus what any role it
+-- belongs to was granted, plus what was granted to `PUBLIC`. This script normalises the first
+-- two -- it owns this role outright and strips its memberships above -- but it deliberately
+-- does not touch `PUBLIC`, because revoking there would hit the relay and every other account
+-- on the database, which is not a change a `cadre-api` script gets to make.
+--
+-- So on a cluster where somebody has granted write privileges to `PUBLIC`, this role inherits
+-- them and the boundary is not what it says on the tin. That is a pre-existing misconfiguration
+-- rather than something introduced here, and it is checkable:
+--
+--     SELECT table_schema, table_name, privilege_type
+--       FROM information_schema.table_privileges
+--      WHERE grantee = 'PUBLIC' AND privilege_type <> 'SELECT';
+--
+-- Expect no rows. The same reasoning applies to `SECURITY DEFINER` functions executable by
+-- `PUBLIC`, which run with their owner's privileges regardless of the caller's.

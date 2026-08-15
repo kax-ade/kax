@@ -417,6 +417,118 @@ func TestReaderRoleScriptIsIdempotent(t *testing.T) {
 	assertOnlySelectPrivileges(t, owner, fixture)
 }
 
+// TestReaderRoleScriptNormalisesAnAlreadyDangerousRole is the convergence claim, tested against
+// the worst starting state rather than a clean one.
+//
+// Both halves came out of an independent review and both were reproduced before being fixed:
+//
+//   - `CREATE ROLE ... NOLOGIN` inside `IF NOT EXISTS` never runs for a role that already
+//     exists, so a `cadre_api_reader` left SUPERUSER (a restored dump, a hurried incident, a
+//     name collision) kept it -- bypassing every privilege check while `information_schema`
+//     still showed a tidy list of SELECTs. Memberships in write-capable roles survived the same
+//     way, and are equally additive.
+//   - The revocation pass named `public` only, so a stray grant on an `api` table -- the outbox,
+//     the writer generation -- survived every re-run.
+//
+// A third finding from the same review, that column-level grants survive a table-level
+// `REVOKE ALL ... ON ALL TABLES IN SCHEMA`, was **not** reproduced: they are revoked with it.
+// The `UPDATE (b)` grant below is here so that stays measured rather than assumed.
+func TestReaderRoleScriptNormalisesAnAlreadyDangerousRole(t *testing.T) {
+	fixture := applyReaderRole(t, "reader_role_converges")
+
+	owner, err := sql.Open("pgx", fixture.adminDSN)
+	if err != nil {
+		t.Fatalf("open the owner connection: %v", err)
+	}
+	defer func() { _ = owner.Close() }()
+
+	// A role that write-capable membership would elevate. Dropped with the others.
+	writeRole := fixture.roleName + "_writer"
+	t.Cleanup(func() {
+		cleanupCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+		defer cancel()
+		_, _ = owner.ExecContext(cleanupCtx, `DROP ROLE IF EXISTS "`+writeRole+`"`)
+	})
+	if _, err := owner.ExecContext(fixture.ctx, `CREATE ROLE "`+writeRole+`" NOLOGIN`); err != nil {
+		t.Fatalf("create the write-capable role: %v", err)
+	}
+
+	// Corrupt the role every way the findings describe.
+	for _, statement := range []string{
+		`ALTER ROLE "` + fixture.roleName + `" SUPERUSER CREATEDB CREATEROLE LOGIN`,
+		`GRANT "` + writeRole + `" TO "` + fixture.roleName + `"`,
+		`GRANT INSERT, UPDATE, DELETE ON public."User" TO "` + fixture.roleName + `"`,
+		`GRANT UPDATE (name) ON public."Workspace" TO "` + fixture.roleName + `"`,
+		`GRANT SELECT, INSERT ON api.lifecycle_event TO "` + fixture.roleName + `"`,
+		`GRANT SELECT ON api.writer_generation TO "` + fixture.roleName + `"`,
+	} {
+		if _, err := owner.ExecContext(fixture.ctx, statement); err != nil {
+			t.Fatalf("corrupt the role with %q: %v", statement, err)
+		}
+	}
+
+	// Re-apply. This is the operator's "run it again after a reset".
+	script, err := os.ReadFile(filepath.Clean(readerRoleSQLPath))
+	if err != nil {
+		t.Fatalf("read the script: %v", err)
+	}
+	if _, err := owner.ExecContext(fixture.ctx,
+		strings.ReplaceAll(string(script), canonicalRoleName, fixture.roleName)); err != nil {
+		t.Fatalf("re-apply the script: %v", err)
+	}
+
+	// The attributes are back to a reader's.
+	var isSuper, canLogin, canCreateDB, canCreateRole bool
+	if err := owner.QueryRowContext(fixture.ctx,
+		`SELECT rolsuper, rolcanlogin, rolcreatedb, rolcreaterole FROM pg_roles WHERE rolname = $1`,
+		fixture.roleName).Scan(&isSuper, &canLogin, &canCreateDB, &canCreateRole); err != nil {
+		t.Fatalf("read the role attributes: %v", err)
+	}
+	if isSuper || canLogin || canCreateDB || canCreateRole {
+		t.Errorf("after re-applying, the role is still super=%v login=%v createdb=%v createrole=%v; "+
+			"a superuser bypasses every grant in the script", isSuper, canLogin, canCreateDB, canCreateRole)
+	}
+
+	// No memberships: one write-capable parent would undo the whole file.
+	var memberships int
+	if err := owner.QueryRowContext(fixture.ctx,
+		`SELECT count(*) FROM pg_auth_members m JOIN pg_roles r ON r.oid = m.member
+		  WHERE r.rolname = $1`, fixture.roleName).Scan(&memberships); err != nil {
+		t.Fatalf("read the memberships: %v", err)
+	}
+	if memberships != 0 {
+		t.Errorf("the role still belongs to %d role(s); privileges are additive across membership",
+			memberships)
+	}
+
+	// No table privilege anywhere beyond the script's SELECTs -- including in `api`, which the
+	// earlier revocation pass never reached.
+	assertOnlySelectPrivileges(t, owner, fixture)
+	var strays int
+	if err := owner.QueryRowContext(fixture.ctx,
+		`SELECT count(*) FROM information_schema.table_privileges
+		  WHERE grantee = $1 AND table_schema = 'api' AND table_name <> 'authorization_epoch'`,
+		fixture.roleName).Scan(&strays); err != nil {
+		t.Fatalf("read the api privileges: %v", err)
+	}
+	if strays != 0 {
+		t.Errorf("the role holds %d privilege(s) on api tables it must not read (the outbox, the "+
+			"writer generation); the revocation pass does not cover the api schema", strays)
+	}
+
+	// And the column-level grant is gone -- the finding that did not reproduce, kept measured.
+	var columns int
+	if err := owner.QueryRowContext(fixture.ctx,
+		`SELECT count(*) FROM information_schema.column_privileges
+		  WHERE grantee = $1 AND privilege_type <> 'SELECT'`, fixture.roleName).Scan(&columns); err != nil {
+		t.Fatalf("read the column privileges: %v", err)
+	}
+	if columns != 0 {
+		t.Errorf("the role holds %d non-SELECT column privilege(s); a table-level REVOKE ALL was "+
+			"assumed to remove these", columns)
+	}
+}
+
 // TestReaderRoleHoldsOnlySelect reads the privileges back from the catalog, which is the
 // assertion that does not depend on having thought of the right write statement to try.
 func TestReaderRoleHoldsOnlySelect(t *testing.T) {

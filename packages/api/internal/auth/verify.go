@@ -93,40 +93,60 @@ func NewVerifier(config VerifierConfig) (*Verifier, error) {
 	}, nil
 }
 
-// protectedHeader is the JWS header, in the only shape this service accepts.
+// jsonObject decodes a JWS segment into its members, keyed by their **exact** names.
 //
-// `Crit` is a *json.RawMessage rather than a []string because the only question asked of it is
-// whether it is there at all: RFC 7515 §4.1.11 says a `crit` extension a verifier does not
-// understand must cause rejection, and this verifier understands none.
-type protectedHeader struct {
-	Alg  string           `json:"alg"`
-	Kid  string           `json:"kid"`
-	Crit *json.RawMessage `json:"crit"`
+// # Why not a struct
+//
+// This was a struct decode, and that was a real defect -- caught by an independent review and
+// then measured. `encoding/json` falls back to a **case-insensitive** field-name match, and
+// applies members in document order so a later match wins. JavaScript property lookup is exact.
+// The two languages therefore read different claims out of the same signed bytes:
+//
+//	{"alg":"HS256","ALG":"EdDSA"}      Go: EdDSA (verified)  relay: HS256 (rejected)
+//	{"kind":"machine","KIND":"user"}   Go: user              relay: machine
+//	{"KIND":"user"}                    Go: user              relay: undefined (rejected)
+//
+// The second is §4.1's confused deputy arriving through the JSON decoder rather than through a
+// missing check. Nothing could reach it today, because a token has to be signed by this
+// service's key and tokens.IssueAccessToken marshals a fixed struct -- but that is a property
+// of the current *issuer*, not of this verifier, and the entire premise of the cross-language
+// contract is that both implementations read one token identically.
+//
+// A map decode has exact-name semantics and matches JavaScript's other behaviour too: for a
+// genuinely duplicated key, both take the last occurrence.
+//
+// A JSON `null` decodes into a nil map without error, so it is rejected explicitly -- a JWS
+// header and payload are objects.
+func jsonObject(raw []byte) (map[string]json.RawMessage, error) {
+	var members map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &members); err != nil {
+		return nil, err
+	}
+	if members == nil {
+		return nil, errors.New("null is not a JSON object")
+	}
+	return members, nil
 }
 
-// claimSet is the payload.
+// stringMember reads a member that must be present and must be a JSON string.
 //
-// Every claim with more than one legitimate shape stays raw, so that a decode failure is a
-// *rule* rejection with a nameable reason rather than an unmarshal error reading "cannot
-// unmarshal number into string".
-//
-// The numeric claims stay raw for a sharper reason, found by a failing test rather than
-// reasoned about: `encoding/json` unmarshals a **quoted** number into `json.Number` happily,
-// because `json.Number` is a string kind and the decoder only checks that the contents parse.
-// So `"exp":"4102444800"` would have been read as a number here and rejected by jose at the
-// relay -- the exact cross-language divergence the contract fixture exists to catch, arriving
-// through the verifier instead of the issuer. jsonInteger below insists on a bare number
-// literal.
-type claimSet struct {
-	Iss  string          `json:"iss"`
-	Sub  string          `json:"sub"`
-	Aud  json.RawMessage `json:"aud"`
-	Kind string          `json:"kind"`
-	// Exp is required; see checkTimes.
-	Exp json.RawMessage `json:"exp"`
-	Nbf json.RawMessage `json:"nbf"`
-	Aze json.RawMessage `json:"aze"`
+// Absent and wrong-typed are one answer on purpose: every caller treats "there is no usable
+// `iss`" and "`iss` is a number" the same way, and splitting them would only produce two error
+// messages for one rejection.
+func stringMember(members map[string]json.RawMessage, name string) (string, bool) {
+	raw, present := members[name]
+	if !present {
+		return "", false
+	}
+	var value string
+	if err := json.Unmarshal(raw, &value); err != nil {
+		return "", false
+	}
+	return value, true
 }
+
+// numericMembers are the claims that stay raw because they need shape checking rather than
+// type coercion. See jsonInteger for the quoted-number trap that made this necessary.
 
 // reject builds a rejection whose text names the rule, for a log. Response bodies never carry
 // it -- see the middleware.
@@ -154,22 +174,28 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 	if err != nil {
 		return Principal{}, reject("the header segment is not canonical base64url: %v", err)
 	}
-	var header protectedHeader
-	if err := json.Unmarshal(rawHeader, &header); err != nil {
-		return Principal{}, reject("the header is not a JSON object of the expected shape: %v", err)
+	header, err := jsonObject(rawHeader)
+	if err != nil {
+		return Principal{}, reject("the header is not a JSON object: %v", err)
 	}
-	if header.Alg != signingAlgorithm {
+	if alg, _ := stringMember(header, "alg"); alg != signingAlgorithm {
 		// The header's `alg` never selects a verifier here; it is compared to the one this
 		// service signs with. That is what makes `alg: none` and an HS256 label uninteresting
 		// rather than dangerous -- and it is why the relay's own HS256 tokens get a clean
 		// rejection at this line, which is correct: this service holds no symmetric secret and
 		// must never be given one.
-		return Principal{}, reject("alg %q is not %s", header.Alg, signingAlgorithm)
+		return Principal{}, reject("alg %q is not %s", alg, signingAlgorithm)
 	}
-	if header.Crit != nil {
+	if _, present := header["crit"]; present {
+		// Presence, not shape. RFC 7515 §4.1.11 says a `crit` a verifier does not understand
+		// must cause rejection, and this verifier understands none -- so `crit: null`, `crit:
+		// []` and `crit: ["exp"]` are one answer. The null case is why this is a map lookup:
+		// decoding into a pointer field set it to nil, making a present-but-null `crit` read as
+		// absent while jose refused it.
 		return Principal{}, reject("the header carries a crit extension this verifier does not implement")
 	}
-	if header.Kid == "" {
+	kid, _ := stringMember(header, "kid")
+	if kid == "" {
 		// Required even with a single-key set: an unlabelled token pins no rotation
 		// generation, so a retired key would keep verifying for as long as it stayed
 		// published.
@@ -183,9 +209,9 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 		// which line produces it.
 		return Principal{}, reject("the header carries no kid")
 	}
-	publicKey, ok := v.keys.lookup(header.Kid)
+	publicKey, ok := v.keys.lookup(kid)
 	if !ok {
-		return Principal{}, reject("kid %q names no published key", header.Kid)
+		return Principal{}, reject("kid %q names no published key", kid)
 	}
 
 	signature, err := decodeSegment(parts[2])
@@ -197,44 +223,44 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 	// input: without it, "the bytes that were signed" and "the bytes that were parsed" could
 	// legitimately differ.
 	if !ed25519.Verify(publicKey, []byte(parts[0]+"."+parts[1]), signature) {
-		return Principal{}, reject("the signature does not verify under kid %q", header.Kid)
+		return Principal{}, reject("the signature does not verify under kid %q", kid)
 	}
 
 	rawClaims, err := decodeSegment(parts[1])
 	if err != nil {
 		return Principal{}, reject("the payload segment is not canonical base64url: %v", err)
 	}
-	var claims claimSet
-	if err := json.Unmarshal(rawClaims, &claims); err != nil {
-		// Reaches here for a `exp` that is a quoted string, among others -- the exact interop
-		// bug the cross-language fixture exists to catch.
-		return Principal{}, reject("the payload is not a JSON object of the expected shape: %v", err)
+	claims, err := jsonObject(rawClaims)
+	if err != nil {
+		return Principal{}, reject("the payload is not a JSON object: %v", err)
 	}
 
-	if claims.Iss != v.issuer {
-		return Principal{}, reject("iss %q is not %q", claims.Iss, v.issuer)
+	if issuer, _ := stringMember(claims, "iss"); issuer != v.issuer {
+		return Principal{}, reject("iss %q is not %q", issuer, v.issuer)
 	}
-	if claims.Sub == "" {
+	subject, _ := stringMember(claims, "sub")
+	if subject == "" {
 		// Stricter than the relay, which admits `""`. A token that verifies as nobody is worse
 		// than one that does not verify: it reaches a handler, and every ownership check it
 		// then performs compares against an empty id.
-		return Principal{}, reject("sub is empty, so the token names no principal")
+		return Principal{}, reject("sub is absent or empty, so the token names no principal")
 	}
-	kind := tokens.Kind(claims.Kind)
+	rawKind, _ := stringMember(claims, "kind")
+	kind := tokens.Kind(rawKind)
 	if kind != tokens.KindUser && kind != tokens.KindMachine {
 		// Exact, not case-insensitive: "User" is not a kind. A principal type no authorization
 		// rule was written for must not reach one.
-		return Principal{}, reject("kind %q is neither user nor machine", claims.Kind)
+		return Principal{}, reject("kind %q is neither user nor machine", rawKind)
 	}
-	if err := v.checkAudience(kind, claims.Aud); err != nil {
+	if err := v.checkAudience(kind, claims["aud"]); err != nil {
 		return Principal{}, err
 	}
 	if err := v.checkTimes(claims); err != nil {
 		return Principal{}, err
 	}
 
-	aze := parseEpoch(claims.Aze)
-	floor, err := v.floor.FloorFor(ctx, kind, claims.Sub)
+	aze := parseEpoch(claims["aze"])
+	floor, err := v.floor.FloorFor(ctx, kind, subject)
 	if err != nil {
 		// Fails closed -- a floor that cannot be read cannot prove this token was not revoked
 		// -- but as its own class, so the middleware answers 503 rather than logging out the
@@ -253,7 +279,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 		}
 	}
 
-	return Principal{Kind: kind, ID: claims.Sub, Aze: aze}, nil
+	return Principal{Kind: kind, ID: subject, Aze: aze}, nil
 }
 
 // checkAudience is §4.1's kind-keyed rule, stated as a pair.
@@ -309,8 +335,8 @@ func decodeAudience(raw json.RawMessage) ([]string, error) {
 
 // checkTimes enforces `exp` and, when present, `nbf`, with no clock skew allowance -- matching
 // jose's default `clockTolerance` of 0, which is what the relay runs.
-func (v *Verifier) checkTimes(claims claimSet) error {
-	if len(claims.Exp) == 0 {
+func (v *Verifier) checkTimes(claims map[string]json.RawMessage) error {
+	if len(claims["exp"]) == 0 {
 		// Required here, optional at the relay. Every token this service mints carries one, so
 		// a token without it is not one of ours -- and until proof-of-possession lands (§4.1)
 		// the TTL is the only bound on a stolen bearer token there is.
@@ -323,7 +349,7 @@ func (v *Verifier) checkTimes(claims claimSet) error {
 		return reject("exp is absent")
 	}
 	now := v.now().Unix()
-	exp, err := jsonInteger(claims.Exp)
+	exp, err := jsonInteger(claims["exp"])
 	if err != nil {
 		return reject("exp is not an integer number of seconds: %v", err)
 	}
@@ -331,8 +357,8 @@ func (v *Verifier) checkTimes(claims claimSet) error {
 		// `<=`, matching jose: a token is dead at its expiry instant, not one second after.
 		return reject("the token expired at %d", exp)
 	}
-	if len(claims.Nbf) > 0 {
-		nbf, err := jsonInteger(claims.Nbf)
+	if len(claims["nbf"]) > 0 {
+		nbf, err := jsonInteger(claims["nbf"])
 		if err != nil {
 			return reject("nbf is not an integer number of seconds: %v", err)
 		}
