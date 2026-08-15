@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events";
 import { createServer } from "node:http";
 import { SignJWT } from "jose";
 import { Server } from "socket.io";
@@ -21,6 +22,8 @@ describe("relay live layer", () => {
   let port: number;
   let adminId: string;
   let machineId: string;
+  let orgEvents: EventEmitter;
+  let shareEvents: EventEmitter;
   const sockets: Socket[] = [];
 
   const connect = (token: string): Socket => {
@@ -40,6 +43,18 @@ describe("relay live layer", () => {
       sock.on("registry", handler);
     });
 
+  /**
+   * The registry cases below watch as `adminId`, who owns `machineId`. They used to watch as
+   * `"u-1"` — a user id that exists in no store row, owns nothing, is in no workspace and holds no
+   * share.
+   *
+   * That worked only because `broadcast()` was `io.to("clients").emit(...)` and every socket joined
+   * `"clients"` unconditionally, so the watcher's *entitlement* was never part of what these tests
+   * exercised. What each one is named for — the hello snapshot is ingested, `capabilities` and
+   * `adapters` survive the hop, `machine.offline` fires on disconnect — is unchanged, and every
+   * payload assertion below is untouched. Only the watcher is now someone the machine is actually
+   * visible to, which is what "notifies clients" always meant.
+   */
   beforeEach(async () => {
     store = new InMemoryRelayStore();
     auth = new RelayAuth(SECRET);
@@ -50,7 +65,11 @@ describe("relay live layer", () => {
     machineId = (await store.createMachine("pk-m", "dev-box", admin!.id)).id;
     httpServer = createServer();
     io = new Server(httpServer);
-    attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker() });
+    orgEvents = new EventEmitter();
+    shareEvents = new EventEmitter();
+    attachLive(io, {
+      store, auth, online, advertisements, presence: new InMemoryPresenceTracker(), orgEvents, shareEvents,
+    });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
     port = (httpServer.address() as { port: number }).port;
   });
@@ -105,7 +124,7 @@ describe("relay live layer", () => {
   });
 
   it("marks a machine online, ingests its hello snapshot, and notifies clients", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
@@ -132,7 +151,7 @@ describe("relay live layer", () => {
   });
 
   it("stores hello capabilities and re-broadcasts machine online with them", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
@@ -157,7 +176,7 @@ describe("relay live layer", () => {
   });
 
   it("defaults missing hello capabilities to an empty list", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
@@ -188,7 +207,7 @@ describe("relay live layer", () => {
    * (a daemon whose `node-pty` failed to load looks identical to a healthy one in a `Vendor[]`).
    */
   it("carries hello adapters through to the machine online broadcast", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
@@ -229,7 +248,7 @@ describe("relay live layer", () => {
    * `[]` for the first would report an older daemon as able to execute nothing.
    */
   it("omits adapters entirely for an uplink that advertises none, and keeps an explicit empty list", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
@@ -312,7 +331,7 @@ describe("relay live layer", () => {
   });
 
   it("ingests only own sessions from a mixed hello", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
@@ -354,7 +373,7 @@ describe("relay live layer", () => {
   });
 
   it("broadcasts machine.offline on disconnect", async () => {
-    const userToken = await auth.issueToken({ kind: "user", id: "u-1" });
+    const userToken = await auth.issueToken({ kind: "user", id: adminId });
     const machineToken = await auth.issueToken({ kind: "machine", id: machineId });
     const client = connect(userToken);
     await once(client, "connect");
@@ -367,6 +386,181 @@ describe("relay live layer", () => {
     const offline = await offlineEvent;
     expect(offline).toEqual({ type: "registry.machine.offline", machineId });
     expect(online.has(machineId)).toBe(false);
+  });
+
+  /**
+   * Visibility is derived once per connection, so every way it can change *during* one has to be
+   * applied to the live socket. Leaving it stale would mean an added member hears nothing until
+   * they reconnect and a removed one keeps hearing everything — the same "happens to reconnect can
+   * mean never" hole §4.3 closed for tokens, reopened one layer up.
+   *
+   * The relay already emits the two signals this needs: `org` (`member.changed`,
+   * `workspace.created`, `workspace.removed`) from every route that mutates workspace membership,
+   * and `share` from every route that grants a machine. Both are hooked; neither is a new
+   * mechanism.
+   */
+  describe("visibility that changes mid-connection", () => {
+    const registryOf = (sock: Socket): unknown[] => {
+      const seen: unknown[] = [];
+      sock.on("registry", (event: unknown) => seen.push(event));
+      return seen;
+    };
+    const settle = (ms = 150) => new Promise((resolve) => setTimeout(resolve, ms));
+
+    it("starts delivering to a user added to the machine's workspace while connected", async () => {
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: adminId });
+      await store.setMachineWorkspace(machineId, workspace.id);
+      const latecomer = (await store.createUser("pk-late", "Late")).id;
+
+      const client = connect(await auth.issueToken({ kind: "user", id: latecomer }));
+      await once(client, "connect");
+      const seen = registryOf(client);
+
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      await settle();
+      expect(seen, "not a member yet").toHaveLength(0);
+
+      // The membership, then the signal the REST route emits with it.
+      await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: latecomer, role: "member" });
+      orgEvents.emit("org", {
+        event: { type: "org", change: "member.changed", workspaceId: workspace.id },
+        userIds: [latecomer],
+      });
+      await settle();
+
+      machine.emit("uplink", {
+        type: "uplink.session.upsert",
+        session: {
+          sessionId: "s-after", machineId, state: "alive" as const, status: "running",
+          encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+        },
+      });
+      await settle();
+      expect(seen).toEqual([{ type: "registry.session.upsert", session: expect.objectContaining({ sessionId: "s-after" }) }]);
+    });
+
+    it("stops delivering to a user removed from the workspace while connected", async () => {
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: adminId });
+      await store.setMachineWorkspace(machineId, workspace.id);
+      const leaver = (await store.createUser("pk-leaver", "Leaver")).id;
+      await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: leaver, role: "member" });
+
+      const client = connect(await auth.issueToken({ kind: "user", id: leaver }));
+      await once(client, "connect");
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      await settle();
+
+      const seen = registryOf(client);
+      await store.removeWorkspaceMember(workspace.id, leaver);
+      orgEvents.emit("org", {
+        event: { type: "org", change: "member.changed", workspaceId: workspace.id },
+        userIds: [leaver],
+      });
+      await settle();
+
+      machine.emit("uplink", {
+        type: "uplink.session.upsert",
+        session: {
+          sessionId: "s-secret", machineId, state: "alive" as const, status: "running",
+          encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+        },
+      });
+      await settle();
+      expect(seen.filter((event) => (event as { type: string }).type === "registry.session.upsert")).toEqual([]);
+    });
+
+    it("starts delivering to a user granted an explicit share while connected", async () => {
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: adminId });
+      await store.setMachineWorkspace(machineId, workspace.id);
+      const sharee = (await store.createUser("pk-sharee", "Sharee")).id;
+
+      const client = connect(await auth.issueToken({ kind: "user", id: sharee }));
+      await once(client, "connect");
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      await settle();
+      const seen = registryOf(client);
+
+      await store.upsertShare(machineId, sharee, "observer");
+      shareEvents.emit("share", { machineId, userId: sharee, role: "observer", publicKey: "pk", displayName: "Sharee" });
+      await settle();
+
+      machine.emit("uplink", {
+        type: "uplink.session.upsert",
+        session: {
+          sessionId: "s-shared", machineId, state: "alive" as const, status: "running",
+          encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+        },
+      });
+      await settle();
+      expect(seen).toEqual([{ type: "registry.session.upsert", session: expect.objectContaining({ sessionId: "s-shared" }) }]);
+    });
+
+    it("grants nothing on a share event with no share behind it", async () => {
+      // `shareEvents` carries two different things. Workspace member add/patch fans one
+      // `MachineShareInfo` out per machine in the workspace purely to tell the *daemon* a role, with
+      // no `Share` row behind it — so the hook must re-derive from the store rather than trust the
+      // event. A blind `join(share:<machineId>)` would pass every other test here and hand a machine
+      // to someone whose entitlement does not come from that room.
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: adminId });
+      await store.setMachineWorkspace(machineId, workspace.id);
+      const nobody = (await store.createUser("pk-nobody", "Nobody")).id;
+
+      const client = connect(await auth.issueToken({ kind: "user", id: nobody }));
+      await once(client, "connect");
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      await settle();
+      const seen = registryOf(client);
+
+      // No `upsertShare`, no membership — only the event.
+      shareEvents.emit("share", { machineId, userId: nobody, role: "observer", publicKey: "pk", displayName: "Nobody" });
+      await settle();
+
+      machine.emit("uplink", {
+        type: "uplink.session.upsert",
+        session: {
+          sessionId: "s-nope", machineId, state: "alive" as const, status: "running",
+          encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+        },
+      });
+      await settle();
+      expect(seen).toEqual([]);
+    });
+
+    it("does not disturb a live session attachment when membership changes", async () => {
+      // A resync adjusts `ws:`/`share:` rooms only. Tearing down a `session:` room the user is
+      // legitimately attached to would drop their frames mid-conversation.
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: adminId });
+      await store.setMachineWorkspace(machineId, workspace.id);
+      await store.upsertSession({
+        sessionId: "s-live", machineId, state: "alive" as const, status: "running",
+        encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+      });
+
+      const client = connect(await auth.issueToken({ kind: "user", id: adminId }));
+      await once(client, "connect");
+      const joined = await new Promise<{ ok: boolean }>((resolve) =>
+        client.emit("room", { type: "session.join", sessionId: "s-live" }, resolve),
+      );
+      expect(joined).toEqual({ ok: true });
+
+      orgEvents.emit("org", {
+        event: { type: "org", change: "member.changed", workspaceId: workspace.id },
+        userIds: [adminId],
+      });
+      await settle();
+
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      const frame = once<{ sessionId: string }>(client, "frame");
+      machine.emit("frame", {
+        type: "relay.frame", scope: "session", machineId, sessionId: "s-live", nonce: "n-1", ciphertext: "hi",
+      });
+      expect((await frame).sessionId).toBe("s-live");
+    });
   });
 
   describe("writer lease (F1)", () => {
