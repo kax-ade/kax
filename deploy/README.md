@@ -387,6 +387,65 @@ a member of it *and* separately provisioning the `api` schema, or waiting for th
 reader DSN that the write cutover needs anyway. The role, its grants and its tests exist now
 so that the boundary is ready before the data is.
 
+## The `cadre-api` writer role, and the cutover ordering
+
+`deploy/sql/cadre-api-reader-role.sql` grants `SELECT` and nothing else, so on its own it
+leaves `cadre-api` in a state where the *cutover* would produce a service the database says
+is the writer and Postgres refuses every statement from: SQLSTATE 42501, on every recovery
+write, until somebody with superuser finds this paragraph.
+
+`deploy/sql/cadre-api-writer-role.sql` is the companion. It creates `cadre_api_writer`, a
+second NOLOGIN group role, holding the exact verbs the write path issues — `UPDATE` on
+`User` and `Workspace`, `INSERT`/`UPDATE` on `UserRecoveryWrap`, `INSERT`/`DELETE` on
+`RecoveryShare` and `OrgRecoveryShare` — and nothing else. No `ALL TABLES`, no default
+privileges: a table the relay adds next year must not become writable by another service
+because nobody said no.
+
+It also grants the *relay's* login role what it needs to read the generation row, which is
+why the file has one line at the top to edit.
+
+### The ordering, which is the whole point
+
+**The grant lands before the bump.** In full:
+
+1. apply `cadre-api-reader-role.sql`;
+2. apply `cadre-api-writer-role.sql`, and grant the `cadre-api` login role membership:
+   `GRANT cadre_api_writer TO cadre_api_svc;`
+3. deploy the relay that asserts the writer generation — it still holds generation 1, so
+   nothing changes;
+4. deploy `cadre-api` with `CADRE_API_IDENTITY_WRITER_GENERATION` set to the generation the
+   bump *will* produce, and watch it refuse every write with the `ahead` verdict;
+5. **bump** the generation to `cadre-api`;
+6. flip the route.
+
+Steps 1–4 are reversible and none of them changes who writes; holding write privileges
+changes nothing while the generation row names the relay, because every write asserts that
+row first. Only step 5 is the flip.
+
+Two orderings that hurt:
+
+- **Bumping before granting** gives you a writer that is authorised and permitted to do
+  nothing, while the relay correctly refuses every identity write because it is no longer
+  the holder. Nobody can write the account tables.
+- **Deploying `cadre-api` before granting the relay its read** takes the relay's identity
+  writes down immediately, long before any cutover. `to_regclass('api.writer_generation')`
+  *raises* `42501` rather than answering NULL when the schema exists and the caller has no
+  `USAGE` on it (measured on PostgreSQL 17.10), so the relay's assertion fails closed from
+  the moment `cadre-api` first creates its schema.
+
+### Step 5 is not ready yet
+
+The `identity` table group flips atomically, and after the bump the relay refuses **every**
+write to `User`, `Device`, `RefreshToken`, `UserRecoveryWrap`, `RecoveryShare` and
+`OrgRecoveryShare`. `cadre-api` serves only the six recovery write routes today, so
+registration, device enrolment and token refresh — which every login performs — would be
+refused by one service and unimplemented by the other.
+
+No grant fixes that; it is a migration that is not finished. It is worth stating here
+because the fence is what made it visible: before the relay asserted the generation, a bump
+would have left the relay writing happily, which is the two-writer state §10.1 exists to
+prevent rather than a working cutover.
+
 ## Health
 
 `GET /health` is unauthenticated — a container healthcheck has no token to present — and
