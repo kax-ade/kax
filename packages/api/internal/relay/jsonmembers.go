@@ -96,16 +96,11 @@ func optionalNonNegativeInt(members map[string]json.RawMessage, name string) (*i
 	if !present {
 		return nil, true
 	}
-	var number *json.Number
-	if err := json.Unmarshal(raw, &number); err != nil || number == nil {
+	value, ok := nonNegativeIntValue(raw)
+	if !ok {
 		return nil, false
 	}
-	value, err := number.Int64()
-	if err != nil || value < 0 || value > maxSafeInt {
-		return nil, false
-	}
-	converted := int(value)
-	return &converted, true
+	return &value, true
 }
 
 // maxSafeInt is 2^53-1: the largest integer the other implementation reads exactly. Beyond it
