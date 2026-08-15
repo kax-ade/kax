@@ -1325,6 +1325,34 @@ const DB_URL = TEST_DB.url;
     });
 
     /**
+     * `bootstrapAdmin`'s two *permitted* outcomes, against a real database, because it is the
+     * only identity write on the relay's **boot path**: it runs inside `buildApp`, before the
+     * process serves anything, so its behaviour under each state of the generation row decides
+     * whether the relay starts at all. The third state — refused — is in the coverage list
+     * below, and `bootstrap-admin.test.ts` covers what `buildApp` then does with it.
+     *
+     * The two are separate cases rather than one, because they reach the seed by different
+     * routes: absence takes the assertion's `RETURN` branch and never reads the row, while
+     * holding it reads the row, locks it and compares. A regression that turned absence into a
+     * refusal would brick every deployment that has never run `cadre-api`; one that turned a
+     * *held* generation into a refusal would brick every fresh deployment that has.
+     */
+    it("bootstraps the first admin when no generation mechanism is installed", async () => {
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      const admin = await store.bootstrapAdmin("pk-boot-absent", "Boot");
+      expect(admin?.isAdmin).toBe(true);
+      expect(await store.findUserByPublicKey("pk-boot-absent")).toMatchObject({ id: admin!.id });
+    });
+
+    it("bootstraps the first admin while the relay holds the generation", async () => {
+      await installMechanism(1, "cadre-relay");
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      const admin = await store.bootstrapAdmin("pk-boot-held", "Boot");
+      expect(admin?.isAdmin).toBe(true);
+      expect(await store.findUserByPublicKey("pk-boot-held")).toMatchObject({ id: admin!.id });
+    });
+
+    /**
      * The acceptance test. Same write, same relay, same claim — the only thing that changed is
      * the row an operator bumped, and that alone has to stop the write *and leave no trace of
      * it*.
