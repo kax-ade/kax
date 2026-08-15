@@ -304,12 +304,16 @@ func (s *Server) upsertSession(ctx context.Context, machineID string, session Re
 // it cannot re-fetch after a reload, which is worse than not receiving it: the second is a retry,
 // the first is a state nothing converges out of.
 func (s *Server) upsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) {
+	// Kept even though the store now refuses the same thing (see RegistryStore.UpsertKeyGrant): it
+	// is what turns a refusal into a *named* log line and a silent drop, where the store's job is
+	// only to refuse. The two are belt and braces, and the store is the belt -- a rewrite of this
+	// function can no longer lose the rule, which is the whole reason the store took a `machineID`.
 	if grant.MachineID != machineID {
 		s.log.Warn("relay: dropping an uplink key grant that names another machine",
 			"machine", machineID, "claimed", grant.MachineID)
 		return
 	}
-	if err := s.registry.UpsertKeyGrant(ctx, grant); err != nil {
+	if err := s.registry.UpsertKeyGrant(ctx, machineID, grant); err != nil {
 		// Loud, because the symptom is silent everywhere else: a grantee that never receives a
 		// grant simply cannot open an archive, and nothing on the client says why.
 		s.log.Warn("relay: could not store a key grant, so the grantee was not told",
