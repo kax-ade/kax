@@ -360,7 +360,50 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   await app.register(rateLimit, { max: 100, timeWindow: "1 minute" });
 
   if (deps.bootstrapAdminPublicKey) {
-    await deps.store.bootstrapAdmin(deps.bootstrapAdminPublicKey, "admin");
+    /**
+     * §10.1: the one identity write on the **boot path**, and therefore the one whose refusal
+     * used to be fatal.
+     *
+     * `bootstrapAdmin` writes `User` and `Device`, so after a cutover the generation row refuses
+     * it — and an unhandled rejection here does not fail a request, it fails `buildApp`, which
+     * fails `server.ts`, which is a relay that will not start. Every deployment reaches that
+     * state, because `CADRE_BOOTSTRAP_ADMIN_PUBKEY` stays set: a bump is an UPDATE an operator
+     * runs, not an env file anybody edits. So the reward for performing a supported cutover was
+     * the whole connection plane going down over a table this process had just been told it no
+     * longer owns — sessions, forwarding, presence, all of it, for a seed.
+     *
+     * Tolerating the refusal costs nothing that was on offer. There are exactly two states the
+     * relay can be in when it is fenced, and neither one wants this process dead:
+     *
+     *   - the admin already exists, so the write would have been a no-op (`userCount !== 0`);
+     *   - the admin does not exist, and `cadre-api` is the service that holds the generation and
+     *     may create it — see `accounts.Session.BootstrapAdmin`, which reads the same variable.
+     *
+     * What is deliberately **not** tolerated, and the distinction is the whole of the safety
+     * argument:
+     *
+     *   - {@link WriterGenerationUnreadable} — the row is there and this role may not read it.
+     *     "Cannot check" is a missing grant, i.e. a misconfiguration, in the same family as
+     *     `misconfiguredSchemaProblem`, which `server.ts` already exits the process over. It is
+     *     not the designed post-bump state and must not be logged as though it were.
+     *   - anything else — a dead connection, a constraint violation, a bug. A relay that cannot
+     *     complete its boot writes for an unknown reason should still refuse to start.
+     *
+     * `warn`, matching the level the route-level refusal uses in the error handler above: this
+     * is expected after a cutover, and it is not nothing. The verdict and both sides of the
+     * comparison ride along in `detail`, which is what makes "who is supposed to have seeded the
+     * admin" answerable from one line.
+     */
+    try {
+      await deps.store.bootstrapAdmin(deps.bootstrapAdminPublicKey, "admin");
+    } catch (error) {
+      if (!isWriterGenerationRefusal(error)) throw error;
+      app.log.warn(
+        `[relay] bootstrap admin skipped: this relay no longer holds the identity table group, so ` +
+          `CADRE_BOOTSTRAP_ADMIN_PUBKEY seeded nothing and the relay is starting anyway. The admin ` +
+          `either already exists or belongs to cadre-api, which holds the generation. ${error.detail}`,
+      );
+    }
   }
 
   /**
