@@ -82,15 +82,21 @@ func TestMigrateBringsAnEmptyDatabaseToHead(t *testing.T) {
 // `prisma migrate dev` at deploy/README.md:640 offers to reset the database. That is the
 // failure this entire schema-separation approach exists to prevent, so it is asserted
 // directly rather than inferred from the migrations being written correctly.
+//
+// # Before and after, not "public is empty"
+//
+// The assertion is the *difference* the migrations make, which is what the paragraph above
+// claims and what an earlier version did not measure: it listed `public` after migrating and
+// required the list to be empty. That is the same test only while the test database starts
+// empty. Under real-schema mode (dbtest/realschema.go) it starts at the relay's migration head
+// -- 26 tables, their indexes, and `pgcrypto`'s 30-odd routines -- and the emptiness form fails
+// on objects goose never touched. Snapshotting first and diffing keeps the property under both
+// modes and states it more exactly besides: *goose* created nothing here, whoever else did.
 func TestMigrateCreatesNothingInPublic(t *testing.T) {
 	database, _ := openTestDB(t, "migrate_public_clean")
 	ctx := testContext(t)
 
-	if err := database.Migrate(ctx); err != nil {
-		t.Fatalf("Migrate: %v", err)
-	}
-
-	for _, probe := range []struct {
+	probes := []struct {
 		what  string
 		query string
 	}{
@@ -118,33 +124,58 @@ func TestMigrateCreatesNothingInPublic(t *testing.T) {
 		                   SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))`},
 		{"extensions", `SELECT e.extname FROM pg_extension e JOIN pg_namespace n ON n.oid = e.extnamespace
 		                WHERE n.nspname = 'public'`},
-	} {
-		rows, err := database.Writer.QueryContext(ctx, probe.query)
-		if err != nil {
-			t.Fatalf("listing %s in public: %v", probe.what, err)
-		}
-		var found []string
-		for rows.Next() {
-			var name string
-			if err := rows.Scan(&name); err != nil {
-				rows.Close()
-				t.Fatalf("scanning %s: %v", probe.what, err)
+	}
+
+	before := make([]map[string]int, len(probes))
+	for i, probe := range probes {
+		before[i] = countObjectsInPublic(t, database, ctx, probe.what, probe.query)
+	}
+
+	if err := database.Migrate(ctx); err != nil {
+		t.Fatalf("Migrate: %v", err)
+	}
+
+	for i, probe := range probes {
+		after := countObjectsInPublic(t, database, ctx, probe.what, probe.query)
+		var added []string
+		for name, count := range after {
+			// Counted rather than set-membership: `pgcrypto` installs several overloads under
+			// one `proname`, so a name already present can still gain an entry.
+			for n := before[i][name]; n < count; n++ {
+				added = append(added, name)
 			}
-			found = append(found, name)
 		}
-		if err := rows.Err(); err != nil {
-			rows.Close()
-			t.Fatalf("iterating %s: %v", probe.what, err)
-		}
-		rows.Close()
-		if len(found) > 0 {
-			sort.Strings(found)
+		if len(added) > 0 {
+			sort.Strings(added)
 			t.Errorf("migrations created %s in public: %v\n"+
 				"Everything cadre-api owns must live in the %q schema. An object in public is "+
 				"Prisma drift, and `prisma migrate dev` offers to reset the database over it.",
-				probe.what, found, database.Schema())
+				probe.what, added, database.Schema())
 		}
 	}
+}
+
+// countObjectsInPublic runs one catalogue probe and tallies the names it returns.
+func countObjectsInPublic(t *testing.T, database *DB, ctx context.Context, what, query string) map[string]int {
+	t.Helper()
+	rows, err := database.Writer.QueryContext(ctx, query)
+	if err != nil {
+		t.Fatalf("listing %s in public: %v", what, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	found := map[string]int{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatalf("scanning %s: %v", what, err)
+		}
+		found[name]++
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("iterating %s: %v", what, err)
+	}
+	return found
 }
 
 // Boot applies migrations on every start, so running twice must be a no-op rather than an

@@ -76,7 +76,9 @@ CREATE TABLE "RefreshToken" (
 );
 `
 
-// CreateIdentityTables applies IdentityDDL to `public` in the given database.
+// CreateIdentityTables applies IdentityDDL to `public` in the given database, **or does nothing
+// when real-schema mode has already created those tables from the relay's own migrations**
+// (realschema.go).
 //
 // It opens its own read-write connection rather than borrowing the service's pools, because
 // the service's reader is read-only by construction and its writer's `search_path` excludes
@@ -84,17 +86,7 @@ CREATE TABLE "RefreshToken" (
 // which should be relaxed to let a fixture write.
 func CreateIdentityTables(t *testing.T, dsn string) {
 	t.Helper()
-	conn, err := sql.Open("pgx", dsn)
-	if err != nil {
-		t.Fatalf("cannot open a fixture connection: %v", redact(err, dsn))
-	}
-	defer func() { _ = conn.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-	defer cancel()
-	if _, err := conn.ExecContext(ctx, IdentityDDL); err != nil {
-		t.Fatalf("cannot create the identity fixture tables: %v", redact(err, dsn))
-	}
+	createFixtureTables(t, dsn, IdentityDDL, "create the identity fixture tables")
 }
 
 // SeedUser inserts one user and returns its id. Enough for the read tests; anything richer

@@ -133,11 +133,12 @@ CREATE TABLE "Session" (
 );
 `
 
-// CreateRelayTables applies RelayDDL. Call after CreateIdentityTables and CreateRecoveryTables:
-// `Machine` references both `User` and `Workspace`.
+// CreateRelayTables applies RelayDDL, or does nothing in real-schema mode (realschema.go). Call
+// after CreateIdentityTables and CreateRecoveryTables: `Machine` references both `User` and
+// `Workspace`.
 func CreateRelayTables(t *testing.T, dsn string) {
 	t.Helper()
-	execFixture(t, dsn, RelayDDL, "create the relay fixture tables")
+	createFixtureTables(t, dsn, RelayDDL, "create the relay fixture tables")
 }
 
 // SeedMachine inserts one machine. An empty workspaceID stores NULL, which is what a personal

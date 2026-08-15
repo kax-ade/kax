@@ -433,6 +433,59 @@ Two orderings that hurt:
   `USAGE` on it (measured on PostgreSQL 17.10), so the relay's assertion fails closed from
   the moment `cadre-api` first creates its schema.
 
+### Verifying the schema `cadre-api` was written against
+
+§10.1 puts a "verify equivalence against the actual database" step between the read-only
+deploy and the writer transfer, and this is how it is discharged.
+
+Every Postgres-backed Go test normally builds its tables from hand-written DDL in
+`packages/api/internal/dbtest/*_fixture.go` — 18 `CREATE TABLE` statements transcribed from
+`schema.prisma` and the migrations. That is fast and needs no Node, and it has one failure
+mode that matters more than everything it buys: a column a Prisma migration added that a
+fixture lacks passes every Go test and raises `42703` in production. The fixtures test Go
+against Go's idea of the relay's schema.
+
+Two checks close that, both opt-in behind `CADRE_API_REAL_SCHEMA`, because they need `pnpm`
+and the relay's `node_modules` and `go test ./...` must keep passing on a machine with
+neither.
+
+**The cheap one, which is what belongs in CI.** Two throwaway databases — one at the
+relay's migration head, one built from the fixture DDL — compared table by table:
+
+```sh
+cd packages/api
+CADRE_API_REAL_SCHEMA=1 DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' \
+  go test -count=1 -run 'TestFixture.*MatchTheRelayMigrations' ./internal/dbtest/
+```
+
+Seconds, and it names the drift rather than leaving a suite three packages away to trip
+over it. It compares, for every table a fixture declares: column presence, type (including
+the `timestamp(3)` precision), nullability, whether a default exists, and the unique indexes
+and foreign keys. A fixture is allowed to be **narrower** than the real table — that is what
+a test needing three columns of `User` looks like — so a column present only in the relay's
+schema fails the check only when it is `NOT NULL` with no default, which is the one that
+breaks an `INSERT`. A foreign key the fixture lacks fails only when the fixture declares the
+referenced table too; when it does not, the fixture could not carry the key and the gap is
+reported instead.
+
+**The thorough one.** The same variable makes *every* database-backed suite build its
+database with `prisma migrate deploy` instead of the fixture DDL:
+
+```sh
+cd packages/api
+CADRE_API_REAL_SCHEMA=1 DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' \
+  go test -count=1 ./...
+```
+
+Nothing is pointed at the database `DATABASE_URL` names: as always, that connection is used
+only to `CREATE DATABASE`, and Prisma is refused outright unless its target is named
+`cadre_api_test_*`. The migrated database is built once per migration-set fingerprint and
+kept as a template (`cadre_api_test_schema_<hex>`) so the run is not 23 migrations per test;
+drop it to force a rebuild.
+
+**Run both before step 5.** The first says the fixtures still describe reality; the second
+says the queries still work against it.
+
 ### Step 5 is not ready yet
 
 The `identity` table group flips atomically, and after the bump the relay refuses **every**
