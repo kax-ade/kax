@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
@@ -61,6 +62,16 @@ const (
 	// beyond opening a second pool against it.
 	EnvEpochURL = "CADRE_RELAY_EPOCH_URL"
 
+	// EnvVisibilityInterval is how often a live socket's registry visibility is re-derived, as a
+	// Go duration (`45s`, `2m`).
+	//
+	// Exposed because it is the one knob on a privacy/latency trade a deployment might reasonably
+	// want to move: shorter bounds how long a removed workspace member keeps receiving that
+	// workspace's registry events, longer costs fewer indexed lookups. relay/visibility.go has the
+	// arithmetic. There is no way to turn it *off*: "never re-derive" is the defect this exists to
+	// fix, and an operator who wants it can set an interval long enough to say so out loud.
+	EnvVisibilityInterval = "CADRE_RELAY_VISIBILITY_INTERVAL"
+
 	// EnvSchema names the schema `cadre-api` owns and this relay reads. The same variable name
 	// `cadre-api` reads, so one .env configures both -- a second spelling would be two services
 	// disagreeing about where the floor lives while both look configured.
@@ -104,6 +115,9 @@ type ServiceConfig struct {
 	// Schema is the schema `cadre-api` owns, validated as a bare identifier that is not
 	// `public` -- it is interpolated into every query against those tables.
 	Schema string
+	// VisibilityInterval is how often a live socket's visibility rooms are re-derived, already
+	// defaulted to DefaultVisibilityInterval. Always positive.
+	VisibilityInterval time.Duration
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -194,6 +208,23 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		epochURL = databaseURL
 	}
 
+	// A value that is set at all must be valid, and must be positive: `0s` reads as "disabled",
+	// which this is not, and a negative one is a typo that would otherwise become a ticker panic.
+	visibilityInterval := DefaultVisibilityInterval
+	if raw := read(EnvVisibilityInterval); raw != "" {
+		parsed, err := time.ParseDuration(raw)
+		switch {
+		case err != nil:
+			fail("%s=%q is not a duration (%v); use a Go duration such as 45s or 2m",
+				EnvVisibilityInterval, raw, err)
+		case parsed <= 0:
+			fail("%s=%q must be positive: re-derivation cannot be switched off, because never "+
+				"re-deriving is the defect it exists to fix", EnvVisibilityInterval, raw)
+		default:
+			visibilityInterval = parsed
+		}
+	}
+
 	schemaName := read(EnvSchema)
 	if schemaName == "" {
 		schemaName = DefaultSchema
@@ -210,6 +241,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		UserAudience: userAudience, MachineAudience: machineAudience,
 		JWKS: jwks, DatabaseURL: databaseURL, FixturePath: fixturePath,
 		EpochURL: epochURL, Schema: schemaName,
+		VisibilityInterval: visibilityInterval,
 	}, nil
 }
 

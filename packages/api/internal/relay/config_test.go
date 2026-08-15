@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // envMap turns a map into the reader LoadConfig takes, so a test never touches -- or depends
@@ -166,6 +167,51 @@ func TestLoadConfigRefusesAnUnusableSchema(t *testing.T) {
 		}))
 		if err == nil || !strings.Contains(err.Error(), EnvSchema) {
 			t.Errorf("schema %q loaded (%v), want a refusal naming %s", name, err, EnvSchema)
+		}
+	}
+}
+
+// The visibility interval defaults, is parsed when set, and is refused when it is not a positive
+// duration -- including `0s`, which reads as "switch re-derivation off" and is exactly the state
+// the watcher exists to end.
+func TestLoadConfigValidatesTheVisibilityInterval(t *testing.T) {
+	t.Parallel()
+	jwks := writeJWKS(t, oneKey)
+	base := map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSFile:    jwks,
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}
+
+	cfg, err := LoadConfig(envMap(base))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.VisibilityInterval != DefaultVisibilityInterval {
+		t.Errorf("interval = %s, want the default %s", cfg.VisibilityInterval, DefaultVisibilityInterval)
+	}
+
+	withValue := map[string]string{}
+	for name, value := range base {
+		withValue[name] = value
+	}
+	withValue[EnvVisibilityInterval] = "5s"
+	cfg, err = LoadConfig(envMap(withValue))
+	if err != nil {
+		t.Fatalf("LoadConfig with an interval: %v", err)
+	}
+	if cfg.VisibilityInterval != 5*time.Second {
+		t.Errorf("interval = %s, want 5s", cfg.VisibilityInterval)
+	}
+
+	for _, bad := range []string{"soon", "0s", "-1m"} {
+		broken := map[string]string{}
+		for name, value := range base {
+			broken[name] = value
+		}
+		broken[EnvVisibilityInterval] = bad
+		if _, err := LoadConfig(envMap(broken)); err == nil {
+			t.Errorf("%s=%q was accepted", EnvVisibilityInterval, bad)
 		}
 	}
 }

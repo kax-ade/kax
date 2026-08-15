@@ -39,14 +39,23 @@ import "context"
 // EffectiveRole**, over every (user, machine) pair of a fixture, rather than by trusting this
 // comment. That test is what makes this a decomposition rather than a second lattice.
 
+// The room-name prefixes, written once because two things now need them as *prefixes* rather than
+// as constructors: the sweep that re-derives a socket's visibility matches on them, and the
+// departure announcement reads workspace ids back out of the rooms a connection holds.
+const (
+	userRoomPrefix      = "user:"
+	workspaceRoomPrefix = "ws:"
+	shareRoomPrefix     = "share:"
+)
+
 // userRoom is joined by every user socket, and is also the machine-owner layer's address.
-func userRoom(userID string) string { return "user:" + userID }
+func userRoom(userID string) string { return userRoomPrefix + userID }
 
 // workspaceRoom is joined per workspace membership.
-func workspaceRoom(workspaceID string) string { return "ws:" + workspaceID }
+func workspaceRoom(workspaceID string) string { return workspaceRoomPrefix + workspaceID }
 
 // shareRoom is joined per explicit `Share`. One room per machine, not per (machine, user).
-func shareRoom(machineID string) string { return "share:" + machineID }
+func shareRoom(machineID string) string { return shareRoomPrefix + machineID }
 
 // Visibility is what one user may hear about, as ids rather than room names.
 type Visibility struct {
@@ -62,6 +71,11 @@ type Visibility struct {
 // Two queries, both indexed by `userId`, both returning O(this user's memberships) rows --
 // deliberately not the shape of a per-machine sweep, so the cost of a socket connecting is
 // independent of how many machines the deployment has.
+//
+// All-or-nothing: a failure in either query fails the whole read, because the caller is the
+// handshake and a connection admitted with half its rooms is registry-blind for the half it lost,
+// permanently and invisibly. visibility.go re-reads the same two queries on a live socket and
+// treats them *independently* instead, for the opposite reason -- see sweepUser.
 func readVisibility(ctx context.Context, store Store, userID string) (Visibility, error) {
 	workspaces, err := store.ListWorkspacesForUser(ctx, userID)
 	if err != nil {
