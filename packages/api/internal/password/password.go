@@ -1,0 +1,280 @@
+// Package password hashes and verifies account passwords, compatibly with the relay.
+//
+// # Why this is a compatibility problem and not a choice
+//
+// The relay hashes with `@node-rs/argon2` (`packages/relay/src/password.ts`, one call site,
+// `{ algorithm: 2 }` -- argon2id at the Rust crate's defaults) and stores the PHC-encoded
+// result in `public."User"."passwordHash"`. §10.1 moves `POST /auth/login` to this service
+// without rewriting a single row, so this package does not get to pick a KDF: it has to
+// verify **hashes that already exist**, and it has to mint hashes the relay can still verify
+// if the cutover is rolled back.
+//
+// That is why the encoding is hand-written rather than delegated. There is no Go binding to
+// the same Rust crate, so the alternative to reproducing the PHC string is a Cgo dependency
+// on `libargon2` -- a C library on the login path, in a service whose entire dependency
+// argument (see go.mod) is that it takes a driver, a migration runner and a WebSocket
+// implementation. `golang.org/x/crypto/argon2` is a pure-Go RFC 9106 implementation and is
+// the same primitive the Rust crate implements; what it does not do is parse or print the
+// encoding, which is the ~60 lines below.
+//
+// # The compatibility is measured, not asserted
+//
+// "Both implement RFC 9106" is the reason to expect agreement, not evidence of it.
+// contract_test.go verifies hashes `@node-rs/argon2` actually produced, and
+// `packages/relay/src/password-contract.test.ts` verifies hashes this package actually
+// produced, through a corpus checked into `packages/api/testdata/password-contract.json` that
+// neither side can edit into agreement. See that file's header for why one direction is not
+// enough.
+//
+// # What is deliberately stricter than the relay
+//
+// The relay's `verifyPassword` is `try { verify(...) } catch { return false }` over whatever
+// the column holds, and the Rust crate's parser is what bounds it. This one:
+//
+//   - refuses argon2d, which `x/crypto` does not implement and the relay has never produced;
+//   - refuses version 0x10 (argon2 1.0), which `x/crypto` does not implement either;
+//   - refuses parameters outside the bounds below, so a corrupt row cannot turn one
+//     unauthenticated login into a multi-gigabyte allocation.
+//
+// Each of those is a hash that no `@node-rs/argon2` call in this repository can produce, so
+// none of them is reachable by a row the relay wrote. They are refusals of the shapes a
+// *tampered* column could hold, which is the only way they can be reached at all.
+package password
+
+import (
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	"golang.org/x/crypto/argon2"
+)
+
+// The relay's parameters, which are the Rust `argon2` crate's defaults for argon2id and are
+// what `{ algorithm: 2 }` selects. Pinned here as constants rather than read from anywhere,
+// and asserted by TestHashUsesTheRelaysParameters, because a hash minted with parameters the
+// relay cannot afford is a row that stops verifying if the cutover is rolled back.
+const (
+	defaultMemoryCost  uint32 = 19456 // KiB
+	defaultTimeCost    uint32 = 2
+	defaultParallelism uint8  = 1
+	defaultSaltLength         = 16
+	defaultKeyLength   uint32 = 32
+)
+
+// maxMemoryCost bounds the `m=` a *stored* hash may ask for: 1 GiB, two orders of magnitude
+// above the relay's 19 MiB.
+//
+// The parameters of a verification come from the database, and `POST /auth/login` is
+// unauthenticated. Without a bound, a `passwordHash` reading `m=4294967295` is one request that
+// asks this process to allocate 4 TiB -- so the bound is not a policy about hashing cost, it is
+// what keeps a corrupt row from being a remote OOM. Anything under it that the relay could have
+// written still verifies.
+const maxMemoryCost uint32 = 1 << 20
+
+// The other bounds a stored hash is held to. All of them admit every hash `@node-rs/argon2`
+// can produce; they exist to bound work and allocation, not to have an opinion.
+const (
+	maxTimeCost  uint32 = 1 << 12
+	minSaltBytes        = 8
+	maxSaltBytes        = 1 << 10
+	minKeyBytes         = 16
+	maxKeyBytes         = 1 << 10
+)
+
+// b64 is the PHC alphabet: standard base64, **unpadded**. Not base64url -- a real hash carries
+// `+` and `/`, so decoding with the URL alphabet silently fails on roughly half of them.
+var b64 = base64.RawStdEncoding
+
+// Hash produces an encoded argon2id hash of a password, in the relay's format and with the
+// relay's parameters.
+//
+// The salt is 16 bytes of `crypto/rand`, as the Rust crate's default is. An error here means
+// the system entropy source failed, which is not a condition to degrade around: returning a
+// deterministic salt would produce a hash that looks fine and shares a salt with every other
+// account created during the outage.
+func Hash(plain string) (string, error) {
+	salt := make([]byte, defaultSaltLength)
+	if _, err := rand.Read(salt); err != nil {
+		return "", fmt.Errorf("password: cannot read a random salt: %w", err)
+	}
+	digest := argon2.IDKey([]byte(plain), salt,
+		defaultTimeCost, defaultMemoryCost, defaultParallelism, defaultKeyLength)
+	return fmt.Sprintf("$argon2id$v=%d$m=%d,t=%d,p=%d$%s$%s",
+		argon2.Version, defaultMemoryCost, defaultTimeCost, defaultParallelism,
+		b64.EncodeToString(salt), b64.EncodeToString(digest)), nil
+}
+
+// Verify reports whether a plaintext password matches an encoded hash.
+//
+// A bool rather than `(bool, error)`, matching the relay's `verifyPassword`: every failure --
+// unparsable encoding, unsupported variant, wrong password -- is the same answer to the caller,
+// because a login route that distinguished them would tell an attacker which accounts have
+// hashes it cannot read. The distinction has no caller and the flattening removes any way for
+// one to grow.
+//
+// The comparison is `subtle.ConstantTimeCompare`. The relay's Rust crate compares in constant
+// time too; a `==` here would leak the digest one byte at a time to anyone who can time a login,
+// which is a downgrade smuggled in by a port.
+func Verify(encoded, plain string) bool {
+	params, salt, digest, err := decode(encoded)
+	if err != nil {
+		return false
+	}
+	var computed []byte
+	switch params.variant {
+	case variantID:
+		computed = argon2.IDKey([]byte(plain), salt,
+			params.timeCost, params.memoryCost, params.parallelism, uint32(len(digest)))
+	case variantI:
+		computed = argon2.Key([]byte(plain), salt,
+			params.timeCost, params.memoryCost, params.parallelism, uint32(len(digest)))
+	default:
+		return false
+	}
+	return subtle.ConstantTimeCompare(computed, digest) == 1
+}
+
+// variant is the argon2 flavour named by the encoding's first field.
+type variant int
+
+const (
+	variantUnknown variant = iota
+	// variantID is argon2id, the only one the relay writes and the only one Hash produces.
+	variantID
+	// variantI is argon2i, verified but never produced.
+	//
+	// `x/crypto` implements it, and accepting it costs one branch. That is worth having for
+	// the same reason the whole package exists: the failure being defended against is "a hash
+	// in the database that this service cannot verify", and argon2i is the one other variant
+	// `@node-rs/argon2` can emit. argon2d is *not* here -- `x/crypto` does not implement it,
+	// so there is nothing to fall back to and pretending otherwise would mean shipping a third
+	// argon2.
+	variantI
+)
+
+type argonParams struct {
+	variant     variant
+	memoryCost  uint32
+	timeCost    uint32
+	parallelism uint8
+}
+
+// decode parses a PHC-encoded argon2 hash: `$argon2id$v=19$m=19456,t=2,p=1$<salt>$<digest>`.
+//
+// Written as an exact-shape parser rather than a tolerant one. Every deviation is refused,
+// including ones a lenient reader would happily accept -- reordered parameters, a `keyid`
+// field, base64 padding, the URL alphabet -- because the inputs are a column, the outputs feed
+// an authentication decision, and "roughly this shape" is how a parser ends up agreeing that
+// two different strings are one hash.
+func decode(encoded string) (argonParams, []byte, []byte, error) {
+	// SplitN with the leading empty field: a valid encoding begins with '$', so `fields[0]`
+	// must be empty and anything else (a bcrypt hash, a bare word) fails here.
+	fields := strings.Split(encoded, "$")
+	if len(fields) != 6 || fields[0] != "" {
+		return argonParams{}, nil, nil, errors.New("password: not a PHC-encoded argon2 hash")
+	}
+
+	var params argonParams
+	switch fields[1] {
+	case "argon2id":
+		params.variant = variantID
+	case "argon2i":
+		params.variant = variantI
+	default:
+		// argon2d included: see variantI.
+		return argonParams{}, nil, nil, fmt.Errorf("password: unsupported argon2 variant %q", fields[1])
+	}
+
+	// The version field is required. Its absence means argon2 1.0 (version 0x10) under the PHC
+	// convention, which `x/crypto` does not implement -- so an absent field and `v=16` are the
+	// same refusal rather than a silent recomputation at the wrong version, which would produce
+	// a digest that never matches and an unexplainable login failure.
+	version, err := parsePrefixed(fields[2], "v=")
+	if err != nil || version != argon2.Version {
+		return argonParams{}, nil, nil, fmt.Errorf("password: unsupported argon2 version %q", fields[2])
+	}
+
+	costs := strings.Split(fields[3], ",")
+	if len(costs) != 3 {
+		return argonParams{}, nil, nil, fmt.Errorf("password: %q is not m,t,p", fields[3])
+	}
+	memoryCost, err := parsePrefixed(costs[0], "m=")
+	if err != nil {
+		return argonParams{}, nil, nil, err
+	}
+	timeCost, err := parsePrefixed(costs[1], "t=")
+	if err != nil {
+		return argonParams{}, nil, nil, err
+	}
+	parallelism, err := parsePrefixed(costs[2], "p=")
+	if err != nil {
+		return argonParams{}, nil, nil, err
+	}
+	// The order is pinned to m,t,p -- the only order any argon2 implementation emits -- so a
+	// reordered string is refused rather than accepted as an equivalent spelling of one hash.
+	switch {
+	case memoryCost > uint64(maxMemoryCost), timeCost > uint64(maxTimeCost), parallelism > 255:
+		return argonParams{}, nil, nil, errors.New("password: argon2 parameters are out of range")
+	case timeCost < 1, parallelism < 1:
+		return argonParams{}, nil, nil, errors.New("password: argon2 parameters are out of range")
+	case memoryCost < 8*parallelism:
+		// RFC 9106's own floor. `x/crypto` silently raises `m` to it instead of refusing, so
+		// without this a hash claiming `m=1` would be verified at `m=8` -- two encodings that
+		// are not the same hash treated as if they were.
+		return argonParams{}, nil, nil, errors.New("password: argon2 memory cost is below 8*p")
+	}
+	params.memoryCost = uint32(memoryCost)
+	params.timeCost = uint32(timeCost)
+	params.parallelism = uint8(parallelism)
+
+	salt, err := b64.DecodeString(fields[4])
+	if err != nil {
+		return argonParams{}, nil, nil, fmt.Errorf("password: undecodable salt: %w", err)
+	}
+	digest, err := b64.DecodeString(fields[5])
+	if err != nil {
+		return argonParams{}, nil, nil, fmt.Errorf("password: undecodable digest: %w", err)
+	}
+	if len(salt) < minSaltBytes || len(salt) > maxSaltBytes {
+		return argonParams{}, nil, nil, errors.New("password: salt length is out of range")
+	}
+	if len(digest) < minKeyBytes || len(digest) > maxKeyBytes {
+		return argonParams{}, nil, nil, errors.New("password: digest length is out of range")
+	}
+	return params, salt, digest, nil
+}
+
+// parsePrefixed reads `m=19456` and friends: the prefix must be present and the value must be
+// a bare run of digits.
+func parsePrefixed(field, prefix string) (uint64, error) {
+	if !strings.HasPrefix(field, prefix) {
+		return 0, fmt.Errorf("password: expected %q in %q", prefix, field)
+	}
+	return parseUint(strings.TrimPrefix(field, prefix))
+}
+
+// parseUint accepts a bare run of decimal digits and nothing else.
+//
+// Stricter than `strconv.ParseUint` on purpose: that accepts `+19456`, and in base 0 it would
+// accept `0x4c00` and `19_456` as well. Every argon2 implementation emits plain decimal, so
+// anything else is a second spelling of one hash -- and two spellings that decode to one value
+// is how a lookup key stops being a key.
+func parseUint(text string) (uint64, error) {
+	if text == "" {
+		return 0, errors.New("password: missing numeric field")
+	}
+	for _, r := range text {
+		if r < '0' || r > '9' {
+			return 0, fmt.Errorf("password: %q is not a decimal number", text)
+		}
+	}
+	value, err := strconv.ParseUint(text, 10, 64)
+	if err != nil {
+		return 0, fmt.Errorf("password: %q is not a decimal number: %w", text, err)
+	}
+	return value, nil
+}
