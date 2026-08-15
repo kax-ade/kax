@@ -89,6 +89,15 @@ func (w RegistryWriter) exec(ctx context.Context, query string, args ...any) (sq
 	return w.pool.ExecContext(ctx, query, args...)
 }
 
+// queryRow runs a statement expected to produce at most one row.
+//
+// On the *writer*, and used for `RETURNING` as much as for `SELECT`: the archive store's inserts
+// and updates read their own result back, which is what lets an upsert report the row it left
+// behind in one round trip instead of a write followed by a racing read.
+func (w RegistryWriter) queryRow(ctx context.Context, query string, args ...any) *sql.Row {
+	return w.pool.QueryRowContext(ctx, query, args...)
+}
+
 func (w RegistryWriter) query(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
 	return w.pool.QueryContext(ctx, query, args...)
 }
