@@ -1,6 +1,6 @@
 # `prisma-reference.sql` — the schema Prisma produced, frozen
 
-This is the `public` schema built by applying all 23 of the relay's Prisma migrations to an
+This is the `public` schema built by applying all 22 of the relay's Prisma migrations to an
 empty database, dumped and normalised. **26 tables, 34 indexes, 24 foreign keys, 0 enums.**
 
 ## Why it is committed
