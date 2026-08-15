@@ -51,6 +51,21 @@ import (
 // still refused at the next handshake by auth.LifecycleFloor and still has its live sockets dropped
 // by the revocation watcher, both without waiting for this.
 //
+// Two bounds the interval does **not** give, stated because an operator reading only the variable
+// name would assume both:
+//
+//   - The exposure window is the interval *plus one sweep*, not the interval. A sweep is serial, so
+//     a user late in the map waits for everybody before them; with healthy index lookups that is
+//     microseconds each and invisible, and with a database slow enough for it to matter the sweep
+//     is already reporting `visibility: "stale"` at `/health`. The ticker coalesces rather than
+//     queues (see Run), so an overrunning sweep falls behind by one interval instead of stacking.
+//   - A room left is not an event un-sent. Hub.emit collects its targets under the membership lock
+//     and writes after releasing it, so a registry event already in flight can still reach a socket
+//     the sweep removes a microsecond later. That is a property of the hub rather than of this file
+//     -- the alternative is holding the membership lock across network writes, which hub.go rejects
+//     at length -- and it bounds the leak at whatever was in flight, against an exposure that was
+//     previously unbounded.
+//
 // # Change detection: re-derive and diff, with no pre-check
 //
 // The obvious optimisation is a cheaper probe -- a version counter, a `max(updatedAt)` over the

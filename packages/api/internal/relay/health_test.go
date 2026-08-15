@@ -280,3 +280,43 @@ func TestHealthTreatsAFreshWatcherAsHealthy(t *testing.T) {
 		t.Fatalf("a freshly started watcher reported %+v", body)
 	}
 }
+
+// The staleness budget follows the configured interval, not the default.
+//
+// A fixed 90 seconds is a lie in both directions the moment an operator moves
+// `CADRE_RELAY_VISIBILITY_INTERVAL`: at `2m` the route reports `stale` before the first sweep could
+// have run, and at `5s` a stopped watcher looks healthy for eighteen missed sweeps. Found by an
+// independent review.
+func TestVisibilitySweepBudgetTracksTheInterval(t *testing.T) {
+	t.Parallel()
+	if got := VisibilitySweepBudget(2 * time.Minute); got != 6*time.Minute {
+		t.Errorf("budget for a 2m interval = %s, want 6m", got)
+	}
+	if got := VisibilitySweepBudget(5 * time.Second); got != 15*time.Second {
+		t.Errorf("budget for a 5s interval = %s, want 15s", got)
+	}
+	// A zero interval is "nothing said": the default, not an instantly stale relay.
+	if got := VisibilitySweepBudget(0); got != DefaultVisibilitySweepStaleAfter {
+		t.Errorf("budget for an unset interval = %s, want the default %s", got, DefaultVisibilitySweepStaleAfter)
+	}
+
+	// And the reporter honours it: a sweep 4 minutes ago is healthy on a 2-minute interval and
+	// stale on the default one.
+	now := time.Now()
+	status := func() (VisibilityStatus, bool) {
+		return VisibilityStatus{StartedAt: now.Add(-time.Hour), LastSweepAt: now.Add(-4 * time.Minute)}, true
+	}
+	lenient := NewHealthReporter(HealthConfig{
+		Visibility: status, Now: func() time.Time { return now },
+		VisibilitySweepStaleAfter: VisibilitySweepBudget(2 * time.Minute), CacheTTL: time.Nanosecond,
+	})
+	if body := report(t, lenient); body.Checks.Visibility != VisibilityOK {
+		t.Errorf("a 4-minute-old sweep on a 2m interval reported %+v", body)
+	}
+	strict := NewHealthReporter(HealthConfig{
+		Visibility: status, Now: func() time.Time { return now }, CacheTTL: time.Nanosecond,
+	})
+	if body := report(t, strict); body.Checks.Visibility != VisibilityStale {
+		t.Errorf("a 4-minute-old sweep on the default interval reported %+v", body)
+	}
+}

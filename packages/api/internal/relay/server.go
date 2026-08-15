@@ -295,24 +295,18 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 
 // detach is the teardown half of attach. Runs on the read loop's goroutine.
 func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
-	// The workspaces this connection holds **now**, read before it leaves its rooms.
-	//
-	// Not the set captured at the handshake. Since the visibility watcher re-derives rooms on a
-	// live socket, the two can differ -- and the connect-time set is the wrong one: announcing
-	// `registry.user.offline` to a workspace this user was removed from would leak a presence
-	// transition to people who may no longer see them, through the same room the sweep spent two
-	// queries taking away. Reading the rooms rather than a remembered list also keeps one fact in
-	// one place: the hub is where a connection's visibility lives.
-	var heldWorkspaces []string
-	if state.user != nil {
-		heldWorkspaces = s.hub.idsWithPrefix(conn, workspaceRoomPrefix)
-	}
-
 	// Out of every room *first*, so this connection is not one of the recipients of the presence
 	// update its own departure produces. socket.io clears a socket's rooms before its `disconnect`
 	// handler runs, so this is the ordering the other implementation has. Idempotent, which is why
 	// the read loop's own deferred remove can still run after it.
-	s.hub.remove(conn)
+	//
+	// The workspaces this connection held come back out of the same call, in one lock acquisition.
+	// Not the set captured at the handshake: since the visibility watcher re-derives rooms on a live
+	// socket, the two can differ, and announcing `registry.user.offline` to a workspace this user
+	// was removed from would leak a presence transition through the very room the sweep spent two
+	// queries taking away. Not a separate read either -- read-then-remove would leave a window for
+	// the sweep to land between them, which is the same leak in miniature.
+	heldWorkspaces := s.hub.removeAndReport(conn, workspaceRoomPrefix)
 
 	if state.user != nil {
 		userID := conn.principal.ID

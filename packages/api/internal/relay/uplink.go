@@ -310,9 +310,18 @@ func DecodeKeyGrant(raw json.RawMessage) (KeyGrant, error) {
 	if !ok || (keyID != nil && *keyID > 2147483647) {
 		return KeyGrant{}, ErrMalformedPayload
 	}
-	// The schema does *not* refine "sessionId is required when scope=session" -- unlike `RelayFrame`,
-	// which does -- so a session-scoped grant with no session id is accepted there and is accepted
-	// here. It lands on the `""` row, which is what the TypeScript store writes for it too.
+	// Neither half of "sessionId is present iff scope=session" is enforced, and that is the schema's
+	// choice rather than an omission here: `KeyGrant` carries no `.refine`, unlike `RelayFrame`,
+	// which has one for exactly this. So a session-scoped grant with no session id lands on the `""`
+	// row and a machine-scoped grant carrying one lands on that session's row -- in both cases
+	// precisely where `store-prisma.ts`'s `sessionId ?? ""` puts it. Adding the refinement here
+	// would refuse grants the TypeScript relay stores, which is a divergence in the direction of
+	// losing a grantee's key over a field the reader (`listKeyGrants`, keyed on machine and grantee)
+	// does not consult. Raised by an independent review and left as parity; the place to fix it, if
+	// it is worth fixing, is the shared schema.
+	//
+	// Note the two cannot collide with each other: `scope` is itself part of the primary key, so a
+	// machine-scoped and a session-scoped grant for one (machine, grantee, epoch) are two rows.
 	return KeyGrant{
 		Scope: scope, MachineID: machineID, SessionID: sessionID, GranteeUserID: granteeUserID,
 		BoxedKey: boxedKey, Nonce: nonce, SenderPubKey: senderPublicKey, KeyID: keyID,

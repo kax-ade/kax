@@ -80,6 +80,15 @@ type Conn struct {
 	hub       *Hub
 	principal auth.Principal
 	rooms     map[string]struct{}
+	// removedFromHub is set by Hub.remove and guarded by the hub's mutex, like `rooms`.
+	//
+	// It is a tombstone, and it exists because a *join* can now arrive from a goroutine that is not
+	// this connection's read loop. The visibility sweep snapshots connections, reads the database --
+	// bounded, but not instant -- and then joins rooms; if the teardown ran in between, an
+	// unconditional join would put a dead connection back into the room maps. Nothing would ever
+	// take it out again: the teardown has already run once, and the sweep that would find it looks
+	// in `user:<id>`, which the teardown also cleared. See Hub.joinLocked.
+	removedFromHub bool
 
 	out  chan []byte
 	done chan struct{}
