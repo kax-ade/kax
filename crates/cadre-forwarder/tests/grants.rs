@@ -1,0 +1,395 @@
+//! Key grants: the low-order guard, who receives them, and which epoch they name.
+//!
+//! # Every test here was watched failing first
+//!
+//! The mutation each test was run against; every one produced a red run before the fix was put
+//! back. Recorded because this repository has found six false-greens in a day, one of them in a
+//! crate commissioned during it.
+//!
+//! | test | mutation | observed |
+//! |---|---|---|
+//! | `a_low_order_grantee_key_is_refused_rather_than_sealed_to` | `convert_public_key(...)?` → `.unwrap_or_else(\|\| the raw key)` | red |
+//! | `a_low_order_grantee_key_gets_no_grant_and_the_others_still_do` | the same mutation, seen through the uplink | red |
+//! | `the_owner_receives_a_machine_and_a_session_grant_it_can_open` | the grant sealed to the machine's own public key | red |
+//! | `a_session_grant_carries_the_key_stores_epoch` | `key_id: Some(0)` hard-coded | red |
+//! | `deferred_session_grants_are_held_until_the_epoch_is_known` | the `defer_session_grants` guard disabled | red |
+//! | `a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one` | `refresh_grantees` uses `admit` instead of `replace_shares` | red |
+//! | `a_revoked_share_stops_receiving_keys_from_the_next_reconnect` | the reconnect calls `sync_shares` (the TypeScript's own code path) | red |
+//!
+//! The two `#[test]`s at the bottom need no relay and no runtime, which is deliberate: the guard is
+//! the one property that must be checkable without any of this crate's machinery working.
+
+mod common;
+
+use cadre_crypto::{b64_encode, generate_signing_key_pair};
+use cadre_forwarder::grants::{seal_key_to, GrantScope};
+use cadre_protocol::generated::{FrameScope, ShareRole};
+
+use common::{harness, open_grant, open_meta, summary};
+
+/// The owner is a grantee from the first connect, for both scopes, and the keys really open.
+///
+/// The `encryptedMeta` assertion is the end of the chain rather than a bonus: it proves the key in
+/// the *grant* is the key the *hello* sealed with, which is the only thing that makes a registry
+/// snapshot readable by anyone.
+#[tokio::test]
+async fn the_owner_receives_a_machine_and_a_session_grant_it_can_open() {
+    let h = harness("m-relay", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    let grants = recorded.grants();
+    let mut scopes: Vec<FrameScope> = grants.iter().map(|grant| grant.scope).collect();
+    scopes.sort_by_key(|scope| format!("{scope:?}"));
+    assert_eq!(scopes, vec![FrameScope::Machine, FrameScope::Session]);
+
+    let session_grant = grants
+        .iter()
+        .find(|grant| grant.scope == FrameScope::Session)
+        .expect("a session grant");
+    assert_eq!(session_grant.session_id.as_deref(), Some("s-1"));
+    assert_eq!(session_grant.grantee_user_id, "u-owner");
+    assert_eq!(
+        session_grant.sender_public_key, h.machine.public_key,
+        "a grant is sealed by the machine identity, so a grantee can authenticate the sender"
+    );
+
+    let session_key = open_grant(session_grant, &h.rest.owner.secret_key)
+        .expect("the owner can open the session grant");
+    let hello = recorded.hello().expect("a hello");
+    let sessions: Vec<cadre_protocol::generated::RegistrySession> =
+        serde_json::from_value(hello["sessions"].clone()).expect("sessions decode");
+    assert_eq!(sessions.len(), 1);
+    assert_eq!(
+        open_meta(&sessions[0], &session_key),
+        serde_json::json!({ "vendor": "claude", "cwd": "C:/work" }),
+        "the key the grant carried is the key the snapshot was sealed with"
+    );
+}
+
+/// A session grant names the epoch the key store holds, not a constant.
+///
+/// This is `cadre-archive`'s invariant from the other side: the relay keys its grant table on
+/// `keyId`, so a rotation must *add* a grant rather than overwrite the one that still opens the
+/// older chunks. A hard-coded `0` here would make every rotation overwrite the previous wrap.
+#[tokio::test]
+async fn a_session_grant_carries_the_key_stores_epoch() {
+    let h = harness("m-epoch", vec![], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    h.keys.ensure("s-rotated");
+    h.keys.set_key_id("s-rotated", 7);
+    h.host.sessions.lock().expect("sessions").push(summary("s-rotated"));
+    h.forwarder.republish_session_key("s-rotated", None).await;
+
+    let recorded = h
+        .relay
+        .wait_for("a grant for the rotated session", |r| {
+            r.grants().iter().any(|grant| grant.session_id.as_deref() == Some("s-rotated"))
+        })
+        .await;
+    let grant = recorded
+        .grants()
+        .into_iter()
+        .find(|grant| grant.session_id.as_deref() == Some("s-rotated"))
+        .expect("a grant");
+    assert_eq!(grant.key_id, Some(7), "the grant must name the epoch the key belongs to");
+
+    // ...and a machine grant is epoch 0 and stays there: there is no machine archive to rotate.
+    let machine_grant = recorded
+        .grants()
+        .into_iter()
+        .find(|grant| grant.scope == FrameScope::Machine)
+        .expect("a machine grant");
+    assert_eq!(machine_grant.key_id, Some(0));
+}
+
+/// With archiving configured, a session key is not published until its epoch is known.
+///
+/// A resumed archive claims a *fresh* epoch. Publishing at the default 0 would tell every grantee
+/// that the new key belongs to the epoch the old key sealed — a wrap that opens nothing, written
+/// over one that opened everything, with no error anywhere.
+#[tokio::test]
+async fn deferred_session_grants_are_held_until_the_epoch_is_known() {
+    let h = harness("m-defer", vec![summary("s-deferred")], |options| {
+        options.defer_session_grants = true;
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    assert!(
+        recorded.grants().iter().all(|grant| grant.scope == FrameScope::Machine),
+        "no session grant may be published before the archiver has claimed an epoch: {:?}",
+        recorded.grants()
+    );
+    // The machine key is unaffected — it is not archived, so there is nothing to defer.
+    assert!(recorded.grants().iter().any(|grant| grant.scope == FrameScope::Machine));
+
+    // The archiver claims one, and the hold is released.
+    h.keys.set_key_id("s-deferred", 3);
+    h.forwarder.republish_session_key("s-deferred", None).await;
+    let recorded = h
+        .relay
+        .wait_for("the released session grant", |r| {
+            r.grants().iter().any(|grant| grant.scope == FrameScope::Session)
+        })
+        .await;
+    let grant = recorded
+        .grants()
+        .into_iter()
+        .find(|grant| grant.scope == FrameScope::Session)
+        .expect("a session grant");
+    assert_eq!(grant.key_id, Some(3));
+}
+
+/// A rotation reaches the machine's *current* grantees, and a withdrawn share is not one.
+///
+/// The live `share` push only ever adds, so a republish that trusted the cached set would keep
+/// handing new session keys to a user whose access was revoked — the relay would store them, and
+/// the revoked user's client would open every chunk written after the revocation.
+#[tokio::test]
+async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
+    let withdrawn = generate_signing_key_pair();
+    let active = generate_signing_key_pair();
+    let h = harness("m-shares", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    // A sharee admitted by a live push, as the relay does when a share is created.
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-shares", "userId": "u-withdrawn", "role": "collaborator",
+            "publicKey": withdrawn.public_key, "displayName": "Withdrawn",
+        }),
+    );
+    let recorded = h
+        .relay
+        .wait_for("the pushed sharee's grants", |r| {
+            r.grants().iter().any(|grant| grant.grantee_user_id == "u-withdrawn")
+        })
+        .await;
+    let pushed: Vec<cadre_protocol::generated::FrameScope> = recorded
+        .grants()
+        .iter()
+        .filter(|grant| grant.grantee_user_id == "u-withdrawn")
+        .map(|grant| grant.scope)
+        .collect();
+    assert!(
+        pushed.contains(&FrameScope::Machine) && pushed.contains(&FrameScope::Session),
+        "a newly admitted sharee is handed every key this machine currently holds: {pushed:?}"
+    );
+    assert!(
+        h.host
+            .log
+            .lock()
+            .expect("log")
+            .roles
+            .contains(&("u-withdrawn".to_owned(), ShareRole::Collaborator)),
+        "admitting a sharee pushes their machine-level role to the daemon"
+    );
+
+    // The relay's share list now names someone else: the first share was revoked.
+    h.rest.shares.lock().expect("shares").clear();
+    h.rest.share("u-active", &active.public_key, "m-shares", ShareRole::Observer);
+
+    let rotated = cadre_crypto::generate_symmetric_key();
+    h.keys.rotate("s-1", &rotated, Some(1));
+    let before = h.relay.recorded().grants().len();
+    h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
+
+    let recorded = h
+        .relay
+        .wait_for("the rotated session grants", |r| r.grants().len() > before)
+        .await;
+    let mut republished: Vec<String> = recorded.grants()[before..]
+        .iter()
+        .filter(|grant| grant.scope == FrameScope::Session)
+        .map(|grant| grant.grantee_user_id.clone())
+        .collect();
+    republished.sort();
+    assert_eq!(republished, vec!["u-active".to_owned(), "u-owner".to_owned()]);
+}
+
+/// A share revoked at the relay stops receiving keys from the next reconnect.
+///
+/// **This is a defect in `forwarder.ts` that the port fixes**, not a behaviour transcribed from it.
+/// The TypeScript's connect handler calls `syncShares()`, which walks the list through
+/// `admitSharee` — and `admitSharee` only ever grows the grantee map. The one function that prunes
+/// is reachable only from `republishSessionKey`. So a user whose share was revoked stays a grantee
+/// indefinitely, and the key for a session created *after* the revocation is sealed to them, posted
+/// to the relay, stored, and delivered to their room. Nothing errors.
+///
+/// The reconnect is the mechanism and the limit both: the relay pushes `share` when access is
+/// granted and has no event for access withdrawn, so a daemon that never reconnects cannot learn
+/// about a revocation at all.
+#[tokio::test]
+async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
+    let sharee = generate_signing_key_pair();
+    let h = harness("m-revoked", vec![summary("s-1")], |_| {}).await;
+    h.rest.share("u-revoked", &sharee.public_key, "m-revoked", ShareRole::Collaborator);
+    // The first connect predates the share, so admit them the way a live push does.
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-revoked", "userId": "u-revoked", "role": "collaborator",
+            "publicKey": sharee.public_key, "displayName": "Revoked",
+        }),
+    );
+    h.relay
+        .wait_for("the sharee's grants", |r| {
+            r.grants().iter().any(|grant| grant.grantee_user_id == "u-revoked")
+        })
+        .await;
+
+    // Access withdrawn at the relay, and the uplink drops — a daemon restart, a relay redeploy, a
+    // blip. Any of them is a reconnect.
+    h.rest.shares.lock().expect("shares").clear();
+    let before = h.relay.recorded().grants().len();
+    h.relay.cut();
+
+    // The reconnect republishes everything. `wait_for` on a *second* hello is what makes the
+    // negative below a real count rather than a race: the republish has demonstrably happened.
+    let recorded = h
+        .relay
+        .wait_for("the reconnect's hello", |r| r.uplinks("uplink.hello").len() >= 2)
+        .await;
+    let all = recorded.grants();
+    let republished = &all[before..];
+    assert!(!republished.is_empty(), "a reconnect republishes the machine and session keys");
+    assert!(
+        republished.iter().all(|grant| grant.grantee_user_id != "u-revoked"),
+        "a revoked share must receive nothing: {:?}",
+        republished.iter().map(|g| g.grantee_user_id.clone()).collect::<Vec<_>>()
+    );
+    assert!(
+        republished.iter().any(|grant| grant.grantee_user_id == "u-owner"),
+        "...and the owner still does, or the assertion above passes for the wrong reason"
+    );
+}
+
+/// A grantee whose registered key cannot carry a secret gets **no grant**, and the rest still do.
+///
+/// The eight small-order points are the whole reason `convert_public_key` returns an `Option`. A
+/// grant sealed to one of them uses a shared secret that is the identity element — a fixed,
+/// publicly derivable key — so the session key would cross the relay effectively in clear, and
+/// nothing would say so.
+#[tokio::test]
+async fn a_low_order_grantee_key_gets_no_grant_and_the_others_still_do() {
+    let h = harness("m-loworder", vec![], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let before = h.relay.recorded().grants().len();
+
+    // The order-1 point (the identity element) in ed25519 compressed form: `y = 1`.
+    let mut identity_point = [0u8; 32];
+    identity_point[0] = 1;
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-loworder", "userId": "u-hostile", "role": "collaborator",
+            "publicKey": b64_encode(&identity_point), "displayName": "Hostile",
+        }),
+    );
+
+    let good = generate_signing_key_pair();
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-loworder", "userId": "u-good", "role": "collaborator",
+            "publicKey": good.public_key, "displayName": "Good",
+        }),
+    );
+
+    let recorded = h
+        .relay
+        .wait_for("the good sharee's grant", |r| {
+            r.grants().iter().any(|grant| grant.grantee_user_id == "u-good")
+        })
+        .await;
+    assert!(
+        recorded.grants()[before..].iter().all(|grant| grant.grantee_user_id != "u-hostile"),
+        "a low-order key must never be sealed to: {:?}",
+        recorded.grants()
+    );
+    assert!(
+        h.logs.lock().expect("logs").iter().any(|line| line.contains("u-hostile")),
+        "the refusal is logged; a silent one is indistinguishable from a relay that lost the grant"
+    );
+    // ...and one refusal does not cost the machine its other grantees.
+    assert!(recorded.grants().iter().any(|grant| grant.grantee_user_id == "u-good"));
+}
+
+/// The guard itself, with no relay, no runtime and no forwarder in the way.
+///
+/// The three ed25519 `y` encodings whose curve25519 image cannot carry a secret, each with both
+/// sign bits — because the sign bit is discarded by the birational map, so a caller cannot use it
+/// to smuggle a refused point past a check that only looked at the low bytes:
+///
+/// | `y` | Montgomery `u` | order |
+/// |---|---|---|
+/// | `1` | ∞ (the identity) | 1 |
+/// | `p - 1` | `0` | 2 |
+/// | `0` | `1` | 4 |
+///
+/// The order-8 pair is **not** listed, and that omission is deliberate rather than laziness: the
+/// published small-order vectors are *X25519 public keys* (Montgomery `u`), not ed25519 encodings,
+/// so pasting them here would test a different function than the one this crate calls.
+/// `cadre-crypto`'s own golden vectors cover `is_low_order` over the full set; what this test owns
+/// is that **this crate consults it at all**.
+///
+/// The refusals below are the guard, not a property of base64: the all-`0xff` encoding — which
+/// looks like the same kind of degenerate input — converts *successfully* (`y ≡ 18`), and is
+/// asserted here so the test cannot be read as "anything odd-looking is rejected".
+#[test]
+fn a_low_order_grantee_key_is_refused_rather_than_sealed_to() {
+    let machine = generate_signing_key_pair();
+    let key = cadre_crypto::generate_symmetric_key();
+
+    let mut order_1 = [0u8; 32];
+    order_1[0] = 1;
+    let order_4 = [0u8; 32];
+    let mut order_2 = [0xffu8; 32];
+    order_2[0] = 0xec;
+    order_2[31] = 0x7f;
+
+    for (name, point) in [("order 1 (y=1)", order_1), ("order 2 (y=p-1)", order_2), ("order 4 (y=0)", order_4)] {
+        for (variant, mut encoded) in [("", point), (" with the sign bit set", point)] {
+            if !variant.is_empty() {
+                encoded[31] |= 0x80;
+            }
+            assert!(
+                seal_key_to(&key, &b64_encode(&encoded), &machine.secret_key).is_none(),
+                "{name}{variant}: a small-order grantee key must be refused, not sealed to"
+            );
+        }
+    }
+
+    // Malformed and wrong-length keys take the same path, so a caller has one branch to handle.
+    assert!(seal_key_to(&key, "not base64!!", &machine.secret_key).is_none());
+    assert!(seal_key_to(&key, &b64_encode(&[0u8; 31]), &machine.secret_key).is_none());
+    // ...and two keys that are *not* low order still seal, or every assertion above would pass
+    // vacuously against a function that refused everything.
+    let grantee = generate_signing_key_pair();
+    assert!(seal_key_to(&key, &grantee.public_key, &machine.secret_key).is_some());
+    assert!(
+        seal_key_to(&key, &b64_encode(&[0xffu8; 32]), &machine.secret_key).is_some(),
+        "the all-0xff encoding reduces to y = 18 and is a usable key; the guard is about order,          not about how strange the bytes look"
+    );
+}
+
+/// `build_grant` refuses at the same point `seal_key_to` does, so no caller can publish a grant
+/// whose seal was skipped.
+#[test]
+fn building_a_grant_refuses_a_key_that_cannot_be_sealed_to() {
+    let machine = generate_signing_key_pair();
+    let mut identity_point = [0u8; 32];
+    identity_point[0] = 1;
+    assert!(cadre_forwarder::grants::build_grant(
+        "m-1",
+        &machine.public_key,
+        &machine.secret_key,
+        "u-hostile",
+        &b64_encode(&identity_point),
+        &GrantScope::Machine,
+        &cadre_crypto::generate_symmetric_key(),
+    )
+    .is_none());
+}

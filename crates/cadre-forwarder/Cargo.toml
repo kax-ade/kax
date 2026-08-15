@@ -1,0 +1,73 @@
+# `cadre-forwarder` — the daemon's relay uplink (`packages/daemon/src/forwarder.ts`) and the
+# multi-machine client pool (`packages/transport/src/multi-machine.ts`).
+#
+# This crate is the layer *above* `cadre-relay-client`. That split is the whole shape of the port
+# and is worth stating in the manifest, because the obvious reading of "port forwarder.ts" is
+# "write a second relay client":
+#
+#   cadre-relay-client  connect, hello/ready, room join/leave + acks, frame/signal send and
+#                       receive, reconnect **with room-membership replay**, terminal
+#                       fenced/revoked. Fenced against the running Go relay.
+#   cadre-forwarder     everything that layer cannot see: the E2E seal, who may open it, whose
+#                       identity a frame carries, and which session it belongs to.
+#
+# Notably **absent** from the dependency list, each for a stated reason:
+#
+# - `socket.io` anything. Architecture §8.1 rejected carrying socket.io into Go and the Go relay
+#   speaks raw WebSocket, so `relay-client.ts`'s socket.io specifics — `auth:` callbacks, the emit
+#   buffer, `socket.on(name)` demultiplexing — are **not ported**. What is ported is what those
+#   mechanisms were *for*, and every one of them already lives in `cadre-relay-client`.
+# - An HTTP stack (`reqwest`/`hyper`). `RelayForwarder` makes five REST calls, and the TypeScript
+#   takes `fetchImpl?: typeof fetch` for exactly the reason `cadre-archive` does. So this crate
+#   reuses **`cadre_archive::HttpTransport`** rather than inventing a second injection point: a
+#   daemon that had one transport for archive traffic and another for the uplink would have two
+#   proxy configurations, and the one that silently disagrees is whichever is not being watched.
+# - `cadre-webrtc`'s `data_path` / `peer`. Only [`chunking`] is used. See `lib.rs`'s "Scope" for
+#   what that means and does not mean — the summary is that the WebRTC *data path* is a
+#   preference over the socket floor, the socket floor is the reliability floor, and wiring a peer
+#   in needs a design decision (a per-path outbound queue and a synchronous openness mirror,
+#   because `sendEvent` is synchronous and re-entrant from `on_event` while `WebRtcDataPath::send`
+#   is `async`) rather than a transcription. Signaling *is* carried, so the peer can be wired above.
+[package]
+name = "cadre-forwarder"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "CADRE's daemon relay uplink: end-to-end sealing, per-user key grants, relay-stamped sender demux, and the multi-machine transport pool."
+
+[dependencies]
+# The wire types are the schema artifact's. A hand-written `KeyGrant` here would be the drift the
+# artifact exists to prevent.
+cadre-protocol = { path = "../cadre-protocol" }
+# The seal, and — the load-bearing one — `convert_public_key`'s low-order guard. See `grants.rs`.
+cadre-crypto = { path = "../cadre-crypto", default-features = false }
+# `SessionKeyStore` (K_s and its epoch), the writer-lease fence, and `HttpTransport`.
+cadre-archive = { path = "../cadre-archive" }
+# The relay seam itself: everything below the seal.
+cadre-relay-client = { path = "../cadre-relay-client" }
+# `SessionTransport` for the pool, `BinaryFrame`/envelope codecs, and the protocol version gate.
+cadre-transport = { path = "../cadre-transport" }
+# `SessionManager`, whose `ReplyContext` is the shape a forwarded command is dispatched with.
+cadre-daemon = { path = "../cadre-daemon" }
+# `chunk_binary_frame`, `BinaryChunkReassembler`, `frame_may_exceed`. §7.11/§7.13 apply to the
+# socket floor as much as to a data channel — `FsManager` streams 1 MiB frames either way.
+cadre-webrtc = { path = "../cadre-webrtc" }
+
+async-trait = { workspace = true }
+chrono = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+# The live fence mints its own EdDSA tokens and publishes the matching JWKS, exactly as
+# `cadre-relay-client`'s does — so the Go relay under test verifies a credential this workspace
+# produced.
+base64 = { workspace = true }
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "process"] }
+tokio-tungstenite = "0.30"
+futures = { workspace = true }

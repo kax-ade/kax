@@ -1,0 +1,680 @@
+//! The harness the unit-level tests share: a stub relay that speaks §2's envelope, a stub REST
+//! surface, and a recording host.
+//!
+//! # Why a stub relay here, when `cadre-relay-client` is fenced against the real one
+//!
+//! The two are answering different questions and neither substitutes for the other. Every rule the
+//! *relay* enforces — close codes, room authorization, which principal may send `uplink`, whether
+//! membership survives a restart — is verified in `cadre-relay-client/tests/live_relay.rs` by
+//! running the Go binary, because a mock relay is a second reading of the same document by the same
+//! author and agrees with the client wherever the author misread.
+//!
+//! What is under test *here* is the layer above: which key a frame is sealed under, whose identity a
+//! command is attributed to, which grantees a rotation reaches. Those are decisions of this crate,
+//! and the relay's only role in them is to carry bytes and hand back a `senderUserId`. A stub that
+//! carries bytes is therefore an honest double — and `tests/live_relay.rs` in this crate closes the
+//! loop by driving the whole path against the real relay, so nothing here is the *only* evidence.
+//!
+//! The stub deliberately does **not** validate what the machine sends it. A test that asserts on a
+//! recorded `uplink.hello` should fail on the assertion, not on a mock's opinion.
+
+#![allow(dead_code)] // each test file uses a subset
+
+use std::collections::HashMap;
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
+use cadre_archive::{HttpRequest, HttpResponse, HttpTransport};
+use cadre_crypto::{generate_signing_key_pair, SigningKeyPairB64};
+use cadre_daemon::registry::AdapterAdvertisement;
+use cadre_forwarder::forwarder::Caller;
+use cadre_forwarder::host::{BoxFuture, ForwarderHost};
+use cadre_protocol::generated::{
+    ClientCommand, KeyGrant, MachineShareInfo, Presence, RegistrySession, RelayFrame, SessionSummary,
+    SessionState, SessionStatus, ShareRole, SignalMessage, Vendor,
+};
+use cadre_relay_client::{decode_envelope, encode_envelope, event, Envelope};
+use cadre_transport::BinaryFrameMessage;
+use futures::{SinkExt as _, StreamExt as _};
+use tokio::sync::mpsc;
+use tokio_tungstenite::tungstenite::Message;
+
+// ---------------------------------------------------------------------------------------------
+// The stub relay
+// ---------------------------------------------------------------------------------------------
+
+/// Everything the machine put on the wire, in order.
+#[derive(Clone, Debug, Default)]
+pub struct Recorded {
+    pub envelopes: Vec<Envelope>,
+}
+
+impl Recorded {
+    /// Every `uplink` payload whose `type` matches.
+    pub fn uplinks(&self, kind: &str) -> Vec<serde_json::Value> {
+        self.envelopes
+            .iter()
+            .filter(|envelope| envelope.name == event::UPLINK)
+            .filter_map(|envelope| envelope.data.clone())
+            .filter(|data| data.get("type").and_then(|t| t.as_str()) == Some(kind))
+            .collect()
+    }
+
+    /// Every published key grant, in order.
+    pub fn grants(&self) -> Vec<KeyGrant> {
+        self.uplinks("uplink.key.grant")
+            .into_iter()
+            .filter_map(|data| serde_json::from_value(data.get("grant")?.clone()).ok())
+            .collect()
+    }
+
+    /// Every sealed frame the machine sent.
+    pub fn frames(&self) -> Vec<RelayFrame> {
+        self.envelopes
+            .iter()
+            .filter(|envelope| envelope.name == event::FRAME)
+            .filter_map(|envelope| serde_json::from_value(envelope.data.clone()?).ok())
+            .collect()
+    }
+
+    /// The most recent `uplink.hello`.
+    pub fn hello(&self) -> Option<serde_json::Value> {
+        self.uplinks("uplink.hello").pop()
+    }
+}
+
+/// A WebSocket endpoint that answers `hello` with `ready` and records everything after it.
+pub struct StubRelay {
+    pub addr: SocketAddr,
+    recorded: Arc<Mutex<Recorded>>,
+    outbound: mpsc::UnboundedSender<Message>,
+    /// Fires whenever a new envelope is recorded, so a test can wait for one instead of sleeping.
+    progress: Arc<tokio::sync::Notify>,
+    /// Set when the machine's socket goes away. The one observable proof that the relay client
+    /// treated something as terminal, which a test asserting a *negative* about the fence needs.
+    hung_up: Arc<std::sync::atomic::AtomicBool>,
+    /// Fires the live connection's shutdown, for a test that needs a reconnect.
+    disconnect: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+}
+
+impl std::fmt::Debug for StubRelay {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StubRelay").field("addr", &self.addr).finish_non_exhaustive()
+    }
+}
+
+impl StubRelay {
+    /// Bind and serve connections until the test drops this.
+    ///
+    /// **Serial connections, not one**, because a reconnect is a behaviour under test: the forwarder
+    /// republishes its grants and its hello on every `ready`, and a stub that accepted one socket
+    /// would make that path unreachable — the reconnect would hang on a listener nobody was calling
+    /// `accept` on, and the test would time out for a reason unrelated to what it was checking.
+    pub async fn start(principal_id: &str) -> Self {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let addr = listener.local_addr().expect("local addr");
+        let recorded = Arc::new(Mutex::new(Recorded::default()));
+        let progress = Arc::new(tokio::sync::Notify::new());
+        let (outbound, outbound_rx) = mpsc::unbounded_channel::<Message>();
+        // One receiver shared by every connection in turn: an envelope pushed while nothing is
+        // connected waits for the next socket rather than being dropped, which is what a caller
+        // reading `push` would expect.
+        let outbound_rx = Arc::new(tokio::sync::Mutex::new(outbound_rx));
+        let hung_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let disconnect: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
+            Arc::new(Mutex::new(None));
+
+        let served = Arc::clone(&recorded);
+        let notify = Arc::clone(&progress);
+        let closed = Arc::clone(&hung_up);
+        let cut = Arc::clone(&disconnect);
+        let principal_id = principal_id.to_owned();
+        tokio::spawn(async move {
+            loop {
+                let Ok((stream, _)) = listener.accept().await else { return };
+                let Ok(socket) = tokio_tungstenite::accept_async(stream).await else { return };
+                let (mut write, mut read) = socket.split();
+                closed.store(false, std::sync::atomic::Ordering::SeqCst);
+
+                // The handshake: the first message must be a `hello`, and the answer echoes its
+                // correlation id. Both are §3, and both are what `RelayClient::connect` waits for.
+                let Some(Ok(Message::Text(first))) = read.next().await else { continue };
+                let hello = decode_envelope(&first).expect("the first message is a hello envelope");
+                assert_eq!(hello.name, event::HELLO, "the first message must be a hello");
+                let ready = Envelope {
+                    name: event::READY.to_owned(),
+                    id: hello.id.clone(),
+                    data: Some(serde_json::json!({
+                        "principal": { "kind": "machine", "id": principal_id }
+                    })),
+                };
+                if write.send(Message::Text(encode_envelope(&ready).into())).await.is_err() {
+                    continue;
+                }
+
+                let (cut_tx, mut cut_rx) = tokio::sync::oneshot::channel::<()>();
+                *cut.lock().expect("disconnect mutex") = Some(cut_tx);
+                let mut outbound_rx = outbound_rx.lock().await;
+                loop {
+                    tokio::select! {
+                        _ = &mut cut_rx => break,
+                        incoming = read.next() => match incoming {
+                            Some(Ok(Message::Text(text))) => {
+                                let Ok(envelope) = decode_envelope(&text) else { continue };
+                                served.lock().expect("recorded mutex").envelopes.push(envelope);
+                                notify.notify_waiters();
+                            }
+                            Some(Ok(_)) => {}
+                            _ => break,
+                        },
+                        outgoing = outbound_rx.recv() => match outgoing {
+                            Some(message) => {
+                                if write.send(message).await.is_err() { break }
+                            }
+                            None => break,
+                        },
+                    }
+                }
+                drop(outbound_rx);
+                let _ = write.close().await;
+                closed.store(true, std::sync::atomic::Ordering::SeqCst);
+                notify.notify_waiters();
+            }
+        });
+
+        Self { addr, recorded, outbound, progress, hung_up, disconnect }
+    }
+
+    /// Drop the live connection, so the forwarder's client redials into the same listener.
+    pub fn cut(&self) {
+        if let Some(cut) = self.disconnect.lock().expect("disconnect mutex").take() {
+            let _ = cut.send(());
+        }
+    }
+
+    /// The `http://` origin a forwarder is pointed at.
+    pub fn url(&self) -> String {
+        format!("http://{}", self.addr)
+    }
+
+    /// Push one relay → machine envelope.
+    pub fn push(&self, name: &str, data: serde_json::Value) {
+        let envelope = Envelope::new(name, data);
+        let _ = self.outbound.send(Message::Text(encode_envelope(&envelope).into()));
+    }
+
+    /// Whether the machine's socket has gone away.
+    pub fn hung_up(&self) -> bool {
+        self.hung_up.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// Block until the machine's socket goes away, or fail loudly.
+    pub async fn wait_hung_up(&self, what: &str) {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !self.hung_up() {
+            let notified = self.progress.notified();
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                panic!("timed out waiting for {what}");
+            }
+        }
+    }
+
+    /// Everything recorded so far.
+    pub fn recorded(&self) -> Recorded {
+        self.recorded.lock().expect("recorded mutex").clone()
+    }
+
+    /// Wait until `predicate` holds of the recording, or fail loudly.
+    ///
+    /// A deadline rather than a fixed sleep, because "the assertion ran before the socket did" is a
+    /// flake that looks exactly like a real failure, and a fixed sleep either makes the suite slow
+    /// or makes that flake rare enough to be blamed on something else.
+    pub async fn wait_for(&self, what: &str, predicate: impl Fn(&Recorded) -> bool) -> Recorded {
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            let recorded = self.recorded();
+            if predicate(&recorded) {
+                return recorded;
+            }
+            let notified = self.progress.notified();
+            if tokio::time::timeout_at(deadline, notified).await.is_err() {
+                panic!("timed out waiting for {what}; recorded so far: {:?}", self.recorded());
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The stub REST surface
+// ---------------------------------------------------------------------------------------------
+
+/// The five routes `forwarder.ts` calls, answered from memory.
+pub struct StubRest {
+    pub owner: SigningKeyPairB64,
+    pub owner_user_id: String,
+    pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
+    /// Every request, so a test can assert the bearer really was attached.
+    pub requests: Arc<Mutex<Vec<HttpRequest>>>,
+    /// `false` makes `/machines/:id/shares` answer 404 — an older relay with no sharing.
+    pub serves_shares: bool,
+}
+
+impl std::fmt::Debug for StubRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StubRest").field("owner_user_id", &self.owner_user_id).finish_non_exhaustive()
+    }
+}
+
+impl StubRest {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            owner: generate_signing_key_pair(),
+            owner_user_id: "u-owner".to_owned(),
+            shares: Arc::new(Mutex::new(Vec::new())),
+            requests: Arc::new(Mutex::new(Vec::new())),
+            serves_shares: true,
+        })
+    }
+
+    pub fn share(&self, user_id: &str, public_key: &str, machine_id: &str, role: ShareRole) {
+        self.shares.lock().expect("shares mutex").push(MachineShareInfo {
+            display_name: user_id.to_owned(),
+            machine_id: machine_id.to_owned(),
+            public_key: public_key.to_owned(),
+            role,
+            user_id: user_id.to_owned(),
+        });
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for StubRest {
+    async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
+        self.requests.lock().expect("requests mutex").push(request.clone());
+        let json = |value: serde_json::Value| {
+            Ok(HttpResponse { status: 200, body: value.to_string().into_bytes() })
+        };
+        if request.url.ends_with("/auth/challenge") {
+            // A base64 nonce, because `sign_detached` signs a base64 *message*.
+            return json(serde_json::json!({
+                "challengeId": "c-1",
+                "nonce": cadre_crypto::b64_encode(&[7u8; 32]),
+            }));
+        }
+        if request.url.ends_with("/auth/verify") {
+            return json(serde_json::json!({ "token": "jwt-token" }));
+        }
+        if request.url.ends_with("/owner") {
+            assert_eq!(
+                request.headers.iter().find(|(name, _)| name == "authorization").map(|(_, v)| v.as_str()),
+                Some("Bearer jwt-token"),
+                "the owner lookup must carry the bearer"
+            );
+            return json(serde_json::json!({
+                "userId": self.owner_user_id,
+                "publicKey": self.owner.public_key,
+                "displayName": "Owner",
+            }));
+        }
+        if request.url.ends_with("/shares") {
+            if !self.serves_shares {
+                return Ok(HttpResponse { status: 404, body: Vec::new() });
+            }
+            let shares = self.shares.lock().expect("shares mutex").clone();
+            return json(serde_json::to_value(shares).expect("shares serialize"));
+        }
+        if request.url.ends_with("/ice-servers") {
+            return json(serde_json::json!({ "iceServers": [], "ttlSeconds": 3600 }));
+        }
+        panic!("unexpected request {} {}", request.method, request.url);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// The recording host
+// ---------------------------------------------------------------------------------------------
+
+/// What a [`TestHost`] saw.
+#[derive(Default)]
+pub struct HostLog {
+    pub commands: Vec<(ClientCommand, String, Option<cadre_protocol::generated::Viewer>)>,
+    pub binaries: Vec<(BinaryFrameMessage, String)>,
+    pub roles: Vec<(String, ShareRole)>,
+    pub released: Vec<(String, String)>,
+    pub external_presence: Vec<Presence>,
+    pub signals: Vec<SignalMessage>,
+    pub forks: Vec<cadre_protocol::generated::SessionForkEvent>,
+    pub rotations: Vec<cadre_protocol::generated::SessionRotateKeyEvent>,
+}
+
+impl std::fmt::Debug for HostLog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HostLog")
+            .field("commands", &self.commands.len())
+            .field("binaries", &self.binaries.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// A [`ForwarderHost`] that records rather than acts.
+pub struct TestHost {
+    pub sessions: Mutex<Vec<SessionSummary>>,
+    pub presence: Mutex<Vec<Presence>>,
+    pub advertisement: Mutex<AdapterAdvertisement>,
+    pub log: Mutex<HostLog>,
+    pub binary: bool,
+    /// Set to hand every inbound command's caller a canned reply, so a test can watch the reply
+    /// come back out sealed and addressed.
+    pub echo: Mutex<Option<cadre_protocol::generated::DaemonEvent>>,
+    /// The same, on the bulk path.
+    pub echo_binary: Mutex<Option<(cadre_protocol::generated::BinaryFrameHeader, Vec<u8>)>>,
+}
+
+impl std::fmt::Debug for TestHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TestHost").finish_non_exhaustive()
+    }
+}
+
+impl TestHost {
+    pub fn new(sessions: Vec<SessionSummary>) -> Arc<Self> {
+        Arc::new(Self {
+            sessions: Mutex::new(sessions),
+            presence: Mutex::new(Vec::new()),
+            advertisement: Mutex::new(AdapterAdvertisement {
+                capabilities: Vec::new(),
+                adapters: Vec::new(),
+                unavailable: Vec::new(),
+            }),
+            log: Mutex::new(HostLog::default()),
+            binary: true,
+            echo: Mutex::new(None),
+            echo_binary: Mutex::new(None),
+        })
+    }
+
+    pub fn commands(&self) -> Vec<ClientCommand> {
+        self.log.lock().expect("log mutex").commands.iter().map(|(c, _, _)| c.clone()).collect()
+    }
+
+    pub fn connection_ids(&self) -> Vec<String> {
+        self.log.lock().expect("log mutex").commands.iter().map(|(_, id, _)| id.clone()).collect()
+    }
+
+    pub fn identities(&self) -> Vec<Option<cadre_protocol::generated::Viewer>> {
+        self.log.lock().expect("log mutex").commands.iter().map(|(_, _, v)| v.clone()).collect()
+    }
+}
+
+impl ForwarderHost for TestHost {
+    fn list_sessions(&self) -> Vec<SessionSummary> {
+        self.sessions.lock().expect("sessions mutex").clone()
+    }
+
+    fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.log.lock().expect("log mutex").commands.push((
+                command,
+                caller.connection_id().to_owned(),
+                caller.identity().cloned(),
+            ));
+            let echo = self.echo.lock().expect("echo mutex").clone();
+            if let Some(echo) = echo {
+                caller.reply(echo);
+            }
+            let echo_binary = self.echo_binary.lock().expect("echo mutex").clone();
+            if let Some((header, payload)) = echo_binary {
+                caller.reply_binary(&header, &payload);
+            }
+        })
+    }
+
+    fn handles_binary(&self) -> bool {
+        self.binary
+    }
+
+    fn handle_binary<'a>(
+        &'a self,
+        frame: BinaryFrameMessage,
+        caller: &'a Caller,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            self.log
+                .lock()
+                .expect("log mutex")
+                .binaries
+                .push((frame, caller.connection_id().to_owned()));
+        })
+    }
+
+    fn list_local_presence(&self) -> Vec<Presence> {
+        self.presence.lock().expect("presence mutex").clone()
+    }
+
+    fn advertisement(&self) -> AdapterAdvertisement {
+        self.advertisement.lock().expect("advertisement mutex").clone()
+    }
+
+    fn emit_external_presence(&self, presence: Presence) {
+        self.log.lock().expect("log mutex").external_presence.push(presence);
+    }
+
+    fn set_default_role(&self, user_id: &str, role: ShareRole) {
+        self.log.lock().expect("log mutex").roles.push((user_id.to_owned(), role));
+    }
+
+    fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.log
+            .lock()
+            .expect("log mutex")
+            .released
+            .push((connection_id.to_owned(), session_id.to_owned()));
+    }
+
+    fn handle_session_fork(&self, event: cadre_protocol::generated::SessionForkEvent) {
+        self.log.lock().expect("log mutex").forks.push(event);
+    }
+
+    fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
+        self.log.lock().expect("log mutex").rotations.push(event);
+    }
+
+    fn handle_signal(&self, signal: SignalMessage) {
+        self.log.lock().expect("log mutex").signals.push(signal);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Small builders
+// ---------------------------------------------------------------------------------------------
+
+/// One running session on `m-relay`.
+pub fn summary(session_id: &str) -> SessionSummary {
+    SessionSummary {
+        conversation_id: None,
+        cwd: "C:/work".to_owned(),
+        endpoint: None,
+        last_seq: 4,
+        machine_id: "m-local".to_owned(),
+        mode: None,
+        model: None,
+        modified_at: None,
+        name: "work".to_owned(),
+        occupant: None,
+        project_id: None,
+        session_id: session_id.to_owned(),
+        started_at: "2026-01-01T00:00:00.000Z".to_owned(),
+        state: SessionState::Alive,
+        status: SessionStatus::Running,
+        tracked: None,
+        vendor: Vendor::Claude,
+        worktree_id: None,
+    }
+}
+
+/// A throwaway directory, removed when the test drops it.
+///
+/// Hand-rolled rather than pulling `tempfile` in: this crate's manifest argues about every
+/// dependency, and one `create_dir_all` plus one `remove_dir_all` is not worth a transitive tree in
+/// a workspace whose stated purpose is footprint.
+pub struct TempDir(pub std::path::PathBuf);
+
+impl TempDir {
+    /// The same, for a test file that builds its own harness.
+    pub fn new_public(tag: &str) -> Self {
+        Self::new(tag)
+    }
+
+    fn new(tag: &str) -> Self {
+        let path = std::env::temp_dir().join(format!(
+            "cadre-forwarder-{tag}-{}-{:?}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&path).expect("temp dir");
+        Self(path)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+impl std::fmt::Debug for TempDir {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("TempDir").field(&self.0).finish()
+    }
+}
+
+/// A started forwarder, its stub relay, and everything a test needs to read what crossed.
+pub struct Harness {
+    pub relay: StubRelay,
+    pub rest: Arc<StubRest>,
+    pub host: Arc<TestHost>,
+    pub keys: Arc<cadre_archive::SessionKeyStore>,
+    pub forwarder: cadre_forwarder::RelayForwarder,
+    pub machine: SigningKeyPairB64,
+    pub logs: Arc<Mutex<Vec<String>>>,
+    pub fence_dir: TempDir,
+}
+
+impl std::fmt::Debug for Harness {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Harness").field("relay", &self.relay).finish_non_exhaustive()
+    }
+}
+
+/// Build and start a forwarder against a stub relay. `tweak` sets whatever the test is about.
+///
+/// The fence counter is pointed at a per-test temporary file, and that is not tidiness: the fence
+/// path defaults to `~/.cadre`, and a test that exercised a relay fence would otherwise raise this
+/// user's real counter — silently ordering their next real daemon start behind a number a test
+/// invented.
+pub async fn harness(
+    machine_id: &str,
+    sessions: Vec<SessionSummary>,
+    tweak: impl FnOnce(&mut cadre_forwarder::RelayForwarderOptions),
+) -> Harness {
+    use cadre_forwarder::{MachineIdentity, RelayForwarder, RelayForwarderOptions};
+
+    let relay = StubRelay::start(machine_id).await;
+    let rest = StubRest::new();
+    let host = TestHost::new(sessions);
+    let keys = Arc::new(cadre_archive::SessionKeyStore::new());
+    let machine = generate_signing_key_pair();
+    let logs: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let fence_dir = TempDir::new(machine_id);
+
+    let sink = Arc::clone(&logs);
+    let mut options = RelayForwarderOptions::new(
+        relay.url(),
+        "binding-1",
+        MachineIdentity {
+            machine_id: machine_id.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::clone(&rest) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    options.log = Some(Arc::new(move |line: &str| {
+        sink.lock().expect("log mutex").push(line.to_owned());
+    }));
+    options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some(format!("w-{machine_id}")),
+    });
+    tweak(&mut options);
+
+    let forwarder = RelayForwarder::new(options);
+    forwarder.start().await.expect("the uplink starts");
+    Harness { relay, rest, host, keys, forwarder, machine, logs, fence_dir }
+}
+
+/// Deliver one client → machine frame the way the relay does: sealed, and **sender-stamped**.
+pub fn deliver(harness: &Harness, machine_id: &str, key: &str, command: serde_json::Value, sender: Option<&str>) {
+    let sealed = cadre_crypto::secretbox_seal(&command.to_string(), key).expect("seal");
+    let mut frame = serde_json::json!({
+        "type": "relay.frame",
+        "scope": "machine",
+        "machineId": machine_id,
+        "nonce": sealed.nonce,
+        "ciphertext": sealed.ciphertext,
+    });
+    if let Some(sender) = sender {
+        frame["senderUserId"] = serde_json::Value::String(sender.to_owned());
+    }
+    harness.relay.push("frame", frame);
+}
+
+/// Open a sealed frame the machine sent.
+pub fn open_frame(frame: &RelayFrame, key: &str) -> serde_json::Value {
+    let plain = cadre_crypto::secretbox_open(
+        &cadre_crypto::Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() },
+        key,
+    )
+    .expect("the scope key opens the frame");
+    serde_json::from_str(&plain).expect("the plaintext is JSON")
+}
+
+/// Open a grant with the grantee's own secret key — what a real client does on receipt.
+pub fn open_grant(grant: &KeyGrant, grantee_secret_key: &str) -> Option<String> {
+    let sender = cadre_crypto::convert_public_key(&grant.sender_public_key)?;
+    let recipient = cadre_crypto::convert_secret_key(grantee_secret_key).ok()?;
+    cadre_crypto::box_open(
+        &cadre_crypto::Sealed {
+            nonce: grant.nonce.clone(),
+            ciphertext: grant.boxed_key.clone(),
+        },
+        &sender,
+        &recipient,
+    )
+}
+
+/// The machine key from a recording, opened as the owner.
+pub fn machine_key(recorded: &Recorded, owner_secret_key: &str) -> String {
+    let grant = recorded
+        .grants()
+        .into_iter()
+        .find(|grant| grant.scope == cadre_protocol::generated::FrameScope::Machine)
+        .expect("a machine-scope grant was published");
+    open_grant(&grant, owner_secret_key).expect("the owner can open the machine grant")
+}
+
+/// Decode a registry session's `encryptedMeta` under `key`.
+pub fn open_meta(session: &RegistrySession, key: &str) -> serde_json::Value {
+    let sealed: HashMap<String, String> =
+        serde_json::from_str(&session.encrypted_meta).expect("encryptedMeta is JSON");
+    let plain = cadre_crypto::secretbox_open(
+        &cadre_crypto::Sealed {
+            nonce: sealed["nonce"].clone(),
+            ciphertext: sealed["ciphertext"].clone(),
+        },
+        key,
+    )
+    .expect("the session key opens its own meta");
+    serde_json::from_str(&plain).expect("meta is JSON")
+}
