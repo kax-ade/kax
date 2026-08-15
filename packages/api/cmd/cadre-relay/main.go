@@ -1,12 +1,14 @@
 // Command cadre-relay is the Go relay of the services migration (architecture §9), at its
 // first vertical slice.
 //
-// It serves two paths. `/relay/v1` is the raw-WebSocket protocol of `docs/relay-ws-protocol.md`;
-// `/health` is what a container healthcheck asks. On the first: authenticate a principal, authorize room joins against the role lattice, forward frames
-// and signals, and serve a machine's uplink -- the registry, presence and F1's writer fence. The
-// rest of what the TypeScript relay does (the archive plane, and every REST route but `/health`) is
-// deliberately absent; internal/relay's package doc lists it and says what a caller asking for it
-// gets.
+// It serves three groups of paths. `/relay/v1` is the raw-WebSocket protocol of
+// `docs/relay-ws-protocol.md`: authenticate a principal, authorize room joins against the role
+// lattice, forward frames and signals, and serve a machine's uplink -- the registry, presence and
+// F1's writer fence. `/health` is what a container healthcheck asks. `/archives/...` is §6's
+// archive control plane, which stays relay-side because it is coupled to that same writer fence;
+// see openArchive for the three configurations it resolves and internal/relay/archive_routes.go for
+// what it deliberately does not serve. The rest of what the TypeScript relay does is absent;
+// internal/relay's package doc lists it and says what a caller asking for it gets.
 //
 // Set `CADRE_RELAY_REDIS_URL` and it is one node of many: room fan-out crosses over pub/sub, and
 // presence and machine liveness become shared state. Leave it unset and it is the single-node relay

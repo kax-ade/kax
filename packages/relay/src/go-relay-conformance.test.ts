@@ -168,6 +168,18 @@ const startGoRelay = async (jwksPath: string, fixturePath: string, extraEnv: Rec
   delete env["CADRE_RELAY_REDIS_URL"];
   delete env["CADRE_RELAY_REDIS_PREFIX"];
   delete env["CADRE_RELAY_NODE_ID"];
+  // And the archive plane's object store, for a third variant of the same reason. The archive
+  // block below requires `S3_ACCESS_KEY_ID` and `S3_SECRET_ACCESS_KEY` to be exported, and it
+  // supplies `S3_BUCKET` itself — so without these deletions every *other* relay this file starts
+  // inherits two thirds of an S3 configuration and refuses to boot with "archive storage is partly
+  // configured". That refusal is the relay working (a one-line typo used to turn archiving off in
+  // silence), and it is not something to route around by relaxing the check; the object store,
+  // like the DSN and the Redis URL, arrives through `extraEnv` alone.
+  delete env["S3_ENDPOINT"];
+  delete env["S3_REGION"];
+  delete env["S3_ACCESS_KEY_ID"];
+  delete env["S3_SECRET_ACCESS_KEY"];
+  delete env["S3_BUCKET"];
 
   const child = spawn(binary, [], {
     env: {
@@ -1581,4 +1593,419 @@ describe.skipIf(!MULTI_NODE)("two Go relay processes behind one Redis serve one 
       expect(body).toMatchObject({ status: "ok", checks: { redis: "up" } });
     }
   }, 60_000);
+});
+
+/**
+ * The archive control plane (§6), driven by a TypeScript client against the running Go binary.
+ *
+ * ## Why this block cannot use the JSON fixture
+ *
+ * For the same reason the revocation and visibility blocks cannot: the archive plane's state is
+ * *rows*. `SessionArchive`, `ArchiveChunk` and `ArchiveKeyWrap` are real tables the relay writes,
+ * `Workspace.archiveEnabled` is a real column it reads, and `MachineFence` is what the whole plane
+ * is coupled to. There is nothing to fake them with that would prove anything. So this block builds
+ * a throwaway `cadre_api_test_*` database under exactly the rule the other two follow — the
+ * configured `DATABASE_URL` is used only to reach the server and `CREATE DATABASE`, the relay is
+ * pointed at the new one, and it is dropped afterwards.
+ *
+ * It additionally needs an **object store**, because two of the nine routes mint presigned URLs and
+ * the only thing that can say a signature verifies is S3. It creates a bucket whose name carries a
+ * per-run random suffix, and deletes it and its objects afterwards: no bucket another service is
+ * using is read, written or removed. With no S3 credentials in the environment the block skips.
+ *
+ * ## The headline case
+ *
+ * `does not let a fenced writer address the holder's chunk` is spec 1c's defect, end to end and
+ * through the real fence: writer A's uplink claims epoch 1 and A registers chunk 0; writer B's
+ * uplink claims epoch 2, which fences A; B registers the *same* chunk index. The two object keys
+ * differ, so A's still-valid presigned PUT cannot reach B's object — and that is asserted against
+ * MinIO by uploading through A's stale URL and reading B's object back unchanged.
+ */
+const S3_ACCESS_KEY = process.env["S3_ACCESS_KEY_ID"];
+const S3_SECRET = process.env["S3_SECRET_ACCESS_KEY"];
+const S3_ENDPOINT = process.env["S3_ENDPOINT"] ?? "http://127.0.0.1:9000";
+const ARCHIVE = REVOCATION
+  && S3_ACCESS_KEY !== undefined && S3_ACCESS_KEY.trim() !== ""
+  && S3_SECRET !== undefined && S3_SECRET.trim() !== "";
+
+/** This block's own throwaway, so no two blocks fight over one database. */
+const ARCHIVE_THROWAWAY = "cadre_api_test_go_archive";
+
+describe.skipIf(!ARCHIVE)("the Go relay serves the archive control plane", () => {
+  let relay: GoRelay;
+  let database: EpochDatabase;
+  let sign: (kind: "user" | "machine", id: string) => Promise<string>;
+  let sql: (statement: string) => Promise<unknown>;
+  let closeWriter: () => Promise<void>;
+  let s3: import("@aws-sdk/client-s3").S3Client;
+  let bucket: string;
+  const clients: RawWsClient[] = [];
+
+  const A_USER = "u-archive-owner";
+  const A_ADMIN = "u-archive-admin";
+  const A_STRANGER = "u-archive-stranger";
+  const A_WORKSPACE = "ws-archive";
+  const A_MACHINE = "m-archive";
+  const A_SESSION = "s-archive";
+
+  /** One authenticated REST call, decoded. */
+  const call = async (
+    method: string,
+    path: string,
+    userId: string,
+    body?: unknown,
+  ): Promise<{ status: number; body: Record<string, unknown> }> => {
+    const response = await fetch(`${relay.origin}${path}`, {
+      method,
+      headers: {
+        Authorization: `Bearer ${await sign("user", userId)}`,
+        ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+    });
+    const text = await response.text();
+    return { status: response.status, body: text === "" ? {} : (JSON.parse(text) as Record<string, unknown>) };
+  };
+
+  /** Raise the fence the only way anything may: a machine-authenticated uplink hello. */
+  const claimLease = async (fenceEpoch: number, writerId: string): Promise<RawWsClient> => {
+    const client = await RawWsClient.open(relay.url);
+    clients.push(client);
+    await client.hello(await sign("machine", A_MACHINE), `h-${writerId}`);
+    client.send({
+      type: "uplink",
+      data: { type: "uplink.hello", sessions: [], capabilities: [], fenceEpoch, writerId },
+    });
+    await settle(400);
+    return client;
+  };
+
+  /**
+   * Seed a machine and a session on it.
+   *
+   * Each case that writes chunks gets its **own** machine, and that is not tidiness: the headline
+   * case leaves `A_MACHINE`'s fence claimed at epoch 2, and the chunk routes are strict — a
+   * registration against that machine presenting no lease is correctly refused
+   * `lease_not_established` from then on. Sharing one machine would make every later case depend on
+   * the order the headline ran in.
+   */
+  const seedMachineAndSession = async (machineId: string, sessionId: string): Promise<void> => {
+    await sql(`INSERT INTO public."Machine" ("id", "publicKey", "name", "ownerUserId", "workspaceId")
+               VALUES ('${machineId}', 'pk-${machineId}', '${machineId}', '${A_USER}', '${A_WORKSPACE}')
+               ON CONFLICT ("id") DO NOTHING`);
+    await sql(`INSERT INTO public."Session" ("id", "machineId", "status", "encryptedMeta", "updatedAt")
+               VALUES ('${sessionId}', '${machineId}', 'running', '', CURRENT_TIMESTAMP)`);
+  };
+
+  beforeAll(async () => {
+    const { S3Client, CreateBucketCommand } = await import("@aws-sdk/client-s3");
+    database = await createEpochDatabase(ARCHIVE_THROWAWAY);
+    await pushPrismaSchema(database.dsn, ARCHIVE_THROWAWAY);
+
+    const { PrismaClient } = await import("@prisma/client");
+    const writer = new PrismaClient({ datasourceUrl: database.prismaDsn });
+    closeWriter = async () => await writer.$disconnect();
+    sql = async (statement) => await writer.$executeRawUnsafe(statement);
+
+    // The lattice, seeded as the REST routes would have left it. The owner has a recovery key,
+    // without which `POST /archives` answers 412 rather than creating anything.
+    for (const id of [A_USER, A_ADMIN, A_STRANGER]) {
+      await sql(`INSERT INTO public."User" ("id", "displayName") VALUES ('${id}', '${id}')`);
+    }
+    await sql(`UPDATE public."User" SET "recoveryPublicKey" = 'owner-pk', "recoveryCodeWrap" = 'owner-wrap'
+               WHERE "id" = '${A_USER}'`);
+    await sql(`INSERT INTO public."Workspace" ("id", "name", "archiveEnabled", "orgRecoveryPublicKey")
+               VALUES ('${A_WORKSPACE}', 'Archive', true, 'org-pk')`);
+    await sql(`INSERT INTO public."WorkspaceMember" ("workspaceId", "userId", "role")
+               VALUES ('${A_WORKSPACE}', '${A_USER}', 'member')`);
+    await sql(`INSERT INTO public."WorkspaceMember" ("workspaceId", "userId", "role")
+               VALUES ('${A_WORKSPACE}', '${A_ADMIN}', 'admin')`);
+    await sql(`INSERT INTO public."Machine" ("id", "publicKey", "name", "ownerUserId", "workspaceId")
+               VALUES ('${A_MACHINE}', 'pk-${A_MACHINE}', 'archive-box', '${A_USER}', '${A_WORKSPACE}')`);
+    await sql(`INSERT INTO public."Session" ("id", "machineId", "status", "encryptedMeta", "updatedAt")
+               VALUES ('${A_SESSION}', '${A_MACHINE}', 'running', '', CURRENT_TIMESTAMP)`);
+
+    bucket = `cadre-go-conformance-${Math.random().toString(36).slice(2, 8)}`;
+    s3 = new S3Client({
+      endpoint: S3_ENDPOINT,
+      region: "us-east-1",
+      forcePathStyle: true,
+      credentials: { accessKeyId: S3_ACCESS_KEY as string, secretAccessKey: S3_SECRET as string },
+    });
+    await s3.send(new CreateBucketCommand({ Bucket: bucket }));
+
+    const directory = mkdtempSync(join(tmpdir(), "cadre-go-relay-archive-"));
+    const jwksPath = join(directory, "jwks.json");
+    const { publicKey, privateKey } = await generateKeyPair("EdDSA", { extractable: true });
+    writeFileSync(jwksPath, JSON.stringify({ keys: [{ ...(await exportJWK(publicKey)), kid: KID, alg: "EdDSA", use: "sig" }] }));
+    sign = (kind, id) =>
+      new SignJWT({ kind })
+        .setProtectedHeader({ alg: "EdDSA", kid: KID })
+        .setSubject(id)
+        .setIssuer(ISSUER)
+        .setAudience(kind === "machine" ? MACHINE_AUDIENCE : USER_AUDIENCE)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(privateKey);
+
+    relay = await startGoRelay(jwksPath, "", {
+      DATABASE_URL: database.dsn,
+      CADRE_API_DB_SCHEMA: API_SCHEMA,
+      S3_ENDPOINT,
+      S3_REGION: "us-east-1",
+      S3_ACCESS_KEY_ID: S3_ACCESS_KEY as string,
+      S3_SECRET_ACCESS_KEY: S3_SECRET as string,
+      S3_BUCKET: bucket,
+    });
+  }, 240_000);
+
+  afterAll(async () => {
+    for (const client of clients) client.close();
+    clients.length = 0;
+    await relay?.stop();
+    if (s3 !== undefined) {
+      const { DeleteBucketCommand, DeleteObjectCommand, ListObjectsV2Command } = await import("@aws-sdk/client-s3");
+      // Objects first: S3 refuses to delete a bucket that is not empty. Only this run's bucket is
+      // ever named here.
+      const listed = await s3.send(new ListObjectsV2Command({ Bucket: bucket }));
+      for (const object of listed.Contents ?? []) {
+        await s3.send(new DeleteObjectCommand({ Bucket: bucket, Key: object.Key }));
+      }
+      await s3.send(new DeleteBucketCommand({ Bucket: bucket }));
+      s3.destroy();
+    }
+    await closeWriter?.();
+    await database?.drop();
+  });
+
+  it("creates and reads an archive, carrying both recovery keys", async () => {
+    const created = await call("POST", "/archives", A_USER, {
+      sessionId: A_SESSION, workspaceId: A_WORKSPACE, ownerUserId: A_USER,
+      machineId: A_MACHINE, vendor: "claude",
+    });
+    expect(created.status).toBe(200);
+    expect(created.body).toMatchObject({
+      sessionId: A_SESSION, workspaceId: A_WORKSPACE, ownerUserId: A_USER, machineId: A_MACHINE,
+      vendor: "claude", status: "active", currentKeyId: 0, chunkCount: 0, totalBytes: 0,
+      ownerRecoveryPublicKey: "owner-pk", orgRecoveryPublicKey: "org-pk",
+    });
+
+    // Creating it again hands back the same archive: a daemon whose response was lost retries, and
+    // the vendor it names on the retry does not rewrite the row.
+    const again = await call("POST", "/archives", A_USER, {
+      sessionId: A_SESSION, workspaceId: A_WORKSPACE, ownerUserId: A_USER, vendor: "codex",
+    });
+    expect(again.status).toBe(200);
+    expect(again.body["id"]).toBe(created.body["id"]);
+    expect(again.body["vendor"]).toBe("claude");
+
+    const read = await call("GET", `/archives/${A_SESSION}`, A_USER);
+    expect(read.status).toBe(200);
+    expect(read.body["id"]).toBe(created.body["id"]);
+
+    // A user in nothing may not see it, and an unauthenticated caller holds no credential at all.
+    expect((await call("GET", `/archives/${A_SESSION}`, A_STRANGER)).status).toBe(403);
+    const unauthenticated = await fetch(`${relay.origin}/archives/${A_SESSION}`);
+    expect(unauthenticated.status).toBe(401);
+  }, 120_000);
+
+  /**
+   * The headline. Spec 1c's defect, through the real fence and the real object store.
+   *
+   * Drop the fence epoch from the object key in `packages/api/internal/relay/archive_s3.go` and
+   * this goes red at the `not.toBe` below: both writers then compute
+   * `ws/ws-archive/sess/s-archive/0-0.bin`, and A's stale upload replaces B's chunk.
+   */
+  it("does not let a fenced writer address the holder's chunk", async () => {
+    const { GetObjectCommand } = await import("@aws-sdk/client-s3");
+    await call("POST", "/archives", A_USER, {
+      sessionId: A_SESSION, workspaceId: A_WORKSPACE, ownerUserId: A_USER,
+      machineId: A_MACHINE, vendor: "claude",
+    });
+
+    // 1. Writer A's uplink claims epoch 1, and A registers chunk 0.
+    await claimLease(1, "writer-a");
+    const first = await call("POST", `/archives/${A_SESSION}/chunks`, A_USER, {
+      index: 0, fenceEpoch: 1, writerId: "writer-a",
+    });
+    expect(first.status).toBe(200);
+    expect(first.body["objectKey"]).toBe(`ws/${A_WORKSPACE}/sess/${A_SESSION}/0-e1-0.bin`);
+    const writerAUrl = first.body["putUrl"] as string;
+
+    // 2. The state dir turns up on a second host: writer B's uplink claims epoch 2.
+    await claimLease(2, "writer-b");
+
+    // A is now terminally fenced on the control plane — and that alone is not enough, because it
+    // already holds a presigned URL.
+    const refused = await call("POST", `/archives/${A_SESSION}/chunks`, A_USER, {
+      index: 0, fenceEpoch: 1, writerId: "writer-a",
+    });
+    expect(refused.status).toBe(409);
+    expect(refused.body["code"]).toBe("identity_fenced");
+
+    // 3. B registers the same chunk index.
+    const second = await call("POST", `/archives/${A_SESSION}/chunks`, A_USER, {
+      index: 0, fenceEpoch: 2, writerId: "writer-b",
+    });
+    expect(second.status).toBe(200);
+    expect(second.body["objectKey"]).toBe(`ws/${A_WORKSPACE}/sess/${A_SESSION}/0-e2-0.bin`);
+    expect(second.body["objectKey"]).not.toBe(first.body["objectKey"]);
+
+    // And in the object store: B uploads its chunk, A's stale URL still works — and lands
+    // somewhere else, leaving B's ciphertext exactly as B wrote it.
+    await fetch(second.body["putUrl"] as string, { method: "PUT", body: "writer-b ciphertext" });
+    const staleUpload = await fetch(writerAUrl, { method: "PUT", body: "writer-a overwrite" });
+    expect(staleUpload.status).toBe(200);
+
+    const survived = await s3.send(new GetObjectCommand({ Bucket: bucket, Key: second.body["objectKey"] as string }));
+    expect(await survived.Body?.transformToString()).toBe("writer-b ciphertext");
+  }, 120_000);
+
+  it("round-trips a chunk through the presigned URLs it mints", async () => {
+    const session = `${A_SESSION}-round-trip`;
+    const machine = `${A_MACHINE}-round-trip`;
+    await seedMachineAndSession(machine, session);
+    const created = await call("POST", "/archives", A_USER, {
+      sessionId: session, workspaceId: A_WORKSPACE, ownerUserId: A_USER,
+      machineId: machine, vendor: "claude",
+    });
+    expect(created.status).toBe(200);
+
+    // A key wrap for the epoch the chunk is written under, which is what a reader unwraps with.
+    expect((await call("POST", `/archives/${session}/keywraps`, A_USER, {
+      keyId: 0, recipient: "owner", boxed: "boxed-0", nonce: "n0", senderPublicKey: "pk",
+    })).status).toBe(200);
+
+    const registered = await call("POST", `/archives/${session}/chunks`, A_USER, { index: 0 });
+    expect(registered.status).toBe(200);
+    const upload = await fetch(registered.body["putUrl"] as string, { method: "PUT", body: "sealed transcript" });
+    expect(upload.status).toBe(200);
+
+    const confirmed = await call("PUT", `/archives/${session}/chunks/0`, A_USER, { nonce: "n", size: 17 });
+    expect(confirmed.status).toBe(200);
+    expect(confirmed.body).toMatchObject({ index: 0, keyId: 0, nonce: "n", size: 17, confirmed: true });
+
+    const contents = await call("GET", `/archives/${session}/contents`, A_USER);
+    expect(contents.status).toBe(200);
+    const chunks = contents.body["chunks"] as Array<Record<string, unknown>>;
+    expect(chunks).toHaveLength(1);
+    // The relay never handled a byte of this: it minted an address and the client did the rest.
+    const downloaded = await fetch(chunks[0]!["getUrl"] as string);
+    expect(await downloaded.text()).toBe("sealed transcript");
+
+    const unwraps = contents.body["unwraps"] as Array<Record<string, unknown>>;
+    expect(unwraps).toEqual([{ kind: "owner", boxed: "boxed-0", nonce: "n0", senderPublicKey: "pk", keyId: 0 }]);
+    expect((contents.body["archive"] as Record<string, unknown>)["chunkCount"]).toBe(1);
+  }, 120_000);
+
+  /**
+   * A rotation adds a wrap rather than replacing one, and `contents` hands back one unwrap per
+   * epoch the chunks actually span — so a reader who held the key across the rotation can open the
+   * whole transcript rather than only the part written after it.
+   */
+  it("hands back one unwrap per epoch after a rotation", async () => {
+    const session = `${A_SESSION}-rotation`;
+    const machine = `${A_MACHINE}-rotation`;
+    await seedMachineAndSession(machine, session);
+    await call("POST", "/archives", A_USER, {
+      sessionId: session, workspaceId: A_WORKSPACE, ownerUserId: A_USER,
+      machineId: machine, vendor: "claude",
+    });
+
+    const writeChunk = async (index: number, keyId: number): Promise<void> => {
+      const registered = await call("POST", `/archives/${session}/chunks`, A_USER, { index, expectedKeyId: keyId });
+      expect(registered.status).toBe(200);
+      expect(registered.body["keyId"]).toBe(keyId);
+      await fetch(registered.body["putUrl"] as string, { method: "PUT", body: `chunk-${index}` });
+      expect((await call("PUT", `/archives/${session}/chunks/${index}`, A_USER, { nonce: "n", size: 7 })).status).toBe(200);
+      expect((await call("POST", `/archives/${session}/keywraps`, A_USER, {
+        keyId, recipient: "owner", boxed: `boxed-${keyId}`, nonce: "n", senderPublicKey: "pk",
+      })).status).toBe(200);
+    };
+
+    await writeChunk(0, 0);
+    const rotated = await call("POST", `/archives/${session}/rotate-key`, A_USER, { operationId: "op-1" });
+    expect(rotated.status).toBe(200);
+    expect(rotated.body["newKeyId"]).toBe(1);
+    // A retry of the same operation returns the epoch the first attempt created rather than
+    // burning another, so a lost response does not leave the archive at an epoch with no wrap.
+    const retried = await call("POST", `/archives/${session}/rotate-key`, A_USER, { operationId: "op-1" });
+    expect(retried.body["newKeyId"]).toBe(1);
+
+    // A chunk sealed under the old epoch can no longer be registered: re-sealing is the only way
+    // forward, and the relay says so rather than stamping it wrong.
+    const stale = await call("POST", `/archives/${session}/chunks`, A_USER, { index: 1, expectedKeyId: 0 });
+    expect(stale.status).toBe(409);
+    expect(stale.body["code"]).toBe("key_epoch_changed");
+
+    await writeChunk(1, 1);
+
+    const contents = await call("GET", `/archives/${session}/contents`, A_USER);
+    const unwraps = contents.body["unwraps"] as Array<Record<string, unknown>>;
+    expect(unwraps.map((unwrap) => unwrap["keyId"])).toEqual([0, 1]);
+    expect(unwraps.map((unwrap) => unwrap["boxed"])).toEqual(["boxed-0", "boxed-1"]);
+  }, 120_000);
+
+  /**
+   * The fence's fail-open case, end to end: an archive that resolves no machine identity keeps the
+   * **pre-F1 key shape**, so objects it already uploaded stay addressable.
+   *
+   * The machine's fence is live and claimed by this point — this archive simply has no `machineId`
+   * and names a session that does not exist, which is what a pre-T4 archive whose session is gone
+   * looks like.
+   */
+  it("keeps the pre-F1 object key for an archive that resolves no machine", async () => {
+    const session = `${A_SESSION}-legacy`;
+    const created = await call("POST", "/archives", A_USER, {
+      sessionId: session, workspaceId: A_WORKSPACE, ownerUserId: A_USER, vendor: "claude",
+    });
+    expect(created.status).toBe(200);
+    expect(created.body["machineId"]).toBeUndefined();
+
+    const registered = await call("POST", `/archives/${session}/chunks`, A_USER, { index: 0 });
+    expect(registered.status).toBe(200);
+    expect(registered.body["objectKey"]).toBe(`ws/${A_WORKSPACE}/sess/${session}/0-0.bin`);
+  }, 120_000);
+
+  /** A confirmed chunk is immutable: re-registering it would overwrite sealed ciphertext. */
+  it("refuses to re-register a confirmed chunk", async () => {
+    const session = `${A_SESSION}-sealed`;
+    await call("POST", "/archives", A_USER, {
+      sessionId: session, workspaceId: A_WORKSPACE, ownerUserId: A_USER, vendor: "claude",
+    });
+    expect((await call("POST", `/archives/${session}/chunks`, A_USER, { index: 0 })).status).toBe(200);
+    expect((await call("PUT", `/archives/${session}/chunks/0`, A_USER, { nonce: "n", size: 3 })).status).toBe(200);
+
+    const again = await call("POST", `/archives/${session}/chunks`, A_USER, { index: 0 });
+    expect(again.status).toBe(409);
+    expect(again.body["code"]).toBe("chunk_already_confirmed");
+  }, 120_000);
+
+  /**
+   * Archive settings live in `cadre-api` (§6) and are *enforced* here: a workspace with archiving
+   * off refuses the write routes, and the settings route itself is not served by this binary.
+   */
+  it("enforces the workspace archive setting and does not serve the settings route", async () => {
+    const session = `${A_SESSION}-disabled`;
+    await call("POST", "/archives", A_USER, {
+      sessionId: session, workspaceId: A_WORKSPACE, ownerUserId: A_USER, vendor: "claude",
+    });
+    await sql(`UPDATE public."Workspace" SET "archiveEnabled" = false WHERE "id" = '${A_WORKSPACE}'`);
+    try {
+      const refused = await call("POST", `/archives/${session}/chunks`, A_USER, { index: 0 });
+      expect(refused.status).toBe(403);
+      expect(refused.body["error"]).toBe("archive disabled for workspace");
+    } finally {
+      await sql(`UPDATE public."Workspace" SET "archiveEnabled" = true WHERE "id" = '${A_WORKSPACE}'`);
+    }
+
+    // The settings route belongs to `cadre-api`. This binary does not serve it, and says so with a
+    // 404 rather than pretending to.
+    const settings = await fetch(`${relay.origin}/workspaces/${A_WORKSPACE}/archive-settings`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${await sign("user", A_ADMIN)}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ archiveEnabled: true }),
+    });
+    expect(settings.status).toBe(404);
+  }, 120_000);
 });
