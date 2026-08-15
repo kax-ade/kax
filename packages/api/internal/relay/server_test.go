@@ -1,0 +1,734 @@
+package relay
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/json"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/coder/websocket"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
+)
+
+// The wire, end to end, driven by a Go client.
+//
+// This is the *weaker* of the two oracles this slice has, and it is worth saying which is
+// which. A server and a client written in one sitting by one author agree by construction on
+// everything the author misread; what breaks that circularity is
+// `packages/relay/src/go-relay-conformance.test.ts`, which drives this same server with the
+// `ws` clients the TypeScript relay's own parity suite uses. These tests are here for the
+// cases that suite cannot reach cheaply -- close codes, the handshake timeout, the size
+// ceiling -- and as the fast loop.
+
+const (
+	testIssuer   = "cadre-api-test"
+	testUserAud  = "cadre-relay"
+	testMachAud  = "cadre-relay-uplink"
+	testMachine  = "m-1"
+	testSession  = "s-1"
+	testOwner    = "u-owner"
+	testStranger = "u-stranger"
+)
+
+// testFixture is the shape every case below starts from: one machine owned by testOwner with
+// one session on it, and a stranger who is in nothing.
+func testFixture() Fixture {
+	return Fixture{
+		Machines: []FixtureMachine{{ID: testMachine, OwnerUserID: testOwner}},
+		Sessions: []FixtureSession{{ID: testSession, MachineID: testMachine}},
+	}
+}
+
+type harness struct {
+	server *httptest.Server
+	issuer *tokens.Issuer
+	url    string
+}
+
+func newHarness(t *testing.T, fixture Fixture, configure func(*Config)) *harness {
+	t.Helper()
+	seed := sha256.Sum256([]byte("relay server test seed"))
+	signer, err := tokens.NewSignerFromSeed(seed[:])
+	if err != nil {
+		t.Fatalf("cannot build a signer: %v", err)
+	}
+	issuer, err := tokens.NewIssuer(signer, tokens.IssuerConfig{
+		Issuer: testIssuer, UserAudience: testUserAud, MachineAudience: testMachAud,
+		AccessTokenTTL: time.Hour,
+	})
+	if err != nil {
+		t.Fatalf("cannot build an issuer: %v", err)
+	}
+	keys, err := auth.NewKeySet(signer.JWKS())
+	if err != nil {
+		t.Fatalf("cannot build a key set: %v", err)
+	}
+	verifier, err := auth.NewVerifier(auth.VerifierConfig{
+		Keys: keys, Issuer: testIssuer, UserAudience: testUserAud, MachineAudience: testMachAud,
+	})
+	if err != nil {
+		t.Fatalf("cannot build a verifier: %v", err)
+	}
+
+	config := Config{Store: NewFixtureStore(fixture), Verifier: verifier}
+	if configure != nil {
+		configure(&config)
+	}
+	relay, err := NewServer(config)
+	if err != nil {
+		t.Fatalf("cannot build a relay: %v", err)
+	}
+	server := httptest.NewServer(relay.Handler())
+	t.Cleanup(server.Close)
+	return &harness{
+		server: server,
+		issuer: issuer,
+		url:    "ws" + strings.TrimPrefix(server.URL, "http") + Path,
+	}
+}
+
+func (h *harness) token(t *testing.T, kind tokens.Kind, id string) string {
+	t.Helper()
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id})
+	if err != nil {
+		t.Fatalf("cannot issue a token: %v", err)
+	}
+	return token
+}
+
+// client is the reference client of `docs/relay-ws-protocol.md`, in Go. Written from the
+// document, not from the server's helpers, except for the envelope codec -- which is the
+// artifact under test and so must be shared.
+//
+// # Why a pump goroutine rather than a Read with a deadline
+//
+// coder/websocket closes the connection when a Read's context expires -- reasonably, since a
+// half-read message cannot be abandoned in place. That makes "read with a 300ms timeout and
+// expect nothing" destroy the very connection the next assertion needs, which is exactly the
+// shape of `expectNothing`. So one goroutine owns the reads and everything else selects on
+// channels: a timeout then costs nothing.
+type client struct {
+	t        *testing.T
+	socket   *websocket.Conn
+	messages chan Envelope
+	closed   chan websocket.StatusCode
+}
+
+func (h *harness) dial(t *testing.T) *client {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	socket, _, err := websocket.Dial(ctx, h.url, nil)
+	if err != nil {
+		t.Fatalf("cannot dial the relay: %v", err)
+	}
+	t.Cleanup(func() { _ = socket.CloseNow() })
+	c := &client{
+		t: t, socket: socket,
+		messages: make(chan Envelope, 32),
+		closed:   make(chan websocket.StatusCode, 1),
+	}
+	go c.pump()
+	return c
+}
+
+func (c *client) pump() {
+	for {
+		messageType, raw, err := c.socket.Read(context.Background())
+		if err != nil {
+			c.closed <- websocket.CloseStatus(err)
+			close(c.messages)
+			return
+		}
+		if messageType != websocket.MessageText {
+			continue
+		}
+		envelope, err := DecodeEnvelope(raw)
+		if err != nil {
+			continue
+		}
+		c.messages <- envelope
+	}
+}
+
+func (c *client) send(envelope Envelope) {
+	c.t.Helper()
+	encoded, err := EncodeEnvelope(envelope)
+	if err != nil {
+		c.t.Fatalf("cannot encode %+v: %v", envelope, err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.socket.Write(ctx, websocket.MessageText, encoded); err != nil {
+		c.t.Fatalf("cannot send %+v: %v", envelope, err)
+	}
+}
+
+func (c *client) sendJSON(envelopeType, id string, payload any) {
+	c.t.Helper()
+	data, err := json.Marshal(payload)
+	if err != nil {
+		c.t.Fatalf("cannot marshal %+v: %v", payload, err)
+	}
+	c.send(Envelope{Type: envelopeType, ID: id, Data: data})
+}
+
+// next reads the next envelope, failing the test on a timeout or an early close.
+func (c *client) next(timeout time.Duration) Envelope {
+	c.t.Helper()
+	select {
+	case envelope, ok := <-c.messages:
+		if !ok {
+			c.t.Fatalf("expected a message, the relay closed instead")
+		}
+		return envelope
+	case <-time.After(timeout):
+		c.t.Fatalf("expected a message, waited %s and got none", timeout)
+		return Envelope{}
+	}
+}
+
+// expectNothing asserts silence for a moment. The relay's drops are silent by design, so the
+// only way to assert one is to wait and find nothing.
+func (c *client) expectNothing(window time.Duration) {
+	c.t.Helper()
+	select {
+	case envelope, ok := <-c.messages:
+		if !ok {
+			c.t.Fatalf("expected silence, the relay closed instead")
+		}
+		c.t.Fatalf("expected nothing, got %+v", envelope)
+	case <-time.After(window):
+	}
+}
+
+// closeCode waits for the relay to close and reports the code.
+func (c *client) closeCode(timeout time.Duration) websocket.StatusCode {
+	c.t.Helper()
+	select {
+	case code := <-c.closed:
+		return code
+	case <-time.After(timeout):
+		c.t.Fatalf("the relay did not close within %s", timeout)
+		return 0
+	}
+}
+
+// hello performs the handshake and returns the principal from `ready`.
+func (c *client) hello(token, id string) (kind, principalID string) {
+	c.t.Helper()
+	c.sendJSON("hello", id, map[string]string{"token": token})
+	envelope := c.next(5 * time.Second)
+	if envelope.Type != "ready" {
+		c.t.Fatalf("expected ready, got %+v", envelope)
+	}
+	if envelope.ID != id {
+		c.t.Fatalf("ready echoed id %q, want %q", envelope.ID, id)
+	}
+	var payload struct {
+		Principal struct {
+			Kind string `json:"kind"`
+			ID   string `json:"id"`
+		} `json:"principal"`
+	}
+	if err := json.Unmarshal(envelope.Data, &payload); err != nil {
+		c.t.Fatalf("cannot read the ready payload %s: %v", envelope.Data, err)
+	}
+	return payload.Principal.Kind, payload.Principal.ID
+}
+
+// room sends a correlated room request and returns the ack's verdict.
+func (c *client) room(request any, id string) bool {
+	c.t.Helper()
+	c.sendJSON("room", id, request)
+	envelope := c.next(5 * time.Second)
+	if envelope.Type != "ack" || envelope.ID != id {
+		c.t.Fatalf("expected ack %q, got %+v", id, envelope)
+	}
+	var payload struct {
+		OK bool `json:"ok"`
+	}
+	if err := json.Unmarshal(envelope.Data, &payload); err != nil {
+		c.t.Fatalf("cannot read the ack payload %s: %v", envelope.Data, err)
+	}
+	return payload.OK
+}
+
+func sessionFrame(ciphertext string) map[string]any {
+	return map[string]any{
+		"type": "relay.frame", "scope": "session", "machineId": testMachine,
+		"sessionId": testSession, "nonce": "n", "ciphertext": ciphertext,
+	}
+}
+
+// --- handshake -------------------------------------------------------------------------
+
+func TestHandshakeAcceptsAMintedToken(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+
+	user := h.dial(t)
+	kind, id := user.hello(h.token(t, tokens.KindUser, testOwner), "h1")
+	if kind != "user" || id != testOwner {
+		t.Errorf("ready principal = %q/%q, want user/%s", kind, id, testOwner)
+	}
+
+	machine := h.dial(t)
+	kind, id = machine.hello(h.token(t, tokens.KindMachine, testMachine), "h2")
+	if kind != "machine" || id != testMachine {
+		t.Errorf("ready principal = %q/%q, want machine/%s", kind, id, testMachine)
+	}
+}
+
+func TestHandshakeRefusalsAllCloseWithOneVerdict(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	valid := h.token(t, tokens.KindUser, testOwner)
+
+	cases := []struct {
+		name  string
+		token string
+	}{
+		{name: "garbage", token: "garbage"},
+		// The signature is the last segment; replacing its tail keeps the shape and breaks
+		// the signature, which is the tampering the parity suite uses.
+		{name: "tampered", token: valid[:len(valid)-4] + "zzzz"},
+		{name: "empty", token: ""},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			c := h.dial(t)
+			c.sendJSON("hello", "h", map[string]string{"token": testCase.token})
+			if code := c.closeCode(5 * time.Second); code != CloseUnauthorized {
+				t.Errorf("close code = %d, want %d", code, CloseUnauthorized)
+			}
+		})
+	}
+}
+
+func TestFirstMessageMustBeAWellFormedHello(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	for _, name := range []string{"room", "frame", "not-a-type"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := h.dial(t)
+			c.send(Envelope{Type: name})
+			if code := c.closeCode(5 * time.Second); code != CloseProtocol {
+				t.Errorf("close code = %d, want %d", code, CloseProtocol)
+			}
+		})
+	}
+}
+
+func TestBinaryMessagesAreRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+
+	t.Run("before the handshake", func(t *testing.T) {
+		t.Parallel()
+		c := h.dial(t)
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := c.socket.Write(ctx, websocket.MessageBinary, []byte{0x01}); err != nil {
+			t.Fatalf("cannot write: %v", err)
+		}
+		if code := c.closeCode(5 * time.Second); code != CloseProtocol {
+			t.Errorf("close code = %d, want %d", code, CloseProtocol)
+		}
+	})
+
+	t.Run("after the handshake", func(t *testing.T) {
+		t.Parallel()
+		c := h.dial(t)
+		c.hello(h.token(t, tokens.KindUser, testOwner), "h")
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := c.socket.Write(ctx, websocket.MessageBinary, []byte{0x01}); err != nil {
+			t.Fatalf("cannot write: %v", err)
+		}
+		if code := c.closeCode(5 * time.Second); code != CloseProtocol {
+			t.Errorf("close code = %d, want %d", code, CloseProtocol)
+		}
+	})
+}
+
+func TestASilentConnectionIsClosedWithTheHandshakeTimeout(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), func(c *Config) { c.HandshakeTimeout = 100 * time.Millisecond })
+	c := h.dial(t)
+	if code := c.closeCode(5 * time.Second); code != CloseHandshakeTimeout {
+		t.Errorf("close code = %d, want %d", code, CloseHandshakeTimeout)
+	}
+}
+
+// §6: the ceiling is enforced by the WebSocket layer, which answers 1009 -- not by a protocol
+// close code the relay chooses.
+func TestAnOversizedMessageClosesWith1009(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), func(c *Config) { c.MaxMessageBytes = 512 })
+	c := h.dial(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := c.socket.Write(ctx, websocket.MessageText, []byte(`{"type":"`+strings.Repeat("x", 600)+`"}`)); err != nil {
+		t.Fatalf("cannot write: %v", err)
+	}
+	if code := c.closeCode(5 * time.Second); code != websocket.StatusMessageTooBig {
+		t.Errorf("close code = %d, want %d", code, websocket.StatusMessageTooBig)
+	}
+}
+
+// §2: after the handshake, a malformed envelope and an unknown type are *ignored*, never
+// refused. A second hello is ignored too -- identity is fixed at the handshake.
+func TestMalformedAndUnknownMessagesAreIgnoredAfterTheHandshake(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	c := h.dial(t)
+	c.hello(h.token(t, tokens.KindUser, testOwner), "h")
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, raw := range []string{`not json`, `[1,2]`, `{"no":"type"}`, `{"type":"from-the-future"}`} {
+		if err := c.socket.Write(ctx, websocket.MessageText, []byte(raw)); err != nil {
+			t.Fatalf("cannot write %s: %v", raw, err)
+		}
+	}
+	c.sendJSON("hello", "h2", map[string]string{"token": h.token(t, tokens.KindUser, testStranger)})
+
+	// Still live, and still the principal it authenticated as.
+	if !c.room(map[string]string{"type": "machine.join", "machineId": testMachine}, "r1") {
+		t.Errorf("the connection stopped working, or its identity changed")
+	}
+}
+
+// --- rooms -----------------------------------------------------------------------------
+
+func TestRoomJoinAuthorization(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	if !owner.room(map[string]string{"type": "machine.join", "machineId": testMachine}, "r1") {
+		t.Errorf("the owner was denied machine.join")
+	}
+	if !owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r2") {
+		t.Errorf("the owner was denied session.join")
+	}
+	if owner.room(map[string]string{"type": "session.join", "sessionId": "nope"}, "r3") {
+		t.Errorf("a session that does not exist was admitted")
+	}
+	if owner.room(map[string]string{"type": "bogus"}, "r4") {
+		t.Errorf("an unrecognised room request was admitted; it must fail closed")
+	}
+	if !owner.room(map[string]string{"type": "session.leave", "sessionId": testSession}, "r5") {
+		t.Errorf("session.leave was denied; it always succeeds")
+	}
+
+	stranger := h.dial(t)
+	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+	if stranger.room(map[string]string{"type": "machine.join", "machineId": testMachine}, "r1") {
+		t.Errorf("a stranger was admitted to machine.join")
+	}
+	if stranger.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r2") {
+		t.Errorf("a stranger was admitted to session.join")
+	}
+	// The uniform deny: a machine that does not exist reads exactly like one you may not see.
+	if stranger.room(map[string]string{"type": "machine.join", "machineId": "no-such-machine"}, "r3") {
+		t.Errorf("a machine that does not exist was admitted")
+	}
+}
+
+// §5: a request with no correlation id is processed and not answered.
+func TestARoomRequestWithoutACorrelationIDIsNotAnswered(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+
+	owner.sendJSON("room", "", map[string]string{"type": "session.join", "sessionId": testSession})
+	// The *next* thing on the wire is the ack for a correlated request, proving both that the
+	// uncorrelated one produced nothing and that it was nevertheless processed -- the machine's
+	// frame below only arrives if the join took effect.
+	if !owner.room(map[string]string{"type": "machine.join", "machineId": testMachine}, "r1") {
+		t.Fatalf("the correlated request was denied")
+	}
+
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	machine.sendJSON("frame", "", sessionFrame("ct"))
+	if envelope := owner.next(5 * time.Second); envelope.Type != "frame" {
+		t.Fatalf("expected the session frame the uncorrelated join entitles us to, got %+v", envelope)
+	}
+}
+
+// §5's one deliberate divergence from socket.io.
+func TestAMachinePrincipalsRoomRequestIsDenied(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	if machine.room(map[string]string{"type": "machine.join", "machineId": testMachine}, "r1") {
+		t.Errorf("a machine principal was admitted to a room")
+	}
+}
+
+// --- forwarding ------------------------------------------------------------------------
+
+func TestAClientFrameReachesTheUplinkOnlyFromInsideTheRoom(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+
+	owner.sendJSON("frame", "", sessionFrame("too-early"))
+	machine.expectNothing(300 * time.Millisecond)
+
+	if !owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1") {
+		t.Fatalf("the owner was denied session.join")
+	}
+	frame := sessionFrame("ct")
+	// Both fields are supplied by the client and neither may survive: the relay overwrites the
+	// sender with the identity it authenticated, and strips the daemon-only target.
+	frame["senderUserId"] = "u-someone-else"
+	frame["targetUserId"] = "u-also-not"
+	owner.sendJSON("frame", "", frame)
+
+	envelope := machine.next(5 * time.Second)
+	if envelope.Type != "frame" {
+		t.Fatalf("expected a frame, got %+v", envelope)
+	}
+	var delivered RelayFrame
+	if err := json.Unmarshal(envelope.Data, &delivered); err != nil {
+		t.Fatalf("cannot read the frame %s: %v", envelope.Data, err)
+	}
+	if delivered.Ciphertext != "ct" {
+		t.Errorf("ciphertext = %q, want %q", delivered.Ciphertext, "ct")
+	}
+	if delivered.SenderUserID == nil || *delivered.SenderUserID != testOwner {
+		t.Errorf("senderUserId = %v, want the relay-verified %q", delivered.SenderUserID, testOwner)
+	}
+	if delivered.TargetUserID != nil {
+		t.Errorf("targetUserId = %v, want it stripped", *delivered.TargetUserID)
+	}
+}
+
+func TestAMachineFrameReachesTheRoomAndNobodyElse(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+	stranger := h.dial(t)
+	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+
+	machine.sendJSON("frame", "", sessionFrame("ct"))
+	envelope := owner.next(5 * time.Second)
+	if envelope.Type != "frame" {
+		t.Fatalf("expected a frame, got %+v", envelope)
+	}
+	stranger.expectNothing(300 * time.Millisecond)
+}
+
+func TestAMachineFrameClaimingAnotherMachineIsDropped(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.room(map[string]string{"type": "machine.join", "machineId": testMachine}, "r1")
+
+	machine.sendJSON("frame", "", map[string]any{
+		"type": "relay.frame", "scope": "machine", "machineId": "someone-else",
+		"nonce": "n", "ciphertext": "ct",
+	})
+	owner.expectNothing(300 * time.Millisecond)
+}
+
+func TestAMachineFrameWithATargetReachesThatUserAlone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+	stranger := h.dial(t)
+	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+
+	// Addressed at the stranger, who is in no room at all: `user:<id>` is joined at the
+	// handshake, so a targeted frame reaches them without any join.
+	frame := sessionFrame("targeted")
+	frame["targetUserId"] = testStranger
+	machine.sendJSON("frame", "", frame)
+
+	if envelope := stranger.next(5 * time.Second); envelope.Type != "frame" {
+		t.Fatalf("the addressed user did not receive the frame, got %+v", envelope)
+	}
+	owner.expectNothing(300 * time.Millisecond)
+}
+
+func TestAMalformedFrameIsDroppedWithoutDisturbingTheConnection(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+
+	for _, payload := range []map[string]any{
+		{"not": "a frame"},
+		// A session-scoped frame with no session id: the schema's refinement. Without it this
+		// would route to the room named `session:`, which every such frame shares.
+		{"type": "relay.frame", "scope": "session", "machineId": testMachine, "nonce": "n", "ciphertext": "c"},
+		{"type": "relay.frame", "scope": "elsewhere", "machineId": testMachine, "nonce": "n", "ciphertext": "c"},
+		{"type": "relay.frame", "scope": "session", "machineId": testMachine, "sessionId": testSession, "nonce": "", "ciphertext": "c"},
+	} {
+		owner.sendJSON("frame", "", payload)
+	}
+	machine.expectNothing(300 * time.Millisecond)
+
+	owner.sendJSON("frame", "", sessionFrame("still-works"))
+	if envelope := machine.next(5 * time.Second); envelope.Type != "frame" {
+		t.Fatalf("the connection stopped forwarding after a malformed frame, got %+v", envelope)
+	}
+}
+
+func TestSignalsAreForwardedInBothDirections(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	stranger := h.dial(t)
+	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+
+	offer := map[string]any{
+		"type": "relay.signal", "machineId": testMachine, "peerId": "p-1",
+		"body": map[string]any{"kind": "offer", "sdp": "v=0"},
+	}
+	owner.sendJSON("signal", "", offer)
+	machine.expectNothing(300 * time.Millisecond) // not in the machine room yet
+
+	owner.room(map[string]string{"type": "machine.join", "machineId": testMachine}, "r1")
+	owner.sendJSON("signal", "", offer)
+	envelope := machine.next(5 * time.Second)
+	if envelope.Type != "signal" {
+		t.Fatalf("expected a signal, got %+v", envelope)
+	}
+	var delivered SignalMessage
+	if err := json.Unmarshal(envelope.Data, &delivered); err != nil {
+		t.Fatalf("cannot read the signal %s: %v", envelope.Data, err)
+	}
+	if delivered.SenderUserID == nil || *delivered.SenderUserID != testOwner {
+		t.Errorf("senderUserId = %v, want %q", delivered.SenderUserID, testOwner)
+	}
+
+	// The answer comes back addressed, and reaches nobody else.
+	machine.sendJSON("signal", "", map[string]any{
+		"type": "relay.signal", "machineId": testMachine, "peerId": "p-1", "targetUserId": testOwner,
+		"body": map[string]any{"kind": "answer", "sdp": "v=0"},
+	})
+	if envelope := owner.next(5 * time.Second); envelope.Type != "signal" {
+		t.Fatalf("the offerer did not get the answer, got %+v", envelope)
+	}
+	stranger.expectNothing(300 * time.Millisecond)
+
+	// A machine signal with no target is dropped: machine signaling always replies to a
+	// specific offerer, and a broadcast would hand one peer's SDP to another.
+	machine.sendJSON("signal", "", map[string]any{
+		"type": "relay.signal", "machineId": testMachine, "peerId": "p-1",
+		"body": map[string]any{"kind": "answer", "sdp": "v=0"},
+	})
+	owner.expectNothing(300 * time.Millisecond)
+}
+
+// A machine's own `uplink` messages are dropped in this slice, and dropping them must not
+// disturb the connection -- the machine is still a working forwarding peer.
+func TestUplinkMessagesAreDroppedWithoutBreakingTheConnection(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+
+	machine.sendJSON("uplink", "", map[string]any{
+		"type": "uplink.hello", "capabilities": []string{"claude"}, "sessions": []any{},
+	})
+	owner.expectNothing(300 * time.Millisecond)
+
+	machine.sendJSON("frame", "", sessionFrame("after-uplink"))
+	if envelope := owner.next(5 * time.Second); envelope.Type != "frame" {
+		t.Fatalf("the uplink stopped forwarding after an uplink message, got %+v", envelope)
+	}
+}
+
+// Leaving a session stops its frames, which is the observable half of `session.leave`.
+func TestLeavingASessionStopsItsFrames(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+	owner.room(map[string]string{"type": "session.leave", "sessionId": testSession}, "r2")
+
+	machine.sendJSON("frame", "", sessionFrame("after-leave"))
+	owner.expectNothing(300 * time.Millisecond)
+}
+
+// A disconnect must empty the rooms it held, or a machine's frame is fanned out to a set that
+// grows for the life of the process.
+func TestADisconnectLeavesNoRoomMembership(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	relay, err := NewServer(Config{Store: NewFixtureStore(testFixture()), Verifier: alwaysUser{}})
+	if err != nil {
+		t.Fatalf("cannot build a relay: %v", err)
+	}
+	server := httptest.NewServer(relay.Handler())
+	defer server.Close()
+
+	direct := &harness{server: server, issuer: h.issuer, url: "ws" + strings.TrimPrefix(server.URL, "http") + Path}
+	c := direct.dial(t)
+	c.hello("any", "h")
+	c.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+	if got := relay.hub.membersOf("session:" + testSession); got != 1 {
+		t.Fatalf("session room holds %d connections, want 1", got)
+	}
+	_ = c.socket.Close(websocket.StatusNormalClosure, "")
+
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if relay.hub.membersOf("session:"+testSession) == 0 && relay.hub.membersOf("user:"+testOwner) == 0 {
+			return
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	t.Fatalf("rooms still hold the closed connection: session=%d user=%d",
+		relay.hub.membersOf("session:"+testSession), relay.hub.membersOf("user:"+testOwner))
+}
+
+// alwaysUser is the seam that lets the room-membership test above avoid minting a token: the
+// verifier is an interface precisely so a test can inject a clock or a fixed principal.
+type alwaysUser struct{}
+
+func (alwaysUser) Verify(context.Context, string) (auth.Principal, error) {
+	return auth.Principal{Kind: tokens.KindUser, ID: testOwner}, nil
+}

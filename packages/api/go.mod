@@ -17,9 +17,21 @@ module github.com/AlayaCapybara/gear-cadre/packages/api
 // two direct dependencies below are the driver and the migration runner, and internal/db explains why
 // `database/sql` through pgx's stdlib shim was chosen over `pgxpool` (goose needs a *sql.DB,
 // and two pools against one database is worse than one).
+//
+// The third direct dependency is the Go relay's WebSocket implementation
+// (`github.com/coder/websocket`, the maintained continuation of `nhooyr.io/websocket`). Taken
+// rather than hand-rolled for the reason internal/auth gives for *not* hand-rolling in the one
+// place it does: RFC 6455 framing, masking, fragment reassembly, the close handshake and the
+// permessage-deflate negotiation are a protocol, not a parser, and a bug in any of them is
+// reachable by an unauthenticated peer. It has **no dependencies of its own** -- the `require`
+// block below grew by exactly one line -- and it is the only third-party code on the relay's
+// connection path. `gorilla/websocket` is the alternative; this one was chosen for the
+// context-aware API (a handshake deadline is a context, not a SetReadDeadline dance) and for
+// `SetReadLimit`, which enforces the protocol's 1 MiB ceiling and answers close 1009 itself.
 go 1.25.7
 
 require (
+	github.com/coder/websocket v1.8.15
 	github.com/jackc/pgx/v5 v5.10.0
 	github.com/pressly/goose/v3 v3.27.3
 )
