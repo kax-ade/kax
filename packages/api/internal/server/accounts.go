@@ -1,0 +1,321 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/accounts"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/challenge"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
+)
+
+/*
+The account routes: registration, login, refresh, logout, devices and challenge/verify.
+
+This file is the ungated half -- the reads and the token mints -- and accounts_writes.go is the
+six that write. The split is the same one recovery.go and recovery_writes.go make, and the same
+rule decides which side a route lands on: **a route that writes an identity table is gated by
+the writer generation and answers 501 until the bump; a route that only reads or mints is
+served unconditionally.**
+
+# Which routes are gated, and why challenge/verify is not
+
+	POST   /auth/register        gated -- INSERT public."User"
+	POST   /auth/login           gated -- INSERT public."RefreshToken"
+	POST   /auth/refresh         gated -- UPDATE + INSERT public."RefreshToken"
+	POST   /auth/logout          gated -- UPDATE public."RefreshToken"
+	POST   /auth/devices         gated -- INSERT public."Device"
+	DELETE /auth/devices/{id}    gated -- UPDATE public."Device"."revokedAt"
+	GET    /auth/devices         served -- one SELECT
+	POST   /auth/challenge       served -- in-process state only
+	POST   /auth/verify          served -- two SELECTs and a mint
+
+`POST /auth/login` is a *write* and it is worth saying why, because it reads like a read: it
+issues a refresh token, and a refresh token is a row. That is the whole reason the cutover was
+not survivable before this slice -- every login performs `createRefreshToken`, which the fence
+refuses to the relay the moment the generation moves.
+
+The last two being ungated is a decision, not an oversight. See internal/challenge for the
+argument: a table-backed challenge store would make `POST /auth/challenge` a write, and a
+gated `/auth/challenge` answers 501 before the bump -- so the deploy intended to make the flip
+survivable would itself break device and machine authentication.
+
+# The `aze` claim
+
+Every token minted here carries the principal's current authorization epoch (§4.3), read from
+`authorization_epoch`. The relay's `EpochFloor` rejects a token whose `aze` is below the floor
+**and rejects one with no `aze` at all** once a floor exists -- so omitting the claim is not a
+smaller version of stamping it, it is a token that stops working the first time anything is
+revoked for that principal.
+
+On the gated routes the epoch is read on the write transaction (§4.2's "all claims plus `aze`
+in a single transaction"); on `POST /auth/verify` there is no write transaction, so it is read
+through the same LifecycleFloor the verifier uses.
+
+# What is not served here
+
+`POST /auth/device/start`, `/poll`, `/approve`, `GET /auth/verify?token=` (email confirmation)
+and the relay's boot-time `bootstrapAdmin` are still the relay's, and two of them write the
+fenced tables. `deploy/sql/cadre-api-writer-role.sql` carries the list an operator has to read
+before performing the bump; it is not repeated here in full because that file is the one that
+gets read at 3am.
+*/
+
+// AccountRoutes is what the account surface needs. Nil in Config leaves the group unmounted.
+type AccountRoutes struct {
+	// Verifier authenticates the caller on the three device routes. The other six are
+	// unauthenticated by design -- they are how a caller gets a token in the first place.
+	Verifier *auth.Verifier
+	// Identity reads devices, and resolves a machine's public key on `POST /auth/verify`.
+	Identity *identity.Repository
+	// Issuer mints the access tokens `POST /auth/login` and `POST /auth/verify` return.
+	Issuer *tokens.Issuer
+	// Epoch reads §4.3's authorization epoch for the ungated mint. The gated routes read it on
+	// their own write transaction instead, through Lifecycle.
+	Epoch *auth.LifecycleFloor
+	// Lifecycle is the same table Epoch reads, reachable for a read on a write transaction.
+	// Two handles rather than one because the *connection* is what differs and it is the whole
+	// point: §4.2 requires the epoch a token carries to be read in the same transaction as the
+	// write that token accompanies.
+	Lifecycle *lifecycle.Store
+	// Challenges is the in-process pending-challenge store. See internal/challenge.
+	Challenges *challenge.Store
+	// Writes serves the six mutating routes, gated by the writer generation.
+	//
+	// **Nil is the correct value until the cutover**, and is what a deployment that has not set
+	// CADRE_API_IDENTITY_WRITER_GENERATION gets: those six are then registered and answer 501
+	// unconditionally. Non-nil does not mean "this service writes" either -- it means "this
+	// service will write once the generation row says so".
+	Writes *accounts.Writer
+	// RefreshTokenTTL is how long an issued refresh token lasts.
+	RefreshTokenTTL time.Duration
+	// RequireEmailVerification mirrors the relay's flag. True withdraws `POST /auth/register`
+	// (this service cannot send verification mail) and turns on login's 403 for an unverified
+	// address. See internal/config.
+	RequireEmailVerification bool
+}
+
+// registerAccounts mounts the group.
+func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
+	if routes.Verifier == nil || routes.Identity == nil || routes.Issuer == nil ||
+		routes.Epoch == nil || routes.Lifecycle == nil || routes.Challenges == nil {
+		// A programming error at wire-up, not a configuration one: a partially built
+		// AccountRoutes produces a mux that starts, serves health, and nil-derefs on the first
+		// login.
+		panic("server.New: Config.Accounts needs a Verifier, an Identity repository, an Issuer, " +
+			"an Epoch reader, a Lifecycle store and a Challenges store")
+	}
+	handlers := &accountHandlers{routes: routes}
+
+	// Unauthenticated. These are how a caller obtains a token, so a token cannot be the price
+	// of reaching them.
+	mux.HandleFunc("POST /auth/challenge", handlers.challenge)
+	mux.HandleFunc("POST /auth/verify", handlers.verify)
+
+	// Authenticated reads.
+	mux.Handle("GET /auth/devices", routes.Verifier.RequireUser(http.HandlerFunc(handlers.listDevices)))
+
+	registerAccountWrites(mux, routes)
+}
+
+type accountHandlers struct {
+	routes *AccountRoutes
+}
+
+// --- response bodies -------------------------------------------------------------------------
+//
+// Shaped to match the relay's byte for byte (`packages/protocol/src/relay.ts`), because §3.2
+// puts both services behind one origin specifically so that moving a route needs no client
+// change.
+
+// deviceInfoResponse is `toDeviceInfo`.
+//
+// The timestamps are RFC 3339 with a `Z`, which is what `new Date(...).toISOString()` produces.
+// `RevokedAt` is a pointer with no `omitempty`: the relay sends `revokedAt: null` for a live
+// device and a client should not have to tell absent from null.
+type deviceInfoResponse struct {
+	DeviceID   string  `json:"deviceId"`
+	PublicKey  string  `json:"publicKey"`
+	Kind       string  `json:"kind"`
+	Name       string  `json:"name"`
+	CreatedAt  string  `json:"createdAt"`
+	LastSeenAt string  `json:"lastSeenAt"`
+	RevokedAt  *string `json:"revokedAt"`
+}
+
+func toDeviceInfo(device identity.Device) deviceInfoResponse {
+	body := deviceInfoResponse{
+		DeviceID:   device.ID,
+		PublicKey:  device.PublicKey,
+		Kind:       device.Kind,
+		Name:       device.Name,
+		CreatedAt:  isoTimestamp(device.CreatedAt),
+		LastSeenAt: isoTimestamp(device.LastSeenAt),
+	}
+	if device.RevokedAt.Valid {
+		revokedAt := isoTimestamp(device.RevokedAt.Time)
+		body.RevokedAt = &revokedAt
+	}
+	return body
+}
+
+// isoTimestamp formats a `timestamp(3) without time zone` the way JavaScript does.
+//
+// Prisma's `DateTime` has no zone and the relay writes UTC, so pgx scans these with a zero
+// offset and the value must be *labelled* UTC rather than converted -- `time.UTC` on a zero-
+// offset instant is a relabelling and leaves the wall clock alone, which is the intent.
+// Millisecond precision, again matching `toISOString()`: the column stores three fractional
+// digits, and printing six would be a field a client's parser has never seen before.
+func isoTimestamp(at time.Time) string {
+	return at.UTC().Format("2006-01-02T15:04:05.000Z")
+}
+
+// --- handlers ---------------------------------------------------------------------------------
+
+type challengeRequest struct {
+	PublicKey string `json:"publicKey"`
+}
+
+// challenge reproduces `POST /auth/challenge` (app.ts:722): a nonce to sign.
+//
+// The public key is stored unvalidated, matching `createChallenge` -- see internal/challenge
+// for why validating it here would make the route an oracle for key well-formedness.
+//
+// The one answer the relay cannot give is 503, and it appears here because this store is
+// bounded where the relay's map is not: a full pending map is a transient condition an
+// unauthenticated flood can produce, and "try again" is the true thing to say about it.
+func (h *accountHandlers) challenge(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody[challengeRequest](r)
+	if parseErr != nil || body.PublicKey == "" {
+		writeBadRequest(w)
+		return
+	}
+	issued, err := h.routes.Challenges.Create(body.PublicKey)
+	if errors.Is(err, challenge.ErrTooManyPending) {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "service unavailable"})
+		return
+	}
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, issued)
+}
+
+type verifyRequest struct {
+	ChallengeID string `json:"challengeId"`
+	Signature   string `json:"signature"`
+}
+
+type principalResponse struct {
+	Kind string `json:"kind"`
+	ID   string `json:"id"`
+}
+
+type verifyResponse struct {
+	Token     string            `json:"token"`
+	Principal principalResponse `json:"principal"`
+}
+
+// verify reproduces `POST /auth/verify` (app.ts:731).
+//
+//	parse (400) -> consume the challenge (401) -> a live device's user, else a machine, else 401
+//
+// The order of the two lookups is the relay's and matters: a public key is looked up as a
+// *device* first, and only then as a machine. Nothing enforces that the two spaces are
+// disjoint, so reversing them would change which principal a key that exists in both
+// authenticates as.
+//
+// `AuthVerifyRequest` is `z.object({ challengeId: z.string(), signature: z.string() })` --
+// note `.string()` without `.min(1)`, unlike every other schema here, so an empty string is a
+// *valid* body and is refused by the challenge lookup rather than by the parse. Reproduced
+// exactly: making it stricter would answer 400 where the relay answers 401.
+func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody[verifyRequest](r)
+	if parseErr != nil {
+		writeBadRequest(w)
+		return
+	}
+	publicKey, ok := h.routes.Challenges.Consume(body.ChallengeID, body.Signature)
+	if !ok {
+		writeUnauthorized(w)
+		return
+	}
+
+	// `findUserByPublicKey`: a device with that key that is not revoked, and then its user.
+	// `Device_publicKey_key` is unique, so "find the row, then check revocation" is the same
+	// query as the relay's `findFirst({ publicKey, revokedAt: null })`.
+	device, err := h.routes.Identity.DeviceByPublicKey(r.Context(), publicKey)
+	switch {
+	case err == nil && !device.Revoked():
+		h.mintAndWrite(w, r, tokens.KindUser, device.UserID)
+		return
+	case err != nil && !errors.Is(err, identity.ErrNotFound):
+		writeInternalError(w)
+		return
+	}
+
+	machineID, err := h.routes.Identity.MachineIDByPublicKey(r.Context(), publicKey)
+	switch {
+	case err == nil:
+		h.mintAndWrite(w, r, tokens.KindMachine, machineID)
+	case errors.Is(err, identity.ErrNotFound):
+		// A key that is neither a live device's nor a machine's. The signature was valid, which
+		// is exactly the fact that must not be distinguishable from an invalid one: both are
+		// 401, so a caller cannot use this route to test whether a key is enrolled.
+		writeUnauthorized(w)
+	default:
+		writeInternalError(w)
+	}
+}
+
+// mintAndWrite stamps the epoch and answers with the token.
+func (h *accountHandlers) mintAndWrite(w http.ResponseWriter, r *http.Request, kind tokens.Kind, id string) {
+	epoch, err := h.routes.Epoch.FloorFor(r.Context(), kind, id)
+	if err != nil {
+		// Fails closed. A token minted without the epoch is a token the relay accepts *until*
+		// something is revoked for this principal and then rejects forever, so a floor that
+		// cannot be read is a reason not to mint rather than a reason to mint without it.
+		writeInternalError(w)
+		return
+	}
+	token, err := h.routes.Issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id, Aze: &epoch})
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	writeJSON(w, http.StatusOK, verifyResponse{
+		Token:     token,
+		Principal: principalResponse{Kind: string(kind), ID: id},
+	})
+}
+
+// listDevices reproduces `GET /auth/devices` (app.ts:626): the caller's devices, revoked ones
+// included.
+//
+// Unfiltered, matching `store.listDevices`. This is a device *management* view -- a user
+// revoking a laptop needs to see that it is revoked -- and filtering would make the revocation
+// they just performed look like the device disappearing.
+//
+// Ungated: one SELECT. It is served before the cutover as well as after, which is the same
+// posture the recovery read routes already have.
+func (h *accountHandlers) listDevices(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+
+	devices, err := h.routes.Identity.DevicesByUser(r.Context(), principal.ID)
+	if err != nil {
+		writeInternalError(w)
+		return
+	}
+	// Never nil: a user with no devices gets `[]`, which is what `.map()` over an empty array
+	// produces, rather than the `null` a nil slice would marshal to.
+	body := make([]deviceInfoResponse, 0, len(devices))
+	for _, device := range devices {
+		body = append(body, toDeviceInfo(device))
+	}
+	writeJSON(w, http.StatusOK, body)
+}

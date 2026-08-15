@@ -60,6 +60,11 @@ type Config struct {
 	// entirely rather than mounted-and-failing: a deployment with no database should 404 those
 	// paths, not answer 500 to every one of them. See recovery.go.
 	Recovery *RecoveryRoutes
+	// Accounts mounts the account surface of §10.1: registration, login, refresh, logout,
+	// devices and challenge/verify. Nil leaves them unmounted entirely, for the same reason
+	// Recovery does -- a deployment with no database should 404 those paths rather than answer
+	// 500 to each. See accounts.go.
+	Accounts *AccountRoutes
 }
 
 // DefaultJWKSMaxAge matches the relay's DEFAULT_JWKS_CACHE_MAX_AGE_MS (300s), so the
@@ -104,6 +109,9 @@ func New(config Config) http.Handler {
 	}))
 	if config.Recovery != nil {
 		registerRecovery(mux, config.Recovery)
+	}
+	if config.Accounts != nil {
+		registerAccounts(mux, config.Accounts)
 	}
 	return mux
 }

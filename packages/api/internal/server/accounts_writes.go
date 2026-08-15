@@ -1,0 +1,631 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/mail"
+	"strings"
+	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/accounts"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/password"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
+)
+
+/*
+The six mutating account routes, each gated by the writer generation.
+
+Everything recovery_writes.go's preamble says about the shape applies here unchanged and is not
+repeated: why a refusal is 501 and byte-identical to an unserved route, why nothing observable
+happens before the gate, and where `encoding/json` is looser than zod. What follows is what is
+different about *these* six.
+
+# 1. Three of them are unauthenticated, and that changes where the work goes
+
+`/auth/register`, `/auth/login`, `/auth/refresh` and `/auth/logout` have no bearer token -- they
+are how a caller gets one. The recovery writes could put authentication in front of the gate
+("an anonymous caller must not be able to buy a transaction"); these cannot.
+
+So the protection is elsewhere and is stated rather than assumed:
+
+  - The **body is bounded** (maxWriteBody) before anything else, as it is for the recovery
+    writes.
+  - **argon2 is bounded by count, not by rate** (password.MaxConcurrentHashes). One hash holds
+    19 MiB; `net/http` has no concurrency limit; the relay's own limiter does not sit in front
+    of this service. A semaphore is what makes the worst case a number.
+  - **Hashing happens inside the gated callback**, after the 409. Before the bump, a register
+    flood costs one refused transaction each and no argon2 at all.
+
+That last point is a deliberate departure from recovery_writes.go's "parse first, report last":
+the *parse* still happens first, but the expensive work does not.
+
+# 2. What a caller can learn from a refusal is still nothing
+
+Same property, same reason, and it is worth re-checking here because these routes have richer
+outcomes: a pre-flip `POST /auth/login` with a correct password and one with a wrong password
+are both 501, because the password is never compared -- Writer.Do refuses before the callback
+runs. The same holds for a duplicate email on register and for a valid refresh token.
+
+# 3. `POST /auth/refresh` does not reproduce the relay's rotation defect
+
+Issue #93: `app.ts` discards `revokeRefreshToken`'s return value, and `store-prisma.ts` returns
+`null` for a row that was already revoked -- so rotation is not single-use and a stolen refresh
+token can be redeemed twice. Here the return value is the decision; see refresh.
+
+# 4. `POST /auth/register` is withdrawn when the deployment requires email verification
+
+Not "served differently" -- withdrawn, answering the same 501 as any route this service does not
+serve. `cadre-api` has no `EmailVerification` write and no mail transport, so the alternatives
+were to create verified accounts in a deployment that requires verification (a security
+regression introduced by a routing change) or to create unverifiable ones (an account nobody can
+ever log into). Refusing is the only answer that is true.
+*/
+
+// The relay's error bodies, byte for byte.
+
+// writeUnauthorized is `sendUnauthorized` (app-helpers.ts).
+//
+// A second copy of the body internal/auth's middleware writes, and the duplication is
+// deliberate: that one is the *gate's* answer to a bad credential and this one is a *route's*
+// answer to a bad password or a spent refresh token. They are the same bytes today because a
+// client must not be able to tell them apart, and stating that as one shared helper across a
+// package boundary would export a function whose only caller is a body-writer.
+//
+// No `WWW-Authenticate`, for the reason the middleware's copy gives: these are XHR routes and
+// the header makes a browser raise a native credential dialog over a failed API call.
+func writeUnauthorized(w http.ResponseWriter) {
+	writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "unauthorized"})
+}
+
+func writeEmailAlreadyRegistered(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]string{"error": "email already registered"})
+}
+
+func writeEmailNotVerified(w http.ResponseWriter) {
+	writeJSON(w, http.StatusForbidden, map[string]string{"error": "email not verified"})
+}
+
+func writeDeviceKeyInUse(w http.ResponseWriter) {
+	writeJSON(w, http.StatusConflict, map[string]string{"error": "device key in use"})
+}
+
+// The route-level outcomes, as sentinels the write callback returns.
+//
+// Sentinels rather than each handler writing its response inline, for recovery_writes.go's
+// reason: the response must not be written until the transaction has been rolled back or
+// committed. `errRouteBadRequest` and `errRouteForbidden` are shared with that file.
+var (
+	errRouteUnauthorized  = errors.New("unauthorized")
+	errRouteEmailTaken    = errors.New("email already registered")
+	errRouteDeviceKeyUsed = errors.New("device key in use")
+)
+
+type accountWriteHandlers struct {
+	routes *AccountRoutes
+}
+
+// registerAccountWrites mounts the six mutating routes, or refuses them.
+//
+// Registered either way, never left out, for the reason registerRecoveryWrites gives: 404 is a
+// meaningful answer on some of these paths and 501 cannot be misread as one.
+//
+// Unlike the recovery writes, the four unauthenticated ones are registered *without* a guard on
+// both branches -- there is no token to check, so there is nothing to make identical. The two
+// device routes are behind RequireUser on both branches, which is what keeps an anonymous
+// `POST /auth/devices` answering 401 whether or not a writer is configured.
+func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
+	handlers := &accountWriteHandlers{routes: routes}
+	guarded := func(pattern string, handler http.HandlerFunc) {
+		mux.Handle(pattern, routes.Verifier.RequireUser(handler))
+	}
+
+	if routes.Writes == nil {
+		for _, pattern := range unauthenticatedWritePatterns {
+			mux.HandleFunc(pattern, notServedHere)
+		}
+		for _, pattern := range authenticatedWritePatterns {
+			guarded(pattern, notServedHere)
+		}
+		return
+	}
+
+	// `POST /auth/register` is withdrawn in a verifying deployment even when a writer *is*
+	// configured -- and answers the identical 501, so a caller cannot tell "this deployment
+	// requires email verification" from "the cutover has not happened".
+	if routes.RequireEmailVerification {
+		mux.HandleFunc("POST /auth/register", notServedHere)
+	} else {
+		mux.HandleFunc("POST /auth/register", handlers.register)
+	}
+	mux.HandleFunc("POST /auth/login", handlers.login)
+	mux.HandleFunc("POST /auth/refresh", handlers.refresh)
+	mux.HandleFunc("POST /auth/logout", handlers.logout)
+	guarded("POST /auth/devices", handlers.registerDevice)
+	guarded("DELETE /auth/devices/{id}", handlers.revokeDevice)
+}
+
+// The write routes, split by whether they authenticate, in one place so the served and the
+// refused registrations cannot disagree about which paths exist.
+var (
+	unauthenticatedWritePatterns = []string{
+		"POST /auth/register",
+		"POST /auth/login",
+		"POST /auth/refresh",
+		"POST /auth/logout",
+	}
+	authenticatedWritePatterns = []string{
+		"POST /auth/devices",
+		"DELETE /auth/devices/{id}",
+	}
+)
+
+// --- request bodies -------------------------------------------------------------------------
+//
+// Transcribed from packages/protocol/src/relay.ts.
+
+type registerRequest struct {
+	Email       string `json:"email"`
+	Password    string `json:"password"`
+	DisplayName string `json:"displayName"`
+}
+
+// valid is `RegisterRequest`: `z.string().email()`, `z.string().min(8)`, `z.string().min(1)`.
+func (r registerRequest) valid() bool {
+	return validEmail(r.Email) && len(r.Password) >= 8 && r.DisplayName != ""
+}
+
+type loginRequest struct {
+	Email    string `json:"email"`
+	Password string `json:"password"`
+}
+
+// valid is `LoginRequest`: an email, and a password of at least one character. The asymmetry
+// with register's `min(8)` is the relay's and is right: a login must accept every password that
+// was ever accepted at registration, including under an older policy.
+func (r loginRequest) valid() bool {
+	return validEmail(r.Email) && r.Password != ""
+}
+
+type refreshTokenRequest struct {
+	RefreshToken string `json:"refreshToken"`
+}
+
+// valid is `RefreshRequest` and `LogoutRequest`, which are the same schema.
+func (r refreshTokenRequest) valid() bool { return r.RefreshToken != "" }
+
+type deviceRegisterRequest struct {
+	PublicKey string `json:"publicKey"`
+	Kind      string `json:"kind"`
+	Name      string `json:"name"`
+}
+
+// valid is `DeviceRegisterRequest`, including that `kind` is the closed enum
+// `["cli","desktop","web"]` -- the column is a bare `text` with no CHECK, so this validation is
+// the only thing keeping an invented kind out of the table.
+func (r deviceRegisterRequest) valid() bool {
+	switch r.Kind {
+	case "cli", "desktop", "web":
+	default:
+		return false
+	}
+	return r.PublicKey != "" && r.Name != ""
+}
+
+// validEmail is `z.string().email()`, approximately, and the approximation is deliberate.
+//
+// zod's email regex and `net/mail`'s RFC 5322 parser do not accept exactly the same set, and
+// nothing can make them: closing the gap means transcribing zod's regex and keeping it
+// transcribed. What matters is the direction of each divergence, so the two extra conditions
+// below remove the ones that matter:
+//
+//   - `net/mail` accepts a display name (`Ada <a@b.co>`) and a quoted local part with spaces;
+//     both are refused here, because an address the relay would reject must not become a
+//     `User.email` -- that column is the login key and is uniquely indexed.
+//   - `net/mail` accepts an address with no dot in the domain (`a@localhost`), which zod also
+//     accepts, so that one is left alone.
+//
+// The residual is a small set of exotic addresses one service accepts and the other does not.
+// That is a registration that fails on one route rather than a security property, and it is
+// recorded rather than closed for the reason recovery_writes.go gives about imitating zod.
+func validEmail(address string) bool {
+	if address == "" || strings.ContainsAny(address, " \t\r\n\"<>,") {
+		return false
+	}
+	parsed, err := mail.ParseAddress(address)
+	return err == nil && parsed.Address == address
+}
+
+// --- handlers ---------------------------------------------------------------------------------
+
+type registerResponse struct {
+	UserID                    string `json:"userId"`
+	EmailVerificationRequired bool   `json:"emailVerificationRequired"`
+}
+
+// register reproduces `POST /auth/register` (app.ts:386).
+//
+//	parse (400) -> the email is free (409) -> hash -> insert -> {userId, emailVerificationRequired:false}
+//
+// Only ever reached in a deployment that does not require email verification -- the verifying
+// case is unmounted, see registerAccountWrites -- so `emailVerifiedAt` is always stamped and the
+// response's flag is always false. That is the relay's `requireEmailVerification ? undefined :
+// now` with the branch this service can serve.
+//
+// The hash is computed **inside** the callback and after the 409, which is both the relay's
+// order and the one that keeps a pre-flip register flood from costing 19 MiB a request.
+//
+// The 409 is decided twice: by the read, and by `User_email_key` if a concurrent registration
+// commits between the read and the insert. The relay has that race and answers 500 for the
+// loser; accounts.CreateUser maps the unique violation onto ErrEmailTaken so both answer 409.
+func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody[registerRequest](r)
+
+	var userID string
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		taken, err := session.EmailRegistered(ctx, body.Email)
+		if err != nil {
+			return err
+		}
+		if taken {
+			return errRouteEmailTaken
+		}
+		hash, err := password.Hash(ctx, body.Password)
+		if err != nil {
+			return err
+		}
+		userID, err = session.CreateUser(ctx, accounts.NewUser{
+			Email:           body.Email,
+			PasswordHash:    hash,
+			DisplayName:     body.DisplayName,
+			EmailVerifiedAt: time.Now(),
+		})
+		if errors.Is(err, accounts.ErrEmailTaken) {
+			return errRouteEmailTaken
+		}
+		return err
+	}, func() {
+		writeJSON(w, http.StatusOK, registerResponse{UserID: userID, EmailVerificationRequired: false})
+	})
+}
+
+type loginResponse struct {
+	Token        string `json:"token"`
+	RefreshToken string `json:"refreshToken"`
+	UserID       string `json:"userId"`
+	DisplayName  string `json:"displayName"`
+}
+
+// login reproduces `POST /auth/login` (app.ts:424).
+//
+//	parse (400) -> user + password (401) -> verified (403) -> issue a refresh token -> mint
+//
+// # The 401 is one answer to three questions
+//
+// No such email, an account with no password at all, and a wrong password are a single
+// `sendUnauthorized`, exactly as the relay's one-line condition makes them. Splitting them would
+// turn this route into an account-existence oracle.
+//
+// What is **not** equalised is the *time* they take: a wrong password runs argon2 and a missing
+// account does not, so the two are distinguishable by timing. The relay has the same difference
+// and the same shape of condition. Closing it means hashing against a decoy for every unknown
+// address, which is 19 MiB and 40 ms of work an anonymous caller can request by naming an
+// account that does not exist -- i.e. paying for the enumeration defence with the amplification
+// the concurrency bound exists to prevent. Recorded, not closed.
+func (h *accountWriteHandlers) login(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody[loginRequest](r)
+
+	var response loginResponse
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		user, err := session.UserForLogin(ctx, body.Email)
+		if errors.Is(err, accounts.ErrNotFound) {
+			return errRouteUnauthorized
+		}
+		if err != nil {
+			return err
+		}
+		if !user.PasswordHash.Valid || !password.Verify(ctx, user.PasswordHash.String, body.Password) {
+			return errRouteUnauthorized
+		}
+		if h.routes.RequireEmailVerification && !user.EmailVerifiedAt.Valid {
+			return errRouteForbidden
+		}
+
+		refreshToken, err := newBearerToken()
+		if err != nil {
+			return err
+		}
+		if err := session.CreateRefreshToken(ctx, accounts.NewRefreshToken{
+			TokenHash: hashBearerToken(refreshToken),
+			UserID:    user.ID,
+			ExpiresAt: time.Now().Add(h.routes.RefreshTokenTTL),
+		}); err != nil {
+			return err
+		}
+		// No `deviceId`: the relay's login does not bind one either -- it has no device to bind
+		// to, since a password login carries no key. Device binding arrives through
+		// `/auth/device/poll`, which is still the relay's.
+		token, err := h.mint(ctx, session, user.ID)
+		if err != nil {
+			return err
+		}
+		response = loginResponse{
+			Token: token, RefreshToken: refreshToken,
+			UserID: user.ID, DisplayName: user.DisplayName,
+		}
+		return nil
+	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+type refreshResponse struct {
+	Token        string `json:"token"`
+	RefreshToken string `json:"refreshToken"`
+}
+
+// refresh reproduces `POST /auth/refresh` (app.ts:455) **with issue #93 fixed**.
+//
+//	parse (400) -> the token is live (401) -> revoke it, once (401 on reuse) -> issue a
+//	successor -> mint
+//
+// # The fix, and what it changes
+//
+// The relay's version calls `revokeRefreshToken` and ignores the result. `store-prisma.ts`
+// deliberately returns `null` when the row was already revoked, so the information needed to
+// refuse a replay is computed and discarded: a stolen refresh token that is redeemed twice gets
+// two successors, and the legitimate holder never learns their session was cloned.
+//
+// Here the revocation is the *authorization*: `RevokeRefreshTokenOnce` reports whether this call
+// is what revoked the row, and `false` -- meaning somebody else revoked it first -- is a 401.
+// Together with the `FOR UPDATE` in RefreshTokenByHash that makes rotation single-use under
+// concurrency as well as sequentially.
+//
+// # What is deliberately not done, and is still open
+//
+// A detected reuse does **not** revoke the token's family. Revoking every token descended from
+// one login is what OAuth's rotation guidance recommends on replay, and it is also a way for
+// anyone holding one stale token to log a user out of every session -- and it needs a `family`
+// column the schema does not have. So this refuses the request and leaves the rest alone. That
+// question is open; see issue #93.
+//
+// The device binding is carried across (`existing.deviceId`), matching the relay: a rotated
+// token stays bound to the device the original was issued for.
+func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody[refreshTokenRequest](r)
+
+	var response refreshResponse
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		presentedHash := hashBearerToken(body.RefreshToken)
+		existing, err := session.RefreshTokenByHash(ctx, presentedHash)
+		if errors.Is(err, accounts.ErrNotFound) {
+			return errRouteUnauthorized
+		}
+		if err != nil {
+			return err
+		}
+		now := time.Now()
+		if existing.RevokedAt.Valid || !existing.ExpiresAt.After(now) {
+			// `expiresAt <= now` is expired, matching the relay's condition exactly.
+			return errRouteUnauthorized
+		}
+
+		revoked, err := session.RevokeRefreshTokenOnce(ctx, presentedHash, now)
+		if err != nil {
+			return err
+		}
+		if !revoked {
+			// Issue #93. Unreachable through the read above *within* this transaction, because
+			// the row is locked -- so reaching it means a concurrent redemption committed first,
+			// which is precisely the replay this checks for. The relay drops this fact.
+			return errRouteUnauthorized
+		}
+
+		successor, err := newBearerToken()
+		if err != nil {
+			return err
+		}
+		if err := session.CreateRefreshToken(ctx, accounts.NewRefreshToken{
+			TokenHash: hashBearerToken(successor),
+			UserID:    existing.UserID,
+			DeviceID:  existing.DeviceID,
+			ExpiresAt: now.Add(h.routes.RefreshTokenTTL),
+		}); err != nil {
+			return err
+		}
+		token, err := h.mint(ctx, session, existing.UserID)
+		if err != nil {
+			return err
+		}
+		response = refreshResponse{Token: token, RefreshToken: successor}
+		return nil
+	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// logout reproduces `POST /auth/logout` (app.ts:483): revoke and answer `{ok:true}`.
+//
+// The revocation's result is ignored **here**, and that is the relay's behaviour and the right
+// one for this route: logging out a token that was already revoked, or that never existed, is
+// not an error a client should handle, and reporting one would tell an unauthenticated caller
+// whether a token string is live. That is the opposite of refresh, where the same return value
+// is the whole authorization -- the difference is that logout grants nothing.
+func (h *accountWriteHandlers) logout(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody[refreshTokenRequest](r)
+
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		_, err := session.RevokeRefreshTokenOnce(ctx, hashBearerToken(body.RefreshToken), time.Now())
+		return err
+	}, func() { writeOK(w) })
+}
+
+// registerDevice reproduces `POST /auth/devices` (app.ts:601).
+//
+//	auth (401) -> parse (400) -> an existing live device with that key?
+//	  yes, and it is the caller's -> 200 with it, no write
+//	  yes, and it is somebody else's -> 409
+//	  no -> insert and 200
+//
+// The idempotent branch is the interesting one: re-registering a key the caller already holds is
+// a 200 with the existing device and **no write at all**, which is what makes a client's retry
+// safe.
+//
+// A collision with a *revoked* device's key answers 409 rather than the relay's 500. See
+// accounts.ErrPublicKeyInUse for why that divergence is deliberate; it is the same status the
+// live-device collision already produces.
+func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	body, parseErr := decodeBody[deviceRegisterRequest](r)
+
+	var response deviceInfoResponse
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		existing, err := session.LiveDeviceByPublicKey(ctx, body.PublicKey)
+		switch {
+		case err == nil && existing.UserID != principal.ID:
+			return errRouteDeviceKeyUsed
+		case err == nil:
+			response = toDeviceInfo(existing)
+			return nil
+		case !errors.Is(err, accounts.ErrNotFound):
+			return err
+		}
+
+		device, err := session.CreateDevice(ctx, accounts.NewDevice{
+			UserID: principal.ID, PublicKey: body.PublicKey, Kind: body.Kind, Name: body.Name,
+		})
+		if errors.Is(err, accounts.ErrPublicKeyInUse) {
+			return errRouteDeviceKeyUsed
+		}
+		if err != nil {
+			return err
+		}
+		response = toDeviceInfo(device)
+		return nil
+	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// revokeDevice reproduces `DELETE /auth/devices/:id` (app.ts:638).
+//
+//	auth (401) -> the device is the caller's (401) -> stamp revokedAt -> {ok:true}
+//
+// **401, not 404 or 403**, for a device that does not exist or belongs to somebody else. That is
+// the relay's answer -- it lists the caller's devices and looks for the id -- and it is
+// reproduced because the two cases must stay indistinguishable: a 404 for one and a 401 for the
+// other would let a caller enumerate device ids.
+//
+// A 401 from a *handler* rather than from the middleware is odd enough to be worth naming: the
+// caller's credential was fine, and the status is the relay's choice of a non-committal refusal.
+func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	deviceID := r.PathValue("id")
+
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if err := session.OwnDevice(ctx, deviceID, principal.ID); errors.Is(err, accounts.ErrNotFound) {
+			return errRouteUnauthorized
+		} else if err != nil {
+			return err
+		}
+		return session.RevokeDevice(ctx, deviceID, time.Now())
+	}, func() { writeOK(w) })
+}
+
+// --- the gate and the response mapping --------------------------------------------------------
+
+// mint issues an access token stamped with the principal's epoch, read on the write transaction.
+//
+// One helper rather than two call sites, so `/auth/login` and `/auth/refresh` cannot drift on
+// whether they stamp `aze` at all -- an unstamped token is one the relay drops the moment
+// anything is revoked for that user.
+func (h *accountWriteHandlers) mint(ctx context.Context, session *accounts.Session, userID string) (string, error) {
+	epoch, err := session.CurrentEpoch(ctx, h.routes.Lifecycle,
+		lifecycle.Subject{Kind: lifecycle.KindUser, ID: userID})
+	if err != nil {
+		return "", err
+	}
+	return h.routes.Issuer.IssueAccessToken(tokens.Principal{
+		Kind: tokens.KindUser, ID: userID, Aze: &epoch,
+	})
+}
+
+// write runs one gated write and maps its outcome to the relay's status code.
+//
+// `onSuccess` is called **after the transaction has committed**, which is what makes "the client
+// was told 200" and "the row is durable" the same statement. A handler that wrote its body from
+// inside the callback would have answered before a failing commit could be observed -- and for
+// `/auth/login` that means a client holding a refresh token that was rolled back.
+//
+// The refusal branch answers notServedHere, the *same function* an unconfigured deployment's
+// routes are registered with, so the two cannot drift into distinguishable responses.
+func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
+	fn func(context.Context, *accounts.Session) error, onSuccess func()) {
+	err := h.routes.Writes.Do(r.Context(), fn)
+
+	switch {
+	case err == nil:
+		onSuccess()
+	case errors.Is(err, accounts.ErrNotWriter):
+		// Not a client error and not a server fault: the generation row does not name this
+		// service. Answered exactly as "this service does not serve writes here".
+		notServedHere(w, r)
+	case errors.Is(err, errRouteBadRequest):
+		writeBadRequest(w)
+	case errors.Is(err, errRouteUnauthorized):
+		writeUnauthorized(w)
+	case errors.Is(err, errRouteForbidden):
+		writeEmailNotVerified(w)
+	case errors.Is(err, errRouteEmailTaken):
+		writeEmailAlreadyRegistered(w)
+	case errors.Is(err, errRouteDeviceKeyUsed):
+		writeDeviceKeyInUse(w)
+	default:
+		// A driver error, a failed commit, a missing generation row, an entropy failure. Fixed
+		// string with no detail: a driver error quotes the statement and sometimes the
+		// connection string.
+		writeInternalError(w)
+	}
+}
+
+// --- credentials --------------------------------------------------------------------------------
+
+// newBearerToken mints a refresh token: 32 bytes of `crypto/rand`, base64url.
+//
+// `randomBytes(32).toString("base64url")` in the relay, matched exactly -- both the length and
+// the encoding, because a token minted by one service is presented to whichever service is
+// serving `/auth/refresh` when the client next rotates, and the hash it is looked up by is
+// computed over the *string*.
+func newBearerToken() (string, error) {
+	raw := make([]byte, 32)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("server: cannot read a refresh token: %w", err)
+	}
+	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// hashBearerToken is the relay's `createHash("sha256").update(rawToken).digest("base64url")`.
+//
+// This is the lookup key for `RefreshToken.tokenHash`, so it is not a formatting choice: a
+// different encoding here means every token issued before the cutover stops resolving after it,
+// and every token issued after it stops resolving on a rollback. Unpadded base64url, because
+// Node's `base64url` digest encoding is unpadded.
+func hashBearerToken(rawToken string) string {
+	digest := sha256.Sum256([]byte(rawToken))
+	return base64.RawURLEncoding.EncodeToString(digest[:])
+}

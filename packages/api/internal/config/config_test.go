@@ -501,3 +501,82 @@ func TestAnUnusableIdentityWriterGenerationFailsTheBoot(t *testing.T) {
 		})
 	}
 }
+
+// --- the account surface ---------------------------------------------------------------------
+
+// The default is the relay's own DEFAULT_REFRESH_TOKEN_TTL. Matching it exactly is what keeps a
+// cutover from silently reissuing every token with a different expiry.
+func TestTheRefreshTokenTtlDefaultsToTheRelaysOwn(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RefreshTokenTTL != 2_592_000*time.Second {
+		t.Errorf("refresh ttl %s, want the relay's 30 days", cfg.RefreshTokenTTL)
+	}
+}
+
+func TestTheRefreshTokenTtlIsReadAndBounded(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRefreshTokenTTL] = "3600"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RefreshTokenTTL != time.Hour {
+		t.Errorf("refresh ttl %s, want 1h", cfg.RefreshTokenTTL)
+	}
+
+	// Both ends are refused: a lifetime shorter than a minute logs clients out rather than
+	// keeping them signed in, and one longer than a year is a bearer credential that rotation
+	// no longer bounds.
+	for _, raw := range []string{"0", "-1", "30", "31536001", "an hour", "3.5"} {
+		t.Run(raw, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvRefreshTokenTTL] = raw
+			_, err := Load(envOf(env))
+			if err == nil {
+				t.Fatalf("Load accepted %s=%q", EnvRefreshTokenTTL, raw)
+			}
+			if !strings.Contains(err.Error(), EnvRefreshTokenTTL) {
+				t.Errorf("the problem does not name the variable: %v", err)
+			}
+		})
+	}
+}
+
+// The flag is parsed as strictly as the relay parses its own. A lenient reader that treated a
+// typo as false would turn a verifying deployment into a non-verifying one -- which is the
+// failure the flag exists to prevent, arriving through the config parser.
+func TestEmailVerificationIsParsedStrictly(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RequireEmailVerification {
+		t.Error("email verification is required by default; the relay's default is false")
+	}
+
+	for raw, want := range map[string]bool{"true": true, "TRUE": true, "false": false, "False": false} {
+		env := minimalEnv()
+		env[EnvRequireEmailVerification] = raw
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("Load(%q): %v", raw, err)
+		}
+		if cfg.RequireEmailVerification != want {
+			t.Errorf("%q parsed as %v, want %v", raw, cfg.RequireEmailVerification, want)
+		}
+	}
+
+	for _, raw := range []string{"yes", "1", "0", "on", "ture"} {
+		t.Run(raw, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvRequireEmailVerification] = raw
+			if _, err := Load(envOf(env)); err == nil {
+				t.Fatalf("Load accepted %s=%q, so a typo silently disables verification",
+					EnvRequireEmailVerification, raw)
+			}
+		})
+	}
+}

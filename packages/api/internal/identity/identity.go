@@ -172,6 +172,37 @@ func (r *Repository) UserByEmail(ctx context.Context, email string) (User, error
 	return user, nil
 }
 
+// MachineIDByPublicKey resolves a machine's public key to its id.
+//
+// # Why a machine lookup lives in a package called identity
+//
+// `Machine` is **not** in the `identity` table group and does not flip with it -- the relay owns
+// it outright, and this is a read across that boundary. It is here because of the caller:
+// `POST /auth/verify` resolves one signed challenge against two principal spaces, devices and
+// machines, and answers 401 only when neither matches. Splitting the second lookup into another
+// package would put the two halves of a single authentication rule in two places, which is how
+// one of them acquires a filter the other does not have.
+//
+// No revocation filter and no lease check, matching `findMachineByPublicKey`: a machine's
+// credential is its key, and whether that machine may still *do* anything is §4.3's epoch floor
+// and the fence, both applied after the token is minted rather than before.
+//
+// Only the id is selected. Every other column of `Machine` -- the fence epoch, the workspace,
+// the owner -- belongs to the relay's lattice, and a projection that read them here would be a
+// second reader of state the relay mutates.
+func (r *Repository) MachineIDByPublicKey(ctx context.Context, publicKey string) (string, error) {
+	var id string
+	err := r.reader.QueryRowContext(ctx,
+		`SELECT "id" FROM public."Machine" WHERE "publicKey" = $1`, publicKey).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: no machine with that public key", ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("identity: reading a machine by public key: %w", err)
+	}
+	return id, nil
+}
+
 const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt"`
 
 func scanDevice(row interface{ Scan(...any) error }) (Device, error) {
