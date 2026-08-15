@@ -1,9 +1,10 @@
 // Command cadre-api is the identity service of the Go services migration (§4.1).
 //
-// It publishes the Ed25519 public key the relay verifies tokens against, and answers a
-// liveness check that now reports the state of Postgres. Token *issuance* exists as an
-// internal function with no route in front of it, because there is nothing to authenticate a
-// caller with yet - see internal/server.
+// It publishes the Ed25519 public key the relay verifies tokens against, answers a liveness
+// check that reports the state of Postgres, and - since the account surface landed - mints
+// tokens through `POST /auth/login`, `/auth/refresh` and `/auth/verify`. Issuance was
+// deliberately routeless until there was something to authenticate a caller with; passwords and
+// the challenge/verify flow are that something.
 //
 // Persistence arrived in spec 3 slice A and is deliberately lopsided: this process owns the
 // `api` schema outright (its own migrations, the writer-generation row) and reads the identity
@@ -23,7 +24,9 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/accounts"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/challenge"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/config"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
@@ -115,18 +118,24 @@ func run(logger *log.Logger) error {
 	// an `ahead` verdict) until an operator runs the bump. That is the point: the flip is a
 	// bump, not a deploy.
 	var recoveryWrites *recovery.Writer
+	var accountWrites *accounts.Writer
 	if cfg.IdentityWriterGeneration > 0 {
 		recoveryWrites = recovery.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
+		// The same generation and the same claim, through a second gated writer -- see
+		// internal/accounts for why the account tables get their own type rather than six more
+		// methods on the recovery one. They flip together, because the generation is one row.
+		accountWrites = accounts.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
 	}
-	// Built here and not used by any route yet - deliberately, and checked at startup so
-	// that an issuer policy the config allows but the issuer refuses fails now rather than
-	// on the first mint attempt in a later slice.
-	if _, err := tokens.NewIssuer(signer, tokens.IssuerConfig{
+	// The issuer has a route now: `POST /auth/login`, `/auth/refresh` and `/auth/verify` mint
+	// through it. It is still built before the listener so an issuer policy the config allows
+	// but the issuer refuses fails at boot rather than on the first login.
+	issuer, err := tokens.NewIssuer(signer, tokens.IssuerConfig{
 		Issuer:          cfg.Issuer,
 		UserAudience:    cfg.UserAudience,
 		MachineAudience: cfg.MachineAudience,
 		AccessTokenTTL:  cfg.AccessTokenTTL,
-	}); err != nil {
+	})
+	if err != nil {
 		return err
 	}
 
@@ -137,6 +146,12 @@ func run(logger *log.Logger) error {
 	if err != nil {
 		return err
 	}
+	lifecycleStore := lifecycle.NewStore(cfg.DatabaseSchema)
+	// One floor, shared by the verifier and by the ungated mint on `POST /auth/verify`. Sharing
+	// it is the point: the epoch a token is *stamped* with and the epoch it is later *checked*
+	// against must come from one reader, or a mint could hand out a token its own verifier
+	// rejects.
+	epochFloor := auth.NewLifecycleFloor(lifecycleStore, database.Reader)
 	verifier, err := auth.NewVerifier(auth.VerifierConfig{
 		Keys:            keys,
 		Issuer:          cfg.Issuer,
@@ -145,7 +160,7 @@ func run(logger *log.Logger) error {
 		// §4.3's revocation floor, read straight from `authorization_epoch` rather than through
 		// the outbox the relay has to consume - this process owns the table, so it has no
 		// consumer lag to account for. On the read-only pool: checking a token must not write.
-		Floor: auth.NewLifecycleFloor(lifecycle.NewStore(cfg.DatabaseSchema), database.Reader),
+		Floor: epochFloor,
 	})
 	if err != nil {
 		return err
@@ -170,6 +185,25 @@ func run(logger *log.Logger) error {
 				Identity: identity.NewRepository(database.Reader),
 				Writes:   recoveryWrites,
 			},
+			// The account surface (§10.1). Same shape as Recovery: the reads go through the
+			// read-only pool, and Writes is the separate generation-gated path over the writer
+			// pool -- nil until an operator configures the generation this process claims, which
+			// makes the six mutating routes answer 501.
+			//
+			// The challenge store is built here and held for the process's lifetime because it
+			// *is* process state: see internal/challenge for why that is the right place for it
+			// and what it costs when this service runs more than one replica.
+			Accounts: &server.AccountRoutes{
+				Verifier:                 verifier,
+				Identity:                 identity.NewRepository(database.Reader),
+				Issuer:                   issuer,
+				Epoch:                    epochFloor,
+				Lifecycle:                lifecycleStore,
+				Challenges:               challenge.New(challenge.Config{}),
+				Writes:                   accountWrites,
+				RefreshTokenTTL:          cfg.RefreshTokenTTL,
+				RequireEmailVerification: cfg.RequireEmailVerification,
+			},
 		}),
 		// A client that opens a connection and never finishes its request headers would
 		// otherwise hold a goroutine indefinitely; net/http has no default.
@@ -185,19 +219,31 @@ func run(logger *log.Logger) error {
 	// DSN: the schema name and the migration version describe the database without naming a
 	// host, a user or a password.
 	//
-	// `recovery-writes` is the claim this process presents, or "none". Both halves of a cutover
+	// `identity-writes` is the claim this process presents, or "none". Both halves of a cutover
 	// are then legible from one line: what the database says the writer is, and what this
 	// process believes it is. A deployment whose claim does not match the row is refusing every
-	// recovery write, and this is where that shows up without reading a request log.
-	recoveryClaim := "none"
+	// identity write, and this is where that shows up without reading a request log.
+	//
+	// One claim rather than two, because there is one: the recovery writer and the account
+	// writer present the same generation for the same table group, and printing them separately
+	// would suggest they could differ.
+	identityClaim := "none"
 	if recoveryWrites != nil {
 		claim := recoveryWrites.Claim()
-		recoveryClaim = fmt.Sprintf("%s@%d", claim.Holder, claim.Generation)
+		identityClaim = fmt.Sprintf("%s@%d", claim.Holder, claim.Generation)
 	}
-	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s schema=%q migration=%d "+
-		"identity-writer=%q@%d recovery-writes=%s)",
+	// `register` is on the line because it is the one route whose availability is decided by
+	// configuration rather than by the generation row, and "registration is 501 and nobody knows
+	// why" is a support ticket this prevents.
+	registerRoute := "served"
+	if cfg.RequireEmailVerification {
+		registerRoute = "withdrawn (email verification required; cadre-api sends no mail)"
+	}
+	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
+		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
-		cfg.DatabaseSchema, migrationVersion, generation.Holder, generation.Generation, recoveryClaim)
+		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
+		generation.Holder, generation.Generation, identityClaim, registerRoute)
 
 	// Signal handling is set up *before* Serve, so a SIGTERM arriving during startup is
 	// still honoured rather than killing the process by default disposition.

@@ -58,6 +58,17 @@ const (
 	// reason: `aze` revocation only takes effect when tokens expire, so a TTL measured in
 	// weeks would make the epoch floor decorative for as long as the longest live token.
 	MaxAccessTokenTTL = 24 * time.Hour
+
+	// DefaultRefreshTokenTTL is 30 days, which is `DEFAULT_REFRESH_TOKEN_TTL` in the relay's
+	// config.ts. Matched exactly so a deployment that configures neither service gets one
+	// lifetime rather than two, and so the cutover does not silently reissue every token with a
+	// different expiry.
+	DefaultRefreshTokenTTL = 2_592_000 * time.Second
+	// MinRefreshTokenTTL and MaxRefreshTokenTTL bound the configured value. The relay bounds
+	// neither; these exist because a refresh token is a long-lived bearer credential and both
+	// ends of the range are a way to get one wrong that nothing else would catch.
+	MinRefreshTokenTTL = time.Minute
+	MaxRefreshTokenTTL = 365 * 24 * time.Hour
 )
 
 // Env var names, in one place so the error messages and the docs cannot drift from the reads.
@@ -76,6 +87,13 @@ const (
 	// claims. Optional; absent means `cadre-api` serves no recovery writes at all. See
 	// Config.IdentityWriterGeneration.
 	EnvIdentityWriterGeneration = "CADRE_API_IDENTITY_WRITER_GENERATION"
+
+	// EnvRefreshTokenTTL is the refresh-token lifetime in seconds. Prefixed, unlike the relay's
+	// bare `REFRESH_TOKEN_TTL`, so the two services can hold different values while both are
+	// serving during a cutover.
+	EnvRefreshTokenTTL = "CADRE_API_REFRESH_TOKEN_TTL"
+	// EnvRequireEmailVerification mirrors the relay's REQUIRE_EMAIL_VERIFICATION. See the field.
+	EnvRequireEmailVerification = "CADRE_API_REQUIRE_EMAIL_VERIFICATION"
 )
 
 // ReservedSchema is the schema Prisma manages, and the one value CADRE_API_DB_SCHEMA may not
@@ -144,6 +162,27 @@ type Config struct {
 	// about the cutover could start writing the relay's tables because a constant in this file
 	// happened to line up with the row.
 	IdentityWriterGeneration int64
+	// RefreshTokenTTL is how long a refresh token issued by `POST /auth/login` or rotated by
+	// `POST /auth/refresh` remains usable. Defaults to DefaultRefreshTokenTTL.
+	//
+	// The relay reads the same number from `REFRESH_TOKEN_TTL`, and the two are deliberately
+	// *not* the same variable name: during the cutover both services are running, and a
+	// deployment that wanted to change the lifetime on one without the other would otherwise
+	// have no way to express it. The default is the relay's, so a deployment that configures
+	// neither gets one behaviour.
+	RefreshTokenTTL time.Duration
+	// RequireEmailVerification mirrors the relay's `REQUIRE_EMAIL_VERIFICATION`.
+	//
+	// `cadre-api` cannot *perform* verification: it has no `EmailVerification` write and no mail
+	// transport. So this flag does not enable a feature -- it disables a route. With it true,
+	// `POST /auth/register` is not served here at all and answers the same 501 as any unserved
+	// write, which keeps the relay's rule ("an account starts unverified and cannot log in until
+	// it confirms") from being silently dropped by a routing change.
+	//
+	// The alternative was to refuse to boot. Rejected: this process also serves the recovery
+	// routes and the JWKS, and taking those down to object to a register route it is not
+	// necessarily even routed is a larger outage than the thing it is objecting to.
+	RequireEmailVerification bool
 }
 
 // Error is an invalid configuration, carrying every problem found rather than the first.
@@ -287,6 +326,49 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	// --- the refresh-token lifetime ----------------------------------------------------
+	//
+	// Bounded at both ends. Below the floor it is a lifetime that logs the fleet out faster
+	// than a client can plausibly rotate; above the ceiling it is a bearer credential with a
+	// year of life, which is the thing rotation exists to bound in the first place.
+	refreshTokenTTL := DefaultRefreshTokenTTL
+	if raw := read(EnvRefreshTokenTTL); raw != "" {
+		seconds, err := strconv.ParseInt(raw, 10, 64)
+		switch {
+		case err != nil || seconds <= 0:
+			fail("%s=%q is not a positive integer number of seconds (the relay's own default is %d)",
+				EnvRefreshTokenTTL, raw, int64(DefaultRefreshTokenTTL/time.Second))
+		case time.Duration(seconds)*time.Second < MinRefreshTokenTTL:
+			fail("%s=%q is shorter than %s; a refresh token that expires that fast logs clients "+
+				"out rather than keeping them signed in", EnvRefreshTokenTTL, raw, MinRefreshTokenTTL)
+		case time.Duration(seconds)*time.Second > MaxRefreshTokenTTL:
+			fail("%s=%q is longer than %s. A refresh token is a bearer credential; bounding how "+
+				"long a stolen one is useful is the whole point of rotating it",
+				EnvRefreshTokenTTL, raw, MaxRefreshTokenTTL)
+		default:
+			refreshTokenTTL = time.Duration(seconds) * time.Second
+		}
+	}
+
+	// --- email verification -------------------------------------------------------------
+	//
+	// Parsed as strictly as the relay parses its own: "true" or "false" and nothing else. A
+	// lenient reader that treated "yes", "1" or a typo as false would silently turn a verifying
+	// deployment into a non-verifying one, which is the failure this flag exists to prevent.
+	requireEmailVerification := false
+	if raw := read(EnvRequireEmailVerification); raw != "" {
+		switch strings.ToLower(raw) {
+		case "true":
+			requireEmailVerification = true
+		case "false":
+			requireEmailVerification = false
+		default:
+			fail(`%s=%q must be "true" or "false" (the relay parses REQUIRE_EMAIL_VERIFICATION `+
+				`the same way). True means cadre-api does not serve POST /auth/register at all, `+
+				`because it cannot send verification mail`, EnvRequireEmailVerification, raw)
+		}
+	}
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
@@ -305,6 +387,8 @@ func Load(env Env) (*Config, error) {
 		DatabaseSchema:  databaseSchema,
 
 		IdentityWriterGeneration: identityWriterGeneration,
+		RefreshTokenTTL:          refreshTokenTTL,
+		RequireEmailVerification: requireEmailVerification,
 	}, nil
 }
 

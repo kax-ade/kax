@@ -240,6 +240,9 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"DevicesByUser":             true,
 		"RefreshTokenByHash":        true,
 		"ActiveRefreshTokensByUser": true,
+		// Reads `public."Machine"`, which is not in the identity group at all -- see the method
+		// for why the second half of `POST /auth/verify`'s principal lookup lives here.
+		"MachineIDByPublicKey": true,
 	}
 
 	forbiddenPrefixes := []string{
@@ -324,6 +327,44 @@ func TestWritesInAnExplicitTransactionAreAlsoRefused(t *testing.T) {
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO public."User" ("id", "displayName") VALUES ('tx', 'TX')`); err == nil {
 		t.Error("an INSERT inside an explicit transaction on the read-only pool succeeded")
+	}
+}
+
+// The second half of `POST /auth/verify`'s principal lookup: a public key that is no device's
+// may still be a machine's, and answering 401 for it would log out every uplink at the cutover.
+func TestMachineIDByPublicKeyResolvesTheOtherPrincipalSpace(t *testing.T) {
+	dsn := dbtest.FreshDatabase(t, "machine_by_public_key")
+	dbtest.CreateIdentityTables(t, dsn)
+	// `Machine` references `User` and `Workspace`, so both fixtures are needed before it.
+	dbtest.CreateRecoveryTables(t, dsn)
+	dbtest.CreateRelayTables(t, dsn)
+
+	ctx := testContext(t)
+	database, err := db.Open(ctx, db.Config{URL: dsn, Schema: "api"})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	repo := NewRepository(database.Reader)
+
+	dbtest.SeedUser(t, dsn, "owner-1", "Owner", "owner@example.com")
+	dbtest.SeedWorkspace(t, dsn, "ws-1", "Workspace")
+	dbtest.SeedMachine(t, dsn, "machine-1", "machine-public-key", "build box", "owner-1", "ws-1")
+
+	id, err := repo.MachineIDByPublicKey(ctx, "machine-public-key")
+	if err != nil {
+		t.Fatalf("MachineIDByPublicKey: %v", err)
+	}
+	if id != "machine-1" {
+		t.Errorf("resolved %q, want \"machine-1\"", id)
+	}
+	if _, err := repo.MachineIDByPublicKey(ctx, "no-such-key"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown key returned %v, want ErrNotFound", err)
+	}
+	// The error must not quote the key: it is a credential-shaped value from a request body.
+	_, err = repo.MachineIDByPublicKey(ctx, "secret-looking-key")
+	if err != nil && strings.Contains(err.Error(), "secret-looking-key") {
+		t.Errorf("the error quotes the public key it was given: %v", err)
 	}
 }
 
