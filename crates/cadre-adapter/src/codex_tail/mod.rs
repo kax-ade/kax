@@ -1,0 +1,177 @@
+//! `codex-tail/` — the read-only mirror of a Codex rollout file.
+
+pub mod normalize;
+
+pub use normalize::normalize_codex_rollout;
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use cadre_protocol::generated::Vendor;
+use regex::Regex;
+
+use crate::claude_tail::TailSession;
+use crate::mirror::tail::{FileTailer, FileTailerOptions};
+use crate::mirror::{first_line, MirrorLocation, TranscriptNormalizeOptions};
+use crate::queue::{self, Events};
+use crate::types::{
+    AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, SpawnOptions,
+};
+
+/// `rollout-<date>-<uuid>.jsonl`. The trailing UUID is the session/thread id — equal to
+/// `session_meta.payload.id` and to the resume id.
+fn rollout_name() -> &'static Regex {
+    static RE: std::sync::OnceLock<Regex> = std::sync::OnceLock::new();
+    RE.get_or_init(|| {
+        Regex::new(
+            r"(?i)^rollout-.*-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.jsonl$",
+        )
+        .expect("static pattern")
+    })
+}
+
+/// Derive mirror metadata from a Codex rollout path.
+///
+/// The trailing UUID in the filename is the session id; `cwd` comes from the `session_meta` first
+/// line. The `type` check is what keeps this from claiming a file that merely has the right name.
+pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
+    let name = path.file_name()?.to_string_lossy().into_owned();
+    let session_id = rollout_name().captures(&name)?.get(1)?.as_str().to_string();
+    let first = first_line(path).await?;
+    let record = serde_json::from_str::<serde_json::Value>(&first).ok()?;
+    if record.get("type") != Some(&serde_json::json!("session_meta")) {
+        return None;
+    }
+    let cwd = record.get("payload")?.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
+    Some(MirrorLocation {
+        vendor: Vendor::Codex,
+        session_id: session_id.clone(),
+        resume_id: session_id,
+        cwd,
+    })
+}
+
+/// Read-only adapter: mirrors a Codex rollout file.
+///
+/// Same `args` as [`crate::claude_tail::ClaudeTailAdapter`]. Deliberately **without** a thread
+/// reconstruction: a Codex rollout is an append-only list of records with no `parentUuid` graph, so
+/// there is no fork to prune and building one would be inventing structure the file does not have.
+#[derive(Debug, Default)]
+pub struct CodexTailAdapter;
+
+#[async_trait]
+impl AgentAdapter for CodexTailAdapter {
+    fn id(&self) -> &'static str {
+        "codex-tail"
+    }
+
+    fn vendor(&self) -> Vendor {
+        Vendor::Codex
+    }
+
+    fn capabilities(&self) -> AdapterCapabilities {
+        AdapterCapabilities { interactive_approvals: false, mode: None }
+    }
+
+    async fn start(
+        &self,
+        opts: SpawnOptions,
+    ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
+        let path = opts
+            .arg_str("transcriptPath")
+            .ok_or_else(|| {
+                AdapterError::BadRequest("codex-tail requires a string args.transcriptPath".into())
+            })?
+            .to_string();
+        let (mut tailer, mut lines) =
+            FileTailer::new(&path, FileTailerOptions::from_args(&opts.args));
+        let (sink, events) = queue::channel();
+        let raw_unknown = opts.arg_true("rawUnknownLines");
+        let offset = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let published = Arc::clone(&offset);
+        let poll = std::time::Duration::from_millis(
+            FileTailerOptions::from_args(&opts.args)
+                .poll_ms
+                .unwrap_or(crate::mirror::tail::DEFAULT_POLL_MS),
+        );
+
+        tokio::spawn(async move {
+            let opts = TranscriptNormalizeOptions::raw(raw_unknown);
+            loop {
+                tailer.poll().await;
+                published.store(tailer.offset(), std::sync::atomic::Ordering::Relaxed);
+                while let Some(line) = lines.try_recv() {
+                    for event in normalize_codex_rollout(&line, &opts) {
+                        sink.push(event);
+                    }
+                }
+                if sink.is_closed() {
+                    return;
+                }
+                tokio::time::sleep(poll).await;
+            }
+        });
+
+        Ok((Box::new(TailSession { offset }), events))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadre_protocol::generated::EventKind;
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn a_rollout_is_normalized_into_conversation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-2026-01-01-11111111-2222-3333-4444-555555555555.jsonl");
+        let body = [
+            json!({ "type": "session_meta", "payload": { "cwd": "/repo" } }),
+            json!({ "type": "event_msg", "payload": { "type": "agent_message", "message": "done" } }),
+        ]
+        .iter()
+        .map(|r| format!("{r}\n"))
+        .collect::<String>();
+        std::fs::write(&path, body).unwrap();
+
+        let mut opts = SpawnOptions::new("/tmp");
+        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args.insert("pollMs".into(), json!(10));
+        let (session, mut events) = CodexTailAdapter.start(opts).await.unwrap();
+        let event = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(event.kind, EventKind::AssistantText);
+        assert_eq!(event.data["text"], json!("done"));
+        assert!(matches!(session.send("no").await, Err(AdapterError::ReadOnlySession)));
+    }
+
+    #[tokio::test]
+    async fn locate_reads_the_uuid_from_the_name_and_the_cwd_from_session_meta() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(&path, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/repo\"}}\n")
+            .unwrap();
+        let found = locate_codex(&path).await.unwrap();
+        assert_eq!(found.session_id, "11111111-2222-3333-4444-555555555555");
+        assert_eq!(found.cwd, "/repo");
+        assert_eq!(found.vendor, Vendor::Codex);
+    }
+
+    #[tokio::test]
+    async fn a_file_with_the_right_name_but_the_wrong_first_record_is_not_a_rollout() {
+        // The `type` check: a name is not evidence, and claiming a file whose first record is
+        // something else would attach a mirror to a conversation that is not there.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-x-11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(&path, "{\"type\":\"event_msg\",\"payload\":{}}\n").unwrap();
+        assert!(locate_codex(&path).await.is_none());
+
+        let wrong_name = dir.path().join("notes.jsonl");
+        std::fs::write(&wrong_name, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/r\"}}\n")
+            .unwrap();
+        assert!(locate_codex(&wrong_name).await.is_none());
+    }
+}

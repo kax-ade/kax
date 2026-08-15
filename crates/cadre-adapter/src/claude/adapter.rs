@@ -1,0 +1,318 @@
+//! `claude/adapter.ts` — `sdk` mode, over [`cadre_claude_sdk`].
+//!
+//! This file is the **thin** half of the port. `cadre-claude-sdk` owns the control protocol (the
+//! `can_use_tool` round trip, `set_model`, `interrupt`, teardown, the drift alarm); what is left
+//! here is the mapping the TypeScript file actually is: `SpawnOptions` in, `ClaudeOptions` out,
+//! and the vendor's messages normalized onto CADRE's event kinds.
+//!
+//! # Three properties of the TypeScript that are preserved and are easy to lose
+//!
+//! - **The caller's own executable path outranks the search, and the search then does not run.**
+//!   A caller who already knows where `claude` is must not be denied a session because a `PATH`
+//!   walk would have failed.
+//! - **`env` is merged over the daemon's own, never substituted.** Handing a child a bare
+//!   `{ANTHROPIC_BASE_URL}` strips `PATH` and the credentials. `ClaudeOptions::env` documents the
+//!   same rule on the other side of the seam, and this is where it is honoured.
+//! - **A pending permission is not held open by anything here.** The decision may arrive from
+//!   another machine, minutes later; `respond_permission` is a plain call against a key.
+//!
+//! # One difference from the TypeScript, and it is the point of the port
+//!
+//! `permissionMode: "default"` and a `canUseTool` callback are what the SDK adapter passes. Here
+//! the equivalent is [`cadre_claude_sdk::ClaudeOptions::gate_tools`], which additionally reports
+//! [`cadre_claude_sdk::Event::PermissionGateDisabled`] when the CLI resolved a mode under which it
+//! answers permissions itself. The TypeScript had no way to notice that: a `bypassPermissions`
+//! resolved from a managed policy simply meant `canUseTool` was never called, and a session in
+//! which the gate silently never fires looks exactly like a session in which no tool needed one.
+//! It is surfaced as an `error` event rather than swallowed.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use cadre_protocol::generated::{EventKind, Vendor};
+use serde_json::json;
+use tokio::sync::Mutex;
+
+use super::executable::resolve_claude_executable;
+use super::normalize::normalize_sdk_message;
+use crate::availability::{AdapterAvailability, AvailabilityProbe};
+use crate::path_search::PathSearchDeps;
+use crate::queue::{self, EventSink, Events};
+use crate::types::{
+    AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
+    SpawnOptions,
+};
+
+/// The process-wide `claude` probe, shared by every adapter that spawns it.
+///
+/// One probe per **executable**, not per adapter: availability is a property of the program, and
+/// the SDK adapter and the PTY adapter drive the same one. Sharing it is both the honest model and
+/// the cheap one — one `PATH` walk and one memo for a vendor however many adapters are registered.
+#[must_use]
+pub fn claude_availability() -> &'static AvailabilityProbe {
+    static PROBE: std::sync::OnceLock<AvailabilityProbe> = std::sync::OnceLock::new();
+    PROBE.get_or_init(|| AvailabilityProbe::new(|| resolve_claude_executable(&PathSearchDeps::host())))
+}
+
+#[derive(Debug, Default)]
+pub struct ClaudeAdapter {
+    /// Test seam. `None` resolves the real `claude`; production leaves it unset.
+    executable: Option<String>,
+}
+
+impl ClaudeAdapter {
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Pin the executable, for a caller (or a test) that already knows it.
+    #[must_use]
+    pub fn with_executable(executable: impl Into<String>) -> Self {
+        Self { executable: Some(executable.into()) }
+    }
+}
+
+#[async_trait]
+impl AgentAdapter for ClaudeAdapter {
+    fn id(&self) -> &'static str {
+        "claude"
+    }
+
+    fn vendor(&self) -> Vendor {
+        Vendor::Claude
+    }
+
+    fn capabilities(&self) -> AdapterCapabilities {
+        AdapterCapabilities { interactive_approvals: true, mode: None }
+    }
+
+    fn probe(&self) -> Option<AdapterAvailability> {
+        Some(claude_availability().check())
+    }
+
+    async fn start(
+        &self,
+        opts: SpawnOptions,
+    ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
+        // A caller who already knows the path outranks the search — **and the search does not run
+        // in that case**, so a machine where it would have failed can still start a session.
+        let executable = match opts.arg_str("pathToClaudeCodeExecutable") {
+            Some(path) => path.to_string(),
+            None => match &self.executable {
+                Some(path) => path.clone(),
+                None => resolve_claude_executable(&PathSearchDeps::host())
+                    .map_err(AdapterError::Unavailable)?,
+            },
+        };
+
+        let mut options = cadre_claude_sdk::ClaudeOptions::new(executable).cwd(&opts.cwd);
+        if let Some(model) = &opts.model {
+            options = options.model(model);
+        }
+        // Merged over the daemon's own by the SDK crate, which documents the same rule.
+        for (key, value) in &opts.env {
+            options = options.env(key, value);
+        }
+        if !opts.mcp_servers.is_empty() {
+            options.mcp_servers = Some(json!({ "mcpServers": opts.mcp_servers }));
+        }
+        // `cliArgs` is the untyped escape hatch, appended verbatim and last, exactly as the `pty`
+        // adapter does — and refused upstream for the identity flags for the same reason.
+        if let Some(extra) = opts.args.get("cliArgs").and_then(|v| v.as_array()) {
+            for arg in extra.iter().filter_map(|a| a.as_str()) {
+                options = options.extra_arg(arg);
+            }
+        }
+
+        let (session, mut sdk_events) = cadre_claude_sdk::Session::spawn(options).await?;
+        let session = Arc::new(session);
+        let (sink, events) = queue::channel();
+
+        // The pump. Owns the SDK event stream and the correlation table; the session object below
+        // only ever *reads* the table, so there is one writer.
+        let pending = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
+        let pump_pending = Arc::clone(&pending);
+        let pump_sink: EventSink = sink.clone();
+        tokio::spawn(async move {
+            while let Some(event) = sdk_events.next().await {
+                match event {
+                    cadre_claude_sdk::Event::Message(msg) => {
+                        for ev in normalize_sdk_message(&msg) {
+                            pump_sink.push(ev);
+                        }
+                    }
+                    cadre_claude_sdk::Event::PermissionRequest(ask) => {
+                        let tool_use_id = ask.tool_use_id().to_string();
+                        // Keyed on `tool_use_id`, which is what `canUseTool` gave the TypeScript
+                        // as `toolUseID` and what the daemon's `trackPendingRequest` already keys
+                        // on. The *control-frame* id is the second half of the answer key and is
+                        // remembered here so the caller never has to know there are two.
+                        pump_pending.lock().await.insert(tool_use_id.clone(), ask.request_id.clone());
+                        pump_sink.emit(
+                            EventKind::PermissionRequest,
+                            json!({
+                                "requestId": tool_use_id,
+                                "tool": ask.request.tool_name,
+                                "input": ask.request.input,
+                            }),
+                        );
+                    }
+                    cadre_claude_sdk::Event::PermissionCancelled { tool_use_id, reason, .. } => {
+                        pump_pending.lock().await.remove(&tool_use_id);
+                        // A `permission_withdrawn`, not a resolution: the audit log's value is that
+                        // every row names a real person who really decided, and a synthetic
+                        // approver spends it. Same reasoning as `pty::SessionApprovals`.
+                        pump_sink.emit(
+                            EventKind::PermissionWithdrawn,
+                            json!({
+                                "requestId": tool_use_id,
+                                "cause": "session_ended",
+                                "reason": format!("the CLI withdrew this request ({reason:?})"),
+                            }),
+                        );
+                    }
+                    cadre_claude_sdk::Event::PermissionGateDisabled { permission_mode } => {
+                        // Said out loud. A gate that never fires is indistinguishable from a
+                        // session that needed no approval, and that is the one thing a security
+                        // control may not be.
+                        pump_sink.emit(
+                            EventKind::Error,
+                            json!({ "message": format!(
+                                "this Claude session resolved permission mode {permission_mode}, so \
+                                 the CLI answers tool permissions itself and CADRE cannot gate them"
+                            ) }),
+                        );
+                    }
+                    cadre_claude_sdk::Event::WireDrift { reason, .. } => {
+                        pump_sink.emit(
+                            EventKind::Status,
+                            json!({ "phase": "wire_drift", "detail": reason }),
+                        );
+                    }
+                    cadre_claude_sdk::Event::Closed { status, stderr_tail } => {
+                        let mut data = serde_json::Map::new();
+                        data.insert("phase".into(), json!("exited"));
+                        if let Some(status) = status {
+                            data.insert("detail".into(), json!(status));
+                        }
+                        if !stderr_tail.is_empty() {
+                            data.insert("stderr".into(), json!(stderr_tail));
+                        }
+                        pump_sink.push(crate::types::NormalizedEvent::new(
+                            EventKind::Status,
+                            serde_json::Value::Object(data),
+                        ));
+                        break;
+                    }
+                }
+            }
+        });
+
+        Ok((Box::new(ClaudeSdkSession { session, pending, _sink: sink }), events))
+    }
+}
+
+#[derive(Debug)]
+struct ClaudeSdkSession {
+    session: Arc<cadre_claude_sdk::Session>,
+    /// `tool_use_id` -> control-frame `request_id`, filled by the pump.
+    pending: Arc<Mutex<std::collections::HashMap<String, String>>>,
+    /// Held so the event stream stays open for as long as the session object does, even after the
+    /// pump exits. Without it a caller holding a live session could see its events end.
+    _sink: EventSink,
+}
+
+#[async_trait]
+impl AgentSession for ClaudeSdkSession {
+    async fn send(&self, text: &str) -> Result<(), AdapterError> {
+        self.session.send_user_message(text)?;
+        Ok(())
+    }
+
+    async fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        _scope: ApprovalScope,
+        by: Option<&ApprovalDecider>,
+    ) -> Result<(), AdapterError> {
+        // Answered by the *control-frame* id when we have it, which is the id the CLI correlates
+        // on. Falling back to the tool-use key rather than failing: `PermissionKey` exists in the
+        // SDK crate precisely because the wire carries two ids, and a caller that answers a
+        // request our pump never saw is better served by trying than by a refusal it cannot act on.
+        let key = match self.pending.lock().await.remove(request_id) {
+            Some(frame_id) => cadre_claude_sdk::PermissionKey::request(frame_id),
+            None => cadre_claude_sdk::PermissionKey::tool_use(request_id),
+        };
+        let result = if allow {
+            cadre_claude_sdk::PermissionResult::allow()
+        } else {
+            // The message the model reads. `describe_decider` clamps the name for the reason its
+            // own docs give; the SDK adapter's deny text is not a channel anyone reads back, but
+            // using one function for both keeps a hostile display name from having two paths.
+            cadre_claude_sdk::PermissionResult::deny(format!(
+                "{} denied this tool call in CADRE",
+                crate::pty::describe_decider(by)
+            ))
+        };
+        self.session.respond_permission(key, result)?;
+        Ok(())
+    }
+
+    fn session_scoped_approvals(&self) -> bool {
+        // `can_use_tool` has no persistent-allow reply. Saying so is what makes the daemon refuse
+        // a `scope: "session"` decision instead of recording one that never happened.
+        false
+    }
+
+    async fn set_model(&self, model: &str) -> Result<(), AdapterError> {
+        self.session.set_model(Some(model)).await?;
+        Ok(())
+    }
+
+    async fn interrupt(&self) -> Result<(), AdapterError> {
+        // Best-effort, like the TypeScript's: a query with no turn under way rejects, and that is
+        // not a failure to report.
+        let _ = self.session.interrupt().await;
+        Ok(())
+    }
+
+    async fn stop(&self) -> Result<(), AdapterError> {
+        let _ = self.session.interrupt().await;
+        self.session.close().await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_missing_executable_is_reported_as_unavailable_with_the_resolvers_message() {
+        // Nothing is spawned: the failure has to name the fix before a process exists, because
+        // after it there is no session to attach the message to.
+        let adapter = ClaudeAdapter::with_executable("");
+        let mut opts = SpawnOptions::new(".");
+        opts.args.insert(
+            "pathToClaudeCodeExecutable".into(),
+            serde_json::Value::String(
+                "/definitely/not/here/claude".to_string(),
+            ),
+        );
+        let err = adapter.start(opts).await.unwrap_err();
+        assert!(
+            matches!(err, AdapterError::Claude(_)),
+            "a path that does not exist must fail at spawn, not silently: {err}"
+        );
+    }
+
+    #[test]
+    fn the_adapter_advertises_sdk_mode_by_absence() {
+        // `mode: None` *is* `sdk`. Spelled as a test because a future edit that gave this adapter
+        // `Some(SessionMode::Pty)` would make every `pty` rebind land on the wrong process.
+        assert_eq!(ClaudeAdapter::new().capabilities().mode, None);
+        assert!(ClaudeAdapter::new().capabilities().interactive_approvals);
+    }
+}

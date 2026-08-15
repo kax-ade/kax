@@ -1,0 +1,377 @@
+//! `types.ts` — the vocabulary every adapter in this crate speaks.
+//!
+//! The TypeScript expresses capabilities by the *presence of a method*: an adapter that can change
+//! model in place has `setModel`, one whose session runs under a terminal has `pty`, one that can
+//! persist an approval rule has `sessionScopedApprovals`. That is load-bearing rather than
+//! stylistic — `types.ts` says so twice — because a separate advertisement is a thing that can
+//! disagree with the running process.
+//!
+//! Rust has no optional methods on a trait, so the same property is expressed as a method that
+//! returns `Option`/`bool` **with a default of "no"**. The guarantee is the same one and it is
+//! stronger in one place: a default of `None` means a new adapter cannot accidentally *claim* a
+//! capability, only forget to offer one — which is the safe direction, and the direction the
+//! TypeScript's optional-property model also errs in.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use cadre_protocol::generated::{EventKind, McpServerConfig, SessionMode, Vendor};
+use serde_json::Value;
+
+use crate::availability::AdapterAvailability;
+use crate::queue::Events;
+
+/// One entry of a session's normalized log.
+///
+/// `data` stays a `Value` rather than an enum over the eleven `EventKind`s, and that is the same
+/// decision `NormalizedEvent.data: unknown` makes on the TypeScript side. The payload schemas live
+/// in the protocol artifact and are validated *there*; a second hand-written enum here would be a
+/// third reading of the same shapes — exactly the drift `cadre-protocol`'s header refuses.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NormalizedEvent {
+    pub kind: EventKind,
+    pub data: Value,
+}
+
+impl NormalizedEvent {
+    #[must_use]
+    pub fn new(kind: EventKind, data: Value) -> Self {
+        Self { kind, data }
+    }
+}
+
+/// What an adapter can do, as opposed to what a *session* of it can do (see [`AgentSession`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdapterCapabilities {
+    pub interactive_approvals: bool,
+    /// How this adapter executes a conversation (design §3). `None` means `sdk`.
+    ///
+    /// The daemon reads this to decide whether a requested mode is a legal rebind destination.
+    /// Without it a `mode: "pty"` rebind would restart the `sdk` adapter and record `pty` — a
+    /// durable binding row that disagrees with the process actually running.
+    pub mode: Option<SessionMode>,
+}
+
+/// A spawn request, vendor-neutral.
+#[derive(Clone, Debug, Default)]
+pub struct SpawnOptions {
+    pub cwd: String,
+    /// The untyped passthrough. Adapters read the keys they model and ignore the rest — they do
+    /// **not** filter it, see [`crate::pty::claude_pty_argv`].
+    pub args: serde_json::Map<String, Value>,
+    /// The binding's model (design §2). Typed separately from `args` so the daemon can reason
+    /// about it: the rebind tier depends on whether the model changed.
+    pub model: Option<String>,
+    /// Extra environment for the agent process, merged **over** the daemon's own — never
+    /// replacing it. Handing a child a bare `{ANTHROPIC_BASE_URL}` strips `PATH` and its
+    /// credentials.
+    pub env: std::collections::BTreeMap<String, String>,
+    pub mcp_servers: std::collections::BTreeMap<String, McpServerConfig>,
+    /// Terminal size for a `pty` binding (design §7.3). Ignored by every other mode. Typed for the
+    /// same reason `model` is: the daemon reasons about it, since a size change is a rebind.
+    pub cols: Option<u16>,
+    pub rows: Option<u16>,
+}
+
+impl SpawnOptions {
+    /// A `SpawnOptions` for `cwd` and nothing else — the shape most tests want.
+    #[must_use]
+    pub fn new(cwd: impl Into<String>) -> Self {
+        Self { cwd: cwd.into(), ..Self::default() }
+    }
+
+    /// A string-valued `args` key, or `None` when it is absent, not a string, or empty.
+    ///
+    /// The emptiness check is `readArgs`'s, and it matters: `--session-id ""` is not a session id,
+    /// and the CLI's refusal to start over one would be reported as a spawn failure with no cause.
+    #[must_use]
+    pub fn arg_str(&self, key: &str) -> Option<&str> {
+        match self.args.get(key) {
+            Some(Value::String(s)) if !s.is_empty() => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    /// A strictly-`true` `args` flag. `readArgs` compares against `true` rather than coercing, so
+    /// `"false"` and `0` are not accidentally truthy.
+    #[must_use]
+    pub fn arg_true(&self, key: &str) -> bool {
+        self.args.get(key) == Some(&Value::Bool(true))
+    }
+
+    /// A finite numeric `args` key. `Number.isFinite` is the TypeScript guard; `as_f64` plus a
+    /// finiteness check is the same one, and it is what keeps a JSON `1e400` (which parses to
+    /// infinity) from becoming a poll interval.
+    #[must_use]
+    pub fn arg_num(&self, key: &str) -> Option<f64> {
+        self.args.get(key).and_then(Value::as_f64).filter(|n| n.is_finite())
+    }
+}
+
+/// A subscriber to a [`PtyChannel`]'s byte stream.
+///
+/// Boxed rather than generic because [`PtyChannel`] is used as `dyn`: the daemon holds one behind a
+/// pointer and hands it to viewers, so a type parameter here would make the trait unusable.
+pub type DataListener = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// Cancels a subscription. Dropping it unsubscribes, so a listener cannot outlive the scope that
+/// registered it — the shape `PtyChannel.onData`'s returned closure has, with the "you must
+/// remember to call it" removed.
+pub struct Subscription {
+    inner: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl std::fmt::Debug for Subscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Subscription")
+            .field("live", &self.inner.is_some())
+            .finish()
+    }
+}
+
+impl Subscription {
+    #[must_use]
+    pub fn new(cancel: impl FnOnce() + Send + 'static) -> Self {
+        Self { inner: Some(Box::new(cancel)) }
+    }
+
+    /// Unsubscribe now instead of at drop.
+    pub fn cancel(mut self) {
+        if let Some(cancel) = self.inner.take() {
+            cancel();
+        }
+    }
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.inner.take() {
+            cancel();
+        }
+    }
+}
+
+/// The byte channel of a PTY-backed session (design §7.2).
+///
+/// Deliberately **not** part of the event log: invariant I4 says the normalized log has exactly one
+/// writer per mode, and in `pty` mode that writer is the transcript tail. Terminal bytes are a
+/// *display* channel, so they travel beside the log rather than inside it.
+///
+/// [`PtyChannel::resize`] and [`PtyChannel::pause`] answer `false` by default, which is how a fake
+/// or a replay channel says "this terminal does not do that" — asking is how a caller discovers it,
+/// rather than being refused a layer above.
+pub trait PtyChannel: Send + Sync + std::fmt::Debug {
+    /// The current size. On a channel that resizes these **follow** the resize, so a consumer must
+    /// read them rather than cache them — otherwise every viewer letterboxes against a geometry the
+    /// child no longer has.
+    fn cols(&self) -> u16;
+    fn rows(&self) -> u16;
+    /// The PTY child's process id, so a daemon can record which processes it owns (§2.2).
+    fn pid(&self) -> u32;
+    /// Subscribe to terminal output. Dropping the [`Subscription`] unsubscribes.
+    fn on_data(&self, listener: DataListener) -> Subscription;
+    /// Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence.
+    fn write(&self, data: &[u8]);
+
+    /// Stop reading the PTY master, so the child blocks on its next write.
+    ///
+    /// The **only** honest answer to a slow consumer on a byte stream: there is no `seq` to
+    /// re-request, so a daemon that cannot keep up must choose between buffering without bound and
+    /// dropping bytes it can never replace. Pausing pushes the choice back to the program producing
+    /// the output, which is what happens to `cat` on a 300-baud line. Nothing is lost and nothing
+    /// is buffered.
+    ///
+    /// Idempotent, and `false` means this channel cannot pause — a caller that finds it so bounds
+    /// its own buffer instead.
+    fn pause(&self) -> bool {
+        false
+    }
+    fn resume(&self) -> bool {
+        false
+    }
+
+    /// Change the terminal's size, which the child learns as `SIGWINCH`. `false` means this
+    /// terminal does not resize, which a caller must treat as a fact rather than an error.
+    fn resize(&self, _cols: u16, _rows: u16) -> bool {
+        false
+    }
+}
+
+/// Who made an approval decision, for an adapter that can put it somewhere the vendor sees.
+///
+/// Only `pty` mode uses it: a `PreToolUse` hook's `permissionDecisionReason` is shown in the TUI
+/// **and** handed to the model verbatim, so a denial can name who refused it. The daemon is the
+/// only honest source — it holds the connection identity, relay-stamped over a binding — and an
+/// adapter must treat these strings as untrusted display text. See
+/// [`crate::pty::describe_decider`] for what that costs.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApprovalDecider {
+    pub user_id: String,
+    pub name: String,
+}
+
+/// What an approval decision is scoped to. `Session` is a *promise to persist a rule*, which only
+/// one adapter can keep — see [`AgentSession::session_scoped_approvals`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ApprovalScope {
+    Once,
+    Session,
+}
+
+/// Anything an adapter can refuse with.
+///
+/// One error type rather than one per module: every variant here reaches the same place — a
+/// `session.spawn` reply or an `error` event — and the daemon's only branch on it is
+/// [`AdapterError::ReadOnlySession`], which is the one a client can act on ("this conversation is
+/// not CADRE's to write to").
+#[derive(Debug, thiserror::Error)]
+pub enum AdapterError {
+    /// `ReadOnlySessionError`: a transcript mirror asked to send or to answer a permission.
+    #[error("this session is not CADRE's to write to: something outside it holds the conversation")]
+    ReadOnlySession,
+    /// A spawn argument the adapter needs is missing or malformed.
+    #[error("{0}")]
+    BadRequest(String),
+    /// The vendor program could not be located or launched. Carries the resolver's own message,
+    /// which already names the problem *and* the fix.
+    #[error("{0}")]
+    Unavailable(String),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Claude(#[from] cadre_claude_sdk::ClaudeError),
+    /// Everything a vendor driver reports that is not one of the above.
+    #[error("{0}")]
+    Other(String),
+}
+
+/// A running conversation.
+#[async_trait]
+pub trait AgentSession: Send + Sync + std::fmt::Debug {
+    /// A turn from a client, typed or sent into the agent on the user's behalf.
+    async fn send(&self, text: &str) -> Result<(), AdapterError>;
+
+    /// Answer a pending `permission_request`.
+    async fn respond_permission(
+        &self,
+        request_id: &str,
+        allow: bool,
+        scope: ApprovalScope,
+        by: Option<&ApprovalDecider>,
+    ) -> Result<(), AdapterError>;
+
+    /// End the session.
+    async fn stop(&self) -> Result<(), AdapterError>;
+
+    /// Whether `scope: session` means anything to this agent — i.e. whether "allow, and stop
+    /// asking" really persists a rule.
+    ///
+    /// **`false` means no, and the daemon refuses the request rather than downgrading it.** Only
+    /// [`crate::codex_app_server`] can do this, through the vendor's own `acceptForSession`. The
+    /// Claude SDK's `can_use_tool` has no equivalent and neither does the `PreToolUse` hook the
+    /// `pty` adapter gates on: its measured output schema is `permissionDecision`,
+    /// `permissionDecisionReason`, `updatedInput`, `additionalContext`, and nothing that persists
+    /// anything.
+    ///
+    /// The alternative to refusing was a daemon-side memo, and it is worse than it sounds. The
+    /// vendor's own "don't ask again" is a *rule* — a tool plus a command prefix or a path pattern
+    /// — and none of that is reconstructable from a hook payload. A memo keyed on the tool name
+    /// would turn one approved `Bash(npm test)` into a standing allow for `Bash(rm -rf /)`; keyed
+    /// on the exact input it would match almost nothing and honour the scope in name only.
+    fn session_scoped_approvals(&self) -> bool {
+        false
+    }
+
+    /// Change the model without restarting the process — the T0 tier of a rebind (design §4.1).
+    ///
+    /// `Err(AdapterError::Other)` when this session cannot: the daemon's contract is that a T0
+    /// which cannot happen becomes a *reported* T1, never a silent nothing. A default of "cannot"
+    /// is why this is not a required method.
+    async fn set_model(&self, _model: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Other("this session cannot change model in place".into()))
+    }
+
+    /// Stop the turn in progress without ending the session — §4.2's "explicitly interrupts".
+    /// `stop()` already interrupts on its way out, so a T1 rebind never needs this; a T0 does.
+    async fn interrupt(&self) -> Result<(), AdapterError> {
+        Ok(())
+    }
+
+    /// The vendor's own session/thread id, when the adapter can surface one. The daemon claims
+    /// these for discovery dedup.
+    fn vendor_session_id(&self) -> Option<String> {
+        None
+    }
+
+    /// Consumed byte offset of a file-tailing session, so the daemon can evict an idle mirror's
+    /// tailer and resume it later without re-emitting seen lines.
+    fn tail_offset(&self) -> Option<u64> {
+        None
+    }
+
+    /// The terminal channel, present exactly when this session runs under a PTY. Presence *is* the
+    /// advertisement, so nothing can claim a channel the running process does not have.
+    fn pty(&self) -> Option<Arc<dyn PtyChannel>> {
+        None
+    }
+}
+
+/// A driver for one vendor in one mode.
+#[async_trait]
+pub trait AgentAdapter: Send + Sync + std::fmt::Debug {
+    fn id(&self) -> &'static str;
+    fn vendor(&self) -> Vendor;
+    fn capabilities(&self) -> AdapterCapabilities;
+
+    /// Start a session. The events stream is handed back beside it rather than fetched from it —
+    /// the shape `cadre_claude_sdk::Session::spawn` uses, so a caller reading both crates sees one
+    /// pattern, and so that ownership of the receiver is unambiguous (there is exactly one).
+    async fn start(
+        &self,
+        opts: SpawnOptions,
+    ) -> Result<(Box<dyn AgentSession>, Events), AdapterError>;
+
+    /// Whether the program this adapter drives can be launched **here**, and why not when it
+    /// cannot.
+    ///
+    /// Being registered says CADRE *supports* a vendor; this says the machine can *run* it. A
+    /// registry built at boot has no idea whether `claude` is installed, and the daemon used to
+    /// advertise the two as one fact — `vendors claude, codex` on a machine with neither.
+    ///
+    /// `None` means **unknown**, not unavailable: an adapter that spawns no vendor program (a
+    /// fake, a transcript tailer) has nothing to probe, and a registry must not turn silence into
+    /// a refusal to advertise.
+    fn probe(&self) -> Option<AdapterAvailability> {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn arg_readers_reject_the_shapes_read_args_rejects() {
+        let mut opts = SpawnOptions::new("/tmp");
+        opts.args.insert("sessionId".into(), Value::String(String::new()));
+        opts.args.insert("resume".into(), Value::from(7));
+        opts.args.insert("forkSession".into(), Value::String("true".into()));
+        opts.args.insert("pollMs".into(), Value::from(250));
+        // An empty string is not a session id; a number is not a string; only a literal `true`
+        // is a flag. All three would have been accepted by a coercing reader.
+        assert_eq!(opts.arg_str("sessionId"), None);
+        assert_eq!(opts.arg_str("resume"), None);
+        assert!(!opts.arg_true("forkSession"));
+        assert_eq!(opts.arg_num("pollMs"), Some(250.0));
+    }
+
+    #[test]
+    fn dropping_a_subscription_cancels_it() {
+        let flag = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let seen = Arc::clone(&flag);
+        drop(Subscription::new(move || {
+            seen.store(true, std::sync::atomic::Ordering::SeqCst);
+        }));
+        assert!(flag.load(std::sync::atomic::Ordering::SeqCst));
+    }
+}
