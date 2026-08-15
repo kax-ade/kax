@@ -208,3 +208,171 @@ async fn a_second_daemon_on_one_state_dir_is_refused_and_the_first_keeps_serving
     first.stop().await;
     let _ = std::fs::remove_dir_all(&state_dir);
 }
+
+/* ------------------------------------------------------------------ *
+ * `fs.*` and `shell.*`
+ *
+ * Both surfaces used to reach the session manager and go nowhere: a client sent a command and
+ * waited forever, because nothing in the process answered it. So the assertion that matters in each
+ * of these is **that an answer arrives at all** — an unrouted command produces no event, so these
+ * tests fail by timing out rather than by comparing a field. Each then goes on to assert that the
+ * answer is the *policy's*, not a stub's.
+ * ------------------------------------------------------------------ */
+
+/// Send a `client.hello` first, then the command: `shell.*` needs an identity, because an anonymous
+/// caller cannot own a terminal and every later check is ownership.
+async fn ask_as<T: Send + 'static>(
+    port: u16,
+    user_id: &str,
+    command: ClientCommand,
+    pick: impl Fn(&DaemonEvent) -> Option<T> + Send + Sync + 'static,
+) -> Option<T> {
+    let client = TransportClient::new(
+        format!("ws://127.0.0.1:{port}"),
+        TransportClientOptions { connect_timeout_ms: 5_000 },
+    );
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let tx = Arc::new(Mutex::new(Some(tx)));
+    let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
+        if let Some(value) = pick(event) {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(value);
+            }
+        }
+    }));
+    client.connect().await.expect("connect");
+    client.send(&ClientCommand::ClientHello(cadre_protocol::generated::ClientHello {
+        r#type: cadre_protocol::generated::ClientHello::TYPE.to_string(),
+        user_id: user_id.to_string(),
+        name: "compose test".to_string(),
+        protocol_version: None,
+        token: None,
+    }));
+    client.send(&command);
+    let answer = tokio::time::timeout(Duration::from_secs(5), rx).await.ok().and_then(Result::ok);
+    client.close().await;
+    answer
+}
+
+#[tokio::test]
+async fn fs_roots_is_answered_and_a_path_outside_every_grant_is_refused() {
+    let state_dir = temp_state_dir("fs");
+    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+
+    // Routing: before the `FsManager` was wired this timed out.
+    let roots = ask(
+        daemon.port,
+        ClientCommand::FsRootsCmd(cadre_protocol::generated::FsRootsCmd {
+            r#type: cadre_protocol::generated::FsRootsCmd::TYPE.to_string(),
+            request_id: "r1".into(),
+            machine_id: "m1".into(),
+        }),
+        |event| match event {
+            DaemonEvent::FsRootsResult(result) => Some(result.clone()),
+            _ => None,
+        },
+    )
+    .await
+    .expect("fs.roots must be answered");
+    assert_eq!(roots.request_id, "r1");
+
+    // Policy: this daemon has no projects, no worktrees and no sessions, so it grants nothing — and
+    // deny-by-default means a real file outside every grant is refused rather than served. A wired
+    // manager with a *missing* authorizer would refuse this too, which is why the roots reply above
+    // is asserted first: together they say "answered, and answered by the policy".
+    let refusal = ask(
+        daemon.port,
+        ClientCommand::FsStatCmd(cadre_protocol::generated::FsStatCmd {
+            r#type: cadre_protocol::generated::FsStatCmd::TYPE.to_string(),
+            request_id: "r2".into(),
+            machine_id: "m1".into(),
+            path: state_dir.join("state.json").to_string_lossy().into_owned(),
+        }),
+        |event| match event {
+            DaemonEvent::FsStatResult(result) => Some(result.clone()),
+            _ => None,
+        },
+    )
+    .await
+    .expect("fs.stat must be answered");
+    assert!(refusal.error.is_some(), "a path under no granted root must be refused: {refusal:?}");
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn shell_list_is_answered_over_a_real_socket() {
+    let state_dir = temp_state_dir("shell");
+    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+
+    // `shell.list.result` *or* `shell.error`: both are answers, and which one arrives is a fact
+    // about the machine rather than about the routing. `cadred` running elevated refuses every
+    // terminal outright (a shell would inherit the elevation), so a test that demanded the list
+    // would fail on an administrator's shell for a reason that has nothing to do with this wiring.
+    // The routing claim is "something came back"; the branch below then checks the right thing came
+    // back for *this* machine, using the daemon's own probe rather than a guess.
+    let answer = ask_as(
+        daemon.port,
+        "u1",
+        ClientCommand::ShellList(cadre_protocol::generated::ShellList {
+            r#type: cadre_protocol::generated::ShellList::TYPE.to_string(),
+            request_id: Some("r1".into()),
+        }),
+        |event| match event {
+            DaemonEvent::ShellListResult(result) => Some(Ok(result.clone())),
+            DaemonEvent::ShellError(error) => Some(Err(error.clone())),
+            _ => None,
+        },
+    )
+    .await
+    .expect("shell.list must be answered, not dropped");
+
+    let elevated = cadre_adapter::pty::is_elevated(
+        cadre_adapter::path_search::Platform::host(),
+        &std::env::vars().collect(),
+        &cadre_adapter::pty::shell::can_list_dir,
+    );
+    match (answer, elevated) {
+        (Ok(list), false) => {
+            assert_eq!(list.request_id.as_deref(), Some("r1"));
+            assert!(list.terminals.is_empty(), "a fresh daemon runs no terminals: {list:?}");
+        }
+        (Err(error), true) => {
+            assert!(
+                error.message.to_lowercase().contains("elevat"),
+                "an elevated daemon must refuse for that reason: {error:?}"
+            );
+        }
+        (answer, elevated) => panic!("elevated={elevated} but the daemon answered {answer:?}"),
+    }
+
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
+
+#[tokio::test]
+async fn an_anonymous_caller_is_refused_a_terminal_rather_than_ignored() {
+    // The routing and the boundary are different claims, and this is the second one: a connection
+    // that never said who it is gets a *stated refusal*, where before the wiring it got silence.
+    // Ownership is the basis of every later shell check, so an absent id would make every terminal
+    // on the machine belong to the same nobody.
+    let state_dir = temp_state_dir("shell-anon");
+    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let error = ask(
+        daemon.port,
+        ClientCommand::ShellList(cadre_protocol::generated::ShellList {
+            r#type: cadre_protocol::generated::ShellList::TYPE.to_string(),
+            request_id: Some("r1".into()),
+        }),
+        |event| match event {
+            DaemonEvent::ShellError(error) => Some(error.clone()),
+            _ => None,
+        },
+    )
+    .await
+    .expect("an anonymous shell.list must be refused, not dropped");
+    assert!(!error.message.is_empty(), "{error:?}");
+    daemon.stop().await;
+    let _ = std::fs::remove_dir_all(&state_dir);
+}
