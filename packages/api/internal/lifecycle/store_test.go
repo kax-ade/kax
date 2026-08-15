@@ -1023,3 +1023,82 @@ func TestBumpEpochRefusesPastTheSafeBound(t *testing.T) {
 		t.Errorf("the counter is at %d, want %d: the refused bump was not rolled back", epoch, MaxSafeEpoch)
 	}
 }
+
+// --- 8. the settled head --------------------------------------------------------------------
+
+// LatestReleased must name the last event Read would release, so that a consumer resuming from
+// it sees every *later* event and re-reads none. The empty outbox answers Start, which is what
+// makes a fresh deployment need no special case.
+func TestLatestReleasedNamesTheHeadOfTheSettledStream(t *testing.T) {
+	database, store, ctx := newStore(t, "lc_head")
+
+	head, err := store.LatestReleased(ctx, database.Writer)
+	if err != nil {
+		t.Fatalf("LatestReleased on an empty outbox: %v", err)
+	}
+	if head != Start {
+		t.Errorf("an empty outbox reported head %s, want %s", head, Start)
+	}
+
+	var last Position
+	for range 3 {
+		last = appendCommitted(t, ctx, database, store, appendSpec{
+			Type: EventResourceTombstoned, Subject: subjectDevice("dev_head"), Reason: ReasonDeleted,
+		}).Position
+	}
+	// The events have to be *settled* before the head can name them; the watermark is
+	// cluster-wide, so this waits rather than asserting the instance is quiet.
+	settledEvents(t, ctx, database.Writer, store, Start, 3)
+
+	head, err = store.LatestReleased(ctx, database.Writer)
+	if err != nil {
+		t.Fatalf("LatestReleased: %v", err)
+	}
+	if head != last {
+		t.Errorf("head is %s, want the last committed event %s", head, last)
+	}
+	after, err := store.Read(ctx, database.Writer, head, 100)
+	if err != nil {
+		t.Fatalf("Read after the head: %v", err)
+	}
+	if len(after) != 0 {
+		t.Errorf("resuming from the head re-read %d event(s): %v", len(after), positionsOf(after))
+	}
+}
+
+// The head must never name an event a reader cannot yet see. `ORDER BY seq DESC LIMIT 1` would
+// name the uncommitted row here, and a consumer starting from it would skip that event forever
+// once it committed -- the same skip the commit-order predicate exists to prevent, reintroduced
+// at the one point a consumer chooses where to begin.
+func TestLatestReleasedIgnoresAnUncommittedEvent(t *testing.T) {
+	database, store, ctx := newStore(t, "lc_head_uncommitted")
+
+	settled := appendCommitted(t, ctx, database, store, appendSpec{
+		Type: EventResourceTombstoned, Subject: subjectDevice("dev_settled"), Reason: ReasonDeleted,
+	}).Position
+	settledEvents(t, ctx, database.Writer, store, Start, 1)
+
+	tx, err := database.Writer.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("BeginTx: %v", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	pending, err := store.appendEvent(ctx, tx, appendSpec{
+		Type: EventResourceTombstoned, Subject: subjectDevice("dev_pending"), Reason: ReasonDeleted,
+	})
+	if err != nil {
+		t.Fatalf("Append: %v", err)
+	}
+
+	head, err := store.LatestReleased(ctx, database.Writer)
+	if err != nil {
+		t.Fatalf("LatestReleased: %v", err)
+	}
+	if head == pending.Position {
+		t.Fatalf("the head named the uncommitted event %s; a consumer starting there would never "+
+			"see it", pending.Position)
+	}
+	if head != settled {
+		t.Errorf("head is %s, want the last settled event %s", head, settled)
+	}
+}
