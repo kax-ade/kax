@@ -32,6 +32,16 @@ func PrincipalFrom(ctx context.Context) (Principal, bool) {
 	return principal, ok
 }
 
+// TokenVerifier is the one operation RequireUserFrom needs.
+//
+// Stated as an interface for a single reason, and not so an alternative can be written: the Go
+// relay holds its verifier behind an interface of its own (relay.Verifier, so a test can inject a
+// clock), and its archive routes must stand behind *this* gate rather than a second one spelled
+// alike. `*Verifier` is the only implementation that ships.
+type TokenVerifier interface {
+	Verify(ctx context.Context, token string) (Principal, error)
+}
+
 // RequireUser is the gate every product route stands behind.
 //
 // It does two things, and the second is §4.1's whole point:
@@ -46,6 +56,12 @@ func PrincipalFrom(ctx context.Context) (Principal, bool) {
 // The status codes are 401 for a bad credential and 503 for an epoch floor that could not be
 // read. See ErrFloorUnavailable for why those are not the same answer.
 func (v *Verifier) RequireUser(next http.Handler) http.Handler {
+	return RequireUserFrom(v, next)
+}
+
+// RequireUserFrom is RequireUser over any TokenVerifier. The whole of the gate lives here so the
+// two services cannot drift apart on what a missing, malformed or machine credential answers.
+func RequireUserFrom(v TokenVerifier, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearerToken(r)
 		if !ok {

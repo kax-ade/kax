@@ -36,6 +36,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strconv"
 	"sync"
 	"syscall"
 	"time"
@@ -157,6 +158,14 @@ func run(logger *log.Logger) error {
 	}
 	health.installVisibility(visibility)
 
+	// §6's archive control plane. Nil when this deployment has no archive store to serve it from,
+	// which mounts no `/archives` route at all rather than mounting nine that 500 -- see
+	// openArchive for why a fixture relay is one of those deployments.
+	archive, describeArchive, err := openArchive(cfg, databases, server, verifier)
+	if err != nil {
+		return err
+	}
+
 	// Listen before serving, so the *bound* address can be logged. With `CADRE_RELAY_ADDR`
 	// naming port 0 -- which a test harness does, to avoid racing another process for a fixed
 	// port -- the configured address says nothing and the bound one says everything.
@@ -166,7 +175,7 @@ func run(logger *log.Logger) error {
 	}
 
 	httpServer := &http.Server{
-		Handler: server.Handler(reporter),
+		Handler: server.Handler(reporter, archive),
 		// ReadHeaderTimeout only. The other three would apply to the hijacked WebSocket
 		// connection and kill every long-lived socket at the deadline: `WriteTimeout` in
 		// particular is an absolute deadline from the start of the connection, not an idle
@@ -178,10 +187,10 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
 	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
 	// message anyway. Not here: the DSNs, either of them, which carry passwords.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s)",
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
-		cfg.VisibilityInterval, describeCluster(cfg))
+		cfg.VisibilityInterval, describeCluster(cfg), describeArchive)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -302,6 +311,65 @@ func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster,
 	return cluster, shared.Ping, nil
 }
 
+// openArchive resolves §6's archive control plane, and returns the startup line's description of
+// what it resolved.
+//
+// # Three outcomes, and the log line distinguishes them
+//
+//  1. **No archive store** (a fixture relay). No `/archives` routes are mounted at all. A caller
+//     gets 404, which is what this binary answered before the plane existed.
+//  2. **An archive store and no object store.** All nine routes are mounted; the two that mint
+//     presigned URLs answer 409 `archive storage not configured`. This is the deployment the
+//     TypeScript relay expresses with `deps.archive === undefined`, and it is genuinely useful --
+//     the control plane's metadata half works, and a daemon learns it cannot upload from the route
+//     rather than from a timeout.
+//  3. **Both.** The whole plane.
+//
+// Nothing here is silent, because the failure mode of a mis-resolved archive plane is a transcript
+// that quietly does not persist, and the symptom is indistinguishable from an idle session.
+func openArchive(
+	cfg *relay.ServiceConfig,
+	databases *databases,
+	server *relay.Server,
+	verifier relay.Verifier,
+) (*relay.ArchiveRoutes, string, error) {
+	if databases.archives == nil {
+		return nil, "NONE - no archive store (fixture relay); /archives is not mounted", nil
+	}
+	var storage relay.ArchiveStorage
+	description := "control plane only - no " + relay.EnvS3Bucket + ", so presigned URLs are refused"
+	if cfg.Archive != nil {
+		built, err := relay.NewS3ArchiveStorage(*cfg.Archive)
+		if err != nil {
+			return nil, "", err
+		}
+		storage = built
+		// The bucket, the region and the endpoint are public; the secret is not and is not here.
+		description = "s3 bucket=" + cfg.Archive.Bucket + " region=" + cfg.Archive.Region +
+			" ttl=" + strconv.Itoa(cfg.Archive.URLTTLSeconds) + "s"
+		if cfg.Archive.Endpoint != "" {
+			description += " endpoint=" + cfg.Archive.Endpoint
+		}
+	}
+	routes, err := relay.NewArchiveRoutes(relay.ArchiveConfig{
+		Store:    databases.store,
+		Fence:    databases.fence,
+		Archives: databases.archives,
+		Verifier: verifier,
+		// The `session.fork` and `session.rotate-key` bridges. The Server is the emitter because
+		// those events cross to other nodes through the same fan-out every registry event uses --
+		// the target machine's uplink may be held by a different process than the one serving this
+		// request, and a bridge that only reached local sockets would drop the fork silently.
+		Emitter: server,
+		Storage: storage,
+		Logger:  logging(),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	return routes, description, nil
+}
+
 // describeCluster is the startup line's cluster field: never the DSN, always enough to tell a
 // single-node relay from a node of many.
 func describeCluster(cfg *relay.ServiceConfig) string {
@@ -319,6 +387,13 @@ type databases struct {
 	// half §10.1 leaves with the relay. Backed by the read-write pool, and by a distinct type that
 	// cannot reach the lattice -- see internal/relay/dbhandles.go.
 	registry relay.RegistryStore
+	// fence is the same object as `registry`, narrowed to the two lease methods the archive plane
+	// reads. Nil alongside archives.
+	fence relay.RegistryStore
+	// archives is §6's control plane store, nil for a fixture relay: the archive tables are real
+	// tables and there is no JSON fixture for them, so a fixture deployment serves no `/archives`
+	// rather than serving one that fails on every call.
+	archives relay.ArchiveStore
 	// ping is the health route's probe, nil when there is no database to probe.
 	ping func(ctx context.Context) error
 	// floor is nil when there is no database to read `authorization_epoch` from, which means no
@@ -379,6 +454,12 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		// why handing each store its own pool at this call site is a mistake worth making
 		// impossible rather than a convention worth documenting.
 		resolved.store, resolved.registry = relay.NewPostgresStores(database)
+		resolved.fence = resolved.registry
+		// A third store over the same `*db.DB`, pairing the handles itself for the reason
+		// NewPostgresStores gives: reads of `Workspace` and `User` go to the read-only pool and
+		// writes of the three archive tables to the read-write one, and a call site cannot express
+		// the swap.
+		resolved.archives = relay.NewPostgresArchiveStore(database)
 		resolved.ping = database.Ping
 		resolved.describeStore = "postgres (read-only)"
 		resolved.describeRegistry = `postgres public."Session" + public."MachineFence" (read-write)`

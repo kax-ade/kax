@@ -1,0 +1,1056 @@
+package relay
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"sort"
+	"strconv"
+	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+)
+
+// The archive control plane's nine HTTP routes, ported from `packages/relay/src/archive/routes.ts`.
+//
+// # What is served, and what a caller that asks for more gets
+//
+//	POST   /archives                            create an archive
+//	GET    /archives/{sessionId}                read it
+//	PATCH  /archives/{sessionId}                set its status
+//	POST   /archives/{sessionId}/fork           ask a machine to resume it as a new session
+//	POST   /archives/{sessionId}/rotate-key     advance the key epoch
+//	POST   /archives/{sessionId}/chunks         register a chunk -> presigned PUT
+//	PUT    /archives/{sessionId}/chunks/{index} confirm a chunk
+//	POST   /archives/{sessionId}/keywraps       deposit a boxed session key
+//	GET    /archives/{sessionId}/contents       read it back -> presigned GETs + unwrap material
+//
+// Anything else under `/archives` is 404 from the mux, as it was before this file existed.
+//
+// # Two things deliberately not ported, stated here rather than left to be discovered
+//
+//  1. **`PUT /workspaces/{id}/archive-settings`.** §6 moves archive *settings* to `cadre-api`.
+//     This service reads them (`Workspace.archiveEnabled` gates four routes below) and does not
+//     write them, which is the same read-only posture it takes toward every other identity table.
+//     A caller that PUTs it here gets 404 and must go to `cadre-api`.
+//  2. **The GC sweep (`packages/relay/src/archive/gc.ts`).** Neither the unconfirmed-chunk sweep
+//     nor the retention sweep runs in this binary. Both are background timers that *delete*
+//     objects and rows, neither is reachable from any route here, and porting a deleter whose
+//     only test would be its own fixture is how an archive gets swept out from under a live
+//     session. The TypeScript relay still runs them against the same tables, so nothing is left
+//     unswept while both are deployed; a deployment that retires the TypeScript relay must move
+//     the sweep before it retires it. `ArchiveStorage` therefore has no `deleteObject`, so the
+//     absence is a compile error rather than an omission.
+//
+// # The relay never handles payload bytes
+//
+// Two routes mint presigned URLs and no route reads or writes ciphertext. See archive_s3.go.
+
+// ---- error bodies, spelled exactly as routes.ts spells them ----
+//
+// These are part of a contract clients already parse: §3.2 puts both relays behind one origin, so
+// a client cannot tell which answered and must not have to.
+
+var (
+	archiveBadRequest    = errorBody{Error: "bad request"}
+	archiveForbidden     = errorBody{Error: "forbidden"}
+	archiveNotFound      = errorBody{Error: "not found"}
+	archiveDisabled      = errorBody{Error: "archive disabled for workspace"}
+	archiveKeyEpoch      = errorBody{Error: "key epoch changed", Code: "key_epoch_changed"}
+	archiveIdentityFence = errorBody{Error: "identity fenced", Code: "identity_fenced"}
+	archiveNoLease       = errorBody{Error: "writer lease not established", Code: "lease_not_established"}
+	archiveChunkSealed   = errorBody{Error: "chunk already confirmed", Code: "chunk_already_confirmed"}
+	archiveNoRecovery    = errorBody{Error: "session owner has no recovery key"}
+	archiveNoStorage     = errorBody{Error: "archive storage not configured"}
+	archiveForkCollision = errorBody{Error: "newSessionId already in use"}
+	archiveForkOffsite   = errorBody{Error: "target machine not in archive workspace"}
+)
+
+type errorBody struct {
+	Error string `json:"error"`
+	// Code is the machine-readable half the daemon branches on, omitted where routes.ts omits it.
+	Code string `json:"code,omitempty"`
+}
+
+// ---- wire shapes ----
+
+// archiveInfo is `ArchiveInfo`. The two recovery keys are `*string` because the schema makes them
+// `.nullable()` rather than optional: a reader distinguishes "this owner has no recovery key" from
+// "the field was not sent", and `omitempty` would collapse them.
+type archiveInfo struct {
+	ID                     string  `json:"id"`
+	SessionID              string  `json:"sessionId"`
+	WorkspaceID            string  `json:"workspaceId"`
+	OwnerUserID            string  `json:"ownerUserId"`
+	MachineID              *string `json:"machineId,omitempty"`
+	Vendor                 string  `json:"vendor"`
+	Status                 string  `json:"status"`
+	CurrentKeyID           int     `json:"currentKeyId"`
+	ChunkCount             int     `json:"chunkCount"`
+	TotalBytes             int64   `json:"totalBytes"`
+	ParentSessionID        *string `json:"parentSessionId,omitempty"`
+	CreatedAt              int64   `json:"createdAt"`
+	UpdatedAt              int64   `json:"updatedAt"`
+	OwnerRecoveryPublicKey *string `json:"ownerRecoveryPublicKey"`
+	OrgRecoveryPublicKey   *string `json:"orgRecoveryPublicKey"`
+}
+
+type chunkRegisterResponse struct {
+	Index      int    `json:"index"`
+	ObjectKey  string `json:"objectKey"`
+	KeyID      int    `json:"keyId"`
+	PutURL     string `json:"putUrl"`
+	TTLSeconds int    `json:"ttlSeconds"`
+}
+
+type chunkInfo struct {
+	Index     int    `json:"index"`
+	KeyID     int    `json:"keyId"`
+	Nonce     string `json:"nonce"`
+	Size      int    `json:"size"`
+	Confirmed bool   `json:"confirmed"`
+}
+
+type archiveChunkEntry struct {
+	Index  int    `json:"index"`
+	KeyID  int    `json:"keyId"`
+	Nonce  string `json:"nonce"`
+	Size   int    `json:"size"`
+	GetURL string `json:"getUrl"`
+}
+
+type archiveContentsResponse struct {
+	Archive archiveInfo `json:"archive"`
+	// Both slices are non-nil at construction: `[]` and `null` are different documents, and the
+	// zod schema on the other side accepts only the first.
+	Chunks        []archiveChunkEntry `json:"chunks"`
+	Unwraps       []archiveUnwrap     `json:"unwraps"`
+	URLTTLSeconds int                 `json:"urlTtlSeconds"`
+}
+
+type sessionForkEvent struct {
+	Type             string  `json:"type"`
+	ArchiveSessionID string  `json:"archiveSessionId"`
+	NewSessionID     string  `json:"newSessionId"`
+	ParentSessionID  string  `json:"parentSessionId"`
+	Vendor           string  `json:"vendor"`
+	CWD              *string `json:"cwd,omitempty"`
+	WorkspaceID      string  `json:"workspaceId"`
+}
+
+type sessionRotateKeyEvent struct {
+	Type      string `json:"type"`
+	SessionID string `json:"sessionId"`
+	ArchiveID string `json:"archiveId"`
+	NewKeyID  int    `json:"newKeyId"`
+}
+
+// ---- wiring ----
+
+// emitToUplink delivers one REST-side bridge event to a machine's uplink, here and on every other
+// node.
+//
+// `session.fork` and `session.rotate-key` are the two bridges the archive plane needs. Addressed to
+// `uplink:<machineId>` and nowhere else, exactly as `live-core.ts` addresses them: both name a
+// session the machine is being asked to act on, and neither is any client's business.
+func (s *Server) emitToUplink(machineID, name string, payload any) {
+	s.fanout(event(name, payload), "uplink:"+machineID)
+}
+
+// ArchiveConfig is what the archive plane needs. Everything but Logger, Storage and Now is
+// required.
+type ArchiveConfig struct {
+	// Store is the authorization lattice, plus the `Session` and `Machine` reads two routes make.
+	Store Store
+	// Fence is F1's mark. `RegistryStore` satisfies it, and it is narrowed to the two methods this
+	// plane uses so the archive routes cannot grow a way to *write* the registry.
+	Fence archiveFence
+	// Archives is the archive tables and the §6 settings read.
+	Archives ArchiveStore
+	// Verifier authenticates the bearer token on every route.
+	Verifier Verifier
+	// Emitter delivers `session.fork` and `session.rotate-key`. Nil means those events are dropped
+	// rather than the routes refused -- see the note on the fork handler.
+	Emitter archiveEmitter
+	// Storage is the object store. **Nil is a supported configuration**: a relay with no S3 serves
+	// seven of the nine routes and answers the two that mint URLs with 409
+	// `archive storage not configured`, exactly as `deps.archive === undefined` does.
+	Storage ArchiveStorage
+	Logger  *slog.Logger
+	// Now defaults to time.Now, and is the clock a fence conflict is stamped with.
+	Now func() time.Time
+}
+
+// ArchiveRoutes is the mountable archive control plane. Safe for concurrent use.
+type ArchiveRoutes struct{ deps *archiveDeps }
+
+// NewArchiveRoutes validates the wiring.
+//
+// A missing dependency is an error at startup rather than a nil dereference on the first archive
+// write, which on this plane means "transcripts stopped persisting" with a 500 as the only trace.
+func NewArchiveRoutes(config ArchiveConfig) (*ArchiveRoutes, error) {
+	switch {
+	case config.Store == nil:
+		return nil, errors.New("relay: the archive plane needs a store")
+	case config.Fence == nil:
+		return nil, errors.New("relay: the archive plane needs a fence reader")
+	case config.Archives == nil:
+		return nil, errors.New("relay: the archive plane needs an archive store")
+	case config.Verifier == nil:
+		return nil, errors.New("relay: the archive plane needs a token verifier")
+	}
+	logger := config.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	now := config.Now
+	if now == nil {
+		now = time.Now
+	}
+	return &ArchiveRoutes{deps: &archiveDeps{
+		Store: config.Store, Fence: config.Fence, Archives: config.Archives,
+		Verifier: config.Verifier, Emitter: config.Emitter, Storage: config.Storage,
+		Logger: logger, NowFunc: now,
+	}}, nil
+}
+
+// register mounts the nine routes on a mux.
+//
+// Method-and-wildcard patterns (Go 1.22's `ServeMux`), so a GET to a POST-only path answers 405
+// rather than falling through to a handler that would have to check. `{sessionId}` never matches a
+// path containing a slash, which is what keeps `/archives/a/b` off the read route.
+func (a *ArchiveRoutes) register(mux *http.ServeMux) {
+	gate := func(handler func(http.ResponseWriter, *http.Request, auth.Principal)) http.Handler {
+		return auth.RequireUserFrom(a.deps.Verifier, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			principal, ok := auth.PrincipalFrom(r.Context())
+			if !ok {
+				// Unreachable: RequireUserFrom either writes 401/503 or puts a principal in the
+				// context. Handled rather than asserted, because the failure it would otherwise
+				// produce is an ownership check against "".
+				writeArchiveJSON(w, http.StatusUnauthorized, errorBody{Error: "unauthorized"})
+				return
+			}
+			handler(w, r, principal)
+		}))
+	}
+
+	mux.Handle("POST /archives", gate(a.createArchive))
+	mux.Handle("GET /archives/{sessionId}", gate(a.readArchive))
+	mux.Handle("PATCH /archives/{sessionId}", gate(a.patchArchive))
+	mux.Handle("POST /archives/{sessionId}/fork", gate(a.forkArchive))
+	mux.Handle("POST /archives/{sessionId}/rotate-key", gate(a.rotateKey))
+	mux.Handle("POST /archives/{sessionId}/keywraps", gate(a.putKeyWrap))
+	mux.Handle("GET /archives/{sessionId}/contents", gate(a.readContents))
+	// The two storage routes check for a configured object store *before* authenticating, which is
+	// the order routes.ts checks in. It leaks one bit to an unauthenticated caller -- whether this
+	// relay has archive storage -- and that bit is already public in the sense that any user with a
+	// token learns it from the same route. Kept identical rather than improved, because a client
+	// that branches on 409-vs-401 must get the same answer from both relays.
+	mux.Handle("POST /archives/{sessionId}/chunks", a.requireStorage(gate(a.registerChunk)))
+	mux.Handle("PUT /archives/{sessionId}/chunks/{index}", gate(a.confirmChunk))
+}
+
+// requireStorage answers 409 when this deployment has no object store.
+func (a *ArchiveRoutes) requireStorage(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if a.deps.Storage == nil {
+			writeArchiveJSON(w, http.StatusConflict, archiveNoStorage)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+// ---- POST /archives ----
+
+func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	input, ok := decodeCreateArchive(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+
+	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, input.WorkspaceID)
+	if err != nil {
+		a.storeFailure(w, err, "read a workspace's archive settings")
+		return
+	}
+	if !settings.ArchiveEnabled {
+		writeArchiveJSON(w, http.StatusForbidden, archiveDisabled)
+		return
+	}
+	role, err := EffectiveRole(ctx, a.deps.Store, principal.ID, RoleScope{WorkspaceID: input.WorkspaceID})
+	if err != nil {
+		a.storeFailure(w, err, "resolve the effective role")
+		return
+	}
+	if !CanWrite(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	if principal.ID != input.OwnerUserID && !CanManage(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+
+	// An owner with no recovery key could never open this archive again, so it is refused before
+	// anything is written rather than after the first chunk lands.
+	ownerKey, err := a.deps.Archives.FindUserRecoveryPublicKey(ctx, input.OwnerUserID)
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusPreconditionFailed, archiveNoRecovery)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "read the owner's recovery key")
+		return
+	}
+
+	row, err := a.deps.Archives.CreateSessionArchive(ctx, input)
+	if err != nil {
+		a.storeFailure(w, err, "create an archive")
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(row, &ownerKey, settings.OrgRecoveryPublicKey))
+}
+
+// ---- GET /archives/{sessionId} ----
+
+func (a *ArchiveRoutes) readArchive(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	row, ok := a.findArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !CanRead(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, a.decorate(ctx, row))
+}
+
+// ---- PATCH /archives/{sessionId} ----
+
+func (a *ArchiveRoutes) patchArchive(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	status, lease, ok := decodeStatusPatch(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID)
+	// A workspace that is gone and one with archiving off are one answer here, which is what
+	// `ws?.archiveEnabled !== true` says.
+	if errors.Is(err, ErrNotFound) || (err == nil && !settings.ArchiveEnabled) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveDisabled)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "read a workspace's archive settings")
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !canMutateArchive(principal.ID, row, role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	// Lenient: the desktop may complete or fail an archive. A fenced writer marking the archive
+	// failed would stall the surviving one, so a presented lease is still enforced.
+	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, row, lease, leaseLenient).Verdict); refused {
+		writeArchiveJSON(w, http.StatusConflict, body)
+		return
+	}
+
+	updated, err := a.deps.Archives.UpdateSessionArchiveStatus(ctx, row.ID, status)
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "update an archive's status")
+		return
+	}
+	ownerKey := a.ownerRecoveryKey(ctx, updated.OwnerUserID)
+	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(updated, ownerKey, settings.OrgRecoveryPublicKey))
+}
+
+// ---- POST /archives/{sessionId}/fork ----
+
+func (a *ArchiveRoutes) forkArchive(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	targetMachineID, newSessionID, cwd, ok := decodeFork(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	archive, ok := a.findArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+
+	target, err := a.deps.Store.FindMachine(ctx, targetMachineID)
+	if errors.Is(err, ErrNotFound) || (err == nil && target.WorkspaceID != archive.WorkspaceID) {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveForkOffsite)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "read the fork's target machine")
+		return
+	}
+
+	sourceRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: archive.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !CanRead(sourceRole) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	targetRole, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: target.WorkspaceID})
+	if !ok {
+		return
+	}
+	if !CanWrite(targetRole) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+
+	// The new id must be free on *both* tables. A daemon told to resume into an id that already
+	// names a session would either be refused locally or, worse, adopt someone else's.
+	_, sessionErr := a.deps.Store.FindSession(ctx, newSessionID)
+	_, archiveErr := a.deps.Archives.FindSessionArchive(ctx, newSessionID)
+	if sessionErr == nil || archiveErr == nil {
+		writeArchiveJSON(w, http.StatusConflict, archiveForkCollision)
+		return
+	}
+	if !errors.Is(sessionErr, ErrNotFound) {
+		a.storeFailure(w, sessionErr, "check the fork's new session id")
+		return
+	}
+	if !errors.Is(archiveErr, ErrNotFound) {
+		a.storeFailure(w, archiveErr, "check the fork's new archive id")
+		return
+	}
+
+	// Emitted, never awaited, and a relay with no emitter still answers 200. That matches the
+	// TypeScript route, whose `shareEvents?.emit` is optional and whose listener swallows: the
+	// fork is a *request* to a machine that may be offline, so the response says the request was
+	// accepted, not that a daemon acted on it.
+	if a.deps.Emitter != nil {
+		a.deps.Emitter.emitToUplink(target.ID, "session.fork", sessionForkEvent{
+			Type: "session.fork", ArchiveSessionID: sessionID, NewSessionID: newSessionID,
+			ParentSessionID: sessionID, Vendor: string(archive.Vendor), CWD: cwd,
+			WorkspaceID: archive.WorkspaceID,
+		})
+	}
+	writeArchiveJSON(w, http.StatusOK, struct {
+		NewSessionID string `json:"newSessionId"`
+		ArchiveID    string `json:"archiveId"`
+	}{NewSessionID: newSessionID, ArchiveID: archive.ID})
+}
+
+// ---- POST /archives/{sessionId}/rotate-key ----
+
+func (a *ArchiveRoutes) rotateKey(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	// The one route whose body may be absent entirely (`request.body ?? {}`): a rotation with no
+	// operation id and no lease is a legitimate request.
+	members, ok := readArchiveBody(w, r, true)
+	if !ok {
+		return
+	}
+	operationID, lease, ok := decodeRotateKey(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	archive, ok := a.findArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: archive.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if principal.ID != archive.OwnerUserID && !CanManage(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	// Lenient: a user device rotates on revocation and holds no lease. A daemon always presents
+	// one, so a superseded host cannot burn epochs here.
+	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, archive, lease, leaseLenient).Verdict); refused {
+		writeArchiveJSON(w, http.StatusConflict, body)
+		return
+	}
+
+	newKeyID, err := a.deps.Archives.IncrementArchiveKeyID(ctx, archive.ID, operationID)
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "advance an archive's key epoch")
+		return
+	}
+
+	if a.deps.Emitter != nil {
+		machineID := ""
+		if archive.MachineID != nil {
+			machineID = *archive.MachineID
+		} else if session, err := a.deps.Store.FindSession(ctx, sessionID); err == nil {
+			machineID = session.MachineID
+		}
+		if machineID != "" {
+			a.deps.Emitter.emitToUplink(machineID, "session.rotate-key", sessionRotateKeyEvent{
+				Type: "session.rotate-key", SessionID: sessionID, ArchiveID: archive.ID, NewKeyID: newKeyID,
+			})
+		}
+	}
+	writeArchiveJSON(w, http.StatusOK, struct {
+		NewKeyID int `json:"newKeyId"`
+	}{NewKeyID: newKeyID})
+}
+
+// ---- POST /archives/{sessionId}/chunks ----
+
+// registerChunk claims a chunk slot and mints the presigned PUT for it.
+//
+// This is the route the object key's epoch segment exists for, and the two steps that make it
+// sound are in a deliberate order:
+//
+//  1. The lease verdict is **kept**, not discarded. Its `FenceEpoch` is the epoch the key is
+//     stamped with, read in the same call the verdict was decided from -- a second fence read
+//     could observe a different epoch and address this writer's ciphertext where its own row does
+//     not point.
+//  2. The `expectedKeyId` compare below is a *fast rejection*. The authoritative one is inside
+//     RegisterArchiveChunk, which compares and writes in one serializable transaction so a
+//     rotation cannot land between them and stamp this chunk with an epoch that wraps a different
+//     key.
+func (a *ArchiveRoutes) registerChunk(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	index, expectedKeyID, lease, ok := decodeChunkRegister(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !canMutateArchive(principal.ID, row, role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	// Strict: only a daemon registers chunks, so once the identity has been claimed an unfenced
+	// registration is a writer that is not the lease holder.
+	lease2 := checkWriterLease(ctx, a.deps, row, lease, leaseStrict)
+	if body, refused := leaseRefusal(lease2.Verdict); refused {
+		writeArchiveJSON(w, http.StatusConflict, body)
+		return
+	}
+
+	keyID := row.CurrentKeyID
+	if expectedKeyID != nil && *expectedKeyID != keyID {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	objectKey := a.deps.Storage.ObjectKeyFor(ChunkObjectKeyInput{
+		WorkspaceID: row.WorkspaceID, SessionID: sessionID,
+		KeyID: keyID, Index: index, FenceEpoch: lease2.FenceEpoch,
+	})
+
+	chunk, err := a.deps.Archives.RegisterArchiveChunk(ctx, RegisterChunkInput{
+		ArchiveID: row.ID, Index: index, KeyID: keyID, ObjectKey: objectKey, ExpectedKeyID: expectedKeyID,
+	})
+	if errors.Is(err, ErrArchiveKeyEpochChanged) {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "register a chunk")
+		return
+	}
+	// Already-confirmed chunks are immutable, so the store hands the existing row back untouched;
+	// re-registering that index would overwrite sealed ciphertext.
+	if chunk.Confirmed {
+		writeArchiveJSON(w, http.StatusConflict, archiveChunkSealed)
+		return
+	}
+
+	// Presigned from the **stored** key, not the one computed above. They are equal on this path
+	// and the discipline is what makes an already-claimed slot -- whose row may name an older key
+	// shape -- addressable at all.
+	putURL, err := a.deps.Storage.PresignPut(chunk.ObjectKey)
+	if err != nil {
+		a.storeFailure(w, err, "presign a chunk upload")
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, chunkRegisterResponse{
+		Index: chunk.Index, ObjectKey: chunk.ObjectKey, KeyID: chunk.KeyID,
+		PutURL: putURL, TTLSeconds: a.deps.Storage.URLTTLSeconds(),
+	})
+}
+
+// ---- PUT /archives/{sessionId}/chunks/{index} ----
+
+func (a *ArchiveRoutes) confirmChunk(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	// `strconv.Atoi` rather than JavaScript's `Number()`. Stricter in three corners the other
+	// implementation accepts -- `" 1 "`, `"0x10"` and `"1e2"` -- and stricter is the safe
+	// direction: each is 400 here and a chunk index there. Recorded rather than matched, because
+	// reproducing `Number()` means reimplementing it.
+	index, err := strconv.Atoi(r.PathValue("index"))
+	if err != nil || index < 0 {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	nonce, size, expectedKeyID, lease, ok := decodeChunkConfirm(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findActiveArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !canMutateArchive(principal.ID, row, role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, row, lease, leaseStrict).Verdict); refused {
+		writeArchiveJSON(w, http.StatusConflict, body)
+		return
+	}
+
+	chunk, err := a.deps.Archives.ConfirmArchiveChunk(ctx, ConfirmChunkInput{
+		ArchiveID: row.ID, Index: index, Nonce: nonce, Size: size, ExpectedKeyID: expectedKeyID,
+	})
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
+	if err != nil {
+		a.storeFailure(w, err, "confirm a chunk")
+		return
+	}
+	// The slot was re-stamped by a later writer, so this confirmation belongs to ciphertext that is
+	// no longer referenced.
+	if expectedKeyID != nil && chunk.KeyID != *expectedKeyID {
+		writeArchiveJSON(w, http.StatusConflict, archiveKeyEpoch)
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, chunkInfo{
+		Index: chunk.Index, KeyID: chunk.KeyID, Nonce: chunk.Nonce,
+		Size: chunk.Size, Confirmed: chunk.Confirmed,
+	})
+}
+
+// ---- POST /archives/{sessionId}/keywraps ----
+
+func (a *ArchiveRoutes) putKeyWrap(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	members, ok := readArchiveBody(w, r, false)
+	if !ok {
+		return
+	}
+	wrap, lease, ok := decodeKeyWrap(members)
+	if !ok {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return
+	}
+	row, ok := a.findArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID})
+	if !ok {
+		return
+	}
+	if !CanWrite(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	if wrap.Recipient == WrapOwner && principal.ID != row.OwnerUserID && !CanManage(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	if wrap.Recipient == WrapOrg && !CanManage(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+	// Lenient: a user device re-wraps after recovery changes. A fenced daemon's wrap would
+	// overwrite the surviving writer's wrap for the same epoch, so its lease is enforced.
+	if body, refused := leaseRefusal(checkWriterLease(ctx, a.deps, row, lease, leaseLenient).Verdict); refused {
+		writeArchiveJSON(w, http.StatusConflict, body)
+		return
+	}
+
+	wrap.ArchiveID = row.ID
+	if err := a.deps.Archives.UpsertArchiveKeyWrap(ctx, wrap); err != nil {
+		a.storeFailure(w, err, "deposit a key wrap")
+		return
+	}
+	writeArchiveJSON(w, http.StatusOK, struct {
+		OK bool `json:"ok"`
+	}{OK: true})
+}
+
+// ---- GET /archives/{sessionId}/contents ----
+
+// readContents hands back a presigned GET per confirmed chunk plus the material to unwrap them.
+//
+// Every URL is minted from `ArchiveChunk.objectKey` as stored. Recomputing the key here would
+// silently break every chunk written under a different key shape -- which is precisely what the
+// fence epoch introduced -- so the row is the only address there is.
+func (a *ArchiveRoutes) readContents(w http.ResponseWriter, r *http.Request, principal auth.Principal) {
+	ctx := r.Context()
+	sessionID := r.PathValue("sessionId")
+	if a.deps.Storage == nil {
+		writeArchiveJSON(w, http.StatusConflict, archiveNoStorage)
+		return
+	}
+	row, ok := a.findArchive(w, ctx, sessionID)
+	if !ok {
+		return
+	}
+	// Scope includes the source machine so a user shared onto that machine, but not a member of the
+	// workspace, still resolves a role. They hold valid session key material via a KeyGrant below,
+	// so rejecting them here made that grant unusable.
+	scope := RoleScope{WorkspaceID: row.WorkspaceID, SessionID: sessionID}
+	if row.MachineID != nil {
+		scope.MachineID = *row.MachineID
+	}
+	role, ok := a.resolveRole(w, ctx, principal.ID, scope)
+	if !ok {
+		return
+	}
+	if !CanRead(role) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return
+	}
+
+	query := r.URL.Query()
+	grantMachineID := query.Get("grantMachineId")
+	grantSessionID := query.Get("grantSessionId")
+
+	all, err := a.deps.Archives.ListArchiveChunks(ctx, row.ID)
+	if err != nil {
+		a.storeFailure(w, err, "list an archive's chunks")
+		return
+	}
+	chunks := make([]ArchiveChunk, 0, len(all))
+	for _, chunk := range all {
+		if chunk.Confirmed {
+			chunks = append(chunks, chunk)
+		}
+	}
+
+	presigned := make([]archiveChunkEntry, 0, len(chunks))
+	for _, chunk := range chunks {
+		getURL, err := a.deps.Storage.PresignGet(chunk.ObjectKey)
+		if err != nil {
+			a.storeFailure(w, err, "presign a chunk download")
+			return
+		}
+		presigned = append(presigned, archiveChunkEntry{
+			Index: chunk.Index, KeyID: chunk.KeyID, Nonce: chunk.Nonce, Size: chunk.Size, GetURL: getURL,
+		})
+	}
+
+	keyIDs := distinctKeyIDs(chunks)
+	unwraps := []archiveUnwrap{}
+	if grantMachineID != "" && grantSessionID != "" {
+		grants, err := a.deps.Archives.ListKeyGrants(ctx, grantMachineID, principal.ID)
+		if err != nil {
+			a.storeFailure(w, err, "list a grantee's key grants")
+			return
+		}
+		unwraps = append(unwraps, grantUnwrapsFor(grants, grantSessionID, keyIDs)...)
+	}
+	if len(unwraps) == 0 && principal.ID == row.OwnerUserID {
+		for _, keyID := range keyIDs {
+			wrap, err := a.deps.Archives.FindArchiveKeyWrap(ctx, row.ID, WrapOwner, keyID)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				a.storeFailure(w, err, "read an owner key wrap")
+				return
+			}
+			unwraps = append(unwraps, archiveUnwrap{
+				Kind: "owner", Boxed: wrap.Boxed, Nonce: wrap.Nonce,
+				SenderPublicKey: wrap.SenderPublicKey, KeyID: wrap.KeyID,
+			})
+		}
+	}
+	if len(unwraps) == 0 {
+		machineID := ""
+		if row.MachineID != nil {
+			machineID = *row.MachineID
+		} else if session, err := a.deps.Store.FindSession(ctx, sessionID); err == nil {
+			// Legacy archives may predate a persisted `machineId`; keep the fallback, but new
+			// archives must not depend on live Session rows (spec §9.1).
+			machineID = session.MachineID
+		}
+		if machineID != "" {
+			grants, err := a.deps.Archives.ListKeyGrants(ctx, machineID, principal.ID)
+			if err != nil {
+				a.storeFailure(w, err, "list a grantee's key grants")
+				return
+			}
+			unwraps = append(unwraps, grantUnwrapsFor(grants, sessionID, keyIDs)...)
+		}
+	}
+
+	// Mechanism C: a workspace manager holding the reconstructed org secret can read any archive
+	// whose chunks carry org wraps. Without this the org wraps the daemon writes were never handed
+	// back, so org recovery could be provisioned but never used.
+	//
+	// Deliberately not gated on `unwraps` being empty -- an admin who owns the archive but has lost
+	// their USK still needs the org material, and their owner wraps would otherwise crowd it out --
+	// nor on the workspace's *current* recovery mode, since archives written while org-key was
+	// active keep their wraps and break-glass has to keep working after the mode changes.
+	if CanManage(role) {
+		for _, keyID := range keyIDs {
+			wrap, err := a.deps.Archives.FindArchiveKeyWrap(ctx, row.ID, WrapOrg, keyID)
+			if errors.Is(err, ErrNotFound) {
+				continue
+			}
+			if err != nil {
+				a.storeFailure(w, err, "read an org key wrap")
+				return
+			}
+			unwraps = append(unwraps, archiveUnwrap{
+				Kind: "org", Boxed: wrap.Boxed, Nonce: wrap.Nonce,
+				SenderPublicKey: wrap.SenderPublicKey, KeyID: wrap.KeyID,
+			})
+		}
+	}
+
+	writeArchiveJSON(w, http.StatusOK, archiveContentsResponse{
+		Archive: a.decorate(ctx, row), Chunks: presigned, Unwraps: unwraps,
+		URLTTLSeconds: a.deps.Storage.URLTTLSeconds(),
+	})
+}
+
+// ---- shared handler helpers ----
+
+// findArchive reads an archive or answers 404.
+func (a *ArchiveRoutes) findArchive(w http.ResponseWriter, ctx context.Context, sessionID string) (SessionArchive, bool) {
+	row, err := a.deps.Archives.FindSessionArchive(ctx, sessionID)
+	if errors.Is(err, ErrNotFound) {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return SessionArchive{}, false
+	}
+	if err != nil {
+		a.storeFailure(w, err, "read an archive")
+		return SessionArchive{}, false
+	}
+	return row, true
+}
+
+// findActiveArchive is findArchive plus the two gates the chunk routes share: archiving must be on
+// for the workspace, and the archive must still be accepting writes.
+func (a *ArchiveRoutes) findActiveArchive(w http.ResponseWriter, ctx context.Context, sessionID string) (SessionArchive, bool) {
+	row, ok := a.findArchive(w, ctx, sessionID)
+	if !ok {
+		return SessionArchive{}, false
+	}
+	settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID)
+	if errors.Is(err, ErrNotFound) || (err == nil && !settings.ArchiveEnabled) {
+		writeArchiveJSON(w, http.StatusForbidden, archiveDisabled)
+		return SessionArchive{}, false
+	}
+	if err != nil {
+		a.storeFailure(w, err, "read a workspace's archive settings")
+		return SessionArchive{}, false
+	}
+	if row.Status != ArchiveActive {
+		// 409 with the *bad request* body, which is what routes.ts sends. Odd-looking and kept:
+		// a client branching on the body must read the same thing from both relays.
+		writeArchiveJSON(w, http.StatusConflict, archiveBadRequest)
+		return SessionArchive{}, false
+	}
+	return row, true
+}
+
+// resolveRole answers the lattice, or 403 when it could not be read.
+//
+// A store failure denies rather than 500s, which is where the TypeScript `try/catch` around these
+// routes lands. The difference the wire cannot carry goes to the log.
+func (a *ArchiveRoutes) resolveRole(w http.ResponseWriter, ctx context.Context, userID string, scope RoleScope) (Role, bool) {
+	role, err := EffectiveRole(ctx, a.deps.Store, userID, scope)
+	if err != nil {
+		a.deps.Logger.Warn("relay: could not resolve an archive caller's role, denying",
+			"user", userID, "workspace", scope.WorkspaceID, "error", err)
+		writeArchiveJSON(w, http.StatusForbidden, archiveForbidden)
+		return RoleNone, false
+	}
+	return role, true
+}
+
+// ownerRecoveryKey reads the owner's recovery public key, answering nil for "there is none" and for
+// "it could not be read". Both are `null` on the wire, which is what `ownerRec?.recoveryPublicKey ??
+// null` says: an archive is still readable metadata when its owner has no recovery key.
+func (a *ArchiveRoutes) ownerRecoveryKey(ctx context.Context, userID string) *string {
+	key, err := a.deps.Archives.FindUserRecoveryPublicKey(ctx, userID)
+	if err != nil {
+		return nil
+	}
+	return &key
+}
+
+// decorate builds the `ArchiveInfo` the read routes return, with both recovery keys resolved.
+func (a *ArchiveRoutes) decorate(ctx context.Context, row SessionArchive) archiveInfo {
+	var orgKey *string
+	if settings, err := a.deps.Archives.FindWorkspaceArchiveSettings(ctx, row.WorkspaceID); err == nil {
+		orgKey = settings.OrgRecoveryPublicKey
+	}
+	return toArchiveInfo(row, a.ownerRecoveryKey(ctx, row.OwnerUserID), orgKey)
+}
+
+// storeFailure answers 500 and records what failed.
+//
+// Separate from the deny paths on purpose: "the database is unreachable" and "you may not do that"
+// are one answer on some routes and must never be one line in the log.
+func (a *ArchiveRoutes) storeFailure(w http.ResponseWriter, err error, what string) {
+	a.deps.Logger.Warn("relay: an archive route failed", "operation", what, "error", err)
+	writeArchiveJSON(w, http.StatusInternalServerError, errorBody{Error: "internal error"})
+}
+
+// leaseRefusal maps a lease verdict onto its reply, so every route refuses identically.
+func leaseRefusal(verdict leaseVerdict) (errorBody, bool) {
+	switch verdict {
+	case leaseFenced:
+		return archiveIdentityFence, true
+	case leaseUnestablished:
+		return archiveNoLease, true
+	default:
+		return errorBody{}, false
+	}
+}
+
+// toArchiveInfo shapes a row for the wire.
+func toArchiveInfo(row SessionArchive, ownerKey, orgKey *string) archiveInfo {
+	return archiveInfo{
+		ID: row.ID, SessionID: row.SessionID, WorkspaceID: row.WorkspaceID,
+		OwnerUserID: row.OwnerUserID, MachineID: row.MachineID, Vendor: string(row.Vendor),
+		Status: string(row.Status), CurrentKeyID: row.CurrentKeyID, ChunkCount: row.ChunkCount,
+		TotalBytes: row.TotalBytes, ParentSessionID: row.ParentSessionID,
+		CreatedAt: row.CreatedAt, UpdatedAt: row.UpdatedAt,
+		OwnerRecoveryPublicKey: ownerKey, OrgRecoveryPublicKey: orgKey,
+	}
+}
+
+// distinctKeyIDs is the set of epochs an archive's chunks actually span, ascending.
+func distinctKeyIDs(chunks []ArchiveChunk) []int {
+	seen := map[int]struct{}{}
+	keyIDs := []int{}
+	for _, chunk := range chunks {
+		if _, ok := seen[chunk.KeyID]; ok {
+			continue
+		}
+		seen[chunk.KeyID] = struct{}{}
+		keyIDs = append(keyIDs, chunk.KeyID)
+	}
+	sort.Ints(keyIDs)
+	return keyIDs
+}
+
+// writeArchiveJSON emits one response body.
+func writeArchiveJSON(w http.ResponseWriter, status int, body any) {
+	encoded, err := json.Marshal(body)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.WriteHeader(status)
+	_, _ = w.Write(encoded)
+}
+
+// maxArchiveBodyBytes bounds a request body. Every body on this plane is a handful of short
+// strings and integers; the largest legitimate one -- a key wrap -- is a few hundred bytes of
+// base64. Generous by three orders of magnitude and still finite, because an unbounded
+// `io.ReadAll` on an authenticated route is a memory exhaustion any user with a token can reach.
+const maxArchiveBodyBytes = 64 * 1024
+
+// readArchiveBody decodes a request body into its members.
+//
+// Through objectMembers rather than a struct decode, for the two reasons jsonmembers.go gives:
+// `encoding/json` matches field names case-insensitively where JavaScript does not, and it cannot
+// tell an absent member from a `null` one -- and zod's `.optional()` accepts the first and refuses
+// the second. On this plane that difference is the writer lease: `{"fenceEpoch":null}` must be a
+// 400, not a request that reads as presenting no lease and is served leniently.
+//
+// `allowEmpty` is for the one route whose schema parses `request.body ?? {}`.
+func readArchiveBody(w http.ResponseWriter, r *http.Request, allowEmpty bool) (map[string]json.RawMessage, bool) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, maxArchiveBodyBytes+1))
+	if err != nil || len(raw) > maxArchiveBodyBytes {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return nil, false
+	}
+	if len(raw) == 0 {
+		if allowEmpty {
+			return map[string]json.RawMessage{}, true
+		}
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return nil, false
+	}
+	members, err := objectMembers(raw)
+	if err != nil {
+		writeArchiveJSON(w, http.StatusBadRequest, archiveBadRequest)
+		return nil, false
+	}
+	return members, true
+}

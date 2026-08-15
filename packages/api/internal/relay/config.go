@@ -111,9 +111,32 @@ const (
 	// disagreeing about where the floor lives while both look configured.
 	EnvSchema = "CADRE_API_DB_SCHEMA"
 
+	// The archive plane's object store. **The TypeScript relay's variable names, verbatim**, for
+	// the reason at the top of this file: it is the same bucket, reached with the same credentials,
+	// and one .env configures both relays. A second spelling would be the two of them writing
+	// chunks to different buckets while both looked configured, which is a restore that finds half
+	// a transcript.
+	//
+	// All four of key id, secret, bucket and (implicitly) region are needed together. Setting some
+	// of them is refused rather than ignored -- see LoadConfig -- because the previous behaviour of
+	// the TypeScript relay was to skip archive storage silently, and a one-line typo then turned
+	// transcript archival off with no message anywhere.
+	EnvS3Endpoint  = "S3_ENDPOINT"
+	EnvS3Region    = "S3_REGION"
+	EnvS3AccessKey = "S3_ACCESS_KEY_ID"
+	EnvS3Secret    = "S3_SECRET_ACCESS_KEY"
+	EnvS3Bucket    = "S3_BUCKET"
+	// EnvArchiveURLTTL is how many seconds a presigned URL lives.
+	EnvArchiveURLTTL = "ARCHIVE_URL_TTL"
+
 	DefaultAddr            = "127.0.0.1:8790"
 	DefaultUserAudience    = "cadre-relay"
 	DefaultMachineAudience = "cadre-relay-uplink"
+	// DefaultS3Region and DefaultArchiveURLTTL are `config.ts`'s DEFAULT_S3_REGION and
+	// DEFAULT_ARCHIVE_URL_TTL. Both relays must mint URLs with the same lifetime, because a daemon
+	// plans its upload against the `ttlSeconds` it is told.
+	DefaultS3Region      = "us-east-1"
+	DefaultArchiveURLTTL = 300
 	// DefaultSchema is what EnvSchema falls back to.
 	//
 	// `cadre-api` deliberately gives this variable *no* default -- a wrong schema there is DDL
@@ -160,6 +183,12 @@ type ServiceConfig struct {
 	// NodeID is already defaulted to a fresh NewNodeID, and is safe to log -- it is on every
 	// fan-out message anyway.
 	NodeID string
+	// Archive is nil when no object store is configured, which is a **supported** deployment: the
+	// relay then serves seven of the nine archive routes and answers 409 `archive storage not
+	// configured` to the two that mint URLs, exactly as the TypeScript relay does with
+	// `deps.archive === undefined`. `SecretAccessKey` is a credential: never logged, never quoted
+	// into an error, the same rule DatabaseURL follows.
+	Archive *ArchiveS3Config
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -293,6 +322,8 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		fail("%s=%q is unusable: it %v", EnvSchema, schemaName, err)
 	}
 
+	archive := loadArchiveConfig(read, fail)
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
@@ -303,7 +334,74 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		EpochURL: epochURL, Schema: schemaName,
 		VisibilityInterval: visibilityInterval,
 		RedisURL:           redisURL, RedisPrefix: redisPrefix, NodeID: nodeID,
+		Archive: archive,
 	}, nil
+}
+
+// loadArchiveConfig resolves the object store, or reports nil for a relay that has none.
+//
+// # Partly configured is a failure, not a silent skip
+//
+// `config.ts` learned this the hard way and the reasoning is transplanted rather than re-derived:
+// the relay used to skip archive storage whenever any part of it was missing, so a one-line typo
+// in the access key turned transcript archival off with no message anywhere -- and the symptom, an
+// archive that never grows, looks identical to an idle session. Either all three of key id, secret
+// and bucket are set, or none of them are.
+func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *ArchiveS3Config {
+	endpoint := read(EnvS3Endpoint)
+	accessKey := read(EnvS3AccessKey)
+	secret := read(EnvS3Secret)
+	bucket := read(EnvS3Bucket)
+
+	present := 0
+	missing := []string{}
+	for _, part := range []struct {
+		name  string
+		value string
+	}{{EnvS3AccessKey, accessKey}, {EnvS3Secret, secret}, {EnvS3Bucket, bucket}} {
+		if part.value == "" {
+			missing = append(missing, part.name)
+			continue
+		}
+		present++
+	}
+	if present == 0 {
+		return nil
+	}
+	if len(missing) > 0 {
+		fail("archive storage is partly configured: %s missing. Set all of %s, %s, %s, or none of them",
+			strings.Join(missing, ", "), EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
+		return nil
+	}
+	if endpoint != "" && !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+		fail("%s=%q must be an http:// or https:// URL", EnvS3Endpoint, endpoint)
+		return nil
+	}
+
+	region := read(EnvS3Region)
+	if region == "" {
+		region = DefaultS3Region
+	}
+	ttl := DefaultArchiveURLTTL
+	if raw := read(EnvArchiveURLTTL); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		switch {
+		case err != nil:
+			fail("%s=%q is not a number of seconds", EnvArchiveURLTTL, raw)
+			return nil
+		case parsed <= 0 || parsed > maxPresignTTLSeconds:
+			// The ceiling is SigV4's own. A URL past it is refused by the object store, which is
+			// worse than a configuration error: it is minted, handed to a daemon, and fails there.
+			fail("%s=%d must be between 1 and %d seconds", EnvArchiveURLTTL, parsed, maxPresignTTLSeconds)
+			return nil
+		default:
+			ttl = parsed
+		}
+	}
+	return &ArchiveS3Config{
+		Endpoint: endpoint, Region: region, AccessKeyID: accessKey,
+		SecretAccessKey: secret, Bucket: bucket, URLTTLSeconds: ttl,
+	}
 }
 
 // OSEnv reads the process environment. The indirection is the test seam: a config test must
