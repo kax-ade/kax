@@ -740,3 +740,18 @@ func TestRecoveryRoutesAreAbsentWhenNotConfigured(t *testing.T) {
 		t.Errorf("health is %d without a recovery configuration", recorder.Code)
 	}
 }
+
+// sendRaw issues a request with a body given as literal JSON text, for the cases where the
+// exact spelling is the thing under test -- `json.Marshal` would normalise `2.0` to `2` and the
+// assertion would be vacuous.
+func (h *recoveryHarness) sendRaw(t *testing.T, method, path, token, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	request := httptest.NewRequest(method, path, strings.NewReader(body))
+	request.Header.Set("Content-Type", "application/json")
+	if token != "" {
+		request.Header.Set("Authorization", "Bearer "+token)
+	}
+	recorder := httptest.NewRecorder()
+	h.handler.ServeHTTP(recorder, request)
+	return recorder
+}

@@ -177,21 +177,47 @@ type Session struct {
 // HasRecoveryKey reproduces `getUserRecoveryKey(...) !== null`, which is the 409 on
 // `POST /auth/recovery/provision`.
 //
-// Shares userKeyPredicate with Repository.UserKey so the two cannot disagree about what
+// Shares userKeyProvisioned with Repository.UserKey so the two cannot disagree about what
 // "provisioned" means -- a half-provisioned row (one column set) is *not* provisioned, and if
 // the write path read that differently from the read path an account could be re-provisioned
 // through one service and not the other.
+//
+// # Why FOR UPDATE, and why the lock is taken as a projection rather than a predicate
+//
+// The generation row's share lock does **not** serialise two `cadre-api` writers against each
+// other -- that is the point of it being a share lock, and Store.AssertWriter says so. So
+// without a lock here, two concurrent provisions of the same account both read "not
+// provisioned", both pass the 409, and the second one's `UPDATE` waits for the first and then
+// overwrites its key. Both answer 200, and the device wraps the first request wrote are now
+// sealed to a key nobody holds -- an account that reports `provisioned: true` and cannot be
+// recovered. Found in review; an earlier version of this claimed being inside the transaction
+// was enough, which was wrong.
+//
+// `FOR UPDATE` on the user row closes it: the second transaction blocks here until the first
+// commits, then sees the key and is refused with the 409 the route exists to give.
+//
+// The lock has to be taken on `WHERE "id" = $1` alone, which is why the provisioned test is a
+// *projection*. Locking `WHERE "id" = $1 AND <provisioned>` would take no lock at all in the
+// case that matters, because an unprovisioned row does not match that predicate and FOR UPDATE
+// cannot lock rows a query did not return.
+//
+// This is stricter than the relay, which reads through Prisma outside any transaction and has
+// the same race in a wider form. Stricter in the direction the 409 already promises
+// ("provisions once"), and invisible to any client that is not double-submitting.
 func (s *Session) HasRecoveryKey(ctx context.Context, userID string) (bool, error) {
-	var one int
+	var provisioned bool
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT 1 FROM public."User" WHERE `+userKeyPredicate, userID).Scan(&one)
+		`SELECT `+userKeyProvisioned+` FROM public."User" WHERE "id" = $1 FOR UPDATE`,
+		userID).Scan(&provisioned)
 	if errors.Is(err, sql.ErrNoRows) {
+		// No such user. Reported as un-provisioned rather than as an error, because that is what
+		// the relay's `getUserRecoveryKey` returns for it and the route does not distinguish.
 		return false, nil
 	}
 	if err != nil {
 		return false, fmt.Errorf("recovery: checking whether a user is provisioned: %w", err)
 	}
-	return true, nil
+	return provisioned, nil
 }
 
 // OwnDeviceIDs is the caller's device ids, **revoked ones included**.
