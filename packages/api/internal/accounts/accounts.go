@@ -426,6 +426,15 @@ type DeviceAuthRequest struct {
 //
 // The hash is the lookup key, never the code: `DeviceAuthRequest` stores only
 // `sha256(deviceCode)`, exactly as `RefreshToken` stores only the hash of a refresh token.
+//
+// # One observable difference the lock creates, and why it is wanted
+//
+// A poll that arrives *while* an approval is committing blocks here, and then -- under READ
+// COMMITTED, where a locking read re-reads the row it waited for -- sees `approved` and redeems
+// immediately. The relay's non-locking read takes its snapshot before the approval commits and
+// answers `authorization_pending`, so its client waits out another poll interval. Raised in
+// review as an undocumented behavioural divergence, and it is: this one is a round trip faster
+// and never wrong, since it only ever redeems a state that has actually committed.
 func (s *Session) DeviceAuthRequestByCodeHash(ctx context.Context, codeHash string) (DeviceAuthRequest, error) {
 	var request DeviceAuthRequest
 	err := s.tx.QueryRowContext(ctx,

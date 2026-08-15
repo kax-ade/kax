@@ -167,6 +167,23 @@ func compareTable(t *testing.T, table string, fixture, real map[string]column) {
 //     every fixture to pull in the table group's whole transitive closure. When both tables are
 //     present there is no such excuse, and a missing FK lets a test insert an orphan production
 //     refuses with 23503.
+//
+// # Three things review had to add, because two constraints with the same columns are not the
+// same constraint
+//
+//  1. **The definitions are compared, not just the columns.** An FK keyed only by
+//     `(table, columns)` matches whether it says `ON DELETE SET NULL` or `ON DELETE RESTRICT`,
+//     and those decide what a delete *does* to the referencing row. `pg_get_constraintdef` is
+//     compared in full.
+//  2. **A unique index's definition too**, from `USING` onwards -- which carries the method, the
+//     operator classes, and the `WHERE` predicate. A partial unique index is the case that
+//     matters here rather than a hypothetical: `accounts.ErrPublicKeyInUse`'s whole argument
+//     rests on `Device_publicKey_key` having *no* predicate, so that re-enrolling a revoked
+//     device's key collides. A fixture that gained `WHERE "revokedAt" IS NULL` would make the
+//     route's 409 branch unreachable in tests and reachable in production.
+//  3. **The comparison runs both ways.** A constraint the *fixture* has and the real schema
+//     does not is not narrowness -- narrowness is leaving things out, and this is making them
+//     up. It refuses rows production accepts, so a legitimate case cannot be tested at all.
 func TestFixtureConstraintsMatchTheRelayMigrations(t *testing.T) {
 	RequireRealSchema(t)
 
@@ -185,10 +202,26 @@ func TestFixtureConstraintsMatchTheRelayMigrations(t *testing.T) {
 		if _, ours := declared[table]; !ours {
 			continue
 		}
-		if _, ok := fixtureUnique[key]; !ok {
+		ours, ok := fixtureUnique[key]
+		if !ok {
 			t.Errorf("the relay's schema has unique index %s (%s) and the fixture does not. A "+
 				"duplicate insert succeeds here and raises 23505 in production.",
-				key, realUnique[key])
+				key, realUnique[key].definition)
+			continue
+		}
+		if ours.definition != realUnique[key].definition {
+			t.Errorf("unique index %s is defined differently:\n  fixture: %s\n  relay:   %s\n"+
+				"The predicate and the operator classes decide *which* rows collide, so two "+
+				"indexes on the same columns are not the same constraint.",
+				key, ours.definition, realUnique[key].definition)
+		}
+	}
+	for _, key := range sortedKeys(fixtureUnique) {
+		if _, ok := realUnique[key]; !ok {
+			t.Errorf("the fixture has unique index %s (%s) and the relay's schema does not. That "+
+				"is not a narrow fixture, it is an invented constraint: it refuses duplicates "+
+				"production accepts, so the case cannot be tested at all.",
+				key, fixtureUnique[key].definition)
 		}
 	}
 
@@ -199,7 +232,13 @@ func TestFixtureConstraintsMatchTheRelayMigrations(t *testing.T) {
 		if _, ours := declared[fk.table]; !ours {
 			continue
 		}
-		if _, ok := fixtureFK[key]; ok {
+		if ours, ok := fixtureFK[key]; ok {
+			if ours.definition != fk.definition {
+				t.Errorf("foreign key %s is defined differently:\n  fixture: %s\n  relay:   %s\n"+
+					"The referential action is part of the constraint: `ON DELETE SET NULL` and "+
+					"`ON DELETE RESTRICT` disagree about what deleting the parent does.",
+					key, ours.definition, fk.definition)
+			}
 			continue
 		}
 		if _, referencedIsDeclared := declared[fk.references]; !referencedIsDeclared {
@@ -212,6 +251,14 @@ func TestFixtureConstraintsMatchTheRelayMigrations(t *testing.T) {
 		t.Errorf("the relay's schema has foreign key %s (%s) and the fixture does not, although "+
 			"the fixture declares both %q and %q. A test can insert a row referencing nothing, "+
 			"which production refuses with 23503.", key, fk.definition, fk.table, fk.references)
+	}
+	for _, key := range sortedKeys(fixtureFK) {
+		if _, ok := realFK[key]; !ok {
+			t.Errorf("the fixture has foreign key %s (%s) and the relay's schema does not. An "+
+				"invented reference: production accepts rows this refuses, so the unenforced "+
+				"cross-row references the recovery tables really have cannot be tested.",
+				key, fixtureFK[key].definition)
+		}
 	}
 }
 
@@ -296,33 +343,51 @@ func tablesOf(t *testing.T, dsn string) map[string]map[string]column {
 	return tables
 }
 
+type uniqueIndex struct {
+	// definition is `pg_get_indexdef` from `USING` onwards: the access method, the columns with
+	// their operator classes, and any `WHERE` predicate. The `CREATE UNIQUE INDEX "name" ON
+	// "table"` prefix is cut off deliberately -- see uniqueIndexesOf on why the name is not part
+	// of the constraint.
+	definition string
+}
+
 // uniqueIndexesOf keys by `table.column,column` rather than by index name, because Prisma names
 // its indexes and a fixture that spelled the same constraint under another name is still the
-// same constraint.
-func uniqueIndexesOf(t *testing.T, dsn string) map[string]string {
+// same constraint. What is *not* discarded is the rest of the definition, which is compared: two
+// unique indexes on one column disagree about which rows collide if one of them is partial.
+func uniqueIndexesOf(t *testing.T, dsn string) map[string]uniqueIndex {
 	t.Helper()
-	indexes := map[string]string{}
+	indexes := map[string]uniqueIndex{}
 	queryFixture(t, dsn, `
 		SELECT c.relname,
 		       (SELECT string_agg(a.attname, ',' ORDER BY k.ord)
 		          FROM unnest(i.indkey) WITH ORDINALITY AS k(attnum, ord)
 		          JOIN pg_attribute a ON a.attrelid = c.oid AND a.attnum = k.attnum),
-		       ix.relname
+		       pg_get_indexdef(i.indexrelid)
 		  FROM pg_index i
 		  JOIN pg_class c ON c.oid = i.indrelid
-		  JOIN pg_class ix ON ix.oid = i.indexrelid
 		  JOIN pg_namespace n ON n.oid = c.relnamespace
 		 WHERE n.nspname = 'public' AND c.relkind = 'r' AND i.indisunique`,
 		"read the unique indexes",
 		func(rows *sql.Rows) error {
-			var table, columns, name string
-			if err := rows.Scan(&table, &columns, &name); err != nil {
+			var table, columns, definition string
+			if err := rows.Scan(&table, &columns, &definition); err != nil {
 				return err
 			}
-			indexes[table+"."+columns] = name
+			indexes[table+"."+columns] = uniqueIndex{definition: indexShape(definition)}
 			return nil
 		})
 	return indexes
+}
+
+// indexShape drops the `CREATE UNIQUE INDEX "name" ON "schema"."table"` prefix, keeping
+// everything from `USING` on. Names differ between a fixture and Prisma legitimately; predicates
+// and operator classes do not.
+func indexShape(definition string) string {
+	if _, shape, found := strings.Cut(definition, " USING "); found {
+		return "USING " + shape
+	}
+	return definition
 }
 
 type foreignKey struct {

@@ -593,6 +593,25 @@ type devicePollResponse struct {
 // `return` catches every status that is not `denied` or `approved`. Reproduced exactly: it is
 // what makes redemption single-use *without* telling a second caller that it lost a race, which
 // would confirm to whoever stole a device code that it was genuine.
+//
+// # The whole route is one transaction, and that diverges from the relay on every failure path
+//
+// The relay commits `consumeDeviceAuthRequest` in a transaction of its own and *then* enrols the
+// device, writes the refresh token and mints. So anything that fails after the consumption --
+// the device-key collision below, a refresh-token insert, a failure to read the epoch, a
+// cancelled request -- leaves the grant `consumed` over there: destroyed by a request that
+// returned an error, and no retry can ever succeed.
+//
+// Here the consumption is in the same transaction as everything after it, so any of those
+// failures rolls it back to `approved` and the client's next poll can succeed. Stated here as a
+// property of the route rather than beside the one failure that prompted it (raised in review,
+// where it was documented only on enrolPolledDevice): every post-consumption failure behaves
+// this way, not just the collision.
+//
+// This is a divergence in the safe direction and it is not free of consequence: a grant that
+// fails *permanently* -- a device key somebody else holds -- stays redeemable until it expires
+// rather than being spent by the first attempt, so a client retries into the same error until
+// the TTL ends it. The alternative is destroying grants on transient faults, which is worse.
 func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request) {
 	body, parseErr := decodeBody[devicePollRequest](r)
 
@@ -703,10 +722,10 @@ func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request
 // them to argue with somebody who did nothing. There is no true answer in the union, so the
 // honest one is the error the relay already gives.
 //
-// **What is not reproduced is the side effect.** Over there the consumption committed in its own
-// transaction before the insert failed, so a request that returned 500 has destroyed the grant
-// and no retry can ever succeed. Here the whole poll is one transaction: the failure rolls the
-// consumption back, and a retry after the conflicting device is revoked and re-enrolled works.
+// **What is not reproduced is the side effect**, and it is a property of the route rather than
+// of this branch: the whole poll is one transaction, so the failure rolls the consumption back
+// and a retry after the conflicting device is revoked works. See devicePoll, which states it for
+// every post-consumption failure.
 func (h *accountWriteHandlers) enrolPolledDevice(ctx context.Context, session *accounts.Session,
 	userID string, request accounts.DeviceAuthRequest,
 ) (string, error) {

@@ -480,7 +480,7 @@ CADRE_API_REAL_SCHEMA=1 DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/ca
 Nothing is pointed at the database `DATABASE_URL` names: as always, that connection is used
 only to `CREATE DATABASE`, and Prisma is refused outright unless its target is named
 `cadre_api_test_*`. The migrated database is built once per migration-set fingerprint and
-kept as a template (`cadre_api_test_schema_<hex>`) so the run is not 23 migrations per test;
+kept as a template (`cadre_api_test_schema_<hex>`) so the run is not 22 migrations per test;
 drop it to force a rebuild.
 
 **Run both before step 5.** The first says the fixtures still describe reality; the second

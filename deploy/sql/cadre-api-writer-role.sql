@@ -341,13 +341,31 @@ GRANT INSERT, DELETE ON TABLE public."OrgRecoveryShare" TO cadre_api_writer;
 -- `/auth/device/start` and `/auth/device/approve`, so both services write this one table. Two
 -- writers on one table is what the writer generation exists to prevent, and it is tolerable here
 -- only because the writes are disjoint -- the relay inserts a request and moves it to
--- `approved`/`denied`, and `cadre-api` only ever moves an `approved` row to `consumed`. This
--- grant is what makes "only ever" a property of the database rather than of the code: with
--- UPDATE on `status` alone and no INSERT and no DELETE, `cadre-api` cannot mint a device code,
--- cannot approve one, and cannot destroy one.
+-- `approved`/`denied`, and `cadre-api` only ever moves an `approved` row to `consumed`.
 --
--- It cannot stop `cadre-api` writing a *wrong* `status` -- the column is bare text with no CHECK
--- -- and no grant can. That one is held by the single conditional statement that issues it.
+-- **Be exact about what this grant enforces, because the obvious reading is too generous.**
+-- UPDATE on `status` permits writing *any* string into that column, `'approved'` included: the
+-- column is bare text with no CHECK, and no grant can narrow a value. Corrected in review, where
+-- this comment claimed the grant made "cannot approve one" a property of the database. It does
+-- not. What the ACL does enforce:
+--
+--   * **no INSERT** -- `cadre-api` cannot mint a device code or a user code, so it cannot create
+--     a grant for an enrolment nobody asked for;
+--   * **no DELETE** -- it cannot destroy a grant, which is what keeps a second poll answering
+--     `authorization_pending` rather than `expired`;
+--   * **no UPDATE of `userId`**, and this is the one that carries the weight. An approval is
+--     worth something only because it names an approver, and that column is not granted. A row
+--     `cadre-api` forced to `'approved'` would keep the `userId` it already had -- NULL, for a
+--     request nobody approved -- and *both* services refuse to redeem that
+--     (`consumed.userId === undefined` there, `!request.UserID.Valid` here);
+--   * **no UPDATE of `expiresAt`, `devicePublicKey`, `deviceCodeHash` or `userCode`** -- it
+--     cannot extend a grant, re-point one at another key, or re-key one.
+--
+-- So the honest claim is narrower and still worth the grant: `cadre-api` can move a request
+-- between statuses and can change nothing else about it, and a status it invents can never name
+-- a user. That a *legitimate* consumption only ever runs `approved -> consumed` is held by the
+-- single conditional statement that issues it, not by this file.
+-- `TestTheWriterRoleCannotWriteAnythingElse` asserts each refusal above.
 GRANT UPDATE ("status") ON TABLE public."DeviceAuthRequest" TO cadre_api_writer;
 
 -- Deliberately absent, and this is the list to check against when the write surface grows:

@@ -137,12 +137,21 @@ func TestMigrateCreatesNothingInPublic(t *testing.T) {
 
 	for i, probe := range probes {
 		after := countObjectsInPublic(t, database, ctx, probe.what, probe.query)
-		var added []string
+		var added, removed []string
 		for name, count := range after {
 			// Counted rather than set-membership: `pgcrypto` installs several overloads under
 			// one `proname`, so a name already present can still gain an entry.
 			for n := before[i][name]; n < count; n++ {
 				added = append(added, name)
+			}
+		}
+		// Both directions, added in review. `after - before` alone says nothing about a
+		// migration that *drops* something in public, and under real-schema mode that is the
+		// more damaging half: the baseline is the relay's whole schema, so a goose migration
+		// that dropped `public."User"` would leave this test perfectly green.
+		for name, count := range before[i] {
+			for n := after[name]; n < count; n++ {
+				removed = append(removed, name)
 			}
 		}
 		if len(added) > 0 {
@@ -151,6 +160,12 @@ func TestMigrateCreatesNothingInPublic(t *testing.T) {
 				"Everything cadre-api owns must live in the %q schema. An object in public is "+
 				"Prisma drift, and `prisma migrate dev` offers to reset the database over it.",
 				probe.what, added, database.Schema())
+		}
+		if len(removed) > 0 {
+			sort.Strings(removed)
+			t.Errorf("migrations removed %s from public: %v\n"+
+				"`public` is the relay's schema. A cadre-api migration that drops something in it "+
+				"is not drift, it is data loss in another service's tables.", probe.what, removed)
 		}
 	}
 }

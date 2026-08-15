@@ -70,8 +70,8 @@ const RealSchemaSkipMessage = EnvRealSchema + " is not set, so the fixture DDL i
 	EnvRealSchema + "=1 DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' go test ./..."
 
 // migrateTimeout bounds one `prisma migrate deploy`. Generous: it is a Node process start plus
-// 23 migrations, measured at ~2.5s on this machine, and a bound that fires on a slow CI runner
-// would be a flake rather than a finding.
+// the relay's 22 migrations, measured at ~2.5s on this machine, and a bound that fires on a slow
+// CI runner would be a flake rather than a finding.
 const migrateTimeout = 5 * time.Minute
 
 // RealSchemaEnabled reports whether the relay's migrations replace the fixture DDL.
@@ -102,8 +102,8 @@ func RequireRealSchema(t *testing.T) {
 // # Why a template and not a migration run per test
 //
 // `FreshDatabase` is called 22 times across eight packages and more than that at runtime.
-// `prisma migrate deploy` costs a Node process start plus 23 migrations -- ~2.5s -- so running
-// it per database turns an opt-in mode into one nobody switches on. `CREATE DATABASE ...
+// `prisma migrate deploy` costs a Node process start plus the relay's 22 migrations -- ~2.5s --
+// so running it per database turns an opt-in mode into one nobody switches on. `CREATE DATABASE ...
 // TEMPLATE` is a file copy inside Postgres and costs a fraction of that.
 //
 // # Why the name carries a fingerprint of the migrations
@@ -170,6 +170,18 @@ func ensureRealSchemaTemplate(adminDSN string) (string, error) {
 		return "", redact(err, adminDSN)
 	}
 	if exists {
+		// Reused, but checked. The fingerprint says which migrations *should* be in it; nothing
+		// says the database under that name was put there by this code, and a hand-made or
+		// half-restored one would be copied into every test database in the run and quietly
+		// verify equivalence against nothing. Raised in review. One query.
+		reusedDSN, err := replaceDatabaseInDSN(adminDSN, name)
+		if err != nil {
+			return "", err
+		}
+		if err := assertMigrated(ctx, reusedDSN); err != nil {
+			return "", fmt.Errorf("the cached template database %q is not the relay's schema: %w\n"+
+				"Drop it and re-run: DROP DATABASE %q", name, err, name)
+		}
 		return name, nil
 	}
 
