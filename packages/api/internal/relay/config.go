@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 )
@@ -129,6 +130,23 @@ const (
 	// EnvArchiveURLTTL is how many seconds a presigned URL lives.
 	EnvArchiveURLTTL = "ARCHIVE_URL_TTL"
 
+	// The per-client request limiter (internal/ratelimit), which this relay puts in front of its
+	// REST surface. Prefixed, because the *policy* is per service: `cadre-api` serves the
+	// credential routes and this binary serves the archive control plane, and one number need not
+	// fit both. There is only a global bucket here -- see RateLimit for why this binary has no
+	// credential bucket.
+	EnvRateLimitMax    = "CADRE_RELAY_RATE_LIMIT_MAX"
+	EnvRateLimitWindow = "CADRE_RELAY_RATE_LIMIT_WINDOW"
+	// EnvTrustProxy is the TypeScript relay's own `TRUST_PROXY`, **unprefixed on purpose** where
+	// the two knobs above are prefixed, and `cadre-api` reads the same name.
+	//
+	// It states one fact about the deployment -- whether a proxy sits in front of this origin --
+	// and §3.2 puts every service behind one Caddy, so there is one answer. Two spellings would
+	// let a deployment say "yes" to one service and "no" to another, which nobody means: it
+	// produces one process keying its limiter on the real client and another keying every request
+	// in the deployment on Caddy's container address. deploy/docker-compose.yml already sets it.
+	EnvTrustProxy = "TRUST_PROXY"
+
 	DefaultAddr            = "127.0.0.1:8790"
 	DefaultUserAudience    = "cadre-relay"
 	DefaultMachineAudience = "cadre-relay-uplink"
@@ -189,6 +207,13 @@ type ServiceConfig struct {
 	// `deps.archive === undefined`. `SecretAccessKey` is a credential: never logged, never quoted
 	// into an error, the same rule DatabaseURL follows.
 	Archive *ArchiveS3Config
+	// RateLimit is the per-client bound on this relay's REST surface, defaulted to the TypeScript
+	// relay's 100/minute. The WebSocket ingress and `/health` are exempt: see ExemptPaths.
+	RateLimit ratelimit.Policy
+	// TrustProxy decides whether `X-Forwarded-For` may name the rate-limit bucket. **Defaults to
+	// trusting nothing**, which is the TypeScript relay's default and the safe direction in both
+	// topologies -- see ratelimit.Trust.
+	TrustProxy ratelimit.Trust
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -324,6 +349,18 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 
 	archive := loadArchiveConfig(read, fail)
 
+	// The per-client request bound. Defaulted rather than required, and the defaults are the
+	// TypeScript relay's, so the protection survives that relay's deletion without any deployment
+	// having to learn it existed. The grammar is internal/ratelimit's rather than this file's,
+	// because `cadre-api` reads the same two shapes and one parser is what stops a value being
+	// accepted by one service and refused by the other.
+	rateLimit, rateProblems := ratelimit.ParsePolicy(
+		EnvRateLimitMax, read(EnvRateLimitMax), EnvRateLimitWindow, read(EnvRateLimitWindow),
+		ratelimit.Policy{Max: ratelimit.DefaultMax, Window: ratelimit.DefaultWindow})
+	problems = append(problems, rateProblems...)
+	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
+	problems = append(problems, trustProblems...)
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
@@ -334,7 +371,8 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		EpochURL: epochURL, Schema: schemaName,
 		VisibilityInterval: visibilityInterval,
 		RedisURL:           redisURL, RedisPrefix: redisPrefix, NodeID: nodeID,
-		Archive: archive,
+		Archive:   archive,
+		RateLimit: rateLimit, TrustProxy: trustProxy,
 	}, nil
 }
 

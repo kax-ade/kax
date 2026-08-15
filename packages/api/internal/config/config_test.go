@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 )
 
 // A valid 32-byte seed, base64. Derived here rather than hard-coded so the file contains no
@@ -787,5 +789,117 @@ func TestLoadNeverEchoesTheSMTPPassword(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("the SMTP password is in a message that goes to a log: %v", err)
+	}
+}
+
+// --- the rate limiter (§ the relay's @fastify/rate-limit registration) -------------------
+
+// A deployment that configures nothing gets the relay's policy, not an unlimited service. This
+// is the whole point of the defaults: the protection has to survive the TypeScript relay's
+// deletion without anybody having to know it existed.
+func TestLoadDefaultsTheRateLimitToTheRelaysPolicy(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RateLimit.Max != ratelimit.DefaultMax || cfg.RateLimit.Window != ratelimit.DefaultWindow {
+		t.Errorf("global bucket %d/%s, want the relay's 100/1m", cfg.RateLimit.Max, cfg.RateLimit.Window)
+	}
+	if cfg.CredentialRateLimit.Max != ratelimit.DefaultCredentialMax ||
+		cfg.CredentialRateLimit.Window != ratelimit.DefaultWindow {
+		t.Errorf("credential bucket %d/%s, want %d/1m",
+			cfg.CredentialRateLimit.Max, cfg.CredentialRateLimit.Window, ratelimit.DefaultCredentialMax)
+	}
+	// The security decision: off unless a deployment says otherwise. See ratelimit.Trust.
+	if cfg.TrustProxy != ratelimit.TrustNoProxy {
+		t.Errorf("TrustProxy=%d by default, want TrustNoProxy: with it on and no proxy in "+
+			"front, a caller names its own rate-limit bucket", cfg.TrustProxy)
+	}
+}
+
+func TestLoadReadsTheRateLimitPolicy(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRateLimitMax] = "250"
+	env[EnvRateLimitWindow] = "30s"
+	env[EnvCredentialRateLimitMax] = "4"
+	env[EnvCredentialRateLimitWindow] = "5m"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RateLimit.Max != 250 || cfg.RateLimit.Window != 30*time.Second {
+		t.Errorf("global bucket %d/%s, want 250/30s", cfg.RateLimit.Max, cfg.RateLimit.Window)
+	}
+	if cfg.CredentialRateLimit.Max != 4 || cfg.CredentialRateLimit.Window != 5*time.Minute {
+		t.Errorf("credential bucket %d/%s, want 4/5m",
+			cfg.CredentialRateLimit.Max, cfg.CredentialRateLimit.Window)
+	}
+}
+
+// Zero has no spelling here on purpose: a rate limiter is a security control, and "turn it off"
+// must be an argument somebody makes rather than a digit somebody types.
+func TestLoadRefusesAnUnusableRateLimit(t *testing.T) {
+	for name, pair := range map[string][2]string{
+		"a zero global max":       {EnvRateLimitMax, "0"},
+		"a negative global max":   {EnvRateLimitMax, "-1"},
+		"a non-numeric max":       {EnvRateLimitMax, "lots"},
+		"a zero window":           {EnvRateLimitWindow, "0s"},
+		"a non-duration window":   {EnvRateLimitWindow, "1 minute"},
+		"a zero credential max":   {EnvCredentialRateLimitMax, "0"},
+		"a bad credential window": {EnvCredentialRateLimitWindow, "soon"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := minimalEnv()
+			env[pair[0]] = pair[1]
+			if _, err := Load(envOf(env)); err == nil {
+				t.Errorf("%s=%q was accepted", pair[0], pair[1])
+			}
+		})
+	}
+}
+
+// The variable is unprefixed and shared with the TypeScript relay, because the fact it states --
+// "is there a proxy in front of this origin" -- is one fact about the deployment. Its grammar is
+// therefore the relay's, minus the address-list form this service does not implement.
+func TestLoadParsesTrustProxy(t *testing.T) {
+	for raw, want := range map[string]ratelimit.Trust{
+		"false": ratelimit.TrustNoProxy,
+		"true":  ratelimit.TrustEveryProxy,
+		"TRUE":  ratelimit.TrustEveryProxy,
+		"1":     ratelimit.Trust(1),
+		"2":     ratelimit.Trust(2),
+	} {
+		env := minimalEnv()
+		env[EnvTrustProxy] = raw
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("TRUST_PROXY=%q: %v", raw, err)
+		}
+		if cfg.TrustProxy != want {
+			t.Errorf("TRUST_PROXY=%q parsed to %d, want %d", raw, cfg.TrustProxy, want)
+		}
+	}
+}
+
+func TestLoadRefusesAnUnusableTrustProxy(t *testing.T) {
+	for name, raw := range map[string]string{
+		// 0 already has a spelling, and two spellings of the default means one of them looks
+		// configured. The relay refuses it for the same reason.
+		"zero hops":            "0",
+		"more hops than exist": "11",
+		"negative":             "-1",
+		// The relay hands a list to proxy-addr; nothing here implements that grammar, so it is
+		// refused loudly rather than silently read as "trust nothing".
+		"an address list": "10.0.0.0/8",
+		"a name":          "loopback",
+		"nonsense":        "yes",
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvTrustProxy] = raw
+			if _, err := Load(envOf(env)); err == nil {
+				t.Errorf("TRUST_PROXY=%q was accepted", raw)
+			}
+		})
 	}
 }

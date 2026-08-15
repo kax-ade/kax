@@ -7,7 +7,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 )
 
@@ -132,5 +134,101 @@ func TestRoutesAreExactAndReadOnly(t *testing.T) {
 				t.Errorf("%s %s: 405 with no Allow header", method, path)
 			}
 		}
+	}
+}
+
+// --- the rate limiter -------------------------------------------------------------------
+
+// A moveable clock, so the window is asserted without sleeping for one.
+type testClock struct{ at time.Time }
+
+func (c *testClock) now() time.Time { return c.at }
+
+// limitedHandler builds the mux with a small global bucket and a smaller credential one.
+func limitedHandler(t *testing.T, global, credential int) (http.Handler, *testClock) {
+	t.Helper()
+	seed := sha256.Sum256([]byte("cadre-api rate limit test seed"))
+	signer, err := tokens.NewSignerFromSeed(seed[:])
+	if err != nil {
+		t.Fatalf("NewSignerFromSeed: %v", err)
+	}
+	clock := &testClock{at: time.Date(2026, 8, 16, 12, 0, 0, 0, time.UTC)}
+	return New(Config{
+		Signer: signer,
+		RateLimit: RateLimit{
+			Global:     ratelimit.Policy{Max: global, Window: time.Minute},
+			Credential: ratelimit.Policy{Max: credential, Window: time.Minute},
+			Now:        clock.now,
+		},
+	}), clock
+}
+
+func post(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
+	t.Helper()
+	recorder := httptest.NewRecorder()
+	handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodPost, path, nil))
+	return recorder
+}
+
+// The limiter is on the mux rather than on a route, which is what "before authentication"
+// means here: the JWKS route needs no credential and is still counted.
+func TestTheMuxIsRateLimited(t *testing.T) {
+	handler, _ := limitedHandler(t, 2, 1)
+	for attempt := 1; attempt <= 2; attempt++ {
+		if code := get(t, handler, "/.well-known/jwks.json").Code; code != http.StatusOK {
+			t.Fatalf("request %d: status %d, want 200", attempt, code)
+		}
+	}
+	response := get(t, handler, "/.well-known/jwks.json")
+	if response.Code != http.StatusTooManyRequests {
+		t.Fatalf("status %d, want 429 once the bucket is spent", response.Code)
+	}
+	if response.Header().Get("Retry-After") == "" {
+		t.Error("a 429 with no Retry-After: the client is not told when to come back")
+	}
+}
+
+// `rateLimit: false` on the relay's health route, reproduced. A 429 is not "this process is
+// alive", and an orchestrator reading only the status code would restart a healthy service.
+func TestHealthIsNeverRateLimited(t *testing.T) {
+	handler, _ := limitedHandler(t, 2, 1)
+	for attempt := 1; attempt <= 10; attempt++ {
+		if code := get(t, handler, "/health").Code; code != http.StatusOK {
+			t.Fatalf("health probe %d: status %d, want 200", attempt, code)
+		}
+	}
+}
+
+// The credential bucket bites first, on every path it guards.
+//
+// Two of those paths are not served by this mux yet -- `/auth/device/approve` and
+// `/enroll/machine` are still the TypeScript relay's -- so they answer 404 here. That is the
+// point of asserting them anyway: the limiter is registered in front of the mux, so the bound
+// arrives with the route rather than in a follow-up change that somebody has to remember.
+func TestTheCredentialRoutesHaveTheTighterBucket(t *testing.T) {
+	for _, path := range CredentialPaths {
+		t.Run(path, func(t *testing.T) {
+			handler, _ := limitedHandler(t, 100, 2)
+			for attempt := 1; attempt <= 2; attempt++ {
+				if code := post(t, handler, path).Code; code == http.StatusTooManyRequests {
+					t.Fatalf("request %d: 429 while under the credential limit", attempt)
+				}
+			}
+			if code := post(t, handler, path).Code; code != http.StatusTooManyRequests {
+				t.Fatalf("request 3: status %d, want 429 - the global bucket still has 97 left", code)
+			}
+		})
+	}
+}
+
+func TestTheRateLimitWindowRefills(t *testing.T) {
+	handler, clock := limitedHandler(t, 1, 1)
+	get(t, handler, "/.well-known/jwks.json")
+	if code := get(t, handler, "/.well-known/jwks.json").Code; code != http.StatusTooManyRequests {
+		t.Fatalf("status %d, want 429", code)
+	}
+	clock.at = clock.at.Add(time.Minute)
+	if code := get(t, handler, "/.well-known/jwks.json").Code; code != http.StatusOK {
+		t.Fatalf("status %d after the window elapsed, want 200", code)
 	}
 }

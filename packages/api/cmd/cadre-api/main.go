@@ -32,6 +32,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
@@ -56,6 +57,23 @@ func main() {
 	if err := run(logger); err != nil {
 		logger.Printf("fatal: %v", err)
 		os.Exit(1)
+	}
+}
+
+// describeTrust is the startup line's proxy posture.
+//
+// On the line at all because the two settings look identical from outside and behave completely
+// differently: `none` behind Caddy means the whole deployment shares one rate-limit bucket, and
+// `every-hop` in front of no proxy means every caller picks its own. Neither is visible from a
+// request, a log record or a metric -- only from this line.
+func describeTrust(trust ratelimit.Trust) string {
+	switch {
+	case trust == ratelimit.TrustNoProxy:
+		return "none (X-Forwarded-For ignored)"
+	case trust == ratelimit.TrustEveryProxy:
+		return "every-hop (X-Forwarded-For trusted; only correct behind a proxy that overwrites it)"
+	default:
+		return fmt.Sprintf("%d-hop", int(trust))
 	}
 }
 
@@ -250,6 +268,15 @@ func run(logger *log.Logger) error {
 				Email:                    mailer,
 				WebBaseURL:               cfg.WebBaseURL,
 			},
+			// The per-client bound, in front of everything and before authentication. It is not
+			// optional and has no "off": see internal/ratelimit. `Trust` decides whether
+			// `X-Forwarded-For` may name the bucket, and defaults to trusting nothing -- with it
+			// on and no proxy actually in front, a caller names its own bucket.
+			RateLimit: server.RateLimit{
+				Global:     cfg.RateLimit,
+				Credential: cfg.CredentialRateLimit,
+				Trust:      cfg.TrustProxy,
+			},
 		}),
 		// A client that opens a connection and never finishes its request headers would
 		// otherwise hold a goroutine indefinitely; net/http has no default.
@@ -287,10 +314,13 @@ func run(logger *log.Logger) error {
 		registerRoute = fmt.Sprintf("served, unverified + %s mail", cfg.EmailTransport)
 	}
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
-		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s bootstrap-admin=%s)",
+		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s bootstrap-admin=%s "+
+		"rate-limit=%d/%s auth-rate-limit=%d/%s trust-proxy=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
-		generation.Holder, generation.Generation, identityClaim, registerRoute, bootstrap)
+		generation.Holder, generation.Generation, identityClaim, registerRoute, bootstrap,
+		cfg.RateLimit.Max, cfg.RateLimit.Window, cfg.CredentialRateLimit.Max,
+		cfg.CredentialRateLimit.Window, describeTrust(cfg.TrustProxy))
 
 	// Signal handling is set up *before* Serve, so a SIGTERM arriving during startup is
 	// still honoured rather than killing the process by default disposition.

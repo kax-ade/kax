@@ -46,6 +46,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/relay"
 )
 
@@ -123,6 +124,10 @@ func run(logger *log.Logger) error {
 		Verifier: verifier,
 		Cluster:  cluster,
 		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		// The per-client bound on the REST surface. `/health` and the WebSocket ingress are
+		// exempt; relay.ExemptPaths carries the argument for each, and in particular why a
+		// rejected upgrade is not the same thing to a client as a rejected request.
+		RateLimit: relay.RateLimit{Global: cfg.RateLimit, Trust: cfg.TrustProxy},
 	})
 	if err != nil {
 		return err
@@ -189,10 +194,11 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
 	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
 	// message anyway. Not here: the DSNs, either of them, which carry passwords.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s)",
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s rate-limit=%d/%s trust-proxy=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
-		cfg.VisibilityInterval, describeCluster(cfg), describeArchive)
+		cfg.VisibilityInterval, describeCluster(cfg), describeArchive,
+		cfg.RateLimit.Max, cfg.RateLimit.Window, describeTrust(cfg.TrustProxy))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
@@ -370,6 +376,24 @@ func openArchive(
 		return nil, "", err
 	}
 	return routes, description, nil
+}
+
+// describeTrust is the startup line's proxy posture.
+//
+// On the line at all because the two settings look identical from outside and behave completely
+// differently: `none` behind Caddy means the whole deployment shares one rate-limit bucket, and
+// `every-hop` in front of no proxy means every caller picks its own. Neither is visible from a
+// request, a log record or a metric -- only from this line. The same field appears on
+// `cadre-api`'s, because both read the same variable.
+func describeTrust(trust ratelimit.Trust) string {
+	switch {
+	case trust == ratelimit.TrustNoProxy:
+		return "none (X-Forwarded-For ignored)"
+	case trust == ratelimit.TrustEveryProxy:
+		return "every-hop (X-Forwarded-For trusted; only correct behind a proxy that overwrites it)"
+	default:
+		return strconv.Itoa(int(trust)) + "-hop"
+	}
 }
 
 // describeCluster is the startup line's cluster field: never the DSN, always enough to tell a
