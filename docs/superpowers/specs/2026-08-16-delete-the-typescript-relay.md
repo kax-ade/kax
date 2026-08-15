@@ -143,18 +143,28 @@ With that move the path space partitions cleanly by prefix:
 
 Each of the 40 routes carries an authorization rule that today lives partly in `effectiveRole` and partly in the handler. Porting handlers one at a time invites drift, and a drifting authorization rule is a privilege hole rather than a bug. The rules are extracted into one Go table — route → principal kinds admitted → capability → scope → concealment status — which each handler consults rather than restates.
 
-Ten rule *classes* must be representable. The first eight are handler special cases; the last two are classes an enumeration of handler code does not surface, and both were missed in the first draft:
+**Fifteen rule classes must be representable**, and the count matters: the first draft of this section named eight, all of them handler special cases. A full per-route pass (`docs/superpowers/notes/2026-08-16-authorization-matrix.md`) corrected three of those eight and found five more classes, four of which are invisible from `app.ts` entirely. The eight-class version would have produced a port that looked complete and had lost revocation.
+
+Classes 1–8 are handler special cases:
 
 1. **`canManageProject`** (`app.ts:262-270`): workspace owner/admin **or** project-member owner/admin. 5 routes.
-2. **Self-machine bypass**: a machine principal may read its own `sessions`, `owner`, `fence`, `shares`. **4 routes — not `keys`**: `GET /machines/:id/keys` (`app.ts:1632`) requires user kind, so a machine cannot read its own key grants.
-3. **Owner-only**: `POST /machines/:id/shares` requires `machine.ownerUserId === principal.id`; workspace admin is *not* sufficient.
+2. **Self-machine rule**: a machine principal may read its own `sessions`, `owner`, `fence`, `shares`. **4 routes — not `keys`**: `GET /machines/:id/keys` (`app.ts:1632`) requires user kind, so a machine cannot read its own key grants. On `GET /machines` it is a **restriction, not a bypass** — a machine principal sees only itself.
+3. **Machine-owner-only**: `POST /machines/:id/shares` requires `machine.ownerUserId === principal.id`; workspace admin is *not* sufficient. Named for the machine deliberately: there is no *workspace*-owner-only route among the 40.
 4. **Sharee-or-owner**: `GET /machines/:id/keys` admits the owner or an explicit sharee, and specifically not workspace members.
 5. **Grantee-or-manager**: `POST /machines/:id/key-grants` requires `canWrite` on the workspace **and** (`principal.id === grant.granteeUserId` or role in owner/admin).
 6. **Owner-target refusal**: member mutation routes 409 when the target is the workspace owner, and reject `role === "owner"` in the body.
 7. **Redeemable-role clamp**: invite consumption and enrollment may grant only `isRedeemableRole` roles — never `owner` — and enrollment never overwrites an existing membership.
-8. **Uniform 401**: `GET /machines/:id/{sessions,owner,fence}` return 401 rather than 403/404, concealing machine existence. Note `PUT /workspaces/:id/archive-settings` deliberately returns **403** instead; the difference is intentional and must survive the port.
+8. **Concealment status, which is *not* uniform.** 29 of the 40 return 401 where 403 or 404 would be the naive choice — including non-obvious cases: a non-member *target* on the member PATCH/DELETE routes, a cross-workspace `keyId`, an owner with no public key. Three return 400 where 404 is naive. Two are exceptions: `PUT /workspaces/:id/archive-settings` returns **403** (`archive/routes.ts:246`), and `POST /machines/:id/key-grants` returns **404/403** (`app.ts:1653`) — which makes it a machine-enumeration oracle, since every sibling route conceals precisely to prevent that. Both exceptions are filed for decision (#104); neither may be transcribed by accident.
 9. **Row-level collection filtering.** `GET /machines` evaluates `effectiveRole` per machine; `GET /workspaces` and `GET /org` return only what the caller belongs to; `GET /machines` additionally collapses to self for a machine principal. This is not a route-scoped capability and cannot be expressed as one — the table needs a per-row predicate slot. `GET /users` is the outlier: it admits **any** principal and returns the whole user directory (`app.ts:1699`). That is existing behaviour, and porting it unchanged is a decision, not an oversight — recorded in §9.
-10. **Credential-flow preconditions.** Auth keys carry revoked / expired / `maxUses` state; device authorization requests carry ownership, expiry and single-use state; invites carry single-use state; checkouts require the machine and project to share a workspace. These gate the request *before* any `EffectiveRole` question and live in store methods rather than handlers, so they are invisible to a handler-guard survey.
+10. **Credential-flow preconditions.** Auth keys carry revoked / expired / `maxUses` state; device authorization requests carry ownership, expiry and single-use state; invites carry single-use state. These gate the request *before* any `EffectiveRole` question and live in store methods rather than handlers.
+
+Classes 11–15 are invisible from `app.ts`, which is why a handler-by-handler port loses them:
+
+11. **Credential-validity authorization** (`auth.ts:207-235`) — the highest-consequence class, because it applies to **all 40 routes at once**. `RelayAuth.checkToken` enforces revocation via the authorization-epoch floor (`:214-227`), audience separation of user and machine credentials (`:283-295`), algorithm pinning where the header's `alg` *selects* a verifier and is never trusted (`:241-256`), and issuer pinning (`:279`). Two fail-closed subtleties must be copied exactly: a non-safe-integer `aze` is treated as **absent** rather than compared (`:217`), and a non-safe-integer *floor* rejects outright rather than reading as "no revocations" (`:223`). **A port that moves the 40 handlers and not this loses revocation on every route, silently, with all tests green.**
+12. **Cross-scope containment**, enforced only in handlers while the store method it wraps validates nothing: the auth key must be in this workspace (`app.ts:1469` guarding `revokeAuthKey`, `store-prisma.ts:2074`), the grant's `machineId` must equal the path's (`:1651` guarding `upsertKeyGrant`), the machine and project must share a workspace (`:1189` guarding `createCheckout`). Each store method looks complete on its own and is not — this is the likeliest single porting hole in the whole surface.
+13. **Schema-level privilege bounds**, expressed as Zod refusals so they never reach a handler: `RedeemableRole` (`relay.ts:460`), `ShareRole` excluding `owner` (`:337`), `maxUses ≤ INT32_MAX` (`:528`), `ttlSeconds ≤ AUTH_KEY_MAX_TTL_SECONDS` (`:529`). A Go binding written by hand loses all four. This is precisely what the JSON Schema artifact of the 2026-08-14 architecture §7 exists to prevent.
+14. **Derived and propagated authorization** — decisions that leave the request. `computeMachineShares` (`effective-role.ts:61-86`) is a computed answer to "who may talk to this machine", served to clients *and* pushed to daemons; the `share` and `org` events re-derive a grantee's live rooms and a daemon's default role. The `userIds` argument of `emitOrg` is itself an authorization decision: who is allowed to learn that this happened.
+15. **Infrastructure guards registered app-wide.** The complete inventory is three items — an `onRequest` hook that only sets `x-request-id` (`app.ts:302`), an error handler translating a writer-generation refusal to 503 (`:336`), and a global rate limiter (`:360`) **keyed by `request.ip`, not by identity**, with `GET /health` its only exemption. There is no `preHandler`, no decorator, no plugin guard. That the limiter is IP-keyed matters for the two routes whose only brute-force defence it is: `POST /auth/device/approve` (a 40-bit `userCode`) and `POST /enroll/machine`.
 
 **Acceptance is a per-route matrix, not eight mutation tests.** Deleting a rule and watching one test go red proves the rule is reachable; it cannot detect a route omitted from the table, mapped to the wrong scope, given `CanWrite` where TypeScript required `CanManage`, or returning 403 where TypeScript concealed with 401. Each of the 40 routes gets rows covering: principal kind (user / machine / anonymous), role source (workspace member / project member / machine owner / share), target identity (self / other / owner), and expected status. Mutation testing is applied *on top* — this project has already found three tests that passed without exercising the behaviour they named.
 
@@ -215,12 +225,26 @@ Three requirements follow, and step 10 of §5 depends on all three landing first
 
 **Seeding is a named Go command, not an emergent property of the baseline.** A schema is not a seeder. `accounts.Session.BootstrapFirstAdmin` (`internal/accounts/bootstrap.go:106`) exists and creates the first admin; workspace, membership and auth key currently come from the relay's HTTP API. The re-seed path must be a Go command exercised at step 6, before step 10 removes the alternative.
 
-## 9. Decisions recorded rather than fixed
+## 9. Decisions
 
-Two behaviours are ported as-is, deliberately:
+The per-route pass found thirteen places where current behaviour is defensible but unstated, plus two that are defects rather than choices. A rewrite either reproduces these or quietly changes them; both are decisions, and an unrecorded one is indistinguishable from a mistake.
 
-- **`GET /users` returns the entire user directory to any authenticated principal**, including machine principals (`app.ts:1699`). This is a disclosure the port preserves because changing it is a product decision, not a migration one. It is written down here so that porting it is a choice on the record rather than an unexamined transcription.
-- **`POST /invites` remains a 410 tombstone.** The route is kept so that an old client receives the documented status instead of a 404.
+**Filed for the owner, because they are product or security judgements** — the port does not proceed on these routes until they are answered:
+
+| | Issue |
+|---|---|
+| Project-member routes let a project admin mint project owners, including users who are not workspace members and are invisible in every member list | [#102](https://github.com/AlayaCapybara/gear-cadre/issues/102) |
+| Removing a workspace member never tells the daemon, which keeps the revoked role | [#103](https://github.com/AlayaCapybara/gear-cadre/issues/103) |
+| `GET /users` tenancy; the key-grants enumeration oracle; the 403-vs-401 convention collision; the `/sessions` vs `/keys` ladder; the checkout create/delete asymmetry; share precedence downgrading workspace managers with no revocation path | [#104](https://github.com/AlayaCapybara/gear-cadre/issues/104) |
+
+**Decided here, because each is strictly better with no observable regression:**
+
+- **`RevokeAuthKey` takes both the workspace id and the key id.** The Prisma method (`store-prisma.ts:2074`) is `updateMany where: {id}` with no workspace predicate; the containment guard exists only in the handler's list-scan (`app.ts:1469`). Reproducing the store faithfully would drop the guard, and the resulting Go method would look complete.
+- **`GET /machines/:id/fence` returns unclaimed defaults, not 404**, for a machine whose daemon has never connected — matching `store-prisma.ts:157-161`. A Go implementation modelling the fence as a nullable row would 404 on every such machine.
+- **Authentication precedes the database read** on the three routes that currently invert it (`app.ts:1664`, `:1686`, `:1744`). Identical verdict, one fewer round trip for an unauthenticated caller, and on `/shares` it avoids a `computeMachineShares` fan-out.
+- **`POST /auth/device/start` retries on a `userCode` collision** rather than 500ing, matching the `P2002` retry `createWorkspaceInvite` already has (`store-prisma.ts:1954-1978`).
+- **`POST /invites` remains a 410 tombstone**, so an old client receives the documented status rather than a 404.
+- **The `readUserPrincipal` / `readBearerPrincipal`-plus-kind-check divergence carries no meaning.** Both end in `sendUnauthorized`; the split across 33 and 3 routes is style. Recorded so the port does not read significance into it. The genuinely different admission checks are the four routes using `readBearerPrincipal` with **no** kind filter, and the three that admit `null`.
 
 ## 10. Opinion
 
