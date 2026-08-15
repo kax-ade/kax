@@ -580,3 +580,53 @@ func TestEmailVerificationIsParsedStrictly(t *testing.T) {
 		})
 	}
 }
+
+// --- the bootstrap admin key -------------------------------------------------------------------
+
+// Shared with the relay, deliberately: one .env configures both, and whichever service holds the
+// identity generation is the one that seeds. See internal/accounts/bootstrap.go.
+func TestLoadReadsTheBootstrapAdminPublicKey(t *testing.T) {
+	env := minimalEnv()
+	if cfg, err := Load(envOf(env)); err != nil || cfg.BootstrapAdminPublicKey != "" {
+		t.Fatalf("unset must mean no seed; got %q (err %v)", cfg.BootstrapAdminPublicKey, err)
+	}
+
+	// The relay's BASE64_ED25519_KEY accepts both the padded standard alphabet and the unpadded
+	// URL-safe one, because a keypair printed by one tool is pasted into an env file read by two
+	// services. Both spellings must survive here or the two disagree about who the admin is.
+	for _, key := range []string{
+		"qq6l+wKfKrPRZPAaMh7q4ImTVNsUx1i4YuKSNPB0Uw4=",
+		"qq6l-wKfKrPRZPAaMh7q4ImTVNsUx1i4YuKSNPB0Uw4",
+	} {
+		env[EnvBootstrapAdminPublicKey] = key
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("Load with key %q: %v", key, err)
+		}
+		if cfg.BootstrapAdminPublicKey != key {
+			t.Errorf("key %q survived as %q", key, cfg.BootstrapAdminPublicKey)
+		}
+	}
+}
+
+// A wrong key is not a login failure anybody can retry: it is an admin account nobody holds the
+// key to, occupying the one slot the seed is allowed to fill. The relay refuses it for that
+// reason and so does this.
+func TestLoadRejectsABootstrapAdminKeyThatIsNotAnEd25519PublicKey(t *testing.T) {
+	for _, bad := range []string{
+		"not-a-key",
+		"<your-public-key-here>", // the .env.example placeholder, copied through unedited
+		base64.StdEncoding.EncodeToString(make32(0x2a)) + "extra",
+		base64.StdEncoding.EncodeToString(make([]byte, 16)), // 16 bytes, not 32
+	} {
+		env := minimalEnv()
+		env[EnvBootstrapAdminPublicKey] = bad
+		_, err := Load(envOf(env))
+		if err == nil {
+			t.Fatalf("%q was accepted as a bootstrap admin key", bad)
+		}
+		if !strings.Contains(err.Error(), EnvBootstrapAdminPublicKey) {
+			t.Errorf("the problem for %q does not name the variable: %v", bad, err)
+		}
+	}
+}

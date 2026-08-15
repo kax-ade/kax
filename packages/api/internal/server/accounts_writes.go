@@ -76,10 +76,11 @@ write only `DeviceAuthRequest`, which is not in the `identity` group and does no
 left a CLI login reaching "approved" and unable to collect its token. See devicePoll.
 
 What is still **not** here after it: `GET /auth/verify` and `POST /auth/register` under
-`REQUIRE_EMAIL_VERIFICATION` (both need a mail transport this service does not have), and
-`bootstrapAdmin`, which is an identity write on the *relay's boot path* and so is a relay change
-rather than a route to add here. `deploy/sql/cadre-api-writer-role.sql` carries the operator's
-version of that list.
+`REQUIRE_EMAIL_VERIFICATION`, both of which need a mail transport this service does not have.
+`bootstrapAdmin` used to be on that list and is not any more -- it was never a route, and the
+relay-boot half of it is fixed in `app.ts` while the seed itself lives in
+`accounts.BootstrapFirstAdmin`. `deploy/sql/cadre-api-writer-role.sql` carries the operator's
+version of the list.
 */
 
 // The relay's error bodies, byte for byte.

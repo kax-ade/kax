@@ -1,0 +1,170 @@
+package accounts
+
+import (
+	"context"
+	"errors"
+	"fmt"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/cuid"
+)
+
+/*
+`CADRE_BOOTSTRAP_ADMIN_PUBKEY`: the first admin, seeded on the boot path.
+
+# Why this is here at all
+
+It is the relay's `bootstrapAdmin` (`store-prisma.ts`), and it is an identity write. Before this
+slice it existed only on the relay's boot path, which made it the *worst-shaped* write in the
+system after §10.1's fence landed: a refusal did not fail a request, it failed `buildApp`, which
+failed the process. A supported cutover therefore left the relay unable to start.
+
+`app.ts` now tolerates that refusal. But tolerating it is only half an answer, because the
+capability has to exist *somewhere* after the flip — a relay that logs "cadre-api will seed the
+admin" while `cadre-api` cannot is a worse lie than the crash. So this is the other half: the
+same seed, from the service that holds the generation, reading the same variable so one .env
+configures both and the behaviour does not depend on which one happens to boot first.
+
+# The rule is unchanged, and it is what makes running both safe
+
+**Only while the users table is empty.** Both services check `count(*) = 0` inside the write's
+own transaction, so "both are deployed and both have the variable set" is not a hazard: whichever
+one is entitled to write seeds, and the other finds a non-empty table and does nothing. There is
+no ordering to get right.
+
+# Concurrency, and why this does not need SERIALIZABLE
+
+The relay's version runs at SERIALIZABLE with a retry loop, because `count(*) = 0` followed by an
+INSERT is the textbook phantom. This one runs at the writer's default READ COMMITTED and is still
+exactly-once, for a reason that is a property of the data rather than of the isolation level:
+both racing transactions insert a `Device` holding **the same public key**, and
+`Device_publicKey_key` is a plain unique index. The loser blocks on it, then raises 23505, which
+aborts its transaction — taking its half-written `User` with it, since the two inserts are one
+transaction. So the outcome set is {one admin} and never {two admins} or {an admin with no
+device}.
+
+That is reported as {@link ErrBootstrapRaced} rather than as a failure, because it is not one:
+the state the caller wanted is the state the database is in.
+*/
+
+// ErrBootstrapRaced reports that another process seeded the first admin while this one was
+// trying to. The admin exists and holds the configured key; nothing needs doing.
+//
+// Separate from a silent success because the two are different facts and a boot log that
+// conflated them would make "which replica seeded this deployment" unanswerable.
+var ErrBootstrapRaced = errors.New("accounts: another process seeded the first admin concurrently")
+
+// BootstrapOutcome is what a bootstrap attempt did, for one boot-time log line.
+//
+// A closed vocabulary rather than a bool and an error, because four distinct things can happen
+// and three of them are normal. An operator reading a boot line needs to tell "this deployment
+// now has an admin" from "this deployment already had one" from "this process is not the writer
+// and did nothing".
+type BootstrapOutcome string
+
+const (
+	// BootstrapSeeded — the users table was empty and this process created the admin.
+	BootstrapSeeded BootstrapOutcome = "seeded"
+	// BootstrapAlreadyPresent — an account already existed, so nothing was written. The steady
+	// state of every deployment after its first boot.
+	BootstrapAlreadyPresent BootstrapOutcome = "already present"
+	// BootstrapNotWriter — this process does not hold the identity generation. Nothing was
+	// written and nothing is wrong: before the cutover this is the *expected* answer, and the
+	// relay is the service that seeds.
+	BootstrapNotWriter BootstrapOutcome = "not the writer"
+	// BootstrapRaced — another process seeded it first. See ErrBootstrapRaced.
+	BootstrapRaced BootstrapOutcome = "raced"
+)
+
+// BootstrapFirstAdmin runs one bootstrap attempt through the generation gate.
+//
+// Returns the outcome and, when it seeded, the new user's id. An error means the attempt failed
+// for a reason that is **not** one of the four outcomes — a dead connection, a failed commit, a
+// constraint nobody expected — and a caller on a boot path should treat that as a reason not to
+// start, exactly as the relay does.
+//
+// Note what is deliberately *not* an error: BootstrapNotWriter. A refused bootstrap is the
+// designed state on one side of a cutover; see this file's preamble and `app.ts`.
+func BootstrapFirstAdmin(ctx context.Context, writer *Writer, publicKey, displayName string) (BootstrapOutcome, string, error) {
+	if writer == nil {
+		// The caller has no write path configured at all, which is every deployment before the
+		// cutover. Same outcome as being refused by the row, because it is the same fact: this
+		// process is not the writer of these tables.
+		return BootstrapNotWriter, "", nil
+	}
+
+	var userID string
+	err := writer.Do(ctx, func(ctx context.Context, session *Session) error {
+		id, err := session.BootstrapAdmin(ctx, publicKey, displayName)
+		userID = id
+		return err
+	})
+	switch {
+	case err == nil && userID == "":
+		return BootstrapAlreadyPresent, "", nil
+	case err == nil:
+		return BootstrapSeeded, userID, nil
+	case errors.Is(err, ErrNotWriter):
+		return BootstrapNotWriter, "", nil
+	case errors.Is(err, ErrBootstrapRaced):
+		return BootstrapRaced, "", nil
+	default:
+		return "", "", err
+	}
+}
+
+// BootstrapAdmin creates the first admin account and enrols the configured key as its device, or
+// reports that an account already exists by returning an empty id.
+//
+// `store-prisma.ts`'s `bootstrapAdmin`, statement for statement:
+//
+//	count the users -> non-zero? do nothing
+//	                -> zero? insert a User with isAdmin true, then a Device for the key
+//
+// The `User` row carries **no email and no password hash**, which is the relay's row and is worth
+// naming: this account authenticates by signature through `/auth/challenge` + `/auth/verify` and
+// has no password to log in with. `email` is nullable and `User_email_key` is a plain unique
+// index, so any number of key-only accounts coexist — but only one is ever created here.
+//
+// The device is `kind: "desktop"`, `name: "legacy"`, hard-coded on both sides. Inventing a better
+// name here would give the two services different rows for the same flow, which is the one thing
+// a reproduction may not do.
+func (s *Session) BootstrapAdmin(ctx context.Context, publicKey, displayName string) (string, error) {
+	// `count(*)`, not `EXISTS`, matching the relay's `tx.user.count()`. The table is empty in the
+	// only case that writes, so the plan is not the interesting part; being the same predicate is.
+	var users int
+	if err := s.tx.QueryRowContext(ctx, `SELECT count(*) FROM public."User"`).Scan(&users); err != nil {
+		return "", fmt.Errorf("accounts: counting users before the bootstrap: %w", err)
+	}
+	if users != 0 {
+		return "", nil
+	}
+
+	userID, err := cuid.New()
+	if err != nil {
+		return "", fmt.Errorf("accounts: minting the bootstrap admin's user id: %w", err)
+	}
+	deviceID, err := cuid.New()
+	if err != nil {
+		return "", fmt.Errorf("accounts: minting the bootstrap admin's device id: %w", err)
+	}
+
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."User" ("id", "displayName", "isAdmin") VALUES ($1, $2, true)`,
+		userID, displayName); err != nil {
+		return "", fmt.Errorf("accounts: creating the bootstrap admin: %w", err)
+	}
+	// Deliberately **not** `ON CONFLICT DO NOTHING`, which is what CreateDevice uses. There the
+	// route wants the transaction to survive so it can re-read the winner and answer; here the
+	// conflict *is* the answer -- another process seeded the same key -- and letting the
+	// constraint abort the transaction is what guarantees this one's `User` row goes with it.
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."Device" ("id", "userId", "publicKey", "kind", "name")
+		 VALUES ($1, $2, $3, 'desktop', 'legacy')`,
+		deviceID, userID, publicKey); err != nil {
+		if isUniqueViolation(err, "Device_publicKey_key") {
+			return "", ErrBootstrapRaced
+		}
+		return "", fmt.Errorf("accounts: enrolling the bootstrap admin's device: %w", err)
+	}
+	return userID, nil
+}

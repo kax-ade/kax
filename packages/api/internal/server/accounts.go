@@ -58,11 +58,16 @@ through the same LifecycleFloor the verifier uses.
 
 # What is not served here
 
-`POST /auth/device/start`, `/poll`, `/approve`, `GET /auth/verify?token=` (email confirmation)
-and the relay's boot-time `bootstrapAdmin` are still the relay's, and two of them write the
-fenced tables. `deploy/sql/cadre-api-writer-role.sql` carries the list an operator has to read
-before performing the bump; it is not repeated here in full because that file is the one that
-gets read at 3am.
+`POST /auth/device/start` and `/auth/device/approve` are still the relay's. Both write only
+`DeviceAuthRequest`, which is not in the `identity` group and does not flip, so neither is a
+cutover hazard -- `/auth/device/poll` was, and it moved.
+
+The relay's boot-time `bootstrapAdmin` is not a route and is not here, but the *capability* is:
+`accounts.BootstrapFirstAdmin` performs the same seed from `CADRE_BOOTSTRAP_ADMIN_PUBKEY` on this
+service's startup path, so the flip does not take it away. See internal/accounts/bootstrap.go.
+
+`deploy/sql/cadre-api-writer-role.sql` carries the list an operator has to read before performing
+the bump; it is not repeated here in full because that file is the one that gets read at 3am.
 */
 
 // AccountRoutes is what the account surface needs. Nil in Config leaves the group unmounted.
