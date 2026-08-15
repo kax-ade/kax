@@ -299,14 +299,33 @@ func (s *Session) UpdateWorkspaceArchiveSettings(ctx context.Context, workspaceI
 // a foreign key having been left dangling, and the machine and session unlinks come first so that
 // a failure anywhere after them is still one rollback rather than a half-evicted fleet.
 //
-// # What it deliberately does not delete, and why that is worth knowing
+// # The three tables the relay's cascade omits, and what actually happens
 //
-// `AuthKey` rows survive their workspace. That is faithful to the relay -- its cascade does not
-// name the table either -- and it is very likely a defect rather than a decision: a bearer auth
-// key for a deleted workspace still passes `FindAuthKeyByHash` and still carries a `workspaceId`
-// that no longer resolves. It is reported rather than fixed here, because changing a cascade under
-// a port is how a port stops being comparable to what it replaces. `SessionArchive` and
-// `OrgRecoveryShare` are in the same position.
+// An earlier version of this comment said `AuthKey` rows *survive* their workspace, and that a
+// bearer key for a deleted workspace would still pass `FindAuthKeyByHash`. That is wrong, and
+// measuring it is what showed why: `AuthKey_workspaceId_fkey` is `ON DELETE RESTRICT`, so the key
+// cannot outlive anything --
+//
+//	ERROR:  update or delete on table "Workspace" violates foreign key constraint
+//	        "AuthKey_workspaceId_fkey" on table "AuthKey"
+//
+// The real defect is the opposite shape: **a workspace that has ever issued an auth key cannot be
+// deleted at all**, and the caller gets a raw 23503 -- a 500 -- from a route that takes care to
+// answer a clean 409 when machines exist. `SessionArchive` and `OrgRecoveryShare` share the
+// constraint and therefore the failure.
+//
+// The two halves are treated differently because the rows are:
+//
+//   - **`AuthKey` is deleted with the workspace.** It is a credential *scoped to* the workspace and
+//     meaningless without it; there is nothing for a caller to preserve, and no way to revoke it
+//     afterwards, since every route that reaches it is workspace-scoped.
+//   - **`SessionArchive` and `OrgRecoveryShare` refuse the delete**, as ErrWorkspaceInUse, so the
+//     route can answer 409 the way it already does for machines. These hold data a person may want
+//     -- transcripts, and the shares that decrypt them -- and a cascade that destroyed them to
+//     satisfy a DELETE would be the kind of silent data loss no status code excuses.
+//
+// A deliberate divergence from the relay rather than a faithful port, on the grounds that the
+// behaviour diverged from is an unhandled 500.
 //
 // Reports ErrNotFound when there is no such workspace, which is `false` on the TypeScript side and
 // the route's 401.
@@ -322,6 +341,24 @@ func (s *Session) DeleteWorkspace(ctx context.Context, workspaceID string) error
 	}
 	if err != nil {
 		return fmt.Errorf("org: reading a workspace before deleting it: %w", err)
+	}
+
+	// Refuse before deleting anything, rather than letting the final statement raise 23503 after
+	// six successful ones. The rollback would make that harmless, but the caller would receive a
+	// driver error naming a constraint instead of a sentence naming what to do.
+	for _, holder := range []struct{ table, what string }{
+		{"SessionArchive", "session archives"},
+		{"OrgRecoveryShare", "organisation recovery shares"},
+	} {
+		var exists bool
+		if err := s.tx.QueryRowContext(ctx,
+			`SELECT EXISTS (SELECT 1 FROM public."`+holder.table+`" WHERE "workspaceId" = $1)`,
+			workspaceID).Scan(&exists); err != nil {
+			return fmt.Errorf("org: checking for %s before deleting a workspace: %w", holder.what, err)
+		}
+		if exists {
+			return fmt.Errorf("%w: it still has %s", ErrWorkspaceInUse, holder.what)
+		}
 	}
 
 	const projectsOfWorkspace = `SELECT "id" FROM public."WorkspaceProject" WHERE "workspaceId" = $1`
@@ -342,6 +379,10 @@ func (s *Session) DeleteWorkspace(ctx context.Context, workspaceID string) error
 			  WHERE "projectId" IN (` + projectsOfWorkspace + `)`},
 		{"deleting the workspace's invites",
 			`DELETE FROM public."WorkspaceInvite" WHERE "workspaceId" = $1`},
+		// Not in the relay's cascade, which is exactly why the relay cannot delete a workspace
+		// that has ever issued one. See the doc comment.
+		{"deleting the workspace's auth keys",
+			`DELETE FROM public."AuthKey" WHERE "workspaceId" = $1`},
 		{"deleting the workspace's members",
 			`DELETE FROM public."WorkspaceMember" WHERE "workspaceId" = $1`},
 		{"deleting the workspace's projects",

@@ -73,6 +73,14 @@ var ErrNotFound = errors.New("org: not found")
 // been proven a writer on the project by the time this can fire -- so the distinction is kept.
 var ErrScopeMismatch = errors.New("org: those ids do not belong to the same workspace")
 
+// ErrWorkspaceInUse reports a workspace that cannot be deleted because rows worth keeping still
+// reference it -- session archives, or the organisation recovery shares that decrypt them.
+//
+// Separate from ErrScopeMismatch because the route's answer differs: this is the 409 the relay
+// already gives for a workspace that still has machines, not a 400. Without it the caller gets a
+// 23503 from the last statement of the cascade, which is a 500 describing a constraint name.
+var ErrWorkspaceInUse = errors.New("org: that workspace still has rows that must not be deleted with it")
+
 // Role is `WorkspaceMember.role`, `WorkspaceProjectMember.role`, `AuthKey.role` and
 // `WorkspaceInvite.role`: the four-tier workspace vocabulary of `packages/relay/src/store.ts`.
 //

@@ -138,6 +138,11 @@ func seedWorkspaceWithEverything(t *testing.T, f *fixture) {
 	dbtest.SeedCheckout(t, f.dsn, "c2", "p2", "m2", "/src/two", "")
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "CODE1", "w1", "member", "u1", futureTime(), "")
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "CODE2", "w2", "member", "u1", futureTime(), "")
+	// The table the relay's cascade omits. `AuthKey_workspaceId_fkey` is ON DELETE RESTRICT, so
+	// without a step for it the *whole delete* fails with 23503 -- and no test had an auth key in
+	// the workspace it deleted, which is how that survived on both sides.
+	dbtest.SeedAuthKey(t, f.dsn, "k1", "hash1", "w1", "u1", "member", "Key one", 5, 0, futureTime(), nil)
+	dbtest.SeedAuthKey(t, f.dsn, "k2", "hash2", "w2", "u1", "member", "Key two", 5, 0, futureTime(), nil)
 }
 
 // The cascade spans eight tables and every one of them is checked, because the failure mode of a
@@ -159,6 +164,7 @@ func TestDeleteWorkspaceClearsEveryTableItTouches(t *testing.T) {
 		{"project members", `SELECT count(*) FROM public."WorkspaceProjectMember" WHERE "projectId" = 'p1'`},
 		{"checkouts", `SELECT count(*) FROM public."ProjectCheckout" WHERE "projectId" = 'p1'`},
 		{"invites", `SELECT count(*) FROM public."WorkspaceInvite" WHERE "workspaceId" = 'w1'`},
+		{"auth keys", `SELECT count(*) FROM public."AuthKey" WHERE "workspaceId" = 'w1'`},
 		{"machines still in the workspace", `SELECT count(*) FROM public."Machine" WHERE "workspaceId" = 'w1'`},
 		{"sessions still in the project", `SELECT count(*) FROM public."Session" WHERE "projectId" = 'p1'`},
 	} {
@@ -187,6 +193,7 @@ func TestDeleteWorkspaceClearsEveryTableItTouches(t *testing.T) {
 		{"project member", `SELECT count(*) FROM public."WorkspaceProjectMember" WHERE "projectId" = 'p2'`},
 		{"checkout", `SELECT count(*) FROM public."ProjectCheckout" WHERE "projectId" = 'p2'`},
 		{"invite", `SELECT count(*) FROM public."WorkspaceInvite" WHERE "workspaceId" = 'w2'`},
+		{"auth key", `SELECT count(*) FROM public."AuthKey" WHERE "workspaceId" = 'w2'`},
 		{"machine link", `SELECT count(*) FROM public."Machine" WHERE "workspaceId" = 'w2'`},
 		{"session link", `SELECT count(*) FROM public."Session" WHERE "projectId" = 'p2'`},
 	} {
@@ -343,5 +350,40 @@ func TestListWorkspacesWithArchiveRetentionSkipsTheUnboundedOnes(t *testing.T) {
 	}
 	if len(rows) != 1 || rows[0].ID != "w_30" {
 		t.Fatalf("rows = %+v, want only the workspace with a finite retention", rows)
+	}
+}
+
+// The other half of the relay's missing cascade, and the half that must NOT become a cascade.
+//
+// `SessionArchive` and `OrgRecoveryShare` are also ON DELETE RESTRICT, so the relay cannot delete a
+// workspace holding either -- same 23503, same unhandled 500. But they are not credentials scoped
+// to the workspace the way an auth key is: they are transcripts and the shares that decrypt them.
+// Deleting them to satisfy a DELETE would be silent data loss, so the delete is refused instead,
+// as ErrWorkspaceInUse, which is the 409 the route already answers for a workspace with machines.
+func TestDeleteWorkspaceRefusesWhileRowsWorthKeepingReferenceIt(t *testing.T) {
+	f := afterTheCutover(t, "ws_delete_in_use")
+	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
+	dbtest.SeedDevice(t, f.dsn, "d1", "u1", "devpk1", "desktop", "Admin device", false)
+	dbtest.SeedWorkspace(t, f.dsn, "w1", "Holds a recovery share")
+	dbtest.SeedOrgRecoveryShare(t, f.dsn, "ors1", "w1", "orgpk", "d1", 2, 3, "sealed", "nonce", "sender", futureTime())
+
+	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+		return s.DeleteWorkspace(ctx, "w1")
+	})
+	if !errors.Is(err, ErrWorkspaceInUse) {
+		t.Fatalf("error is %v, want ErrWorkspaceInUse: the route needs to answer 409, and without "+
+			"this check the caller gets a 23503 from the last statement of the cascade -- a 500 "+
+			"naming a constraint", err)
+	}
+
+	// Refused *before* anything was deleted, not rolled back after six successful statements.
+	// Both are correct outcomes, but only one gives the caller a sentence rather than a driver
+	// error, and the difference is invisible unless the workspace is checked afterwards.
+	if n := countRows(t, f.dsn, `SELECT count(*) FROM public."Workspace" WHERE "id" = 'w1'`); n != 1 {
+		t.Errorf("the workspace is gone (%d rows, want 1); a refusal must leave it intact", n)
+	}
+	if n := countRows(t, f.dsn, `SELECT count(*) FROM public."OrgRecoveryShare" WHERE "workspaceId" = 'w1'`); n != 1 {
+		t.Errorf("the recovery share is gone (%d rows, want 1); refusing to delete the workspace "+
+			"must not delete the very rows it refused for", n)
 	}
 }
