@@ -12,10 +12,10 @@ package dbtest
 // that is merely an index. Each of those compiles, passes most tests, and raises 23502 / 23505 /
 // a millisecond of drift in production.
 //
-// `realschema.go` closed the same gap by rebuilding the test database from Prisma itself. That
-// works only while Prisma exists, and step 10 of the spec deletes it. `migrations/testdata/
-// prisma-reference.sql` is the same guarantee made durable -- a frozen dump that outlives the
-// tool -- and this file is what reads it.
+// A deleted `realschema.go` closed the same gap by rebuilding the test database from Prisma
+// itself. That works only while Prisma exists, and step 10 of the spec deletes it.
+// `migrations/testdata/prisma-reference.sql` is the same guarantee made durable -- a frozen dump
+// that outlives the tool -- and this file is what reads it.
 //
 // # Catalogs, not text
 //
@@ -36,9 +36,9 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
-	"net/url"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -73,11 +73,6 @@ var intentionallyDropped = map[string]string{
 	// -> User -- goes with it, which is why the baseline has 23 foreign keys and not 24.
 	"Invite": "backs POST /invites, a permanent 410 tombstone (packages/relay/src/app.ts:1478)",
 }
-
-// baselineOwnedSchema is the schema `cadre-api` owns, and the one migrations 00001 and 00002
-// land in. Hard-coded to internal/db's default rather than imported: internal/db's own tests
-// import *this* package, so a dependency the other way would be an import cycle.
-const baselineOwnedSchema = "api"
 
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the
 // working directory of a Go test).
@@ -129,7 +124,7 @@ func TestGooseBaselineMatchesThePrismaReference(t *testing.T) {
 // reverts migration 00003 only, so `writer_generation` and the outbox tables must survive it.
 func TestGooseBaselineDownDropsEverythingItCreated(t *testing.T) {
 	dsn := gooseBaselineDatabase(t, "baseline_down")
-	migrateDSN := withSearchPath(t, dsn, baselineOwnedSchema)
+	migrateDSN := withSearchPath(t, dsn, ownedSchema)
 
 	conn, err := sql.Open("pgx", migrateDSN)
 	if err != nil {
@@ -140,11 +135,16 @@ func TestGooseBaselineDownDropsEverythingItCreated(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	defer cancel()
 
+	// Same process-global goose configuration migrateToHead sets, under the same lock. See
+	// migrate.go.
+	gooseMu.Lock()
+	defer gooseMu.Unlock()
+
 	goose.SetBaseFS(migrations.FS)
 	if err := goose.SetDialect("postgres"); err != nil {
 		t.Fatalf("goose dialect: %v", err)
 	}
-	goose.SetTableName("goose_db_version")
+	goose.SetTableName(GooseVersionTable)
 	goose.SetLogger(goose.NopLogger())
 	// One step: the most recent migration, which is the baseline.
 	if err := goose.DownContext(ctx, conn, "."); err != nil {
@@ -181,12 +181,12 @@ func TestGooseBaselineDownDropsEverythingItCreated(t *testing.T) {
 	var survivors int
 	if err := conn.QueryRowContext(ctx,
 		`SELECT count(*) FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
-		  WHERE n.nspname = $1 AND c.relkind = 'r'`, baselineOwnedSchema).Scan(&survivors); err != nil {
-		t.Fatalf("counting tables in %q: %v", baselineOwnedSchema, redact(err, migrateDSN))
+		  WHERE n.nspname = $1 AND c.relkind = 'r'`, ownedSchema).Scan(&survivors); err != nil {
+		t.Fatalf("counting tables in %q: %v", ownedSchema, redact(err, migrateDSN))
 	}
 	if survivors == 0 {
 		t.Errorf("the %q schema is empty after reverting the baseline. Down reverts migration "+
-			"00003 alone; it must not reach the schema cadre-api owns.", baselineOwnedSchema)
+			"00003 alone; it must not reach the schema cadre-api owns.", ownedSchema)
 	}
 }
 
@@ -455,13 +455,9 @@ func constraintConsequence(c baselineConstraint) string {
 // --- building the two databases -----------------------------------------------------------------
 
 // prismaReferenceDatabase applies the frozen dump to an empty throwaway database.
-//
-// `freshDatabaseFrom(..., "")` rather than `FreshDatabase`, for the reason fixtureOnlyDatabase
-// gives: FreshDatabase consults real-schema mode, and this test needs a database whose content is
-// exactly the dump whichever mode the run is in.
 func prismaReferenceDatabase(t *testing.T, name string) string {
 	t.Helper()
-	dsn := freshDatabaseFrom(t, name, "")
+	dsn := FreshDatabase(t, name)
 
 	sqlText, err := os.ReadFile(prismaReferencePath)
 	if err != nil {
@@ -473,77 +469,16 @@ func prismaReferenceDatabase(t *testing.T, name string) string {
 	return dsn
 }
 
-// gooseBaselineDatabase brings an empty throwaway database to goose's migration head, the way
-// internal/db.Migrate does it in production: the owned schema created first, `search_path` set to
-// it alone, then the whole embedded set.
+// gooseBaselineDatabase brings an empty throwaway database to goose's migration head.
 //
-// Running the *whole* set rather than migration 00003 alone is deliberate. It is what proves the
-// qualification rule this baseline breaks with the other two migrations: 00001 and 00002 are
-// unqualified and must land in `api`, 00003 says `public."Name"` on every object and must land in
-// `public`. A 00003 that forgot to qualify something would put it in `api`, and this test would
-// report it as a missing table rather than passing.
+// It is migrateToHead (migrate.go) and nothing else -- deliberately the *same* code path the
+// Create*Tables helpers take, so this comparison verifies the schema every DB-backed test in the
+// module actually runs against rather than a second, similar-looking one built beside it.
 func gooseBaselineDatabase(t *testing.T, name string) string {
 	t.Helper()
-	dsn := freshDatabaseFrom(t, name, "")
-	migrateDSN := withSearchPath(t, dsn, baselineOwnedSchema)
-
-	conn, err := sql.Open("pgx", migrateDSN)
-	if err != nil {
-		t.Fatalf("cannot open the migrating connection: %v", redact(err, migrateDSN))
-	}
-	defer func() { _ = conn.Close() }()
-
-	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
-	defer cancel()
-
-	// internal/db.EnsureSchema's job. goose creates its version table before the first migration
-	// runs, so the schema has to exist before goose is invoked at all.
-	if _, err := conn.ExecContext(ctx,
-		`CREATE SCHEMA IF NOT EXISTS `+quoteIdent(baselineOwnedSchema)); err != nil {
-		t.Fatalf("cannot create the %q schema: %v", baselineOwnedSchema, redact(err, migrateDSN))
-	}
-
-	// Asserted rather than assumed: if the DSN parameter did not take effect, the unqualified
-	// migrations would land in `public` and this test would compare the baseline against itself
-	// plus five stray tables, reporting them as extras with no hint why.
-	var searchPath string
-	if err := conn.QueryRowContext(ctx, `SHOW search_path`).Scan(&searchPath); err != nil {
-		t.Fatalf("cannot read search_path: %v", redact(err, migrateDSN))
-	}
-	if searchPath != baselineOwnedSchema {
-		t.Fatalf("search_path is %q, want exactly %q: the migrating connection must not have "+
-			"public on its path, or migrations 00001 and 00002 land in the schema this test is "+
-			"comparing", searchPath, baselineOwnedSchema)
-	}
-
-	// goose's configuration is process-global. Nothing else in this test binary touches it and
-	// these tests do not run in parallel, so setting it here is safe; internal/db.Migrate holds a
-	// mutex for the same reason it would be needed if that changed.
-	goose.SetBaseFS(migrations.FS)
-	if err := goose.SetDialect("postgres"); err != nil {
-		t.Fatalf("goose dialect: %v", err)
-	}
-	goose.SetTableName("goose_db_version")
-	goose.SetLogger(goose.NopLogger())
-	if err := goose.UpContext(ctx, conn, "."); err != nil {
-		t.Fatalf("applying the goose migrations: %v", redact(err, migrateDSN))
-	}
+	dsn := FreshDatabase(t, name)
+	migrateToHead(t, dsn)
 	return dsn
-}
-
-// withSearchPath adds `search_path` to a DSN as a libpq runtime parameter, which pgx passes
-// through at connection setup -- so every connection the pool opens carries it, unlike a `SET`
-// that would apply to whichever connection happened to run it.
-func withSearchPath(t *testing.T, dsn, schema string) string {
-	t.Helper()
-	parsed, err := url.Parse(dsn)
-	if err != nil {
-		t.Fatalf("%s is not a URL (value not shown): %v", EnvDatabaseURL, err)
-	}
-	query := parsed.Query()
-	query.Set("search_path", schema)
-	parsed.RawQuery = query.Encode()
-	return parsed.String()
 }
 
 // --- reading the catalog ------------------------------------------------------------------------
@@ -836,4 +771,45 @@ func quoteValue(value string) string {
 		return "(none)"
 	}
 	return fmt.Sprintf("%q", value)
+}
+
+// --- small helpers ------------------------------------------------------------------------------
+//
+// queryFixture and sortedKeys were shared with equivalence_test.go, the fixture-versus-Prisma
+// diff this file replaced. They moved here when that file was deleted rather than into a
+// non-test file: nothing outside this comparison reads a catalog.
+
+// queryFixture runs one catalogue query on its own connection, for the reason execFixture gives.
+func queryFixture(t *testing.T, dsn, statement, what string, scan func(*sql.Rows) error) {
+	t.Helper()
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("cannot open a fixture connection: %v", redact(err, dsn))
+	}
+	defer func() { _ = conn.Close() }()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	rows, err := conn.QueryContext(ctx, statement)
+	if err != nil {
+		t.Fatalf("cannot %s: %v", what, redact(err, dsn))
+	}
+	defer func() { _ = rows.Close() }()
+	for rows.Next() {
+		if err := scan(rows); err != nil {
+			t.Fatalf("cannot %s: %v", what, redact(err, dsn))
+		}
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatalf("cannot %s: %v", what, redact(err, dsn))
+	}
+}
+
+func sortedKeys[V any](m map[string]V) []string {
+	keys := make([]string, 0, len(m))
+	for key := range m {
+		keys = append(keys, key)
+	}
+	sort.Strings(keys)
+	return keys
 }

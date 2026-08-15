@@ -107,10 +107,11 @@ func TestMigrateBringsAnEmptyDatabaseToHead(t *testing.T) {
 // The assertion is the *difference* the migrations make, which is what the paragraph above
 // claims and what an earlier version did not measure: it listed `public` after migrating and
 // required the list to be empty. That is the same test only while the test database starts
-// empty. Under real-schema mode (dbtest/realschema.go) it starts at the relay's migration head
-// -- 26 tables, their indexes, and `pgcrypto`'s 30-odd routines -- and the emptiness form fails
-// on objects goose never touched. Snapshotting first and diffing keeps the property under both
-// modes and states it more exactly besides: *goose* created nothing here, whoever else did.
+// empty, which is a property of *this* test rather than of the harness -- a suite that called
+// dbtest.Create*Tables first would start at the migration head, with 23 tables, their indexes
+// and `pgcrypto`'s 30-odd routines already in public, and the emptiness form would fail on
+// objects goose never touched here. Snapshotting first and diffing states the property exactly:
+// *goose* created nothing in public below 00003, whoever else did.
 func TestUnqualifiedMigrationsCreateNothingInPublic(t *testing.T) {
 	database, _ := openTestDB(t, "migrate_public_clean")
 	ctx := testContext(t)
@@ -166,9 +167,9 @@ func TestUnqualifiedMigrationsCreateNothingInPublic(t *testing.T) {
 			}
 		}
 		// Both directions, added in review. `after - before` alone says nothing about a
-		// migration that *drops* something in public, and under real-schema mode that is the
-		// more damaging half: the baseline is the relay's whole schema, so a goose migration
-		// that dropped `public."User"` would leave this test perfectly green.
+		// migration that *drops* something in public, and that is the more damaging half: on a
+		// database already at the head, a goose migration that dropped `public."User"` would
+		// leave an added-only test perfectly green.
 		for name, count := range before[i] {
 			for n := after[name]; n < count; n++ {
 				removed = append(removed, name)

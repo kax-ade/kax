@@ -679,53 +679,36 @@ of any documented bump command.
 §10.1 puts a "verify equivalence against the actual database" step between the read-only
 deploy and the writer transfer, and this is how it is discharged.
 
-Every Postgres-backed Go test normally builds its tables from hand-written DDL in
-`packages/api/internal/dbtest/*_fixture.go` — 18 `CREATE TABLE` statements transcribed from
-`schema.prisma` and the migrations. That is fast and needs no Node, and it has one failure
-mode that matters more than everything it buys: a column a Prisma migration added that a
-fixture lacks passes every Go test and raises `42703` in production. The fixtures test Go
-against Go's idea of the relay's schema.
+Every Postgres-backed Go test builds its database by running `packages/api/migrations/`
+itself — `dbtest.Create*Tables` is a call to goose, not to hand-written DDL. So the suite
+already runs against the schema this repository ships, and the question left is narrower:
+does that schema still match the one Prisma's 23 migrations produced?
 
-Two checks close that, both opt-in behind `CADRE_API_REAL_SCHEMA`, because they need `pnpm`
-and the relay's `node_modules` and `go test ./...` must keep passing on a machine with
-neither.
-
-**The cheap one, which is what belongs in CI.** Two throwaway databases — one at the
-relay's migration head, one built from the fixture DDL — compared table by table:
+That is one test, and it needs no Node, no Prisma and no relay checkout — only a Postgres
+this user may `CREATE DATABASE` on:
 
 ```sh
 cd packages/api
-CADRE_API_REAL_SCHEMA=1 DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' \
-  go test -count=1 -run 'TestFixture.*MatchTheRelayMigrations' ./internal/dbtest/
+DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' \
+  go test -count=1 -run Baseline ./internal/dbtest/
 ```
 
-Seconds, and it names the drift rather than leaving a suite three packages away to trip
-over it. It compares, for every table a fixture declares: column presence, type (including
-the `timestamp(3)` precision), nullability, whether a default exists, and the unique indexes
-and foreign keys. A fixture is allowed to be **narrower** than the real table — that is what
-a test needing three columns of `User` looks like — so a column present only in the relay's
-schema fails the check only when it is `NOT NULL` with no default, which is the one that
-breaks an `INSERT`. A foreign key the fixture lacks fails only when the fixture declares the
-referenced table too; when it does not, the fixture could not carry the key and the gap is
-reported instead.
+It applies `migrations/testdata/prisma-reference.sql` — a frozen `pg_dump` of the Prisma
+schema, taken at migration `20260815210000_registry_share_by_user` — to one throwaway
+database and the goose migrations to another, then compares what Postgres says it ended up
+with: tables, columns (including the `timestamp(3)` precision), nullability, defaults,
+indexes, constraints and extensions. Three tables are absent by design and carry a written
+reason in the allow-list beside the test; **any** other difference fails. The same run
+exercises the migration's `Down`.
 
-**The thorough one.** The same variable makes *every* database-backed suite build its
-database with `prisma migrate deploy` instead of the fixture DDL:
+Until this landed the equivalent check was two of them, behind `CADRE_API_REAL_SCHEMA`:
+one diffing 18 transcribed `CREATE TABLE` fixtures against a live `prisma migrate deploy`,
+and one re-running every database-backed suite against Prisma's output. Both are gone with
+the fixtures they existed to police, and the environment variable with them.
 
-```sh
-cd packages/api
-CADRE_API_REAL_SCHEMA=1 DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' \
-  go test -count=1 ./...
-```
-
-Nothing is pointed at the database `DATABASE_URL` names: as always, that connection is used
-only to `CREATE DATABASE`, and Prisma is refused outright unless its target is named
-`cadre_api_test_*`. The migrated database is built once per migration-set fingerprint and
-kept as a template (`cadre_api_test_schema_<hex>`) so the run is not 22 migrations per test;
-drop it to force a rebuild.
-
-**Run both before step 5.** The first says the fixtures still describe reality; the second
-says the queries still work against it.
+**Run it before step 5.** Nothing is pointed at the database `DATABASE_URL` names: as
+always, that connection is used only to `CREATE DATABASE`, and every database created
+carries the `cadre_api_test_` prefix.
 
 ### What step 5 still costs
 
