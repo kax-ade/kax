@@ -57,6 +57,7 @@ import { hashPassword, verifyPassword } from "./password.js";
 import { registerOrgRecoveryRoutes } from "./org-recovery.routes.js";
 import { registerRecoveryShareRoutes } from "./recovery.routes.js";
 import { isRedeemableRole } from "./store.js";
+import { isWriterGenerationRefusal } from "./writer-generation.js";
 import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
@@ -300,6 +301,55 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
   // problem can quote one string that pins down their request in the relay's log.
   app.addHook("onRequest", async (request, reply) => {
     void reply.header("x-request-id", request.id);
+  });
+
+  /**
+   * The one error this relay answers itself: it is no longer the writer of the identity tables
+   * (architecture §10.1). Everything else falls through to Fastify's default handler, which is
+   * what re-sending the error inside a custom handler does.
+   *
+   * # Why 503 and not the 409 the archive lease refusal uses
+   *
+   * `archive/routes.ts` answers `identity_fenced` with 409, and that is the right code *there*:
+   * the party being refused is the caller, which presented a superseded lease, so the conflict
+   * really is between the request and the state. Here the party being refused is **this
+   * server**. The client's request is impeccable; the deployment moved out from under it.
+   *
+   * So the precedent does not transfer, and each candidate says something false:
+   *
+   *   - **409** blames the request, and would send a daemon into "fix your lease" logic it has
+   *     no lease for.
+   *   - **500** claims something broke. Nothing did; the fence worked.
+   *   - **501**, which is what `cadre-api` answers a refusal with, is right for *it* — a
+   *     pre-cutover `cadre-api` must be byte-identical to one that serves no writes, so a prober
+   *     cannot map which service holds which table group. The relay's situation is the mirror
+   *     image: after a cutover there is nothing left to hide, and "not implemented" would be a
+   *     lie about a route this server has served for years.
+   *   - **503** is the honest one. The correct client action is to retry, and a retry is what
+   *     succeeds: routing sends it to `cadre-api`, which by then holds the generation. The
+   *     window in which this can be seen at all is exactly the overlap between the bump and the
+   *     route change, which is what makes `Retry-After: 1` a real promise rather than a shrug.
+   *
+   * `code` follows the archive routes' convention, so a client that already switches on `code`
+   * has one more case rather than a new shape.
+   */
+  app.setErrorHandler((error, request, reply) => {
+    if (isWriterGenerationRefusal(error)) {
+      // Warned, not logged at info: on a correctly sequenced cutover this appears for seconds
+      // and then never again, and if it persists somebody flipped the generation without
+      // flipping the route.
+      request.log.warn(
+        `[relay] writer generation refused: this relay no longer holds the identity table group, ` +
+          `so ${request.method} ${request.url} was refused before anything was written. ${error.detail}`,
+      );
+      return reply
+        .code(503)
+        .header("retry-after", "1")
+        .send({ error: "not the writer for these tables", code: "writer_generation_fenced" });
+    }
+    // Re-sending the error hands it to Fastify's default handler, which is what every other
+    // route got before this hook existed.
+    return reply.send(error);
   });
 
   const email: EmailTransport = deps.email ?? { send: async () => undefined };

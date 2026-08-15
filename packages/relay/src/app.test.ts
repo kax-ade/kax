@@ -14,6 +14,7 @@ import { b64, b64decode } from "./crypto.js";
 import { InMemoryRelayStore } from "./store.js";
 import { InMemoryPresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
+import { WriterGenerationRefused } from "./writer-generation.js";
 
 const SECRET = new TextEncoder().encode("test-secret-at-least-32-bytes-long!!");
 
@@ -828,5 +829,52 @@ describe("relay app", () => {
 
     expect(adminRes.statusCode).toBe(200);
     expect(await store.listKeyGrants(machine.id, other.id)).toEqual([grant]);
+  });
+
+  /**
+   * §10.1 — what a caller sees when this relay is no longer the writer of the identity tables.
+   *
+   * The store refuses, and the refusal has to reach the client as something that is true: not a
+   * 4xx blaming a request that was fine, and not a 500 claiming something broke. See the error
+   * handler in app.ts for why the archive plane's 409 does not transfer here.
+   */
+  describe("the writer generation fence", () => {
+    beforeEach(() => {
+      store.createUserWithPassword = async () => {
+        throw new WriterGenerationRefused(
+          "claimed generation 1 as 'cadre-relay', database holds generation 2 held by 'cadre-api'",
+        );
+      };
+    });
+
+    it("answers 503 with a retry hint rather than blaming the caller", async () => {
+      const res = await app.inject({
+        method: "POST",
+        url: "/auth/register",
+        payload: { email: "fenced@e.co", password: "correct horse battery staple", displayName: "F" },
+      });
+      expect(res.statusCode).toBe(503);
+      expect(res.json()).toEqual({ error: "not the writer for these tables", code: "writer_generation_fenced" });
+      // The client's next attempt is routed to cadre-api, which by then holds the generation.
+      expect(res.headers["retry-after"]).toBe("1");
+      // Not the verdict, not the generations, not the schema: an operator reads those from the
+      // relay's log, and a prober must not be able to map table-group ownership from outside.
+      expect(JSON.stringify(res.json())).not.toContain("cadre-api");
+    });
+
+    it("leaves every other failure to Fastify's default handler", async () => {
+      // The handler is a filter, not a rewrite: a route that throws something else must answer
+      // exactly as it did before this hook existed.
+      store.createUserWithPassword = async () => {
+        throw new Error("boom");
+      };
+      const res = await app.inject({
+        method: "POST",
+        url: "/auth/register",
+        payload: { email: "boom@e.co", password: "correct horse battery staple", displayName: "B" },
+      });
+      expect(res.statusCode).toBe(500);
+      expect(res.json()).toMatchObject({ statusCode: 500, error: "Internal Server Error" });
+    });
   });
 });
