@@ -78,32 +78,37 @@
 -- unimplemented in `cadre-api` and that a bump would therefore take down every login. **That is
 -- no longer the whole picture, and the difference is the reason to re-read this list.**
 -- `internal/accounts` now serves `POST /auth/register`, `/auth/login`, `/auth/refresh`,
--- `/auth/logout` and the three `/auth/devices` routes, and the grants below carry exactly the
--- columns those routes write.
+-- `/auth/logout`, `/auth/device/poll` and the three `/auth/devices` routes, and the grants below
+-- carry exactly the columns those routes write.
 --
--- Four identity writes are **still the relay's, and are still refused after a bump**. Each is a
+-- **`POST /auth/device/poll` has moved**, and it was the one an ordinary deployment lost. Its
+-- approved branch writes a `Device` and a `RefreshToken`, both fenced, while
+-- `/auth/device/start` and `/auth/device/approve` write `DeviceAuthRequest` -- which is not in
+-- the identity group and does not flip. So before it moved, a bump left a CLI login reaching
+-- "approved" in the browser and never returning in the terminal. It is served here now, and the
+-- `DeviceAuthRequest` grant below is what it needs.
+--
+-- Three identity writes are **still the relay's, and are still refused after a bump**. Each is a
 -- route that stops working at step 5 until it moves; none of them is a privilege problem and no
 -- grant below fixes any of them:
 --
---   1. **`POST /auth/device/poll`** -- the device-authorization grant. Its approved branch calls
---      `createDevice` and `createRefreshToken`, both fenced. `DeviceAuthRequest` itself is not
---      in the identity group, so `/auth/device/start` and `/auth/device/approve` keep working
---      and only the final redemption fails: a CLI login gets as far as "approved" and then
---      cannot collect its token.
---   2. **`GET /auth/verify?token=...`** -- email confirmation, which calls
+--   1. **`GET /auth/verify?token=...`** -- email confirmation, which calls
 --      `setUserEmailVerified`. Only reachable in a deployment that requires verification.
---   3. **`POST /auth/register` under `REQUIRE_EMAIL_VERIFICATION=true`.** Verification needs an
+--   2. **`POST /auth/register` under `REQUIRE_EMAIL_VERIFICATION=true`.** Verification needs an
 --      `EmailVerification` row and an outbound mail transport; `cadre-api` has neither, so it
 --      answers 501 for register when it is configured for a verifying deployment (see
 --      `CADRE_API_REQUIRE_EMAIL_VERIFICATION`) rather than quietly creating accounts whose
 --      addresses were never confirmed. `EmailVerification` is therefore not granted below.
---   4. **`bootstrapAdmin` at relay boot**, when `RELAY_BOOTSTRAP_ADMIN_PUBLIC_KEY` is set. It is
---      an identity write on the relay's startup path, so after a bump the relay fails to boot
---      rather than failing a request. Unset that variable before step 5.
+--      Giving `cadre-api` a mail transport is a bigger decision than a route move, and it has
+--      not been taken.
+--   3. **`bootstrapAdmin` at relay boot**, when `RELAY_BOOTSTRAP_ADMIN_PUBLIC_KEY` is set. It is
+--      an identity write on the relay's *startup path* rather than a route, so after a bump the
+--      relay fails to boot rather than failing a request -- and the fix is therefore a change to
+--      the relay, not a `cadre-api` route to add. Unset that variable before step 5.
 --
 -- So: **a deployment that requires email verification, or that boots the relay with a bootstrap
--- admin key, must not perform step 5 yet.** A deployment that does neither loses `POST
--- /auth/device/poll` at the bump and nothing else.
+-- admin key, must not perform step 5 yet.** A deployment that does neither now loses nothing at
+-- the bump.
 
 BEGIN;
 
@@ -328,10 +333,27 @@ GRANT UPDATE ("recoveryMode", "orgRecoveryPublicKey") ON TABLE public."Workspace
 -- The org quorum, same delete-then-insert shape as the guardian one.
 GRANT INSERT, DELETE ON TABLE public."OrgRecoveryShare" TO cadre_api_writer;
 
+-- `accounts.Session.ConsumeDeviceAuthRequest` (`POST /auth/device/poll`), and the `FOR UPDATE`
+-- lock `DeviceAuthRequestByCodeHash` takes before it.
+--
+-- **One column, and it is the whole safety argument for a shared table.** `DeviceAuthRequest` is
+-- not in the `identity` table group and does not flip: after the bump the relay still serves
+-- `/auth/device/start` and `/auth/device/approve`, so both services write this one table. Two
+-- writers on one table is what the writer generation exists to prevent, and it is tolerable here
+-- only because the writes are disjoint -- the relay inserts a request and moves it to
+-- `approved`/`denied`, and `cadre-api` only ever moves an `approved` row to `consumed`. This
+-- grant is what makes "only ever" a property of the database rather than of the code: with
+-- UPDATE on `status` alone and no INSERT and no DELETE, `cadre-api` cannot mint a device code,
+-- cannot approve one, and cannot destroy one.
+--
+-- It cannot stop `cadre-api` writing a *wrong* `status` -- the column is bare text with no CHECK
+-- -- and no grant can. That one is held by the single conditional statement that issues it.
+GRANT UPDATE ("status") ON TABLE public."DeviceAuthRequest" TO cadre_api_writer;
+
 -- Deliberately absent, and this is the list to check against when the write surface grows:
--- `EmailVerification` and `DeviceAuthRequest`. `cadre-api` has no code that writes either -- see
--- "What this does NOT unblock" above, items 1 and 3. Granting ahead of the code would make the
--- eventual gap silent instead of a 42501 nobody can miss.
+-- `EmailVerification`. `cadre-api` has no code that writes it -- see "What this does NOT unblock"
+-- above, items 2 and 3. Granting ahead of the code would make the eventual gap silent instead of
+-- a 42501 nobody can miss.
 
 -- --------------------------------------------------------------------------------------------
 -- The generation row itself

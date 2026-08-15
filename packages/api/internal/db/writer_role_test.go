@@ -292,6 +292,10 @@ func TestTheWriterRolePermitsEveryWriteTheAccountPathIssues(t *testing.T) {
 		// accounts.Session.RevokeRefreshTokenOnce -- POST /auth/refresh and /auth/logout.
 		`UPDATE public."RefreshToken" SET "revokedAt" = now()
 		  WHERE "tokenHash" = 'nobody' AND "revokedAt" IS NULL`,
+		// accounts.Session.ConsumeDeviceAuthRequest -- POST /auth/device/poll. The one write
+		// this service makes to a table the relay goes on writing after the bump.
+		`UPDATE public."DeviceAuthRequest" SET "status" = 'consumed'
+		  WHERE "id" = 'nobody' AND "status" = 'approved' AND "expiresAt" > now()`,
 	} {
 		if _, err := conn.ExecContext(ctx, statement); err != nil {
 			t.Errorf("the writer role cannot issue a statement the account write path issues:\n"+
@@ -305,6 +309,10 @@ func TestTheWriterRolePermitsEveryWriteTheAccountPathIssues(t *testing.T) {
 	for _, locking := range []string{
 		`SELECT "id" FROM public."Device" WHERE "id" = 'nobody' FOR UPDATE`,
 		`SELECT "userId" FROM public."RefreshToken" WHERE "tokenHash" = 'nobody' FOR UPDATE`,
+		// The poll's lock, which is what makes read-decide-consume one atomic decision. It is
+		// bought by the single-column `status` grant, and without it two simultaneous polls of
+		// one device code could both read `approved`.
+		`SELECT "id" FROM public."DeviceAuthRequest" WHERE "deviceCodeHash" = 'nobody' FOR UPDATE`,
 	} {
 		tx, err := conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -349,6 +357,16 @@ func TestTheWriterRoleCannotWriteAnythingElse(t *testing.T) {
 		`UPDATE public."RefreshToken" SET "expiresAt" = now()`:        "rotation must not be able to extend a token's life",
 		`UPDATE public."RefreshToken" SET "userId" = 'somebody-else'`: "rotation must not be able to move a token between accounts",
 		`DELETE FROM public."RefreshToken"`:                           "revocation is a stamp, not a removal; the row is the replay evidence",
+		// `DeviceAuthRequest` is the one table **both services write after the bump**, so the
+		// column-level grant is not tidiness here -- it is the whole reason two writers on one
+		// table is tolerable. `cadre-api` may move an approved request to `consumed` and may do
+		// nothing else to it.
+		`INSERT INTO public."DeviceAuthRequest" ("id","deviceCodeHash","userCode","status","deviceKind","expiresAt")
+		 VALUES ('d','h','u','pending','cli',now())`: "cadre-api mints no device codes; /auth/device/start is the relay's",
+		`UPDATE public."DeviceAuthRequest" SET "userId" = 'somebody'`:                  "approving a device code is the relay's route, and this would be approving one",
+		`UPDATE public."DeviceAuthRequest" SET "expiresAt" = now() + interval '1 day'`: "consuming a grant is not permission to extend one",
+		`UPDATE public."DeviceAuthRequest" SET "devicePublicKey" = 'attacker-key'`:     "the key a grant enrols is fixed when the grant is created",
+		`DELETE FROM public."DeviceAuthRequest"`:                                       "a spent grant is stamped consumed, not removed; the row is what makes a second poll answer authorization_pending",
 		// `Machine` is the newest table the *reader* role names -- `POST /auth/verify` resolves a
 		// machine's public key through it -- and is the current best case for "a table this
 		// service reads and must not write", since a grant widened to follow the reader file is

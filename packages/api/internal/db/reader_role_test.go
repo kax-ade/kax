@@ -193,6 +193,10 @@ func TestReaderRoleCanReadEveryTableTheServiceReads(t *testing.T) {
 		`public."User"`,
 		`public."Device"`,
 		`public."RefreshToken"`,
+		// `POST /auth/device/poll` resolves a device code through this table, on the *write*
+		// pool -- whose SELECT comes from this role, because the writer file grants none in
+		// `public`.
+		`public."DeviceAuthRequest"`,
 		`public."UserRecoveryWrap"`,
 		`public."RecoveryShare"`,
 		`public."OrgRecoveryShare"`,

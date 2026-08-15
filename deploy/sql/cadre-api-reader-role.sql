@@ -157,6 +157,21 @@ GRANT SELECT ON TABLE
   public."RefreshToken"
 TO cadre_api_reader;
 
+-- `POST /auth/device/poll` resolves a device code to the request row it names, on the write
+-- pool -- which draws its SELECT from this role, since the writer file grants none on `public`.
+-- Without this the poll answers 500 to every CLI login the moment the route flips.
+--
+-- SELECT only. The consumption is an UPDATE of `status` alone and is granted in
+-- `cadre-api-writer-role.sql`; nothing here may write this table.
+--
+-- Note that `DeviceAuthRequest` is **not** in the `identity` table group and does not flip with
+-- it: `/auth/device/start` and `/auth/device/approve` stay the relay's and keep writing this same
+-- table after the bump. Both services writing one table is exactly what the writer generation
+-- exists to prevent, and it is safe here only because the columns are disjoint -- the relay
+-- inserts requests and moves them to `approved`/`denied`, and `cadre-api` only ever moves an
+-- `approved` row to `consumed`, in one conditional statement under a row lock.
+GRANT SELECT ON TABLE public."DeviceAuthRequest" TO cadre_api_reader;
+
 -- `POST /auth/verify` resolves a signed challenge to a principal, and a public key that is not a
 -- device's may still be a *machine's* -- that second lookup is the whole of how a machine
 -- authenticates. Without this grant the route answers 401 to every uplink, which is an outage
