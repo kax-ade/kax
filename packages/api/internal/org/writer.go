@@ -59,6 +59,11 @@ type Writer struct {
 	pool  *sql.DB
 	gen   *writergen.Store
 	claim writergen.Claim
+	// inviteCode mints a workspace invite code. A field rather than a package function so the
+	// collision-retry path in CreateWorkspaceInvite can be reached by a test: a ~50-bit code space
+	// does not collide on demand, and a retry loop nothing ever enters is a retry loop nobody has
+	// checked. Unexported and set only by NewWriter, so production has exactly one generator.
+	inviteCode func() (string, error)
 }
 
 // NewWriter builds the write path.
@@ -83,9 +88,10 @@ func NewWriter(pool *sql.DB, gen *writergen.Store, generation int64) *Writer {
 			"valid holder state (see the CHECK in migration 00001)")
 	}
 	return &Writer{
-		pool:  pool,
-		gen:   gen,
-		claim: writergen.Claim{Generation: generation, Holder: writergen.ServiceAPI},
+		pool:       pool,
+		gen:        gen,
+		claim:      writergen.Claim{Generation: generation, Holder: writergen.ServiceAPI},
+		inviteCode: generateInviteCode,
 	}
 }
 
@@ -126,7 +132,7 @@ func (w *Writer) Do(ctx context.Context, fn func(context.Context, *Session) erro
 		return fmt.Errorf("org: asserting the org writer generation: %w", err)
 	}
 
-	if err := fn(ctx, &Session{tx: tx}); err != nil {
+	if err := fn(ctx, &Session{tx: tx, inviteCode: w.inviteCode}); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -148,4 +154,7 @@ func (w *Writer) Do(ctx context.Context, fn func(context.Context, *Session) erro
 // routes.
 type Session struct {
 	tx *sql.Tx
+	// inviteCode is the Writer's generator, carried so CreateWorkspaceInvite has one. Never nil:
+	// Do is the only constructor and NewWriter is the only way to build a Writer.
+	inviteCode func() (string, error)
 }
