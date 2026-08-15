@@ -156,7 +156,16 @@ or an outer load balancer is an untrusted peer as far as Caddy is concerned, so 
 discards the client address it forwarded and writes the CDN's - and once that has
 happened no relay-side setting can recover it, which would make the CDN the rate-limit
 key for all of its users. Configure Caddy's own `trusted_proxies` first, then narrow
-`TRUST_PROXY` to a hop count or an address list to match.
+`TRUST_PROXY` to a hop count to match.
+
+**An address/CIDR list is Fastify-only and the Go services refuse it at startup**, by
+name rather than silently. `proxy-addr`'s grammar - which `trustProxy` accepts - includes
+the symbolic sets `loopback`, `linklocal` and `uniquelocal`, and a subtly wrong
+reimplementation of it trusts a header it should not, which is the whole failure this
+setting exists to prevent. So the Go limiter accepts `true`, `false`, and a hop count of
+1-10 with the same `[socket] ++ reverse(X-Forwarded-For)` walk, and rejects the list form
+loudly instead of approximating it. A deployment using the list form must convert it to a
+hop count before `cadre-api` and `cadre-relay` replace the TypeScript relay.
 
 Leave it `false` for a relay that is directly reachable, where trusting the header would
 let any caller choose its own rate-limit key.
