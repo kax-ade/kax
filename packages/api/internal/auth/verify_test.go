@@ -304,6 +304,164 @@ func TestRejectsClaimRules(t *testing.T) {
 	}
 }
 
+// TestRejectsJSONNameConfusion is the parser-differential class, found by an independent review
+// and then measured rather than argued.
+//
+// Go's `encoding/json` matches struct field names **case-insensitively** when no exact match
+// was used, and applies matches in document order so a later one wins. JavaScript property
+// lookup is exact. Decoding into a struct therefore made these two languages read *different
+// claims out of the same signed bytes*:
+//
+//	{"alg":"HS256","ALG":"EdDSA"}          -> Go: EdDSA (verified!)   relay: HS256 (rejected)
+//	{"kind":"machine","KIND":"user"}       -> Go: user (a product route!) relay: machine
+//	{"KIND":"user"}                        -> Go: user               relay: undefined (rejected)
+//
+// The second is the confused deputy §4.1 exists to prevent, arriving through the JSON decoder
+// rather than through a missing check. None of it is reachable today -- a token has to be
+// signed by this service's key, and tokens.IssueAccessToken marshals a fixed struct that cannot
+// emit a duplicate or oddly-cased name -- so this is hardening, not an incident. It is fixed
+// anyway, because "not reachable" is a property of the current issuer rather than of the
+// verifier, and because the whole point of the cross-language contract is that the two
+// implementations read one token the same way.
+//
+// The fix is exact-name extraction from a decoded JSON object; the tests below are what stop it
+// regressing into a struct decode.
+func TestRejectsJSONNameConfusion(t *testing.T) {
+	key, jwks, _ := testKey(t)
+	verifier := newTestVerifier(t, nil)
+
+	// Built by hand: signToken takes maps, and a Go map cannot hold two keys differing only in
+	// case *and* preserve their order, so the JSON is written out literally.
+	sign := func(header, claims string) string {
+		signingInput := b64([]byte(header)) + "." + b64([]byte(claims))
+		return signingInput + "." + b64(ed25519.Sign(key, []byte(signingInput)))
+	}
+	kid := jwks.Keys[0].Kid
+	goodHeader := `{"alg":"EdDSA","typ":"JWT","kid":"` + kid + `"}`
+	goodClaims := `{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"` + testUserAud +
+		`","kind":"user","exp":` + "4102444800" + `}`
+
+	cases := []struct {
+		name   string
+		rule   string
+		header string
+		claims string
+	}{
+		{"alg-shadowed-by-uppercase",
+			"an HS256 token the relay refuses must not become EdDSA here",
+			`{"alg":"HS256","ALG":"EdDSA","typ":"JWT","kid":"` + kid + `"}`, goodClaims},
+		{"kid-shadowed-by-uppercase",
+			"the kid that selects the key must be the one the relay reads",
+			`{"alg":"EdDSA","kid":"","KID":"` + kid + `"}`, goodClaims},
+		{"kind-shadowed-by-uppercase",
+			"a machine token must not become a user token: this is the confused deputy of §4.1",
+			goodHeader,
+			`{"iss":"` + testIssuer + `","sub":"` + testMachSub + `","aud":"` + testUserAud +
+				`","kind":"machine","KIND":"user","exp":4102444800}`},
+		{"kind-only-uppercase",
+			"a token with no lowercase kind names no principal type",
+			goodHeader,
+			`{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"` + testUserAud +
+				`","KIND":"user","exp":4102444800}`},
+		{"sub-only-uppercase", "a token with no lowercase sub names nobody",
+			goodHeader,
+			`{"iss":"` + testIssuer + `","SUB":"` + testSubject + `","aud":"` + testUserAud +
+				`","kind":"user","exp":4102444800}`},
+		{"iss-only-uppercase", "the pinned iss is the lowercase claim",
+			goodHeader,
+			`{"ISS":"` + testIssuer + `","sub":"` + testSubject + `","aud":"` + testUserAud +
+				`","kind":"user","exp":4102444800}`},
+		{"exp-only-uppercase", "an uppercase EXP is not an expiry",
+			goodHeader,
+			`{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"` + testUserAud +
+				`","kind":"user","EXP":4102444800}`},
+		{"aud-shadowed-by-uppercase", "the audience that is checked is the lowercase claim",
+			goodHeader,
+			`{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"cadre-web","AUD":"` +
+				testUserAud + `","kind":"user","exp":4102444800}`},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if _, err := verifier.Verify(context.Background(), sign(tc.header, tc.claims)); err == nil {
+				t.Fatalf("accepted the token: %s", tc.rule)
+			}
+		})
+	}
+
+	// The baseline still verifies, so the cases above are attributable to the shadowing rather
+	// than to a hand-built token that was never going to work.
+	if _, err := verifier.Verify(context.Background(), sign(goodHeader, goodClaims)); err != nil {
+		t.Fatalf("the hand-built baseline must verify: %v", err)
+	}
+
+	// Exact-name matching cuts both ways, and this is the direction that looks wrong and is not.
+	//
+	// `CRIT` is not `crit`. To jose it is an unrecognised header parameter with no defined
+	// meaning, and RFC 7515 lets a verifier ignore those -- so the relay accepts this token, and
+	// so must this. The struct decode used to *reject* it, by accident, via the same case-folding
+	// that made the cases above unsafe: a divergence in the safe direction is still a divergence,
+	// and "the relay accepted a token cadre-api refused" is a support ticket during a recovery.
+	//
+	// Deliberately asserted rather than left implied, because the obvious "harden it" instinct
+	// here would re-introduce a difference between the two verifiers.
+	oddlyCased := `{"alg":"EdDSA","typ":"JWT","kid":"` + kid + `","CRIT":["exp"],"Alg":"HS256"}`
+	if _, err := verifier.Verify(context.Background(), sign(oddlyCased, goodClaims)); err != nil {
+		t.Errorf("rejected a token carrying unrecognised header members the relay ignores: %v", err)
+	}
+}
+
+// TestRejectsCritNull is the other half of the header extension rule.
+//
+// `crit: null` decoded into a `*json.RawMessage` sets the pointer to **nil** -- Go treats a JSON
+// null as "set the pointer to zero" -- so a presence check on the pointer read it as absent.
+// jose rejects it: `crit` present must be an array of strings. Another signed token that this
+// verifier accepted and the relay refused.
+func TestRejectsCritNull(t *testing.T) {
+	key, jwks, _ := testKey(t)
+	for _, crit := range []string{`null`, `[]`, `["exp"]`, `"exp"`, `0`} {
+		t.Run(crit, func(t *testing.T) {
+			header := `{"alg":"EdDSA","typ":"JWT","kid":"` + jwks.Keys[0].Kid + `","crit":` + crit + `}`
+			claims := `{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"` + testUserAud +
+				`","kind":"user","exp":4102444800}`
+			signingInput := b64([]byte(header)) + "." + b64([]byte(claims))
+			token := signingInput + "." + b64(ed25519.Sign(key, []byte(signingInput)))
+			if _, err := newTestVerifier(t, nil).Verify(context.Background(), token); err == nil {
+				t.Fatalf("accepted a header carrying crit:%s; this verifier implements no crit "+
+					"extension, so any value of it must disqualify", crit)
+			}
+		})
+	}
+}
+
+// TestRejectsANonObjectHeaderOrPayload: a JWS header and payload are JSON *objects*. An array
+// or a bare string decoded into a struct would have failed anyway; decoded into a map it must
+// still fail, and for a stated reason.
+func TestRejectsANonObjectHeaderOrPayload(t *testing.T) {
+	key, jwks, _ := testKey(t)
+	verifier := newTestVerifier(t, nil)
+	goodHeader := `{"alg":"EdDSA","typ":"JWT","kid":"` + jwks.Keys[0].Kid + `"}`
+	goodClaims := `{"iss":"` + testIssuer + `","sub":"` + testSubject + `","aud":"` + testUserAud +
+		`","kind":"user","exp":4102444800}`
+
+	for _, tc := range []struct{ name, header, claims string }{
+		{"header is an array", `["EdDSA"]`, goodClaims},
+		{"header is null", `null`, goodClaims},
+		{"header is a string", `"EdDSA"`, goodClaims},
+		{"payload is an array", goodHeader, `["user"]`},
+		{"payload is null", goodHeader, `null`},
+		{"payload is a number", goodHeader, `7`},
+		{"payload is not JSON", goodHeader, `{not json`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			signingInput := b64([]byte(tc.header)) + "." + b64([]byte(tc.claims))
+			token := signingInput + "." + b64(ed25519.Sign(key, []byte(signingInput)))
+			if _, err := verifier.Verify(context.Background(), token); err == nil {
+				t.Fatal("accepted a token whose header or payload is not a JSON object")
+			}
+		})
+	}
+}
+
 // TestAcceptsAudienceAsList pins the other half of the audience rule: `aud` may legitimately
 // be a list, and a list holding only this kind's audience is fine. Without this the
 // both-audiences rejection could be satisfied by refusing every list.
