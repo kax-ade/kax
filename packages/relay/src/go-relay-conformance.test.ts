@@ -157,6 +157,17 @@ const startGoRelay = async (jwksPath: string, fixturePath: string, extraEnv: Rec
   // a freshly created throwaway.
   const env = { ...process.env };
   delete env["DATABASE_URL"];
+  // And the same deletion for the same reason, one variable later: `CADRE_RELAY_REDIS_URL` turns a
+  // relay into a *node of a cluster*, and the multi-node block below requires it to be exported —
+  // so without this every relay this file starts would join one cluster under one key prefix.
+  // The symptom is not a refusal but something far worse to debug: machine liveness is shared, so
+  // the second relay to see a machine's uplink correctly declines to announce it online again, and
+  // half the single-node registry cases hang waiting for an event that another test's process
+  // already accounted for. Measured, not hypothesised. Cluster mode arrives through `extraEnv`
+  // alone, which is the multi-node block and nothing else.
+  delete env["CADRE_RELAY_REDIS_URL"];
+  delete env["CADRE_RELAY_REDIS_PREFIX"];
+  delete env["CADRE_RELAY_NODE_ID"];
 
   const child = spawn(binary, [], {
     env: {
@@ -1392,5 +1403,182 @@ describe.skipIf(!VISIBILITY)("the Go relay re-derives visibility while a socket 
   it("reports the visibility sweep at /health", async () => {
     const body = await (await fetch(`${relay.origin}/health`)).json();
     expect(body).toMatchObject({ status: "ok", checks: { visibility: "ok" } });
+  }, 60_000);
+});
+
+/**
+ * Two Go relay **processes**, one Redis, and TypeScript clients on both of them.
+ *
+ * This is the multi-node claim at its strongest available strength. The Go suite proves the same
+ * behaviours, but it proves them with two `Server` values inside one test binary — one scheduler,
+ * one heap, and one author's idea of what a client does. Here they are two operating-system
+ * processes that share nothing but a Redis and a JWKS file, driven by the `ws` client the
+ * TypeScript relay's own parity suite uses.
+ *
+ * Skipped unless `CADRE_RELAY_REDIS_URL` names a Redis, on top of the `GO_RELAY_CONFORMANCE=1` gate
+ * every block here carries:
+ *
+ * ```sh
+ * GO_RELAY_CONFORMANCE=1 CADRE_RELAY_REDIS_URL=redis://127.0.0.1:16379/1 \
+ *   pnpm --filter cadre-relay exec vitest run src/go-relay-conformance.test.ts
+ * ```
+ *
+ * The two relays are given a key prefix minted per run, so nothing here can read or write a key
+ * belonging to a real deployment, to the TypeScript relay's own unprefixed `presence:*` keys, or to
+ * a previous run of this file.
+ */
+const MULTI_NODE_REDIS = (process.env["CADRE_RELAY_REDIS_URL"] ?? "").trim();
+const MULTI_NODE = RUN && MULTI_NODE_REDIS !== "";
+
+/** A session-scoped frame for the multi-node block. */
+const crossNodeFrame = (ciphertext: string): RelayFrame => ({
+  type: "relay.frame", scope: "session", machineId: MACHINE, sessionId: SESSION, nonce: "n", ciphertext,
+});
+
+describe.skipIf(!MULTI_NODE)("two Go relay processes behind one Redis serve one deployment", () => {
+  let nodeA: GoRelay;
+  let nodeB: GoRelay;
+  let sign: (kind: "user" | "machine", id: string) => Promise<string>;
+  const clients: RawWsClient[] = [];
+
+  /** Connect to a named node and complete the handshake. */
+  const connect = async (relay: GoRelay, kind: "user" | "machine", id: string): Promise<RawWsClient> => {
+    const client = await RawWsClient.open(relay.url);
+    clients.push(client);
+    const refused = client.closed.then((close) => {
+      throw new Error(`the relay refused ${kind}:${id} with close ${close.code}`);
+    });
+    await Promise.race([client.hello(await sign(kind, id), `h-${id}-${clients.length}`), refused]);
+    return client;
+  };
+
+  const registryEvents = (client: RawWsClient): { type: string; machine?: MachineInfo }[] =>
+    client.received
+      .filter((message) => message.type === "registry")
+      .map((message) => message.data as { type: string; machine?: MachineInfo });
+
+  beforeAll(async () => {
+    const directory = mkdtempSync(join(tmpdir(), "cadre-go-relay-multinode-"));
+    const jwksPath = join(directory, "jwks.json");
+    const fixturePath = join(directory, "fixture.json");
+
+    const { publicKey, privateKey } = await generateKeyPair("EdDSA", { extractable: true });
+    writeFileSync(jwksPath, JSON.stringify({ keys: [{ ...(await exportJWK(publicKey)), kid: KID, alg: "EdDSA", use: "sig" }] }));
+    writeFileSync(fixturePath, JSON.stringify(FIXTURE));
+    sign = (kind, id) =>
+      new SignJWT({ kind })
+        .setProtectedHeader({ alg: "EdDSA", kid: KID })
+        .setSubject(id)
+        .setIssuer(ISSUER)
+        .setAudience(kind === "machine" ? MACHINE_AUDIENCE : USER_AUDIENCE)
+        .setIssuedAt()
+        .setExpirationTime("5m")
+        .sign(privateKey);
+
+    const prefix = `cadre_relay_conformance_${Math.random().toString(36).slice(2, 10)}:`;
+    const shared = { CADRE_RELAY_REDIS_URL: MULTI_NODE_REDIS, CADRE_RELAY_REDIS_PREFIX: prefix };
+    // Node ids are named rather than left to the default, so a failure's log lines say which
+    // process did what.
+    nodeA = await startGoRelay(jwksPath, fixturePath, { ...shared, CADRE_RELAY_NODE_ID: "conformance-a" });
+    nodeB = await startGoRelay(jwksPath, fixturePath, { ...shared, CADRE_RELAY_NODE_ID: "conformance-b" });
+    // The subscribers confirm their SUBSCRIBE during startup, but the two processes were started
+    // sequentially; one settle is enough for both to be listening before the first case publishes.
+    await settle(500);
+  }, 240_000);
+
+  // Every case closes its own connections, and that is load-bearing rather than tidiness: machine
+  // liveness is now *shared*, so an uplink left open by an earlier case means the next case's
+  // `hello` is not the machine's first anywhere and correctly announces nothing. Leaving them open
+  // would make each case depend on the order the file happens to run in.
+  afterEach(async () => {
+    for (const client of clients) client.close();
+    clients.length = 0;
+    // Long enough for both processes to run their teardown and withdraw from the shared sets.
+    await settle(600);
+  });
+
+  afterAll(async () => {
+    await nodeA?.stop();
+    await nodeB?.stop();
+  });
+
+  /** A frame from a machine's uplink on one process reaches the person watching on the other. */
+  it("carries a frame between an uplink on one process and a client on the other", async () => {
+    const machine = await connect(nodeA, "machine", MACHINE);
+    const owner = await connect(nodeB, "user", OWNER);
+    expect(await owner.room({ type: "session.join", sessionId: SESSION }, "mn-join")).toEqual({ ok: true });
+
+    machine.send({ type: "frame", data: crossNodeFrame("crossed") });
+    expect((await owner.next<RelayFrame>("frame")).data.ciphertext).toBe("crossed");
+
+    // And back, which travels by `uplink:<id>` rather than `session:<id>` and is stamped with the
+    // relay-verified sender on the way.
+    owner.send({ type: "frame", data: { ...crossNodeFrame("returned"), senderUserId: "u-lies" } });
+    const delivered = (await machine.next<RelayFrame>("frame")).data;
+    expect(delivered.ciphertext).toBe("returned");
+    expect(delivered.senderUserId).toBe(OWNER);
+  }, 120_000);
+
+  /**
+   * The lattice is not widened by crossing a process boundary.
+   *
+   * The sharee holds an explicit `Share` on the machine and is entitled; the stranger is in nothing.
+   * Both are connected to the *other* process from the uplink, so both learn about the machine only
+   * through the fan-out — and only one of them may.
+   */
+  it("delivers a crossed registry event to the entitled client and to nobody else", async () => {
+    const sharee = await connect(nodeB, "user", SHAREE);
+    const stranger = await connect(nodeB, "user", STRANGER);
+    await settle(300);
+    sharee.received.length = 0;
+    stranger.received.length = 0;
+
+    await connect(nodeA, "machine", MACHINE);
+    await settle(1000);
+
+    const online = registryEvents(sharee).filter((event) => event.type === "registry.machine.online");
+    expect(online.map((event) => event.machine?.machineId)).toContain(MACHINE);
+    expect(registryEvents(stranger)).toEqual([]);
+  }, 120_000);
+
+  /** A machine whose uplink is on one process is announced offline to the other when it drops. */
+  it("announces a machine offline across processes when its uplink goes", async () => {
+    const owner = await connect(nodeB, "user", OWNER);
+    const machine = await connect(nodeA, "machine", MACHINE);
+    await settle(500);
+    owner.received.length = 0;
+
+    machine.close();
+    await settle(2000);
+
+    const offline = registryEvents(owner).filter((event) => event.type === "registry.machine.offline");
+    expect(offline.length).toBeGreaterThan(0);
+  }, 120_000);
+
+  /** Presence merges the viewers each process holds, which is what the daemon reads. */
+  it("reports viewers from both processes to the machine's uplink", async () => {
+    const machine = await connect(nodeA, "machine", MACHINE);
+    const ownerOnA = await connect(nodeA, "user", OWNER);
+    expect(await ownerOnA.room({ type: "session.join", sessionId: SESSION }, "mn-p1")).toEqual({ ok: true });
+    const shareeOnB = await connect(nodeB, "user", SHAREE);
+    expect(await shareeOnB.room({ type: "session.join", sessionId: SESSION }, "mn-p2")).toEqual({ ok: true });
+    await settle(1500);
+
+    const presence = machine.received
+      .filter((message) => message.type === "presence")
+      .map((message) => message.data as PresenceEvent)
+      .filter((event) => event.sessionId === SESSION);
+    expect(presence.length).toBeGreaterThan(0);
+    const latest = presence[presence.length - 1]!;
+    expect(latest.viewers.map((viewer) => viewer.userId).sort()).toEqual([OWNER, SHAREE].sort());
+    expect(latest.viewers.every((viewer) => viewer.verified === true)).toBe(true);
+  }, 120_000);
+
+  /** Both processes report the shared dependency at `/health`, so a broken cluster is pageable. */
+  it("reports redis at /health on both processes", async () => {
+    for (const relay of [nodeA, nodeB]) {
+      const body = await (await fetch(`${relay.origin}/health`)).json();
+      expect(body).toMatchObject({ status: "ok", checks: { redis: "up" } });
+    }
   }, 60_000);
 });
