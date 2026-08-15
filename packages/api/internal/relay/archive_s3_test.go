@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -375,4 +376,38 @@ func presignRaw(t *testing.T, method, endpoint, region, accessKey, secret, path 
 	signature := hex.EncodeToString(hmacSHA256(
 		signingKey(secret, now.Format("20060102"), region, "s3"), []byte(stringToSign)))
 	return parsed.Scheme + "://" + parsed.Host + canonicalURI + "?" + query + "&X-Amz-Signature=" + signature
+}
+
+// The object-store seam cannot destroy an object, and that is a property rather than an accident.
+//
+// `packages/relay/src/archive/gc.ts` is the only caller of `deleteObject` in the TypeScript relay,
+// and it is deliberately not ported here -- see the note in archive_routes.go for why, which is
+// now a §10.1 argument rather than a scoping one: the archive tables are in no writer-generation
+// table group, so a sweep running in both binaries would be two destructive writers on something
+// nothing fences.
+//
+// The comment saying so is worth nothing the first time somebody adds the method to make a port
+// compile. This is the check that fails instead. Removing it is a decision about the archive
+// plane's ownership, not a refactor.
+func TestTheObjectStoreSeamCannotDeleteObjects(t *testing.T) {
+	storageType := reflect.TypeOf((*ArchiveStorage)(nil)).Elem()
+
+	allowed := map[string]bool{
+		"PresignPut": true, "PresignGet": true, "URLTTLSeconds": true, "ObjectKeyFor": true,
+	}
+	for i := 0; i < storageType.NumMethod(); i++ {
+		name := storageType.Method(i).Name
+		if !allowed[name] {
+			t.Errorf("ArchiveStorage grew the method %q. This interface mints URLs and nothing "+
+				"else: the relay never handles payload bytes, and it holds no way to destroy "+
+				"ciphertext. If %q deletes, porting the GC sweep needs the archive tables to have "+
+				"a writer generation first -- see archive_routes.go. If it does not, add it here "+
+				"with a reason.", name, name)
+		}
+		for _, forbidden := range []string{"Delete", "Remove", "Purge", "Destroy", "Expire"} {
+			if strings.HasPrefix(name, forbidden) {
+				t.Errorf("ArchiveStorage.%s looks like a deleter (prefix %q)", name, forbidden)
+			}
+		}
+	}
 }

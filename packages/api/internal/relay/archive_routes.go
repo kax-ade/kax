@@ -43,7 +43,18 @@ import (
 //     session. The TypeScript relay still runs them against the same tables, so nothing is left
 //     unswept while both are deployed; a deployment that retires the TypeScript relay must move
 //     the sweep before it retires it. `ArchiveStorage` therefore has no `deleteObject`, so the
-//     absence is a compile error rather than an omission.
+//     absence is a compile error rather than an omission
+//     (TestTheObjectStoreSeamCannotDeleteObjects makes it a test failure too).
+//
+//     Re-examined when the writer generation was completed on the relay's side, and the answer
+//     got firmer rather than softer. §10.1's rule is that no table group has two writers, and the
+//     mechanism enforcing it -- `internal/writergen` -- has exactly one group, `identity`. The
+//     archive tables are in none: `SessionArchive`, `ArchiveChunk` and `ArchiveKeyWrap` have no
+//     generation row, so nothing would refuse a second writer on them. Running the sweep here
+//     while the TypeScript relay still runs it would therefore put **two destructive writers** on
+//     an unfenced table group, during exactly the overlap §10.1 exists to make safe -- and the
+//     thing they concurrently delete is ciphertext no one can regenerate. Porting the sweep is
+//     not blocked on effort; it is blocked on the archive plane having a generation of its own.
 //
 // # The relay never handles payload bytes
 //
