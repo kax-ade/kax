@@ -40,11 +40,12 @@
 -- internal/dbtest/baseline_test.go names those three tables and nothing else, so any other
 -- difference from the reference fails a test rather than being discovered in production.
 --
--- # What this file breaks the moment it exists, measured rather than expected
+-- # What this file broke the moment it existed, measured rather than expected
 --
 -- Nothing about the schema, and three things about everything that assumed `public` was somebody
--- else's. All three follow from the collapse being half done, not from the DDL below, and all
--- three are loud -- 42P07 naming the table -- rather than silent:
+-- else's. All three followed from the collapse being half done, not from the DDL below, and all
+-- three were loud -- 42P07 naming the table -- rather than silent. Two are since resolved and are
+-- kept here because the reasoning is what makes the third readable:
 --
 --   1. **`cadre-api` can no longer boot against a Prisma-populated database.** Applying this to
 --      the development database, which still holds the relay's 26 tables, raises 42P07 on the
@@ -52,16 +53,18 @@
 --      created* database and step 11 re-seeds, because with no production data there is no
 --      reason to make a running system cross a schema boundary. It is stated here because
 --      "migrations are idempotent" is otherwise a reasonable thing to assume of a boot path.
---   2. **`internal/db.TestMigrateCreatesNothingInPublic` fails by construction.** It is the fence
---      that made migrations 00001 and 00002's unqualified DDL safe, and this file is the
---      deliberate exception to it. The fence stops being expressible once `cadre-api` owns
---      `public`; what replaces it is a decision about the end state rather than an edit, so it is
---      left failing rather than quietly narrowed from inside a migration.
---   3. **140 tests across internal/{db,accounts,recovery,server} fail with 42P07.** They call
---      `dbtest.Create*Tables` -- the transcribed fixture DDL -- into `public` and *then*
---      `db.Migrate()`, so the baseline collides with tables the fixture already created. The fix
---      is to retire the fixture DDL in favour of this file, which is what §8's end state implies
---      and is a rewrite of eight packages' test setup rather than a change to a migration.
+--      **Still true, and permanent.**
+--   2. **The "goose creates nothing in public" fence failed by construction.** It is what made
+--      migrations 00001 and 00002's unqualified DDL safe, and this file is the deliberate
+--      exception to it. *Resolved:* the fence now applies up to 00002 only and is named
+--      `internal/db.TestUnqualifiedMigrationsCreateNothingInPublic`, which keeps the original
+--      property exactly rather than widening it with an allow-list of this file's 23 tables.
+--   3. **140 tests across internal/{db,accounts,recovery,server} failed with 42P07.** They called
+--      `dbtest.Create*Tables` -- transcribed fixture DDL -- into `public` and *then*
+--      `db.Migrate()`, so this baseline collided with tables the fixture had already created.
+--      *Resolved:* `dbtest.Create*Tables` now runs these migrations instead
+--      (internal/dbtest/migrate.go), so the fixture DDL is gone and the second migration is a
+--      no-op. That was one seam, not a rewrite of eight packages' test setup.
 
 -- +goose Up
 

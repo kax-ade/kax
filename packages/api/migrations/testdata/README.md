@@ -12,10 +12,14 @@ rewrite is a silently dropped column: a `NOT NULL` that became nullable, a defau
 vanished, an index that is no longer unique. Every one of those passes `go build`, passes
 most tests, and raises `42703` or a duplicate-key violation in production.
 
-`internal/dbtest/realschema.go` used to close that gap by rebuilding the test database from
-the relay's real migrations. That works only while Prisma exists. This file is the same
-guarantee made durable: the reference survives the tool that produced it, so the drift check
-still runs after `packages/relay` is deleted.
+A since-deleted `internal/dbtest/realschema.go` used to close that gap by rebuilding the test
+database from the relay's real migrations. That works only while Prisma exists. This file is
+the same guarantee made durable: the reference survives the tool that produced it, so the
+drift check still runs after `packages/relay` is deleted.
+
+The test databases themselves no longer need it either — `dbtest.Create*Tables` runs the
+goose migrations (`internal/dbtest/migrate.go`), so every database-backed suite in
+`packages/api` already exercises the schema this reference is guarding.
 
 ## Provenance
 
