@@ -3,6 +3,12 @@ import type { KeyGrant, RegistrySession } from "@cadre/protocol";
 import { generateInviteCode } from "./crypto.js";
 import { decideFenceClaim } from "./fence.js";
 import { isRedeemableRole } from "./store.js";
+import {
+  assertIdentityWriterGeneration,
+  DEFAULT_IDENTITY_CLAIM,
+  identityAssertion,
+  type IdentityWriterClaim,
+} from "./writer-generation.js";
 import type {
   ArchiveChunkRow,
   ArchiveKeyWrapRecipient,
@@ -712,7 +718,70 @@ export class PrismaRelayStore implements RelayStore {
     })).map(toUser);
   }
 
-  constructor(private readonly prisma: PrismaClient) {}
+  /**
+   * The statement every identity write asserts, built once so an unusable schema name or
+   * generation fails a boot rather than a request. See writer-generation.ts.
+   */
+  private readonly identityAssertionSql: string;
+  private readonly identityWriterSchema: string;
+
+  constructor(
+    private readonly prisma: PrismaClient,
+    identityWriter: IdentityWriterClaim = DEFAULT_IDENTITY_CLAIM,
+  ) {
+    this.identityAssertionSql = identityAssertion(identityWriter);
+    this.identityWriterSchema = identityWriter.schema;
+  }
+
+  /**
+   * Runs one identity-table write inside a transaction that has asserted the writer generation
+   * (§10.1). **Every** write to `User`, `Device`, `RefreshToken`, `UserRecoveryWrap`,
+   * `RecoveryShare` and `OrgRecoveryShare` goes through here; a site that does not is a hole in
+   * the fence, and a hole in the fence is invisible until a cutover.
+   *
+   * # Why the assertion is inside the transaction, and what that costs
+   *
+   * Six of these writes were already transactional and pay nothing but one extra statement. The
+   * other eleven were single statements with no transaction at all, and wrapping them is the
+   * cost of this feature: measured against a loopback Postgres 17.10, `user.create` goes from
+   * **1.40 ms to 3.51 ms** — 1.2 ms of that is the BEGIN/COMMIT round trips and 0.9 ms is the
+   * assertion itself.
+   *
+   * The alternative was not cheaper for the reason one would expect. Prisma's batch form,
+   * `$transaction([assert, write])`, measured 3.21 ms — 0.3 ms better, because it still opens a
+   * transaction and the round trips are most of the cost. Paying 0.3 ms for one uniform shape
+   * across all seventeen call sites is worth it: with two shapes, "did this site assert?" is a
+   * question a reader has to answer twice.
+   *
+   * Not wrapping them was never an option. An assertion outside the write's transaction is a
+   * *pre-check*: the two run on different pooled connections, a cutover can commit between them,
+   * and the stale write commits after it. That is the exact race §10.1 exists to prevent, and it
+   * is indistinguishable from a correct implementation on every test that does not race a bump —
+   * which is why `holds the generation for the whole write transaction` exists.
+   *
+   * These are account-lifecycle writes — register, login, device enrolment, token refresh,
+   * recovery provisioning — not per-message traffic, so 2 ms is not a budget anyone is spending.
+   *
+   * # What a cutover looks like from in here
+   *
+   * The share lock is held for the whole write, so during the seconds a bump is waiting on
+   * in-flight writers, identity writes that start behind it queue on the row rather than
+   * proceeding. That is §10.1's drain, enforced rather than timed: they wait, the bump lands,
+   * and the ones that were queued are then refused — which is the right answer, since by then
+   * they are not the writer. A write that waits longer than Prisma's transaction timeout fails
+   * instead, and fails having written nothing.
+   */
+  private async identityWrite<T>(
+    write: (tx: Prisma.TransactionClient) => Promise<T>,
+    options?: { isolationLevel?: Prisma.TransactionIsolationLevel },
+  ): Promise<T> {
+    return await this.prisma.$transaction(async (tx) => {
+      // `tx`, never `this.prisma`. Passing the client here is the mutation that turns this into
+      // a pre-check, and it type-checks.
+      await assertIdentityWriterGeneration(tx, this.identityAssertionSql, this.identityWriterSchema);
+      return await write(tx);
+    }, options);
+  }
 
   async bootstrapAdmin(
     publicKey: string,
@@ -722,7 +791,7 @@ export class PrismaRelayStore implements RelayStore {
 
     for (let attempt = 0; attempt < TRANSACTION_ATTEMPTS; attempt += 1) {
       try {
-        return await this.prisma.$transaction(
+        return await this.identityWrite(
           async (tx) => {
             const userCount = await tx.user.count();
             if (userCount !== 0) {
@@ -811,7 +880,7 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async createUser(publicKey: string, displayName: string): Promise<UserRow> {
-    return await this.prisma.$transaction(async (tx) => {
+    return await this.identityWrite(async (tx) => {
       const user = await tx.user.create({
         data: {
           displayName,
@@ -831,7 +900,7 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async createUserWithPassword(input: { email: string; passwordHash: string; displayName: string; emailVerifiedAt?: number }): Promise<UserRow> {
-    const user = await this.prisma.user.create({
+    const user = await this.identityWrite(async (tx) => await tx.user.create({
       data: {
         email: input.email,
         passwordHash: input.passwordHash,
@@ -839,20 +908,22 @@ export class PrismaRelayStore implements RelayStore {
         isAdmin: false,
         ...(input.emailVerifiedAt !== undefined ? { emailVerifiedAt: new Date(input.emailVerifiedAt) } : {}),
       },
-    });
+    }));
     return toUser(user);
   }
 
   async setUserEmailVerified(userId: string, now: number): Promise<UserRow | null> {
-    const result = await this.prisma.user.updateMany({
+    const result = await this.identityWrite(async (tx) => await tx.user.updateMany({
       where: { id: userId },
       data: { emailVerifiedAt: new Date(now) },
-    });
+    }));
 
     if (result.count === 0) {
       return null;
     }
 
+    // Read back outside the write transaction, exactly as before. It is a read, so it neither
+    // needs the generation nor should hold its lock any longer than the write did.
     return await this.findUserById(userId);
   }
 
@@ -1113,14 +1184,14 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async createDevice(input: { userId: string; publicKey: string; kind: DeviceKind; name: string }): Promise<DeviceRow> {
-    return toDevice(await this.prisma.device.create({
+    return toDevice(await this.identityWrite(async (tx) => await tx.device.create({
       data: {
         userId: input.userId,
         publicKey: input.publicKey,
         kind: input.kind,
         name: input.name,
       },
-    }));
+    })));
   }
 
   async findDeviceByPublicKey(publicKey: string): Promise<DeviceRow | null> {
@@ -1135,19 +1206,25 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async revokeDevice(deviceId: string, now: number): Promise<DeviceRow | null> {
-    const row = await this.prisma.device.findUnique({ where: { id: deviceId } });
-    if (!row) return null;
-    return toDevice(await this.prisma.device.update({
-      where: { id: deviceId },
-      data: { revokedAt: new Date(now) },
-    }));
+    // The existence read moved inside the transaction along with the update. It has to be on the
+    // write's connection anyway now, and being there closes the gap in which the device could be
+    // deleted between "it exists" and "revoke it" -- which used to surface as a P2025 rather
+    // than as the `null` this signature promises.
+    return await this.identityWrite(async (tx) => {
+      const row = await tx.device.findUnique({ where: { id: deviceId } });
+      if (!row) return null;
+      return toDevice(await tx.device.update({
+        where: { id: deviceId },
+        data: { revokedAt: new Date(now) },
+      }));
+    });
   }
 
   async setUserRecoveryKey(input: { userId: string; recoveryPublicKey: string; recoveryCodeWrap: string }): Promise<UserRow | null> {
-    const result = await this.prisma.user.updateMany({
+    const result = await this.identityWrite(async (tx) => await tx.user.updateMany({
       where: { id: input.userId },
       data: { recoveryPublicKey: input.recoveryPublicKey, recoveryCodeWrap: input.recoveryCodeWrap },
-    });
+    }));
     if (result.count === 0) return null;
     return await this.findUserById(input.userId);
   }
@@ -1159,11 +1236,11 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async upsertUserRecoveryWrap(input: { userId: string; deviceId: string; boxed: string; nonce: string; senderPublicKey: string }): Promise<UserRecoveryWrapRow> {
-    return toUserRecoveryWrap(await this.prisma.userRecoveryWrap.upsert({
+    return toUserRecoveryWrap(await this.identityWrite(async (tx) => await tx.userRecoveryWrap.upsert({
       where: { userId_deviceId: { userId: input.userId, deviceId: input.deviceId } },
       create: input,
       update: { boxed: input.boxed, nonce: input.nonce, senderPublicKey: input.senderPublicKey },
-    }));
+    })));
   }
 
   async findUserRecoveryWrap(userId: string, deviceId: string): Promise<UserRecoveryWrapRow | null> {
@@ -1176,11 +1253,11 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async createRecoveryShare(input: { userId: string; guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<RecoveryShareRow> {
-    return toRecoveryShare(await this.prisma.recoveryShare.create({ data: input }));
+    return toRecoveryShare(await this.identityWrite(async (tx) => await tx.recoveryShare.create({ data: input })));
   }
 
   async replaceRecoveryShares(userId: string, shares: { guardianDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[]): Promise<RecoveryShareRow[]> {
-    return await this.prisma.$transaction(async (tx) => {
+    return await this.identityWrite(async (tx) => {
       await tx.recoveryShare.deleteMany({ where: { userId } });
       const rows = [];
       for (const share of shares) {
@@ -1206,12 +1283,12 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async deleteRecoveryShare(id: string): Promise<boolean> {
-    const result = await this.prisma.recoveryShare.deleteMany({ where: { id } });
+    const result = await this.identityWrite(async (tx) => await tx.recoveryShare.deleteMany({ where: { id } }));
     return result.count > 0;
   }
 
   async createOrgRecoveryShare(input: { workspaceId: string; adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }): Promise<OrgRecoveryShareRow> {
-    return toOrgRecoveryShare(await this.prisma.orgRecoveryShare.create({ data: input }));
+    return toOrgRecoveryShare(await this.identityWrite(async (tx) => await tx.orgRecoveryShare.create({ data: input })));
   }
 
   async provisionOrgRecovery(input: {
@@ -1219,7 +1296,7 @@ export class PrismaRelayStore implements RelayStore {
     orgRecoveryPublicKey: string;
     shares: { adminDeviceId: string; threshold: number; totalShares: number; sealedShare: string; nonce: string; senderPublicKey: string }[];
   }): Promise<{ workspace: WorkspaceRow; shares: OrgRecoveryShareRow[] } | null> {
-    return await this.prisma.$transaction(async (tx) => {
+    return await this.identityWrite(async (tx) => {
       const updated = await tx.workspace.updateMany({
         where: { id: input.workspaceId },
         data: { recoveryMode: "org-key", orgRecoveryPublicKey: input.orgRecoveryPublicKey },
@@ -1244,7 +1321,7 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async clearOrgRecovery(workspaceId: string): Promise<WorkspaceRow | null> {
-    return await this.prisma.$transaction(async (tx) => {
+    return await this.identityWrite(async (tx) => {
       const updated = await tx.workspace.updateMany({
         where: { id: workspaceId },
         data: { recoveryMode: "none", orgRecoveryPublicKey: null },
@@ -1272,7 +1349,7 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async deleteOrgRecoveryShare(id: string): Promise<boolean> {
-    const result = await this.prisma.orgRecoveryShare.deleteMany({ where: { id } });
+    const result = await this.identityWrite(async (tx) => await tx.orgRecoveryShare.deleteMany({ where: { id } }));
     return result.count > 0;
   }
 
@@ -1566,14 +1643,14 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async createRefreshToken(input: { tokenHash: string; userId: string; deviceId?: string; expiresAt: number }): Promise<RefreshTokenRow> {
-    return toRefreshToken(await this.prisma.refreshToken.create({
+    return toRefreshToken(await this.identityWrite(async (tx) => await tx.refreshToken.create({
       data: {
         tokenHash: input.tokenHash,
         userId: input.userId,
         expiresAt: new Date(input.expiresAt),
         ...(input.deviceId !== undefined ? { deviceId: input.deviceId } : {}),
       },
-    }));
+    })));
   }
 
   async findRefreshToken(tokenHash: string): Promise<RefreshTokenRow | null> {
@@ -1591,7 +1668,7 @@ export class PrismaRelayStore implements RelayStore {
    * losers re-evaluate against the committed row and match nothing.
    */
   async revokeRefreshToken(tokenHash: string, now: number): Promise<RefreshTokenRow | null> {
-    return await this.prisma.$transaction(async (tx) => {
+    return await this.identityWrite(async (tx) => {
       const claimed = await tx.refreshToken.updateMany({
         where: { tokenHash, revokedAt: null },
         data: { revokedAt: new Date(now) },

@@ -5,6 +5,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import type { KeyGrant } from "@cadre/protocol";
 import { InMemoryRelayStore, type RelayStore } from "./store.js";
 import { PrismaRelayStore } from "./store-prisma.js";
+import { WriterGenerationRefused } from "./writer-generation.js";
 
 export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
   describe("RelayStore account methods", () => {
@@ -1224,6 +1225,340 @@ const DB_URL = TEST_DB.url;
         expect(fence.writerId).toBe(winners[0]);
         expect(fence.fenceEpoch).toBe(2);
       }
+    });
+  });
+
+  /**
+   * §10.1 — the writer generation, from the relay's side.
+   *
+   * The mirror of `packages/api/internal/recovery/writer_test.go`: `cadre-api` refuses every
+   * identity write while `cadre-relay` holds the generation, and these cases require the
+   * converse. Until this existed the fence was half-installed, and an old relay pod after a
+   * cutover was stopped by *routing* rather than by the *database* — which is precisely the
+   * two-writer hazard §10.1 exists to remove, since a request admitted before the route changed
+   * can still commit after Go has started writing.
+   *
+   * The mechanism lives in a schema of these tests' own, never `api`: `store.test.ts` shares a
+   * database with the other DB-live suites, and a stray `api.writer_generation` would fence
+   * every one of them. The default claim points at `api`, which is absent here, so every other
+   * case in this file exercises the "no mechanism installed" path — which is the one that must
+   * behave exactly as the relay behaved before this feature.
+   */
+  describe("the writer generation (§10.1)", () => {
+    const FENCE_SCHEMA = "writer_generation_relay_test";
+    /** The claim a relay makes at the state migration 00001 seeds. */
+    const relayClaim = { schema: FENCE_SCHEMA, generation: 1 };
+
+    const dropMechanism = async () =>
+      await prisma.$executeRawUnsafe(`DROP SCHEMA IF EXISTS ${FENCE_SCHEMA} CASCADE`);
+
+    /** Migration 00001's table and its seed row, in a schema these tests own. */
+    const installMechanism = async (generation = 1, holder = "cadre-relay") => {
+      await dropMechanism();
+      await prisma.$executeRawUnsafe(`CREATE SCHEMA ${FENCE_SCHEMA}`);
+      await prisma.$executeRawUnsafe(
+        `CREATE TABLE ${FENCE_SCHEMA}.writer_generation (
+           table_group TEXT PRIMARY KEY,
+           generation BIGINT NOT NULL,
+           holder TEXT NOT NULL,
+           updated_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+      );
+      await prisma.$executeRawUnsafe(
+        `INSERT INTO ${FENCE_SCHEMA}.writer_generation (table_group, generation, holder)
+         VALUES ('identity', ${generation}, '${holder}')`,
+      );
+    };
+
+    /** `writergen.Store.Bump`: the operational step of a cutover, taken by an operator. */
+    const bumpTo = async (holder: string, client: PrismaClient = prisma) =>
+      await client.$executeRawUnsafe(
+        `UPDATE ${FENCE_SCHEMA}.writer_generation
+            SET generation = generation + 1, holder = '${holder}', updated_at = now()
+          WHERE table_group = 'identity'`,
+      );
+
+    beforeEach(dropMechanism);
+    afterAll(dropMechanism);
+
+    /**
+     * Whether some transaction is holding the generation row. `SELECT ... FOR SHARE` takes a
+     * table-level RowShareLock, so this is the assertion in force, asked of Postgres rather than
+     * inferred from a clock.
+     */
+    const rowShareLockHeld = async (): Promise<boolean> => {
+      const rows = await prisma.$queryRawUnsafe<Array<{ n: bigint }>>(
+        `SELECT count(*) AS n
+           FROM pg_locks l
+           JOIN pg_class c ON c.oid = l.relation
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = '${FENCE_SCHEMA}' AND c.relname = 'writer_generation'
+            AND l.mode = 'RowShareLock' AND l.granted`,
+      );
+      return Number(rows[0]?.n ?? 0) > 0;
+    };
+
+    const waitFor = async (condition: () => Promise<boolean>, what: string): Promise<void> => {
+      const deadline = Date.now() + 5_000;
+      while (Date.now() < deadline) {
+        if (await condition()) return;
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      throw new Error(`timed out waiting for ${what}`);
+    };
+
+    /**
+     * The default posture, and the one that must not regress: a deployment where `cadre-api`
+     * was never introduced has no such schema, and absence of the mechanism must not become a
+     * refusal or this change bricks every existing deployment.
+     */
+    it("writes exactly as before when no generation mechanism is installed", async () => {
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      const user = await store.createUserWithPassword({ email: "no-fence@e.co", passwordHash: "h", displayName: "N" });
+      expect(await store.findUserById(user.id)).toMatchObject({ id: user.id });
+    });
+
+    it("writes while the relay holds the generation", async () => {
+      await installMechanism(1, "cadre-relay");
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      const user = await store.createUserWithPassword({ email: "held@e.co", passwordHash: "h", displayName: "H" });
+      expect(await store.findUserById(user.id)).toMatchObject({ id: user.id });
+    });
+
+    /**
+     * The acceptance test. Same write, same relay, same claim — the only thing that changed is
+     * the row an operator bumped, and that alone has to stop the write *and leave no trace of
+     * it*.
+     */
+    it("refuses the same write once the generation is bumped to cadre-api, and leaves no row", async () => {
+      await installMechanism(1, "cadre-relay");
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      const before = await store.createUserWithPassword({ email: "before@e.co", passwordHash: "h", displayName: "B" });
+      expect(before.id).toBeTruthy();
+
+      await bumpTo("cadre-api");
+
+      await expect(
+        store.createUserWithPassword({ email: "after@e.co", passwordHash: "h", displayName: "A" }),
+      ).rejects.toBeInstanceOf(WriterGenerationRefused);
+      // No row: the refusal and the write are one transaction, so a refused write cannot be a
+      // half-applied one.
+      expect(await store.findUserByEmail("after@e.co")).toBeNull();
+      // And the verdict is `stale`, not a flattened boolean: it is what tells an operator this
+      // pod lost a handoff rather than being configured for one that has not happened.
+      await store
+        .createUserWithPassword({ email: "after@e.co", passwordHash: "h", displayName: "A" })
+        .catch((err: unknown) => {
+          expect((err as WriterGenerationRefused).detail).toContain("stale");
+          expect((err as WriterGenerationRefused).detail).toContain("held by 'cadre-api'");
+        });
+    });
+
+    /**
+     * The mutation guard, and the reason the assertion is worth anything at all.
+     *
+     * An assertion on a pooled connection instead of the write's own transaction is
+     * indistinguishable from a correct one on every test above — right up until a real cutover
+     * races a real write. This case makes the difference observable: with the assertion inside
+     * the transaction, the share lock it holds blocks a concurrent bump until the write ends;
+     * moved outside, the bump lands immediately and the write commits *after* the cutover
+     * completed, which is two writers.
+     *
+     * The write is pinned open by a row lock the test holds rather than by a sleep, so what is
+     * being timed is only the *absence* of the bump — the same shape as
+     * `TestARecoveryWriteHoldsTheGenerationForItsWholeTransaction`.
+     *
+     * Two things had to be nailed down before the absence meant anything, both found in review
+     * and the first of them measured: the write has to be observed *already holding* the
+     * generation row before the bump starts (otherwise the bump can simply win the race to
+     * Postgres, which is what the first version of this case was quietly doing), and the bump
+     * has to be observed *waiting on a lock* rather than merely unfinished (otherwise a slow
+     * client passes the case for the wrong reason).
+     */
+    it("holds the generation for the whole write transaction, not just before it", async () => {
+      await installMechanism(1, "cadre-relay");
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      const user = await store.createUserWithPassword({ email: "race@e.co", passwordHash: "h", displayName: "R" });
+      await bumpTo("cadre-relay"); // generation 2, still the relay: a fence, not a handoff
+      const raceStore = new PrismaRelayStore(prisma, { schema: FENCE_SCHEMA, generation: 2 });
+
+      const blocker = new PrismaClient({ datasources: { db: { url: DB_URL! } } });
+      const bumper = new PrismaClient({ datasources: { db: { url: DB_URL! } } });
+      // Connected up front. A lazily-connected client would spend the grace period below
+      // opening a socket, and "the bump has not finished" would then be evidence of nothing.
+      await Promise.all([blocker.$connect(), bumper.$connect(), bumper.$queryRawUnsafe("SELECT 1")]);
+      let releaseBlocker = (): void => {};
+      const blockerReleased = new Promise<void>((resolve) => { releaseBlocker = resolve; });
+      let holdingRow = (): void => {};
+      const rowHeld = new Promise<void>((resolve) => { holdingRow = resolve; });
+
+      try {
+        // 1. Hold the row the relay's write is about to update, so the write parks *inside* its
+        //    transaction with the generation asserted.
+        const blocking = blocker.$transaction(async (tx) => {
+          await tx.$executeRawUnsafe(`SELECT 1 FROM "User" WHERE "id" = $1 FOR UPDATE`, user.id);
+          holdingRow();
+          await blockerReleased;
+        }, { timeout: 20_000 });
+        await rowHeld;
+
+        // 2. The relay's write: asserts, then blocks on the row above.
+        const write = raceStore.setUserRecoveryKey({
+          userId: user.id, recoveryPublicKey: "rpk", recoveryCodeWrap: "rcw",
+        });
+
+        // 2b. Wait until it is *demonstrably* holding the generation. `SELECT ... FOR SHARE`
+        //     takes a table-level RowShareLock, so this is the assertion having run and not yet
+        //     been released — the precondition without which step 3 tests only which client
+        //     reached Postgres first.
+        await waitFor(async () => await rowShareLockHeld(), "the write to take the generation row");
+
+        // 3. A cutover races it. It must wait for the write's transaction to end.
+        let bumped = false;
+        const bump = bumpTo("cadre-api", bumper).then(() => { bumped = true; });
+
+        // Long enough that an unfenced bump would certainly have landed: the same statement
+        // completes in single-digit milliseconds uncontended.
+        await new Promise((resolve) => setTimeout(resolve, 750));
+        expect(
+          bumped,
+          "the cutover completed while an identity write was in flight: the assertion is a " +
+            "pre-check on another connection, not a lock held by the write's own transaction",
+        ).toBe(false);
+
+        // Not merely "unfinished" — *waiting on a lock*, which is the only reason it may be
+        // unfinished. Asked of Postgres rather than inferred from a clock, so a slow client or
+        // a loaded CI machine cannot make this case pass for the wrong reason. Raised in review.
+        const waiting = await prisma.$queryRawUnsafe<Array<{ wait_event_type: string | null }>>(
+          // `pid <> pg_backend_pid()` because this statement's own text contains the pattern it
+          // searches for, so without it the query matches itself.
+          `SELECT wait_event_type FROM pg_stat_activity
+            WHERE datname = current_database() AND state = 'active'
+              AND pid <> pg_backend_pid()
+              AND query ILIKE '%${FENCE_SCHEMA}.writer_generation%SET generation%'`,
+        );
+        expect(
+          waiting.map((row) => row.wait_event_type),
+          "the bump is not blocked on a lock, so nothing is holding the generation row",
+        ).toEqual(["Lock"]);
+
+        releaseBlocker();
+        await blocking;
+        expect(await write).toMatchObject({ id: user.id });
+        await bump;
+        expect(bumped).toBe(true);
+      } finally {
+        releaseBlocker();
+        await blocker.$disconnect();
+        await bumper.$disconnect();
+      }
+    });
+
+    /**
+     * Fail closed on a group with no owner on record. The table being there is proof the
+     * mechanism is installed, so this is not the "absent" case — it is a database nobody
+     * finished migrating, and it must not read as "no owner, so anyone may write".
+     */
+    it("refuses when the mechanism is installed and the group has no row", async () => {
+      await installMechanism(1, "cadre-relay");
+      await prisma.$executeRawUnsafe(`DELETE FROM ${FENCE_SCHEMA}.writer_generation`);
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      await expect(
+        store.createUserWithPassword({ email: "orphan@e.co", passwordHash: "h", displayName: "O" }),
+      ).rejects.toBeInstanceOf(WriterGenerationRefused);
+      expect(await store.findUserByEmail("orphan@e.co")).toBeNull();
+    });
+
+    /**
+     * Fail closed on a row nobody can vouch for.
+     *
+     * `<>` against NULL yields NULL and PL/pgSQL reads a NULL `IF` as false, so a row whose
+     * `NOT NULL` drifted away — a hand-restored dump, a view standing in for the table — used to
+     * pass the assertion outright. That is a database fault becoming permission to write, which
+     * is the one direction this mechanism must never fail in. Found in review.
+     */
+    it("refuses a malformed generation row rather than reading NULL as permission", async () => {
+      await installMechanism(1, "cadre-relay");
+      // Drop the constraints the migration has, which is the state this defends against.
+      await prisma.$executeRawUnsafe(
+        `ALTER TABLE ${FENCE_SCHEMA}.writer_generation
+           ALTER COLUMN generation DROP NOT NULL, ALTER COLUMN holder DROP NOT NULL`,
+      );
+      const store = new PrismaRelayStore(prisma, relayClaim);
+
+      for (const [generation, holder] of [["NULL", "'cadre-relay'"], ["1", "NULL"], ["NULL", "NULL"]]) {
+        await prisma.$executeRawUnsafe(
+          `UPDATE ${FENCE_SCHEMA}.writer_generation SET generation = ${generation}, holder = ${holder}`,
+        );
+        const email = `null-${generation}-${holder}@e.co`;
+        await expect(
+          store.createUserWithPassword({ email, passwordHash: "h", displayName: "N" }),
+          `generation=${generation} holder=${holder}`,
+        ).rejects.toBeInstanceOf(WriterGenerationRefused);
+        expect(await store.findUserByEmail(email)).toBeNull();
+      }
+    });
+
+    /**
+     * The coverage case: every identity-table write, not just the convenient one.
+     *
+     * A fence with a hole in it is not a fence, and the holes are invisible — a `createDevice`
+     * that skipped the assertion would pass every other test in this file. So each write method
+     * that touches `User`, `Device`, `RefreshToken`, `UserRecoveryWrap`, `RecoveryShare` or
+     * `OrgRecoveryShare` is named here and required to refuse.
+     */
+    it("refuses every identity-table write, not merely the first one", async () => {
+      await installMechanism(1, "cadre-relay");
+      const setup = new PrismaRelayStore(prisma, relayClaim);
+      const user = await setup.createUserWithPassword({ email: "all@e.co", passwordHash: "h", displayName: "A" });
+      const device = await setup.createDevice({ userId: user.id, publicKey: "pk-all", kind: "desktop", name: "d" });
+      const share = await setup.createRecoveryShare({
+        userId: user.id, guardianDeviceId: "g-1", threshold: 2, totalShares: 2,
+        sealedShare: "s", nonce: "n", senderPublicKey: "k",
+      });
+      // Workspace rows are not in the identity group, so this stays writable throughout.
+      const workspace = await setup.createWorkspace({ name: "W", ownerUserId: user.id });
+      const orgShare = await setup.createOrgRecoveryShare({
+        workspaceId: workspace.id, adminDeviceId: "a-1", threshold: 2, totalShares: 2,
+        sealedShare: "s", nonce: "n", senderPublicKey: "k",
+      });
+      const refresh = await setup.createRefreshToken({ tokenHash: "rt-1", userId: user.id, expiresAt: Date.now() + 60_000 });
+
+      await bumpTo("cadre-api");
+      const store = new PrismaRelayStore(prisma, relayClaim);
+      const now = Date.now();
+
+      const writes: [string, () => Promise<unknown>][] = [
+        ["bootstrapAdmin", () => store.bootstrapAdmin("pk-boot", "Boot")],
+        ["createUser", () => store.createUser("pk-new", "New")],
+        ["createUserWithPassword", () => store.createUserWithPassword({ email: "x@e.co", passwordHash: "h", displayName: "X" })],
+        ["setUserEmailVerified", () => store.setUserEmailVerified(user.id, now)],
+        ["createDevice", () => store.createDevice({ userId: user.id, publicKey: "pk-2", kind: "desktop", name: "d2" })],
+        ["revokeDevice", () => store.revokeDevice(device.id, now)],
+        ["setUserRecoveryKey", () => store.setUserRecoveryKey({ userId: user.id, recoveryPublicKey: "r", recoveryCodeWrap: "c" })],
+        ["upsertUserRecoveryWrap", () => store.upsertUserRecoveryWrap({ userId: user.id, deviceId: device.id, boxed: "b", nonce: "n", senderPublicKey: "k" })],
+        ["createRecoveryShare", () => store.createRecoveryShare({ userId: user.id, guardianDeviceId: "g-2", threshold: 2, totalShares: 2, sealedShare: "s", nonce: "n", senderPublicKey: "k" })],
+        ["replaceRecoveryShares", () => store.replaceRecoveryShares(user.id, [])],
+        ["deleteRecoveryShare", () => store.deleteRecoveryShare(share.id)],
+        ["createOrgRecoveryShare", () => store.createOrgRecoveryShare({ workspaceId: workspace.id, adminDeviceId: "a-2", threshold: 2, totalShares: 2, sealedShare: "s", nonce: "n", senderPublicKey: "k" })],
+        ["provisionOrgRecovery", () => store.provisionOrgRecovery({ workspaceId: workspace.id, orgRecoveryPublicKey: "opk", shares: [] })],
+        ["clearOrgRecovery", () => store.clearOrgRecovery(workspace.id)],
+        ["deleteOrgRecoveryShare", () => store.deleteOrgRecoveryShare(orgShare.id)],
+        ["createRefreshToken", () => store.createRefreshToken({ tokenHash: "rt-2", userId: user.id, expiresAt: now + 60_000 })],
+        ["revokeRefreshToken", () => store.revokeRefreshToken(refresh.tokenHash, now)],
+      ];
+
+      for (const [name, write] of writes) {
+        await expect(write(), name).rejects.toBeInstanceOf(WriterGenerationRefused);
+      }
+
+      // Nothing moved: not one of the seventeen left a row, a revocation or a deletion behind.
+      expect(await store.listUsers()).toHaveLength(1);
+      expect((await store.listDevices(user.id)).map((d) => d.revokedAt)).toEqual([undefined]);
+      expect(await store.listRecoveryShares(user.id)).toHaveLength(1);
+      expect(await store.listOrgRecoveryShares(workspace.id)).toHaveLength(1);
+      expect((await store.findRefreshToken(refresh.tokenHash))?.revokedAt).toBeUndefined();
+      expect(await store.getUserRecoveryKey(user.id)).toBeNull();
+      expect(await store.findUserRecoveryWrap(user.id, device.id)).toBeNull();
     });
   });
 });
