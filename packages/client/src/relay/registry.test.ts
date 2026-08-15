@@ -45,7 +45,7 @@ function harness(overrides: {
     throw new Error(`unexpected ${url}`);
   });
   const socket = Object.assign(new EventEmitter(), { disconnect: vi.fn() });
-  const ioFactory = vi.fn(() => socket as never);
+  const socketFactory = vi.fn((_url: string, _getToken: () => Promise<string>) => socket as never);
   const signImpl = vi.fn((nonceB64: string) => `sig(${nonceB64})`);
   const machineBatches: MachineInfo[][] = [];
   const registryEvents: RegistryEvent[] = [];
@@ -55,11 +55,11 @@ function harness(overrides: {
     onMachines: (machines) => machineBatches.push(machines),
     onRegistryEvent: (event) => registryEvents.push(event),
     fetchImpl: fetchImpl as unknown as typeof fetch,
-    ioFactory: ioFactory as unknown as RelayRegistryOptions["ioFactory"],
+    socketFactory: socketFactory as unknown as RelayRegistryOptions["socketFactory"],
     signImpl,
   });
   const requestTo = (suffix: string) => requests.find((entry) => entry.url.endsWith(suffix));
-  return { registry, requests, requestTo, socket, ioFactory, signImpl, machineBatches, registryEvents };
+  return { registry, requests, requestTo, socket, socketFactory, signImpl, machineBatches, registryEvents };
 }
 
 describe("relay registry client", () => {
@@ -84,18 +84,28 @@ describe("relay registry client", () => {
     expect(machines?.url).toBe("http://relay.test/machines");
     expect(headerOf(machines?.init, "authorization")).toBe("Bearer tok");
 
-    // objectContaining, not the whole options object: the security property is that the
-    // socket carries the issued token, and an unrelated socket.io option added later
-    // must not turn this into a red test.
-    expect(h.ioFactory).toHaveBeenCalledWith("http://relay.test", expect.objectContaining({ auth: { token: "tok" } }));
+    // The socket is handed the relay origin and a *minting function*, not a token: on the raw
+    // protocol the credential rides the `hello` envelope, and a connection that outlives its first
+    // token has to be able to mint another. The security property asserted here is unchanged —
+    // what reaches the socket is the token this exchange issued.
+    expect(h.socketFactory).toHaveBeenCalledWith("http://relay.test", expect.any(Function));
+    const getToken = h.socketFactory.mock.calls[0]![1] as unknown as () => Promise<string>;
+    await expect(getToken()).resolves.toBe("tok");
   });
 
-  it("opens the socket on the relay URL over websocket only", async () => {
+  it("re-mints a token per attempt after spending the one the machine list used", async () => {
     const h = harness();
-
     await h.registry.start();
+    const getToken = h.socketFactory.mock.calls[0]![1] as unknown as () => Promise<string>;
 
-    expect(h.ioFactory).toHaveBeenCalledWith("http://relay.test", expect.objectContaining({ transports: ["websocket"] }));
+    const challengesBefore = h.requests.filter((entry) => entry.url.endsWith("/auth/challenge")).length;
+    await getToken(); // the first call spends the already-minted token: no new exchange
+    expect(h.requests.filter((entry) => entry.url.endsWith("/auth/challenge"))).toHaveLength(challengesBefore);
+
+    // Every attempt after that authenticates again, which is what lets a reconnect outlive the
+    // lifetime of the token the app started with.
+    await expect(getToken()).resolves.toBe("tok");
+    expect(h.requests.filter((entry) => entry.url.endsWith("/auth/challenge")).length).toBe(challengesBefore + 1);
   });
 
   it("delivers the parsed machine list to onMachines", async () => {
@@ -139,7 +149,7 @@ describe("relay registry client", () => {
     const h = harness({ challenge: () => ({ ok: false, status: 503, json: async () => ({}) }) });
 
     await expect(h.registry.start()).rejects.toThrow(/relay challenge failed: 503/);
-    expect(h.ioFactory).not.toHaveBeenCalled();
+    expect(h.socketFactory).not.toHaveBeenCalled();
     expect(h.requestTo("/machines")).toBeUndefined();
   });
 
@@ -147,7 +157,7 @@ describe("relay registry client", () => {
     const h = harness({ verify: () => ({ ok: false, status: 401, json: async () => ({}) }) });
 
     await expect(h.registry.start()).rejects.toThrow(/relay auth failed: 401/);
-    expect(h.ioFactory).not.toHaveBeenCalled();
+    expect(h.socketFactory).not.toHaveBeenCalled();
     expect(h.requestTo("/machines")).toBeUndefined();
   });
 });

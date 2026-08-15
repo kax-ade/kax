@@ -11,10 +11,10 @@ import type { ReplyContext } from "@cadre/transport";
 import { createNodePeer } from "@cadre/transport/webrtc-node";
 import nodeDataChannel from "node-datachannel";
 import { RelayForwarder, SessionKeyStore } from "cadred";
-import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { attachLive, attachRawWebSocketIngress, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import type { MachineAdvertisements } from "cadre-relay";
 import { runEnrollMachine } from "./pair.js";
-import { mintMachineAuthKey } from "./e2e-helpers.js";
+import { mintMachineAuthKey, recordingSocketFactory } from "./e2e-helpers.js";
 
 const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
 
@@ -28,7 +28,22 @@ describe("webrtc e2e (4b full path)", () => {
   let machineId: string;
   let adminToken: string;
   let online: Set<string>;
-  const wire: { event: string; payload: unknown }[] = [];
+  /**
+   * Every envelope either peer put on or took off the relay wire, as sent.
+   *
+   * Recorded at the clients rather than through socket.io`s `onAny`: since the migration to
+   * `docs/relay-ws-protocol.md` nothing reaches the socket.io ingress, so a server-side spy there would
+   * have reported an empty wire and turned "no frame crossed the relay" into a test that passes
+   * because nothing was looked at.
+   */
+  const wire: string[] = [];
+  const wireTypes = (): string[] => wire.flatMap((line) => {
+    try {
+      return [(JSON.parse(line) as { type?: string }).type ?? ""];
+    } catch {
+      return [];
+    }
+  });
   const hostEvents = new Set<(event: DaemonEventMsg) => void>();
   const summaries = new Map<string, SessionSummary>();
   let nextSession = 0;
@@ -99,13 +114,10 @@ describe("webrtc e2e (4b full path)", () => {
     await app.ready();
 
     io = new Server(app.server);
-    io.use((socket, next) => {
-      socket.onAny((event, ...args) => {
-        for (const arg of args) wire.push({ event, payload: arg });
-      });
-      next();
-    });
-    attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker() });
+    const runtime = attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker() });
+    // The clients speak `docs/relay-ws-protocol.md`, not socket.io. The socket.io ingress stays
+    // attached so this fixture still proves the two share one authorization core.
+    attachRawWebSocketIngress(runtime, { server: app.server });
 
     await app.listen({ host: "127.0.0.1", port: 0 });
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
@@ -132,6 +144,7 @@ describe("webrtc e2e (4b full path)", () => {
       onEvent: host.onEvent,
       handle: host.handle,
       peerFactory: createNodePeer,
+      socketFactory: recordingSocketFactory(wire),
       sessionKeyStore: new SessionKeyStore(),
       // Tests must not write to the developer's real ~/.cadre: the default claim bumps a persistent
       // counter in the state dir. A fixed lease exercises the same fencing path with no side effect.
@@ -148,6 +161,7 @@ describe("webrtc e2e (4b full path)", () => {
       machineId,
       identity: { userId: "u-admin", publicKey: adminKp.publicKey, secretKey: adminKp.secretKey },
       peerFactory: createNodePeer,
+      socketFactory: recordingSocketFactory(wire),
     });
     await client.connect();
   }, 30_000);
@@ -162,9 +176,9 @@ describe("webrtc e2e (4b full path)", () => {
 
   it("opens a data channel and carries post-open machine round-trips off the relay", async () => {
     await vi.waitFor(() => expect(client.dataPathOpen).toBe(true), { timeout: 20_000 });
-    expect(wire.some((m) => m.event === "signal")).toBe(true); // signaling went through the relay
+    expect(wireTypes()).toContain("signal"); // signaling went through the relay
 
-    const framesBefore = wire.filter((m) => m.event === "frame").length;
+    const framesBefore = wireTypes().filter((type) => type === "frame").length;
     const events: DaemonEventMsg[] = [];
     const unsubscribe = client.onEvent((event) => events.push(event));
     try {
@@ -174,6 +188,6 @@ describe("webrtc e2e (4b full path)", () => {
       unsubscribe();
     }
     // Round-trip completed, yet the relay saw no new frame from either side: both legs rode the channel.
-    expect(wire.filter((m) => m.event === "frame").length).toBe(framesBefore);
+    expect(wireTypes().filter((type) => type === "frame").length).toBe(framesBefore);
   }, 40_000);
 });

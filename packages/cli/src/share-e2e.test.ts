@@ -12,7 +12,7 @@ import { generateSigningKeyPair } from "@cadre/crypto";
 import type { DaemonEventMsg } from "@cadre/protocol";
 import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import { AdapterRegistry, RelayForwarder, SessionKeyStore, SessionManager } from "cadred";
-import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { attachLive, attachRawWebSocketIngress, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import type { MachineAdvertisements } from "cadre-relay";
 import { runEnrollMachine } from "./pair.js";
 import { mintMachineAuthKey } from "./e2e-helpers.js";
@@ -55,7 +55,10 @@ describe("share e2e (3R two users, real manager)", () => {
     });
     await app.ready();
     io = new Server(app.server);
-    attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker(), shareEvents });
+    const runtime = attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker(), shareEvents });
+    // The clients speak `docs/relay-ws-protocol.md`, not socket.io. The socket.io ingress stays
+    // attached so this fixture still proves the two share one authorization core.
+    attachRawWebSocketIngress(runtime, { server: app.server });
     await app.listen({ host: "127.0.0.1", port: 0 });
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
 

@@ -8,7 +8,7 @@ import { generateSigningKeyPair } from "@cadre/crypto";
 import type { DaemonEventMsg, SessionSummary, Vendor } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import { AdapterRegistry, RelayForwarder, SessionKeyStore, SessionManager } from "cadred";
-import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { attachLive, attachRawWebSocketIngress, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import type { MachineAdvertisements } from "cadre-relay";
 import { resolveSessionMachine } from "./fanout.js";
 import { runEnrollMachine } from "./pair.js";
@@ -109,7 +109,10 @@ describe("multi-machine relay e2e (5b fan-out)", () => {
     });
     await app.ready();
     io = new Server(app.server);
-    attachLive(io, { store, auth, online, advertisements, presence });
+    const runtime = attachLive(io, { store, auth, online, advertisements, presence });
+    // The clients speak `docs/relay-ws-protocol.md`, not socket.io. The socket.io ingress stays
+    // attached so this fixture still proves the two share one authorization core.
+    attachRawWebSocketIngress(runtime, { server: app.server });
     await app.listen({ host: "127.0.0.1", port: 0 });
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
 
