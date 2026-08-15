@@ -100,12 +100,20 @@ struct FakeState {
     sent: Vec<String>,
     decisions: Vec<RecordedDecision>,
     stops: usize,
+    /// Every model this session was asked to switch to in place, in order. A T0 rebind's whole
+    /// observable effect on the agent.
+    models: Vec<String>,
+    interrupts: usize,
 }
 
 pub struct FakeSession {
     state: Mutex<FakeState>,
     queue: EventQueue,
     respond_error: Option<String>,
+    can_set_model: bool,
+    /// Decremented exactly once, on the first `stop`. See [`FakeAdapter::live_peak`].
+    live: Arc<Mutex<LiveAgents>>,
+    stopped: Mutex<bool>,
     /// A `respond_permission` that neither resolves nor rejects until the test says so — the window
     /// the decision-rollback tests hold open on purpose.
     stall: Option<Arc<StallGate>>,
@@ -136,10 +144,32 @@ impl StallGate {
     }
 }
 
+/// How many agents one adapter has running at once, and the high-water mark.
+///
+/// The direct statement of invariant I1: a rebind that ever has two live agents for one conversation
+/// is two processes with the same `--session-id` writing one transcript in one cwd, and no assertion
+/// on events can see that — only a count taken inside the adapter can.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LiveAgents {
+    pub now: usize,
+    pub peak: usize,
+}
+
 impl FakeSession {
     #[must_use]
     pub fn sent(&self) -> Vec<String> {
         self.state.lock().unwrap().sent.clone()
+    }
+
+    /// The models this session was switched to in place, oldest first.
+    #[must_use]
+    pub fn models(&self) -> Vec<String> {
+        self.state.lock().unwrap().models.clone()
+    }
+
+    #[must_use]
+    pub fn interrupts(&self) -> usize {
+        self.state.lock().unwrap().interrupts
     }
 
     #[must_use]
@@ -189,6 +219,16 @@ impl AgentSession for FakeSession {
 
     async fn stop(&self) -> Result<(), AgentError> {
         self.state.lock().unwrap().stops += 1;
+        // Idempotent against the live count: `stop` is called twice on some paths (a rebind that
+        // loses the generation race stops the agent `stop_all` already stopped), and a second
+        // decrement would make the count read as fewer live agents than there ever were — which is
+        // the direction that hides an I1 violation rather than reporting one.
+        let mut stopped = self.stopped.lock().unwrap();
+        if !*stopped {
+            *stopped = true;
+            self.live.lock().unwrap().now -= 1;
+        }
+        drop(stopped);
         self.queue.close();
         Ok(())
     }
@@ -199,6 +239,22 @@ impl AgentSession for FakeSession {
 
     fn session_scoped_approvals(&self) -> bool {
         self.session_scoped_approvals
+    }
+
+    fn can_set_model(&self) -> bool {
+        self.can_set_model
+    }
+
+    async fn set_model(&self, model: &str) -> Result<(), AgentError> {
+        if !self.can_set_model {
+            return Err(AgentError::new("agent cannot change model in place"));
+        }
+        self.state.lock().unwrap().models.push(model.to_string());
+        Ok(())
+    }
+
+    async fn interrupt(&self) {
+        self.state.lock().unwrap().interrupts += 1;
     }
 }
 
@@ -219,10 +275,20 @@ pub struct FakeAdapterOptions {
     pub probe: Option<AdapterAvailability>,
     pub start_error: Option<String>,
     pub stall: Option<Arc<StallGate>>,
+    /// Whether the sessions this adapter starts can change model in place — the T0/T1 difference.
+    /// Defaults to `false`, matching [`crate::adapter::AgentSession::can_set_model`]: a double that
+    /// claimed a capability by default would let a T0 test pass against an adapter that has none.
+    pub can_set_model: bool,
 }
 
 pub struct FakeAdapter {
     options: FakeAdapterOptions,
+    /// Overrides `options.start_error` once set. The TypeScript reassigns `adapter.start` mid-test
+    /// to make one restart fail; a `Mutex` is the Rust spelling of the same manoeuvre, and it is
+    /// what the "reports the conversation as errored when the new binding will not start" case is
+    /// made of.
+    start_error: Mutex<Option<String>>,
+    live: Arc<Mutex<LiveAgents>>,
     sessions: Mutex<Vec<Arc<FakeSession>>>,
     /// Every `start` call's options, in order.
     ///
@@ -238,10 +304,23 @@ impl FakeAdapter {
     #[must_use]
     pub fn new(options: FakeAdapterOptions) -> Arc<Self> {
         Arc::new(Self {
+            start_error: Mutex::new(options.start_error.clone()),
             options,
+            live: Arc::new(Mutex::new(LiveAgents::default())),
             sessions: Mutex::new(Vec::new()),
             starts: Mutex::new(Vec::new()),
         })
+    }
+
+    /// Make the next `start` fail — or, with `None`, succeed again.
+    pub fn set_start_error(&self, message: Option<&str>) {
+        *self.start_error.lock().unwrap() = message.map(str::to_string);
+    }
+
+    /// How many agents this adapter has running now, and how many it ever had at once.
+    #[must_use]
+    pub fn live_agents(&self) -> LiveAgents {
+        *self.live.lock().unwrap()
     }
 
     /// Every session this adapter started, oldest first.
@@ -290,8 +369,14 @@ impl AgentAdapter for FakeAdapter {
         // Recorded before the configured failure, so a test can tell "was never asked" from
         // "was asked and refused" — which is the distinction a spawn gate is made of.
         self.starts.lock().unwrap().push(opts);
-        if let Some(message) = &self.options.start_error {
-            return Err(AgentError::new(message.clone()));
+        let start_error = self.start_error.lock().unwrap().clone();
+        if let Some(message) = start_error {
+            return Err(AgentError::new(message));
+        }
+        {
+            let mut live = self.live.lock().unwrap();
+            live.now += 1;
+            live.peak = live.peak.max(live.now);
         }
         let queue = EventQueue::new();
         for event in &self.options.scripted {
@@ -308,6 +393,9 @@ impl AgentAdapter for FakeAdapter {
             vendor_session_id: self.options.vendor_session_id.clone(),
             session_scoped_approvals: self.options.session_scoped_approvals,
             keep_open: self.options.keep_open,
+            can_set_model: self.options.can_set_model,
+            live: Arc::clone(&self.live),
+            stopped: Mutex::new(false),
         });
         let _ = session.keep_open;
         self.sessions.lock().unwrap().push(Arc::clone(&session));

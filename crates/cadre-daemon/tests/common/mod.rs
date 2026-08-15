@@ -19,6 +19,44 @@ use cadre_protocol::generated::{
 
 pub const T: &str = "2026-06-09T00:00:00.000Z";
 
+/// A mirror's agent: it tails, it never writes.
+///
+/// `readOnlyAgent()` in `manager.binding.test.ts`. `send` and `respond_permission` **fail** rather
+/// than silently succeeding, because a mirror that quietly accepted a write would make a test pass
+/// for a manager that had routed one to it.
+pub struct ReadOnlyAgent {
+    queue: cadre_daemon::testing::EventQueue,
+}
+
+impl ReadOnlyAgent {
+    #[must_use]
+    pub fn new(queue: cadre_daemon::testing::EventQueue) -> Self {
+        Self { queue }
+    }
+}
+
+#[async_trait::async_trait]
+impl cadre_daemon::AgentSession for ReadOnlyAgent {
+    async fn send(&self, _text: &str) -> Result<(), cadre_daemon::AgentError> {
+        Err(cadre_daemon::AgentError::new("read-only"))
+    }
+
+    async fn respond_permission(
+        &self,
+        _request_id: &str,
+        _decision: cadre_daemon::Decision,
+        _scope: cadre_daemon::ApprovalScope,
+        _by: Option<cadre_daemon::adapter::ApprovalDecider>,
+    ) -> Result<(), cadre_daemon::AgentError> {
+        Err(cadre_daemon::AgentError::new("read-only"))
+    }
+
+    async fn stop(&self) -> Result<(), cadre_daemon::AgentError> {
+        self.queue.close();
+        Ok(())
+    }
+}
+
 /// A collected event sink. Cloneable, so the same sink can back both `on_event` and a `ReplyContext`.
 #[derive(Clone, Default)]
 pub struct Sink(Arc<Mutex<Vec<DaemonEvent>>>);

@@ -6,9 +6,10 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
+use cadre_daemon_support::conversation::ConversationStore;
 use cadre_protocol::generated::{
-    ClientCommand, DaemonEvent, Presence, Role, SessionLifecycleChange, SessionListResult,
-    SessionState, SessionStatus, SessionSummary, Viewer,
+    ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionLifecycleChange,
+    SessionListResult, SessionState, SessionStatus, SessionSummary, SpawnTarget, Viewer,
 };
 
 use crate::adapter::ApprovalScope;
@@ -104,6 +105,39 @@ pub struct Deps {
     /// for a person to read a Slack message, short enough to be a bound.
     pub channel_timeout_ms: u64,
     pub max_live_mirrors: usize,
+    /// The durable conversation/binding rows (§2.2). **Optional**, and every call site treats a
+    /// failure as a metadata failure: the agent is running whatever the row says, so a store that
+    /// will not write reports into the session's stream rather than taking the session down.
+    pub conversations: Option<Arc<dyn ConversationStore>>,
+    /// Resolves a `session.spawn` `target` (a project or a worktree) to a directory.
+    ///
+    /// Injected rather than reached for. The project registry is another crate's, and the manager's
+    /// entire interest in it is one question — which directory, under which project — so depending
+    /// on `ProjectManager` here would pull a VCS, a filesystem watcher and a JSON store into the
+    /// arbitration core to answer it.
+    pub resolve_target: Option<Arc<dyn SpawnTargetResolver>>,
+}
+
+/// Where a `session.spawn` `target` points.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedTarget {
+    pub cwd: String,
+    pub project_id: Option<String>,
+    pub worktree_id: Option<String>,
+    /// The branch or ref the worktree is on, which becomes the session's display name.
+    ///
+    /// A worktree's *name* is the useful label — `feat/x` rather than the last path component of a
+    /// checkout directory that is usually a hash — so this is what `basename(cwd)` is beaten by.
+    pub r#ref: Option<String>,
+}
+
+/// Turns a `SpawnTarget` into a directory. See [`Deps::resolve_target`].
+#[async_trait::async_trait]
+pub trait SpawnTargetResolver: Send + Sync {
+    /// `Err` carries the sentence the caller is told. The TypeScript throws and `resolveAndStart`'s
+    /// `catch` turns the message into a `session.event` error; a `Result` says the same thing in the
+    /// type, and keeps the catch from also swallowing refusals that are already precise.
+    async fn resolve(&self, target: &SpawnTarget) -> Result<ResolvedTarget, String>;
 }
 
 impl Deps {
@@ -122,6 +156,8 @@ impl Deps {
             escalation_grace_ms: 30_000,
             channel_timeout_ms: 15 * 60_000,
             max_live_mirrors: DEFAULT_MAX_LIVE_MIRRORS,
+            conversations: None,
+            resolve_target: None,
         }
     }
 }
@@ -132,9 +168,19 @@ pub(crate) struct Inner {
     pub(crate) state: Mutex<State>,
     handlers: RwLock<Vec<(u64, Handler)>>,
     next_handler_id: Mutex<u64>,
-    /// Signalled when a pump task finishes, so `stop` can wait for the teardown it triggered without
+    /// One entry per *running* pump task, so a caller can wait for the teardown it triggered without
     /// holding a `JoinHandle` across the state lock.
-    pump_done: Mutex<HashMap<(String, u64), Arc<tokio::sync::Notify>>>,
+    ///
+    /// **A `Semaphore` rather than a `Notify`, and an entry that exists for the pump's lifetime
+    /// rather than being created by the waiter.** Both are answers to the same race, and the second
+    /// one was a live hang: `Notify::notified()` only wakes for notifications created *after* the
+    /// future is, so a waiter that arrived after the pump had already finished parked forever — and
+    /// with the entry minted by the waiter, "no entry" was indistinguishable from "not finished". A
+    /// closed `Semaphore` fails `acquire()` immediately however late the waiter is, and an absent
+    /// entry now means *finished (or never started)*, which is exactly what a waiter should treat as
+    /// "nothing to wait for". Reachable from two places: `stop` on a session whose agent had already
+    /// exited, and a T1 rebind of the same.
+    pump_done: Mutex<HashMap<(String, u64), Arc<tokio::sync::Semaphore>>>,
     pub(crate) deps: Arc<Deps>,
 }
 
@@ -172,21 +218,30 @@ impl Inner {
         }
     }
 
+    /// Called before the pump task is spawned, so "no entry" can only ever mean "finished".
+    pub(crate) fn pump_started(&self, session_id: &str, epoch: u64) {
+        self.pump_done
+            .lock()
+            .unwrap()
+            .insert((session_id.to_string(), epoch), Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
     pub(crate) fn pump_finished(&self, session_id: &str, epoch: u64) {
-        let waiter = self.pump_done.lock().unwrap().remove(&(session_id.to_string(), epoch));
-        if let Some(waiter) = waiter {
-            waiter.notify_waiters();
+        let gate = self.pump_done.lock().unwrap().remove(&(session_id.to_string(), epoch));
+        if let Some(gate) = gate {
+            gate.close();
         }
     }
 
-    pub(crate) fn pump_waiter(&self, session_id: &str, epoch: u64) -> Arc<tokio::sync::Notify> {
-        Arc::clone(
-            self.pump_done
-                .lock()
-                .unwrap()
-                .entry((session_id.to_string(), epoch))
-                .or_insert_with(|| Arc::new(tokio::sync::Notify::new())),
-        )
+    /// Return once this pump has drained and recorded its end. Returns immediately if it already
+    /// has, or if it never started.
+    pub(crate) async fn await_pump(&self, session_id: &str, epoch: u64) {
+        let gate = self.pump_done.lock().unwrap().get(&(session_id.to_string(), epoch)).cloned();
+        let Some(gate) = gate else { return };
+        // `acquire` on a semaphore that is closed — now, or at any point after this clone — resolves
+        // with `Err`. There is no window in which the close can be missed, which is the whole reason
+        // for the type.
+        let _ = gate.acquire().await;
     }
 
     /// Chase a human who is not looking at the app.
@@ -308,6 +363,25 @@ impl SessionManager {
     pub async fn handle(&self, command: ClientCommand, ctx: &ReplyContext) {
         match command {
             ClientCommand::SessionSpawn(cmd) => self.spawn(cmd, ctx).await,
+            // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no
+            // restart". An adapter that cannot change model in place therefore produces a *reported*
+            // T1 rather than a silent process restart (§4.2).
+            ClientCommand::SessionSetModel(cmd) => {
+                let to = RebindTarget {
+                    model: Some(cmd.model.clone()),
+                    vendor: None,
+                    mode: None,
+                    endpoint: None,
+                    mcp_servers: None,
+                    cols: None,
+                    rows: None,
+                };
+                self.enqueue_rebind(&cmd.session_id, to, RebindTier::T0, false, ctx).await;
+            }
+            ClientCommand::SessionRebind(cmd) => {
+                self.enqueue_rebind(&cmd.session_id, cmd.to, cmd.accept_tier, cmd.interrupt, ctx)
+                    .await;
+            }
             ClientCommand::SessionInput(cmd) => self.input(cmd, ctx, false).await,
             ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
             ClientCommand::SessionList(_) => {
@@ -394,9 +468,9 @@ impl SessionManager {
                 state.emit_turn(&cmd.session_id, None);
             }),
             // Everything else belongs to a subsystem this crate does not carry (`pty.*`, `shell.*`,
-            // `fs.*`, `project.*`, `session.rebind`, `session.setModel`). Deliberately not answered
-            // with a refusal: a composition root routes by owner, and inventing "not implemented"
-            // here would make this crate look like the party that decided.
+            // `fs.*`, `project.*`). Deliberately not answered with a refusal: a composition root
+            // routes by owner, and inventing "not implemented" here would make this crate look like
+            // the party that decided.
             _ => {}
         }
     }

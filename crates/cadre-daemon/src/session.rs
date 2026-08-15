@@ -127,9 +127,9 @@ impl Session {
 
     /// The replay ring, for handing to the session that replaces this one across a rebind.
     ///
-    /// `allow(dead_code)`: its one caller is the T1 rebind, which is not ported. Kept for the same
-    /// reason [`MAX_PENDING_AUTHORS`] is — it is part of `session.ts`, and it is tested.
-    #[allow(dead_code)]
+    /// Its one caller is `rebind_t1`. Without it a client attaching after a rebind replays nothing
+    /// that happened before it — including the `binding_changed` that §4.2 requires to survive
+    /// replay rather than only reaching whoever was watching.
     pub fn snapshot(&self) -> Vec<Buffered> {
         self.buffer.iter().cloned().collect()
     }

@@ -69,39 +69,62 @@
 //! derived session state (`alive`/`dead`/`occupied`) and the publishable summary; discovered
 //! mirrors (deferred registration, materialisation, LRU eviction); write-intent awakening; the
 //! permission ledger (pending set, first-wins audit, withdrawal, rollback) and out-of-band
-//! escalation through a [`ContactChannel`].
+//! escalation through a [`ContactChannel`]; the conversation/binding split (§2) with T0 and T1
+//! rebinding, the `binding_changed` event and the durable binding lineage; and project/worktree
+//! spawn-target resolution.
 //!
 //! **Not ported** — each is a named subsystem with its own test file, and none is stubbed:
 //!
-//! - `manager.rebind.test.ts` / `manager.binding.test.ts` — T0/T1 rebind, the binding record, the
-//!   `session.rebind` command and the `binding_changed` event. The *arithmetic* those need is no
-//!   longer missing (`cadre_protocol::binding` now carries `rebind_tier`, `mode_refusal`,
-//!   `endpoint_env`, `redact_endpoint` and `mcp_names`); what is absent is the manager half —
-//!   nothing here records a `BindingSpec`, prices a target against it, or relaunches an agent
-//!   under a new one.
 //! - `manager.pty.test.ts` / `manager.pty-approval.test.ts` — the terminal channel. `pty/bridge.ts`
-//!   is outside the four files this pass covers, and `pty.input`'s §7.2 R3 arbitration is a
-//!   *consequence* of the lease rather than a second lease.
-//! - `manager.archive.test.ts` — `SessionArchiver`, the key store, epoch-0 grant release.
-//! - `manager.durability.test.ts` — the conversation store, the transcript vault, capture/restore,
-//!   `live_session` reconciliation and the foreign-PTY refusal.
+//!   belongs to `cadre-adapter`, and `pty.input`'s §7.2 R3 arbitration is a *consequence* of the
+//!   lease rather than a second lease. Visible here as three absences that are deliberate rather
+//!   than accidental: `SpawnOptions::cols`/`rows` are plumbed but nothing reads back the size a PTY
+//!   actually allocated, so a `{ cols }` rebind prices the *requested* size; `pty.attach`/`pty.input`
+//!   are unanswered by `handle`; and a T1 does not hand the adapter a `transcriptPath`.
+//! - `manager.archive.test.ts` — `SessionArchiver`, the key store, epoch-0 grant release. Nothing
+//!   here launches an archiver, and `cadre-archive` is not a dependency of this crate.
+//! - `manager.durability.test.ts` — the transcript vault, the capture loop, transcript restore
+//!   before a resume, `live_session` reconciliation and the foreign-PTY refusal. The
+//!   [`Deps::conversations`] store *is* wired, and only for its **binding lineage**
+//!   (`create_conversation` at spawn, `open_binding` at spawn and at every rebind); the artifact
+//!   rows, the `live_session` table and layers 2–3 are untouched. In particular a T1 does **not**
+//!   restore a swept transcript before asking the vendor to resume from it.
 //! - `manager.fork.test.ts` — archive fork restore.
-//! - `manager.spawn-target.test.ts` — project/worktree target resolution.
 //! - `manager.mirror.test.ts` is *partially* covered: registration, materialisation, eviction and
 //!   `dropMirror` are here; the discovery source that feeds them is `mirror-discovery.ts`.
 //!
-//! The reserved-flag fences (`reservedCliFlag`, `reservedSpawnArg`) **are** implemented, and the
-//! scope of that claim is worth stating precisely because it used to be a hole: `session.spawn`
-//! refuses a caller-supplied identity or approval-gate flag in `args.cliArgs` — including the
-//! spellings a whole-token comparison misses (`--resume=x`, `-r<uuid>`, a `-pc` cluster, a bare
-//! `--`) — and refuses `args.persistSession: false`, before it resolves an adapter. The tables and
-//! the scanner live in `cadre_protocol::binding`; `tests/spawn_fence.rs` is the port of
+//! The reserved-flag fences (`reservedCliFlag`, `reservedSpawnArg`) **are** implemented at **both**
+//! gates, and the scope of that claim is worth stating precisely because each half used to be a
+//! hole. `session.spawn` refuses a caller-supplied identity or approval-gate flag in `args.cliArgs`
+//! — including the spellings a whole-token comparison misses (`--resume=x`, `-r<uuid>`, a `-pc`
+//! cluster, a bare `--`) — and refuses `args.persistSession: false`, before it resolves an adapter.
+//! A **T1 rebind re-checks the same two tables against the conversation's stored args** before it
+//! stops anything, because the rule is about launching a process rather than about one command: a
+//! conversation whose args predate the reservation would otherwise have its identity flags reach
+//! the CLI on the next restart, last on the command line and therefore winning. The tables and the
+//! scanner live in `cadre_protocol::binding`; `tests/spawn_fence.rs` is the port of
 //! `manager.pty.test.ts`'s "the daemon owns the identity-flag namespace" block.
 //!
-//! **The second gate is not here, because the door it guards is not here.** In TypeScript the same
-//! check runs again where a T1 rebind relaunches stored args; this crate ports no rebind, so there
-//! is one gate for the one path that calls `adapter.start` with caller-supplied args. A rebind
-//! ported later must add it back — the rule is about launching a process, not about one command.
+//! **The second gate has no test, and that is stated rather than papered over.** It is unreachable
+//! through the public surface today: the only route into `conversation_of` is `spawn`, whose gate
+//! reads the same map with the same vendor, so no accepted spawn can leave a refused flag in the
+//! stored args. It is kept because the paths that would reach it — a conversation restored from the
+//! durable store, a fork — are the very subsystems above that are not ported yet.
+
+//! # Two ownership decisions rebinding forced, recorded here because they are crate-wide
+//!
+//! 1. **A T1's suppression of `finish_session` is an explicit set, not the epoch match.** Eviction
+//!    is silent because `evict_mirror` de-registers the session *before* stopping the agent, so the
+//!    pump's `finish_session` finds no registration. A T1 cannot copy that: it must emit the
+//!    `rebound` withdrawals into the outgoing session's own stream, and read that session's seq and
+//!    replay ring afterwards, so the registration has to outlive the stop. Hence
+//!    `State::rebinding` — checked first in `finish_session`, exactly as the TypeScript checks its
+//!    own `rebinding` set.
+//! 2. **A pump is waited on through a `Semaphore` registered when the pump starts.** The previous
+//!    shape (a `Notify` minted by whoever waited) could not distinguish "not finished" from
+//!    "already finished", and `Notify` only wakes for notifications created after the waiter's
+//!    future is — so `stop` on a session whose agent had already exited parked forever. Measured,
+//!    and pinned by `stopping_a_session_whose_agent_already_exited_returns`.
 
 pub mod adapter;
 pub mod contact_channel;
@@ -111,6 +134,7 @@ pub mod registry;
 pub mod testing;
 
 mod ops;
+mod rebind;
 mod session;
 mod state;
 
@@ -122,5 +146,7 @@ pub use adapter::{
 };
 pub use contact_channel::{ApprovalContext, ChannelDecision, ContactChannel, InMemoryContactChannel};
 pub use liveness::LivenessProbe;
-pub use manager::{Deps, ReplyContext, SessionManager, Timers};
+pub use manager::{
+    Deps, ReplyContext, ResolvedTarget, SessionManager, SpawnTargetResolver, Timers,
+};
 pub use registry::{AdapterAdvertisement, AdapterRegistry};
