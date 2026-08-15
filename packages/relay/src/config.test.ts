@@ -339,6 +339,26 @@ describe("loadRelayConfig", () => {
     });
   });
 
+  /**
+   * The default is the interesting assertion, not the parsing. The raw ingress keeps its rooms in
+   * one process while socket.io's span nodes through the Redis adapter, so a relay that served it
+   * by default would silently start accepting connections that a second node breaks. Off until an
+   * operator says otherwise.
+   */
+  describe("RELAY_RAW_WEBSOCKET", () => {
+    it("leaves the raw ingress unserved by default", () => {
+      expect(load(baseEnv()).rawWebSocket).toBe(false);
+    });
+
+    it("serves it when asked", () => {
+      expect(load(baseEnv({ RELAY_RAW_WEBSOCKET: "true" })).rawWebSocket).toBe(true);
+    });
+
+    it("rejects anything that is not a boolean rather than guessing", () => {
+      expect(problems(baseEnv({ RELAY_RAW_WEBSOCKET: "yes" })).join("\n")).toContain("RELAY_RAW_WEBSOCKET");
+    });
+  });
+
   describe("TRUST_PROXY", () => {
     // The default matters more than the parsing: it decides whether an unconfigured
     // relay believes a header any caller can write.
