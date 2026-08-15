@@ -15,6 +15,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicI64;
 use std::sync::{Arc, Mutex};
 
 use cadre_archive::archiver::{ArchiveClientLike, ContentsQuery};
@@ -583,24 +584,127 @@ impl ProcessProbe for FakeProbe {
 
 // ──────────────────────────────────────────────────────────── a PTY-backed agent
 
-#[derive(Debug)]
+type PtyListener = Arc<dyn Fn(&[u8]) + Send + Sync>;
+type PtyListeners = Mutex<Vec<(u64, PtyListener)>>;
+
+/// A terminal a test drives by hand.
+///
+/// It was `cols`/`rows`/`pid` while the byte stream was not ported. It is now a **real** channel: a
+/// fake that answered `on_data` with an inert subscription and swallowed `write` would let every
+/// assertion about `pty.attach` and `pty.input` pass without a byte moving, which is exactly the
+/// false-green this repository keeps finding.
 pub struct FakePty {
     pub pid: i64,
-    pub cols: i64,
-    pub rows: i64,
+    cols: AtomicI64,
+    rows: AtomicI64,
+    resizable: bool,
+    listeners: Arc<PtyListeners>,
+    next_listener: AtomicI64,
+    written: Mutex<Vec<u8>>,
+    pauses: AtomicI64,
+    resumes: AtomicI64,
+}
+
+impl std::fmt::Debug for FakePty {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakePty").field("pid", &self.pid).finish_non_exhaustive()
+    }
+}
+
+impl FakePty {
+    #[must_use]
+    pub fn new(pid: i64, cols: i64, rows: i64) -> Arc<Self> {
+        Arc::new(Self {
+            pid,
+            cols: AtomicI64::new(cols),
+            rows: AtomicI64::new(rows),
+            resizable: true,
+            listeners: Arc::new(Mutex::new(Vec::new())),
+            next_listener: AtomicI64::new(0),
+            written: Mutex::new(Vec::new()),
+            pauses: AtomicI64::new(0),
+            resumes: AtomicI64::new(0),
+        })
+    }
+
+    /// What the terminal wrote to its viewers.
+    pub fn emit(&self, text: &str) {
+        let listeners: Vec<PtyListener> =
+            self.listeners.lock().unwrap().iter().map(|(_, l)| Arc::clone(l)).collect();
+        for listener in listeners {
+            listener(text.as_bytes());
+        }
+    }
+
+    /// Everything written *to* the terminal, as text.
+    #[must_use]
+    pub fn written(&self) -> String {
+        String::from_utf8_lossy(&self.written.lock().unwrap()).into_owned()
+    }
+
+    #[must_use]
+    pub fn pauses(&self) -> i64 {
+        self.pauses.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    /// How many viewers the bridge has registered on this channel. `0` after a dispose.
+    #[must_use]
+    pub fn listener_count(&self) -> usize {
+        self.listeners.lock().unwrap().len()
+    }
 }
 
 impl PtyChannel for FakePty {
     fn cols(&self) -> Option<i64> {
-        Some(self.cols)
+        Some(self.cols.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     fn rows(&self) -> Option<i64> {
-        Some(self.rows)
+        Some(self.rows.load(std::sync::atomic::Ordering::SeqCst))
     }
 
     fn pid(&self) -> i64 {
         self.pid
+    }
+
+    fn on_data(
+        &self,
+        listener: cadre_daemon::PtyDataListener,
+    ) -> cadre_daemon::PtySubscription {
+        let id = u64::try_from(self.next_listener.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(0);
+        self.listeners.lock().unwrap().push((id, Arc::from(listener)));
+        let listeners = Arc::clone(&self.listeners);
+        cadre_daemon::PtySubscription::new(move || {
+            listeners.lock().unwrap().retain(|(other, _)| *other != id);
+        })
+    }
+
+    fn write(&self, data: &[u8]) {
+        self.written.lock().unwrap().extend_from_slice(data);
+    }
+
+    fn can_pause(&self) -> bool {
+        true
+    }
+
+    fn pause(&self) -> bool {
+        self.pauses.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+
+    fn resume(&self) -> bool {
+        self.resumes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        true
+    }
+
+    fn resize(&self, cols: i64, rows: i64) -> bool {
+        if !self.resizable {
+            return false;
+        }
+        self.cols.store(cols, std::sync::atomic::Ordering::SeqCst);
+        self.rows.store(rows, std::sync::atomic::Ordering::SeqCst);
+        true
     }
 }
 
@@ -663,6 +767,12 @@ pub struct PtyAdapter {
     mode: SessionMode,
     on_stop: Mutex<Option<Arc<dyn Fn() + Send + Sync>>>,
     starts: Mutex<Vec<SpawnOptions>>,
+    /// Every terminal this adapter has handed out, newest last — so a test can drive the one the
+    /// *current* binding is running on, and prove that a rebind's predecessor reaches nobody.
+    ptys: Mutex<Vec<Arc<FakePty>>>,
+    /// Every started session's event queue, so a test can end a CLI **without** calling `stop` —
+    /// which is the only way to exercise "the CLI exited on its own".
+    queues: Mutex<Vec<cadre_daemon::testing::EventQueue>>,
 }
 
 impl PtyAdapter {
@@ -678,6 +788,8 @@ impl PtyAdapter {
             mode: SessionMode::Pty,
             on_stop: Mutex::new(None),
             starts: Mutex::new(Vec::new()),
+            ptys: Mutex::new(Vec::new()),
+            queues: Mutex::new(Vec::new()),
         })
     }
 
@@ -699,6 +811,8 @@ impl PtyAdapter {
             mode: SessionMode::Sdk,
             on_stop: Mutex::new(None),
             starts: Mutex::new(Vec::new()),
+            ptys: Mutex::new(Vec::new()),
+            queues: Mutex::new(Vec::new()),
         })
     }
 
@@ -714,6 +828,8 @@ impl PtyAdapter {
             mode: SessionMode::Pty,
             on_stop: Mutex::new(None),
             starts: Mutex::new(Vec::new()),
+            ptys: Mutex::new(Vec::new()),
+            queues: Mutex::new(Vec::new()),
         })
     }
 
@@ -725,6 +841,32 @@ impl PtyAdapter {
     #[must_use]
     pub fn starts(&self) -> Vec<SpawnOptions> {
         self.starts.lock().unwrap().clone()
+    }
+
+    /// The terminal of the binding started most recently.
+    ///
+    /// # Panics
+    ///
+    /// If nothing has been started yet — a test that drives a terminal before there is one is
+    /// asserting against a session that does not exist.
+    #[must_use]
+    pub fn pty(&self) -> Arc<FakePty> {
+        Arc::clone(self.ptys.lock().unwrap().last().expect("a started pty binding"))
+    }
+
+    /// Every terminal handed out, oldest first.
+    #[must_use]
+    pub fn ptys(&self) -> Vec<Arc<FakePty>> {
+        self.ptys.lock().unwrap().clone()
+    }
+
+    /// End the most recently started session's event stream, as a CLI exiting on its own does.
+    ///
+    /// # Panics
+    ///
+    /// If nothing has been started yet.
+    pub fn end(&self) {
+        self.queues.lock().unwrap().last().expect("a started session").close();
     }
 }
 
@@ -745,12 +887,16 @@ impl AgentAdapter for PtyAdapter {
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError> {
         self.starts.lock().unwrap().push(opts);
         let queue = cadre_daemon::testing::EventQueue::new();
+        self.queues.lock().unwrap().push(queue.clone());
         let session = PtySession {
             queue: queue.clone(),
-            pty: self.with_pty.then(|| {
-                Arc::new(FakePty { pid: self.pid, cols: self.cols, rows: self.rows })
-                    as Arc<dyn PtyChannel>
-            }),
+            pty: {
+                let pty = self.with_pty.then(|| FakePty::new(self.pid, self.cols, self.rows));
+                if let Some(pty) = &pty {
+                    self.ptys.lock().unwrap().push(Arc::clone(pty));
+                }
+                pty.map(|p| p as Arc<dyn PtyChannel>)
+            },
             vendor_session_id: Arc::clone(&self.vendor_session_id),
             on_stop: self.on_stop.lock().unwrap().clone(),
         };

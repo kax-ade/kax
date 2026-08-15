@@ -516,6 +516,14 @@ impl PtySession {
             session
                 .sink
                 .emit(EventKind::Status, json!({ "phase": "exited", "exitCode": exit.exit_code }));
+            // **After the last event, and this is the line that lets a `pty` session be stopped at
+            // all.** The daemon's `stop` waits for the agent's event pump to finish, and the pump
+            // finishes when this stream ends — but the session object holds a sink (and the approval
+            // gate holds a clone), and the daemon holds the session object across the stop, so
+            // nothing would ever drop the last sender. Measured against a real `claude`:
+            // `stop_all` never returned. Emitting `exited` first is why this is not in `disarm`,
+            // which runs before it.
+            session.sink.close();
         });
 
         let Some(path) = self.transcript_path.clone() else {

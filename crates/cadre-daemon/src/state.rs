@@ -76,6 +76,20 @@ pub(crate) type Replier = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
 pub(crate) enum Outgoing {
     Broadcast(DaemonEvent),
     Reply(Replier, DaemonEvent),
+    /// Install or retire a terminal channel.
+    ///
+    /// **Not done inline, and that is the second lock rule rather than tidiness.** Building a bridge
+    /// subscribes to the PTY, and disposing one flushes its last batch to every subscriber — which
+    /// over the relay re-enters the manager and takes this very lock. Riding the outbox puts both on
+    /// the far side of the guard, where every other side effect of a state change already is.
+    Pty(PtyOp),
+}
+
+pub(crate) enum PtyOp {
+    /// Replace whatever terminal this session had. `channel: None` means "it now has none", which is
+    /// what an `sdk` binding replacing a `pty` one is.
+    Install { session_id: String, channel: Option<Arc<dyn crate::adapter::PtyChannel>> },
+    Dispose { session_id: String },
 }
 
 /// Builds the tailer for a deferred mirror. `start_offset` resumes an evicted tailer exactly, so a
@@ -422,6 +436,53 @@ impl State {
 
     pub fn reply(&mut self, ctx: &ReplyContext, event: DaemonEvent) {
         self.out.push(Outgoing::Reply(Arc::clone(&ctx.reply), event));
+    }
+
+    /// Queue a terminal channel change for after the guard drops. See [`Outgoing::Pty`].
+    pub fn install_pty(
+        &mut self,
+        session_id: &str,
+        channel: Option<Arc<dyn crate::adapter::PtyChannel>>,
+    ) {
+        self.out
+            .push(Outgoing::Pty(PtyOp::Install { session_id: session_id.to_string(), channel }));
+    }
+
+    pub fn dispose_pty(&mut self, session_id: &str) {
+        self.out.push(Outgoing::Pty(PtyOp::Dispose { session_id: session_id.to_string() }));
+    }
+
+    /// Take or renew the turn lease for this writer, or say who is holding it (§7.2 R3).
+    ///
+    /// **What this adds over [`crate::SessionManager::acquire_turn`] is one thing: silence on
+    /// renewal.** Everything else is the existing lease — `arm_turn`, the idle timer it schedules,
+    /// `release_turn_of`, and the observer gate the caller applies before getting here. An explicit
+    /// `turn.acquire` announces every arming, which is right for a deliberate act; a keystroke is
+    /// not one. A `turn` broadcast per keystroke would put the whole viewer roster on the wire at
+    /// typing speed, so the holder is announced when it *changes* — which is the only thing a
+    /// viewer's "keyboard" indicator reflects — and the expiry it counts down from is refreshed
+    /// silently and re-read on the next attach.
+    ///
+    /// `Some(message)` is a refusal naming the holder; `None` means the caller may write.
+    pub fn claim_turn(&mut self, session_id: &str, ctx: &ReplyContext) -> Option<String> {
+        let who = identity_of(ctx, None);
+        let existing = self.turns.get(session_id).map(|t| t.holder.clone());
+        if let Some(holder) = &existing {
+            if holder.user_id != who.user_id {
+                return Some(format!(
+                    "{} holds the turn; acquire it before writing to this session",
+                    holder.name
+                ));
+            }
+        }
+        self.arm_turn(session_id, who, &ctx.connection_id);
+        // Only when it *changes* hands. See the header: this is the whole difference from an
+        // explicit acquire, and the property is fenced by
+        // `announces_the_holder_once_not_once_per_keystroke`.
+        if existing.is_none() {
+            self.emit_turn(session_id, None);
+        }
+        None
     }
 
     // ---------------------------------------------------------------- errors
@@ -820,6 +881,13 @@ impl State {
         if let Some(binding_id) = binding_id {
             self.session_bindings.insert(session_id.to_string(), binding_id);
         }
+        // The terminal channel, if this agent has one — queued **before** the `created` lifecycle
+        // below, so a client that reacts to `created` with a `pty.attach` finds a bridge rather than
+        // a race. Replaced rather than added to on a rebind: the previous binding's PTY is gone, and
+        // its retained bytes describe a screen that no longer exists. Subscribers are not carried
+        // across either — a client learns of the restart from `binding_changed` and re-attaches,
+        // which is what gets it a snapshot of the *new* terminal.
+        self.install_pty(session_id, started.session.pty());
         let epoch = self.next_epoch;
         self.next_epoch += 1;
         let (start_seq, seed) = resumed.clone().unwrap_or((0, Vec::new()));
@@ -985,6 +1053,11 @@ impl State {
         if known != Some(epoch) {
             return;
         }
+        // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else would retire
+        // its terminal: `stop` is what disposes bridges, and a client that never calls it would be
+        // left with a bridge holding subscribers for a process that is gone, and a spinner animating
+        // a dead session because the `idle` edge never came.
+        self.dispose_pty(session_id);
         // Every question this agent was still holding. The CLI died mid-prompt, or somebody stopped
         // the session; either way nothing can answer them now, and a client left showing an
         // actionable Allow / Deny would be offering a decision that cannot land.
