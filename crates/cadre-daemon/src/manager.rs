@@ -6,14 +6,19 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::Duration;
 
+use cadre_archive::{KeyRotationSink, SessionKeyStore};
+use cadre_daemon_support::conversation::vault::TranscriptVault;
 use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
 use cadre_protocol::generated::{
     ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionLifecycleChange,
     SessionListResult, SessionState, SessionStatus, SessionSummary, SpawnTarget, Viewer,
 };
 
 use crate::adapter::ApprovalScope;
+use crate::archive::{ArchiveEnvironment, ForkRestorer, LocateTranscript};
 use crate::contact_channel::{ApprovalContext, ContactChannel};
+use crate::durability::VendorTranscriptPath;
 use crate::liveness::LivenessProbe;
 use crate::registry::AdapterRegistry;
 use crate::state::{
@@ -116,6 +121,47 @@ pub struct Deps {
     /// on `ProjectManager` here would pull a VCS, a filesystem watcher and a JSON store into the
     /// arbitration core to answer it.
     pub resolve_target: Option<Arc<dyn SpawnTargetResolver>>,
+
+    // -------------------------------------------------------------- archiving
+
+    /// The relay archive environment. **Absent means no archiving**, which is a supported
+    /// configuration rather than a degraded one: grants are then released at epoch 0 and everything
+    /// else is unchanged. See [`crate::archive`].
+    pub archive: Option<Arc<dyn ArchiveEnvironment>>,
+    /// Per-session symmetric keys and their epochs — **the same store the forwarder reads**.
+    ///
+    /// Always present, never optional, and shared by `Arc`. Two stores would be two epochs for one
+    /// archive, which is the key-epoch invariant breaking silently; `cadre-archive`'s crate docs
+    /// state what that costs.
+    pub session_key_store: Arc<SessionKeyStore>,
+    /// Told when a session's key changes, so grants can be republished. The forwarder's hook.
+    pub on_session_key_rotated: Option<Arc<dyn KeyRotationSink>>,
+    /// Rebuilds a forked session's transcript. See [`crate::archive::ArchiveForkRestorer`] for why
+    /// there is no default.
+    pub restore_fork_transcript: Option<Arc<dyn ForkRestorer>>,
+    /// Attempts to locate a transcript before giving up. Codex names its rollout after a thread id
+    /// it mints only once the thread starts, so the first read is usually empty.
+    pub archive_locate_attempts: usize,
+    pub archive_locate_delay_ms: u64,
+
+    // ------------------------------------------------------------ durability
+
+    /// Local transcript mirror (§2.2 layers 2 and 3). Requires [`Self::locate_transcript`] to know
+    /// where the vendor keeps the file; absent, nothing is copied and nothing is restored.
+    pub vault: Option<Arc<TranscriptVault>>,
+    /// Where a vendor transcript is *now*. Shared by archiving and durability — see
+    /// [`crate::archive::LocateTranscript`] for why it is one trait rather than two.
+    pub locate_transcript: Option<Arc<dyn LocateTranscript>>,
+    pub capture_interval_ms: u64,
+    /// Where a vendor transcript *would* live. Only layer 3 needs it.
+    pub vendor_transcript_path: Option<Arc<dyn VendorTranscriptPath>>,
+    /// Is this pid alive, and when did this machine last boot?
+    ///
+    /// One injected probe rather than two closures, and `cadre-daemon-support`'s own rather than a
+    /// second declaration of it: `live_session` reconciliation asks exactly the two questions
+    /// `ClaudeLiveness` already asks, with the same pid-reuse bound, and two spellings of that
+    /// contract would be two answers to "is this process still that process".
+    pub process_probe: Arc<dyn ProcessProbe>,
 }
 
 /// Where a `session.spawn` `target` points.
@@ -158,6 +204,17 @@ impl Deps {
             max_live_mirrors: DEFAULT_MAX_LIVE_MIRRORS,
             conversations: None,
             resolve_target: None,
+            archive: None,
+            session_key_store: Arc::new(SessionKeyStore::new()),
+            on_session_key_rotated: None,
+            restore_fork_transcript: None,
+            archive_locate_attempts: 6,
+            archive_locate_delay_ms: 500,
+            vault: None,
+            locate_transcript: None,
+            capture_interval_ms: 10_000,
+            vendor_transcript_path: None,
+            process_probe: Arc::new(DefaultProcessProbe::new()),
         }
     }
 }
@@ -181,6 +238,12 @@ pub(crate) struct Inner {
     /// "nothing to wait for". Reachable from two places: `stop` on a session whose agent had already
     /// exited, and a T1 rebind of the same.
     pump_done: Mutex<HashMap<(String, u64), Arc<tokio::sync::Semaphore>>>,
+    /// One entry per archiver start still in flight — `archiverStarts` in the TypeScript.
+    ///
+    /// The same `Semaphore`-registered-before-the-task shape as [`Self::pump_done`], and for the
+    /// same measured reason: a waiter-minted entry cannot tell "not started yet" from "already
+    /// finished", and the difference between those is a return and a hang.
+    archiver_starts: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
     pub(crate) deps: Arc<Deps>,
 }
 
@@ -241,6 +304,27 @@ impl Inner {
         // `acquire` on a semaphore that is closed — now, or at any point after this clone — resolves
         // with `Err`. There is no window in which the close can be missed, which is the whole reason
         // for the type.
+        let _ = gate.acquire().await;
+    }
+
+    /// Registered before the task is spawned, so "no entry" can only ever mean "finished".
+    pub(crate) fn archiver_start_began(&self, session_id: &str) {
+        self.archiver_starts
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    pub(crate) fn archiver_start_finished(&self, session_id: &str) {
+        let gate = self.archiver_starts.lock().unwrap().remove(session_id);
+        if let Some(gate) = gate {
+            gate.close();
+        }
+    }
+
+    pub(crate) async fn await_archiver_start(&self, session_id: &str) {
+        let gate = self.archiver_starts.lock().unwrap().get(session_id).cloned();
+        let Some(gate) = gate else { return };
         let _ = gate.acquire().await;
     }
 
@@ -333,6 +417,7 @@ impl SessionManager {
             handlers: RwLock::new(Vec::new()),
             next_handler_id: Mutex::new(0),
             pump_done: Mutex::new(HashMap::new()),
+            archiver_starts: Mutex::new(HashMap::new()),
             deps,
         });
         Self { inner }

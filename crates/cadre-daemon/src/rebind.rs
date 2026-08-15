@@ -491,11 +491,22 @@ impl SessionManager {
     ///    would claim `restarted: true` for a transition that may then fail — and, emitted on the
     ///    outgoing session, would consume the sequence number the replacement is about to start
     ///    from.
-    async fn rebind_t1(&self, session_id: &str, plan: T1Plan, ctx: &ReplyContext) {
+    async fn rebind_t1(&self, session_id: &str, mut plan: T1Plan, ctx: &ReplyContext) {
         // Step 1. `rebinding` was set under the same lock that produced this plan, so the pump
         // cannot observe the stop as an ending even if it runs before this line.
         let _ = plan.agent.stop().await;
         self.inner.await_pump(session_id, plan.epoch).await;
+        // Exactly one capture loop per binding (§2.2), stopped **after** the agent rather than
+        // before it — a divergence from the TypeScript, which calls `stopCapture` first.
+        //
+        // `CaptureLoop::stop` aborts the timer and then runs one final pass, so ordering it before
+        // the agent means the last thing the dying CLI flushes on its way out is never mirrored by
+        // *this* binding. On a rebind that succeeds the replacement's loop picks those bytes up
+        // later (the vault appends from the copy's own size), but on a T1 whose `adapter.start`
+        // fails there is no replacement — `stop` runs, finds the loop already gone, and the final
+        // turn is lost. Nothing overlaps either way, because `stop` awaits the aborted task before
+        // its final pass.
+        self.stop_capture(session_id).await;
 
         // Step 2, under one lock: the withdrawals land on the outgoing stream, and the ring and seq
         // are read *after* them so the replacement inherits both.
@@ -517,11 +528,22 @@ impl SessionManager {
         });
         let (start_seq, seed) = carried.unwrap_or((0, Vec::new()));
 
+        // Durability layer 3 (§2.2), at the seam that matters: the vendor swept the transcript, so
+        // `--resume` would fail. CADRE puts it back and then resumes unchanged.
+        self.restore_transcript(plan.next.vendor, session_id, &plan.native_id).await;
+        let mut args = plan.args.clone();
+        self.with_transcript_path(
+            &plan.next,
+            &mut args,
+            plan.next.vendor,
+            &plan.native_id,
+            &plan.cwd,
+        );
         let started = plan
             .adapter
             .start(crate::adapter::SpawnOptions {
                 cwd: plan.cwd.clone(),
-                args: plan.args.clone(),
+                args,
                 model: plan.next.model.clone(),
                 env: plan.env.clone(),
                 mcp_servers: plan.mcp_servers.clone().unwrap_or_default(),
@@ -548,6 +570,16 @@ impl SessionManager {
             }
         };
 
+        // As at spawn: record the size the PTY allocated, not the one that was requested. Done
+        // before the plan's binding is written into state, so a `{ cols }` rebind that follows
+        // prices against the running geometry rather than the requested one.
+        if plan.next.mode == SessionMode::Pty {
+            if let Some(pty) = started.session.pty() {
+                plan.next.cols = pty.cols();
+                plan.next.rows = pty.rows();
+            }
+        }
+        let agent = Arc::clone(&started.session);
         // The conversation was torn down while the new process was starting (`stop`, `stop_all`).
         // Two live agents is the corruption I1 exists to prevent, so the newcomer loses — and it is
         // handed back out of the lock to be stopped, rather than dropped: dropping an `Arc<dyn
@@ -616,10 +648,15 @@ impl SessionManager {
             }
             return;
         }
+        let now = (self.inner.deps.now)();
+        self.record_live_pty(session_id, &agent, &plan.cwd, &now).await;
         self.record_binding(&plan.conversation_id, &plan.next, session_id).await;
         self.inner.with_state(|state| {
             state.emit_lifecycle(session_id, SessionLifecycleChange::Created, None);
         });
+        // The replacement binding's loop, started only after the restart succeeded: a loop over a
+        // binding that failed to start would copy on behalf of a process that does not exist.
+        self.start_capture(session_id);
     }
 
     /// Write the binding lineage row, if a store is configured.

@@ -170,6 +170,35 @@ pub trait AgentSession: Send + Sync {
     fn tail_offset(&self) -> Option<u64> {
         None
     }
+
+    /// The terminal this session runs under, present exactly when it runs under one.
+    ///
+    /// Presence *is* the advertisement, exactly as in `cadre_adapter::AgentSession::pty` — nothing
+    /// can claim a channel the running process does not have.
+    ///
+    /// **The manager reads three things from it and no more**: the size the PTY actually allocated
+    /// (so a recorded binding describes the process rather than the request), the child's pid (so
+    /// `live_session` can record which processes this daemon owns), and — once the terminal channel
+    /// is ported — the byte stream. See `lib.rs` for what of §7 is here and what is not.
+    fn pty(&self) -> Option<Arc<dyn PtyChannel>> {
+        None
+    }
+}
+
+/// The byte channel of a PTY-backed session (§7.2), narrowed to what this crate consumes.
+///
+/// The full channel — `on_data`, `pause`/`resume`, the subscription handle — lives in
+/// `cadre_adapter::PtyChannel`, and a composition root bridges the two exactly as it bridges
+/// [`AgentSession`]. What is here is deliberately the subset the *arbitration core* reads, and the
+/// omissions are the terminal channel this crate does not carry rather than capabilities that do
+/// not exist.
+pub trait PtyChannel: Send + Sync {
+    /// Current size. On a channel that resizes these **follow** the resize, so a consumer must read
+    /// rather than cache them.
+    fn cols(&self) -> Option<i64>;
+    fn rows(&self) -> Option<i64>;
+    /// The PTY child's process id, so a daemon can record which processes it owns (§2.2).
+    fn pid(&self) -> i64;
 }
 
 #[async_trait::async_trait]

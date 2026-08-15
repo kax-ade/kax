@@ -367,6 +367,8 @@ name = "cadre-daemon"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "cadre-archive",
+ "cadre-crypto",
  "cadre-daemon-support",
  "cadre-protocol",
  "chrono",
@@ -502,6 +504,29 @@ dependencies = [
  "tokio",
  "uuid",
  "webrtc",
+]
+
+[[package]]
+name = "cadred"
+version = "0.0.0"
+dependencies = [
+ "async-trait",
+ "cadre-adapter",
+ "cadre-archive",
+ "cadre-daemon",
+ "cadre-daemon-support",
+ "cadre-forwarder",
+ "cadre-protocol",
+ "cadre-transport",
+ "cadre-vcs",
+ "chrono",
+ "futures",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.20",
+ "tokio",
+ "uuid",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
