@@ -45,3 +45,7 @@ spike/p2p/package-lock.json
 
 # pnpm store accidentally created in-repo by sandboxed installs
 .pnpm-store/
+
+# Transient output of `cargo run -p cadre-crypto --bin emit-vectors`, consumed by
+# `crates/cadre-crypto/vectors/verify-rust-vectors.mjs` and regenerated on demand.
+crates/rust-vectors.json
