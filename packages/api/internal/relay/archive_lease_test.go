@@ -58,9 +58,16 @@ func (f *leaseFixture) claim(t *testing.T, epoch int, writerID string) {
 	}
 }
 
-func (f *leaseFixture) check(epoch *int, writerID *string, mode leaseMode) leaseCheck {
-	return checkWriterLease(context.Background(), f.deps, f.archive,
+// check runs the lease check and fails the test on a store error, which is the shape every case
+// below wants: the error paths have a test of their own.
+func (f *leaseFixture) check(t *testing.T, epoch *int, writerID *string, mode leaseMode) leaseCheck {
+	t.Helper()
+	verdict, err := checkWriterLease(context.Background(), f.deps, f.archive,
 		presentedLease{FenceEpoch: epoch, WriterID: writerID}, mode)
+	if err != nil {
+		t.Fatalf("checkWriterLease: %v", err)
+	}
+	return verdict
 }
 
 // The two fail-open cases, which routes.ts documents and which this port has to reproduce exactly.
@@ -80,7 +87,7 @@ func TestTheWriterLeaseFailsOpenWhereRoutesTSFailsOpen(t *testing.T) {
 		for _, mode := range []leaseMode{leaseStrict, leaseLenient} {
 			// Even a *superseded* lease is admitted here, because there is no identity to compare it
 			// against -- these archives keep the pre-F1 behaviour of contending without corrupting.
-			verdict := fixture.check(pointer(1), pointer("w-loser"), mode)
+			verdict := fixture.check(t, pointer(1), pointer("w-loser"), mode)
 			if verdict.Verdict != leaseAllow {
 				t.Fatalf("mode %v: verdict = %q, want allow", mode, verdict.Verdict)
 			}
@@ -96,7 +103,7 @@ func TestTheWriterLeaseFailsOpenWhereRoutesTSFailsOpen(t *testing.T) {
 		// a proxy that blocks WebSockets -- even though its archive HTTP works.
 		fixture := newLeaseFixture(t, pointer("m-1"))
 		for _, mode := range []leaseMode{leaseStrict, leaseLenient} {
-			verdict := fixture.check(pointer(3), pointer("w-1"), mode)
+			verdict := fixture.check(t, pointer(3), pointer("w-1"), mode)
 			if verdict.Verdict != leaseAllow {
 				t.Fatalf("mode %v: verdict = %q, want allow", mode, verdict.Verdict)
 			}
@@ -113,10 +120,10 @@ func TestTheArchiveMachineFallsBackToTheSessionRow(t *testing.T) {
 	fixture := newLeaseFixture(t, nil) // no persisted machineId; `s-1` resolves `m-1`
 	fixture.claim(t, 2, "w-holder")
 
-	if verdict := fixture.check(pointer(1), pointer("w-loser"), leaseStrict); verdict.Verdict != leaseFenced {
+	if verdict := fixture.check(t, pointer(1), pointer("w-loser"), leaseStrict); verdict.Verdict != leaseFenced {
 		t.Fatalf("a superseded writer on a pre-T4 archive was not fenced: %q", verdict.Verdict)
 	}
-	if verdict := fixture.check(pointer(2), pointer("w-holder"), leaseStrict); verdict.Verdict != leaseAllow {
+	if verdict := fixture.check(t, pointer(2), pointer("w-holder"), leaseStrict); verdict.Verdict != leaseAllow {
 		t.Fatalf("the holder was refused on a pre-T4 archive: %q", verdict.Verdict)
 	}
 }
@@ -198,7 +205,7 @@ func TestTheWriterLeaseDecisionTable(t *testing.T) {
 			fixture.claim(t, testCase.markEpoch, testCase.markWriter)
 			before := fixture.conflicts(t)
 
-			verdict := fixture.check(testCase.epoch, testCase.writer, testCase.mode)
+			verdict := fixture.check(t, testCase.epoch, testCase.writer, testCase.mode)
 			if verdict.Verdict != testCase.want {
 				t.Fatalf("verdict = %q, want %q", verdict.Verdict, testCase.want)
 			}
@@ -230,38 +237,83 @@ func TestAnUnclaimedFenceAdmitsAnUnfencedWrite(t *testing.T) {
 	}
 
 	for _, mode := range []leaseMode{leaseStrict, leaseLenient} {
-		if verdict := fixture.check(nil, nil, mode); verdict.Verdict != leaseAllow {
+		if verdict := fixture.check(t, nil, nil, mode); verdict.Verdict != leaseAllow {
 			t.Errorf("mode %v: an unclaimed fence refused an unfenced write: %q", mode, verdict.Verdict)
 		}
 	}
 	// And a lease ahead of the sentinel is admitted even on a data route, because there is no
 	// holder to contend with. The first successful claim moves the mark off 0 and enforcement
 	// starts, at which point such a writer is fenced or refused on its next write.
-	if verdict := fixture.check(pointer(4), pointer("w-1"), leaseStrict); verdict.Verdict != leaseAllow {
+	if verdict := fixture.check(t, pointer(4), pointer("w-1"), leaseStrict); verdict.Verdict != leaseAllow {
 		t.Errorf("a first writer against an unclaimed identity was refused: %q", verdict.Verdict)
 	}
 }
 
-// A fence that cannot be *read* is not a fence that is absent.
+// A store read that **fails** is never a verdict.
 //
-// Failing open here would disable F1 for the length of a database blip -- exactly when a duplicate
-// identity is least likely to be noticed -- so the verdict is the retryable one.
-func TestAnUnreadableFenceRefusesRatherThanFailingOpen(t *testing.T) {
-	fixture := newLeaseFixture(t, pointer("m-1"))
-	fixture.deps.Fence = brokenFence{}
+// Two reads can fail here, and each one has a fail-open case sitting right beside it, which is what
+// makes this worth pinning: "no fence row" allows and "the fence could not be read" must not, and
+// "the archive names no machine" allows while "the session could not be read" must not. Collapsing
+// either pair disables F1 for the length of a database blip -- exactly when a duplicate identity is
+// least likely to be noticed. The first version of this port collapsed the second pair, and an
+// independent review caught it.
+func TestAStoreFailureIsNeverALeaseVerdict(t *testing.T) {
+	t.Run("the fence cannot be read", func(t *testing.T) {
+		fixture := newLeaseFixture(t, pointer("m-1"))
+		fixture.deps.Fence = brokenFence{}
+		for _, mode := range []leaseMode{leaseStrict, leaseLenient} {
+			verdict, err := checkWriterLease(context.Background(), fixture.deps, fixture.archive,
+				presentedLease{FenceEpoch: pointer(2), WriterID: pointer("w-1")}, mode)
+			if err == nil {
+				t.Fatalf("mode %v: an unreadable fence produced the verdict %q", mode, verdict.Verdict)
+			}
+		}
+	})
 
-	verdict := fixture.check(pointer(2), pointer("w-1"), leaseStrict)
-	if verdict.Verdict != leaseUnestablished {
-		t.Fatalf("verdict = %q, want unestablished", verdict.Verdict)
-	}
-	if verdict.FenceEpoch != nil {
-		t.Errorf("an epoch was stamped from a fence that could not be read")
-	}
-	// Lenient routes are refused too: the reason the read failed says nothing about who holds the
-	// lease, and a rotation admitted on a guess is an epoch nothing holds a wrap for.
-	if verdict := fixture.check(nil, nil, leaseLenient); verdict.Verdict != leaseUnestablished {
-		t.Errorf("a lenient route was served from an unreadable fence: %q", verdict.Verdict)
-	}
+	t.Run("the fallback session cannot be read", func(t *testing.T) {
+		// A pre-T4 archive with no persisted machineId. "No such session" is the documented
+		// fail-open; "the database is unreachable" is not, and the two arrive at the same call.
+		fixture := newLeaseFixture(t, nil)
+		fixture.deps.Store = brokenStore{}
+		verdict, err := checkWriterLease(context.Background(), fixture.deps, fixture.archive,
+			presentedLease{FenceEpoch: pointer(1), WriterID: pointer("w-loser")}, leaseStrict)
+		if err == nil {
+			t.Fatalf("an unreadable session produced the verdict %q with epoch %v",
+				verdict.Verdict, verdict.FenceEpoch)
+		}
+	})
+}
+
+// brokenStore fails every lattice read. Only FindSession is reached by the lease check; the rest
+// satisfy the interface.
+type brokenStore struct{}
+
+func (brokenStore) FindMachine(context.Context, string) (Machine, error) {
+	return Machine{}, errors.New("postgres is unreachable")
+}
+func (brokenStore) FindSession(context.Context, string) (Session, error) {
+	return Session{}, errors.New("postgres is unreachable")
+}
+func (brokenStore) FindShare(context.Context, string, string) (ShareRole, error) {
+	return "", errors.New("postgres is unreachable")
+}
+func (brokenStore) FindWorkspaceMember(context.Context, string, string) (Role, error) {
+	return RoleNone, errors.New("postgres is unreachable")
+}
+func (brokenStore) FindProjectMember(context.Context, string, string) (Role, error) {
+	return RoleNone, errors.New("postgres is unreachable")
+}
+func (brokenStore) FindProjectWorkspace(context.Context, string) (string, error) {
+	return "", errors.New("postgres is unreachable")
+}
+func (brokenStore) FindUserDisplayName(context.Context, string) (string, error) {
+	return "", errors.New("postgres is unreachable")
+}
+func (brokenStore) ListWorkspacesForUser(context.Context, string) ([]string, error) {
+	return nil, errors.New("postgres is unreachable")
+}
+func (brokenStore) ListSharedMachinesForUser(context.Context, string) ([]string, error) {
+	return nil, errors.New("postgres is unreachable")
 }
 
 type brokenFence struct{}

@@ -50,6 +50,9 @@ type memoryArchives struct {
 	wraps      map[string]ArchiveKeyWrap
 	grants     map[string][]KeyGrant
 	nextID     int
+	// recoveryErr, when set, makes the recovery-key read fail rather than answer "there is none".
+	// The two must not produce the same response; see TestAnArchiveStoreFailureIsNotAVerdict.
+	recoveryErr error
 }
 
 func newMemoryArchives() *memoryArchives {
@@ -76,6 +79,9 @@ func (m *memoryArchives) FindWorkspaceArchiveSettings(_ context.Context, workspa
 func (m *memoryArchives) FindUserRecoveryPublicKey(_ context.Context, userID string) (string, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if m.recoveryErr != nil {
+		return "", m.recoveryErr
+	}
 	key, ok := m.recovery[userID]
 	if !ok {
 		return "", fmt.Errorf("%w: user %q", ErrNotFound, userID)
@@ -288,6 +294,9 @@ func (e *recordingEmitter) seen(name string) []recordedEvent {
 }
 
 type archiveHarness struct {
+	// deps is the live wiring, so a case can break one dependency after the routes are mounted --
+	// which is the only way to reach the store-failure paths through real HTTP.
+	deps     *archiveDeps
 	server   *httptest.Server
 	store    *FixtureStore
 	archives *memoryArchives
@@ -336,11 +345,24 @@ func newArchiveHarness(t *testing.T, withStorage bool) *archiveHarness {
 	if err != nil {
 		t.Fatalf("NewArchiveRoutes: %v", err)
 	}
+	harness.deps = routes.deps
 	mux := http.NewServeMux()
 	routes.register(mux)
 	harness.server = httptest.NewServer(mux)
 	t.Cleanup(harness.server.Close)
 	return harness
+}
+
+// replaceStore swaps the lattice under a mounted route, for the cases that need a read to fail.
+func (h *archiveHarness) replaceStore(t *testing.T, store Store) {
+	t.Helper()
+	h.deps.Store = store
+}
+
+// setFence swaps the fence reader under a mounted route.
+func (h *archiveHarness) setFence(t *testing.T, fence archiveFence) {
+	t.Helper()
+	h.deps.Fence = fence
 }
 
 // call issues one authenticated request and decodes the JSON body.
@@ -833,5 +855,106 @@ func TestArchiveBodiesAreValidatedLikeTheirSchemas(t *testing.T) {
 	// rotate-key is the one route whose body may be absent entirely.
 	if status, _ := harness.call(t, http.MethodPost, "/archives/"+testSession+"/rotate-key", testOwner, nil); status != http.StatusOK {
 		t.Errorf("rotate-key with no body was refused")
+	}
+}
+
+// A store failure is 500, never a denial and never a 200 with a field quietly nulled.
+//
+// Every case here was a defect an independent review found in the first version of this port, and
+// each has the same shape: an outage answered as though it were a verdict. On this plane that is
+// worse than it sounds -- a daemon told 403 has been told it may not archive this session and
+// stops, and a client told `ownerRecoveryPublicKey: null` has been told the owner cannot recover
+// the archive.
+func TestAnArchiveStoreFailureIsNotAVerdict(t *testing.T) {
+	t.Run("a lattice read that fails does not deny", func(t *testing.T) {
+		harness := newArchiveHarness(t, true)
+		harness.createArchive(t, pointer(testMachine))
+		harness.replaceStore(t, brokenStore{})
+
+		status, body := harness.call(t, http.MethodGet, "/archives/"+testSession, testOwner, nil)
+		if status != http.StatusInternalServerError {
+			t.Fatalf("a lattice outage answered %d %v, want 500", status, body)
+		}
+	})
+
+	t.Run("an unreadable recovery key is not a null one", func(t *testing.T) {
+		harness := newArchiveHarness(t, true)
+		harness.createArchive(t, pointer(testMachine))
+		harness.archives.recoveryErr = errors.New("postgres is unreachable")
+
+		status, body := harness.call(t, http.MethodGet, "/archives/"+testSession, testOwner, nil)
+		if status != http.StatusInternalServerError {
+			t.Fatalf("an unreadable recovery key answered %d %v, want 500", status, body)
+		}
+	})
+
+	t.Run("an unreadable fence does not admit a write", func(t *testing.T) {
+		harness := newArchiveHarness(t, true)
+		harness.createArchive(t, pointer(testMachine))
+		harness.claim(t, 2, "writer-a")
+		harness.setFence(t, brokenFence{})
+
+		status, body := harness.call(t, http.MethodPost, "/archives/"+testSession+"/chunks", testOwner,
+			map[string]any{"index": 0, "fenceEpoch": 2, "writerId": "writer-a"})
+		if status != http.StatusInternalServerError {
+			t.Fatalf("an unreadable fence answered %d %v, want 500 rather than a lease verdict", status, body)
+		}
+	})
+}
+
+// `POST /archives` is the one route that distinguishes a workspace that is gone from one with
+// archiving off, because the caller named the workspace and can be told it does not exist.
+func TestCreatingAnArchiveInAMissingWorkspaceIs404(t *testing.T) {
+	harness := newArchiveHarness(t, true)
+	status, body := harness.call(t, http.MethodPost, "/archives", testOwner, map[string]any{
+		"sessionId": "s-nowhere", "workspaceId": "ws-gone",
+		"ownerUserId": testOwner, "vendor": "claude",
+	})
+	if status != http.StatusNotFound || body["error"] != "not found" {
+		t.Fatalf("creating in a missing workspace = %d %v, want 404 not found", status, body)
+	}
+
+	// And an owner with no recovery key is 412 rather than an archive nobody could ever open.
+	harness.archives.workspaces["ws-empty"] = WorkspaceArchiveSettings{WorkspaceID: "ws-empty", ArchiveEnabled: true}
+	harness.store.fixture.WorkspaceMembers = append(harness.store.fixture.WorkspaceMembers,
+		FixtureMember{WorkspaceID: "ws-empty", UserID: testOwner, Role: "member"})
+	status, body = harness.call(t, http.MethodPost, "/archives", testOwner, map[string]any{
+		"sessionId": "s-no-recovery", "workspaceId": "ws-empty",
+		"ownerUserId": testOwner, "vendor": "claude",
+	})
+	if status != http.StatusOK {
+		t.Fatalf("a workspace with a recovery-holding owner = %d %v", status, body)
+	}
+	delete(harness.archives.recovery, testOwner)
+	status, body = harness.call(t, http.MethodPost, "/archives", testOwner, map[string]any{
+		"sessionId": "s-no-recovery-2", "workspaceId": "ws-empty",
+		"ownerUserId": testOwner, "vendor": "claude",
+	})
+	if status != http.StatusPreconditionFailed || body["error"] != "session owner has no recovery key" {
+		t.Fatalf("an owner with no recovery key = %d %v, want 412", status, body)
+	}
+}
+
+// The two URL-minting routes answer "no object store" **before** authenticating, which is the order
+// routes.ts checks in: `deps.archive === undefined` is the first line of both handlers.
+func TestTheStorageCheckRunsBeforeAuthentication(t *testing.T) {
+	harness := newArchiveHarness(t, false)
+	for _, path := range []string{"/archives/" + testSession + "/chunks", "/archives/" + testSession + "/contents"} {
+		method := http.MethodPost
+		if strings.HasSuffix(path, "/contents") {
+			method = http.MethodGet
+		}
+		request, err := http.NewRequest(method, harness.server.URL+path, bytes.NewReader([]byte(`{"index":0}`)))
+		if err != nil {
+			t.Fatalf("building the request: %v", err)
+		}
+		response, err := harness.server.Client().Do(request) // no Authorization header at all
+		if err != nil {
+			t.Fatalf("%s %s: %v", method, path, err)
+		}
+		_ = response.Body.Close()
+		if response.StatusCode != http.StatusConflict {
+			t.Errorf("unauthenticated %s %s on a storage-less relay = %d, want 409", method, path, response.StatusCode)
+		}
 	}
 }
