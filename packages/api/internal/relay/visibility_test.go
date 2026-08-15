@@ -97,12 +97,27 @@ func visibilityHarness(t *testing.T, store *mutableStore) (*harness, *Visibility
 	return relay, watcher
 }
 
-// connectUser opens a socket for one user and waits for `ready`, so the connection is in its rooms
-// before a sweep looks for it.
+// connectUser opens a socket for one user and waits until it is actually in its visibility rooms.
+//
+// Waiting for `ready` is not enough, and every case in this file depends on the difference.
+// Server.serve sends `ready` from inside the handshake and calls attach -- which joins `ws:` and
+// `share:` -- afterwards, on the connection's own goroutine. A test that connects and immediately
+// sweeps can therefore observe a socket that holds `user:<id>` and none of its visibility rooms:
+// the sweep then *adds* them and reports `Joined` where the case expected `Left`, or the case's own
+// precondition assertion fails outright. It wins on an idle machine and loses under load, which is
+// how a suite acquires a flake nobody can reproduce.
 func connectUser(t *testing.T, h *harness, userID string) *client {
 	t.Helper()
 	c := h.dial(t)
 	c.hello(h.token(t, tokens.KindUser, userID), "hello-"+userID)
+
+	// The probe is a `session.leave` for a session nobody joined: always acked `true`, changes
+	// nothing, and -- crucially -- is dispatched from the read loop, which reaches dispatch only
+	// *after* attach has returned. So an ack for it is proof that this connection's rooms are
+	// joined, per connection and without the test having to know which rooms to expect.
+	if !c.room(map[string]string{"type": "session.leave", "sessionId": "probe-attach"}, "probe-"+userID) {
+		t.Fatalf("the attach probe for %q was refused", userID)
+	}
 	return c
 }
 
@@ -115,6 +130,25 @@ func connsFor(t *testing.T, h *harness, userID string) []*Conn {
 		t.Fatalf("no connection is held for %q", userID)
 	}
 	return conns
+}
+
+// waitForRoom blocks until a connection holds a room, and fails if it never does.
+//
+// A poll rather than a read, because `ready` is written **before** the visibility rooms are joined:
+// Server.serve completes the handshake, sends `ready`, and only then calls attach. A test that
+// asserts membership the instant `hello` returns is therefore racing the connection's own read-loop
+// goroutine -- reliably winning on an idle machine and not on a loaded one, which is the worst kind
+// of flake to inherit. The bound is generous because what is being waited for is a few map writes.
+func waitForRoom(t *testing.T, h *harness, conn *Conn, room string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		if h.relay.hub.in(conn, room) {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	t.Fatalf("the connection never joined %q", room)
 }
 
 // connFor is connsFor for a user with exactly one socket.
@@ -194,9 +228,7 @@ func TestVisibilitySweepLeavesARevokedShare(t *testing.T) {
 
 	connectUser(t, relay, "u-sharee")
 	sharee := connFor(t, relay, "u-sharee")
-	if !relay.relay.hub.in(sharee, shareRoom("m-1")) {
-		t.Fatal("the sharee did not join share:m-1 at the handshake")
-	}
+	waitForRoom(t, relay, sharee, shareRoom("m-1"))
 
 	store.setShares("u-sharee")
 	if sweep := watcher.Sweep(context.Background()); sweep.Left != 1 {
