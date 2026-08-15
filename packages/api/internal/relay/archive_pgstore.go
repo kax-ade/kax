@@ -2,15 +2,12 @@ package relay
 
 import (
 	"context"
-	"crypto/rand"
 	"database/sql"
 	"errors"
 	"fmt"
-	"math/big"
-	"strconv"
-	"sync/atomic"
 	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/cuid"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 )
 
@@ -569,35 +566,14 @@ func nullInt(value *int) any {
 
 // ---- id minting ----
 
-// archiveIDCounter is cuid's per-process counter: it is what keeps two ids minted in the same
-// millisecond apart even before the random block is considered.
-var archiveIDCounter atomic.Uint64
-
 // newArchiveID mints a `SessionArchive.id`.
 //
-// Cuid-shaped -- `c`, a base-36 millisecond timestamp, a base-36 counter, then random -- because
-// every other id in these tables is a cuid from Prisma and an operator reading the table should not
-// have to know which service wrote a row. The *shape* is cosmetic; what the uniqueness rests on is
-// the 60 bits of `crypto/rand` at the end and the primary key that would refuse a collision anyway.
+// The minting itself lives in internal/cuid, which has the full reasoning: Prisma generates
+// `@default(cuid())` client-side so the column has no database default, and the shape is copied
+// so an operator cannot tell from a primary key which service wrote a row. This alias stays
+// because the *reason* the archive store needs one is local -- see CreateSessionArchive -- and a
+// bare `cuid.New()` at that call site would read as decoration.
 //
-// Not a UUID, and not `gen_random_uuid()` in the DDL: the column is `TEXT` with no default in the
-// migration Prisma generated, and adding one would be this service changing a table `packages/relay`
-// also writes.
-func newArchiveID() (string, error) {
-	random, err := rand.Int(rand.Reader, big.NewInt(0).Exp(big.NewInt(36), big.NewInt(12), nil))
-	if err != nil {
-		return "", err
-	}
-	timestamp := strconv.FormatInt(time.Now().UnixMilli(), 36)
-	counter := strconv.FormatUint(archiveIDCounter.Add(1)%1679616, 36)
-	tail := random.Text(36)
-	return "c" + timestamp + pad(counter, 4) + pad(tail, 12), nil
-}
-
-// pad left-fills a base-36 block to a fixed width, so the id has a constant length.
-func pad(value string, width int) string {
-	for len(value) < width {
-		value = "0" + value
-	}
-	return value
-}
+// Shared with internal/recovery's share tables rather than copied, because the ordering guarantee
+// (ids minted in sequence sort in that sequence) is one property with one test.
+func newArchiveID() (string, error) { return cuid.New() }
