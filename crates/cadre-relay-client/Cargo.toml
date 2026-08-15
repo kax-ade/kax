@@ -1,0 +1,74 @@
+# `cadre-relay-client` — the **relay** seam: a raw-WebSocket client for `/relay/v1`.
+#
+# Not a port of `packages/transport/src/relay-client.ts` line for line. That file is a
+# **socket.io** client, and socket.io is the transport this seam is leaving
+# (architecture §8.1: "Reimplement socket.io v5 in Go — Rejected"). What is ported is its
+# *responsibilities*: the handshake credential, room join/leave, server-acked requests, and
+# above all re-establishing room membership on every reconnect. The framing underneath them is
+# `docs/relay-ws-protocol.md`'s, and the reference implementation is the Go relay
+# (`packages/api/internal/relay`), which this crate is fenced against by running it.
+#
+# Notably **absent** from the dependency list, each for a stated reason:
+#
+# - `cadre-crypto`. `relay-client.ts` seals every command with `secretboxSeal` and unwraps
+#   `KeyGrant`s to get the key. That is a layer *above* this one — the relay cannot read a
+#   frame and neither can this crate — and it needs the REST surface (`/machines/:id/keys`)
+#   that the Go relay does not serve yet (`cmd/cadre-relay`: "§9's REST work is a later
+#   slice"). A sealing layer written against a REST API that does not exist would be a guess.
+# - `socket.io` anything, and no HTTP client. §1 of the protocol document: no query parameters,
+#   no subprotocol, the credential rides in the first message. The token is obtained by the
+#   caller and handed over through [`TokenSource`].
+# - `cadre-transport`'s `binary_frame`. §7: "there is no binary" on this seam — the relay
+#   refuses a binary WebSocket message with close 4400 — and CDR1 belongs to the local
+#   daemon<->client link. A relay client that linked a CDR1 codec would be advertising a
+#   capability the wire forbids.
+# - `url`. `connect_async` takes the URL string; the one piece of URL work here is appending
+#   the versioned path, which is a `str` operation.
+[package]
+name = "cadre-relay-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "CADRE's raw-WebSocket relay client: the /relay/v1 envelope, the hello handshake, acked room requests, and room re-establishment across reconnects."
+
+[dependencies]
+# The payload schemas — `RelayFrame`, `RoomRequest`, `SignalMessage` — are generated from the
+# committed JSON Schema artifact and are **not** restated here. A second hand-written copy of
+# `RelayFrame` is exactly the drift the artifact exists to prevent.
+cadre-protocol = { path = "../cadre-protocol" }
+# For one thing only: the 4426 close code and its remediation strings. See `client.rs`'s
+# `CloseCause::ProtocolMismatch` for why a relay client knows about a *daemon* close code.
+cadre-transport = { path = "../cadre-transport" }
+serde = { workspace = true }
+serde_json = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+futures = { workspace = true }
+# `TokenSource` is async because the credential is minted, not stored: `relayAuthenticate`
+# performs a challenge/verify round trip, and a reconnect after a long outage has to be able to
+# mint a fresh one. A trait with an async method needs this until RPITIT lands in the MSRV this
+# workspace pins.
+async-trait = { workspace = true }
+
+# Same major as `cadre-transport` pins, for the reason its manifest gives about a shared pin:
+# there are now two callers, so this is the point at which it would move to
+# `[workspace.dependencies]`. It has not been moved because that file is shared by crates being
+# authored in parallel and a lockstep edit to it is the one thing they cannot do at once.
+#
+# `default-features` — no TLS. A relay in production is `wss://`, so this is a **stated gap**
+# rather than an oversight: adding `rustls-tls-webpki-roots` is a one-line feature change, and
+# it is not made here because nothing in this slice can test it (the Go relay under test serves
+# plain `ws://` from `net.Listen`), and an untested TLS path that silently falls back to
+# plaintext is worse than one that refuses the scheme outright. `connect()` refuses `wss://`
+# with a message that says this.
+tokio-tungstenite = "0.30"
+
+[dev-dependencies]
+# The live fence mints its own EdDSA tokens and publishes the matching JWKS, so the Go relay
+# under test verifies a credential this crate produced — `internal/auth`'s verifier against a
+# Rust signer, which is a cross-language check the Go test suite cannot make of itself.
+ed25519-dalek = { workspace = true }
+sha2 = { workspace = true }
+base64 = { workspace = true }
+tokio = { workspace = true, features = ["test-util", "process"] }
