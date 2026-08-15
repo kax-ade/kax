@@ -115,7 +115,23 @@ func run(logger *log.Logger) error {
 	reporter := relay.NewHealthReporter(relay.HealthConfig{
 		Postgres:   databases.ping,
 		Revocation: health.status,
+		Visibility: health.visibility,
 	})
+
+	// The visibility watcher runs on every deployment, fixture or Postgres, because the gap it
+	// closes is not a property of the store: a socket's registry rooms are derived once at the
+	// handshake whatever answered that read. Started after the server exists and before the
+	// listener, so no connection is ever admitted into a relay that is not correcting rooms.
+	// It needs no priming -- it derives from the live database each sweep and remembers nothing.
+	visibility, err := relay.NewVisibilityWatcher(relay.VisibilityConfig{
+		Server:   server,
+		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		Interval: cfg.VisibilityInterval,
+	})
+	if err != nil {
+		return err
+	}
+	health.installVisibility(visibility)
 
 	// Listen before serving, so the *bound* address can be logged. With `CADRE_RELAY_ADDR`
 	// naming port 0 -- which a test harness does, to avoid racing another process for a fixed
@@ -138,12 +154,15 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, and the audiences that
 	// appear in every token. Not here: the DSN, which carries a password and is described by
 	// `describe` without naming a host or a user.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s)",
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
-		databases.describeStore, databases.describeRegistry, databases.describeFloor)
+		databases.describeStore, databases.describeRegistry, databases.describeFloor,
+		cfg.VisibilityInterval)
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	go visibility.Run(ctx)
 
 	// The watcher is primed before anything is served, which is what lets it start at the head
 	// of the outbox rather than replaying it: an event that settled before this point cannot
@@ -307,6 +326,7 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 type healthWiring struct {
 	mu      sync.Mutex
 	watcher *relay.RevocationWatcher
+	sweeper *relay.VisibilityWatcher
 }
 
 func (h *healthWiring) install(watcher *relay.RevocationWatcher) {
@@ -315,12 +335,28 @@ func (h *healthWiring) install(watcher *relay.RevocationWatcher) {
 	h.watcher = watcher
 }
 
+func (h *healthWiring) installVisibility(watcher *relay.VisibilityWatcher) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.sweeper = watcher
+}
+
 func (h *healthWiring) status() (relay.RevocationStatus, bool) {
 	h.mu.Lock()
 	watcher := h.watcher
 	h.mu.Unlock()
 	if watcher == nil {
 		return relay.RevocationStatus{}, false
+	}
+	return watcher.Status(), true
+}
+
+func (h *healthWiring) visibility() (relay.VisibilityStatus, bool) {
+	h.mu.Lock()
+	watcher := h.sweeper
+	h.mu.Unlock()
+	if watcher == nil {
+		return relay.VisibilityStatus{}, false
 	}
 	return watcher.Status(), true
 }

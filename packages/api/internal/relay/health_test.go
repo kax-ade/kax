@@ -226,3 +226,57 @@ func TestTheHandlerServesHealthAndNothingElseNew(t *testing.T) {
 		}
 	}
 }
+
+// `visibility` is omitted entirely when no visibility watcher is wired, like `outbox`: an absent
+// key means "this deployment does not run it", which is not the same claim as `ok`.
+func TestHealthOmitsVisibilityWhenNoWatcherRuns(t *testing.T) {
+	t.Parallel()
+	recorder := httptest.NewRecorder()
+	NewHealthReporter(HealthConfig{CacheTTL: time.Nanosecond}).
+		ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, HealthPath, nil))
+	if strings.Contains(recorder.Body.String(), "visibility") {
+		t.Errorf("body names visibility with no watcher: %s", recorder.Body.String())
+	}
+}
+
+// A sweep that has not completed inside the budget is `stale`, and `stale` is `degraded`.
+//
+// This is the only signal an operator has that the relay has stopped enforcing registry visibility
+// on live sockets: the watcher fails open, so every client keeps receiving events and every token
+// check still passes. See VisibilityHealth.
+func TestHealthReportsAStalledVisibilitySweep(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	reporter := NewHealthReporter(HealthConfig{
+		Visibility: func() (VisibilityStatus, bool) {
+			return VisibilityStatus{StartedAt: now.Add(-time.Hour), LastSweepAt: now.Add(-10 * time.Minute)}, true
+		},
+		Now:      func() time.Time { return now },
+		CacheTTL: time.Nanosecond,
+	})
+	body := report(t, reporter)
+	if body.Checks.Visibility != VisibilityStale || body.Status != "degraded" {
+		t.Fatalf("a stalled sweep reported %+v", body)
+	}
+}
+
+// A relay that has only just started reports `ok`, not `stale`.
+//
+// There has been nothing to sweep and no exposure to enforce, and a monitor that alarmed on every
+// deploy would be an alarm nobody reads. The baseline is the watcher's start until the first sweep
+// completes.
+func TestHealthTreatsAFreshWatcherAsHealthy(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	reporter := NewHealthReporter(HealthConfig{
+		Visibility: func() (VisibilityStatus, bool) {
+			return VisibilityStatus{StartedAt: now.Add(-time.Second)}, true
+		},
+		Now:      func() time.Time { return now },
+		CacheTTL: time.Nanosecond,
+	})
+	body := report(t, reporter)
+	if body.Checks.Visibility != VisibilityOK || body.Status != "ok" {
+		t.Fatalf("a freshly started watcher reported %+v", body)
+	}
+}

@@ -247,7 +247,6 @@ type connState struct {
 
 type userState struct {
 	displayName string
-	visibility  Visibility
 	// joined is sessionId -> the machine that session runs on, for every session this connection
 	// holds. The machine id is remembered rather than re-read at teardown because the session row
 	// may already be gone by then -- a machine that removed a session and disconnected leaves a
@@ -262,10 +261,14 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 		// Derived in the handshake, joined synchronously here: from this line on, this connection
 		// is in exactly the rooms its workspace memberships and explicit shares entitle it to, and
 		// in no room that grants sight of anything else.
+		//
+		// Not kept afterwards. The set is true at this instant and stops being true the moment a
+		// membership changes, so the *hub* is the only place a connection's current visibility
+		// lives -- visibility.go corrects it there, and detach reads it back from there.
 		for _, room := range visibilityRooms(visibility) {
 			s.hub.join(conn, room)
 		}
-		state := &userState{displayName: userID, visibility: visibility, joined: map[string]string{}}
+		state := &userState{displayName: userID, joined: map[string]string{}}
 		if name, err := s.store.FindUserDisplayName(ctx, userID); err == nil && name != "" {
 			state.displayName = name
 		}
@@ -292,6 +295,19 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 
 // detach is the teardown half of attach. Runs on the read loop's goroutine.
 func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
+	// The workspaces this connection holds **now**, read before it leaves its rooms.
+	//
+	// Not the set captured at the handshake. Since the visibility watcher re-derives rooms on a
+	// live socket, the two can differ -- and the connect-time set is the wrong one: announcing
+	// `registry.user.offline` to a workspace this user was removed from would leak a presence
+	// transition to people who may no longer see them, through the same room the sweep spent two
+	// queries taking away. Reading the rooms rather than a remembered list also keeps one fact in
+	// one place: the hub is where a connection's visibility lives.
+	var heldWorkspaces []string
+	if state.user != nil {
+		heldWorkspaces = s.hub.idsWithPrefix(conn, workspaceRoomPrefix)
+	}
+
 	// Out of every room *first*, so this connection is not one of the recipients of the presence
 	// update its own departure produces. socket.io clears a socket's rooms before its `disconnect`
 	// handler runs, so this is the ordering the other implementation has. Idempotent, which is why
@@ -305,12 +321,12 @@ func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
 		}
 		s.announce(userID, func() {
 			if s.presence.RemoveOnline(userID) {
-				// The connect-time workspace list, not a re-read. `live-core.ts` re-reads because
-				// its relay re-derives visibility mid-connection from REST org events; this one has
-				// no such bridge (see the package doc), so the set captured at connect is exactly
-				// what this relay believes and a second query could only disagree with the `online`
-				// it announced.
-				s.broadcast(userPresenceRooms(userID, state.user.visibility.WorkspaceIDs),
+				// The rooms this connection was actually in, snapshotted above -- not a fresh
+				// query. `live-core.ts` re-reads at this point; a read here would be a third
+				// answer, taken later than either the `online` announcement or the last sweep, and
+				// it would fail exactly when the database is unreachable, which is when a teardown
+				// most needs to finish.
+				s.broadcast(userPresenceRooms(userID, heldWorkspaces),
 					registryUserPresence{Type: "registry.user.offline", UserID: userID})
 			}
 		})

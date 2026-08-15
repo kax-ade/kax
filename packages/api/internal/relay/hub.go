@@ -1,6 +1,7 @@
 package relay
 
 import (
+	"strings"
 	"sync"
 )
 
@@ -39,8 +40,14 @@ func NewHub() *Hub { return &Hub{rooms: make(map[string]map[*Conn]struct{})} }
 func (h *Hub) join(conn *Conn, room string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.joinLocked(conn, room)
+}
+
+// joinLocked is join's body, so the visibility resync can take the lock once for a whole diff
+// rather than once per room. Reports whether it added anything.
+func (h *Hub) joinLocked(conn *Conn, room string) bool {
 	if _, already := conn.rooms[room]; already {
-		return
+		return false
 	}
 	conn.rooms[room] = struct{}{}
 	members, ok := h.rooms[room]
@@ -49,6 +56,7 @@ func (h *Hub) join(conn *Conn, room string) {
 		h.rooms[room] = members
 	}
 	members[conn] = struct{}{}
+	return true
 }
 
 func (h *Hub) leave(conn *Conn, room string) {
@@ -150,4 +158,99 @@ func (h *Hub) membersOf(room string) int {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return len(h.rooms[room])
+}
+
+// connectionsByUser snapshots every user socket this node holds, grouped by the user it belongs
+// to.
+//
+// Derived from the `user:<id>` rooms rather than from a second index, and that is the point: those
+// rooms are joined once per user socket at the handshake (Server.serve) and dropped by the read
+// loop's teardown, so they already *are* the set of connected users. A parallel map would be a
+// second place for the same fact to be wrong.
+//
+// One map iteration under the membership lock and no I/O, like membersIn -- the caller then reads
+// the database and writes to the connections with the lock released. The snapshot may be stale the
+// instant it returns, which is exactly right for a sweep: a connection that has gone is being torn
+// down anyway, and one that arrives afterwards derived its rooms from a read *newer* than this
+// sweep's.
+func (h *Hub) connectionsByUser() map[string][]*Conn {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	byUser := make(map[string][]*Conn)
+	for room, members := range h.rooms {
+		userID, ok := strings.CutPrefix(room, userRoomPrefix)
+		if !ok || userID == "" || len(members) == 0 {
+			continue
+		}
+		conns := make([]*Conn, 0, len(members))
+		for conn := range members {
+			conns = append(conns, conn)
+		}
+		byUser[userID] = conns
+	}
+	return byUser
+}
+
+// resyncRooms brings the rooms one connection holds *under a single prefix* in line with `desired`,
+// and reports what it changed.
+//
+// # One prefix per call, because one prefix is one authority
+//
+// `ws:` comes from ListWorkspacesForUser and `share:` from ListSharedMachinesForUser, and each is
+// the whole truth about its own prefix and says nothing about the other's. Reconciling both against
+// a combined set would mean a failure to read either one could only be handled by skipping both --
+// see VisibilityWatcher.sweepUser, where the asymmetry this enables is argued.
+//
+// `session:` and `machine:` are never passed here, and must not be: those are joined by an explicit
+// `room` request that ran its own EffectiveRole check, and a membership resync that tore down a
+// live attachment would disconnect a viewer whose entitlement it never examined. Same rule as
+// `registry-rooms.ts`'s VISIBILITY_PREFIXES. `user:<id>` is identity rather than visibility and is
+// likewise out.
+//
+// # Leaves before joins
+//
+// A removal is a privacy fix and an addition is a convenience, so if anything goes wrong between
+// the two -- the process dies, this goroutine is descheduled for a long time -- the connection is
+// left *narrower* than intended rather than wider. Free to arrange, so it is arranged.
+func (h *Hub) resyncRooms(conn *Conn, prefix string, desired map[string]struct{}) (left, joined int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	// Deleting from a map while ranging it is defined behaviour in Go: an entry removed before it
+	// is reached is simply not produced.
+	for room := range conn.rooms {
+		if !strings.HasPrefix(room, prefix) {
+			continue
+		}
+		if _, want := desired[room]; want {
+			continue
+		}
+		h.leaveLocked(conn, room)
+		left++
+	}
+	for room := range desired {
+		if h.joinLocked(conn, room) {
+			joined++
+		}
+	}
+	return left, joined
+}
+
+// idsWithPrefix lists the ids of the rooms one connection holds under a prefix, with the prefix
+// stripped.
+//
+// The read half of resyncRooms, and it exists so a *departure* is announced to the workspaces this
+// connection holds **now** rather than to the ones it held when it connected. Before re-derivation
+// those were the same set; they no longer are, and announcing `registry.user.offline` to a
+// workspace the user was removed from an hour ago would leak a presence transition to people who
+// can no longer see them.
+func (h *Hub) idsWithPrefix(conn *Conn, prefix string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := make([]string, 0, len(conn.rooms))
+	for room := range conn.rooms {
+		if id, ok := strings.CutPrefix(room, prefix); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }

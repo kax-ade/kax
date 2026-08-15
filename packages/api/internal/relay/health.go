@@ -89,6 +89,25 @@ const (
 	OutboxStale OutboxHealth = "stale"
 )
 
+// VisibilityHealth is the visibility watcher's own view of itself, and it is a key the TypeScript
+// relay does not have.
+//
+// Added anyway, on the same grounds `outbox` was: the watcher fails **open**, so a sweep that
+// cannot read the lattice leaves every socket in the rooms it already holds -- including rooms a
+// membership change has revoked. Nothing else can see that. Every client keeps receiving registry
+// events, every token check still passes, and the only other trace is a log line. A monitor has to
+// be able to page on "registry visibility is no longer being enforced on live sockets", which is
+// what `stale` says.
+//
+//   - `ok` -- a sweep re-derived every connected user inside the staleness budget.
+//   - `stale` -- it did not, so at least one user's rooms are older than the budget allows.
+type VisibilityHealth string
+
+const (
+	VisibilityOK    VisibilityHealth = "ok"
+	VisibilityStale VisibilityHealth = "stale"
+)
+
 // DefaultProbeTimeout bounds one dependency probe.
 //
 // A hung dependency must not hang the answer: an unbounded probe would stall the reply past the
@@ -113,6 +132,14 @@ const DefaultHealthCacheTTL = time.Second
 // does not flap the status, and short enough that a stopped consumer is visible within a minute.
 const DefaultOutboxStaleAfter = 30 * time.Second
 
+// DefaultVisibilitySweepStaleAfter is how long without a fully successful sweep counts as stale.
+//
+// Three times DefaultVisibilityInterval, rather than the tighter multiple `outbox` gets, because a
+// sweep is not a fixed-cost poll: it grows with the number of connected users, so one that lands
+// late under load is ordinary and must not flap the status. Three intervals is still inside two
+// minutes, which is the scale at which "visibility is not being enforced" needs an operator.
+const DefaultVisibilitySweepStaleAfter = 3 * DefaultVisibilityInterval
+
 // HealthReport is the body. `status` is `ok` when every configured dependency answered.
 type HealthReport struct {
 	Status string       `json:"status"`
@@ -124,6 +151,8 @@ type HealthChecks struct {
 	Redis    DependencyStatus `json:"redis"`
 	// Outbox is present only when a revocation watcher is running.
 	Outbox OutboxHealth `json:"outbox,omitempty"`
+	// Visibility is present only when a visibility watcher is running.
+	Visibility VisibilityHealth `json:"visibility,omitempty"`
 }
 
 // HealthConfig is what the reporter probes.
@@ -134,12 +163,17 @@ type HealthConfig struct {
 	// Revocation reports the watcher's status. Nil when no watcher runs, and then the `outbox` key
 	// is omitted from the body entirely.
 	Revocation func() (RevocationStatus, bool)
+	// Visibility reports the visibility watcher's status, on the same terms: nil, or a false
+	// second return, omits the `visibility` key entirely.
+	Visibility func() (VisibilityStatus, bool)
 	// Now is the clock, injectable so the staleness rule can be tested without sleeping.
 	Now func() time.Time
 
 	ProbeTimeout     time.Duration
 	CacheTTL         time.Duration
 	OutboxStaleAfter time.Duration
+	// VisibilitySweepStaleAfter defaults to DefaultVisibilitySweepStaleAfter.
+	VisibilitySweepStaleAfter time.Duration
 }
 
 // HealthReporter produces the body, behind a short TTL and a single-flight guard so concurrent
@@ -167,6 +201,9 @@ func NewHealthReporter(config HealthConfig) *HealthReporter {
 	}
 	if config.OutboxStaleAfter <= 0 {
 		config.OutboxStaleAfter = DefaultOutboxStaleAfter
+	}
+	if config.VisibilitySweepStaleAfter <= 0 {
+		config.VisibilitySweepStaleAfter = DefaultVisibilitySweepStaleAfter
 	}
 	return &HealthReporter{config: config}
 }
@@ -229,6 +266,13 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 		}
 	}
 
+	if h.config.Visibility != nil {
+		if status, running := h.config.Visibility(); running {
+			checks.Visibility = h.visibilityHealth(status)
+			degraded = degraded || checks.Visibility != VisibilityOK
+		}
+	}
+
 	report := HealthReport{Status: "ok", Checks: checks}
 	if degraded {
 		report.Status = "degraded"
@@ -272,6 +316,24 @@ func (h *HealthReporter) outboxHealth(status RevocationStatus) OutboxHealth {
 		return OutboxStale
 	}
 	return OutboxOK
+}
+
+// visibilityHealth turns the sweep's diagnostics into one of two words.
+//
+// The baseline is the watcher's start, not the zero instant: a relay reports `ok` for the first
+// interval of its life, because there has been nothing to sweep and no exposure to enforce. After
+// that, the budget is measured from the last sweep in which *every* connected user was
+// re-derived -- a partially failed sweep does not advance it, since the users it could not read are
+// exactly the ones whose rooms may now be wrong.
+func (h *HealthReporter) visibilityHealth(status VisibilityStatus) VisibilityHealth {
+	since := status.LastSweepAt
+	if since.IsZero() {
+		since = status.StartedAt
+	}
+	if since.IsZero() || h.config.Now().Sub(since) > h.config.VisibilitySweepStaleAfter {
+		return VisibilityStale
+	}
+	return VisibilityOK
 }
 
 // ServeHTTP answers `GET /health`.

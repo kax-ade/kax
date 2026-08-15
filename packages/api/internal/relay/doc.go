@@ -26,12 +26,12 @@
 //   - **The archive control plane, and every REST route.** This binary serves `/relay/v1` and
 //     `/health`. Nothing else.
 //   - **The REST-side bridges.** `share`, `session.fork`, `session.rotate-key` and `org` are
-//     never emitted, because the routes that emit them are not served here. One consequence is
-//     worth naming rather than leaving to be discovered: a user's *visibility* rooms are read once
-//     at the handshake and never re-derived, since the only signal `live-core.ts` re-derives them
-//     from is an `org` event. A workspace membership that changes while a socket is open takes
-//     effect on that socket's next reconnect. (Token revocation is unaffected -- §4.3 drops the
-//     socket outright.)
+//     never emitted, because the routes that emit them are not served here. The consequence that
+//     used to be listed with them -- visibility rooms derived once at the handshake and never
+//     re-derived -- is no longer one: visibility.go polls the lattice and applies the difference to
+//     live sockets, so a membership revoked mid-connection is enforced without the bridge and
+//     without a reconnect. What is still missing is the *notification*: a daemon does not learn
+//     from this relay that a share changed.
 //   - **Redis-backed presence and cross-node fan-out.** Rooms, presence and the machine-liveness
 //     map all live in this process's memory, exactly as the TypeScript raw ingress's rooms do
 //     (protocol doc §8). One node, or a pinned client and machine. presence.go states the three
@@ -42,12 +42,15 @@
 //     path deliberately does not reach it.
 //   - **Backpressure beyond a bounded per-connection queue.** See Conn.
 //
-// Two things that *were* on this list are no longer. §4.3's revocation went first: revocation.go
+// Three things that *were* on this list are no longer. §4.3's revocation went first: revocation.go
 // drops the live sockets a bump invalidated, and the token half is auth.LifecycleFloor read
 // straight from `authorization_epoch`. The registry followed: `uplink.hello` (including F1's fence
 // claim), `uplink.session.upsert`, `uplink.session.removed` and `uplink.presence` are all served,
 // and the events they produce -- `registry.*`, `presence`, `viewer.left`, `fenced` -- are addressed
-// to the rooms that may see their subject (registry_rooms.go).
+// to the rooms that may see their subject (registry_rooms.go). Third, those rooms stopped being a
+// snapshot: visibility.go re-derives every connected user's `ws:` and `share:` rooms on an interval
+// and applies the difference, so a user removed from a workspace stops receiving that workspace's
+// registry events without reconnecting.
 //
 // # Read-only where it must be, read-write where it owns the table
 //
