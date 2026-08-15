@@ -1842,12 +1842,39 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return fence;
   });
 
+  /**
+   * The people the caller shares a workspace with, and the caller.
+   *
+   * # Why this is not the whole directory
+   *
+   * It used to be: every user on the relay, with display name and live online status, to **any**
+   * principal — a machine uplink token included. `GET /machines` was narrowed for exactly this
+   * reason, and the comment there argues the case for this route word for word: on a shared
+   * deployment it leaks the names and liveness of other tenants to anybody who can log in.
+   *
+   * The directory is also an enumeration surface. The project-member escalation (#102) needed a
+   * list of user ids to pick a target from, and this route was it.
+   *
+   * # Why the consumers survive it
+   *
+   * Both are *machine-share* pickers, not workspace-member pickers — `SharePanel.tsx` via
+   * `relay/shares.ts`, and the CLI's share command. Sharing a machine with someone you have no
+   * workspace in common with was never a supported flow: `POST /machines/:id/shares` is
+   * owner-only and refuses a sharee with no public key. Bringing an outsider in is what
+   * `POST /workspaces/:id/invites` is for.
+   *
+   * Machine principals are refused outright. No daemon path reads this route; the daemon's
+   * directory needs are served by `GET /machines/:id/shares`, which is scoped to one machine.
+   */
   app.get("/users", async (request, reply) => {
-    const principal = await readBearerPrincipal(request, deps.auth);
+    const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) {
       return sendUnauthorized(reply);
     }
-    const [users, online] = await Promise.all([deps.store.listUsers(), deps.presence.listOnline()]);
+    const [users, online] = await Promise.all([
+      deps.store.listUsersVisibleTo(principal.id),
+      deps.presence.listOnline(),
+    ]);
     const onlineSet = new Set(online);
     return users.map((user) => ({ userId: user.id, displayName: user.displayName, online: onlineSet.has(user.id) }));
   });

@@ -725,6 +725,22 @@ export class PrismaRelayStore implements RelayStore {
     })).map(toUser);
   }
 
+  async listUsersVisibleTo(userId: string): Promise<UserRow[]> {
+    // One query, not two: the caller's workspaces are a subquery rather than a round trip whose
+    // result is then spliced into an `in` list. `listWorkspaceMembers` is the shape that taught
+    // this -- see spec §8 on not inheriting the relay's N+1 reads.
+    return (await this.prisma.user.findMany({
+      where: {
+        OR: [
+          { id: userId },
+          { workspaceMembers: { some: { workspace: { members: { some: { userId } } } } } },
+        ],
+      },
+      include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },
+      orderBy: { createdAt: "asc" },
+    })).map(toUser);
+  }
+
   /**
    * The statement every identity write asserts, built once so an unusable schema name or
    * generation fails a boot rather than a request. See writer-generation.ts.
