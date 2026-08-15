@@ -1,4 +1,3 @@
-import { io, type Socket } from "socket.io-client";
 import {
   boxOpen, convertPublicKey, convertSecretKey, secretboxOpen, secretboxSeal, signDetached,
 } from "@cadre/crypto";
@@ -9,6 +8,7 @@ import {
 import { base64Decode, fromBinaryEnvelope, toBinaryEnvelope } from "./binary-frame.js";
 import { decodeDaemonFrame } from "./frame.js";
 import type { BinaryFrameMessage } from "./host.js";
+import { createRelayWsSocket, type RelaySocket, type RelaySocketFactory } from "./relay-ws-socket.js";
 import type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 import {
   BinaryChunkReassembler, chunkBinaryFrame, chunkTextFrame, exceedsMessageLimit, frameMayExceed,
@@ -28,9 +28,16 @@ export interface RelayTransportClientOptions {
   machineId: string;
   identity: RelayIdentity;
   fetchImpl?: typeof fetch;
-  /** Injectable for tests. Default: socket.io-client. */
-  ioFactory?: (url: string, opts: { auth: { token: string }; transports: string[] }) => Socket;
-  /** 4b: WebRTC data-path peer backend. Omitted -> socket.io floor only (today's behavior). */
+  /**
+   * Injectable for tests. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol
+   * (`docs/relay-ws-protocol.md`).
+   *
+   * `getToken` runs a fresh challenge/verify per connection attempt, so a reconnect after the
+   * previous token expired presents a new one rather than re-presenting the dead credential —
+   * which is what the socket.io path did, having been handed one `auth.token` at construction.
+   */
+  socketFactory?: RelaySocketFactory;
+  /** 4b: WebRTC data-path peer backend. Omitted -> relay-socket floor only (today's behavior). */
   peerFactory?: PeerFactory;
   /** 4c: privacy mode - only TURN candidates (no IP disclosure to the remote peer). */
   relayOnly?: boolean;
@@ -77,7 +84,7 @@ export async function relayAuthenticate(
 }
 
 export class RelayTransportClient implements SessionTransport {
-  private socket?: Socket;
+  private socket?: RelaySocket;
   private token = "";
   private machineKey?: string;
   private readonly sessionKeys = new Map<string, string>();
@@ -120,22 +127,42 @@ export class RelayTransportClient implements SessionTransport {
   async connect(): Promise<void> {
     const { relayUrl, machineId, identity } = this.options;
     const fetchImpl = this.options.fetchImpl ?? fetch;
+    /**
+     * One authentication per connection attempt.
+     *
+     * `this.token` is kept because the REST calls beside this socket (`/machines/:id/keys`,
+     * `/ice-servers`) carry it as a bearer, and it is refreshed here so a reconnect after a long
+     * outage does not leave those calls presenting an expired credential either.
+     */
     this.token = await relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+    // The token just minted is spent on the first attempt rather than thrown away: authenticating
+    // twice in a row to open one connection is two extra round trips on every client start.
+    let minted: string | undefined = this.token;
+    const getToken = async (): Promise<string> => {
+      if (minted !== undefined) {
+        const token = minted;
+        minted = undefined;
+        return token;
+      }
+      this.token = await relayAuthenticate(relayUrl, identity.publicKey, identity.secretKey, fetchImpl);
+      return this.token;
+    };
 
-    const factory = this.options.ioFactory ?? ((url, opts) => io(url, opts));
-    const socket = factory(relayUrl, { auth: { token: this.token }, transports: ["websocket"] });
+    const factory = this.options.socketFactory
+      ?? ((url, token) => createRelayWsSocket({ relayUrl: url, getToken: token, ...(this.options.log ? { log: this.options.log } : {}) }));
+    const socket = factory(relayUrl, getToken);
     this.socket = socket;
     this.closeAnnounced = false;
     /**
-     * Which disconnects are *news*, and which are socket.io's own business.
+     * Which disconnects are *news*, and which are the socket's own business.
      *
-     * Deliberately narrow. socket.io reconnects by itself and **buffers emits while it is down**,
-     * so a transport blip loses nothing: reporting one as a closed connection would tear this
-     * client down, discard that buffer and replace a self-healing outage with a redial. What it
-     * will not retry is a server-initiated disconnect (`"io server disconnect"` - the relay
-     * evicted us, or refused the session) and that one never heals on its own, so it is the one
-     * a caller has to hear about. `"io client disconnect"` is {@link close}, which is not news
-     * either.
+     * Deliberately narrow. The relay socket reconnects by itself and **buffers emits while it is
+     * down**, so a transport blip loses nothing: reporting one as a closed connection would tear
+     * this client down, discard that buffer and replace a self-healing outage with a redial. What
+     * it will not retry is a server-initiated disconnect (`"io server disconnect"` - the relay
+     * evicted us, having first sent the `revoked` or `fenced` that says why) and that one never
+     * heals on its own, so it is the one a caller has to hear about. `"io client disconnect"` is
+     * {@link close}, which is not news either.
      */
     socket.on("disconnect", (reason: string) => {
       if (reason === "io server disconnect") this.announceClose({ reason: "the relay closed this connection" });
@@ -169,7 +196,7 @@ export class RelayTransportClient implements SessionTransport {
 
     await this.fetchGrants();
 
-    // Relay restart resilience (spec §9): socket.io auto-reconnects, but room membership
+    // Relay restart resilience (spec §9): the socket auto-reconnects, but room membership
     // is per-connection - re-join everything and re-fetch grants on every later connect.
     socket.on("connect", () => {
       socket.emit("room", { type: "machine.join", machineId }, () => undefined);
@@ -304,15 +331,17 @@ export class RelayTransportClient implements SessionTransport {
     const dataPath = this.dataPath;
     const pathOpen = dataPath?.isOpen === true;
     // §7.13: measured *before* a path is chosen. The floor has a ceiling too, and an unsplit frame
-    // over it does not get dropped — socket.io closes the socket, taking every other session on it
-    // with it. `frameMayExceed` keeps the ordinary frame off the `JSON.stringify` that only an
+    // over it does not get dropped — the relay answers close 1009, taking every other session on
+    // it with it. `frameMayExceed` keeps the ordinary frame off the `JSON.stringify` that only an
     // oversized one needs; see its comment for why its `false` can be trusted.
     if (pathOpen || frameMayExceed(frame)) {
       const wire = JSON.stringify(frame);
       if (exceedsMessageLimit(wire)) {
         if (this.sendChunked(command)) return true;
-        // Against the *frame* budget, not the server's ceiling: socket.io frames this as
-        // `42["frame",…]`, so a frame measured against the ceiling itself would still be refused.
+        // Against the *frame* budget, not the server's ceiling: the wire wraps this in
+        // `{"type":"frame","data":…}`, so a frame measured against the ceiling itself would still
+        // be refused. MAX_RELAY_FRAME_BYTES reserves 64 bytes for that framing and the envelope
+        // costs 24, which `ws-envelope.test.ts` measures rather than assumes.
         if (exceedsMessageLimit(wire, MAX_RELAY_FRAME_BYTES)) {
           // §7.14: only here, where the alternative is the drop below. A text frame merely over the
           // data channel's 256 KiB still takes the floor whole, as it does today.
@@ -334,7 +363,7 @@ export class RelayTransportClient implements SessionTransport {
   /**
    * Drop a frame that is over the relay's own ceiling and cannot be split (§7.13).
    *
-   * Dropping is the *point*. Emitting it would make the relay's socket.io close this connection,
+   * Dropping is the *point*. Emitting it would make the relay close this connection with 1009,
    * which discards every other session's traffic in flight on it and costs a full redial — a
    * per-frame problem answered by a per-connection failure. Nothing here can make the oversized
    * frame arrive, so the choice is only whether losing it also loses everything beside it.
@@ -395,7 +424,7 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   /** 4b: best-effort - any failure (no /ice-servers, peer ctor throws) leaves the socket floor. */
-  private async startDataPath(socket: Socket): Promise<void> {
+  private async startDataPath(socket: RelaySocket): Promise<void> {
     const peerFactory = this.options.peerFactory;
     if (!peerFactory) return;
     let iceServers: IceServer[] = [];
@@ -458,7 +487,7 @@ export class RelayTransportClient implements SessionTransport {
   }
 
   /** Schedule a single fresh establish attempt (new peerId - paths are single-use). */
-  private restartDataPath(socket: Socket, delayMs: number): void {
+  private restartDataPath(socket: RelaySocket, delayMs: number): void {
     if (this.dataPathClosed) return;
     if (this.dataPathTimer) clearTimeout(this.dataPathTimer);
     this.dataPathTimer = setTimeout(() => {

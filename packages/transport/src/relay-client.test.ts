@@ -1,5 +1,4 @@
 import { createServer } from "node:http";
-import { Server, type Socket as ServerSocket } from "socket.io";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   b64, boxSeal, convertPublicKey, convertSecretKey,
@@ -9,9 +8,10 @@ import {
   MAX_RELAY_FRAME_BYTES,
   type BinaryFrameHeaderMsg, type ClientCommandMsg, type DaemonEventMsg, type KeyGrant,
 } from "@cadre/protocol";
-import { type Socket as ClientSocketIo } from "socket.io-client";
 import { fromBinaryEnvelope } from "./binary-frame.js";
 import { RelayTransportClient } from "./relay-client.js";
+import type { RelaySocket } from "./relay-ws-socket.js";
+import { attachFakeRelay, type FakeRelay, type FakeRelayConnection } from "./testing/fake-relay-ws.js";
 import {
   BinaryChunkReassembler, TRANSPORT_CHUNK, chunkBinaryFrame, chunkTextFrame, exceedsMessageLimit,
   textFromFrame,
@@ -33,12 +33,12 @@ describe("RelayTransportClient", () => {
   const machineKp = generateSigningKeyPair();
   const userKp = generateSigningKeyPair();
   let httpServer: ReturnType<typeof createServer>;
-  let io: Server;
+  let relay: FakeRelay;
   let port: number;
   let machineKey: string;
   let sessionKey: string;
   let uplink: { frames: unknown[]; joins: unknown[]; signals: unknown[] };
-  let serverSockets: ServerSocket[];
+  let serverSockets: FakeRelayConnection[];
   let grants: KeyGrant[];
   let keysFetches: number;
   let client: RelayTransportClient;
@@ -90,16 +90,24 @@ describe("RelayTransportClient", () => {
     grants = [grantFor("machine", machineKey), grantFor("session", sessionKey, "s-1")];
     keysFetches = 0;
     uplink = { frames: [], joins: [], signals: [] };
-    serverSockets = [];
     httpServer = createServer();
-    io = new Server(httpServer);
-    io.on("connection", (socket) => {
-      serverSockets.push(socket);
+    // A relay stub speaking `docs/relay-ws-protocol.md`, not socket.io: a client migrated to
+    // another wire and still tested against the old one proves nothing about the wire it ships on.
+    relay = attachFakeRelay(httpServer);
+    serverSockets = relay.connections;
+    relay.on("connection", (socket) => {
       socket.on("frame", (frame) => uplink.frames.push(frame));
       socket.on("signal", (msg) => uplink.signals.push(msg));
-      socket.on("room", (request: { type: string; sessionId?: string }, ack?: (r: { ok: boolean }) => void) => {
+      socket.on("room", (raw, ack) => {
+        const request = raw as { type: string; sessionId?: string };
+        // The liveness probe leaves a session nobody joined (see HEARTBEAT_SESSION_ID); it is
+        // traffic this suite's assertions must not count.
+        if (request.type === "session.leave" && request.sessionId === "cadre.keepalive") {
+          ack({ ok: true });
+          return;
+        }
         uplink.joins.push(request);
-        ack?.({ ok: request.type !== "session.join" || request.sessionId !== "denied" });
+        ack({ ok: request.type !== "session.join" || request.sessionId !== "denied" });
       });
     });
     await new Promise<void>((resolve) => httpServer.listen(0, resolve));
@@ -113,7 +121,7 @@ describe("RelayTransportClient", () => {
 
   afterEach(async () => {
     await client.close();
-    io.close();
+    await relay.close();
     await new Promise<void>((resolve) => httpServer.close(() => resolve()));
   });
 
@@ -267,10 +275,10 @@ describe("RelayTransportClient", () => {
     const joinsBefore = uplink.joins.length;
     const fetchesBefore = keysFetches;
 
-    // Drop the transport (not socket.disconnect(): an explicit server disconnect tells
-    // the client NOT to reconnect — a real relay drop is a transport close).
-    serverSockets.at(-1)!.conn.close();
-    // socket.io auto-reconnects; the client re-joins + re-fetches (long-tracked DESIGN.md section 11 follow-up)
+    // Drop the transport with no close frame — a network failure, not an eviction. A *coded*
+    // close preceded by `revoked`/`fenced` is what tells the client not to reconnect.
+    serverSockets.at(-1)!.drop();
+    // The socket auto-reconnects; the client re-joins + re-fetches (long-tracked DESIGN.md section 11 follow-up)
     await vi.waitFor(() => expect(uplink.joins.length).toBeGreaterThan(joinsBefore), { timeout: 10_000 });
     await vi.waitFor(() => expect(keysFetches).toBeGreaterThan(fetchesBefore), { timeout: 10_000 });
     // the OPEN channel survived the relay blip: it does not depend on the relay socket
@@ -422,9 +430,9 @@ describe("RelayTransportClient", () => {
         return { ok: true, json: async () => [] };
       }) as unknown as typeof fetch,
     });
-    io.removeAllListeners("connection");
-    io.on("connection", (socket) => {
-      socket.on("room", (_req, ack?: (r: { ok: boolean }) => void) => ack?.({ ok: false }));
+    relay.removeAllListeners("connection");
+    relay.on("connection", (socket) => {
+      socket.on("room", (_req, ack) => ack({ ok: false }));
     });
     await expect(denied.connect()).rejects.toThrow(/denied/);
     await denied.close();
@@ -946,7 +954,7 @@ describe("RelayTransportClient", () => {
         relayUrl: `http://127.0.0.1:${port}`, machineId: MACHINE_ID,
         identity: { userId: "u-1", publicKey: userKp.publicKey, secretKey: userKp.secretKey },
         fetchImpl: fetchImpl as unknown as typeof fetch,
-        ioFactory: () => fake.socket as unknown as ClientSocketIo,
+        socketFactory: () => fake.socket as unknown as RelaySocket,
       });
       await client.connect();
       const closes: { reason?: string }[] = [];

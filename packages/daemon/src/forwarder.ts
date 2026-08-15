@@ -1,4 +1,3 @@
-import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION, describeProtocolMismatch, isProtocolCompatible,
@@ -16,10 +15,12 @@ import {
 } from "@cadre/crypto";
 import {
   BinaryChunkReassembler, WebRTCDataPath, base64Decode, chunkBinaryFrame, chunkTextFrame,
-  exceedsMessageLimit, frameMayExceed, fromBinaryEnvelope, isTransportChunk, isTransportText,
-  textFromFrame, toBinaryEnvelope,
+  createRelayWsSocket, exceedsMessageLimit, frameMayExceed, fromBinaryEnvelope, isTransportChunk,
+  isTransportText, textFromFrame, toBinaryEnvelope,
 } from "@cadre/transport";
-import type { BinaryFrameMessage, CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
+import type {
+  BinaryFrameMessage, CallerIdentity, PeerFactory, RelaySocket, RelaySocketFactory, ReplyContext,
+} from "@cadre/transport";
 import type { AdapterAdvertisement } from "./registry.js";
 import { claimWriterLease, publishWriterLease, recordObservedEpoch, revokeWriterLease } from "./archive/fence.js";
 import { SessionKeyStore } from "./archive/key-store.js";
@@ -87,10 +88,15 @@ export interface RelayForwarderOptions {
   /** T7: relay-pushed archive key rotation event for a local session. */
   handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
   fetchImpl?: typeof fetch;
-  /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
-  socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
+  /**
+   * Injectable for tests. getToken runs a fresh challenge/verify per call.
+   *
+   * Defaults to the relay's raw-WebSocket protocol (`docs/relay-ws-protocol.md`) via
+   * `createRelayWsSocket`.
+   */
+  socketFactory?: RelaySocketFactory;
   /** 4b: WebRTC answerer backend (the daemon composition root passes createNodePeer).
-   *  Omitted -> socket.io frames only. */
+   *  Omitted -> relay-socket frames only. */
   peerFactory?: PeerFactory;
   /** 4c: force iceTransportPolicy "relay" on every answerer peer regardless of the offer
    *  (machine-wide IP privacy; CADRE_RELAY_ONLY in the daemon composition root). */
@@ -140,7 +146,7 @@ function makeSignalBus(): SignalBus {
 }
 
 export class RelayForwarder {
-  private socket?: Socket;
+  private socket?: RelaySocket;
   private unsubscribe?: () => void;
   private machineKey = "";
   private owner?: MachineOwnerResponse;
@@ -213,12 +219,13 @@ export class RelayForwarder {
     this.machineKey = generateSymmetricKey();
     await this.syncShares();
 
-    const getToken = () => this.authenticate();
+    const getToken = (): Promise<string> => this.authenticate();
     const socket = this.options.socketFactory
       ? this.options.socketFactory(relayUrl, getToken)
-      : io(relayUrl, {
-          transports: ["websocket"],
-          auth: (cb) => { getToken().then((token) => cb({ token }), () => cb({ token: "" })); },
+      : createRelayWsSocket({
+          relayUrl,
+          getToken,
+          ...(this.options.log ? { log: this.options.log } : {}),
         });
     this.socket = socket;
 
@@ -617,8 +624,9 @@ export class RelayForwarder {
       const wire = JSON.stringify(frame);
       if (exceedsMessageLimit(wire)) {
         if (this.sendChunked(event, targetUserId)) return;
-        // Against the *frame* budget, not the server's ceiling: socket.io frames this as
-        // `42["frame",…]`, so a frame measured against the ceiling itself would still be refused.
+        // Against the *frame* budget, not the server's ceiling: the wire wraps this in
+        // `{"type":"frame","data":…}`, so a frame measured against the ceiling itself would still
+        // be refused. MAX_RELAY_FRAME_BYTES reserves 64 bytes for that framing.
         if (exceedsMessageLimit(wire, MAX_RELAY_FRAME_BYTES)) {
           const log = this.options.log ?? ((line: string) => console.error(line));
           // §7.14: only here, where the alternative is the drop below. A text frame merely over the

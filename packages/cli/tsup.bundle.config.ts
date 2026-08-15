@@ -35,7 +35,7 @@ import { defineConfig } from "tsup";
  * §3.3: **`node-datachannel` must never enter a bundle.** Externalizing the addon alone is not
  * enough. `packages/cli/src/daemon.ts` reaches it through
  * `await import("@cadre/transport/webrtc-node")` inside a `try`/`catch` so that a missing binding
- * degrades to the socket.io floor (DESIGN.md §5) — but with `splitting: false` esbuild *inlines*
+ * degrades to the relay-socket floor (DESIGN.md §5) — but with `splitting: false` esbuild *inlines*
  * that dynamic import, and hoists its `import nodeDataChannel from "node-datachannel"` to a
  * **static top-level import of the main bundle**. The lazy, guarded load would silently become an
  * eager one, and an installation whose addon directory is missing would fail with
@@ -74,7 +74,6 @@ export default defineConfig({
     /^@cadre\//,
     "cadred",
     "ws",
-    "socket.io-client",
     "chokidar",
     "zod",
     "@anthropic-ai/claude-agent-sdk",

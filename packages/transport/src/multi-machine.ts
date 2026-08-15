@@ -10,7 +10,7 @@ export interface MultiMachineTransportOptions {
   peerFactory?: RelayTransportClientOptions["peerFactory"];
   relayOnly?: boolean;
   fetchImpl?: RelayTransportClientOptions["fetchImpl"];
-  ioFactory?: RelayTransportClientOptions["ioFactory"];
+  socketFactory?: RelayTransportClientOptions["socketFactory"];
   dataPathRetry?: RelayTransportClientOptions["dataPathRetry"];
   log?: RelayTransportClientOptions["log"];
   clientHello?: { userId: string; name: string };
@@ -98,7 +98,7 @@ export class MultiMachineTransport implements SessionTransport {
    * **A machine in its backoff window is not dialled at all.** Without that this method is a hot
    * loop by construction: the reconciler runs on *every* store update, which includes every
    * transcript line, so an unreachable-but-registry-online machine used to get a fresh HTTP
-   * challenge plus verify plus socket.io attempt for as long as an agent kept talking.
+   * challenge plus verify plus connection attempt for as long as an agent kept talking.
    */
   async addMachine(machineId: string): Promise<void> {
     // A closed pool stays closed. Without this a caller still holding a reference - the fan-out
@@ -400,7 +400,7 @@ export class MultiMachineTransport implements SessionTransport {
       peerFactory: this.options.peerFactory,
       relayOnly: this.options.relayOnly,
       fetchImpl: this.options.fetchImpl,
-      ioFactory: this.options.ioFactory,
+      socketFactory: this.options.socketFactory,
       dataPathRetry: this.options.dataPathRetry,
       log: this.options.log,
     });
