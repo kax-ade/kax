@@ -44,6 +44,11 @@ type Config struct {
 	// degraded one: with no cluster this server behaves exactly as it did before cluster.go
 	// existed, which is why no pre-existing test needed changing. See cluster.go.
 	Cluster *Cluster
+	// OrgBus is the cross-process carrier for `cadre-api`'s org decisions. Unlike Cluster, **nil
+	// is a degraded configuration rather than a supported one**: the api always serves the routes
+	// that raise these events, so a relay with no carrier is one that keeps a revoked role on a
+	// daemon until it reconnects. `/health` says so; see orgbus.go and OrgBusStatus.
+	OrgBus OrgBus
 	// HandshakeTimeout defaults to the protocol's HandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// MaxMessageBytes defaults to the protocol's MaxMessageBytes.
@@ -87,12 +92,26 @@ type Server struct {
 	// announceStripes serialise one subject's presence transitions against each other. See
 	// Server.announce for why the announcement needs a lock of its own and why it is striped.
 	announceStripes [announceStripeCount]sync.Mutex
+	// visibilityStripes serialise one *user's* re-derivation against itself, so the visibility
+	// sweep and an org message cannot interleave a stale read with a fresh apply. See
+	// Server.resyncVisibility for the room that would otherwise be rejoined after being revoked.
+	visibilityStripes [announceStripeCount]sync.Mutex
 	// revocations is installed by NewRevocationWatcher, before anything is served, and is nil
 	// when no watcher runs (a relay with no epoch database -- see cmd/cadre-relay). Read on every
 	// handshake; see dropIfRevoked.
 	revocations atomic.Pointer[RevocationWatcher]
 	// limiter is the per-client request bound Handler wraps the mux in. See ExemptPaths.
 	limiter *ratelimit.Middleware
+
+	// The org plane's inbound half. orgBus is nil when no carrier is configured, orgResync is the
+	// bounded queue behind DeliverOrg's re-derivations, and the counters are what `/health`
+	// reports. See orgbus.go.
+	orgBus           OrgBus
+	orgResync        chan string
+	orgSubscribed    atomic.Bool
+	orgReceived      atomic.Uint64
+	orgResynced      atomic.Uint64
+	orgResyncDropped atomic.Uint64
 }
 
 func NewServer(config Config) (*Server, error) {
@@ -144,6 +163,8 @@ func NewServer(config Config) (*Server, error) {
 		handshakeTimeout: timeout,
 		maxMessageBytes:  limit,
 		limiter:          limiter,
+		orgBus:           config.OrgBus,
+		orgResync:        make(chan string, orgResyncQueueDepth),
 	}, nil
 }
 

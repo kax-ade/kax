@@ -43,10 +43,51 @@ const DefaultProbeTimeout = time.Second
 // healthcheck interval, so a real probe never reads a cached answer: freshness costs nothing.
 const DefaultHealthCacheTTL = time.Second
 
+// OrgBusHealth is the org-event carrier's own view of itself, as `/health` needs it.
+//
+// Two booleans rather than the publisher's counters, because a cumulative count cannot answer the
+// only question a monitor has: can this process's authorization decisions reach the relay *now*.
+// `relay.OrgPublisherStatus` carries both and the binary maps one to the other.
+type OrgBusHealth struct {
+	// Configured is false when no carrier is wired at all -- the development deployment with no
+	// Redis.
+	Configured bool
+	// Failing is true when the most recent attempt to hand a decision to the carrier did not land,
+	// whether it failed outright or was dropped against a full queue.
+	Failing bool
+}
+
 // HealthProbes configures the reporter. A nil Postgres probe reports `disabled`, which is what
 // a deployment running without a database would say -- not `down`.
 type HealthProbes struct {
 	Postgres Probe
+
+	// OrgBus reports the cross-process carrier for `share`, `share.revoked` and `org` (see
+	// OrgEventSink). Nil omits the `orgbus` key entirely, which is what a test that only cares
+	// about JWKS gets; cmd/cadre-api always wires it, so on a real deployment the key is always
+	// present.
+	//
+	// **`disabled` degrades the report**, which is deliberately not how `disabled` reads for
+	// Postgres. A deployment with no database is a deployment that mounts no database-backed
+	// routes, and says so by 404ing them. A deployment with no carrier still mounts and answers
+	// every org route -- and silently drops the decisions they make, so a daemon keeps a revoked
+	// role until it reconnects. There is no configuration in which that is the intended behaviour,
+	// so it is reported as what it is.
+	OrgBus func() OrgBusHealth
+
+	// OrgBusReachable is the carrier's own round trip -- a Redis PING. Nil skips it.
+	//
+	// It exists because OrgBus alone cannot see an outage on an **idle** deployment, which an
+	// independent review found: `Failing` is set by a publish that did not land, so a service that
+	// has published nothing since Redis died reports `up` indefinitely, and the first membership
+	// change in that window is dropped by a process whose health said it was fine. The probe is
+	// bounded and shares the reporter's cache, so it costs at most one PING per cache interval
+	// however hard the route is hammered.
+	//
+	// Reported through the same `orgbus` key rather than a `redis` one of its own: what an operator
+	// needs to know is whether decisions can cross, and splitting reachability from delivery into
+	// two keys would let a body say `redis: up, orgbus: up` while meaning neither on its own.
+	OrgBusReachable Probe
 
 	// ProbeTimeout bounds each probe. Zero takes DefaultProbeTimeout.
 	ProbeTimeout time.Duration
@@ -129,7 +170,7 @@ func (r *healthReporter) lastKnown() HealthReport {
 	if r.cached != nil {
 		return *r.cached
 	}
-	return r.buildReport(StatusDown)
+	return r.buildReport(StatusDown, r.orgBus())
 }
 
 // runProbes runs every configured probe under its own timeout.
@@ -138,18 +179,48 @@ func (r *healthReporter) lastKnown() HealthReport {
 // disconnects mid-probe should not cancel a round trip whose result is about to be cached for
 // every other caller. The timeout is what bounds it.
 func (r *healthReporter) runProbes(_ context.Context) HealthReport {
-	return r.buildReport(r.probe(r.probes.Postgres))
+	return r.buildReport(r.probe(r.probes.Postgres), r.orgBus())
 }
 
-func (r *healthReporter) buildReport(postgres DependencyStatus) HealthReport {
+// orgBus reduces the carrier's state to one of the three dependency words, or to "" when nothing
+// reports it -- which omits the key.
+//
+// No staleness clock, unlike the relay's `outbox` and `visibility`: there is nothing periodic to be
+// late for, since an idle deployment publishes no org decisions for days and that is healthy. What
+// is observable is whether a carrier exists and whether the last thing handed to it landed.
+func (r *healthReporter) orgBus() DependencyStatus {
+	if r.probes.OrgBus == nil {
+		return ""
+	}
+	health := r.probes.OrgBus()
+	switch {
+	case !health.Configured:
+		return StatusDisabled
+	case health.Failing:
+		return StatusDown
+	case r.probes.OrgBusReachable != nil && r.probe(r.probes.OrgBusReachable) != StatusUp:
+		// Configured, nothing has failed to publish because nothing has been published, and the
+		// carrier is unreachable. Without this the answer would be `up`. See OrgBusReachable.
+		return StatusDown
+	default:
+		return StatusUp
+	}
+}
+
+func (r *healthReporter) buildReport(postgres, orgBus DependencyStatus) HealthReport {
+	checks := map[string]DependencyStatus{"postgres": postgres}
 	status := "ok"
 	if postgres == StatusDown {
 		status = "degraded"
 	}
-	return HealthReport{
-		Status: status,
-		Checks: map[string]DependencyStatus{"postgres": postgres},
+	if orgBus != "" {
+		checks["orgbus"] = orgBus
+		// `disabled` degrades here where it would not for Postgres. See HealthProbes.OrgBus.
+		if orgBus != StatusUp {
+			status = "degraded"
+		}
 	}
+	return HealthReport{Status: status, Checks: checks}
 }
 
 // probe runs one check, bounded, and reduces it to one of three words.

@@ -99,18 +99,35 @@ type OrgRoutes struct {
 //
 // The relay answers it from `presence.listOnline()`, an in-process (or Redis-backed) view of who
 // holds a socket. `cadre-api` holds no sockets, so it cannot answer the question itself: after the
-// split, presence lives in the other binary. Rather than inventing a transport inside a route
-// port, the dependency is stated as one method that a deployment supplies -- and a nil one reports
-// everybody offline, which is the honest answer for a service with no view of connections.
+// split, presence lives in the other binary. The dependency is stated as one method that a
+// deployment supplies -- and a nil one reports everybody offline, which is the honest answer for a
+// service with no view of connections.
 //
-// **That is a behavioural gap, not a design.** Until it is wired, `GET /users` serves
-// `online: false` for users the relay would report online. It is called out here rather than
-// buried because a client that shows presence will look broken rather than degraded.
+// # What supplies it, and why this is *shared state* rather than a message
+//
+// `*relay.RedisCluster` satisfies this interface directly: the relay writes `online:<userId>` into
+// Redis while any node holds a socket for that user and deletes it on the last departure, and this
+// read is one pipelined EXISTS per user. Presence deliberately does **not** travel over the org
+// bus, unlike the three OrgEventSink decisions: "who is online" is a set, and a set rebuilt from
+// published transitions is one lost message away from a ghost that never leaves, because the fact
+// that would correct a missed `offline` is the *absence* of a later fact. See
+// internal/relay/redisbus.go's OnlineUsers for the full argument and for what the answer is allowed
+// to be wrong about.
+//
+// A deployment with no Redis therefore still reports everybody offline. That is a real degradation
+// and `/health` says so through `checks.orgbus`, rather than leaving a client to look broken.
 type OnlineUsers interface {
-	// OnlineUsers reports the set of user ids currently connected. An error is not fatal to the
-	// route: the directory is served with everyone offline, since a presence outage must not take
-	// out the member picker.
-	OnlineUsers(ctx context.Context) (map[string]bool, error)
+	// OnlineUsers reports which of these users are currently connected.
+	//
+	// The ids are an argument rather than the method returning the whole online set, and that is
+	// what makes a Redis-backed implementation possible: enumerating the online set would mean a
+	// SCAN over a shared key space, which internal/relay never issues. The caller passes the
+	// directory it is about to serve, which is already scoped by ListUsersVisibleTo.
+	//
+	// An error is not fatal to the route: the directory is served with everyone offline, since a
+	// presence outage must not take out the member picker. It must still be *reported* rather than
+	// answered as an empty map, so the caller can tell "nobody is online" from "I could not ask".
+	OnlineUsers(ctx context.Context, userIDs []string) (map[string]bool, error)
 }
 
 // OrgEventSink receives the decisions that leave a request (matrix class 14 -- "derived and
@@ -655,7 +672,13 @@ func (h *orgHandlers) listUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	online := map[string]bool{}
 	if h.routes.Presence != nil {
-		if reported, err := h.routes.Presence.OnlineUsers(r.Context()); err == nil {
+		// Asked about exactly the directory being served. See OnlineUsers for why the ids are an
+		// argument rather than the whole online set being returned.
+		visible := make([]string, 0, len(users))
+		for _, user := range users {
+			visible = append(visible, user.ID)
+		}
+		if reported, err := h.routes.Presence.OnlineUsers(r.Context(), visible); err == nil {
 			online = reported
 		}
 		// A presence failure is swallowed on purpose: the directory is the input to the member

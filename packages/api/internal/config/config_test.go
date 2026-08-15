@@ -903,3 +903,126 @@ func TestLoadRefusesAnUnusableTrustProxy(t *testing.T) {
 		})
 	}
 }
+
+// --- object storage, read here so `PUT /workspaces/{id}/archive-settings` can answer ---------------
+
+// TestArchiveIsUnconfiguredByDefault pins the 409 path: a workspace with archiving on and no
+// storage behind it accepts sessions it cannot store, so enabling it is refused rather than
+// accepted-and-broken.
+func TestArchiveIsUnconfiguredByDefault(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ArchiveConfigured {
+		t.Error("a deployment with no S3 variables reports archive storage configured")
+	}
+}
+
+// TestArchiveIsConfiguredFromTheSameVariablesTheRelayReads is item 3's whole design: object storage
+// is *deployment configuration*, not state, so both binaries read it and nothing has to be
+// exchanged at runtime. The variable names are the relay's, unprefixed, on purpose -- two names for
+// one bucket is how the two binaries come to disagree about whether one exists.
+func TestArchiveIsConfiguredFromTheSameVariablesTheRelayReads(t *testing.T) {
+	env := minimalEnv()
+	env[EnvS3AccessKey] = "key"
+	env[EnvS3Secret] = "secret"
+	env[EnvS3Bucket] = "cadre-archives"
+
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.ArchiveConfigured {
+		t.Error("all three S3 variables are set and the archive still reads as unconfigured")
+	}
+}
+
+// TestPartlyConfiguredArchiveStorageIsRefused copies the relay's rule rather than re-deriving it:
+// `config.ts` learned the hard way that skipping storage whenever any part is missing turns a
+// one-line typo into archiving being silently off, and an archive that never grows looks exactly
+// like an idle session.
+//
+// Refusing here rather than reporting `false` matters for a second reason on this side: the relay
+// would fail to start on the same environment, so a `cadre-api` that came up regardless would
+// answer 200 to a request to enable archiving in a deployment whose relay is down.
+func TestPartlyConfiguredArchiveStorageIsRefused(t *testing.T) {
+	env := minimalEnv()
+	env[EnvS3AccessKey] = "key"
+	env[EnvS3Bucket] = "cadre-archives"
+
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("archive storage missing its secret was accepted")
+	}
+	if !strings.Contains(err.Error(), EnvS3Secret) {
+		t.Errorf("the error does not name the missing variable: %v", err)
+	}
+}
+
+// --- the org-event carrier -------------------------------------------------------------------------
+
+// TestTheOrgBusIsUnconfiguredByDefault: Redis is optional in development and the process must still
+// start. What must not happen is silence, and that is `/health`'s job -- see internal/server's
+// checks.orgbus.
+func TestTheOrgBusIsUnconfiguredByDefault(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RedisURL != "" {
+		t.Errorf("redis url %q, want empty", cfg.RedisURL)
+	}
+}
+
+// TestTheOrgBusReadsTheRelaysRedisVariables pins the shared names. One Redis, one prefix, one
+// variable pair: the two binaries have to meet on the same channel, and separate names for each
+// binary is precisely how a deployment ends up with a publisher nobody is subscribed to.
+func TestTheOrgBusReadsTheRelaysRedisVariables(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRedisURL] = "redis://127.0.0.1:6379/2"
+	env[EnvRedisPrefix] = "cadre:go-relay:"
+
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RedisURL != "redis://127.0.0.1:6379/2" {
+		t.Errorf("redis url %q", cfg.RedisURL)
+	}
+	if cfg.RedisPrefix != "cadre:go-relay:" {
+		t.Errorf("redis prefix %q", cfg.RedisPrefix)
+	}
+}
+
+// TestAnUnusableRedisURLIsRefusedAtLoad, rather than at the first publish. The failure a bad DSN
+// produces at runtime is an org decision that reaches nobody, which is the exact silence this whole
+// change is about.
+func TestAnUnusableRedisURLIsRefusedAtLoad(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRedisURL] = "postgres://not-a-redis"
+
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("a non-redis DSN was accepted")
+	}
+	if !strings.Contains(err.Error(), EnvRedisURL) {
+		t.Errorf("the error does not name the variable: %v", err)
+	}
+}
+
+// TestTheRedisURLIsNeverQuotedIntoAnError: a Redis DSN carries a password, and internal/db has a
+// whole redaction layer because an error message ends up in a log, a ticket and a screenshot.
+func TestTheRedisURLIsNeverQuotedIntoAnError(t *testing.T) {
+	const secret = "redis://user:sup3rs3cr3t@127.0.0.1:6379"
+	env := minimalEnv()
+	env[EnvRedisURL] = "not-a-url-at-all://" + secret
+
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("a malformed DSN was accepted")
+	}
+	if strings.Contains(err.Error(), "sup3rs3cr3t") {
+		t.Errorf("the error quotes the DSN's password: %v", err)
+	}
+}

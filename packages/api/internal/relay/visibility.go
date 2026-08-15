@@ -286,7 +286,42 @@ func (w *VisibilityWatcher) Sweep(ctx context.Context) VisibilitySweep {
 	return sweep
 }
 
-// sweepUser reconciles one user's connections, one layer at a time.
+// sweepUser reconciles one user's connections. The re-derivation itself is Server.resyncVisibility;
+// what stays here is the watcher's own diagnostics.
+func (w *VisibilityWatcher) sweepUser(ctx context.Context, userID string, conns []*Conn) (left, joined int, failed error) {
+	left, joined, failed = w.server.resyncVisibility(ctx, userID, conns)
+	if failed != nil {
+		w.log.Debug("relay: a visibility layer could not be re-derived",
+			"user", userID, "error", failed)
+	}
+	return left, joined, failed
+}
+
+// resyncVisibility re-derives one user's visibility rooms and applies the difference to the
+// connections given, one layer at a time.
+//
+// # Two callers, one derivation
+//
+// The sweep calls it on a timer for every connected user, and orgbus.go calls it for one user the
+// moment `cadre-api` says their membership moved. They must not be two implementations: the whole
+// point of §7's design is that the message and the ticker converge on the *same* answer, so that a
+// lost message is late rather than different. It lives on the Server rather than on the watcher
+// because the message path has no watcher -- a relay whose ticker was somehow not running would
+// otherwise silently lose the fast path as well.
+//
+// # Serialised per user, and that is a correctness requirement rather than tidiness
+//
+// Two callers means the read and the apply can interleave for one user, and an independent review
+// found what that costs: the sweep reads `{ws-1}`, the org worker reads `{}` for the same user and
+// *leaves* the room, and the sweep -- still holding its older answer -- then *rejoins* it. The
+// membership the message had just revoked is restored, and stays restored until the next tick. That
+// is a privilege regression introduced by adding the fast path, so the lock spans the store reads
+// as well as the room changes: whichever caller wins reads and applies a single consistent answer.
+//
+// Striped by user rather than one mutex, for the reason announceStripes is: two different users'
+// re-derivations never wait for each other, and only the operations that would have raced do. The
+// sweep is serial anyway (Sweep holds sweepMu against itself), so the contention this adds is one
+// user's ticker pass against one user's message -- exactly the pair that must not interleave.
 //
 // # The asymmetry, and where it is spent
 //
@@ -304,16 +339,17 @@ func (w *VisibilityWatcher) Sweep(ctx context.Context) VisibilitySweep {
 // A read that *succeeds* and returns nothing removes every room of that prefix, which is the
 // fail-closed direction and is correct: an empty result is the answer for a user who belongs to
 // nothing.
-func (w *VisibilityWatcher) sweepUser(ctx context.Context, userID string, conns []*Conn) (left, joined int, failed error) {
+func (s *Server) resyncVisibility(ctx context.Context, userID string, conns []*Conn) (left, joined int, failed error) {
+	stripe := &s.visibilityStripes[stripeOf(userID)]
+	stripe.Lock()
+	defer stripe.Unlock()
 	for _, layer := range visibilityLayers {
 		layerCtx, cancel := context.WithTimeout(ctx, visibilityUserBudget)
-		ids, err := layer.list(layerCtx, w.server.store, userID)
+		ids, err := layer.list(layerCtx, s.store, userID)
 		cancel()
 		if err != nil {
-			// Fail open on this layer alone. See the file header for why an unreachable database
-			// must not be read as a revocation.
-			w.log.Debug("relay: a visibility layer could not be re-derived",
-				"user", userID, "prefix", layer.prefix, "error", err)
+			// Fail open on this layer alone. See visibility.go's file header for why an unreachable
+			// database must not be read as a revocation.
 			failed = err
 			continue
 		}
@@ -322,7 +358,7 @@ func (w *VisibilityWatcher) sweepUser(ctx context.Context, userID string, conns 
 			desired[layer.room(id)] = struct{}{}
 		}
 		for _, conn := range conns {
-			connLeft, connJoined := w.server.hub.resyncRooms(conn, layer.prefix, desired)
+			connLeft, connJoined := s.hub.resyncRooms(conn, layer.prefix, desired)
 			left += connLeft
 			joined += connJoined
 		}

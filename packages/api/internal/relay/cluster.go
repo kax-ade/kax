@@ -32,6 +32,18 @@ import (
 //	  visibility       | **not crossed**                  | every node runs its own durable sweep
 //	  the writer fence | **not crossed**                  | every node re-reads Postgres (fenceguard.go)
 //
+// One line was added later and it is the exception the rule below has to survive:
+//
+//	  org decisions    | best-effort, over Redis pub/sub  | the visibility sweep re-derives the same
+//	                   | (from cadre-api, orgbus.go)      | answer from Postgres on a timer
+//
+// It crosses the *process* boundary rather than the node boundary, and it carries something that
+// does gate delivery -- a workspace membership -- so it looks at first like exactly what the rule
+// forbids. It is admitted because the second column is not a hope: the sweep is a durable,
+// node-local loop over the authoritative table, so a lost message costs latency and nothing else.
+// The test for whether a future addition may join that line is the same one: name the loop that
+// would have reached the same state without the message, or use a different carrier.
+//
 // # Why pub/sub is right for fan-out and was rejected for revocation
 //
 // Earlier in this migration, Redis pub/sub was **deliberately refused** as the transport for

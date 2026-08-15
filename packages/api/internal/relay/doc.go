@@ -102,11 +102,22 @@
 // that is the point to revisit it, and the split then costs a `go.mod` plus whatever
 // arrangement `internal/auth` needs at that time.
 //
-// The Redis client has since arrived (redisbus.go), and the answer was still (3). Go links what is
-// imported: `cmd/cadre-api` imports nothing from this package, so its binary contains no Redis code
-// whatever `go.mod` says. What the shared module actually costs `cadre-api` is one line of
-// dependency graph and one checksum -- a supply-chain surface, not a runtime one -- against a
-// refactor of a shipped service to relocate `internal/auth`. The trade has not moved. It would move
-// if `cadre-api` acquired a *conflicting* version constraint, which is the condition to watch for
-// rather than the dependency count.
+// The Redis client has since arrived (redisbus.go), and the answer was still (3): Go links what is
+// imported, and at the time `cmd/cadre-api` imported nothing from this package, so its binary
+// contained no Redis code whatever `go.mod` said.
+//
+// **That is no longer true, and the change strengthens (3) rather than weakening it.** orgbus.go
+// gave `cadre-api` a reason to import this package: the org plane's wire format and its publisher
+// live here, because the format has to be *one* definition or the two binaries can disagree about
+// what a `share` means. So `cadre-api` now links the Redis client, and the honest reading is that
+// the two services no longer link "nothing in common but internal/auth and internal/db" -- they
+// share this package's org-bus surface as well.
+//
+// Splitting the module would now be actively harmful rather than merely expensive: it would put the
+// wire format on one side of a module boundary and one of its two speakers on the other, which is
+// how two implementations of one protocol come to exist. What is still true is that `cadre-api`
+// links none of the *connection plane* -- no hub, no conn, no archive, no S3 SDK -- because it
+// imports the org types, the publisher, `NewRedis` and nothing else. The condition to watch for is
+// unchanged and is not the dependency count: it is `cadre-api` acquiring a *conflicting* version
+// constraint.
 package relay
