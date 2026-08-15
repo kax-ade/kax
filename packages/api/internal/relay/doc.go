@@ -1,6 +1,7 @@
-// Package relay is the Go relay's first vertical slice: the `/relay/v1` raw-WebSocket
-// ingress, the room authorization lattice behind it, and frame/signal forwarding between
-// clients and machine uplinks (go-services-migration architecture §9).
+// Package relay is the Go relay: the `/relay/v1` raw-WebSocket ingress, the room authorization
+// lattice behind it, frame/signal forwarding between clients and machine uplinks, and the registry
+// a machine's uplink populates -- sessions, machine and user liveness, presence, and F1's writer
+// fence (go-services-migration architecture §9).
 //
 // # What this is a port of
 //
@@ -14,40 +15,48 @@
 //
 // # Deliberately not built
 //
-// This is one slice, not a second relay. A caller that asks for anything below gets the stated
-// answer, and every one of these is a *fail-closed* answer rather than a silent success:
+// This is not the whole of the TypeScript relay. A caller that asks for anything below gets the
+// stated answer, and every one of these is a *fail-closed* answer rather than a silent success:
 //
-//   - **Registry events and presence.** `registry`, `presence`, `viewer.left`, `key.grant`,
-//     `share`, `session.fork`, `session.rotate-key` and `org` are never emitted. They need the
-//     store's write side and the projection bus of §5, neither of which exists yet. A client
-//     that connects here sees no registry snapshot deltas at all; it must take one over REST.
-//   - **`uplink` messages.** A machine may send them and they are dropped, because every one
-//     of them is a *write* (`upsertSession`, `claimMachineFence`, `upsertKeyGrant`,
-//     `setLocalViewers`) against tables this service reads read-only per §10.1. The uplink is
-//     still fully usable as a *forwarding* peer: it joins `uplink:<machineId>` and exchanges
-//     frames and signals.
-//   - **The writer fence.** `uplink.hello`'s lease claim is part of the dropped set above, so
-//     two uplinks for one machine id are both served here. The TypeScript relay remains the
-//     only fence arbitrator.
-//   - **Cross-node fan-out.** Rooms live in this process's memory, exactly as the TypeScript
-//     raw ingress's do (protocol doc §8). One node, or a pinned client and machine. This is also
-//     the bound on revocation.go's sweep: it drops the sockets *this* process holds, and another
-//     node drops its own by running its own watcher.
-//   - **The REST surface.** None of it. This binary serves one path.
+//   - **`uplink.key.grant`.** Recognised and **refused with a warning**, not ignored.
+//     `upsertKeyGrant` writes `public."KeyGrant"`, which is not in the registry half §10.1 leaves
+//     with the relay, so accepting it here would be a second writer on a table this service does
+//     not own -- and a grant that looked accepted and was not leaves a grantee unable to decrypt
+//     an archive with nothing anywhere to say why.
+//   - **The archive control plane, and every REST route.** This binary serves `/relay/v1` and
+//     `/health`. Nothing else.
+//   - **The REST-side bridges.** `share`, `session.fork`, `session.rotate-key` and `org` are
+//     never emitted, because the routes that emit them are not served here. One consequence is
+//     worth naming rather than leaving to be discovered: a user's *visibility* rooms are read once
+//     at the handshake and never re-derived, since the only signal `live-core.ts` re-derives them
+//     from is an `org` event. A workspace membership that changes while a socket is open takes
+//     effect on that socket's next reconnect. (Token revocation is unaffected -- §4.3 drops the
+//     socket outright.)
+//   - **Redis-backed presence and cross-node fan-out.** Rooms, presence and the machine-liveness
+//     map all live in this process's memory, exactly as the TypeScript raw ingress's rooms do
+//     (protocol doc §8). One node, or a pinned client and machine. presence.go states the three
+//     specific things that costs. This is also the bound on revocation.go's sweep: it drops the
+//     sockets *this* process holds, and another node drops its own by running its own watcher.
+//   - **`Machine.lastSeenAt`.** Read, never written: `touchMachine` is not ported. See
+//     RegistryStore for why -- that column lives on the identity table, and this service's write
+//     path deliberately does not reach it.
 //   - **Backpressure beyond a bounded per-connection queue.** See Conn.
 //
-// §4.3's revocation is **not** on that list any more: revocation.go drops the live sockets a
-// bump invalidated, and the token half is auth.LifecycleFloor read straight from
-// `authorization_epoch`. See revocation.go for why this relay reads the floor rather than
-// accumulating it from the outbox the way `packages/relay/src/lifecycle-outbox.ts` must.
+// Two things that *were* on this list are no longer. §4.3's revocation went first: revocation.go
+// drops the live sockets a bump invalidated, and the token half is auth.LifecycleFloor read
+// straight from `authorization_epoch`. The registry followed: `uplink.hello` (including F1's fence
+// claim), `uplink.session.upsert`, `uplink.session.removed` and `uplink.presence` are all served,
+// and the events they produce -- `registry.*`, `presence`, `viewer.left`, `fenced` -- are addressed
+// to the rooms that may see their subject (registry_rooms.go).
 //
-// # Read-only, and why the whole slice is
+// # Read-only where it must be, read-write where it owns the table
 //
 // §10.1's ownership transfer is "deploy read-only -> verify equivalence -> transfer the writer
-// generation". The relay holds the writer generation for every table this package touches, so a
-// write from here would be a second writer on a table group that has one. PostgresStore is
-// therefore SELECT-only and is constructed over the read-only pool, following internal/identity
-// -- see that package for the two independent layers that enforce it.
+// generation", and the transfer sends **identity** to `cadre-api` while the **registry** stays with
+// the relay. So this service holds two database handles with different privileges: PostgresStore
+// reads identity and the lattice through a handle with no write method at all, and
+// PostgresRegistryStore writes `public."Session"` and `public."MachineFence"` through a separate
+// one. dbhandles.go is the whole argument, including what the split does *not* enforce.
 //
 // # Why this lives in the `cadre-api` module rather than its own
 //
