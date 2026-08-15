@@ -212,7 +212,8 @@ var (
 
 // --- request bodies -------------------------------------------------------------------------
 //
-// Transcribed from packages/protocol/src/relay.ts.
+// Transcribed from packages/protocol/src/relay.ts. Each type is read by its own decoder rather
+// than by its `json:` tags, which are descriptive only -- see requestbody.go.
 
 type registerRequest struct {
 	Email       string `json:"email"`
@@ -223,6 +224,16 @@ type registerRequest struct {
 // valid is `RegisterRequest`: `z.string().email()`, `z.string().min(8)`, `z.string().min(1)`.
 func (r registerRequest) valid() bool {
 	return validEmail(r.Email) && jsLength(r.Password) >= 8 && r.DisplayName != ""
+}
+
+func decodeRegisterRequest(raw []byte) (registerRequest, error) {
+	return decodeObject(raw, func(r reader) registerRequest {
+		return registerRequest{
+			Email:       r.str("email"),
+			Password:    r.str("password"),
+			DisplayName: r.str("displayName"),
+		}
+	})
 }
 
 // jsLength is JavaScript's `String.prototype.length`: **UTF-16 code units**, not bytes and not
@@ -260,6 +271,15 @@ func (r loginRequest) valid() bool {
 	return validEmail(r.Email) && r.Password != ""
 }
 
+func decodeLoginRequest(raw []byte) (loginRequest, error) {
+	return decodeObject(raw, func(r reader) loginRequest {
+		return loginRequest{
+			Email:    r.str("email"),
+			Password: r.str("password"),
+		}
+	})
+}
+
 type refreshTokenRequest struct {
 	RefreshToken string `json:"refreshToken"`
 }
@@ -267,12 +287,24 @@ type refreshTokenRequest struct {
 // valid is `RefreshRequest` and `LogoutRequest`, which are the same schema.
 func (r refreshTokenRequest) valid() bool { return r.RefreshToken != "" }
 
+func decodeRefreshTokenRequest(raw []byte) (refreshTokenRequest, error) {
+	return decodeObject(raw, func(r reader) refreshTokenRequest {
+		return refreshTokenRequest{RefreshToken: r.str("refreshToken")}
+	})
+}
+
 type devicePollRequest struct {
 	DeviceCode string `json:"deviceCode"`
 }
 
 // valid is `DeviceAuthPollRequest`: `z.object({ deviceCode: z.string().min(1) })`.
 func (r devicePollRequest) valid() bool { return r.DeviceCode != "" }
+
+func decodeDevicePollRequest(raw []byte) (devicePollRequest, error) {
+	return decodeObject(raw, func(r reader) devicePollRequest {
+		return devicePollRequest{DeviceCode: r.str("deviceCode")}
+	})
+}
 
 type deviceRegisterRequest struct {
 	PublicKey string `json:"publicKey"`
@@ -290,6 +322,16 @@ func (r deviceRegisterRequest) valid() bool {
 		return false
 	}
 	return r.PublicKey != "" && r.Name != ""
+}
+
+func decodeDeviceRegisterRequest(raw []byte) (deviceRegisterRequest, error) {
+	return decodeObject(raw, func(r reader) deviceRegisterRequest {
+		return deviceRegisterRequest{
+			PublicKey: r.str("publicKey"),
+			Kind:      r.str("kind"),
+			Name:      r.str("name"),
+		}
+	})
 }
 
 // zodEmail is zod 3's `z.string().email()`, transcribed rather than approximated.
@@ -376,7 +418,7 @@ type registerResponse struct {
 // commits between the read and the insert. The relay has that race and answers 500 for the
 // loser; accounts.CreateUser maps the unique violation onto ErrEmailTaken so both answer 409.
 func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[registerRequest](r)
+	body, parseErr := decodeBody(r, decodeRegisterRequest)
 	verifying := h.routes.RequireEmailVerification
 
 	var userID string
@@ -527,7 +569,7 @@ type loginResponse struct {
 // account that does not exist -- i.e. paying for the enumeration defence with the amplification
 // the concurrency bound exists to prevent. Recorded, not closed.
 func (h *accountWriteHandlers) login(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[loginRequest](r)
+	body, parseErr := decodeBody(r, decodeLoginRequest)
 
 	var response loginResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
@@ -607,7 +649,7 @@ type refreshResponse struct {
 // The device binding is carried across (`existing.deviceId`), matching the relay: a rotated
 // token stays bound to the device the original was issued for.
 func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[refreshTokenRequest](r)
+	body, parseErr := decodeBody(r, decodeRefreshTokenRequest)
 
 	var response refreshResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
@@ -668,7 +710,7 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 // whether a token string is live. That is the opposite of refresh, where the same return value
 // is the whole authorization -- the difference is that logout grants nothing.
 func (h *accountWriteHandlers) logout(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[refreshTokenRequest](r)
+	body, parseErr := decodeBody(r, decodeRefreshTokenRequest)
 
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
 		if parseErr != nil || !body.valid() {
@@ -755,7 +797,7 @@ type devicePollResponse struct {
 // rather than being spent by the first attempt, so a client retries into the same error until
 // the TTL ends it. The alternative is destroying grants on transient faults, which is worse.
 func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[devicePollRequest](r)
+	body, parseErr := decodeBody(r, decodeDevicePollRequest)
 
 	var response devicePollResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
@@ -924,7 +966,7 @@ func (h *accountWriteHandlers) enrolPolledDevice(ctx context.Context, session *a
 // live-device collision already produces.
 func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
-	body, parseErr := decodeBody[deviceRegisterRequest](r)
+	body, parseErr := decodeBody(r, decodeDeviceRegisterRequest)
 
 	var response deviceInfoResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {

@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"errors"
 	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/jsonx"
 )
 
 // The wire constants of `docs/relay-ws-protocol.md`. Each is the document's number, not a
@@ -128,16 +130,9 @@ func DecodeEnvelope(raw []byte) (Envelope, error) {
 // Decoding straight into a `string` cannot: `encoding/json` treats a JSON `null` as a no-op on
 // a non-pointer destination and returns no error, so `{"id":null}` would arrive as `""` -- a
 // message this relay processes and the TypeScript one drops, since `typeof null !== "string"`.
-// A `*string` distinguishes them: nil means the member was null.
+// jsonx.StringValue distinguishes them; see jsonmembers.go for why the rule lives there.
 func stringMember(raw json.RawMessage) (string, bool) {
-	if len(raw) == 0 {
-		return "", false
-	}
-	var value *string
-	if err := json.Unmarshal(raw, &value); err != nil || value == nil {
-		return "", false
-	}
-	return *value, true
+	return jsonx.StringValue(raw)
 }
 
 // utf16Length counts a string the way JavaScript's `String.length` does: one per code unit, so
