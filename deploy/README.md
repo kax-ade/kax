@@ -300,6 +300,93 @@ deployment above; an explicit `WEB_ROOT` is a statement that the bundle is at th
 so if it is not a directory the relay refuses to start rather than 404ing the pages you
 just told it where to find.
 
+## The `cadre-api` reader role
+
+`cadre-api` reads the relay's identity and recovery tables and **never writes them** — the
+relay holds the writer generation for those table groups, and will until the cutover in
+§10.1 of the services-migration architecture. Two layers already enforce that inside the
+Go service, and neither is a real boundary: its repositories have no write path (a code
+property, protected by review) and its read pool sets `default_transaction_read_only=on` (a
+*session* setting, which the session itself can turn off with one statement).
+
+The boundary is a Postgres role granted `SELECT` and nothing else.
+
+### Applying it
+
+```sh
+# As a superuser, or as the owner of the relay's tables with CREATEROLE.
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/sql/cadre-api-reader-role.sql
+```
+
+That creates `cadre_api_reader`, a **NOLOGIN group role** holding the privileges. It holds no
+password, because the file is committed. Create the login account yourself and grant it
+membership:
+
+```sh
+psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+CREATE ROLE cadre_api_svc LOGIN PASSWORD 'put-a-generated-password-here';
+GRANT cadre_api_reader TO cadre_api_svc;
+GRANT CONNECT ON DATABASE cadre TO cadre_api_svc;
+SQL
+```
+
+Two things to get right, both of which silently defeat the whole exercise:
+
+- **The login role must not be a superuser, and must not own the relay's tables.** A
+  superuser bypasses every privilege check, and an owner can always grant itself more. The
+  role would look correct in `information_schema` and refuse nothing.
+- **`INHERIT` must be left on** (it is the default), or the login role holds the membership
+  without the privileges and every read fails.
+
+Verify:
+
+```sh
+psql "$DATABASE_URL" -c "SELECT table_schema, table_name, privilege_type
+                           FROM information_schema.table_privileges
+                          WHERE grantee = 'cadre_api_reader'
+                          ORDER BY 1, 2;"
+```
+
+Every row must read `SELECT`. Anything else means something granted more than the script does.
+
+### Re-run it after a reset
+
+**A table's privileges are stored on the table, so dropping it takes its grants with it.**
+`prisma migrate reset` drops and recreates the relay's tables, which silently leaves
+`cadre_api_reader` holding nothing. Re-run the script:
+
+- after `prisma migrate reset` or a restore from a pre-role backup;
+- after a relay migration adds a table `cadre-api` must read (add it to the script first);
+- after changing `CADRE_API_DB_SCHEMA`.
+
+The script is idempotent and converges rather than accumulating, so re-running it is always
+safe. `packages/api/internal/db/reader_role_test.go` exercises all of this against a
+throwaway database, including the reset case.
+
+### Why this is not a `cadre-api` migration
+
+It would be tidier in `packages/api/migrations/`, and it would be wrong there. Those run on
+**every boot**, so a `GRANT` on a relay table would fail on any database where Prisma has not
+run yet — `cadre-api` refusing to start because of another service's table. They would also
+put `CREATE ROLE` on the runtime credential's path. And a migration runs *once*: after a
+Prisma reset, goose would consider it applied and never restore the grants.
+
+Note this is a different hazard from the standing rule that `api` DDL must not reference
+`public` (a Prisma reset cascade-drops cross-schema references). A `GRANT` creates no object
+in `api` at all — it is an ACL entry on the relay's own table — so there is nothing for a
+reset to cascade into. The failure mode inverts, too: a cascade-dropped foreign key leaves
+the guarantee silently gone, while a dropped grant produces `permission denied for table
+User` on the very next query.
+
+### Not yet wired by default
+
+`cadre-api` currently opens both its pools from one `DATABASE_URL`, and its **writer** pool
+needs full rights on the `api` schema — so pointing that variable at the reader role would
+break migrations. Using the role today means running `cadre-api` with a DSN whose account is
+a member of it *and* separately provisioning the `api` schema, or waiting for the separate
+reader DSN that the write cutover needs anyway. The role, its grants and its tests exist now
+so that the boundary is ready before the data is.
+
 ## Health
 
 `GET /health` is unauthenticated — a container healthcheck has no token to present — and
