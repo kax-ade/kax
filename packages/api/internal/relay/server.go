@@ -24,11 +24,19 @@ type Verifier interface {
 	Verify(ctx context.Context, token string) (auth.Principal, error)
 }
 
-// Config is what a Server needs. Every field is required except Logger.
+// Config is what a Server needs. Every field is required except Logger and Presence.
 type Config struct {
-	Store    Store
+	Store Store
+	// Registry is the write side (§10.1's registry half: `Session` and `MachineFence`). Required:
+	// a relay with no registry store would accept an `uplink.hello` and silently forget it, which
+	// is the failure this whole slice exists to remove.
+	Registry RegistryStore
 	Verifier Verifier
 	Logger   *slog.Logger
+	// Presence defaults to a fresh in-process tracker. Injectable so a test can inspect one; there
+	// is deliberately no interface here, because there is one implementation and the Redis-backed
+	// alternative is out of scope -- see presence.go for what that costs.
+	Presence *PresenceTracker
 	// HandshakeTimeout defaults to the protocol's HandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// MaxMessageBytes defaults to the protocol's MaxMessageBytes.
@@ -38,6 +46,9 @@ type Config struct {
 // Server is the `/relay/v1` ingress. Safe for concurrent use.
 type Server struct {
 	store            Store
+	registry         RegistryStore
+	presence         *PresenceTracker
+	machines         *machineRegistry
 	verifier         Verifier
 	log              *slog.Logger
 	hub              *Hub
@@ -54,6 +65,8 @@ func NewServer(config Config) (*Server, error) {
 	switch {
 	case config.Store == nil:
 		return nil, errors.New("relay: a server needs a store")
+	case config.Registry == nil:
+		return nil, errors.New("relay: a server needs a registry store")
 	case config.Verifier == nil:
 		return nil, errors.New("relay: a server needs a token verifier")
 	}
@@ -69,8 +82,15 @@ func NewServer(config Config) (*Server, error) {
 	if limit <= 0 {
 		limit = MaxMessageBytes
 	}
+	presence := config.Presence
+	if presence == nil {
+		presence = NewPresenceTracker()
+	}
 	return &Server{
 		store:            config.Store,
+		registry:         config.Registry,
+		presence:         presence,
+		machines:         newMachineRegistry(),
 		verifier:         config.Verifier,
 		log:              logger,
 		hub:              NewHub(),
@@ -139,7 +159,7 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	})
 	defer timer.Stop()
 
-	principal, ok := s.handshake(ctx, conn, &settled)
+	principal, visibility, ok := s.handshake(ctx, conn, &settled)
 	timer.Stop()
 	if !ok {
 		return
@@ -149,9 +169,6 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	// The rooms a principal holds from the handshake. A user joins `user:<id>` so a machine
 	// can address a targeted frame at them; a machine joins `uplink:<id>` so a client's frame
 	// can reach it.
-	//
-	// A user's *visibility* rooms -- `ws:<id>` and `share:<id>` -- are not joined, because
-	// nothing in this slice emits a registry event to address to them. See the package doc.
 	//
 	// Named by principalRoom rather than concatenated here, because the revocation sweep has to
 	// address the *same* room from an outbox subject: two spellings of one fact is how a
@@ -166,6 +183,17 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 			return
 		}
 	}
+
+	state := s.attach(ctx, conn, visibility)
+	// Detached with the request's *values* but not its cancellation, and bounded. The HTTP server
+	// cancels `r.Context()` on shutdown, and a teardown that inherited that would skip its store
+	// reads exactly when a deploy is closing every uplink at once -- leaving every machine on this
+	// node reported online forever to every client that was watching.
+	defer func() {
+		teardownCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), teardownBudget)
+		defer cancel()
+		s.detach(teardownCtx, conn, state)
+	}()
 
 	for {
 		messageType, raw, err := conn.ws.Read(ctx)
@@ -186,8 +214,105 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 			// Ignored, not refused (§2). Only the *first* message has to be well formed.
 			continue
 		}
-		s.dispatch(ctx, conn, envelope)
+		s.dispatch(ctx, conn, state, envelope)
 	}
+}
+
+// connState is the per-connection bookkeeping the registry needs, and it needs no lock.
+//
+// Every field is read and written from exactly one goroutine: the connection's own read loop, and
+// its deferred teardown, which runs on that same goroutine. Nothing else reaches in -- a fenced
+// uplink is closed through Conn, not through its state. The *shared* structures a handler touches
+// (the hub, the presence tracker, the machine registry) each carry their own lock.
+type connState struct {
+	user    *userState
+	machine *machineState
+}
+
+type userState struct {
+	displayName string
+	visibility  Visibility
+	// joined is sessionId -> the machine that session runs on, for every session this connection
+	// holds. The machine id is remembered rather than re-read at teardown because the session row
+	// may already be gone by then -- a machine that removed a session and disconnected leaves a
+	// viewer whose `viewer.left` would otherwise have nowhere to go.
+	joined map[string]string
+}
+
+type machineState struct {
+	// presenceSessions are the sessions this uplink has reported local viewers for, so they can be
+	// cleared when it goes.
+	presenceSessions map[string]struct{}
+}
+
+func (m *machineState) trackPresence(sessionID string) { m.presenceSessions[sessionID] = struct{}{} }
+
+// attach joins the rooms a principal's *visibility* entitles it to and announces its arrival.
+func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) *connState {
+	if conn.principal.IsUser() {
+		userID := conn.principal.ID
+		// Derived in the handshake, joined synchronously here: from this line on, this connection
+		// is in exactly the rooms its workspace memberships and explicit shares entitle it to, and
+		// in no room that grants sight of anything else.
+		for _, room := range visibilityRooms(visibility) {
+			s.hub.join(conn, room)
+		}
+		state := &userState{displayName: userID, visibility: visibility, joined: map[string]string{}}
+		if name, err := s.store.FindUserDisplayName(ctx, userID); err == nil && name != "" {
+			state.displayName = name
+		}
+		if s.presence.AddOnline(userID) {
+			s.broadcast(userPresenceRooms(userID, visibility.WorkspaceIDs),
+				registryUserPresence{Type: "registry.user.online", UserID: userID})
+		}
+		return &connState{user: state}
+	}
+
+	machineID := conn.principal.ID
+	if s.machines.connect(machineID) {
+		// Announced before any `uplink.hello`, exactly as `connectMachine` does: a machine is
+		// online because its uplink is up, not because it has got around to describing itself. The
+		// hello announces it again with the advertisement attached.
+		s.announceMachineOnline(ctx, machineID)
+	}
+	return &connState{machine: &machineState{presenceSessions: map[string]struct{}{}}}
+}
+
+// detach is the teardown half of attach. Runs on the read loop's goroutine.
+func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
+	// Out of every room *first*, so this connection is not one of the recipients of the presence
+	// update its own departure produces. socket.io clears a socket's rooms before its `disconnect`
+	// handler runs, so this is the ordering the other implementation has. Idempotent, which is why
+	// the read loop's own deferred remove can still run after it.
+	s.hub.remove(conn)
+
+	if state.user != nil {
+		userID := conn.principal.ID
+		for sessionID, machineID := range state.user.joined {
+			s.retireRelayViewer(sessionID, userID, machineID)
+		}
+		if s.presence.RemoveOnline(userID) {
+			// The connect-time workspace list, not a re-read. `live-core.ts` re-reads because its
+			// relay re-derives visibility mid-connection from REST org events; this one has no such
+			// bridge (see the package doc), so the set captured at connect is exactly what this
+			// relay believes and a second query could only disagree with the `online` it announced.
+			s.broadcast(userPresenceRooms(userID, state.user.visibility.WorkspaceIDs),
+				registryUserPresence{Type: "registry.user.offline", UserID: userID})
+		}
+		return
+	}
+
+	machineID := conn.principal.ID
+	if !s.machines.disconnect(machineID) {
+		return
+	}
+	for sessionID := range state.machine.presenceSessions {
+		s.presence.SetLocalViewers(sessionID, nil)
+		s.emitPresence(sessionID, machineID)
+	}
+	s.broadcastForMachine(ctx, machineID, registryMachineOffline{
+		Type: "registry.machine.offline", MachineID: machineID,
+	})
 }
 
 // handshake reads the first message and authenticates it (§3).
@@ -202,27 +327,38 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 // `ready` -- holds. The 64 KiB bound is unobservable here, and a client that exceeded it is
 // served rather than closed. Recorded in the findings note as a place the document specifies
 // an artifact of one implementation's event loop as if it were wire behaviour.
-func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool) (auth.Principal, bool) {
+// # Visibility is read here, in the handshake, and a failure refuses the connection
+//
+// The rooms a user socket joins have to be joined *synchronously* with its admission. Two store
+// reads after the connection is established would leave a window in which a registry event is lost
+// for good: the client's REST snapshot has already been taken, and the event that would have
+// updated it was addressed to a room nobody had joined yet.
+//
+// A read failure therefore refuses the connection, with the same 4401 every other handshake failure
+// gets. That is the right end of the trade: the client's reconnect loop recovers, whereas admitting
+// a connection with empty visibility would produce a permanently registry-blind connection that
+// looks exactly like an idle deployment.
+func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool) (auth.Principal, Visibility, bool) {
 	messageType, raw, err := conn.ws.Read(ctx)
 	if err != nil {
 		// The peer went away, or the handshake timer closed the socket under us. Either way
 		// the close code is already decided.
 		conn.closeWith(CloseProtocol, "no hello")
-		return auth.Principal{}, false
+		return auth.Principal{}, Visibility{}, false
 	}
 	if messageType != websocket.MessageText {
 		conn.closeWith(CloseProtocol, "binary frames are not supported")
-		return auth.Principal{}, false
+		return auth.Principal{}, Visibility{}, false
 	}
 	envelope, err := DecodeEnvelope(raw)
 	if err != nil || envelope.Type != "hello" {
 		conn.closeWith(CloseProtocol, "expected hello")
-		return auth.Principal{}, false
+		return auth.Principal{}, Visibility{}, false
 	}
 	hello, ok := DecodeHello(envelope.Data)
 	if !ok {
 		conn.closeWith(CloseUnauthorized, "unauthorized")
-		return auth.Principal{}, false
+		return auth.Principal{}, Visibility{}, false
 	}
 
 	principal, err := s.verifier.Verify(ctx, hello.Token)
@@ -231,28 +367,42 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 		// The reason goes to the log, where an operator can see it and a peer cannot.
 		s.log.Info("relay: handshake refused", "connection", conn.id, "error", err)
 		conn.closeWith(CloseUnauthorized, "unauthorized")
-		return auth.Principal{}, false
+		return auth.Principal{}, Visibility{}, false
 	}
 	if principal.Kind != tokens.KindUser && principal.Kind != tokens.KindMachine {
 		// Unreachable through auth.Verifier, which refuses any other kind. Kept because
 		// everything below branches on the kind, and "some third kind reaches a handler" is
 		// the failure this file must not have.
 		conn.closeWith(CloseUnauthorized, "unauthorized")
-		return auth.Principal{}, false
+		return auth.Principal{}, Visibility{}, false
+	}
+
+	// A machine principal has no registry visibility of its own: it hears about itself through
+	// `uplink:<id>`, and nothing addresses a `ws:` or `share:` room at it.
+	var visibility Visibility
+	if principal.Kind == tokens.KindUser {
+		visibility, err = readVisibility(ctx, s.store, principal.ID)
+		if err != nil {
+			s.log.Warn("relay: refusing a handshake whose visibility could not be read; a "+
+				"connection admitted without it would be registry-blind for its whole life",
+				"connection", conn.id, "principal", principal.ID, "error", err)
+			conn.closeWith(CloseUnauthorized, "unauthorized")
+			return auth.Principal{}, Visibility{}, false
+		}
 	}
 
 	// The deadline's other half. Claiming `settled` here means the timer can no longer fire;
 	// losing it means the timer already closed this connection, so `ready` must not be written
 	// and the caller must not treat the principal as admitted.
 	if !settled.CompareAndSwap(false, true) {
-		return auth.Principal{}, false
+		return auth.Principal{}, Visibility{}, false
 	}
 	conn.send(mustEncode(Envelope{
 		Type: "ready",
 		ID:   envelope.ID,
 		Data: readyData(principal),
 	}))
-	return principal, true
+	return principal, visibility, true
 }
 
 // dispatch routes one decoded envelope by `type` (§4).
@@ -260,7 +410,7 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 // An unknown type is ignored and never refused: the protocol grows additively (architecture
 // §2.2), and a client speaking a newer relay's vocabulary must not be disconnected for it. A
 // repeated `hello` lands here too -- identity is fixed at the handshake (§3).
-func (s *Server) dispatch(ctx context.Context, conn *Conn, envelope Envelope) {
+func (s *Server) dispatch(ctx context.Context, conn *Conn, state *connState, envelope Envelope) {
 	isUser := conn.principal.IsUser()
 	switch envelope.Type {
 	case "room":
@@ -271,7 +421,7 @@ func (s *Server) dispatch(ctx context.Context, conn *Conn, envelope Envelope) {
 			s.ackIfCorrelated(conn, envelope, false)
 			return
 		}
-		s.ackIfCorrelated(conn, envelope, s.onRoom(ctx, conn, envelope.Data))
+		s.ackIfCorrelated(conn, envelope, s.onRoom(ctx, conn, state.user, envelope.Data))
 	case "frame":
 		if isUser {
 			s.onUserFrame(conn, envelope.Data)
@@ -285,13 +435,12 @@ func (s *Server) dispatch(ctx context.Context, conn *Conn, envelope Envelope) {
 		}
 		s.onMachineSignal(conn, envelope.Data)
 	case "uplink":
-		// Out of scope for this slice and dropped in silence, because every uplink message is
-		// a *write* against tables §10.1 has this service reading read-only. See the package
-		// doc for the full list and for what a machine still gets: forwarding works.
-		if !isUser {
-			s.log.Debug("relay: dropping an uplink message; the registry write side is not in this slice",
-				"machine", conn.principal.ID)
+		// A user principal sending `uplink` is ignored, not refused: socket.io registers no
+		// `uplink` listener on a user socket, so the message reaches nothing there either.
+		if isUser {
+			return
 		}
+		s.onUplink(ctx, conn, state.machine, envelope.Data)
 	default:
 	}
 }
@@ -314,7 +463,7 @@ func (s *Server) ackIfCorrelated(conn *Conn, envelope Envelope, ok bool) {
 // Every denial is `false` and they are indistinguishable: a machine that does not exist and a
 // machine this user may not see produce the same answer, which is the uniform deny the
 // TypeScript relay gives and the reason a client cannot probe for machine ids here.
-func (s *Server) onRoom(ctx context.Context, conn *Conn, data []byte) bool {
+func (s *Server) onRoom(ctx context.Context, conn *Conn, state *userState, data []byte) bool {
 	request, err := DecodeRoomRequest(data)
 	if err != nil {
 		// Includes a `type` this relay does not serve. Fail closed: a room request naming a
@@ -327,6 +476,10 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, data []byte) bool {
 		// Always succeeds, and needs no authorization: leaving a room you are not in is a
 		// no-op, and leaving one you are in is your right.
 		s.hub.leave(conn, "session:"+request.SessionID)
+		if machineID, held := state.joined[request.SessionID]; held {
+			delete(state.joined, request.SessionID)
+			s.retireRelayViewer(request.SessionID, userID, machineID)
+		}
 		return true
 	}
 
@@ -370,9 +523,17 @@ func (s *Server) onRoom(ctx context.Context, conn *Conn, data []byte) bool {
 		return true
 	}
 	s.hub.join(conn, "session:"+request.SessionID)
-	// The TypeScript relay also registers a relay viewer and emits `presence` here. Presence
-	// is out of this slice (it needs the tracker's write side), so a client joining a session
-	// through this relay is authorized and forwarded to, and is not announced to the machine.
+
+	// Idempotent per (connection, session). AddRelayViewer counts, and the teardown decrements
+	// once per entry in `joined` -- a map -- so a retried join, which is the ordinary case for an
+	// attach retry loop, would otherwise inflate the count past what any departure could undo. The
+	// TypeScript relay ghosted the viewer forever when this guard was missing.
+	if _, already := state.joined[request.SessionID]; !already {
+		state.joined[request.SessionID] = machine.ID
+		s.presence.AddRelayViewer(request.SessionID, PresenceViewer{UserID: userID, Name: state.displayName})
+	}
+	// Emitted either way: a retried join still wants to be told who is watching.
+	s.emitPresence(request.SessionID, machine.ID)
 	return true
 }
 
@@ -506,3 +667,11 @@ func readyData(principal auth.Principal) []byte {
 	}
 	return payload
 }
+
+// teardownBudget bounds the store reads a disconnect makes.
+//
+// A disconnect's work -- announcing a machine offline, retiring viewers -- must finish or fail
+// quickly: it runs on the read loop's goroutine, and a teardown blocked on an unreachable database
+// is a goroutine and a set of room memberships that outlive the socket. Generous compared with a
+// primary-key read and short compared with any shutdown grace period.
+const teardownBudget = 5 * time.Second

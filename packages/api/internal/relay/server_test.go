@@ -87,7 +87,8 @@ func newHarnessWithFloor(t *testing.T, fixture Fixture, floor auth.EpochFloor, c
 		t.Fatalf("cannot build a verifier: %v", err)
 	}
 
-	config := Config{Store: NewFixtureStore(fixture), Verifier: verifier}
+	store := NewFixtureStore(fixture)
+	config := Config{Store: store, Registry: store.Registry(), Verifier: verifier}
 	if configure != nil {
 		configure(&config)
 	}
@@ -136,11 +137,30 @@ func (h *harness) tokenAt(t *testing.T, kind tokens.Kind, id string, aze int64) 
 // expect nothing" destroy the very connection the next assertion needs, which is exactly the
 // shape of `expectNothing`. So one goroutine owns the reads and everything else selects on
 // channels: a timeout then costs nothing.
+//
+// # Why registry traffic goes to a second channel
+//
+// Since the registry landed, a user socket receives `registry.user.online` the moment it is
+// admitted and a `presence` event on every `session.join` -- unsolicited messages interleaved with
+// the acks and frames these tests assert on. Routing them to their own channel keeps
+// `expectNothing` meaning what it says: a test asserting that a frame was *not* forwarded still
+// asserts silence on the forwarding channel rather than being weakened into "no frame among the
+// noise". The registry cases below read `events` and assert on it just as strictly.
 type client struct {
-	t        *testing.T
-	socket   *websocket.Conn
+	t      *testing.T
+	socket *websocket.Conn
+	// messages carries `ready`, `ack`, `frame`, `signal`, `revoked` -- the request/response and
+	// forwarding traffic.
 	messages chan Envelope
-	closed   chan websocket.StatusCode
+	// events carries the relay's unsolicited pushes: `registry`, `presence`, `viewer.left`,
+	// `fenced`.
+	events chan Envelope
+	closed chan websocket.StatusCode
+}
+
+// pushedEventTypes are the envelope types the relay sends unbidden.
+var pushedEventTypes = map[string]bool{
+	"registry": true, "presence": true, "viewer.left": true, "fenced": true,
 }
 
 func (h *harness) dial(t *testing.T) *client {
@@ -155,6 +175,7 @@ func (h *harness) dial(t *testing.T) *client {
 	c := &client{
 		t: t, socket: socket,
 		messages: make(chan Envelope, 32),
+		events:   make(chan Envelope, 32),
 		closed:   make(chan websocket.StatusCode, 1),
 	}
 	go c.pump()
@@ -167,6 +188,7 @@ func (c *client) pump() {
 		if err != nil {
 			c.closed <- websocket.CloseStatus(err)
 			close(c.messages)
+			close(c.events)
 			return
 		}
 		if messageType != websocket.MessageText {
@@ -174,6 +196,10 @@ func (c *client) pump() {
 		}
 		envelope, err := DecodeEnvelope(raw)
 		if err != nil {
+			continue
+		}
+		if pushedEventTypes[envelope.Type] {
+			c.events <- envelope
 			continue
 		}
 		c.messages <- envelope
@@ -220,6 +246,45 @@ func (c *client) next(timeout time.Duration) Envelope {
 	case <-time.After(timeout):
 		c.t.Fatalf("expected a message, waited %s and got none", timeout)
 		return Envelope{}
+	}
+}
+
+// nextEvent reads the next relay-pushed event, failing the test on a timeout or an early close.
+func (c *client) nextEvent(timeout time.Duration) Envelope {
+	c.t.Helper()
+	select {
+	case envelope, ok := <-c.events:
+		if !ok {
+			c.t.Fatalf("expected an event, the relay closed instead")
+		}
+		return envelope
+	case <-time.After(timeout):
+		c.t.Fatalf("expected an event, waited %s and got none", timeout)
+		return Envelope{}
+	}
+}
+
+// expectEvent reads the next pushed event and asserts its type, so a test names the whole sequence
+// it expects rather than fishing for the one it cares about.
+func (c *client) expectEvent(timeout time.Duration, wantType string) Envelope {
+	c.t.Helper()
+	envelope := c.nextEvent(timeout)
+	if envelope.Type != wantType {
+		c.t.Fatalf("expected a %q event, got %+v", wantType, envelope)
+	}
+	return envelope
+}
+
+// expectNoEvent asserts that nothing was pushed for a moment.
+func (c *client) expectNoEvent(window time.Duration) {
+	c.t.Helper()
+	select {
+	case envelope, ok := <-c.events:
+		if !ok {
+			c.t.Fatalf("expected no event, the relay closed instead")
+		}
+		c.t.Fatalf("expected no event, got %+v", envelope)
+	case <-time.After(window):
 	}
 }
 
@@ -686,21 +751,28 @@ func TestSignalsAreForwardedInBothDirections(t *testing.T) {
 	owner.expectNothing(300 * time.Millisecond)
 }
 
-// A machine's own `uplink` messages are dropped in this slice, and dropping them must not
-// disturb the connection -- the machine is still a working forwarding peer.
-func TestUplinkMessagesAreDroppedWithoutBreakingTheConnection(t *testing.T) {
+// An `uplink` message this relay cannot parse is dropped, and dropping it must not disturb the
+// connection -- the machine is still a working forwarding peer.
+//
+// The parseable ones are the subject of registry_test.go. What this pins is the *failure* path,
+// which is the one a client can provoke: an uplink message that fails its schema must not take the
+// socket down, because a daemon one version ahead of the relay would otherwise be unable to connect
+// at all.
+func TestAnUnparseableUplinkMessageDoesNotBreakTheConnection(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, testFixture(), nil)
 	machine := h.dial(t)
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
 	owner := h.dial(t)
 	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.expectEvent(time.Second, "registry") // registry.user.online, for itself
 	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+	owner.expectEvent(time.Second, "presence") // the join registered a viewer
 
-	machine.sendJSON("uplink", "", map[string]any{
-		"type": "uplink.hello", "capabilities": []string{"claude"}, "sessions": []any{},
-	})
+	machine.sendJSON("uplink", "", map[string]any{"type": "uplink.from.a.newer.relay"})
+	machine.sendJSON("uplink", "", map[string]any{"type": "uplink.session.upsert", "session": "not an object"})
 	owner.expectNothing(300 * time.Millisecond)
+	owner.expectNoEvent(100 * time.Millisecond)
 
 	machine.sendJSON("frame", "", sessionFrame("after-uplink"))
 	if envelope := owner.next(5 * time.Second); envelope.Type != "frame" {
@@ -728,7 +800,8 @@ func TestLeavingASessionStopsItsFrames(t *testing.T) {
 func TestADisconnectLeavesNoRoomMembership(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, testFixture(), nil)
-	relay, err := NewServer(Config{Store: NewFixtureStore(testFixture()), Verifier: alwaysUser{}})
+	fixtureStore := NewFixtureStore(testFixture())
+	relay, err := NewServer(Config{Store: fixtureStore, Registry: fixtureStore.Registry(), Verifier: alwaysUser{}})
 	if err != nil {
 		t.Fatalf("cannot build a relay: %v", err)
 	}

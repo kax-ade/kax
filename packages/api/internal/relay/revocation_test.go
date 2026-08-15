@@ -602,7 +602,8 @@ func TestTheHandshakeRoomAndTheSweepRoomAgree(t *testing.T) {
 // A watcher must not be constructible without the three things it cannot invent. Every plausible
 // default is a revocation that silently does nothing.
 func TestARevocationWatcherRefusesAnIncompleteConfiguration(t *testing.T) {
-	server, err := NewServer(Config{Store: NewFixtureStore(testFixture()), Verifier: stubVerifier{}})
+	fixtureStore := NewFixtureStore(testFixture())
+	server, err := NewServer(Config{Store: fixtureStore, Registry: fixtureStore.Registry(), Verifier: stubVerifier{}})
 	if err != nil {
 		t.Fatalf("NewServer: %v", err)
 	}

@@ -1,12 +1,12 @@
 // Command cadre-relay is the Go relay of the services migration (architecture §9), at its
 // first vertical slice.
 //
-// It serves one path -- `/relay/v1`, the raw-WebSocket protocol of `docs/relay-ws-protocol.md`
-// -- and does three things on it: authenticate a principal, authorize room joins against the
-// role lattice, and forward frames and signals between clients and machine uplinks. Everything
-// else the TypeScript relay does (the registry, presence, the archive plane, the writer fence,
-// the REST surface) is deliberately absent; internal/relay's package doc lists it and says what
-// a caller asking for it gets.
+// It serves one path -- `/relay/v1`, the raw-WebSocket protocol of `docs/relay-ws-protocol.md`.
+// On it: authenticate a principal, authorize room joins against the role lattice, forward frames
+// and signals, and serve a machine's uplink -- the registry, presence and F1's writer fence. The
+// rest of what the TypeScript relay does (the archive plane, the REST surface, Redis-backed
+// presence, cross-node fan-out) is deliberately absent; internal/relay's package doc lists it and
+// says what a caller asking for it gets.
 //
 // Off the connection path it also enforces §4.3's revocation, in the two halves that need each
 // other: the verifier refuses a token below the principal's floor, and a watcher over
@@ -99,6 +99,7 @@ func run(logger *log.Logger) error {
 
 	server, err := relay.NewServer(relay.Config{
 		Store:    databases.store,
+		Registry: databases.registry,
 		Verifier: verifier,
 		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 	})
