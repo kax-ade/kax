@@ -1,6 +1,7 @@
 package password
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"os"
@@ -76,15 +77,15 @@ func TestGoVerifiesHashesTheRelayProduced(t *testing.T) {
 	}
 	for _, testCase := range fixture.RelayHashes {
 		t.Run(testCase.Name, func(t *testing.T) {
-			if !Verify(testCase.Hash, testCase.Password) {
+			if !Verify(context.Background(), testCase.Hash, testCase.Password) {
 				t.Errorf("Verify rejected a hash the relay produced for this password (%s)", testCase.Name)
 			}
 			// The negative half. Without it a Verify returning true unconditionally passes the
 			// assertion above, and every password in the fleet becomes optional.
-			if Verify(testCase.Hash, testCase.Password+"x") {
+			if Verify(context.Background(), testCase.Hash, testCase.Password+"x") {
 				t.Errorf("Verify accepted the wrong password against a relay hash (%s)", testCase.Name)
 			}
-			if Verify(testCase.Hash, "") {
+			if Verify(context.Background(), testCase.Hash, "") {
 				t.Errorf("Verify accepted an empty password against a relay hash (%s)", testCase.Name)
 			}
 		})
@@ -103,10 +104,10 @@ func TestGoHashesInTheCorpusStillVerifyHere(t *testing.T) {
 	}
 	for _, testCase := range fixture.GoHashes {
 		t.Run(testCase.Name, func(t *testing.T) {
-			if !Verify(testCase.Hash, testCase.Password) {
+			if !Verify(context.Background(), testCase.Hash, testCase.Password) {
 				t.Errorf("Verify rejected a hash this package produced (%s)", testCase.Name)
 			}
-			if Verify(testCase.Hash, testCase.Password+"x") {
+			if Verify(context.Background(), testCase.Hash, testCase.Password+"x") {
 				t.Errorf("Verify accepted the wrong password against a Go hash (%s)", testCase.Name)
 			}
 		})
@@ -138,7 +139,7 @@ func TestUpdatePasswordContract(t *testing.T) {
 		{Name: "go-default-200-chars", Password: strings.Repeat("x", 200)},
 		{Name: "go-default-8-chars", Password: "hunter22"},
 	} {
-		hash, err := Hash(testCase.Password)
+		hash, err := Hash(context.Background(), testCase.Password)
 		if err != nil {
 			t.Fatalf("Hash(%s): %v", testCase.Name, err)
 		}

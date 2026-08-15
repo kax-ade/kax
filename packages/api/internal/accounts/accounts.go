@@ -1,0 +1,403 @@
+package accounts
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/cuid"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+)
+
+/*
+The reads a write rule depends on, and the writes themselves.
+
+Every gating read below runs on the **write transaction** rather than through
+identity.Repository, and that is the point: a rule read on another connection can be stale by
+the time the write lands. The relay has exactly that race in several of these routes (it reads
+through Prisma, then writes in a separate statement), so this is stricter than what it
+reproduces -- in the only direction that is safe, since each of them decides whether the write
+happens at all.
+
+# Two columns Prisma would have filled in
+
+  - `id` is `@default(cuid())`, generated *client-side*, so the column has no database default
+    and an INSERT omitting it fails. internal/cuid mints it.
+  - `createdAt` is omitted so the column's `DEFAULT CURRENT_TIMESTAMP` fills it, which is what
+    Prisma does. `lastSeenAt` likewise.
+
+# Timestamps
+
+Prisma maps `DateTime` to `timestamp(3) without time zone` and writes UTC. Every instant passed
+in below is therefore converted with `.UTC()` before it is bound, so a process running in a
+non-UTC zone cannot write a local wall-clock time into a column every other reader treats as
+UTC.
+*/
+
+// ErrNotFound reports that a lookup matched no row. Distinct from a query failure so a route
+// can tell "no such token" from "the database is unreachable" without inspecting driver errors.
+var ErrNotFound = errors.New("accounts: not found")
+
+// ErrEmailTaken reports a unique-key collision on `User.email`.
+//
+// Returned from CreateUser as well as from the explicit check, because the check and the insert
+// are two statements and a concurrent registration can land between them. The relay has that
+// race too and answers 500 for the loser; here the collision is mapped onto the same 409 the
+// check produces, which is the answer the route already promises and the only one that is true.
+var ErrEmailTaken = errors.New("accounts: that email is already registered")
+
+// LoginUser is the projection `POST /auth/login` needs, and nothing more.
+//
+// `PasswordHash` is here and is deliberately **not** on identity.User -- see that type's
+// comment. It is a local of the login handler's transaction, never a field on a type that could
+// reach a log line or a JSON response.
+type LoginUser struct {
+	ID          string
+	DisplayName string
+	// PasswordHash is null for an account created by machine enrolment or device auth, which
+	// has no password at all. The relay treats that as an authentication failure
+	// (`user.passwordHash === undefined`), not as an error.
+	PasswordHash sql.NullString
+	// EmailVerifiedAt is null until the address is confirmed.
+	EmailVerifiedAt sql.NullTime
+}
+
+// UserForLogin reads one user by email address, password hash included.
+//
+// Case-sensitive, matching the relay: `User_email_key` is a plain unique index, so the relay's
+// own lookup is case-sensitive. Lower-casing here would let `cadre-api` log somebody in through
+// an address the relay does not recognise.
+//
+// No row lock: nothing about a login mutates the user row, and locking it would make two
+// concurrent logins of one account serialise behind an argon2 verification.
+func (s *Session) UserForLogin(ctx context.Context, email string) (LoginUser, error) {
+	var user LoginUser
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "id", "displayName", "passwordHash", "emailVerifiedAt"
+		   FROM public."User" WHERE "email" = $1`, email,
+	).Scan(&user.ID, &user.DisplayName, &user.PasswordHash, &user.EmailVerifiedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The address is not quoted into the error: it is personal data and this string may
+		// reach a log.
+		return LoginUser{}, fmt.Errorf("%w: no user with that email", ErrNotFound)
+	}
+	if err != nil {
+		return LoginUser{}, fmt.Errorf("accounts: reading a user by email: %w", err)
+	}
+	return user, nil
+}
+
+// EmailRegistered is `findUserByEmail(...) !== null`, which is the 409 on `POST /auth/register`.
+func (s *Session) EmailRegistered(ctx context.Context, email string) (bool, error) {
+	var one int
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT 1 FROM public."User" WHERE "email" = $1`, email).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("accounts: checking whether an email is registered: %w", err)
+	}
+	return true, nil
+}
+
+// NewUser is one account to create. Mirrors `createUserWithPassword`'s input.
+type NewUser struct {
+	Email        string
+	PasswordHash string
+	DisplayName  string
+	// EmailVerifiedAt is set when the deployment does not require verification, which is what
+	// the relay's `emailVerifiedAt: requireEmailVerification ? undefined : now` expresses. Zero
+	// leaves the column NULL.
+	EmailVerifiedAt time.Time
+}
+
+// CreateUser inserts an account and returns its id.
+//
+// `isAdmin` is written as `false` explicitly rather than left to the column default, matching
+// the relay's `isAdmin: false`: the default is a schema fact this service does not own, and an
+// account that came out of a signup route as an admin is not a bug anyone would catch twice.
+func (s *Session) CreateUser(ctx context.Context, user NewUser) (string, error) {
+	id, err := cuid.New()
+	if err != nil {
+		return "", fmt.Errorf("accounts: minting a user id: %w", err)
+	}
+	var verifiedAt any
+	if !user.EmailVerifiedAt.IsZero() {
+		verifiedAt = user.EmailVerifiedAt.UTC()
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."User" ("id", "email", "passwordHash", "displayName", "isAdmin", "emailVerifiedAt")
+		 VALUES ($1, $2, $3, $4, false, $5)`,
+		id, user.Email, user.PasswordHash, user.DisplayName, verifiedAt); err != nil {
+		if isUniqueViolation(err, "User_email_key") {
+			return "", fmt.Errorf("%w", ErrEmailTaken)
+		}
+		return "", fmt.Errorf("accounts: creating a user: %w", err)
+	}
+	return id, nil
+}
+
+// deviceColumns is the projection identity.Device scans, in identity.Device's field order, so
+// the two packages cannot disagree about what a device row is.
+const deviceColumns = `"id", "userId", "publicKey", "kind", "name", "createdAt", "lastSeenAt", "revokedAt"`
+
+func scanDevice(row interface{ Scan(...any) error }) (identity.Device, error) {
+	var device identity.Device
+	err := row.Scan(&device.ID, &device.UserID, &device.PublicKey, &device.Kind, &device.Name,
+		&device.CreatedAt, &device.LastSeenAt, &device.RevokedAt)
+	return device, err
+}
+
+// LiveDeviceByPublicKey is `findDeviceByPublicKey`: a device with that key that is **not
+// revoked**.
+//
+// The revocation filter is the relay's and is load-bearing on `POST /auth/devices`: without it,
+// re-registering a key whose device was revoked would return the revoked row as if it were
+// live, and the caller would hold a device id that authenticates nothing.
+//
+// `FOR UPDATE` on the found row, which the relay does not take: it is what stops two concurrent
+// registrations of one public key from both reading "no such device" and both inserting, where
+// the second fails the unique index and the caller sees a 500 for a request the first one
+// already satisfied. The lock is only taken when a row exists, so the concurrent-insert case is
+// still closed by the unique index rather than by this -- see CreateDevice.
+func (s *Session) LiveDeviceByPublicKey(ctx context.Context, publicKey string) (identity.Device, error) {
+	device, err := scanDevice(s.tx.QueryRowContext(ctx,
+		`SELECT `+deviceColumns+` FROM public."Device"
+		  WHERE "publicKey" = $1 AND "revokedAt" IS NULL FOR UPDATE`, publicKey))
+	if errors.Is(err, sql.ErrNoRows) {
+		return identity.Device{}, fmt.Errorf("%w: no live device with that public key", ErrNotFound)
+	}
+	if err != nil {
+		return identity.Device{}, fmt.Errorf("accounts: reading a device by public key: %w", err)
+	}
+	return device, nil
+}
+
+// NewDevice is one device to enrol. Mirrors `createDevice`'s input.
+type NewDevice struct {
+	UserID    string
+	PublicKey string
+	Kind      string // "cli" | "desktop" | "web"
+	Name      string
+}
+
+// CreateDevice inserts a device and returns the stored row.
+//
+// The row is read back through `RETURNING` rather than reconstructed in Go, because
+// `createdAt`, `lastSeenAt` and `revokedAt` are the database's to decide and the response body
+// carries all three. Reconstructing them would put a Go clock's idea of "now" in a field a
+// later read serves from the column.
+//
+// A unique-key collision here is a **live** device already holding that key, which the caller's
+// own LiveDeviceByPublicKey did not see -- i.e. a concurrent registration -- or a *revoked*
+// device holding it, which `Device_publicKey_key` covers because the index has no partial
+// predicate. Both are returned as ErrPublicKeyInUse rather than as a driver error; see that
+// sentinel for why the second case is a divergence from the relay, and why it is the right one.
+func (s *Session) CreateDevice(ctx context.Context, device NewDevice) (identity.Device, error) {
+	id, err := cuid.New()
+	if err != nil {
+		return identity.Device{}, fmt.Errorf("accounts: minting a device id: %w", err)
+	}
+	created, err := scanDevice(s.tx.QueryRowContext(ctx,
+		`INSERT INTO public."Device" ("id", "userId", "publicKey", "kind", "name")
+		 VALUES ($1, $2, $3, $4, $5)
+		 RETURNING `+deviceColumns,
+		id, device.UserID, device.PublicKey, device.Kind, device.Name))
+	if err != nil {
+		if isUniqueViolation(err, "Device_publicKey_key") {
+			return identity.Device{}, fmt.Errorf("%w", ErrPublicKeyInUse)
+		}
+		return identity.Device{}, fmt.Errorf("accounts: creating a device: %w", err)
+	}
+	return created, nil
+}
+
+// ErrPublicKeyInUse reports that `Device_publicKey_key` refused the insert.
+//
+// # The one place this service is deliberately kinder than the relay
+//
+// `Device_publicKey_key` is a plain unique index with no partial predicate, but
+// `findDeviceByPublicKey` filters on `revokedAt IS NULL`. So re-registering the public key of a
+// device that was *revoked* passes the relay's existence check, reaches `createDevice`, and
+// fails the index -- which Prisma raises as P2002 and Fastify answers **500**.
+//
+// Reproducing a 500 was considered and rejected. It is not a rule, it is an unhandled error
+// path: nothing in the relay decided that re-enrolling a revoked key should fail, and a 500 is
+// the answer of code that did not think about it. The route answers 409 with the relay's own
+// `DEVICE_KEY_IN_USE` body instead, which is the status the same collision already produces on
+// the live-device branch and the only one that tells a client something actionable. Recorded
+// here rather than fixed on the TypeScript side, which this slice does not touch.
+var ErrPublicKeyInUse = errors.New("accounts: that device public key is already registered")
+
+// OwnDevice locks one of the caller's devices, reporting whether it exists at all.
+//
+// This is `listDevices(userId).find(d => d.id === id)` reduced to the query it is: the relay
+// lists every device the user has and looks for the id, which cannot distinguish "no such
+// device" from "somebody else's device" -- and answers **401** for both, so a probe cannot
+// enumerate device ids. The reduction keeps that property exactly, because the predicate is
+// `id AND userId` and the single answer is "not yours".
+//
+// Revoked devices match, matching the relay's unfiltered `listDevices`: revoking an
+// already-revoked device answers `{ok:true}` there and must here.
+//
+// `FOR UPDATE`, which the relay's read does not take: without it, a device deleted between the
+// existence check and the update turns a 200 into a 500.
+func (s *Session) OwnDevice(ctx context.Context, deviceID, userID string) error {
+	var id string
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "id" FROM public."Device" WHERE "id" = $1 AND "userId" = $2 FOR UPDATE`,
+		deviceID, userID).Scan(&id)
+	if errors.Is(err, sql.ErrNoRows) {
+		return fmt.Errorf("%w: no such device for this user", ErrNotFound)
+	}
+	if err != nil {
+		return fmt.Errorf("accounts: reading a device: %w", err)
+	}
+	return nil
+}
+
+// RevokeDevice stamps `revokedAt`.
+//
+// Unconditional on the current value, matching the relay's `update`: re-revoking a device moves
+// the timestamp forward and still answers `{ok:true}`. Callers must have taken OwnDevice first
+// -- that is the authorization check, and this method performs none.
+func (s *Session) RevokeDevice(ctx context.Context, deviceID string, at time.Time) error {
+	if _, err := s.tx.ExecContext(ctx,
+		`UPDATE public."Device" SET "revokedAt" = $2 WHERE "id" = $1`,
+		deviceID, at.UTC()); err != nil {
+		return fmt.Errorf("accounts: revoking a device: %w", err)
+	}
+	return nil
+}
+
+// RefreshToken is the projection the refresh flow needs.
+type RefreshToken struct {
+	UserID    string
+	DeviceID  sql.NullString
+	ExpiresAt time.Time
+	RevokedAt sql.NullTime
+}
+
+// NewRefreshToken is one refresh token to store. `TokenHash` is a hash of the credential; the
+// credential itself is never persisted by either service.
+type NewRefreshToken struct {
+	TokenHash string
+	UserID    string
+	DeviceID  sql.NullString
+	ExpiresAt time.Time
+}
+
+// CreateRefreshToken inserts a refresh token.
+//
+// `RefreshToken` has no `id` column -- `tokenHash` is the primary key -- so unlike every other
+// table here there is no cuid to mint. A collision is therefore a collision of 32 bytes of
+// `crypto/rand`, which is not a case to handle.
+func (s *Session) CreateRefreshToken(ctx context.Context, token NewRefreshToken) error {
+	var deviceID any
+	if token.DeviceID.Valid {
+		deviceID = token.DeviceID.String
+	}
+	if _, err := s.tx.ExecContext(ctx,
+		`INSERT INTO public."RefreshToken" ("tokenHash", "userId", "deviceId", "expiresAt")
+		 VALUES ($1, $2, $3, $4)`,
+		token.TokenHash, token.UserID, deviceID, token.ExpiresAt.UTC()); err != nil {
+		return fmt.Errorf("accounts: creating a refresh token: %w", err)
+	}
+	return nil
+}
+
+// RefreshTokenByHash reads and **locks** one refresh token.
+//
+// The lock is what makes rotation single-use under concurrency: two simultaneous redemptions of
+// one token would otherwise both read `revokedAt IS NULL`, both pass the freshness check, and
+// both mint a successor. The second transaction blocks here and then sees the revocation the
+// first committed. See RevokeRefreshTokenOnce for the sequential half of the same rule and for
+// the defect (#93) this does not reproduce.
+func (s *Session) RefreshTokenByHash(ctx context.Context, tokenHash string) (RefreshToken, error) {
+	var token RefreshToken
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "userId", "deviceId", "expiresAt", "revokedAt"
+		   FROM public."RefreshToken" WHERE "tokenHash" = $1 FOR UPDATE`, tokenHash,
+	).Scan(&token.UserID, &token.DeviceID, &token.ExpiresAt, &token.RevokedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The hash is not quoted into the error: it is the lookup key for a live credential.
+		return RefreshToken{}, fmt.Errorf("%w: no refresh token with that hash", ErrNotFound)
+	}
+	if err != nil {
+		return RefreshToken{}, fmt.Errorf("accounts: reading a refresh token: %w", err)
+	}
+	return token, nil
+}
+
+// RevokeRefreshTokenOnce revokes a refresh token and reports whether **this call** is what
+// revoked it.
+//
+// # This is the fix for issue #93, and the return value is the whole of it
+//
+// `store-prisma.ts`'s `revokeRefreshToken` already returns `null` for a row that was already
+// revoked -- deliberately, and the comment there says so. `app.ts`'s `POST /auth/refresh` then
+// discards that return value, so a stolen refresh token can be redeemed a second time: the
+// freshness check reads a row it revoked moments ago on another request, and the revocation
+// that should have refused it is a statement whose result nobody looked at.
+//
+// Here the result is the answer. A caller that gets `false` must refuse the request; see the
+// refresh handler, which does. The `WHERE ... AND "revokedAt" IS NULL` predicate makes the
+// check and the write one statement, so the answer is authoritative even without the row lock
+// RefreshTokenByHash takes -- the two together are belt and braces, and the belt is this one.
+//
+// **What is deliberately not done:** a reuse does not revoke the rest of the token's family.
+// Detecting a replayed refresh token is strong evidence that a token was stolen, and the
+// aggressive response -- revoke every token descended from the same login -- is what OAuth's
+// refresh-token-rotation guidance recommends. It is also a way for anyone who can obtain one
+// stale token to log a user out of every session, and it needs a `family` column the schema
+// does not have. So this slice does the conservative thing: refuse the request, leave the
+// family alone. The question is open; see issue #93.
+func (s *Session) RevokeRefreshTokenOnce(ctx context.Context, tokenHash string, at time.Time) (bool, error) {
+	result, err := s.tx.ExecContext(ctx,
+		`UPDATE public."RefreshToken" SET "revokedAt" = $2
+		  WHERE "tokenHash" = $1 AND "revokedAt" IS NULL`,
+		tokenHash, at.UTC())
+	if err != nil {
+		return false, fmt.Errorf("accounts: revoking a refresh token: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("accounts: revoking a refresh token: %w", err)
+	}
+	return affected == 1, nil
+}
+
+// CurrentEpoch is the principal's authorization epoch (§4.3), read on the write transaction.
+//
+// On the write transaction rather than on the reader pool, and that is §4.2's rule rather than
+// a preference: "all claims plus `aze` are read in a single repeatable-read transaction, so a
+// token can never mix a new workspace role with a stale share". A token minted by `POST
+// /auth/login` is minted inside the same transaction that wrote its refresh token, so reading
+// the epoch anywhere else would open exactly that window -- a revocation committing between the
+// epoch read and the mint produces a token that is already below the floor, or worse, one that
+// is above a floor that no longer exists.
+//
+// The store is passed in rather than held on Session because the schema name is configuration
+// and this package has no other reason to know it.
+func (s *Session) CurrentEpoch(ctx context.Context, store *lifecycle.Store, subject lifecycle.Subject) (int64, error) {
+	return store.CurrentEpoch(ctx, s.tx, subject)
+}
+
+// isUniqueViolation reports whether an error is SQLSTATE 23505 on a named constraint.
+//
+// The constraint name is checked, not just the SQLSTATE: `User` and `Device` each carry more
+// than one unique index in the live schema, and mapping every 23505 on a table onto one
+// route-level answer is how an unrelated constraint starts reporting "email already registered".
+func isUniqueViolation(err error, constraint string) bool {
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) {
+		return false
+	}
+	return pgErr.Code == "23505" && pgErr.ConstraintName == constraint
+}

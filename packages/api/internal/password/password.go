@@ -42,6 +42,7 @@
 package password
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/base64"
@@ -89,6 +90,48 @@ const (
 // `+` and `/`, so decoding with the URL alphabet silently fails on roughly half of them.
 var b64 = base64.RawStdEncoding
 
+// MaxConcurrentHashes bounds how many argon2 computations run at once.
+//
+// # Why a bound exists here and not in the relay
+//
+// One hash at the relay's parameters allocates 19 MiB and holds it for the whole computation.
+// `POST /auth/register`, `POST /auth/login` and `POST /auth/refresh` are **unauthenticated**,
+// and `net/http` serves every accepted connection on its own goroutine with no concurrency
+// limit -- so without a bound, N simultaneous logins is N x 19 MiB of live heap, and a few
+// hundred is an OOM kill produced by nothing more privileged than a TCP connection.
+//
+// The relay does not need this because Fastify's global limiter (`max: 100` a minute) sits in
+// front of every route it serves. `cadre-api` has no limiter, and §3.2's shared origin does not
+// promise one either: Caddy's rate limiting is deployment configuration, and a memory bound
+// that depends on a reverse proxy being configured a particular way is not a bound.
+//
+// 8 is chosen as "more than any real login rate needs, small enough that the worst case is
+// 152 MiB". Excess callers wait rather than fail, and wait only until their own request context
+// is cancelled -- so a flood degrades into latency and then into dropped connections, which is
+// what a queue is for, instead of into a restart.
+const MaxConcurrentHashes = 8
+
+// hashSlots is the semaphore. A buffered channel rather than `golang.org/x/sync/semaphore`
+// because acquire-or-context is four lines and this package should not grow a dependency to
+// express them.
+var hashSlots = make(chan struct{}, MaxConcurrentHashes)
+
+// acquire takes a slot, or gives up when the caller's context ends.
+//
+// Context-aware rather than a plain blocking send: a client that has already hung up must not
+// be able to keep a goroutine parked waiting for memory it will never use, which is how a
+// bounded resource turns into an unbounded queue in front of it.
+func acquire(ctx context.Context) error {
+	select {
+	case hashSlots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func release() { <-hashSlots }
+
 // Hash produces an encoded argon2id hash of a password, in the relay's format and with the
 // relay's parameters.
 //
@@ -96,7 +139,17 @@ var b64 = base64.RawStdEncoding
 // the system entropy source failed, which is not a condition to degrade around: returning a
 // deterministic salt would produce a hash that looks fine and shares a salt with every other
 // account created during the outage.
-func Hash(plain string) (string, error) {
+//
+// The context bounds the *wait for a hashing slot*, not the hashing itself -- argon2 is a tight
+// CPU loop with no cancellation point, so once started it runs to completion. That is the
+// honest guarantee and it is the one that matters: what must be bounded is the number of
+// 19 MiB allocations in flight, not the 40 ms each of them takes.
+func Hash(ctx context.Context, plain string) (string, error) {
+	if err := acquire(ctx); err != nil {
+		return "", fmt.Errorf("password: cannot start hashing: %w", err)
+	}
+	defer release()
+
 	salt := make([]byte, defaultSaltLength)
 	if _, err := rand.Read(salt); err != nil {
 		return "", fmt.Errorf("password: cannot read a random salt: %w", err)
@@ -119,11 +172,22 @@ func Hash(plain string) (string, error) {
 // The comparison is `subtle.ConstantTimeCompare`. The relay's Rust crate compares in constant
 // time too; a `==` here would leak the digest one byte at a time to anyone who can time a login,
 // which is a downgrade smuggled in by a port.
-func Verify(encoded, plain string) bool {
+//
+// A cancelled context also answers false, and that is the same flattening: the caller whose
+// context ended is a request that is already gone, and the alternative -- a distinguishable
+// "could not check" -- is a third answer for a route that has two.
+func Verify(ctx context.Context, encoded, plain string) bool {
 	params, salt, digest, err := decode(encoded)
 	if err != nil {
 		return false
 	}
+	// After the parse, so a malformed hash is refused without ever taking a slot: a corrupt
+	// column must not be a way to queue behind the memory bound.
+	if err := acquire(ctx); err != nil {
+		return false
+	}
+	defer release()
+
 	var computed []byte
 	switch params.variant {
 	case variantID:

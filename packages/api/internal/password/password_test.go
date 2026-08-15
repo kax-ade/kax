@@ -1,22 +1,23 @@
 package password
 
 import (
+	"context"
 	"strings"
 	"testing"
 )
 
 func TestHashRoundTrips(t *testing.T) {
-	encoded, err := Hash("correct horse battery staple")
+	encoded, err := Hash(context.Background(), "correct horse battery staple")
 	if err != nil {
 		t.Fatalf("Hash: %v", err)
 	}
 	if !strings.HasPrefix(encoded, "$argon2id$v=19$") {
 		t.Errorf("Hash produced %q, which is not the encoding the relay writes", encoded)
 	}
-	if !Verify(encoded, "correct horse battery staple") {
+	if !Verify(context.Background(), encoded, "correct horse battery staple") {
 		t.Error("Verify rejected the password that was just hashed")
 	}
-	if Verify(encoded, "correct horse battery stapl") {
+	if Verify(context.Background(), encoded, "correct horse battery stapl") {
 		t.Error("Verify accepted a near-miss password")
 	}
 }
@@ -27,7 +28,7 @@ func TestHashRoundTrips(t *testing.T) {
 // above the relay's) would be a row the relay could no longer verify after a rollback of the
 // cutover, which is the failure mode this whole slice exists to keep off the table.
 func TestHashUsesTheRelaysParameters(t *testing.T) {
-	encoded, err := Hash("hunter2-Long-enough")
+	encoded, err := Hash(context.Background(), "hunter2-Long-enough")
 	if err != nil {
 		t.Fatalf("Hash: %v", err)
 	}
@@ -38,18 +39,18 @@ func TestHashUsesTheRelaysParameters(t *testing.T) {
 }
 
 func TestHashIsSalted(t *testing.T) {
-	first, err := Hash("samepass1")
+	first, err := Hash(context.Background(), "samepass1")
 	if err != nil {
 		t.Fatalf("Hash: %v", err)
 	}
-	second, err := Hash("samepass1")
+	second, err := Hash(context.Background(), "samepass1")
 	if err != nil {
 		t.Fatalf("Hash: %v", err)
 	}
 	if first == second {
 		t.Error("two hashes of one password are identical, so the salt is not random")
 	}
-	if !Verify(first, "samepass1") || !Verify(second, "samepass1") {
+	if !Verify(context.Background(), first, "samepass1") || !Verify(context.Background(), second, "samepass1") {
 		t.Error("a salted hash did not verify")
 	}
 }
@@ -95,10 +96,10 @@ func TestVerifyRejectsMalformedEncodings(t *testing.T) {
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			// Runs the real password too: a parser that failed *open* would accept anything.
-			if Verify(testCase.encoded, "hunter2-Long-enough") {
+			if Verify(context.Background(), testCase.encoded, "hunter2-Long-enough") {
 				t.Errorf("Verify accepted a malformed hash: %q", testCase.encoded)
 			}
-			if Verify(testCase.encoded, "") {
+			if Verify(context.Background(), testCase.encoded, "") {
 				t.Errorf("Verify accepted a malformed hash with an empty password: %q", testCase.encoded)
 			}
 		})
@@ -108,7 +109,7 @@ func TestVerifyRejectsMalformedEncodings(t *testing.T) {
 // TestVerifyRejectsATamperedDigest is the one-bit case: a hash whose digest was edited must
 // fail even though every structural check passes.
 func TestVerifyRejectsATamperedDigest(t *testing.T) {
-	encoded, err := Hash("hunter2-Long-enough")
+	encoded, err := Hash(context.Background(), "hunter2-Long-enough")
 	if err != nil {
 		t.Fatalf("Hash: %v", err)
 	}
@@ -119,8 +120,40 @@ func TestVerifyRejectsATamperedDigest(t *testing.T) {
 		flipped = "C"
 	}
 	tampered := encoded[:cut+1] + flipped + digest[1:]
-	if Verify(tampered, "hunter2-Long-enough") {
+	if Verify(context.Background(), tampered, "hunter2-Long-enough") {
 		t.Error("Verify accepted a hash whose digest was edited")
+	}
+}
+
+// TestACancelledContextDoesNotWaitForAHashingSlot is the flood behaviour, stated as a test.
+//
+// With every slot held, an arriving caller whose client has already hung up must give up rather
+// than park. Without that, the memory bound has an unbounded queue in front of it and the
+// process holds one goroutine per abandoned request for as long as the flood lasts.
+func TestACancelledContextDoesNotWaitForAHashingSlot(t *testing.T) {
+	// Fill the semaphore directly rather than by starting MaxConcurrentHashes real hashes: the
+	// test is about the wait, not about argon2, and 8 concurrent hashes is 152 MiB in CI.
+	for range MaxConcurrentHashes {
+		hashSlots <- struct{}{}
+	}
+	defer func() {
+		for range MaxConcurrentHashes {
+			<-hashSlots
+		}
+	}()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	if _, err := Hash(ctx, "hunter2-Long-enough"); err == nil {
+		t.Error("Hash waited for a slot with a cancelled context instead of giving up")
+	}
+	// Verify flattens it to false, like every other failure: a caller whose request is gone
+	// gets the same answer as a wrong password, and there is no third outcome for a route with
+	// two.
+	encoded := "$argon2id$v=19$m=8,t=1,p=1$UIU5lZj+IcbQaTlpWC6XXA$35jYLqUbRb9VwGWGOITel8ZVKgN4nAZrIfxxZga9BT0"
+	if Verify(ctx, encoded, "hunter2-Long-enough") {
+		t.Error("Verify returned true without ever taking a hashing slot")
 	}
 }
 
