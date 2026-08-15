@@ -205,8 +205,15 @@ func TestAnUplinkCannotWriteAnotherMachinesSessions(t *testing.T) {
 	})
 	viewer.expectNoEvent(300 * time.Millisecond)
 
+	// The planted row is the assertion that matters, and it is a *join* rather than an event: the
+	// upsert is announced to the uplink's own machine rooms, so a relay that wrote the row without
+	// checking would emit nothing the workspace viewer could see -- and would still have put a
+	// session on m-2 that this viewer is then authorized to attach to.
+	if viewer.room(map[string]string{"type": "session.join", "sessionId": "s-planted"}, "r1") {
+		t.Fatalf("an uplink planted a session on a machine it does not own")
+	}
 	// ...and the other machine's session is still there.
-	if !viewer.room(map[string]string{"type": "session.join", "sessionId": testWorkspaceSession}, "r1") {
+	if !viewer.room(map[string]string{"type": "session.join", "sessionId": testWorkspaceSession}, "r2") {
 		t.Fatalf("another machine's uplink removed a session it does not own")
 	}
 }
