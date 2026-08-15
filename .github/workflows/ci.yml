@@ -91,6 +91,24 @@ jobs:
       - name: Test
         run: pnpm test
 
+      # `pnpm test` runs the Go suites without `-race`, because the race detector needs cgo
+      # and the developer machine this was built on has no C toolchain — so for the whole of
+      # the Go relay's construction its concurrency was argued by inspection rather than
+      # measured. That is the wrong way round for a service whose entire job is fan-out
+      # across goroutines.
+      #
+      # ubuntu runners have gcc, so the gap closes here for free. Run separately rather than
+      # switching `pnpm test` over: `-race` is several times slower, and a developer running
+      # the suite locally on Windows would get a confusing cgo error instead of a test result.
+      #
+      # No DATABASE_URL or CADRE_RELAY_REDIS_URL: the suites that need them skip cleanly, so
+      # this covers the pure-concurrency paths. Wiring service containers in would extend it
+      # to the two-node and fence-race tests, which is worth doing when someone has a reason
+      # to trust CI over a local run.
+      - name: Go race detector
+        run: go test -race -count=1 ./...
+        working-directory: packages/api
+
   rust:
     name: rust (tauri shell)
     runs-on: windows-latest

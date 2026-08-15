@@ -343,9 +343,33 @@ func (c *client) hello(token, id string) (kind, principalID string) {
 func (c *client) room(request any, id string) bool {
 	c.t.Helper()
 	c.sendJSON("room", id, request)
-	envelope := c.next(5 * time.Second)
-	if envelope.Type != "ack" || envelope.ID == nil || *envelope.ID != id {
-		c.t.Fatalf("expected ack %q, got %+v", id, envelope)
+
+	// Wait for *this* ack, stepping over anything else that arrives first.
+	//
+	// Acks are correlated by id in the protocol precisely because they can interleave: a
+	// `session.join` puts the connection in a room, and a frame already in flight to that room
+	// may reach it before the server has written the ack. Reading exactly one envelope and
+	// demanding it be the ack encodes an ordering the wire does not promise.
+	//
+	// Found by running the suite under `-race`, which slowed the fan-out enough to widen the
+	// window: a watcher joining after a flood of session frames was handed a frame it was
+	// entitled to, and the helper called that a failure. The server was right; the helper was
+	// not. Bounded by one deadline across the whole wait, not one per message, so a peer that
+	// never acks still fails rather than looping.
+	deadline := time.Now().Add(5 * time.Second)
+	var envelope Envelope
+	for {
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			c.t.Fatalf("no ack %q arrived within the deadline; last envelope was %+v", id, envelope)
+		}
+		envelope = c.next(remaining)
+		if envelope.Type == "ack" && envelope.ID != nil && *envelope.ID == id {
+			break
+		}
+		if envelope.Type == "ack" {
+			c.t.Fatalf("expected ack %q, got a different ack %+v", id, envelope)
+		}
 	}
 	var payload struct {
 		OK bool `json:"ok"`
