@@ -56,3 +56,13 @@ func SeedProjectMember(t *testing.T, dsn, projectID, userID, role string) {
 		`INSERT INTO public."WorkspaceProjectMember" ("projectId", "userId", "role") VALUES ($1, $2, $3)`,
 		"seed a project member", projectID, userID, role)
 }
+
+// MoveMachineToWorkspace reassigns a machine, which is the state `POST /projects/:id/checkouts`
+// refuses and `DELETE /checkouts/:id` deliberately does not: a checkout whose machine has left the
+// project's workspace must still be removable by the project that owns it.
+func MoveMachineToWorkspace(t *testing.T, dsn, machineID, workspaceID string) {
+	t.Helper()
+	execFixture(t, dsn,
+		`UPDATE public."Machine" SET "workspaceId" = $2 WHERE "id" = $1`,
+		"move a machine to another workspace", machineID, nullable(workspaceID))
+}
