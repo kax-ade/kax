@@ -333,6 +333,14 @@ Ranked by consequence. Each needs an explicit decision: **reproduce** or **fix**
 
 ### C-1. `/machines/:id/sessions` and `/machines/:id/keys` claim to share a ladder and do not
 
+> **Resolved** (issue #104 item 4): **both ladders kept, the comment corrected.** `app.ts`'s
+> comment on `/sessions` now states the difference and why — a key grant is addressed to a
+> *person*, so only that person's own relationship to the machine may produce it, while a session
+> id is addressed to nobody and is what a workspace member needs to find the work. The divergence
+> is now pinned by a test (`app.test.ts`, "admits a workspace admin to a machine's sessions and
+> refuses them its key grants"), so a port that unifies them fails rather than silently leaks or
+> hides. Everything below describes the state before that fix.
+
 `app.ts:1622` says *"Same ladder as `/machines/:id/keys`"*. It is not the same ladder:
 
 - `/sessions` (`:1626-1627`) → `canRead(effectiveRole(principal.id, { machineId: id }))`, which
@@ -351,6 +359,14 @@ the comment asserts a parity that does not exist, so a port written from the com
 
 ### C-2. `POST /machines/:id/key-grants` is a machine-enumeration oracle
 
+> **Resolved** (issue #104 item 2): **unified to 401.** All four refusals — unknown machine, no
+> workspace, caller outside the workspace, foreign grantee — now go through `sendUnauthorized`, so
+> the route matches every sibling `/machines/:id/*` route and the oracle is gone. The two 400s for
+> a malformed or mismatched body stay 400: they describe the request, which the caller already
+> holds. **The port must reproduce the fixed behaviour.** Two `app.test.ts` expectations changed
+> from 403 to 401 with it, and a new test asserts the three machine-shaped refusals are
+> byte-identical rather than merely all-401.
+
 `:1653` answers **404** for an unknown machine and `:1654`/`:1656`/`:1658` answer **403**. Every
 other `/machines/:id/*` route answers a uniform 401 *specifically so this cannot happen*
 (`:1622-1624`, `:1637`, `:1693`, `:1728`). With one valid user token a caller can probe machine
@@ -359,6 +375,14 @@ cheapest to fix in the port — but fixing it changes an observable status code,
 decision rather than a silent correction.
 
 ### C-3. `PUT /workspaces/:id/archive-settings` breaks the workspace 401 convention
+
+> **Resolved** (issue #104 item 3): **unified to 401, this route only.** The convention that
+> applies is the route *family*, not the file — it is a `/workspaces/:id*` route, and the other
+> ten answer 401. The archive's own routes keep 403/404: they are addressed by session or chunk
+> id, which the caller already holds, so there is no existence to conceal. `archive/routes.ts`
+> carries a comment saying why it now differs from its file-mates, and noting that the split stops
+> looking like an inconsistency once the route moves to `cadre-api` with the rest of
+> `/workspaces/*`. **The port must reproduce the fixed behaviour.**
 
 `archive/routes.ts:246` answers **403** where all ten other `/workspaces/:id*` routes answer 401.
 The existence leak is limited (a nonexistent workspace also yields 403, since `effectiveRole`
@@ -401,6 +425,14 @@ rows carrying `owner` need a decision too.
 
 ### C-5. Checkout create and checkout delete disagree about the machine
 
+> **Resolved** (issue #104 item 5): **kept as-is, documented and pinned.** A checkout is the
+> project's own record of where its code sits, so removing a stale row is a project act — the
+> machine may have moved workspace, been deleted, or never have been visible to the person tidying
+> up, and none of that should strand the row. Creating one points the project at a *host*, which
+> is a claim about that host. Both routes now carry the argument in a comment, and
+> `org.routes.test.ts` pins the consequence ("lets a project writer delete a checkout on a machine
+> they may not create one on"), so a port that tidies it in either direction fails.
+
 `POST /projects/:id/checkouts` requires **both** project `canWrite` (`:1184`) **and** machine
 `canRead` (`:1193-1195`) **and** workspace containment (`:1189`).
 `DELETE /checkouts/:id` requires only project `canWrite` (`:1226`).
@@ -434,6 +466,14 @@ and only the write path depends on the handler.
 
 ### C-8. Share precedence downgrades workspace managers, and only the machine owner is protected
 
+> **Partly resolved** (issue #103 / #104 item 6): **the missing revocation path now exists.**
+> `DELETE /machines/:id/shares/:userId` (owner-only, uniform 401) and `store.deleteShare` were
+> added, so an `observer` share is no longer permanent short of a database edit. It does not emit
+> a bare revocation: removing a share does not remove workspace membership, so it re-derives the
+> caller's remaining role for that machine and emits `share` or `share.revoked` accordingly.
+> **The precedence question below is untouched and still open** — `Share` still outranks ownership
+> and workspace membership, and `effective-role.test.ts` still pins it.
+
 `effective-role.ts:16-20` consults `Share` **before** ownership and before workspace membership,
 and `effective-role.test.ts:53-63` pins that an `observer` share turns a workspace `admin` into
 `viewer` for that machine. `POST /machines/:id/shares` blocks the machine owner from being
@@ -449,6 +489,17 @@ short of a database edit. **Decision required; reproduce as-is unless told other
 test pins it.**
 
 ### C-9. Removing a workspace member never tells the daemon
+
+> **Resolved** (issue #103). `DELETE /workspaces/:id/members/:userId` now re-derives the removed
+> user's role on every machine in the workspace and emits `share` (an explicit `Share` or
+> ownership survived) or the new `share.revoked` (nothing did). `live-core.ts` forwards it to the
+> uplink; `forwarder.ts` drops the user from the key-grantee map and calls the new
+> `manager.revokeDefaultRole`, whose entry is `null` rather than deleted — a bare `delete` would
+> have made `effectiveRole`'s `?? "collaborator"` fallback *promote* a revoked observer.
+> Reconciliation on reconnect became subtractive too, covering events missed while disconnected
+> and relays too old to send one, with live events winning over the unversioned snapshot they
+> race. Also settles §D-3: the daemon does treat `setDefaultRole` as authoritative, so this was a
+> security fix rather than a cosmetic one. **The port must reproduce the fixed behaviour.**
 
 `POST` and `PATCH /workspaces/:id/members` fan a `share` event out to every machine in the
 workspace (`:1002-1011`, `:1052-1061`), which reaches the daemon uplink and sets that user's
@@ -514,8 +565,12 @@ Stated explicitly rather than guessed:
    tests. See the note at the head of §C-4.
 2. **Whether the `/sessions` vs `/keys` ladder difference is intentional** (§C-1). The comment
    at `:1622` asserts they are the same, which is false, so the comment cannot settle it.
-3. **What the daemon does with a stale `setDefaultRole` after member removal** (§C-9). That is
-   `packages/adapter`/`cadred` behaviour, outside the five files in scope, and I did not read it.
+3. ~~**What the daemon does with a stale `setDefaultRole` after member removal** (§C-9). That is
+   `packages/adapter`/`cadred` behaviour, outside the five files in scope, and I did not read it.~~
+   **Settled: authoritative.** `SessionManager.machineRoleFor` reads `defaultRoles` directly and is
+   the resolver `FsAuthorizer` uses, and the session-scoped guards read the same map — nothing
+   re-checks with the relay. A stale role therefore survived until the daemon restarted, which made
+   §C-9 a security fix. Fixed under issue #103; see the note there.
 4. **Whether any of the 40 routes can be reached with an `aze`-bearing `cadre-api` token today.**
    `EpochFloor` is wired through `RelayAuth` (`auth.ts:164-177`) and fed by
    `LifecycleOutboxConsumer` (`lifecycle-outbox.ts`, not read); whether a deployment currently

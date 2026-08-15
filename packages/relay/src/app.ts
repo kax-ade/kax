@@ -1242,6 +1242,22 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
+  /**
+   * Creating a checkout asks three questions; deleting one asks the first (issue #104 item 5,
+   * authorization matrix §C-5). Here: project `canWrite`, the machine in the project's workspace,
+   * and `canRead` on that machine. In `DELETE /checkouts/:id`: project `canWrite`, and nothing
+   * about the machine at all.
+   *
+   * **The asymmetry is intended.** A checkout is the project's own record of where its code sits,
+   * so deleting a stale row is a project act — the machine may be gone, may have moved to another
+   * workspace, or may never have been visible to the person tidying up, and none of that should
+   * strand the row. Creating one is the opposite: it points the project at a *host*, which is a
+   * claim about that host and needs the caller to be entitled to it.
+   *
+   * The consequence, pinned in `org.routes.test.ts`, is that one caller can be refused the
+   * creation and allowed the deletion. Do not "fix" it by copying the machine checks into DELETE
+   * or dropping them from POST; both directions lose something the other route needs.
+   */
   app.post("/projects/:id/checkouts", async (request, reply) => {
     const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) {
@@ -1284,6 +1300,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return toOrgCheckoutInfo(checkout);
   });
 
+  /**
+   * Project `canWrite` and nothing else — deliberately narrower than the create route's three
+   * checks (issue #104 item 5). The full argument is on `POST /projects/:id/checkouts` above; the
+   * short version is that a checkout is the project's record of where its code sits, and a row
+   * whose machine has moved, vanished, or was never visible to this caller must still be
+   * removable by the project it belongs to.
+   */
   app.delete("/checkouts/:id", async (request, reply) => {
     const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) {
@@ -1723,9 +1746,23 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     const { id } = request.params as { id: string };
-    // Same ladder as `/machines/:id/keys`, and the same uniform 401 rather than a 403: a caller with
-    // no relationship to this machine must not be able to tell "exists but not yours" from "does not
-    // exist". Session ids and their live status are not public just because their payload is sealed.
+    // The same uniform 401 as `/machines/:id/keys`, and a **wider ladder** — the two are not the
+    // same admission check, whatever an earlier version of this comment claimed (issue #104 item 4;
+    // `app.test.ts` pins the difference).
+    //
+    // Here: `canRead(effectiveRole(..., { machineId }))`, which reaches workspace membership
+    // through the fall-through in `effective-role.ts`, plus this machine's own principal for
+    // itself. There: the machine's owner or an explicit sharee only, and no machine principal at
+    // all. So a workspace `admin` who is neither owner nor sharee gets 200 here and 401 there.
+    //
+    // That is deliberate rather than an oversight. A key grant is addressed to a *person* — it is
+    // that person's copy of a session key — so only their own relationship to the machine can
+    // produce it, and inheriting one from a role would hand out a credential nobody issued to
+    // them. A session id and its live status are neither addressed to anyone nor secret; they are
+    // what a workspace member needs to find the work, and the payload behind them stays sealed.
+    //
+    // The 401 rather than a 403 is the concealment rule both share: a caller with no relationship
+    // to this machine must not be able to tell "exists but not yours" from "does not exist".
     if (principal.kind !== "machine" || principal.id !== id) {
       const role = await effectiveRole(deps.store, principal.id, { machineId: id });
       if (!canRead(role)) return sendUnauthorized(reply);
@@ -1753,13 +1790,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
     const grant = parsed.data;
     if (grant.machineId !== id) return reply.code(400).send(BAD_REQUEST);
+    // Uniform 401 on all four refusals, like every sibling `/machines/:id/*` route (issue #104
+    // item 2). This route used to answer 404 for an unknown machine and 403 for the rest, which
+    // made it a machine-enumeration oracle: one valid user token was enough to probe ids, learn
+    // which exist, and learn which have a workspace attached. The 400s above stay 400 — they are
+    // about the *body*, which the caller already knows, and reveal nothing about this relay.
     const machine = await deps.store.findMachine(id);
-    if (machine === null) return reply.code(404).send(NOT_FOUND);
-    if (machine.workspaceId === undefined) return reply.code(403).send(FORBIDDEN);
+    if (machine === null) return sendUnauthorized(reply);
+    if (machine.workspaceId === undefined) return sendUnauthorized(reply);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: machine.workspaceId });
-    if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    if (!canWrite(role)) return sendUnauthorized(reply);
     const canPostForGrantee = principal.id === grant.granteeUserId || role === "owner" || role === "admin";
-    if (!canPostForGrantee) return reply.code(403).send(FORBIDDEN);
+    if (!canPostForGrantee) return sendUnauthorized(reply);
     await deps.store.upsertKeyGrant(grant);
     return { ok: true };
   });

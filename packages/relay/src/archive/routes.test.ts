@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it } from "vitest";
 import { EventEmitter } from "node:events";
+import { randomUUID } from "node:crypto";
 import type { FastifyInstance } from "fastify";
 import { buildApp } from "../app.js";
 import { RelayAuth } from "../auth.js";
@@ -435,7 +436,21 @@ describe("archive routes", () => {
       headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
       payload: { archiveEnabled: true },
     });
-    expect(denied.statusCode).toBe(403);
+    // 401, not the 403 its file-mates answer: this is a `/workspaces/:id*` route, and all ten of
+    // the others answer 401 (issue #104 item 3). See the comment on the handler.
+    expect(denied.statusCode).toBe(401);
+    expect(denied.json()).toEqual({ error: "unauthorized" });
+
+    // ...and the same answer for a workspace that does not exist, which is the property rather
+    // than the number: a caller with a valid token must not learn which workspace ids are real.
+    const unknown = await app.inject({
+      method: "PUT",
+      url: `/workspaces/${randomUUID()}/archive-settings`,
+      headers: { authorization: `Bearer ${await tokenFor(ctx.auth, member.id)}` },
+      payload: { archiveEnabled: true },
+    });
+    expect(unknown.statusCode).toBe(401);
+    expect(unknown.json()).toEqual(denied.json());
 
     const allowed = await app.inject({
       method: "PUT",
