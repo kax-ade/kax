@@ -112,7 +112,7 @@ func run(logger *log.Logger) error {
 	// deployment and is not a degraded one: see internal/relay/cluster.go. Opened before the
 	// server so that a Redis that cannot be reached fails the boot rather than leaving a relay that
 	// reports itself multi-node and silently is not.
-	cluster, redisPing, err := openCluster(cfg, logging())
+	cluster, redisPing, orgBus, err := openCluster(cfg, logging())
 	if err != nil {
 		return err
 	}
@@ -123,7 +123,10 @@ func run(logger *log.Logger) error {
 		Registry: databases.registry,
 		Verifier: verifier,
 		Cluster:  cluster,
-		Logger:   slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+		// The inbound half of spec §7. Nil is a real gap rather than a configuration -- see
+		// openCluster and internal/relay/orgbus.go.
+		OrgBus: orgBus,
+		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
 		// The per-client bound on the REST surface. `/health` and the WebSocket ingress are
 		// exempt; relay.ExemptPaths carries the argument for each, and in particular why a
 		// rejected upgrade is not the same thing to a client as a rejected request.
@@ -142,6 +145,10 @@ func run(logger *log.Logger) error {
 		Redis:      redisPing,
 		Revocation: health.status,
 		Visibility: health.visibility,
+		// Always wired, so the key is always present on a real deployment. It is the only place a
+		// missing carrier shows: every socket, every token check and every route still looks
+		// perfect while `cadre-api`'s decisions reach nobody.
+		OrgBus: server.OrgBusStatus,
 		// Derived from the configured interval, not from the default. A fixed budget would be a
 		// lie in both directions the moment an operator moved the interval: at `2m` the route
 		// would report `stale` before the first sweep could possibly have run, and at `5s` a
@@ -206,6 +213,9 @@ func run(logger *log.Logger) error {
 	go visibility.Run(ctx)
 	// The publisher, the subscriber and the shared-state heartbeat. A no-op on a single-node relay.
 	go server.RunCluster(ctx)
+	// The inbound org channel. Started *after* the visibility watcher, so a decision that arrives
+	// in the first milliseconds has a re-derivation path behind it; a no-op with no carrier.
+	go server.RunOrgBus(ctx)
 
 	// F1's cross-node half. Runs on every deployment, single-node included -- see
 	// internal/relay/fenceguard.go for why a guard that only runs in the rarer configuration is a
@@ -297,9 +307,17 @@ func logging() *slog.Logger {
 // other is worse than not coming up. Once running, a Redis that *becomes* unreachable is a degraded
 // `/health` and a log line rather than an exit -- the process still serves its own clients
 // completely, and killing it would take them down for a dependency's fault.
-func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster, func(context.Context) error, error) {
+// # The org bus travels with it, and its absence is *not* the supported configuration
+//
+// The third return is the inbound carrier for `cadre-api`'s org decisions (spec §7). It is resolved
+// here because it is the same Redis, the same prefix and the same connection -- but its "off" state
+// means something different from the cluster's. A single-node relay genuinely needs no fan-out; no
+// relay is ever the only process, because `cadre-api` always serves the 31 routes that raise these
+// events. So `nil` here is a relay that keeps a revoked role on a daemon until it reconnects, and
+// `/health` reports `orgbus: "disabled"` and degrades, where `redis: "disabled"` does not.
+func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster, func(context.Context) error, relay.OrgBus, error) {
 	if cfg.RedisURL == "" {
-		return nil, nil, nil
+		return nil, nil, nil, nil
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), startupBudget)
 	defer cancel()
@@ -307,7 +325,7 @@ func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster,
 		URL: cfg.RedisURL, Prefix: cfg.RedisPrefix, NodeID: cfg.NodeID,
 	})
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, nil, err
 	}
 	cluster := relay.NewCluster(relay.ClusterConfig{
 		NodeID: cfg.NodeID,
@@ -316,7 +334,11 @@ func openCluster(cfg *relay.ServiceConfig, logger *slog.Logger) (*relay.Cluster,
 		Bus: shared, Shared: shared,
 		Logger: logger,
 	})
-	return cluster, shared.Ping, nil
+	// The same handle again, for the third seam. Two channels over one connection: `fanout` between
+	// relay nodes, `org` from cadre-api. Closed by Cluster.Close, which is why it is not deferred
+	// separately -- a second Close on the same client is an error return rather than a panic, but
+	// closing a live connection out from under the subscriber would not be.
+	return cluster, shared.Ping, shared, nil
 }
 
 // openArchive resolves §6's archive control plane, and returns the startup line's description of
@@ -400,9 +422,14 @@ func describeTrust(trust ratelimit.Trust) string {
 // single-node relay from a node of many.
 func describeCluster(cfg *relay.ServiceConfig) string {
 	if cfg.RedisURL == "" {
-		return "single-node (no " + relay.EnvRedisURL + ")"
+		// Two facts, not one, because the same variable now decides two things whose "off" states
+		// mean different things. Single-node is a supported deployment; an unwired org bus is a
+		// privilege leak with no other symptom, so the line says both rather than letting the
+		// second hide behind the first. See internal/relay/orgbus.go.
+		return "single-node, org-bus disabled -- a workspace member removed in cadre-api keeps " +
+			"their role on a daemon until it reconnects (no " + relay.EnvRedisURL + ")"
 	}
-	return "redis node=" + cfg.NodeID + " prefix=" + cfg.RedisPrefix
+	return "redis node=" + cfg.NodeID + " prefix=" + cfg.RedisPrefix + " (fan-out + org-bus)"
 }
 
 // databases is everything this binary reads: the authorization lattice, and `cadre-api`'s

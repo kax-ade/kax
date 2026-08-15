@@ -2,8 +2,10 @@ package server
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -408,10 +410,89 @@ func TestTheUserDirectoryIsScopedToSharedWorkspaces(t *testing.T) {
 	}
 }
 
+// TestPresenceIsAskedOnlyAboutTheUsersBeingServed is what makes a Redis-backed presence source
+// possible at all.
+//
+// The relay answers "who is online" from its own socket map, which is cheap to enumerate.
+// `cadre-api` holds no sockets and reads the relay's shared `online:<userId>` keys instead, where
+// the only cheap question is "does this key exist" -- one pipelined EXISTS per user. A route that
+// asked for the *whole* online set would force a SCAN over a shared key space, which
+// internal/relay/redisbus.go's header forbids outright. So the ids are an argument, and this pins
+// that they are the directory the route is about to serve and nothing wider.
+func TestPresenceIsAskedOnlyAboutTheUsersBeingServed(t *testing.T) {
+	presence := &recordingPresence{online: map[string]bool{"u_admin": true}}
+	h := newOrgHarness(t, "org_users_presence_scope", orgHarnessOptions{presence: presence})
+
+	entries := decodeJSON[[]userDirectoryEntry](t,
+		h.request(t, http.MethodGet, "/users", h.token(t, "u_stranger"), nil))
+	if len(entries) != 1 || entries[0].UserID != "u_stranger" {
+		t.Fatalf("a user in no shared workspace sees %+v, want only themselves", entries)
+	}
+	asked := presence.taken()
+	if len(asked) != 1 || len(asked[0]) != 1 || asked[0][0] != "u_stranger" {
+		t.Fatalf("the presence source was asked %+v; it must be asked about exactly the directory "+
+			"being served, or the shared-key read becomes a scan", asked)
+	}
+}
+
+// TestAPresenceOutageServesTheDirectoryWithEverybodyOffline is the swallow, asserted rather than
+// assumed: the directory is the input to every member picker, so losing it because the presence
+// store blinked would be a far larger blast radius than a stale `online` flag.
+func TestAPresenceOutageServesTheDirectoryWithEverybodyOffline(t *testing.T) {
+	presence := &recordingPresence{err: errors.New("presence is unreachable")}
+	h := newOrgHarness(t, "org_users_presence_outage", orgHarnessOptions{presence: presence})
+
+	entries := decodeJSON[[]userDirectoryEntry](t,
+		h.request(t, http.MethodGet, "/users", h.token(t, "u_admin"), nil))
+	if len(entries) == 0 {
+		t.Fatal("a presence outage emptied the directory")
+	}
+	for _, entry := range entries {
+		if entry.Online {
+			t.Fatalf("a presence outage reported %q online", entry.UserID)
+		}
+	}
+}
+
 type fixedPresence map[string]bool
 
-func (p fixedPresence) OnlineUsers(_ context.Context) (map[string]bool, error) {
-	return map[string]bool(p), nil
+func (p fixedPresence) OnlineUsers(_ context.Context, userIDs []string) (map[string]bool, error) {
+	online := make(map[string]bool, len(userIDs))
+	for _, userID := range userIDs {
+		online[userID] = p[userID]
+	}
+	return online, nil
+}
+
+// recordingPresence is fixedPresence plus the argument it was called with, and an injectable
+// failure.
+type recordingPresence struct {
+	mu     sync.Mutex
+	online map[string]bool
+	err    error
+	asked  [][]string
+}
+
+func (p *recordingPresence) OnlineUsers(_ context.Context, userIDs []string) (map[string]bool, error) {
+	p.mu.Lock()
+	p.asked = append(p.asked, append([]string(nil), userIDs...))
+	p.mu.Unlock()
+	if p.err != nil {
+		return nil, p.err
+	}
+	online := make(map[string]bool, len(userIDs))
+	for _, userID := range userIDs {
+		online[userID] = p.online[userID]
+	}
+	return online, nil
+}
+
+func (p *recordingPresence) taken() [][]string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	out := p.asked
+	p.asked = nil
+	return out
 }
 
 // --- the writer generation ------------------------------------------------------------------------

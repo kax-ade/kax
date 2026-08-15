@@ -29,11 +29,14 @@ import (
 // It is the **only** new dependency in this change, and it lands in a module `cadre-api` shares.
 // internal/relay's package doc anticipated exactly this ("if the relay later grows dependencies
 // cadre-api must not carry -- an S3 SDK for the archive plane, a Redis client for cross-node
-// fan-out -- that is the point to revisit it"). Revisited, and not yet: Go links what is imported,
-// `cmd/cadre-api` imports nothing from this package, and `go build ./cmd/cadre-api` produces a
-// binary with no Redis code in it. What is shared is a `go.mod` line and a checksum, which is a
-// supply-chain surface rather than a runtime one. Splitting the module still costs `internal/auth`
-// a home, which is the same trade the package doc weighed and reached the same answer on.
+// fan-out -- that is the point to revisit it"). Revisited, and not yet.
+//
+// **`cadre-api` now links this file**, which the first version of this comment said it did not.
+// orgbus.go gave it a reason to: the org plane's wire format lives in this package because it must
+// be one definition rather than two, so the api imports the types, the publisher and NewRedis. See
+// doc.go for why that makes splitting the module worse rather than better -- it would put a
+// protocol's definition and one of its two speakers in different modules. What `cadre-api` still
+// does not link is the connection plane: no hub, no conn, no archive, no S3 SDK.
 //
 // # Key space
 //
@@ -54,6 +57,27 @@ const DefaultKeyPrefix = "cadre:go-relay:"
 
 // fanoutChannel is the pub/sub channel, under the same prefix.
 const fanoutChannel = "fanout"
+
+// orgChannel carries `cadre-api`'s org decisions to every relay node, under the same prefix.
+//
+// A second channel rather than a second message shape on `fanout`, for two reasons that are not
+// tidiness. **Ordering**: one channel is delivered to one subscriber in publish order, and mixing a
+// per-frame stream into it would make an org sequence's position depend on how much unrelated
+// traffic was in flight. **Capability**: a `fanout` message names *rooms*, which is safe between
+// relay nodes because each already addresses its own sockets, and is a wider capability than
+// `cadre-api` -- which holds no sockets -- should be handed. An OrgMessage names subjects and the
+// relay derives the rooms. See orgbus.go.
+//
+// **The capability argument is about the API, not about Redis**, and an independent review was
+// right to press on the difference. Both binaries hold the same DSN, so nothing here stops a
+// *compromised* `cadre-api` from opening a client and publishing a forged FanoutMessage onto
+// `fanout` with any rooms it likes. What the split buys is that no such capability is handed to it
+// by design, so the ordinary code path cannot address a room by accident or by a bug in a handler,
+// and a reviewer reading DeliverOrg sees the whole of what the api is *meant* to be able to cause.
+// Making it enforceable would need Redis ACLs -- separate credentials per binary with per-channel
+// grants -- which is a deployment change this does not make, and which is the thing to do if the
+// api's trust level ever drops below the relay's.
+const orgChannel = "org"
 
 // fieldSeparator splits a shared-hash field into `<node>` and `<member>`, and a stored value into
 // `<expiresAt>` and the payload.
@@ -191,6 +215,123 @@ func (r *RedisCluster) Subscribe(ctx context.Context, deliver func(FanoutMessage
 			deliver(decoded)
 		}
 	}
+}
+
+// PublishOrg sends one org decision to every relay node.
+func (r *RedisCluster) PublishOrg(ctx context.Context, message OrgMessage) error {
+	encoded, err := json.Marshal(message)
+	if err != nil {
+		return err
+	}
+	return r.client.Publish(ctx, r.key(orgChannel), encoded).Err()
+}
+
+// SubscribeOrg delivers org decisions until ctx is done.
+//
+// **No echo filter**, which is the one place this differs from Subscribe and it is deliberate. On
+// `fanout` a node drops its own messages because it already emitted them locally. Here the
+// publisher is `cadre-api`, which has no sockets and no local emit, and a relay never publishes --
+// so filtering on the node id would only be able to drop a message this process did not send. The
+// filter is left out rather than written as a no-op, because a no-op filter is one refactor away
+// from silently swallowing the api's traffic if the two ever shared an id by accident.
+func (r *RedisCluster) SubscribeOrg(ctx context.Context, deliver func(OrgMessage), ready func()) error {
+	sub := r.client.Subscribe(ctx, r.key(orgChannel))
+	defer func() { _ = sub.Close() }()
+	// Receive is what turns "SUBSCRIBE was written" into "the server confirmed it". `ready` is
+	// called only after it, so a health route cannot report this node as reachable during the
+	// window in which nothing would have been delivered.
+	if _, err := sub.Receive(ctx); err != nil {
+		return err
+	}
+	if ready != nil {
+		ready()
+	}
+	channel := sub.Channel()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case message, ok := <-channel:
+			if !ok {
+				return errors.New("relay: the Redis org subscription channel closed")
+			}
+			var decoded OrgMessage
+			if err := json.Unmarshal([]byte(message.Payload), &decoded); err != nil {
+				// Dropped, not fatal, for Subscribe's reason: a subscriber that died on an unknown
+				// shape would make adding one a coordinated deploy.
+				continue
+			}
+			deliver(decoded)
+		}
+	}
+}
+
+// OnlineUsers reports which of these users hold a socket on **any** node.
+//
+// # Shared state, deliberately, where the org events are messages
+//
+// "Who is online" is a *set*, not a transition, and a set rebuilt from transitions is one lost
+// message away from a ghost that never leaves -- there is no later fact that corrects a missed
+// `offline`, because the correcting fact is the absence of one. So the answer is read from the state
+// the relay already maintains: `online:<userId>` exists for as long as some node holds a socket for
+// that user, is deleted on the last one's departure, and carries a TTL that reclaims a crashed
+// node's entry (sharedkeys.go).
+//
+// # A read that writes nothing
+//
+// EXISTS, pipelined -- not Apply. Apply would be a legitimate read of one key, but it also evicts
+// lapsed fields and renews *this handle's* fields, and `cadre-api` is not a node: it holds no
+// sockets, so it must never appear in, renew, or reclaim the presence set. One round trip for the
+// whole directory rather than one per user, and no SCAN or KEYS -- the key space this package writes
+// is never enumerated, which is the rule redisbus.go's header states.
+//
+// # What it is allowed to be wrong about, and in which direction
+//
+// Up to SharedTTL after a node crashes, that node's users still read as online. That is the same
+// bound every other reader of these keys has, it is the recoverable direction (a stale `online` is
+// corrected by the next read; a stale `offline` on a connected person is what a client would show
+// as unreachable), and nothing is authorized by the answer -- `GET /users` puts it in a member
+// picker.
+func (r *RedisCluster) OnlineUsers(ctx context.Context, userIDs []string) (map[string]bool, error) {
+	online := make(map[string]bool, len(userIDs))
+	if len(userIDs) == 0 {
+		return online, nil
+	}
+	// Deduplicated, so a directory that named somebody twice issues one EXISTS rather than two.
+	//
+	// A separate `seen` set rather than the answer map, which an independent review found: the
+	// answer map's inserted value is `false` until the pipeline overwrites it, so testing it as the
+	// membership marker deduplicates nothing and every repeat adds another command.
+	seen := make(map[string]struct{}, len(userIDs))
+	wanted := make([]string, 0, len(userIDs))
+	for _, userID := range userIDs {
+		if userID == "" {
+			continue
+		}
+		if _, already := seen[userID]; already {
+			continue
+		}
+		seen[userID] = struct{}{}
+		// Present in the request, answer not yet known. The pipeline below overwrites it, and a
+		// user whose EXISTS never ran must still appear as offline rather than be absent.
+		online[userID] = false
+		wanted = append(wanted, userID)
+	}
+	pipeline := r.client.Pipeline()
+	results := make([]*redis.IntCmd, len(wanted))
+	for i, userID := range wanted {
+		results[i] = pipeline.Exists(ctx, r.key(onlineKey(userID)))
+	}
+	if _, err := pipeline.Exec(ctx); err != nil {
+		// The whole answer fails rather than being served partly. A partial presence map is
+		// indistinguishable from "those people are offline", which is the lie the caller's own
+		// error handling exists to avoid telling.
+		return nil, err
+	}
+	for i, userID := range wanted {
+		online[userID] = results[i].Val() > 0
+	}
+	return online, nil
 }
 
 // applyScript is the whole of the shared-state protocol: evict, mutate, renew, expire, read -- in

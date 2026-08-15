@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
@@ -134,6 +135,29 @@ const (
 	// deploy/docker-compose.yml already sets it, so the Go services inherit the answer the
 	// TypeScript relay was given rather than needing a new line.
 	EnvTrustProxy = "TRUST_PROXY"
+
+	// The object store, **unprefixed and shared with the relay** for EnvTrustProxy's reason: there
+	// is one bucket, and two names for it is how the two binaries come to disagree about whether
+	// one exists. `cadre-api` neither connects to it nor reads a byte from it -- it reads these to
+	// answer one question, "is there storage behind this deployment", which
+	// `PUT /workspaces/{id}/archive-settings` needs before it may let a workspace turn archiving on.
+	//
+	// That is why item 3 of this change needs no bus at all: object storage is *deployment
+	// configuration*, not runtime state, so it is read rather than exchanged.
+	EnvS3AccessKey = "S3_ACCESS_KEY_ID"
+	EnvS3Secret    = "S3_SECRET_ACCESS_KEY"
+	EnvS3Bucket    = "S3_BUCKET"
+
+	// The org-event carrier (spec §7). Shared with the relay for the same reason again, and here
+	// the reason is sharper than a preference: the two binaries have to meet on **one channel in
+	// one Redis under one prefix**, and a separate variable per binary is precisely how a
+	// deployment ends up with a publisher nobody is subscribed to -- which looks, from every other
+	// angle, exactly like a working system.
+	//
+	// Unset is the supported development deployment: no Redis, no carrier, and `/health` reporting
+	// `checks.orgbus: "disabled"` so the degradation is stated rather than silent.
+	EnvRedisURL    = "CADRE_RELAY_REDIS_URL"
+	EnvRedisPrefix = "CADRE_RELAY_REDIS_PREFIX"
 )
 
 // MaxTrustProxyHops is the ceiling on TRUST_PROXY as a hop count. An alias of
@@ -284,6 +308,18 @@ type Config struct {
 	// trusting nothing**, which is the relay's default and the safe direction in both
 	// topologies -- see ratelimit.Trust.
 	TrustProxy ratelimit.Trust
+
+	// ArchiveConfigured mirrors the relay's `deps.archive !== undefined`: true when this
+	// deployment has an object store behind it. False makes
+	// `PUT /workspaces/{id}/archive-settings` answer 409 to a request that *enables* archiving,
+	// because a workspace with archiving on and no storage accepts sessions it cannot store.
+	// Disabling it, and every other archive setting, is unaffected.
+	ArchiveConfigured bool
+
+	// RedisURL and RedisPrefix are the org-event carrier. Empty is the supported development
+	// deployment with no Redis; see EnvRedisURL for what that costs and where it is reported.
+	RedisURL    string
+	RedisPrefix string
 }
 
 // Error is an invalid configuration, carrying every problem found rather than the first.
@@ -570,6 +606,64 @@ func Load(env Env) (*Config, error) {
 	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
 	problems = append(problems, trustProblems...)
 
+	// --- object storage -----------------------------------------------------------------
+	//
+	// All three or none, which is the relay's rule (`loadArchiveConfig`) rather than a fresh
+	// opinion, transcribed for the reason every shared value here is: the two services read the
+	// *same variables*, so an environment one accepts and the other refuses is a deployment whose
+	// behaviour depends on which process booted. `config.ts` learned it the hard way -- a one-line
+	// typo in the access key turned archival off with no message anywhere, and an archive that
+	// never grows looks exactly like an idle session.
+	archiveConfigured := false
+	{
+		parts := []struct {
+			name  string
+			value string
+		}{
+			{EnvS3AccessKey, read(EnvS3AccessKey)},
+			{EnvS3Secret, read(EnvS3Secret)},
+			{EnvS3Bucket, read(EnvS3Bucket)},
+		}
+		var missing []string
+		present := 0
+		for _, part := range parts {
+			if part.value == "" {
+				missing = append(missing, part.name)
+				continue
+			}
+			present++
+		}
+		switch {
+		case present == 0:
+			// No object store. A supported deployment; archiving simply cannot be enabled.
+		case len(missing) > 0:
+			fail("archive storage is partly configured: %s missing. Set all of %s, %s, %s, or none "+
+				"of them (cadre-relay refuses the same environment, so a cadre-api that started "+
+				"anyway would let a workspace enable archiving in a deployment whose relay is down)",
+				strings.Join(missing, ", "), EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
+		default:
+			archiveConfigured = true
+		}
+	}
+
+	// --- the org-event carrier ------------------------------------------------------------
+	//
+	// Validated at load rather than at the first publish. The failure a bad DSN produces at
+	// runtime is an authorization decision that reaches nobody, and nothing else in the process
+	// looks wrong -- which is the exact silence spec §7 is about.
+	redisURL := read(EnvRedisURL)
+	if redisURL != "" {
+		if _, err := redis.ParseURL(redisURL); err != nil {
+			// The DSN carries a password and is never quoted, the same rule internal/db follows.
+			// go-redis quotes the URL it was given into its own error, so the message is replaced
+			// rather than wrapped.
+			fail("%s is not a usable Redis URL (the value is not shown); it must be a redis:// or "+
+				"rediss:// DSN, and it must name the same Redis as cadre-relay's %s",
+				EnvRedisURL, EnvRedisURL)
+		}
+	}
+	redisPrefix := read(EnvRedisPrefix)
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
@@ -598,6 +692,9 @@ func Load(env Env) (*Config, error) {
 		RateLimit:                rateLimit,
 		CredentialRateLimit:      credentialRateLimit,
 		TrustProxy:               trustProxy,
+		ArchiveConfigured:        archiveConfigured,
+		RedisURL:                 redisURL,
+		RedisPrefix:              redisPrefix,
 	}, nil
 }
 
