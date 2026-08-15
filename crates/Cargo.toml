@@ -12,7 +12,11 @@
 # independently pick different majors of serde compile fine alone and refuse to compose.
 [workspace]
 resolver = "2"
-members = ["cadre-*"]
+# `cadred` is listed literally because the glob does not reach it: the daemon binary's package name
+# has no hyphen (it is the process name `cadre up` starts, and renaming it to fit a glob would be
+# the manifest dictating the product's vocabulary). One line, and the glob still covers every
+# library crate.
+members = ["cadre-*", "cadred"]
 
 [workspace.package]
 version = "0.0.0"
