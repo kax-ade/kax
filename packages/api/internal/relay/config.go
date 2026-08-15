@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 )
 
@@ -41,9 +42,40 @@ const (
 	// FixtureStore.
 	EnvFixture = "CADRE_RELAY_FIXTURE"
 
+	// EnvEpochURL is the Postgres carrying `cadre-api`'s schema, from which §4.3's revocation
+	// floor and the lifecycle outbox are read. Read-only, like everything else here.
+	//
+	// **Defaults to EnvDatabaseURL**, because today they are the same database -- one Postgres
+	// with Prisma's `public` and `cadre-api`'s `api` beside it. A separate variable rather than
+	// a hard-coded reuse, for two reasons that are not symmetrical:
+	//
+	//  1. The lattice and the floor are owned by different services, and the whole point of the
+	//     migration is that they stop sharing an instance. When they split, this is the variable
+	//     that moves and the lattice's does not.
+	//  2. It is the only way to run the relay against a **fixture** lattice and a real floor,
+	//     which is what the conformance suite does to prove revocation end to end without
+	//     putting Prisma's 19-migration history into the test loop.
+	//
+	// Setting it while the store is a fixture is therefore legitimate. Setting it to a
+	// *different* database than EnvDatabaseURL in production is not a shape this slice supports
+	// beyond opening a second pool against it.
+	EnvEpochURL = "CADRE_RELAY_EPOCH_URL"
+
+	// EnvSchema names the schema `cadre-api` owns and this relay reads. The same variable name
+	// `cadre-api` reads, so one .env configures both -- a second spelling would be two services
+	// disagreeing about where the floor lives while both look configured.
+	EnvSchema = "CADRE_API_DB_SCHEMA"
+
 	DefaultAddr            = "127.0.0.1:8790"
 	DefaultUserAudience    = "cadre-relay"
 	DefaultMachineAudience = "cadre-relay-uplink"
+	// DefaultSchema is what EnvSchema falls back to.
+	//
+	// `cadre-api` deliberately gives this variable *no* default -- a wrong schema there is DDL
+	// in the wrong place. Here nothing is created and nothing is written, and the cost of a
+	// missing default is a relay that will not start over a value that has only ever had one
+	// value, so this one defaults and logs what it resolved.
+	DefaultSchema = "api"
 )
 
 // ServiceConfig is a validated configuration.
@@ -65,6 +97,13 @@ type ServiceConfig struct {
 	// never logged, never quoted into an error.
 	DatabaseURL string
 	FixturePath string
+	// EpochURL is the database §4.3's floor and the lifecycle outbox are read from, already
+	// defaulted to DatabaseURL. Empty means **no floor is enforced**, which is reachable only
+	// with a fixture store; see LoadConfig.
+	EpochURL string
+	// Schema is the schema `cadre-api` owns, validated as a bare identifier that is not
+	// `public` -- it is interpolated into every query against those tables.
+	Schema string
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -146,6 +185,23 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 			EnvDatabaseURL, EnvFixture)
 	}
 
+	// The floor's database defaults to the lattice's, so a production deployment gets §4.3's
+	// revocation without configuring anything: setting DATABASE_URL is setting it. The only way
+	// to end up with no floor is a fixture store and no override, which is the test shape --
+	// and cmd/cadre-relay says so on its startup line rather than starting quietly.
+	epochURL := read(EnvEpochURL)
+	if epochURL == "" {
+		epochURL = databaseURL
+	}
+
+	schemaName := read(EnvSchema)
+	if schemaName == "" {
+		schemaName = DefaultSchema
+	}
+	if err := schema.Validate(schemaName); err != nil {
+		fail("%s=%q is unusable: it %v", EnvSchema, schemaName, err)
+	}
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
@@ -153,6 +209,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		Addr: addr, Issuer: issuer,
 		UserAudience: userAudience, MachineAudience: machineAudience,
 		JWKS: jwks, DatabaseURL: databaseURL, FixturePath: fixturePath,
+		EpochURL: epochURL, Schema: schemaName,
 	}, nil
 }
 

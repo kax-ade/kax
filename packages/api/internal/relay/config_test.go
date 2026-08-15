@@ -107,3 +107,65 @@ func TestLoadFixtureStoreRefusesUnknownMembers(t *testing.T) {
 		t.Fatalf("a fixture with an unknown member loaded, want it refused")
 	}
 }
+
+// §4.3's floor must be on by default in every production shape. Setting DATABASE_URL is setting
+// it: a deployment that never heard of CADRE_RELAY_EPOCH_URL still enforces revocation, which is
+// the opposite of the state this binary shipped in.
+func TestTheEpochFloorDefaultsToTheStoreDatabase(t *testing.T) {
+	t.Parallel()
+	const dsn = "postgresql://user:pw@127.0.0.1:5432/cadre"
+	cfg, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSFile:    writeJWKS(t, oneKey),
+		EnvDatabaseURL: dsn,
+	}))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.EpochURL != dsn {
+		t.Errorf("epoch url = %q, want the store's DSN; a relay with no floor enforces no revocation", cfg.EpochURL)
+	}
+	if cfg.Schema != DefaultSchema {
+		t.Errorf("schema = %q, want the default %q", cfg.Schema, DefaultSchema)
+	}
+}
+
+// A fixture lattice with a real floor is the shape the conformance suite runs, and it must not
+// be refused the way two *stores* are: they are different databases answering different
+// questions, and only one of them decides what this relay authorizes against.
+func TestAFixtureStoreMayStillHaveARealEpochFloor(t *testing.T) {
+	t.Parallel()
+	const dsn = "postgresql://user:pw@127.0.0.1:5432/cadre_api_test_x"
+	cfg, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:   "cadre-api",
+		EnvJWKSFile: writeJWKS(t, oneKey),
+		EnvFixture:  "fixture.json",
+		EnvEpochURL: dsn,
+		EnvSchema:   "api_other",
+	}))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.EpochURL != dsn || cfg.Schema != "api_other" {
+		t.Errorf("epoch url = %q schema = %q, want %q / %q", cfg.EpochURL, cfg.Schema, dsn, "api_other")
+	}
+}
+
+// The schema name is interpolated into every query against `cadre-api`'s tables, so it is
+// validated at the point of configuration as well as at the point of use -- and `public` is
+// refused, because a floor read from Prisma's schema would find no table and answer "nothing has
+// been revoked" for every principal.
+func TestLoadConfigRefusesAnUnusableSchema(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"public", "not a schema", "api;drop"} {
+		_, err := LoadConfig(envMap(map[string]string{
+			EnvIssuer:   "cadre-api",
+			EnvJWKSFile: writeJWKS(t, oneKey),
+			EnvFixture:  "fixture.json",
+			EnvSchema:   name,
+		}))
+		if err == nil || !strings.Contains(err.Error(), EnvSchema) {
+			t.Errorf("schema %q loaded (%v), want a refusal naming %s", name, err, EnvSchema)
+		}
+	}
+}
