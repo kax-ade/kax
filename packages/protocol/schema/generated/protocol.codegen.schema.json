@@ -2845,6 +2845,22 @@
       ],
       "additionalProperties": false
     },
+    "MachineShareRevoked": {
+      "type": "object",
+      "properties": {
+        "machineId": {
+          "$ref": "#/$defs/MachineId"
+        },
+        "userId": {
+          "$ref": "#/$defs/UserId"
+        }
+      },
+      "required": [
+        "machineId",
+        "userId"
+      ],
+      "additionalProperties": false
+    },
     "McpServerConfig": {
       "anyOf": [
         {

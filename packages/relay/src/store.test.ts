@@ -238,6 +238,28 @@ export function runStoreSuite(makeStore: () => Promise<RelayStore>): void {
       expect(await store.listSharesForUser("u-2")).toMatchObject([{ machineId: "m-1", role: "observer" }]);
       expect(await store.listSharesForUser("u-nobody")).toEqual([]);
     });
+
+    /**
+     * The revocation half (issue #103 / #104 item 6), asserted against both implementations for the
+     * same reason: `Share`'s key is compound, and a delete scoped by one id would take other
+     * machines' rows with it. That is §C-7's porting hole in miniature — a store method that looks
+     * complete on its own and is not.
+     */
+    it("deletes exactly one share, and reports whether there was one", async () => {
+      const store = await makeStore();
+      await store.upsertShare("m-1", "u-1", "collaborator");
+      await store.upsertShare("m-2", "u-1", "observer");
+      await store.upsertShare("m-1", "u-2", "observer");
+
+      expect(await store.deleteShare("m-1", "u-1")).toBe(true);
+      expect(await store.findShare("m-1", "u-1")).toBeNull();
+      // The same user elsewhere, and the same machine's other sharee, are untouched.
+      expect(await store.findShare("m-2", "u-1")).toMatchObject({ role: "observer" });
+      expect(await store.findShare("m-1", "u-2")).toMatchObject({ role: "observer" });
+
+      expect(await store.deleteShare("m-1", "u-1")).toBe(false); // idempotent, and says so
+      expect(await store.deleteShare("m-nope", "u-nobody")).toBe(false);
+    });
   });
 
   describe("RelayStore workspace methods", () => {

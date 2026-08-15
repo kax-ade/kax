@@ -299,9 +299,13 @@ export class SessionManager {
   // dropped in stop(). Advisory guardrail only — userId is self-asserted. See spec.
   private readonly roles = new Map<string, Map<string, Role>>();
   // 3R: machine-level default roles (from relay shares). Consulted beneath per-session
-  // grants; relay-verified userIds make this enforceable, not advisory. Cleared never —
-  // shares are irrevocable this phase.
-  private readonly defaultRoles = new Map<string, Role>();
+  // grants; relay-verified userIds make this enforceable, not advisory.
+  //
+  // `null` is an *explicit revocation* and is not the same as an absent key (issue #103). Absence
+  // means "never shared", and `effectiveRole` turns absence into the `collaborator` default — so a
+  // revocation implemented as `delete` would promote a revoked observer to a writer. The value
+  // stays, saying no.
+  private readonly defaultRoles = new Map<string, Role | null>();
   // sessionId -> the durable conversation it executes, plus the ingredients for the next binding.
   private readonly conversationOf = new Map<string, LiveConversation>();
   /**
@@ -1963,24 +1967,57 @@ export class SessionManager {
 
   /** 3R: set a user's machine-level default role (relay share role — never "owner"). */
   setDefaultRole(userId: string, role: ShareRole): void {
+    // Lifting an explicit revocation starts this user from a clean slate. Nothing refuses a
+    // `role.grant` naming a revoked user — that command's guard checks the *granter* — so a grant
+    // can be written while the revocation stands, where `effectiveRole`'s short-circuit renders it
+    // inert. Without this, the moment the revocation is lifted ordinary precedence resumes and that
+    // grant outranks the role the user was actually re-given.
+    if (this.defaultRoles.get(userId) === null) {
+      for (const perSession of this.roles.values()) perSession.delete(userId);
+    }
     this.defaultRoles.set(userId, role);
   }
 
   /**
+   * Issue #103: this user has no machine-level role here any more — the relay's `share.revoked`.
+   *
+   * The entry is set to `null` rather than deleted, and that is the whole trick. Deleting would
+   * make `effectiveRole` fall through to its `"collaborator"` default and *promote* a revoked
+   * observer, because every session-scoped guard is written as `effectiveRole(...) === "observer"`.
+   * `null` short-circuits that lookup instead, so per-session grants — which normally outrank the
+   * machine-level role, and which record a session's spawner as `owner` — cannot apply either.
+   * They are cleared when the revocation is lifted; see {@link setDefaultRole}.
+   *
+   * `machineRoleFor` answers `undefined`, which is what makes `FsAuthorizer` deny.
+   */
+  revokeDefaultRole(userId: string): void {
+    this.defaultRoles.set(userId, null);
+  }
+
+  /**
    * 3R: the machine-level role a user holds, or `undefined` when this machine has never been
-   * shared with them.
+   * shared with them — or no longer is (issue #103).
    *
    * The session-scoped `effectiveRole` cannot answer for a filesystem request, which names no
    * session — and its `?? "collaborator"` fallback would be exactly the wrong default there, since
    * D2 denies by default. This returns the share verbatim so the caller decides what absence
    * means. It is the accessor `FsAuthorizer`'s role resolver reads.
+   *
+   * A revoked user and an unknown one are deliberately indistinguishable here: both are "no role",
+   * and D2's deny-by-default wants one answer, not two.
    */
   machineRoleFor(userId: string): Role | undefined {
-    return this.defaultRoles.get(userId);
+    return this.defaultRoles.get(userId) ?? undefined;
   }
 
   private effectiveRole(sessionId: string, userId: string): Role {
-    return this.roles.get(sessionId)?.get(userId) ?? this.defaultRoles.get(userId) ?? "collaborator";
+    const machineRole = this.defaultRoles.get(userId);
+    // An explicit revocation short-circuits: no per-session grant survives it (they are dropped by
+    // `revokeDefaultRole`) and the `collaborator` default must not resurrect access. `observer` is
+    // the most restrictive role this enum has; reachability itself is the relay's job, which stops
+    // routing a revoked user's frames here at all.
+    if (machineRole === null) return "observer";
+    return this.roles.get(sessionId)?.get(userId) ?? machineRole ?? "collaborator";
   }
 
   private setRole(sessionId: string, userId: string, role: Role): void {

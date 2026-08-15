@@ -659,6 +659,133 @@ describe("workspace routes", () => {
     });
   });
 
+  /**
+   * Issue #103. `POST` and `PATCH /workspaces/:id/members` fan a `share` event to every machine in
+   * the workspace, which is how the daemon learns a role. `DELETE` emitted only `org
+   * member.changed`, so the relay stopped routing the removed user's traffic while the daemon kept
+   * the role it was last told — for the lifetime of its process.
+   */
+  describe("member removal tells the machines (issue #103)", () => {
+    const captureShares = (deps: AppDeps) => {
+      const events: { event: string; payload: unknown }[] = [];
+      deps.shareEvents!.on("share", (payload) => events.push({ event: "share", payload }));
+      deps.shareEvents!.on("share.revoked", (payload) => events.push({ event: "share.revoked", payload }));
+      return events;
+    };
+
+    it("revokes the removed member on every machine in the workspace", async () => {
+      const deps = makeDeps({ shareEvents: new EventEmitter() });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const machineA = await deps.store.createMachine("pk-a", "a", owner.userId, workspaceId);
+      const machineB = await deps.store.createMachine("pk-b", "b", owner.userId, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+
+      const events = captureShares(deps);
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+
+      expect(events).toEqual([
+        { event: "share.revoked", payload: { machineId: machineA.id, userId: member.userId } },
+        { event: "share.revoked", payload: { machineId: machineB.id, userId: member.userId } },
+      ]);
+    });
+
+    it("re-derives rather than revokes when an explicit share survives the removal", async () => {
+      const deps = makeDeps({ shareEvents: new EventEmitter() });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      // Created through the store rather than `loggedIn` so they have a `publicKey`: the *grant*
+      // path is conditional on one (there is nothing to seal a key to without it) while the
+      // revocation path is not, which is the difference the first test in this block pins.
+      const member = { userId: (await deps.store.createUser("pk-member", "Member")).id };
+      const workspaceId = await createWorkspace(app, owner.token);
+      const shared = await deps.store.createMachine("pk-s", "shared", owner.userId, workspaceId);
+      const plain = await deps.store.createMachine("pk-p", "plain", owner.userId, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "admin");
+      await deps.store.upsertShare(shared.id, member.userId, "observer");
+
+      const events = captureShares(deps);
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+
+      // Leaving the workspace does not take an explicit `Share` with it. A blanket revocation
+      // would cut access the sharer granted directly and never withdrew, so the fan-out re-derives
+      // the *remaining* role per machine — the same ladder `computeMachineShares` uses.
+      expect(events).toEqual([
+        {
+          event: "share",
+          payload: {
+            machineId: shared.id, userId: member.userId, role: "observer",
+            publicKey: "pk-member", displayName: "Member",
+          },
+        },
+        { event: "share.revoked", payload: { machineId: plain.id, userId: member.userId } },
+      ]);
+    });
+
+    it("still re-derives relay-side visibility when the machine fan-out fails", async () => {
+      const orgEvents = new EventEmitter();
+      const deps = makeDeps({ shareEvents: new EventEmitter(), orgEvents });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+
+      const orgs: unknown[] = [];
+      orgEvents.on("org", (payload) => orgs.push(payload));
+      deps.store.listMachinesInWorkspace = async () => { throw new Error("database is down"); };
+
+      // The membership row is already gone by the time the fan-out runs, so an exception there must
+      // not also cost the *relay-side* half of the revocation — `member.changed` is what re-derives
+      // this user's visibility rooms and stops registry events reaching them. Emitting it first
+      // makes the half that needs no machine data unconditional.
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(500);
+      expect(await deps.store.findWorkspaceMember(workspaceId, member.userId)).toBeNull();
+      expect(orgs).toEqual([{
+        event: { type: "org", change: "member.changed", workspaceId },
+        userIds: [member.userId],
+      }]);
+    });
+
+    it("says nothing about a machine the removed member owns", async () => {
+      const deps = makeDeps({ shareEvents: new EventEmitter() });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      await deps.store.createMachine("pk-own", "theirs", member.userId, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+
+      const events = captureShares(deps);
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+      // The daemon holds the owner as a grantee by ownership, not by share; a revocation naming
+      // them would lock the enroller out of their own machine.
+      expect(events).toEqual([]);
+    });
+  });
+
   it("creates and consumes workspace invites once and rejects expired invites", async () => {
     const deps = makeDeps();
     const app = await appFor(deps);

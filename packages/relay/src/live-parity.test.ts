@@ -101,7 +101,7 @@ class Inbox {
 /** Every server-sent event name the relay uses. Both peers subscribe to all of them. */
 const DELIVERED_EVENTS = [
   "registry", "frame", "signal", "presence", "viewer.left",
-  "key.grant", "share", "session.fork", "session.rotate-key", "org", "fenced", "revoked",
+  "key.grant", "share", "share.revoked", "session.fork", "session.rotate-key", "org", "fenced", "revoked",
 ] as const;
 
 const socketIoWire = (origin: () => string): Wire => ({
@@ -424,6 +424,16 @@ describe("socket.io and raw WebSocket agree", () => {
         const machine = await join(wire, await machineToken(machineId));
         shareEvents.emit("share", { machineId, userId: strangerId });
         expect(await machine.next<{ machineId: string }>("share")).toMatchObject({ machineId });
+      });
+
+      // Issue #103. The revocation is a *separate* event name, so it needs its own parity check:
+      // a wire that carried `share` and dropped `share.revoked` would grant on one ingress and
+      // never retract on the other.
+      it("delivers a REST-originated share revocation to the machine's uplink", async () => {
+        const machine = await join(wire, await machineToken(machineId));
+        shareEvents.emit("share.revoked", { machineId, userId: strangerId });
+        expect(await machine.next<{ machineId: string; userId: string }>("share.revoked"))
+          .toEqual({ machineId, userId: strangerId });
       });
     });
   });

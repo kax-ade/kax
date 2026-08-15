@@ -38,6 +38,7 @@ import {
   RelayViewerLeft,
   WriterLease,
   MachineShareInfo,
+  MachineShareRevoked,
   ShareCreateRequest,
   ShareRole,
   SessionForkEvent,
@@ -216,6 +217,17 @@ describe("relay schemas", () => {
       publicKey: "pk", displayName: "Bob",
     };
     expect(MachineShareInfo.parse(info)).toEqual(info);
+  });
+
+  it("carries a revocation as its own shape, not as a share with a flag", () => {
+    const revoked = { machineId: "m-1", userId: "u-2" };
+    expect(MachineShareRevoked.parse(revoked)).toEqual(revoked);
+    // The compatibility property the separate event exists for: a revocation can never be read as
+    // a grant. `MachineShareInfo` is not strict, so a `revoked: true` member on a share payload
+    // would be silently stripped and the grant applied - see the comment on MachineShareRevoked.
+    expect(MachineShareInfo.safeParse(revoked).success).toBe(false);
+    expect(MachineShareRevoked.safeParse({ machineId: "m-1" }).success).toBe(false);
+    expect(MachineShareRevoked.safeParse({ userId: "u-2" }).success).toBe(false);
   });
 });
 

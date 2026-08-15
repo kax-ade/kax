@@ -715,6 +715,106 @@ describe("relay app", () => {
     })).statusCode).toBe(400); // self-share would downgrade the owner
   });
 
+  // Issue #104 item 6 / authorization matrix §C-8: until this route existed there was no share
+  // revocation path at all — an explicit share, once granted, was permanent short of a database
+  // edit, and the observer share that downgrades a workspace manager could not be undone.
+  describe("DELETE /machines/:id/shares/:userId", () => {
+    it("removes the share, tells the daemon, and drops it from the listing", async () => {
+      const adminToken = await authenticate(app, adminKp);
+      const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+      const machine = await store.createMachine("pk-rev", "box", admin.id);
+      const sharee = await store.createUser("pk-rev-sharee", "Bob");
+      await store.upsertShare(machine.id, sharee.id, "observer");
+
+      const pushed: { event: string; payload: unknown }[] = [];
+      shareEvents.on("share", (payload) => pushed.push({ event: "share", payload }));
+      shareEvents.on("share.revoked", (payload) => pushed.push({ event: "share.revoked", payload }));
+
+      const removed = await app.inject({
+        method: "DELETE", url: `/machines/${machine.id}/shares/${sharee.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      expect(removed.statusCode).toBe(200);
+      expect(removed.json()).toEqual({ ok: true });
+      expect(await store.findShare(machine.id, sharee.id)).toBeNull();
+      expect(pushed).toEqual([
+        { event: "share.revoked", payload: { machineId: machine.id, userId: sharee.id } },
+      ]);
+
+      const listed = await app.inject({
+        method: "GET", url: `/machines/${machine.id}/shares`,
+        headers: { authorization: `Bearer ${adminToken}` },
+      });
+      expect(listed.json()).toEqual([]);
+    });
+
+    it("re-derives rather than revokes when workspace membership survives the share", async () => {
+      const adminToken = await authenticate(app, adminKp);
+      const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: admin.id });
+      const machine = await store.createMachine("pk-rev-ws", "box", admin.id, workspace.id);
+      const sharee = await store.createUser("pk-rev-ws-sharee", "Bob");
+      await store.upsertWorkspaceMember({ workspaceId: workspace.id, userId: sharee.id, role: "member" });
+      // The §C-8 downgrade: an `observer` share turning a workspace `member` into a `viewer`.
+      await store.upsertShare(machine.id, sharee.id, "observer");
+
+      const pushed: { event: string; payload: unknown }[] = [];
+      shareEvents.on("share", (payload) => pushed.push({ event: "share", payload }));
+      shareEvents.on("share.revoked", (payload) => pushed.push({ event: "share.revoked", payload }));
+
+      expect((await app.inject({
+        method: "DELETE", url: `/machines/${machine.id}/shares/${sharee.id}`,
+        headers: { authorization: `Bearer ${adminToken}` },
+      })).statusCode).toBe(200);
+
+      // Undoing the downgrade must restore the workspace role, not remove access.
+      expect(pushed).toEqual([{
+        event: "share",
+        payload: {
+          machineId: machine.id, userId: sharee.id, role: "collaborator",
+          publicKey: "pk-rev-ws-sharee", displayName: "Bob",
+        },
+      }]);
+    });
+
+    it("answers one indistinguishable 401 for every refusal", async () => {
+      const adminToken = await authenticate(app, adminKp);
+      const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
+      const notOwned = await store.createMachine("pk-rev-other", "box", "someone-else");
+      const sharee = await store.createUser("pk-rev-x", "Bob");
+      await store.upsertShare(notOwned.id, sharee.id, "observer");
+      const owned = await store.createMachine("pk-rev-owned", "box", admin.id);
+      const machineToken = await auth.issueToken({ kind: "machine", id: owned.id });
+
+      const refusals = await Promise.all([
+        // a machine that does not exist...
+        app.inject({
+          method: "DELETE", url: `/machines/${randomUUID()}/shares/${sharee.id}`,
+          headers: { authorization: `Bearer ${adminToken}` },
+        }),
+        // ...one that exists but is someone else's...
+        app.inject({
+          method: "DELETE", url: `/machines/${notOwned.id}/shares/${sharee.id}`,
+          headers: { authorization: `Bearer ${adminToken}` },
+        }),
+        // ...one that is ours with no such share...
+        app.inject({
+          method: "DELETE", url: `/machines/${owned.id}/shares/${sharee.id}`,
+          headers: { authorization: `Bearer ${adminToken}` },
+        }),
+        // ...and the machine principal, which is not a person and holds no shares.
+        app.inject({
+          method: "DELETE", url: `/machines/${owned.id}/shares/${sharee.id}`,
+          headers: { authorization: `Bearer ${machineToken}` },
+        }),
+      ]);
+      expect(refusals.map((res) => res.statusCode)).toEqual([401, 401, 401, 401]);
+      expect(refusals.map((res) => res.json())).toEqual(Array(4).fill({ error: "unauthorized" }));
+      // ...and nothing was deleted along the way.
+      expect(await store.findShare(notOwned.id, sharee.id)).not.toBeNull();
+    });
+  });
+
   it("serves key grants to sharees", async () => {
     const adminToken = await authenticate(app, adminKp);
     const admin = (await store.findUserByPublicKey(b64(adminKp.publicKey)))!;
