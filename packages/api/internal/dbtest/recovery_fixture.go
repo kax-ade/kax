@@ -95,11 +95,12 @@ CREATE TABLE "OrgRecoveryShare" (
 );
 `
 
-// CreateRecoveryTables applies RecoveryDDL. Call after CreateIdentityTables: two of the tables
-// below carry a foreign key into `public."User"`.
+// CreateRecoveryTables applies RecoveryDDL, or does nothing in real-schema mode
+// (realschema.go). Call after CreateIdentityTables: two of the tables below carry a foreign key
+// into `public."User"`.
 func CreateRecoveryTables(t *testing.T, dsn string) {
 	t.Helper()
-	execFixture(t, dsn, RecoveryDDL, "create the recovery fixture tables")
+	createFixtureTables(t, dsn, RecoveryDDL, "create the recovery fixture tables")
 }
 
 // SetUserRecoveryKey provisions a user's recovery key, the state

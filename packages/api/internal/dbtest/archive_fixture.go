@@ -87,10 +87,10 @@ CREATE TABLE "ArchiveKeyWrap" (
 );
 `
 
-// CreateArchiveTables applies ArchiveDDL.
+// CreateArchiveTables applies ArchiveDDL, or does nothing in real-schema mode (realschema.go).
 func CreateArchiveTables(t *testing.T, dsn string) {
 	t.Helper()
-	execFixture(t, dsn, ArchiveDDL, "create the archive fixture tables")
+	createFixtureTables(t, dsn, ArchiveDDL, "create the archive fixture tables")
 }
 
 // EnableWorkspaceArchive turns on §6's archive setting, which is the state `cadre-api`'s settings
