@@ -322,6 +322,30 @@ pub fn reserved_cli_flags(vendor: Vendor) -> &'static [&'static str] {
             "--from-pr",
             "--settings",
             "--setting-sources",
+            // **A deliberate divergence from `binding.ts`, in the fail-closed direction.**
+            //
+            // `--bare` is not in the TypeScript table. It is here because the bypass was
+            // *measured* on this machine against `claude 2.1.218`, not inferred from the help
+            // text — which is ambiguous on exactly this point, promising "Minimal mode: skip
+            // hooks …" a few lines above "`--settings` … settings still apply".
+            //
+            // Two runs, identical but for this flag, with a `PreToolUse` command hook supplied
+            // through `--settings` and a prompt that makes the model use a tool:
+            //
+            //   --settings <hook>            -> hook fired 5 times, tool ran
+            //   --settings <hook> --bare     -> hook never fired,    tool ran
+            //
+            // That is the same failure `--settings` and `--` are reserved against: a session
+            // that looks entirely ordinary and executes tools with no approval gate. CADRE's
+            // gate *is* a `PreToolUse` hook installed through `--settings`
+            // (`packages/adapter/src/pty/approval-hook.ts`), so suppressing hooks suppresses
+            // the gate.
+            //
+            // Diverging here rather than waiting: refusing a spawn the TypeScript would accept
+            // is recoverable and loud; accepting one that silently ungates every tool call is
+            // neither. `binding.ts` should gain the same row, and until it does the two
+            // implementations disagree — recorded in the header rather than left to be found.
+            "--bare",
             "--",
         ],
         Vendor::Codex => &[],
@@ -1080,6 +1104,12 @@ mod tests {
 
     /// Every entry checked against `claude --help` (2.1.218) rather than remembered.
     /// `--from-pr` is the one the CLI-side list never had.
+    ///
+    /// `--bare` is the one entry that is **not** in `binding.ts`. It is here because the bypass
+    /// was measured rather than read: with a `PreToolUse` hook supplied through `--settings`,
+    /// adding `--bare` stopped the hook firing while the tool still ran. The table's own comment
+    /// carries both transcripts. This assertion is therefore also the record of a deliberate
+    /// divergence — if the TypeScript gains the row, only the comment changes.
     #[test]
     fn names_the_identity_flags_claude_actually_has() {
         let mut flags = reserved_cli_flags(Vendor::Claude).to_vec();
@@ -1088,6 +1118,7 @@ mod tests {
             flags,
             vec![
                 "--",
+                "--bare",
                 "--continue",
                 "--fork-session",
                 "--from-pr",
@@ -1325,5 +1356,39 @@ mod tests {
             refusal.message,
             "CADRE has no acp adapter for claude, so this conversation cannot run in acp mode."
         );
+    }
+}
+
+#[cfg(test)]
+mod bare_probe_tests {
+    use super::*;
+
+    /// `--bare` suppresses a `--settings`-provided `PreToolUse` hook, which is CADRE's approval
+    /// gate. Measured on `claude 2.1.218`: with the flag the hook never fired and the tool still
+    /// ran. See the table's comment for the two runs.
+    ///
+    /// This is a deliberate divergence from `binding.ts`, so the test says so — if the
+    /// TypeScript ever gains the row, this stops being a divergence and the comment should go,
+    /// but the assertion stays.
+    fn with_cli_args(vendor: Vendor, args: &[&str]) -> Option<&'static str> {
+        let mut record = ArgsRecord::new();
+        record.insert(
+            "cliArgs".to_owned(),
+            Value::Array(args.iter().map(|a| Value::String((*a).to_owned())).collect()),
+        );
+        reserved_cli_flag(vendor, &record)
+    }
+
+    #[test]
+    fn bare_is_reserved_because_it_silently_disables_the_approval_gate() {
+        assert_eq!(with_cli_args(Vendor::Claude, &["--bare"]), Some("--bare"));
+        // Still refused when it is not the first token. `--bare` is long-form only, so there is
+        // no attached-value or cluster spelling to cover.
+        assert_eq!(
+            with_cli_args(Vendor::Claude, &["--verbose", "--bare"]),
+            Some("--bare"),
+        );
+        // Codex has no such flag and must not inherit the row.
+        assert_eq!(with_cli_args(Vendor::Codex, &["--bare"]), None);
     }
 }
