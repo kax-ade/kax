@@ -75,20 +75,44 @@
 //! as binary frames afterwards, and `complete_write` re-authorizes with the stored context. So a
 //! connection that re-introduced itself as a *different* principal mid-upload would be judged as the
 //! first one. On this transport that is unobservable — `local_owner_role_resolver` answers `owner`
-//! for every non-relay connection **without reading the identity at all** — and the relay path is
-//! not routed here (see [`crate::host`]). It is written down rather than left to be discovered,
-//! because the day the relay path is routed it becomes real, and the fix is `cadre-fs`'s signature
-//! rather than this file's.
+//! for every non-relay connection **without reading the identity at all**.
+//!
+//! On the relay path ([`RelayFsContext`]) it is unobservable for a stronger reason, and the day the
+//! relay path is wired that reason is what carries the weight: the id a role check reads is the one
+//! the **relay** stamped on the frame, and a `client.hello` cannot change it — `on_client_hello`
+//! writes `Viewer { user_id: sender, name: hello.name }`, taking the stamped sender and discarding
+//! whatever the hello claimed. So a mid-upload re-introduction can rename a principal and cannot
+//! become one.
+//!
+//! # 3. `fs.*` over a relay binding
+//!
+//! [`RelayFsHost`] is the relay-side twin of [`crate::host::DaemonHost`]'s `fs` branch: it wraps a
+//! `ForwarderHost` and answers the eight `fs.*` commands, `request.cancel`, and the inbound
+//! `fs.writeFile.chunk` frames, passing everything else through. It lives here rather than in
+//! `cadre-forwarder` for the reason [`FsContext`] lives here rather than in `cadre-transport`: a
+//! relay uplink has no business knowing what a filesystem grant is, and the composition root is the
+//! only party that knows both halves.
+//!
+//! What made this impossible until now is recorded in [`crate::host`]: `ForwarderHost::handle` lends
+//! a `&Caller`, `FsManager::handle` takes an owned `Arc<dyn ReplyContext>`, and the bulk half of a
+//! `Caller` was reachable only through the borrow — so a read had to be refused with
+//! `no-binary-channel` before it began. `cadre_forwarder::Caller` is now `Clone`, and
+//! [`RelayFsContext`] is the owned context that clone becomes.
+//!
+//! **This type is built and tested but not yet wired**: `daemon.rs` still constructs its forwarders'
+//! host without a filesystem, and that file is one line from doing so.
 
 use std::sync::Arc;
 
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::ProjectManager;
+use cadre_forwarder::host::{BoxFuture, ForwarderHost};
+use cadre_forwarder::Caller;
 use cadre_fs::{
     local_owner_role_resolver, FsAuthorizer, FsManager, FsRootSources, RootSource,
 };
 use cadre_protocol::generated::{BinaryFrameHeader, DaemonEvent};
-use cadre_transport::ReplyContext;
+use cadre_transport::{BinaryFrameMessage, ReplyContext};
 
 /// Build the daemon's `fs.*` handler with the policy above.
 #[must_use]
@@ -184,6 +208,215 @@ impl cadre_fs::ReplyContext for FsContext {
 
     fn reply_binary(&self, header: BinaryFrameHeader, payload: &[u8]) {
         self.ctx.reply_binary(&header, payload);
+    }
+}
+
+/// A **relay** caller, as `cadre-fs` needs to see it.
+///
+/// The owned half of the seam described in this module's header §3. A [`Caller`] is lent to
+/// `ForwarderHost::handle` for one dispatch; this holds a clone of it, which is what lets an
+/// `fs.writeFile` started now be answered when its bytes finish arriving — and, more basically, what
+/// lets a read happen at all, since `FsManager::handle` takes ownership.
+pub struct RelayFsContext {
+    connection_id: String,
+    identity: Option<cadre_fs::CallerIdentity>,
+    caller: Caller,
+}
+
+impl std::fmt::Debug for RelayFsContext {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayFsContext")
+            .field("connection_id", &self.connection_id)
+            .field("identity", &self.identity)
+            .finish_non_exhaustive()
+    }
+}
+
+impl RelayFsContext {
+    /// Snapshot one relay caller. Cheap: two `String`s and two `Arc` bumps.
+    #[must_use]
+    pub fn of(caller: &Caller) -> Arc<dyn cadre_fs::ReplyContext> {
+        Arc::new(Self {
+            connection_id: caller.connection_id().to_string(),
+            identity: caller
+                .identity()
+                .map(|id| cadre_fs::CallerIdentity { user_id: id.user_id.clone(), name: id.name.clone() }),
+            caller: caller.clone(),
+        })
+    }
+}
+
+impl cadre_fs::ReplyContext for RelayFsContext {
+    fn connection_id(&self) -> &str {
+        &self.connection_id
+    }
+
+    fn identity(&self) -> Option<&cadre_fs::CallerIdentity> {
+        self.identity.as_ref()
+    }
+
+    fn reply(&self, event: DaemonEvent) {
+        self.caller.reply(event);
+    }
+
+    /// **True**, and this one line is the whole of the `fs.readFile` fix.
+    ///
+    /// `FsManager::read_file` refuses with `no-binary-channel` before it opens the file when this is
+    /// false, so a relay context that could not reach the bulk replier would have had to answer
+    /// `false` and refuse every read on the machine. The relay socket carries binary as a
+    /// base64 `binary.frame` envelope inside the sealed frame (`cadre_transport::to_binary_envelope`),
+    /// which is §7.13's reliability floor and byte-exact — slower than the direct path's raw frame,
+    /// never absent.
+    fn supports_binary(&self) -> bool {
+        true
+    }
+
+    fn reply_binary(&self, header: BinaryFrameHeader, payload: &[u8]) {
+        self.caller.reply_binary(&header, payload);
+    }
+}
+
+/// `fs.*` over a relay binding: a [`ForwarderHost`] decorator.
+///
+/// The relay-side twin of [`crate::host::DaemonHost`]'s filesystem branch, and deliberately the same
+/// three routes in the same order — the eight `fs.*` commands, `request.cancel`, and the inbound
+/// bulk frames — so the two surfaces cannot answer a command locally and drop it remotely.
+///
+/// A decorator rather than a field on `ManagerHost`, because what a daemon hands its forwarder is
+/// already a composition (`daemon.rs` wraps `ManagerHost` to add terminal revocation), and a second
+/// optional subsystem inside `cadre-forwarder` would put the filesystem policy in the crate that
+/// should know least about it.
+pub struct RelayFsHost {
+    inner: Arc<dyn ForwarderHost>,
+    fs: FsManager,
+}
+
+impl std::fmt::Debug for RelayFsHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelayFsHost").finish_non_exhaustive()
+    }
+}
+
+impl RelayFsHost {
+    /// Wrap a host so its binding also answers `fs.*`.
+    #[must_use]
+    pub fn new(inner: Arc<dyn ForwarderHost>, fs: FsManager) -> Self {
+        Self { inner, fs }
+    }
+}
+
+impl ForwarderHost for RelayFsHost {
+    fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+        self.inner.list_sessions()
+    }
+
+    fn handle<'a>(
+        &'a self,
+        command: cadre_protocol::generated::ClientCommand,
+        caller: &'a Caller,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if let cadre_protocol::generated::ClientCommand::RequestCancel(cancel) = &command {
+                // Registry-wide rather than filesystem-specific, and routed here for the same reason
+                // `DaemonHost` routes it: `FsManager` owns the only `RequestRegistry` in the daemon,
+                // and `SessionManager` does not answer `request.cancel` at all — so passing it
+                // through would drop it.
+                self.fs.cancel(cancel, RelayFsContext::of(caller).as_ref());
+                return;
+            }
+            match cadre_fs::FsCommand::from_client(command) {
+                Ok(fs_command) => self.fs.handle(fs_command, RelayFsContext::of(caller)).await,
+                // Awaited, not spawned: `ForwarderHost::handle` is async precisely so a connection's
+                // commands stay in arrival order (see that trait's docs), and spawning here would
+                // reintroduce the local socket's interleaving on the one path that does not have it.
+                Err(command) => self.inner.handle(command, caller).await,
+            }
+        })
+    }
+
+    /// Always, because this host has a bulk path whatever the inner one has.
+    ///
+    /// Read by the forwarder *before* a frame is reassembled — a host that answers `false` has its
+    /// chunk groups dropped rather than buffered — so this must not be `inner.handles_binary()`,
+    /// which is `false` for the session-manager host and would silently discard every
+    /// `fs.writeFile` payload.
+    ///
+    /// # What that costs, since it turns a guard off
+    ///
+    /// An independent review raised this as a memory-exhaustion hazard: with `false`, a relay
+    /// sender's chunks are refused before anything is allocated; with `true`, chunks of **any**
+    /// declared type are buffered by `RelayForwarder`'s reassembler, and this host only discovers a
+    /// frame is nobody's after the group has been assembled. Two facts bound it, and neither is
+    /// this file's to add:
+    ///
+    /// - reassembly is capped independently, per sender, by
+    ///   `cadre_webrtc::chunking::ChunkReassemblerLimits::default()` — 16 MiB across all groups,
+    ///   16 groups, 8 MiB per message, and a 60 s idle TTL — so the exposure is 16 MiB per relay
+    ///   principal, not unbounded, and the reassembler copies out of the receive buffer rather than
+    ///   slicing it;
+    /// - `handles_binary` takes no argument, so there is no type-aware admission to offer instead.
+    ///
+    /// And the exposure is not one this decorator introduces so much as one `fs.writeFile` *is*: a
+    /// daemon that accepts uploads over a relay must buffer a stranger's chunks by definition. The
+    /// filesystem's own second bound — sixteen transfers per connection, 64 MiB each — applies once
+    /// a frame arrives here.
+    fn handles_binary(&self) -> bool {
+        true
+    }
+
+    fn handle_binary<'a>(
+        &'a self,
+        frame: BinaryFrameMessage,
+        caller: &'a Caller,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if frame.header.r#type == cadre_fs::FS_WRITE_CHUNK {
+                // A move: `BinaryFrameMessage::payload` and `cadre_fs::BinaryFrame::payload` are the
+                // same `Bytes`, so a 10 MiB upload changes struct and not address.
+                let frame =
+                    cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload };
+                self.fs.handle_binary(&frame, RelayFsContext::of(caller)).await;
+                return;
+            }
+            // Not ours. Asked rather than assumed: this host answers `handles_binary` for the whole
+            // composition, so refusing to consult the inner one here would turn its own "I have no
+            // bulk path" into "my bulk frames are silently eaten by the filesystem".
+            if self.inner.handles_binary() {
+                self.inner.handle_binary(frame, caller).await;
+            }
+        })
+    }
+
+    fn list_local_presence(&self) -> Vec<cadre_protocol::generated::Presence> {
+        self.inner.list_local_presence()
+    }
+
+    fn advertisement(&self) -> cadre_daemon::registry::AdapterAdvertisement {
+        self.inner.advertisement()
+    }
+
+    fn emit_external_presence(&self, presence: cadre_protocol::generated::Presence) {
+        self.inner.emit_external_presence(presence);
+    }
+
+    fn set_default_role(&self, user_id: &str, role: cadre_protocol::generated::ShareRole) {
+        self.inner.set_default_role(user_id, role);
+    }
+
+    fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.inner.release_relay_viewer(connection_id, session_id);
+    }
+
+    fn handle_session_fork(&self, event: cadre_protocol::generated::SessionForkEvent) {
+        self.inner.handle_session_fork(event);
+    }
+
+    fn handle_session_rotate_key(&self, event: cadre_protocol::generated::SessionRotateKeyEvent) {
+        self.inner.handle_session_rotate_key(event);
+    }
+
+    fn handle_signal(&self, signal: cadre_protocol::generated::SignalMessage) {
+        self.inner.handle_signal(signal);
     }
 }
 
@@ -412,5 +645,370 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("temp dir");
         dir
+    }
+
+    /* ---------------------------------------------------------------- *
+     * RelayFsHost — `fs.*` over a binding
+     * ---------------------------------------------------------------- */
+
+    /// Everything one relay caller was sent, on both directions.
+    #[derive(Default)]
+    struct RelayWire {
+        events: Mutex<Vec<DaemonEvent>>,
+        frames: Mutex<Vec<(BinaryFrameHeader, Vec<u8>)>>,
+    }
+
+    impl RelayWire {
+        /// A `Caller` addressed to this wire. `Caller::new` exists for exactly this: without it a
+        /// composition root's relay routing could only be tested against a live relay.
+        fn caller(self: &Arc<Self>, user_id: &str) -> Caller {
+            let events = Arc::clone(self);
+            let frames = Arc::clone(self);
+            Caller::new(
+                cadre_daemon::ReplyContext {
+                    connection_id: format!("relay:m1:{user_id}"),
+                    identity: Some(cadre_protocol::generated::Viewer {
+                        user_id: user_id.to_string(),
+                        name: user_id.to_string(),
+                    }),
+                    binding_id: Some("b1".to_string()),
+                    reply: Arc::new(move |event| events.events.lock().unwrap().push(event)),
+                },
+                Arc::new(move |header: &BinaryFrameHeader, payload: &[u8]| {
+                    frames.frames.lock().unwrap().push((header.clone(), payload.to_vec()));
+                }),
+            )
+        }
+
+        fn read_result(&self) -> cadre_protocol::generated::FsReadFileResult {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|e| match e {
+                    DaemonEvent::FsReadFileResult(r) => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("an fs.readFile.result")
+        }
+
+        fn payload(&self) -> Vec<u8> {
+            self.frames.lock().unwrap().iter().flat_map(|(_, body)| body.clone()).collect()
+        }
+    }
+
+    /// The host `RelayFsHost` wraps: records what was passed through, answers nothing.
+    #[derive(Default)]
+    struct InnerHost {
+        passed: Mutex<Vec<String>>,
+        bulk: Mutex<Vec<String>>,
+        binary: bool,
+    }
+
+    impl ForwarderHost for InnerHost {
+        fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+            Vec::new()
+        }
+
+        fn handle<'a>(
+            &'a self,
+            command: cadre_protocol::generated::ClientCommand,
+            _caller: &'a Caller,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.passed.lock().unwrap().push(
+                    serde_json::to_value(&command)
+                        .ok()
+                        .and_then(|v| v["type"].as_str().map(str::to_string))
+                        .unwrap_or_default(),
+                );
+            })
+        }
+
+        fn handles_binary(&self) -> bool {
+            self.binary
+        }
+
+        fn handle_binary<'a>(
+            &'a self,
+            frame: BinaryFrameMessage,
+            _caller: &'a Caller,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.bulk.lock().unwrap().push(frame.header.r#type.clone());
+            })
+        }
+    }
+
+    /// One granted directory and a manager scoped to a single relay collaborator.
+    fn relay_fs(granted: &std::path::Path, user_id: &'static str) -> FsManager {
+        let root = granted.to_string_lossy().into_owned();
+        let roots = FsRootSources::new()
+            .projects(move || vec![RootSource::new("p1", root.clone())])
+            .build();
+        FsManager::builder()
+            // Four frames from a 200-byte file, so `seq`/`final` are exercised rather than assumed.
+            .chunk_bytes(64)
+            .authorizer(Arc::new(FsAuthorizer::new(
+                roots,
+                Arc::new(move |requester: &cadre_fs::FsRequester| {
+                    (requester.identity.as_ref().map(|id| id.user_id.as_str()) == Some(user_id))
+                        .then_some(Role::Collaborator)
+                }),
+            )))
+            .build()
+    }
+
+    fn read_cmd(path: &std::path::Path, request_id: &str) -> cadre_protocol::generated::ClientCommand {
+        cadre_protocol::generated::ClientCommand::FsReadFileCmd(
+            cadre_protocol::generated::FsReadFileCmd {
+                r#type: cadre_protocol::generated::FsReadFileCmd::TYPE.to_string(),
+                request_id: request_id.to_string(),
+                machine_id: "m1".to_string(),
+                path: path.to_string_lossy().into_owned(),
+            },
+        )
+    }
+
+    /// **The `fs.readFile`-over-a-binding fix.** A relay caller's content comes back as binary
+    /// frames on the caller's own bulk channel, and a path outside its grants is refused with no
+    /// bytes on the wire.
+    ///
+    /// The mutation this was watched failing under is the state of the world before the fix:
+    /// `RelayFsContext::supports_binary` returning `false`, which is what a reply context with no
+    /// route to the bulk replier would have had to answer. The read then comes back
+    /// `denied: "no-binary-channel"` and no frames are sent — a *successful-looking* reply, which is
+    /// why the assertion is on the content and not merely on a result arriving.
+    #[tokio::test]
+    async fn a_relay_caller_reads_a_granted_file_and_is_refused_outside_it() {
+        let dir = tempdir("relay-grant");
+        let outside = tempdir("relay-outside");
+        let content: Vec<u8> = (0..200u32).map(|i| ((i * 7) % 251) as u8).collect();
+        std::fs::write(dir.join("read-me.bin"), &content).expect("write");
+        std::fs::write(outside.join("secret.txt"), b"nope").expect("write");
+
+        let host = RelayFsHost::new(
+            Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>,
+            relay_fs(&dir, "u-collab"),
+        );
+        let wire = Arc::new(RelayWire::default());
+        let caller = wire.caller("u-collab");
+
+        host.handle(read_cmd(&dir.join("read-me.bin"), "r1"), &caller).await;
+        let result = wire.read_result();
+        assert!(result.error.is_none(), "a granted file must read over a binding: {result:?}");
+        assert_eq!(result.bytes, Some(200.0));
+        assert_eq!(result.chunks, Some(4), "the content really was chunked, not summarised");
+        assert_eq!(wire.payload(), content, "the bytes reached the caller's bulk channel");
+
+        // The negative, on the same host: without it a manager that had lost its authorizer would
+        // pass everything above.
+        let denied_wire = Arc::new(RelayWire::default());
+        let denied_caller = denied_wire.caller("u-collab");
+        host.handle(read_cmd(&outside.join("secret.txt"), "r2"), &denied_caller).await;
+        let refusal = denied_wire.read_result();
+        assert_eq!(
+            refusal.error_detail.as_ref().and_then(|e| e.denied.as_deref()),
+            Some("outside-roots")
+        );
+        assert!(
+            denied_wire.frames.lock().unwrap().is_empty(),
+            "a refused read must put no bytes on the wire at all"
+        );
+
+        // And a caller the share does not name gets nothing, on the same granted path.
+        let stranger_wire = Arc::new(RelayWire::default());
+        let stranger = stranger_wire.caller("u-stranger");
+        host.handle(read_cmd(&dir.join("read-me.bin"), "r3"), &stranger).await;
+        assert_eq!(
+            stranger_wire.read_result().error_detail.and_then(|e| e.denied),
+            Some("no-role".to_string()),
+            "the relay-stamped identity is what the role check reads"
+        );
+    }
+
+    /// The **production** role resolver, over a relay caller built the production way: no share
+    /// means no access, and a share means exactly the role it granted.
+    ///
+    /// Separate from the test above, which supplies its own resolver and therefore keys only on the
+    /// identity. This one uses `local_owner_role_resolver`, whose first decision is *not* about
+    /// identity at all — it hands `owner` to any requester whose connection id does not start with
+    /// `relay:`. So this is the test that fences [`RelayFsContext::connection_id`]: if it ever
+    /// stopped carrying the forwarder's `relay:<machine>:<user>` spelling, every remote caller would
+    /// be classified as this machine's own user and handed the whole filesystem, and every
+    /// assertion in the test above would still pass.
+    #[tokio::test]
+    async fn a_relay_caller_is_never_mistaken_for_this_machines_own_user() {
+        let dir = tempdir("relay-classify");
+        std::fs::write(dir.join("f.txt"), b"hi").expect("write");
+        let manager = manager();
+
+        let root = dir.to_string_lossy().into_owned();
+        let fs = {
+            let roots = FsRootSources::new()
+                .projects(move || vec![RootSource::new("p1", root.clone())])
+                .build();
+            let manager = manager.clone();
+            FsManager::builder()
+                .authorizer(Arc::new(FsAuthorizer::new(
+                    roots,
+                    local_owner_role_resolver(move |u| manager.machine_role_for(u)),
+                )))
+                .build()
+        };
+        let host =
+            RelayFsHost::new(Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>, fs);
+
+        let wire = Arc::new(RelayWire::default());
+        let caller = wire.caller("u-remote");
+        assert!(
+            cadre_fs::is_relay_connection(RelayFsContext::of(&caller).connection_id()),
+            "the context must present itself under the relay namespace"
+        );
+
+        host.handle(read_cmd(&dir.join("f.txt"), "r1"), &caller).await;
+        assert_eq!(
+            wire.read_result().error_detail.and_then(|e| e.denied),
+            Some("no-role".to_string()),
+            "an unshared relay principal must be refused a file inside a granted root"
+        );
+
+        // The same caller, once the machine has shared with them.
+        manager.set_default_role("u-remote", Role::Collaborator);
+        let shared = Arc::new(RelayWire::default());
+        host.handle(read_cmd(&dir.join("f.txt"), "r2"), &shared.caller("u-remote")).await;
+        assert!(
+            shared.read_result().error.is_none(),
+            "a shared relay principal reads inside the grant"
+        );
+        assert_eq!(shared.payload(), b"hi");
+    }
+
+    /// A command this host does not own is handed to the inner one **unmoved**.
+    ///
+    /// This is `FsCommand::from_client`'s `Result` at the composition root: the `Err` arm carries the
+    /// command back, so routing costs a `match` and not a clone of every message. A router that
+    /// dropped it here would leave every session command on a shared machine unanswered.
+    #[tokio::test]
+    async fn a_non_fs_command_is_passed_through_and_request_cancel_is_not() {
+        let dir = tempdir("relay-passthrough");
+        let inner = Arc::new(InnerHost::default());
+        let host = RelayFsHost::new(Arc::clone(&inner) as Arc<dyn ForwarderHost>, relay_fs(&dir, "u"));
+        let wire = Arc::new(RelayWire::default());
+        let caller = wire.caller("u");
+
+        host.handle(
+            cadre_protocol::generated::ClientCommand::SessionList(
+                cadre_protocol::generated::SessionList {
+                    r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),
+                },
+            ),
+            &caller,
+        )
+        .await;
+        assert_eq!(*inner.passed.lock().unwrap(), vec!["session.list".to_string()]);
+
+        // `request.cancel` is the exception, and it is not a filesystem decision: `FsManager` owns
+        // the daemon's only `RequestRegistry` and `SessionManager` does not answer this command at
+        // all, so passing it through would drop it. The ack is the observable.
+        host.handle(
+            cadre_protocol::generated::ClientCommand::RequestCancel(
+                cadre_protocol::generated::RequestCancel {
+                    r#type: cadre_protocol::generated::RequestCancel::TYPE.to_string(),
+                    request_id: "r-gone".to_string(),
+                    machine_id: Some("m1".to_string()),
+                    reason: None,
+                },
+            ),
+            &caller,
+        )
+        .await;
+        assert_eq!(
+            *inner.passed.lock().unwrap(),
+            vec!["session.list".to_string()],
+            "request.cancel must not reach the session manager"
+        );
+        assert!(
+            wire.events
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, DaemonEvent::RequestCancelled(_))),
+            "a cancel is always acknowledged"
+        );
+    }
+
+    /// The composition answers `handles_binary` for *both* halves, and routes each frame to the one
+    /// that owns it.
+    ///
+    /// `RelayForwarder` reads `handles_binary` **before reassembling a chunk group** and drops the
+    /// frames outright when it is false — so inheriting the inner host's `false` would silently eat
+    /// every `fs.writeFile` payload, and claiming `true` on the inner host's behalf would eat its
+    /// own. Both directions are asserted because either one alone passes under the wrong fix.
+    #[tokio::test]
+    async fn the_bulk_path_is_declared_for_both_halves_and_frames_are_routed_by_owner() {
+        let dir = tempdir("relay-bulk");
+        let inner = Arc::new(InnerHost { binary: true, ..InnerHost::default() });
+        let host = RelayFsHost::new(Arc::clone(&inner) as Arc<dyn ForwarderHost>, relay_fs(&dir, "u"));
+        assert!(host.handles_binary());
+        assert!(
+            RelayFsHost::new(
+                Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>,
+                relay_fs(&dir, "u"),
+            )
+            .handles_binary(),
+            "an inner host with no bulk path must not suppress the filesystem's"
+        );
+
+        let wire = Arc::new(RelayWire::default());
+        let caller = wire.caller("u");
+        let target = dir.join("written.txt");
+
+        // The write command first; its bytes arrive as a separate frame afterwards, which is the
+        // case the *owned* reply context exists for — `handle` returns having written nothing.
+        host.handle(
+            cadre_protocol::generated::ClientCommand::FsWriteFileCmd(
+                cadre_protocol::generated::FsWriteFileCmd {
+                    r#type: cadre_protocol::generated::FsWriteFileCmd::TYPE.to_string(),
+                    request_id: "w1".to_string(),
+                    machine_id: "m1".to_string(),
+                    path: target.to_string_lossy().into_owned(),
+                    bytes: Some(11.0),
+                    create: None,
+                    overwrite: None,
+                },
+            ),
+            &caller,
+        )
+        .await;
+        assert!(!target.exists(), "nothing is written until the payload arrives");
+
+        host.handle_binary(bulk_frame(cadre_fs::FS_WRITE_CHUNK, "w1", b"hello relay"), &caller)
+            .await;
+        assert_eq!(std::fs::read(&target).expect("the written file"), b"hello relay");
+        assert!(inner.bulk.lock().unwrap().is_empty(), "an fs chunk is not the inner host's");
+
+        // A frame that is not the filesystem's goes to the inner host rather than being eaten.
+        host.handle_binary(bulk_frame("pty.input", "p1", b"x"), &caller).await;
+        assert_eq!(*inner.bulk.lock().unwrap(), vec!["pty.input".to_string()]);
+    }
+
+    fn bulk_frame(kind: &str, request_id: &str, body: &'static [u8]) -> BinaryFrameMessage {
+        BinaryFrameMessage {
+            header: BinaryFrameHeader {
+                r#type: kind.to_string(),
+                request_id: request_id.to_string(),
+                machine_id: Some("m1".to_string()),
+                seq: Some(0),
+                r#final: Some(true),
+                content_type: None,
+                cols: None,
+                error: None,
+                rows: None,
+                session_id: None,
+                truncated: None,
+            },
+            payload: bytes::Bytes::from_static(body),
+        }
     }
 }

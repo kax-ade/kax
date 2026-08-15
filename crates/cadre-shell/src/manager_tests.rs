@@ -121,6 +121,21 @@ impl FakeBytes {
     fn subscriber_count(&self) -> usize {
         self.sinks.lock().unwrap().len()
     }
+
+    /// What one subscriber answered when *asked* whether it takes raw frames.
+    ///
+    /// A real [`ShellBytes`] (`cadred::shell::ShellBridge` over `PtyBridge`) builds the byte path
+    /// only for a subscriber that says yes, and the fan-out underneath *prefers* that path wherever
+    /// it exists — so a wrong answer here is not a missed optimisation, it is a viewer that receives
+    /// frames it cannot decode and nothing it can.
+    fn accepts_binary_of(&self, connection_id: &str) -> bool {
+        self.sinks
+            .lock()
+            .unwrap()
+            .get(connection_id)
+            .expect("no such subscriber")
+            .accepts_binary()
+    }
 }
 
 impl ShellBytes for FakeBytes {
@@ -419,12 +434,18 @@ impl Harness {
     }
 
     fn connection(&self, id: &str, user: &str, local: bool) -> Connection {
+        self.connection_over(id, user, local, true)
+    }
+
+    /// `raw` is the transport's own answer to "do bytes cross this channel without being
+    /// re-encoded?" — false for a relay hop, which base64s.
+    fn connection_over(&self, id: &str, user: &str, local: bool, raw: bool) -> Connection {
         let recorder = Arc::new(Recorder {
             log: Arc::clone(&self.log),
             name: id.to_string(),
             events: Mutex::new(Vec::new()),
             binary: Mutex::new(Vec::new()),
-            raw: true,
+            raw,
         });
         let ctx =
             Arc::new(ReplyContext::new(id.to_string(), local, Arc::clone(&recorder) as Arc<dyn ReplyChannel>));
@@ -685,6 +706,35 @@ fn a_client_that_did_not_ask_for_binary_gets_no_raw_frames_even_on_a_raw_transpo
     h.manager.handle(&attach(&terminal_id, false), &c.ctx);
     h.bytes_for(&terminal_id).emit_binary();
     assert!(c.recorder.binary.lock().unwrap().is_empty());
+}
+
+/// The negotiation is **askable**, not merely enforced after the fact.
+///
+/// Dropping a frame the byte path should never have built is the cheap half. The half that matters
+/// is that a byte path can *ask* first: a real `ShellBytes` decides per subscriber whether to build
+/// a raw sender at all, and its fan-out prefers that sender wherever one exists. A sink that
+/// answered `true` here while `send_binary` silently dropped everything would leave that viewer
+/// receiving nothing at all — no raw frames, and no base64 ones either, because the fan-out believed
+/// it had a byte path. So the answer has to be the same three-part decision `send_binary` enforces.
+#[test]
+fn a_subscriber_reports_whether_it_takes_raw_frames_so_a_byte_path_can_ask_before_building_one() {
+    let h = Harness::new();
+    let raw = h.owner("c-raw", "u1");
+    h.manager.handle(&open(Some(r"C:\a"), None), &raw.ctx);
+    let terminal_id = raw.opened_id();
+    h.manager.handle(&attach(&terminal_id, true), &raw.ctx);
+    assert!(h.bytes_for(&terminal_id).accepts_binary_of("c-raw"));
+
+    // Same client, same transport, no request for bytes.
+    let text = h.owner("c-text", "u1");
+    h.manager.handle(&attach(&terminal_id, false), &text.ctx);
+    assert!(!h.bytes_for(&terminal_id).accepts_binary_of("c-text"));
+
+    // Asked for bytes, but the channel re-encodes them — a relay hop. The client's wish is not the
+    // deciding half, which is exactly the case a `wants_binary`-only answer would get wrong.
+    let relayed = h.connection_over("c-relay", "u1", true, false);
+    h.manager.handle(&attach(&terminal_id, true), &relayed.ctx);
+    assert!(!h.bytes_for(&terminal_id).accepts_binary_of("c-relay"));
 }
 
 // ------------------------------------------------------------------ //

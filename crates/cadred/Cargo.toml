@@ -83,6 +83,11 @@ windows-sys = { version = "0.60", features = [
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# `src/fs.rs`'s relay tests build a `BinaryFrameMessage` by hand, whose payload is the `Bytes` the
+# transport slices out of its receive buffer. A dev-dependency only: this crate never constructs one
+# in anger — it moves the field across the `cadre-transport` ↔ `cadre-fs` seam, which needs no name
+# for the type. Same `1` both of those pin.
+bytes = "1"
 # `src/http.rs`'s TLS tests run a **real** TLS server in-process rather than asserting on a string:
 # a TLS test that never negotiates is the exact false-green this repository has been bitten by, and
 # "https is no longer refused" is a claim only a completed handshake can support. Same 0.13 pin as

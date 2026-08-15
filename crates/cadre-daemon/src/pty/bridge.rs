@@ -57,12 +57,15 @@ use std::time::Duration;
 
 use cadre_protocol::generated::{
     BinaryFrameHeader, DaemonEvent, EventKind, PtyActivity, PtyOutput, PtySnapshot, SessionEvent,
-    SessionEventEvent,
+    SessionEventEvent, ShellActivity, ShellError, ShellOutput, ShellSnapshot,
 };
 use serde_json::json;
 
 use super::ring::{PtyRing, PtyRingOptions, RingClock};
-use super::{pty_stream_request_id, PTY_OUTPUT_BINARY_TYPE, PTY_SNAPSHOT_BINARY_TYPE};
+use super::{
+    PtyTarget, PTY_OUTPUT_BINARY_TYPE, PTY_SNAPSHOT_BINARY_TYPE, SHELL_OUTPUT_BINARY_TYPE,
+    SHELL_SNAPSHOT_BINARY_TYPE,
+};
 use crate::adapter::PtyChannel;
 use crate::manager::{Cancel, Timers};
 
@@ -202,7 +205,11 @@ pub struct PtyBridgeOptions {
     pub now: Arc<dyn Fn() -> String + Send + Sync>,
     /// Where the activity edge goes. Broadcast by the daemon, *not* fanned out to subscribers: the
     /// whole point of the signal is to serve a view that never subscribed.
-    pub on_activity: Option<Arc<dyn Fn(PtyActivity) + Send + Sync>>,
+    ///
+    /// A [`DaemonEvent`] rather than a `PtyActivity` because the edge is kinded like everything else
+    /// on this channel: a shell's arrives here as a `shell.activity`, never as a `pty.activity` with
+    /// a terminal id in its `sessionId` field.
+    pub on_activity: Option<Arc<dyn Fn(DaemonEvent) + Send + Sync>>,
 }
 
 impl std::fmt::Debug for PtyBridgeOptions {
@@ -242,7 +249,7 @@ enum Delivery {
     /// subscriber per frame.
     Text(EventSender, Box<DaemonEvent>),
     Binary(BinarySender, Box<BinaryFrameHeader>, Vec<u8>),
-    Activity(PtyActivity),
+    Activity(Box<DaemonEvent>),
     Pause,
     Resume,
 }
@@ -276,7 +283,9 @@ pub struct PtyBridge {
     /// here only because nothing upgrades it during construction — the byte-stream subscription is
     /// registered *after* the `Arc` exists, for exactly that reason.
     me: Weak<Self>,
-    session_id: String,
+    /// What this bridge is a terminal *of*, kinded. See [`PtyTarget`]: it decides the `type` of
+    /// every message, the field the id goes in, and whether a binary frame carries a `sessionId`.
+    target: PtyTarget,
     channel: Arc<dyn PtyChannel>,
     state: Mutex<BridgeState>,
     /// Dropped on dispose, which unsubscribes. Held in an `Option` because construction registers it
@@ -290,7 +299,7 @@ pub struct PtyBridge {
     max_pause_ms: u64,
     timers: Arc<dyn Timers>,
     now: Arc<dyn Fn() -> String + Send + Sync>,
-    on_activity: Option<Arc<dyn Fn(PtyActivity) + Send + Sync>>,
+    on_activity: Option<Arc<dyn Fn(DaemonEvent) + Send + Sync>>,
     /// The runtime a timer must be scheduled on.
     ///
     /// Captured at construction, which happens on the manager's task, because scheduling happens on
@@ -304,7 +313,7 @@ pub struct PtyBridge {
 impl std::fmt::Debug for PtyBridge {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PtyBridge")
-            .field("session_id", &self.session_id)
+            .field("target", &self.target)
             .field("subscribers", &self.subscriber_count())
             .field("paused", &self.paused_for_pressure())
             .finish_non_exhaustive()
@@ -312,9 +321,15 @@ impl std::fmt::Debug for PtyBridge {
 }
 
 impl PtyBridge {
+    /// Build a bridge over `channel` for `target`.
+    ///
+    /// `target` accepts a bare session id as well as a [`PtyTarget`], exactly as the TypeScript's
+    /// constructor does and for the same reason: every caller in this crate names an agent binding,
+    /// and rewriting them all would be churn that hides the one thing that matters — a *shell* must
+    /// arrive kinded and can never be spelled as a bare id.
     #[must_use]
     pub fn new(
-        session_id: impl Into<String>,
+        target: impl Into<PtyTarget>,
         channel: Arc<dyn PtyChannel>,
         options: PtyBridgeOptions,
     ) -> Arc<Self> {
@@ -331,10 +346,10 @@ impl PtyBridge {
             }),
             None => ring,
         };
-        let session_id = session_id.into();
+        let target = target.into();
         let bridge = Arc::new_cyclic(|me: &Weak<Self>| Self {
             me: me.clone(),
-            session_id,
+            target,
             channel: Arc::clone(&channel),
             state: Mutex::new(BridgeState {
                 ring,
@@ -374,8 +389,8 @@ impl PtyBridge {
     // ------------------------------------------------------------- accessors
 
     #[must_use]
-    pub fn session_id(&self) -> &str {
-        &self.session_id
+    pub fn target(&self) -> &PtyTarget {
+        &self.target
     }
 
     #[must_use]
@@ -417,16 +432,23 @@ impl PtyBridge {
 
     /// The current edge state, for replay to a connection that just attached.
     #[must_use]
-    pub fn activity(&self) -> PtyActivity {
+    pub fn activity(&self) -> DaemonEvent {
         let idle = self.state.lock().unwrap().idle;
         self.activity_msg(idle)
     }
 
-    fn activity_msg(&self, idle: bool) -> PtyActivity {
-        PtyActivity {
-            r#type: PtyActivity::TYPE.to_string(),
-            session_id: self.session_id.clone(),
-            idle,
+    fn activity_msg(&self, idle: bool) -> DaemonEvent {
+        match &self.target {
+            PtyTarget::Agent { session_id } => DaemonEvent::PtyActivity(PtyActivity {
+                r#type: PtyActivity::TYPE.to_string(),
+                session_id: session_id.clone(),
+                idle,
+            }),
+            PtyTarget::Shell { terminal_id } => DaemonEvent::ShellActivity(ShellActivity {
+                r#type: ShellActivity::TYPE.to_string(),
+                terminal_id: terminal_id.clone(),
+                idle,
+            }),
         }
     }
 
@@ -455,7 +477,7 @@ impl PtyBridge {
             let idle = state.idle;
             state.out.push(Delivery::Text(
                 Arc::clone(&subscriber.send),
-                Box::new(DaemonEvent::PtyActivity(self.activity_msg(idle))),
+                Box::new(self.activity_msg(idle)),
             ));
             set_subscriber(&mut state.subscribers, connection_id, subscriber);
             std::mem::take(&mut state.out)
@@ -480,17 +502,40 @@ impl PtyBridge {
     /// The screen as a text message. Deliberately does **not** flush: the two callers that must
     /// (attach, and the post-resize broadcast) do it themselves, and a refused `pty.resize` answers
     /// with the screen as it is rather than forcing a frame out of the coalescer.
-    pub fn snapshot(&self) -> PtySnapshot {
-        let snapshot = self.state.lock().unwrap().ring.snapshot();
-        PtySnapshot {
-            r#type: PtySnapshot::TYPE.to_string(),
-            session_id: self.session_id.clone(),
-            cols: self.cols(),
-            rows: self.rows(),
-            seq: snapshot.seq,
-            data_b64: b64(&snapshot.bytes),
-            truncated: snapshot.truncated,
-        }
+    ///
+    /// A caller that *does* need the pending batch in the answer asks for it — see
+    /// [`Self::flush_pending`].
+    pub fn snapshot(&self) -> DaemonEvent {
+        let mut state = self.state.lock().unwrap();
+        self.snapshot_msg(&mut state.ring)
+    }
+
+    /// Send whatever the coalescing window is holding, now.
+    ///
+    /// Public because [`Self::attach`] and [`Self::broadcast_snapshot`] are not the only two callers
+    /// that need the ring current: `cadre_shell::ShellBytes::snapshot` reads the screen and
+    /// broadcasts it after a resize, and a batch still in the window is not in the ring — so that
+    /// snapshot would be stale by exactly those bytes and every viewer would render one frame behind
+    /// until the delta landed on top of it.
+    ///
+    /// **Not folded into [`Self::snapshot`]**, which was the obvious alternative and is wrong for
+    /// the agent path: `pty.resize` answers a *refusal* with `snapshot()`, and forcing a frame out
+    /// of the coalescer to answer a request that changed nothing would make the reply itself move
+    /// the stream on. Two methods, one for each question.
+    ///
+    /// The double-delivery hazard the module header names is not reopened: `flush` puts the batch in
+    /// the ring *and* delivers it to the subscribers that exist now, so a snapshot taken afterwards
+    /// repeats a screen they have already seen rather than adding bytes they have not.
+    pub fn flush_pending(&self) {
+        let out = {
+            let mut state = self.state.lock().unwrap();
+            if state.disposed {
+                return;
+            }
+            self.flush(&mut state);
+            std::mem::take(&mut state.out)
+        };
+        self.deliver(out);
     }
 
     /// The snapshot as a binary frame: the screen in the payload, its geometry in the header.
@@ -501,19 +546,7 @@ impl PtyBridge {
     #[must_use]
     pub fn snapshot_frame(&self) -> (BinaryFrameHeader, Vec<u8>) {
         let snapshot = self.state.lock().unwrap().ring.snapshot();
-        let header = BinaryFrameHeader {
-            r#type: PTY_SNAPSHOT_BINARY_TYPE.to_string(),
-            request_id: pty_stream_request_id(&self.session_id),
-            session_id: Some(self.session_id.clone()),
-            seq: Some(snapshot.seq),
-            cols: Some(self.cols()),
-            rows: Some(self.rows()),
-            truncated: snapshot.truncated.then_some(true),
-            content_type: None,
-            error: None,
-            r#final: None,
-            machine_id: None,
-        };
+        let header = self.snapshot_header(snapshot.seq, snapshot.truncated);
         (header, snapshot.bytes)
     }
 
@@ -588,7 +621,7 @@ impl PtyBridge {
             // would animate a spinner for a session that has ended and nothing would contradict it.
             if !state.idle {
                 state.idle = true;
-                state.out.push(Delivery::Activity(self.activity_msg(true)));
+                state.out.push(Delivery::Activity(Box::new(self.activity_msg(true))));
             }
             if state.paused {
                 state.paused = false;
@@ -683,7 +716,7 @@ impl PtyBridge {
         // Both built lazily: a fan-out that is all-binary must not pay for base64, which is the
         // entire point of the byte path, and one that is all-text must not build a frame nobody
         // reads.
-        let mut text: Option<PtyOutput> = None;
+        let mut text: Option<DaemonEvent> = None;
         let mut header: Option<BinaryFrameHeader> = None;
         let listed: Vec<(String, PtySubscriber)> = state.subscribers.clone();
         for (connection_id, subscriber) in listed {
@@ -694,19 +727,7 @@ impl PtyBridge {
             }
             match &subscriber.send_binary {
                 Some(send_binary) => {
-                    let frame = header.get_or_insert_with(|| BinaryFrameHeader {
-                        r#type: PTY_OUTPUT_BINARY_TYPE.to_string(),
-                        request_id: pty_stream_request_id(&self.session_id),
-                        session_id: Some(self.session_id.clone()),
-                        seq: Some(seq),
-                        cols: None,
-                        rows: None,
-                        truncated: None,
-                        content_type: None,
-                        error: None,
-                        r#final: None,
-                        machine_id: None,
-                    });
+                    let frame = header.get_or_insert_with(|| self.output_header(seq));
                     state.out.push(Delivery::Binary(
                         Arc::clone(send_binary),
                         Box::new(frame.clone()),
@@ -714,16 +735,10 @@ impl PtyBridge {
                     ));
                 }
                 None => {
-                    let msg = text.get_or_insert_with(|| PtyOutput {
-                        r#type: PtyOutput::TYPE.to_string(),
-                        session_id: self.session_id.clone(),
-                        seq,
-                        data_b64: b64(&bytes),
-                    });
-                    state.out.push(Delivery::Text(
-                        Arc::clone(&subscriber.send),
-                        Box::new(DaemonEvent::PtyOutput(msg.clone())),
-                    ));
+                    let msg = text.get_or_insert_with(|| self.output_msg(seq, &bytes));
+                    state
+                        .out
+                        .push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(msg.clone())));
                 }
             }
         }
@@ -733,29 +748,12 @@ impl PtyBridge {
     fn push_snapshot(&self, state: &mut BridgeState, subscriber: &PtySubscriber) {
         match &subscriber.send_binary {
             None => {
-                let msg = self.snapshot_from(&mut state.ring);
-                state
-                    .out
-                    .push(Delivery::Text(
-                        Arc::clone(&subscriber.send),
-                        Box::new(DaemonEvent::PtySnapshot(msg)),
-                    ));
+                let msg = self.snapshot_msg(&mut state.ring);
+                state.out.push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(msg)));
             }
             Some(send_binary) => {
                 let snapshot = state.ring.snapshot();
-                let header = BinaryFrameHeader {
-                    r#type: PTY_SNAPSHOT_BINARY_TYPE.to_string(),
-                    request_id: pty_stream_request_id(&self.session_id),
-                    session_id: Some(self.session_id.clone()),
-                    seq: Some(snapshot.seq),
-                    cols: Some(self.cols()),
-                    rows: Some(self.rows()),
-                    truncated: snapshot.truncated.then_some(true),
-                    content_type: None,
-                    error: None,
-                    r#final: None,
-                    machine_id: None,
-                };
+                let header = self.snapshot_header(snapshot.seq, snapshot.truncated);
                 state.out.push(Delivery::Binary(
                     Arc::clone(send_binary),
                     Box::new(header),
@@ -765,16 +763,106 @@ impl PtyBridge {
         }
     }
 
-    fn snapshot_from(&self, ring: &mut PtyRing) -> PtySnapshot {
+    // ------------------------------------------------ the four kinded builders
+    //
+    // Every outbound shape is built here and nowhere else, so the target decides all of them
+    // together. Spread across their call sites, the *binary* pair is where they would drift: a
+    // `shell.`-typed frame that kept a `sessionId` is refused by `BinaryFrameHeader`'s own schema
+    // and dropped by the decoder at the far end, which is a terminal that renders nothing with
+    // nothing logged anywhere.
+
+    fn output_msg(&self, seq: i64, bytes: &[u8]) -> DaemonEvent {
+        match &self.target {
+            PtyTarget::Agent { session_id } => DaemonEvent::PtyOutput(PtyOutput {
+                r#type: PtyOutput::TYPE.to_string(),
+                session_id: session_id.clone(),
+                seq,
+                data_b64: b64(bytes),
+            }),
+            PtyTarget::Shell { terminal_id } => DaemonEvent::ShellOutput(ShellOutput {
+                r#type: ShellOutput::TYPE.to_string(),
+                terminal_id: terminal_id.clone(),
+                seq,
+                data_b64: b64(bytes),
+            }),
+        }
+    }
+
+    fn snapshot_msg(&self, ring: &mut PtyRing) -> DaemonEvent {
         let snapshot = ring.snapshot();
-        PtySnapshot {
-            r#type: PtySnapshot::TYPE.to_string(),
-            session_id: self.session_id.clone(),
-            cols: self.cols(),
-            rows: self.rows(),
-            seq: snapshot.seq,
-            data_b64: b64(&snapshot.bytes),
-            truncated: snapshot.truncated,
+        match &self.target {
+            PtyTarget::Agent { session_id } => DaemonEvent::PtySnapshot(PtySnapshot {
+                r#type: PtySnapshot::TYPE.to_string(),
+                session_id: session_id.clone(),
+                cols: self.cols(),
+                rows: self.rows(),
+                seq: snapshot.seq,
+                data_b64: b64(&snapshot.bytes),
+                truncated: snapshot.truncated,
+            }),
+            PtyTarget::Shell { terminal_id } => DaemonEvent::ShellSnapshot(ShellSnapshot {
+                r#type: ShellSnapshot::TYPE.to_string(),
+                terminal_id: terminal_id.clone(),
+                cols: self.cols(),
+                rows: self.rows(),
+                seq: snapshot.seq,
+                data_b64: b64(&snapshot.bytes),
+                truncated: snapshot.truncated,
+            }),
+        }
+    }
+
+    /// **Bound to the target it was negotiated for** (spec §3). A shell frame carries no `sessionId`
+    /// at all: that field is the relay's routing scope, so a shell borrowing one would be a
+    /// sessionless stream routed by somebody else's session membership.
+    fn output_header(&self, seq: i64) -> BinaryFrameHeader {
+        BinaryFrameHeader {
+            r#type: match self.target {
+                PtyTarget::Agent { .. } => PTY_OUTPUT_BINARY_TYPE,
+                PtyTarget::Shell { .. } => SHELL_OUTPUT_BINARY_TYPE,
+            }
+            .to_string(),
+            request_id: self.target.stream_request_id(),
+            session_id: self.session_id_for_frame(),
+            seq: Some(seq),
+            cols: None,
+            rows: None,
+            truncated: None,
+            content_type: None,
+            error: None,
+            r#final: None,
+            machine_id: None,
+        }
+    }
+
+    /// The snapshot frame: the screen in the payload, its geometry in the header. Rides the *same*
+    /// `requestId` as the deltas, because it is the head of the same stream.
+    fn snapshot_header(&self, seq: i64, truncated: bool) -> BinaryFrameHeader {
+        BinaryFrameHeader {
+            r#type: match self.target {
+                PtyTarget::Agent { .. } => PTY_SNAPSHOT_BINARY_TYPE,
+                PtyTarget::Shell { .. } => SHELL_SNAPSHOT_BINARY_TYPE,
+            }
+            .to_string(),
+            request_id: self.target.stream_request_id(),
+            session_id: self.session_id_for_frame(),
+            seq: Some(seq),
+            cols: Some(self.cols()),
+            rows: Some(self.rows()),
+            truncated: truncated.then_some(true),
+            content_type: None,
+            error: None,
+            r#final: None,
+            machine_id: None,
+        }
+    }
+
+    /// `None` for a shell, and that is a protocol rule rather than an omission — see
+    /// [`Self::output_header`].
+    fn session_id_for_frame(&self) -> Option<String> {
+        match &self.target {
+            PtyTarget::Agent { session_id } => Some(session_id.clone()),
+            PtyTarget::Shell { .. } => None,
         }
     }
 
@@ -886,17 +974,30 @@ impl PtyBridge {
             "terminal subscription dropped: this connection is {buffered} bytes behind. \
              Re-attach to resync from a fresh snapshot."
         );
-        let event = DaemonEvent::SessionEvent(SessionEvent {
-            r#type: SessionEvent::TYPE.to_string(),
-            session_id: self.session_id.clone(),
-            seq: 0,
-            ts: (self.now)(),
-            event: SessionEventEvent {
-                kind: EventKind::Error,
-                data: Some(json!({ "message": message })),
-            },
-            request_id: None,
-        });
+        // A shell says so on its **own** channel. Routing it through `session.event` would mean
+        // inventing a session id for a terminal that has none, and every consumer of that stream
+        // would then have to know that some of its session ids are not sessions.
+        let event = match &self.target {
+            PtyTarget::Agent { session_id } => DaemonEvent::SessionEvent(SessionEvent {
+                r#type: SessionEvent::TYPE.to_string(),
+                session_id: session_id.clone(),
+                seq: 0,
+                ts: (self.now)(),
+                event: SessionEventEvent {
+                    kind: EventKind::Error,
+                    data: Some(json!({ "message": message })),
+                },
+                request_id: None,
+            }),
+            PtyTarget::Shell { terminal_id } => DaemonEvent::ShellError(ShellError {
+                r#type: ShellError::TYPE.to_string(),
+                terminal_id: Some(terminal_id.clone()),
+                // No request correlates with a stream nobody requested — `shell.attach` carries no
+                // `requestId` and the bytes keep coming long after it.
+                request_id: None,
+                message,
+            }),
+        };
         state.out.push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(event)));
     }
 
@@ -911,7 +1012,7 @@ impl PtyBridge {
         cancel(&mut state.cancel_idle);
         if state.idle {
             state.idle = false;
-            state.out.push(Delivery::Activity(self.activity_msg(false)));
+            state.out.push(Delivery::Activity(Box::new(self.activity_msg(false))));
         }
         self.arm_idle(state);
     }
@@ -938,7 +1039,7 @@ impl PtyBridge {
                     return;
                 }
                 state.idle = true;
-                state.out.push(Delivery::Activity(bridge.activity_msg(true)));
+                state.out.push(Delivery::Activity(Box::new(bridge.activity_msg(true))));
                 std::mem::take(&mut state.out)
             };
             bridge.deliver(out);
@@ -965,7 +1066,7 @@ impl PtyBridge {
                 Delivery::Binary(send, header, payload) => send(*header, payload),
                 Delivery::Activity(activity) => {
                     if let Some(on_activity) = &self.on_activity {
-                        on_activity(activity);
+                        on_activity(*activity);
                     }
                 }
                 Delivery::Pause => {

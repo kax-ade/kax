@@ -6,15 +6,31 @@
 //! naming them here keeps the port testable without a socket. When a transport crate arrives it
 //! implements this trait rather than this crate depending on it.
 
+use bytes::Bytes;
 use cadre_protocol::generated::{BinaryFrameHeader, DaemonEvent};
 
 use crate::authorizer::{CallerIdentity, FsRequester};
 
 /// A decoded binary frame: schema-checked header, opaque payload.
+///
+/// `payload` is a [`Bytes`] and not a `Vec<u8>` because the transport that produces it slices its
+/// receive buffer rather than copying — `cadre_transport::BinaryFrame::payload` is a `Bytes` for
+/// exactly that reason, stated in its own docs — and a `Vec<u8>` here made the composition root
+/// undo it with a `to_vec()` on the seam between them. That is a full copy of the whole payload, on
+/// a path whose entire justification is that a 10 MiB write is not copied.
+///
+/// It is also the copy this crate *keeps*: [`crate::FsManager::handle_binary`] buffers every chunk
+/// in a pending-write table until the transfer is whole, so the `Vec<u8>` version copied each chunk
+/// a second time on the way in. Both go away by naming the type the producer already has.
+///
+/// The dependency this adds is `bytes`, which was already in the build through `cadre-transport`
+/// and `cadre-webrtc` (both pin `1`). It does **not** make this crate depend on a transport: the
+/// point of [`ReplyContext`] is that a transport implements it rather than the reverse, and `Bytes`
+/// is a refcounted byte buffer, not a socket.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BinaryFrame {
     pub header: BinaryFrameHeader,
-    pub payload: Vec<u8>,
+    pub payload: Bytes,
 }
 
 /// Per-request channel + caller context for the originating connection only.

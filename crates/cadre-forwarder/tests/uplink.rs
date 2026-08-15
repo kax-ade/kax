@@ -795,6 +795,71 @@ async fn a_session_less_reply_is_machine_scoped() {
     assert_eq!(open_frame(reply, &key)["type"], "fs.roots.result");
 }
 
+/// A host can keep the caller it was handed and answer — on **both** directions — after `handle`
+/// has returned.
+///
+/// This is the `fs.*` blocker, as a test. `ForwarderHost::handle` lends a `&Caller` for the length
+/// of one dispatch, and that is enough for every command whose answer is produced inside it. It is
+/// not enough for `fs.writeFile`, whose bytes arrive as *later* binary frames and whose reply
+/// context therefore has to outlive the borrow, nor for `FsManager` at all, which takes an owned
+/// `Arc<dyn ReplyContext>` rather than a borrow.
+///
+/// Before `Caller` was `Clone` this test did not fail — it did not **compile**, which is the
+/// strongest red available for a missing capability: `caller.clone()` reported
+/// `the trait `Clone` is not implemented for `Caller``, and there was no other route to the binary
+/// replier because that field is private. The two assertions below are what a compile-only fence
+/// would still miss: that the retained copy answers the *same* caller (`targetUserId`), and that
+/// its bulk half is wired to the same uplink rather than defaulted to a no-op.
+#[tokio::test]
+async fn a_host_can_own_its_caller_and_answer_after_handle_returned() {
+    let h = harness("m-own", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(&h, "m-own", &key, session_list(), Some("u-owner"));
+    wait_for_commands(&h.host, 1).await;
+
+    // `handle` has returned; everything below happens on the *test's* stack, holding nothing the
+    // forwarder lent it.
+    let caller = h.host.retained().into_iter().next().expect("a caller was retained");
+    assert_eq!(caller.connection_id(), "relay:m-own:u-owner");
+    caller.reply(list_result());
+    caller.reply_binary(
+        &BinaryFrameHeader {
+            cols: None,
+            content_type: Some("application/octet-stream".to_owned()),
+            error: None,
+            r#final: Some(true),
+            machine_id: Some("m-own".to_owned()),
+            request_id: "r-late".to_owned(),
+            rows: None,
+            seq: Some(0),
+            session_id: None,
+            truncated: None,
+            r#type: "fs.readFile.chunk".to_owned(),
+        },
+        b"late bytes",
+    );
+
+    let recorded = h.relay.wait_for("both deferred replies", |r| r.frames().len() >= 2).await;
+    let frames = recorded.frames();
+    assert_eq!(open_frame(&frames[0], &key)["type"], "session.list.result");
+    assert_eq!(
+        frames[0].target_user_id.as_deref(),
+        Some("u-owner"),
+        "the retained copy must answer the caller it was cloned from, not everybody"
+    );
+    let bulk = open_frame(&frames[1], &key);
+    assert_eq!(bulk["type"], "binary.frame");
+    assert_eq!(bulk["header"]["requestId"], "r-late");
+    assert_eq!(
+        bulk["payloadB64"],
+        cadre_transport::base64_encode(b"late bytes"),
+        "the retained copy's bulk half must reach the uplink, not a defaulted no-op"
+    );
+    assert_eq!(frames[1].target_user_id.as_deref(), Some("u-owner"));
+}
+
 // ---------------------------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------------------------

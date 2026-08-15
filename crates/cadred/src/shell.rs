@@ -16,46 +16,32 @@
 //! and `daemon.rs`'s `BridgedLiveness`. `lib.rs` calls this class of defect a *seam mismatch*, and
 //! it is the only defect class a composition root is uniquely able to see.
 //!
-//! # The one thing that is a translation rather than a bridge, and where it should really live
+//! # This file used to translate, and no longer does
 //!
-//! In TypeScript `PtyBridge` is constructed with a **kinded target** (`agentTarget(sessionId)` or
-//! `shellTarget(terminalId)`) and emits `pty.output` / `shell.output`, `pty.snapshot` /
-//! `shell.snapshot`, `pty.activity` / `shell.activity` accordingly. The Rust port of the bridge
-//! carries only the agent shape: one `session_id`, and every message it builds names it.
+//! It once rewrote every bridge message on the way out — `pty.output` into `shell.output`, and a
+//! binary header's `sessionId` off — because `PtyBridge` carried only the agent shape. It does not
+//! any more: `cadre_daemon::pty::PtyTarget` is the kinded target the TypeScript original always had,
+//! so the bridge spells its own messages and this file constructs it with
+//! [`PtyTarget::shell`](cadre_daemon::pty::PtyTarget::shell) and adapts nothing but *shapes* —
+//! `ShellSink` to `PtySubscriber`, `u16` geometry to `i64`. The two rewrite functions and the
+//! `ShellSubscriber` that used them are gone, along with the standing risk that a future bridge
+//! message had no shell spelling here.
 //!
-//! So [`ShellBridge`] rewrites each event on the way out. The rewrite is exact and total, not a
-//! best effort — see [`as_shell_event`] and [`as_shell_frame`] — and the payload is *moved*, never
-//! re-encoded: `data_b64` crosses as the same `String`.
+//! What remains is a genuine adapter, and the two contracts it has to get right are:
 //!
-//! **This translation should not exist.** Its proper home is `cadre_daemon::pty::PtyBridge` gaining
-//! the kinded target its TypeScript original already has, which would delete this file's two rewrite
-//! functions outright and remove the standing risk that a future bridge message has no shell
-//! spelling here. That is a `cadre-daemon` change and out of this task's scope to write; it is
-//! recorded here rather than in a commit message because this is the file that pays for it.
-//!
-//! ## Two consequences of the seam as it stands, measured against the trait's own contracts
-//!
-//! 1. **A shell's bytes travel as base64 `shell.output`, never as raw frames.**
-//!    `PtySubscriber::send_binary` is an `Option`, so the bridge can ask "does this subscriber have
-//!    a raw path?" — `ShellSink::send_binary` is a defaulted *method*, so an implementer of
-//!    `ShellBytes` cannot. `ShellManager::attach` knows the answer (it computes
-//!    `wants_binary && ctx.raw_binary()` into `AuthorizedSink::raw`) and has nowhere to put it.
-//!    Handing the bridge a `send_binary` unconditionally would be the worse of the two errors: the
-//!    bridge prefers the byte path whenever it exists, and every text-only viewer would then receive
-//!    **nothing at all**, silently. So the text path is used for every shell subscriber, and
-//!    `a_text_only_viewer_receives_shell_output_rather_than_silence` is the fence. The fix is one
-//!    method on `cadre_shell::bytes::ShellSink` (`fn accepts_binary(&self) -> bool`), not a change
-//!    here.
-//! 2. **`snapshot()` does not flush the coalescing window**, where the trait asks implementations to.
-//!    `PtyBridge::flush` is private, and the two public paths that flush are `attach` (which also
-//!    subscribes) and `broadcast_snapshot` (which also delivers to every subscriber) — neither is
-//!    what `ShellBytes::snapshot` returns. The hazard the trait names is *double delivery to a
-//!    joiner*, and that path is unaffected: a joiner arrives through `attach`, which flushes.
-//!    What remains is narrower and is stated rather than hidden — `ShellManager::resize` reads
-//!    `snapshot()` and broadcasts it, so if the 8 ms window closes in between, a viewer can receive
-//!    the delta before the snapshot and render one stale frame. Bounded by the window, self-correcting
-//!    on the next chunk, and closed by either a public `PtyBridge::flush` or a `broadcast_snapshot`
-//!    on the trait.
+//! 1. **`ShellSink` is asked whether it accepts bytes, and only then given a byte path.**
+//!    `PtySubscriber::send_binary` is an `Option` and the bridge *prefers* the byte path wherever
+//!    one exists, so handing it an unconditional sender would leave every text-only viewer receiving
+//!    nothing at all, silently. `ShellSink::accepts_binary` is what makes the question answerable;
+//!    `a_text_only_viewer_receives_shell_output_rather_than_silence` and
+//!    `a_binary_viewer_receives_a_raw_frame_the_transport_will_actually_carry` are the two fences,
+//!    and they have to pass *together* — either alone is satisfiable by getting the other wrong.
+//! 2. **`snapshot()` flushes**, which is what [`ShellBytes::snapshot`] asks of an implementation and
+//!    what `PtyBridge::snapshot` deliberately does not do on its own (a refused `pty.resize` answers
+//!    with the screen as it is rather than forcing a frame out of the coalescer). So the flush is
+//!    asked for explicitly, through `PtyBridge::flush_pending`. Without it `ShellManager::resize`
+//!    would broadcast a screen missing whatever the 8 ms window was holding, and every viewer would
+//!    render one frame stale until the delta landed on top of it.
 //!
 //! # What is *not* translated, because it is genuinely the same
 //!
@@ -67,165 +53,59 @@
 use std::sync::Arc;
 
 use cadre_daemon::manager::Timers;
-use cadre_daemon::pty::{PtyBridge, PtyBridgeOptions, PtySubscriber, DEFAULT_SHELL_RING_AGE_MS};
+use cadre_daemon::pty::{
+    BinarySender, PtyBridge, PtyBridgeOptions, PtySubscriber, PtyTarget, DEFAULT_SHELL_RING_AGE_MS,
+};
 use cadre_daemon::SessionManager;
 use cadre_daemon_support::projects::ProjectManager;
 use cadre_fs::local_owner_role_resolver;
-use cadre_protocol::generated::{
-    BinaryFrameHeader, DaemonEvent, ShellActivity, ShellError, ShellOutput, ShellSnapshot,
-};
+use cadre_protocol::generated::DaemonEvent;
 use cadre_shell::bytes::{ShellBytes, ShellBytesFactory, ShellBytesRequest, ShellSink};
 use cadre_shell::{ShellManager, ShellProcessRegistry};
 
-/// `BinaryFrameHeader.requestId` for a shell's byte stream — `packages/protocol/src/shell.ts`.
-///
-/// Restated rather than imported: `cadre-protocol` carries the generated artifact and one
-/// hand-written module, and `shellStreamRequestId` is a helper the port left beside its only caller
-/// (`cadre_daemon::pty::pty_stream_request_id` is the agent half, in that crate for the same
-/// reason). The `shell:` prefix cannot collide with `pty:` however a session or a terminal is named,
-/// which is the property that matters: a binary frame must stay bound to the target it was
-/// negotiated for.
-#[must_use]
-pub fn shell_stream_request_id(terminal_id: &str) -> String {
-    format!("shell:{terminal_id}")
-}
-
 /// [`PtyBridge`] wearing [`ShellBytes`].
+///
+/// Holds no terminal id of its own: the bridge's [`PtyTarget`] is the single place a shell's
+/// addressing lives, and a copy here would be a second one to keep in step.
 #[derive(Debug)]
 pub struct ShellBridge {
-    terminal_id: String,
     bridge: Arc<PtyBridge>,
 }
 
 impl ShellBridge {
-    /// Wrap a bridge that was constructed for `terminal_id`.
+    /// Build the bridge as well as wrap it, so that **an agent-kinded one is unconstructible here**.
+    ///
+    /// Taking a ready `Arc<PtyBridge>` was the obvious signature and it is the wrong one: an
+    /// independent review pointed out that `PtyBridge::new("t-1", …)` compiles and yields an *agent*
+    /// bridge (that is what `From<&str> for PtyTarget` means), so a `ShellBridge` wrapped around one
+    /// would emit `pty.output` naming a session that does not exist — and nothing in the type would
+    /// say so. Kinding here instead makes the mistake unrepresentable rather than documented, which
+    /// is the same argument `PtyTarget` itself rests on.
     #[must_use]
-    pub fn new(terminal_id: impl Into<String>, bridge: Arc<PtyBridge>) -> Self {
-        Self { terminal_id: terminal_id.into(), bridge }
-    }
-}
-
-/// One bridge message, as the shell protocol spells it. `None` for a message with no shell form.
-///
-/// The four arms are the complete set `PtyBridge` produces: output, snapshot, activity, and the
-/// error it sends when it cuts a subscriber loose. `None` is not a silent drop — [`ShellBridge`]'s
-/// subscriber turns it into a `shell.error` rather than delivering nothing, because a bridge message
-/// this file cannot spell is a defect and a client that receives nothing cannot report one.
-#[must_use]
-fn as_shell_event(terminal_id: &str, event: DaemonEvent) -> Option<DaemonEvent> {
-    Some(match event {
-        // `data_b64` is **moved**, not re-encoded: the whole point of the byte path is not paying
-        // base64 twice, and paying it twice on the text path would be worse.
-        DaemonEvent::PtyOutput(output) => DaemonEvent::ShellOutput(ShellOutput {
-            r#type: ShellOutput::TYPE.to_string(),
-            terminal_id: terminal_id.to_string(),
-            seq: output.seq,
-            data_b64: output.data_b64,
-        }),
-        DaemonEvent::PtySnapshot(snapshot) => DaemonEvent::ShellSnapshot(ShellSnapshot {
-            r#type: ShellSnapshot::TYPE.to_string(),
-            terminal_id: terminal_id.to_string(),
-            cols: snapshot.cols,
-            rows: snapshot.rows,
-            seq: snapshot.seq,
-            data_b64: snapshot.data_b64,
-            truncated: snapshot.truncated,
-        }),
-        DaemonEvent::PtyActivity(activity) => DaemonEvent::ShellActivity(ShellActivity {
-            r#type: ShellActivity::TYPE.to_string(),
-            terminal_id: terminal_id.to_string(),
-            idle: activity.idle,
-        }),
-        // `cut_loose`: the bridge's only other message, and the one that has to survive the
-        // translation intact — it is what tells a viewer *why* its terminal went quiet. The
-        // TypeScript emits `shell.error` here for a shell target and a `session.event{error}` for an
-        // agent one, which is exactly this arm.
-        DaemonEvent::SessionEvent(event) => DaemonEvent::ShellError(ShellError {
-            r#type: ShellError::TYPE.to_string(),
-            terminal_id: Some(terminal_id.to_string()),
-            // Carried rather than dropped. `PtyBridge::cut_loose` sets it to `None` unconditionally
-            // today, so this is `None` in every reachable case — an independent review read it as a
-            // lost field, checked and found nothing to lose. Kept because it costs one expression
-            // and because the day the bridge does correlate an error with a request, a hard-coded
-            // `None` here would silently discard it.
-            request_id: event.request_id.clone(),
-            message: event
-                .event
-                .data
-                .as_ref()
-                .and_then(|data| data.get("message"))
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("this terminal's byte stream reported an error")
-                .to_string(),
-        }),
-        _ => return None,
-    })
-}
-
-/// One bridge binary frame, as the shell protocol spells it.
-///
-/// Three edits, and the third is a protocol rule rather than a rename: **`sessionId` must be
-/// cleared**. `BinaryFrameHeader` refuses a session id on any frame whose `type` starts with
-/// `shell.` (`cadre_transport::binary_frame::header_satisfies_the_schema`, the `superRefine`), so a
-/// frame that kept it would be *dropped by the decoder at the far end* — a terminal that renders
-/// nothing, with nothing logged anywhere.
-///
-/// Unused as this file is composed today (see the module header: shells take the text path), and
-/// written and tested anyway, because it is half of the rewrite that has to be right the day
-/// `ShellSink` can say it accepts bytes.
-#[must_use]
-pub fn as_shell_frame(terminal_id: &str, header: &BinaryFrameHeader) -> BinaryFrameHeader {
-    BinaryFrameHeader {
-        r#type: match header.r#type.as_str() {
-            cadre_daemon::pty::PTY_SNAPSHOT_BINARY_TYPE => ShellSnapshot::TYPE.to_string(),
-            // `pty.output`, and anything a future bridge adds: the output type is the stream's
-            // default, and a frame typed `pty.*` on a shell stream is worse than one typed
-            // `shell.output`.
-            _ => ShellOutput::TYPE.to_string(),
-        },
-        request_id: shell_stream_request_id(terminal_id),
-        session_id: None,
-        ..header.clone()
-    }
-}
-
-/// The bridge's text path, as one shell subscriber.
-struct ShellSubscriber {
-    terminal_id: String,
-    sink: Arc<dyn ShellSink>,
-}
-
-impl ShellSubscriber {
-    fn deliver(&self, event: DaemonEvent) {
-        match as_shell_event(&self.terminal_id, event) {
-            Some(event) => self.sink.send(&event),
-            // Unreachable against today's `PtyBridge`, and *loud* rather than silent if that stops
-            // being true: a viewer that receives nothing has no way to report a message the daemon
-            // could not spell.
-            None => self.sink.send(&DaemonEvent::ShellError(ShellError {
-                r#type: ShellError::TYPE.to_string(),
-                terminal_id: Some(self.terminal_id.clone()),
-                request_id: None,
-                message: "this daemon produced a terminal message it cannot address to a shell"
-                    .to_string(),
-            })),
-        }
+    pub fn new(
+        terminal_id: impl Into<String>,
+        channel: Arc<dyn cadre_daemon::PtyChannel>,
+        options: PtyBridgeOptions,
+    ) -> Self {
+        Self { bridge: PtyBridge::new(PtyTarget::shell(terminal_id), channel, options) }
     }
 }
 
 impl ShellBytes for ShellBridge {
     fn attach(&self, connection_id: &str, sink: Arc<dyn ShellSink>) {
-        let subscriber = Arc::new(ShellSubscriber {
-            terminal_id: self.terminal_id.clone(),
-            sink: Arc::clone(&sink),
-        });
+        let text = Arc::clone(&sink);
+        let raw = Arc::clone(&sink);
         let backlog = Arc::clone(&sink);
         self.bridge.attach(
             connection_id,
             PtySubscriber {
-                send: Arc::new(move |event| subscriber.deliver(event)),
-                // See the module header: `None`, deliberately and until `ShellSink` can be asked.
-                send_binary: None,
+                send: Arc::new(move |event| text.send(&event)),
+                // **Asked, never assumed.** The bridge prefers this path wherever it exists, so a
+                // sender handed over unconditionally would make every text-only viewer silent.
+                send_binary: sink.accepts_binary().then(|| {
+                    Arc::new(move |header, payload: Vec<u8>| raw.send_binary(&header, &payload))
+                        as BinarySender
+                }),
                 // `0` for a channel that cannot say, which is what `backlog_of` already substitutes
                 // for an absent probe — so this is the same policy, not a stricter one.
                 buffered_bytes: Some(Arc::new(move || backlog.buffered_bytes().unwrap_or(0))),
@@ -251,8 +131,12 @@ impl ShellBytes for ShellBridge {
     }
 
     fn snapshot(&self) -> DaemonEvent {
-        as_shell_event(&self.terminal_id, DaemonEvent::PtySnapshot(self.bridge.snapshot()))
-            .expect("a pty.snapshot has a shell spelling")
+        // The flush the trait asks for, asked for explicitly — see the module header. It delivers
+        // the pending batch to the subscribers that exist now *and* puts it in the ring, so the
+        // snapshot below repeats a screen they have already seen rather than adding bytes they have
+        // not: the double-delivery hazard is not reopened.
+        self.bridge.flush_pending();
+        self.bridge.snapshot()
     }
 
     fn cols(&self) -> u16 {
@@ -294,27 +178,21 @@ fn clamp_axis(value: i64) -> u16 {
 #[must_use]
 pub fn shell_bytes_factory(timers: Arc<dyn Timers>) -> ShellBytesFactory {
     Arc::new(move |request: ShellBytesRequest| {
-        let terminal_id = request.terminal_id.clone();
-        let on_activity = Arc::clone(&request.on_activity);
-        let activity_id = terminal_id.clone();
         let mut options = PtyBridgeOptions::new(Arc::clone(&timers));
         // The one option that differs between an agent binding and a shell, and it is `cadre-daemon`'s
         // own constant rather than a number chosen here: a shell's ring holds whatever somebody
         // printed, and a byte bound alone retains it for as long as the terminal stays quiet.
         options.ring_max_age_ms = Some(DEFAULT_SHELL_RING_AGE_MS);
-        options.on_activity = Some(Arc::new(move |activity| {
-            on_activity(DaemonEvent::ShellActivity(ShellActivity {
-                r#type: ShellActivity::TYPE.to_string(),
-                terminal_id: activity_id.clone(),
-                idle: activity.idle,
-            }));
-        }));
+        // Handed straight through — not wrapped, not rebuilt. The two are the *same* type
+        // (`Arc<dyn Fn(DaemonEvent)>`) now that the bridge's edge is kinded: it has already spelled
+        // this a `shell.activity` addressed to this terminal, so there is nothing left to do to it.
+        options.on_activity = Some(request.on_activity);
         // `BridgedPty` is `crate::adapters`', not a second copy: the adapter crate's `PtyChannel`
         // speaks `u16` because that is what a ConPTY window is and the daemon's speaks `i64` because
         // that is what JSON gives, and this is the same seam an agent's terminal already crosses.
         let channel = Arc::new(crate::adapters::BridgedPty::new(request.channel));
-        let bridge = PtyBridge::new(terminal_id.clone(), channel, options);
-        Arc::new(ShellBridge::new(terminal_id, bridge)) as Arc<dyn ShellBytes>
+        // Kinded inside `ShellBridge::new`, which is the only way to build one — see its comment.
+        Arc::new(ShellBridge::new(request.terminal_id, channel, options)) as Arc<dyn ShellBytes>
     })
 }
 
@@ -373,6 +251,7 @@ pub fn create_shell_manager(
 mod tests {
     use super::*;
     use cadre_adapter::types::{DataListener, PtyChannel, Subscription};
+    use cadre_protocol::generated::BinaryFrameHeader;
     use std::sync::Mutex;
 
     /// A PTY that is a pipe: whatever a test writes into it arrives at the bridge.
@@ -424,20 +303,36 @@ mod tests {
         }
     }
 
-    /// A subscriber with **no** raw byte path — the shape every reply channel has unless it
-    /// negotiated one.
+    /// One connection's inbox. `accepts_binary` is the negotiation `ShellManager::attach` performs
+    /// and stores in `AuthorizedSink::raw` — a `false` here is the shape every reply channel has
+    /// unless it asked for bytes *and* the transport carries them raw.
     #[derive(Default)]
-    struct TextOnly {
+    struct Viewer {
+        accepts_binary: bool,
         seen: Mutex<Vec<DaemonEvent>>,
-        raw: Mutex<Vec<Vec<u8>>>,
+        raw: Mutex<Vec<(BinaryFrameHeader, Vec<u8>)>>,
     }
 
-    impl ShellSink for TextOnly {
+    impl Viewer {
+        fn text_only() -> Arc<Self> {
+            Arc::new(Self::default())
+        }
+        fn binary() -> Arc<Self> {
+            Arc::new(Self { accepts_binary: true, ..Self::default() })
+        }
+    }
+
+    impl ShellSink for Viewer {
         fn send(&self, event: &DaemonEvent) {
             self.seen.lock().unwrap().push(event.clone());
         }
-        fn send_binary(&self, _header: &BinaryFrameHeader, payload: &[u8]) {
-            self.raw.lock().unwrap().push(payload.to_vec());
+        fn accepts_binary(&self) -> bool {
+            self.accepts_binary
+        }
+        // Recorded unconditionally, on purpose: a bridge that sent a frame to a sink that said `no`
+        // must be caught here rather than absorbed by a guard this test wrote.
+        fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) {
+            self.raw.lock().unwrap().push((header.clone(), payload.to_vec()));
         }
     }
 
@@ -462,7 +357,7 @@ mod tests {
     async fn a_text_only_viewer_receives_shell_output_rather_than_silence() {
         let pty = Arc::new(FakePty::default());
         let bytes = bridge_over(&pty, "t-1");
-        let sink = Arc::new(TextOnly::default());
+        let sink = Viewer::text_only();
         bytes.attach("c1", Arc::clone(&sink) as Arc<dyn ShellSink>);
         pty.emit(b"hello\r\n");
 
@@ -479,9 +374,63 @@ mod tests {
             b"hello\r\n",
             "the payload must cross the seam unchanged"
         );
-        // …and nothing went out as a raw frame, which is what would have happened had this file
-        // handed the bridge a `send_binary` the sink cannot accept.
+        // …and nothing went out as a raw frame, which is what *would* happen if `attach` handed the
+        // bridge a `send_binary` without asking: the bridge prefers the byte path wherever one
+        // exists, so this viewer would receive nothing it can render.
         assert!(sink.raw.lock().unwrap().is_empty());
+    }
+
+    /// **The other half of the same negotiation**, and the two must pass together: a viewer that
+    /// *did* negotiate bytes gets a raw frame the transport will actually carry.
+    ///
+    /// Either assertion alone is satisfiable by getting the other wrong — `send_binary: None` for
+    /// everybody passes the text-only fence and fails this one; an unconditional sender passes this
+    /// one and makes the text-only viewer silent.
+    ///
+    /// The header is checked against `cadre-transport`'s **real** schema rather than field by field,
+    /// because the rule that matters is not a rename: `BinaryFrameHeader` refuses a `sessionId` on
+    /// any `shell.`-typed frame, so a frame that kept one is dropped by the decoder at the far end —
+    /// a terminal that renders nothing, with nothing logged anywhere.
+    #[tokio::test]
+    async fn a_binary_viewer_receives_a_raw_frame_the_transport_will_actually_carry() {
+        let pty = Arc::new(FakePty::default());
+        let bytes = bridge_over(&pty, "t-4");
+        let sink = Viewer::binary();
+        bytes.attach("c1", Arc::clone(&sink) as Arc<dyn ShellSink>);
+        pty.emit(b"hello\r\n");
+
+        let raw = sink.raw.lock().unwrap();
+        // The snapshot at attach, then the delta — one stream, one requestId.
+        let types: Vec<&str> = raw.iter().map(|(h, _)| h.r#type.as_str()).collect();
+        assert_eq!(types, vec!["shell.snapshot", "shell.output"], "{types:?}");
+        let (header, payload) = raw.last().expect("an output frame");
+        assert_eq!(payload, b"hello\r\n", "the payload must cross raw, not base64");
+        assert_eq!(header.request_id, "shell:t-4");
+        assert_eq!(header.session_id, None);
+        // Accepted by the transport's own header check, which is the thing that would otherwise drop
+        // it. Round-tripped through the envelope because that is the path `from_binary_envelope`
+        // guards and it runs the same rules.
+        assert!(
+            cadre_transport::from_binary_envelope(cadre_transport::to_binary_envelope(
+                header.clone(),
+                payload
+            ))
+            .is_some(),
+            "the frame must satisfy the binary-frame schema: {header:?}"
+        );
+        assert!(
+            cadre_transport::from_binary_envelope(cadre_transport::to_binary_envelope(
+                BinaryFrameHeader { session_id: Some("t-4".into()), ..header.clone() },
+                payload
+            ))
+            .is_none(),
+            "…and it would not have, with a session id left on"
+        );
+        // Nothing *encoded* on the text path: paying base64 for a subscriber that took the bytes is
+        // exactly what the byte path avoids. The activity edge still rides it — there is no binary
+        // spelling of a state change.
+        let names: Vec<&str> = sink.seen.lock().unwrap().iter().map(event_name).collect();
+        assert_eq!(names, vec!["shell.activity"], "{names:?}");
     }
 
     /// The snapshot is the screen, addressed to the terminal, with the geometry the channel has.
@@ -518,81 +467,34 @@ mod tests {
         bytes.dispose();
     }
 
-    /// The binary rewrite, which is unused today and has to be right when it is not.
+    /// `ShellBytes::snapshot` must flush the coalescing window, which `PtyBridge::snapshot` does not
+    /// do on its own — see the module header.
     ///
-    /// The `sessionId` clearing is the load-bearing edit: `BinaryFrameHeader` refuses a session id
-    /// on a `shell.`-typed frame, so keeping it would have the decoder at the far end drop the
-    /// frame — a terminal that renders nothing, with nothing logged.
-    #[test]
-    fn a_shell_binary_frame_drops_the_session_id_and_takes_the_shell_stream_id() {
-        let source = BinaryFrameHeader {
-            r#type: cadre_daemon::pty::PTY_OUTPUT_BINARY_TYPE.to_string(),
-            request_id: cadre_daemon::pty::pty_stream_request_id("t-4"),
-            session_id: Some("t-4".to_string()),
-            seq: Some(7),
-            cols: None,
-            rows: None,
-            truncated: None,
-            content_type: None,
-            error: None,
-            r#final: None,
-            machine_id: None,
+    /// `ShellManager::resize` reads this and broadcasts it. Without the flush a batch held by the
+    /// 8 ms window is not in the ring, so every viewer is handed a screen missing the most recent
+    /// bytes and renders one frame stale until the delta lands on top of it.
+    #[tokio::test]
+    async fn a_snapshot_flushes_the_window_so_a_resize_cannot_broadcast_a_stale_screen() {
+        let pty = Arc::new(FakePty::default());
+        let bytes = bridge_over(&pty, "t-5");
+        let sink = Viewer::text_only();
+        bytes.attach("c1", Arc::clone(&sink) as Arc<dyn ShellSink>);
+        // The first chunk goes out immediately and opens the window; the second is held in it.
+        pty.emit(b"first");
+        pty.emit(b"held by the window");
+        let DaemonEvent::ShellSnapshot(snapshot) = bytes.snapshot() else {
+            panic!("a shell's snapshot must be a shell.snapshot")
         };
-        let framed = as_shell_frame("t-4", &source);
-        assert_eq!(framed.r#type, "shell.output");
-        assert_eq!(framed.request_id, "shell:t-4");
-        assert_eq!(framed.session_id, None);
-        assert_eq!(framed.seq, Some(7));
-        // Accepted by the transport's own header check, which is the thing that would have dropped
-        // it. Round-tripped through the text envelope because that is the path `from_binary_envelope`
-        // guards and it runs the same rules.
-        assert!(
-            cadre_transport::from_binary_envelope(cadre_transport::to_binary_envelope(
-                framed.clone(),
-                b"bytes"
-            ))
-            .is_some(),
-            "the rewritten header must satisfy the binary-frame schema"
+        let screen = String::from_utf8(base64_decode(&snapshot.data_b64)).expect("utf-8");
+        assert!(screen.contains("held by the window"), "{screen:?}");
+        // The flush *delivered* as well as retained, which is why the snapshot may contain the batch
+        // without double-delivering it: this viewer had already seen it.
+        let names: Vec<&str> = sink.seen.lock().unwrap().iter().map(event_name).collect();
+        assert_eq!(
+            names,
+            vec!["shell.snapshot", "shell.activity", "shell.output", "shell.output"],
+            "{names:?}"
         );
-        assert!(
-            cadre_transport::from_binary_envelope(cadre_transport::to_binary_envelope(
-                BinaryFrameHeader { session_id: Some("t-4".into()), ..framed },
-                b"bytes"
-            ))
-            .is_none(),
-            "…and it would not have, with the session id left on"
-        );
-
-        let snapshot = as_shell_frame(
-            "t-4",
-            &BinaryFrameHeader {
-                r#type: cadre_daemon::pty::PTY_SNAPSHOT_BINARY_TYPE.to_string(),
-                ..source
-            },
-        );
-        assert_eq!(snapshot.r#type, "shell.snapshot");
-    }
-
-    /// The bridge's cut-loose error is the one message that must survive the rewrite intact: it is
-    /// what tells a viewer *why* its terminal went quiet.
-    #[test]
-    fn a_cut_loose_error_becomes_a_shell_error_with_its_reason() {
-        let event = DaemonEvent::SessionEvent(cadre_protocol::generated::SessionEvent {
-            r#type: cadre_protocol::generated::SessionEvent::TYPE.to_string(),
-            session_id: "t-5".to_string(),
-            seq: 0,
-            ts: "t".to_string(),
-            request_id: None,
-            event: cadre_protocol::generated::SessionEventEvent {
-                kind: cadre_protocol::generated::EventKind::Error,
-                data: Some(serde_json::json!({ "message": "1000 bytes behind" })),
-            },
-        });
-        let Some(DaemonEvent::ShellError(error)) = as_shell_event("t-5", event) else {
-            panic!("a cut-loose must reach a shell viewer")
-        };
-        assert_eq!(error.terminal_id.as_deref(), Some("t-5"));
-        assert_eq!(error.message, "1000 bytes behind");
     }
 
     fn event_name(event: &DaemonEvent) -> &'static str {

@@ -537,3 +537,384 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
     second.close().await;
     cadre_archive::revoke_writer_lease(MACHINE);
 }
+
+// ---------------------------------------------------------------------------------------------
+// `fs.*` over a binding
+// ---------------------------------------------------------------------------------------------
+
+/// A [`ForwarderHost`] that answers `fs.*`, built exactly as the composition root's
+/// `cadred::fs::RelayFsHost` is.
+///
+/// Reproduced here rather than imported because the production decorator lives in `cadred`, which is
+/// *above* this crate — and what needs fencing against the real relay is this crate's half of the
+/// seam: that a host handed a borrowed [`Caller`] can build an owned `Arc<dyn cadre_fs::ReplyContext>`
+/// whose text **and bulk** directions both reach the uplink and both address the same principal.
+struct FsHost {
+    fs: cadre_fs::FsManager,
+}
+
+/// The owned reply context. `cadred::fs::RelayFsContext`, in twelve lines.
+struct FsCallerContext {
+    connection_id: String,
+    identity: Option<cadre_fs::CallerIdentity>,
+    caller: cadre_forwarder::Caller,
+}
+
+impl cadre_fs::ReplyContext for FsCallerContext {
+    fn connection_id(&self) -> &str {
+        &self.connection_id
+    }
+    fn identity(&self) -> Option<&cadre_fs::CallerIdentity> {
+        self.identity.as_ref()
+    }
+    fn reply(&self, event: cadre_protocol::generated::DaemonEvent) {
+        self.caller.reply(event);
+    }
+    fn supports_binary(&self) -> bool {
+        true
+    }
+    fn reply_binary(
+        &self,
+        header: cadre_protocol::generated::BinaryFrameHeader,
+        payload: &[u8],
+    ) {
+        self.caller.reply_binary(&header, payload);
+    }
+}
+
+fn fs_context(caller: &cadre_forwarder::Caller) -> Arc<dyn cadre_fs::ReplyContext> {
+    Arc::new(FsCallerContext {
+        connection_id: caller.connection_id().to_owned(),
+        identity: caller.identity().map(|id| cadre_fs::CallerIdentity {
+            user_id: id.user_id.clone(),
+            name: id.name.clone(),
+        }),
+        // The whole fix, in one call: the caller is *lent* for this dispatch and this copy outlives
+        // it. `fs.writeFile` needs that literally — its bytes are still on the wire when `handle`
+        // returns — and `fs.readFile` needs it because `FsManager::handle` takes ownership.
+        caller: caller.clone(),
+    })
+}
+
+impl ForwarderHost for FsHost {
+    fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
+        vec![summary(SESSION)]
+    }
+
+    fn handle<'a>(
+        &'a self,
+        command: cadre_protocol::generated::ClientCommand,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            match cadre_fs::FsCommand::from_client(command) {
+                Ok(fs_command) => self.fs.handle(fs_command, fs_context(caller)).await,
+                // The `Err` arm is `from_client`'s new signature earning its keep: the command comes
+                // back unmoved, so routing costs a `match` rather than a `ClientCommand` clone.
+                Err(_other) => {}
+            }
+        })
+    }
+
+    fn handles_binary(&self) -> bool {
+        true
+    }
+
+    fn handle_binary<'a>(
+        &'a self,
+        frame: cadre_transport::BinaryFrameMessage,
+        caller: &'a cadre_forwarder::Caller,
+    ) -> cadre_forwarder::host::BoxFuture<'a, ()> {
+        Box::pin(async move {
+            // A move, not a copy: both `payload`s are the same `Bytes`.
+            let frame = cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload };
+            self.fs.handle_binary(&frame, fs_context(caller)).await;
+        })
+    }
+}
+
+/// Seal one client → machine command and put it on the wire.
+fn send_command(user: &RelayClient, key: &str, body: serde_json::Value) {
+    let sealed = cadre_crypto::secretbox_seal(&body.to_string(), key).expect("seal");
+    user.send_frame(&RelayFrame {
+        ciphertext: sealed.ciphertext,
+        machine_id: MACHINE.to_owned(),
+        nonce: sealed.nonce,
+        scope: FrameScope::Machine,
+        sender_user_id: None,
+        session_id: None,
+        target_user_id: None,
+        r#type: RelayFrame::TYPE.to_owned(),
+    })
+    .expect("the frame is queued");
+}
+
+/// **The `fs.*` fix, end to end over the real relay.** A remote collaborator reads a granted file,
+/// is refused one outside every grant, and writes a file back.
+///
+/// # Why this test and not a unit test
+///
+/// The unit-level fence (`uplink.rs::a_host_can_own_its_caller_and_answer_after_handle_returned`)
+/// proves the retained caller answers on both directions. It cannot prove the thing this is named
+/// for, because until now `fs.readFile` over a binding would not have failed — it would have been
+/// *refused*, with `no-binary-channel`, by a reply context that had no route to the bulk replier.
+/// A refusal is a successful-looking reply, so only reading the bytes back through the relay
+/// distinguishes "works" from "answers".
+///
+/// Every assertion is made on the **user's** side, from frames the Go relay handed it, opened with a
+/// key the user learned only by decrypting a `KeyGrant`.
+///
+/// The reader is a `collaborator`, not the owner, and that is deliberate: it is the role a real
+/// shared machine hands a remote human, it is root-scoped (so the refusal below is the authorizer
+/// doing its job rather than an absent policy), and it is the one that can still write.
+#[tokio::test]
+async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_relay() {
+    let binary =
+        relay_or_skip!("a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_relay");
+    let relay = Relay::start(&binary, "live-fs").await;
+
+    // ---- the granted tree, and one file bigger than a single chunk.
+    let project = common::TempDir::new_public("live-fs-project");
+    let outside = common::TempDir::new_public("live-fs-outside");
+    let content: Vec<u8> = (0..200u32).map(|i| u8::try_from((i * 7) % 251).unwrap_or(0)).collect();
+    std::fs::write(project.0.join("read-me.bin"), &content).expect("write the fixture");
+    std::fs::write(outside.0.join("secret.txt"), b"nope").expect("write the secret");
+    let granted = project.0.to_string_lossy().into_owned();
+
+    let fs = {
+        let roots = cadre_fs::FsRootSources::new()
+            .projects(move || vec![cadre_fs::RootSource::new("p-1", granted.clone())])
+            .build();
+        cadre_fs::FsManager::builder()
+            // 64 bytes, so a 200-byte file is four frames: a single-frame read would leave `seq`
+            // and `final` untested, and those are what a reassembler on the far side depends on.
+            .chunk_bytes(64)
+            .authorizer(Arc::new(cadre_fs::FsAuthorizer::new(
+                roots,
+                Arc::new(|requester: &cadre_fs::FsRequester| {
+                    // A share, spelled out: only the relay-stamped owner id has a role here, and it
+                    // is `collaborator`. Anyone else — including a caller with no identity — has
+                    // none, and `FsAuthorizer` refuses before consulting a single root.
+                    (requester.identity.as_ref().map(|id| id.user_id.as_str()) == Some(OWNER))
+                        .then_some(cadre_protocol::generated::Role::Collaborator)
+                }),
+            )))
+            .build()
+    };
+
+    // ---- the human's side.
+    let owner = generate_signing_key_pair();
+    let (user, principal, mut user_events) = RelayClient::connect(
+        RelayClientOptions::new(relay.ws_url()),
+        StaticToken(token(&relay.key, &relay.kid, "user", OWNER)),
+    )
+    .await
+    .expect("the user connects to the real relay");
+    assert_eq!(principal.id, OWNER);
+    assert!(user.join_machine(MACHINE).await.expect("the room request is acked"));
+
+    // ---- the machine's side.
+    let machine = generate_signing_key_pair();
+    let fence_dir = common::TempDir::new_public("live-fs-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-fs",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::new(FsHost { fs }) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-fs".to_owned()),
+    });
+    options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    let machine_key = next_matching(&mut user_events, "the machine key grant", |event| {
+        let RelayEvent::Event { name, data } = event else { return None };
+        if name != "key.grant" {
+            return None;
+        }
+        let grant: KeyGrant = serde_json::from_value(data.clone()?.get("grant")?.clone()).ok()?;
+        (grant.scope == FrameScope::Machine)
+            .then(|| common::open_grant(&grant, &owner.secret_key))
+            .flatten()
+    })
+    .await;
+
+    // ---- 1. A read of a granted file: four bulk frames, then the terminal text result.
+    //
+    // No `client.hello` is sent first, on purpose. The identity a role check reads comes from the
+    // id the **relay** stamped on the frame, not from anything the client said, so a read must
+    // succeed for a caller who has introduced itself to nobody.
+    send_command(
+        &user,
+        &machine_key,
+        serde_json::json!({
+            "type": "fs.readFile",
+            "requestId": "r-read",
+            "machineId": MACHINE,
+            "path": project.0.join("read-me.bin").to_string_lossy(),
+        }),
+    );
+
+    let mut chunks: Vec<(i64, Vec<u8>)> = Vec::new();
+    let read_result = next_matching(&mut user_events, "the fs.readFile result", |event| {
+        let RelayEvent::Frame(frame) = event else { return None };
+        assert_eq!(
+            frame.target_user_id.as_deref(),
+            Some(OWNER),
+            "every fs reply is a unicast to the caller, content included"
+        );
+        let body = open_body(frame, &machine_key);
+        match body["type"].as_str() {
+            Some("binary.frame") => {
+                assert_eq!(body["header"]["type"], "fs.readFile.chunk");
+                assert_eq!(body["header"]["requestId"], "r-read");
+                chunks.push((
+                    body["header"]["seq"].as_i64().expect("a seq"),
+                    cadre_transport::base64_decode(
+                        body["payloadB64"].as_str().expect("payloadB64"),
+                    )
+                    .expect("the payload is base64"),
+                ));
+                None
+            }
+            Some("fs.readFile.result") => Some(body),
+            _ => None,
+        }
+    })
+    .await;
+
+    assert_eq!(
+        read_result["error"],
+        serde_json::Value::Null,
+        "the read was refused rather than answered: {read_result}"
+    );
+    assert_eq!(read_result["bytes"], 200.0);
+    assert_eq!(read_result["chunks"], 4);
+    chunks.sort_by_key(|(seq, _)| *seq);
+    assert_eq!(
+        chunks.iter().map(|(seq, _)| *seq).collect::<Vec<_>>(),
+        vec![0, 1, 2, 3],
+        "the frames are seq-numbered from zero"
+    );
+    let received: Vec<u8> = chunks.iter().flat_map(|(_, body)| body.clone()).collect();
+    assert_eq!(received, content, "the file came back byte for byte through the relay");
+
+    // ---- 2. A read outside every grant: refused, with **no** content on the wire.
+    //
+    // The positive case above cannot establish this on its own — a manager that had lost its
+    // authorizer would pass every assertion in it.
+    send_command(
+        &user,
+        &machine_key,
+        serde_json::json!({
+            "type": "fs.readFile",
+            "requestId": "r-denied",
+            "machineId": MACHINE,
+            "path": outside.0.join("secret.txt").to_string_lossy(),
+        }),
+    );
+    let denied = next_matching(&mut user_events, "the refusal", |event| {
+        let RelayEvent::Frame(frame) = event else { return None };
+        let body = open_body(frame, &machine_key);
+        assert_ne!(
+            body["type"], "binary.frame",
+            "a refused read must put no bytes on the wire at all: {body}"
+        );
+        (body["type"] == "fs.readFile.result").then_some(body)
+    })
+    .await;
+    assert_eq!(denied["requestId"], "r-denied");
+    assert_eq!(denied["errorDetail"]["denied"], "outside-roots");
+    assert_eq!(
+        denied["errorDetail"]["code"], "EACCES",
+        "a refusal, not a `no-binary-channel` — which is what this path answered before the fix"
+    );
+
+    // ---- 3. A write: the command, then its bytes as a separate frame.
+    //
+    // This is the case the *owned* context exists for. `handle` returns having written nothing —
+    // the payload has not arrived — so the reply context is parked in the pending-write table and
+    // used minutes later. A borrowed caller cannot be parked anywhere.
+    let target = project.0.join("written.txt");
+    send_command(
+        &user,
+        &machine_key,
+        serde_json::json!({
+            "type": "fs.writeFile",
+            "requestId": "r-write",
+            "machineId": MACHINE,
+            "path": target.to_string_lossy(),
+            "bytes": 11.0,
+        }),
+    );
+    let envelope = cadre_transport::to_binary_envelope(
+        cadre_protocol::generated::BinaryFrameHeader {
+            cols: None,
+            content_type: None,
+            error: None,
+            r#final: Some(true),
+            machine_id: Some(MACHINE.to_owned()),
+            request_id: "r-write".to_owned(),
+            rows: None,
+            seq: Some(0),
+            session_id: None,
+            truncated: None,
+            r#type: "fs.writeFile.chunk".to_owned(),
+        },
+        b"hello relay",
+    );
+    send_command(
+        &user,
+        &machine_key,
+        serde_json::to_value(&envelope).expect("the envelope serializes"),
+    );
+
+    let written = next_matching(&mut user_events, "the fs.writeFile result", |event| {
+        let RelayEvent::Frame(frame) = event else { return None };
+        let body = open_body(frame, &machine_key);
+        (body["type"] == "fs.writeFile.result").then_some(body)
+    })
+    .await;
+    assert_eq!(
+        written["error"],
+        serde_json::Value::Null,
+        "the write was refused: {written}"
+    );
+    assert_eq!(written["bytes"], 11.0);
+    assert_eq!(
+        std::fs::read(&target).expect("the file the relay caller wrote"),
+        b"hello relay",
+        "the bytes on disk are the ones that crossed the relay"
+    );
+
+    forwarder.stop().await;
+    user.close().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
+}
+
+/// Open one sealed machine → client frame as JSON.
+fn open_body(frame: &RelayFrame, key: &str) -> serde_json::Value {
+    let plain = cadre_crypto::secretbox_open(
+        &cadre_crypto::Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() },
+        key,
+    )
+    .expect("the machine key the grant carried opens the frame");
+    serde_json::from_str(&plain).expect("the plaintext is JSON")
+}

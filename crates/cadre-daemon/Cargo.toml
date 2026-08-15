@@ -12,8 +12,10 @@
 # across a daemon restart).
 #
 # Since the terminal channel landed it also owns that: the snapshot ring, the coalescing and
-# backpressure bridge, and the `pty.*` command paths. What `lib.rs` lists under "Not ported" is now
-# the shell terminal (`shell/`), which is a different subsystem with different rules.
+# backpressure bridge — for **both** target kinds, an agent binding's `pty.*` and a plain shell's
+# `shell.*` — and the `pty.*` command paths. The shell *subsystem* (who may open a terminal, the
+# caps, the crash registry) is `cadre-shell`'s and stays there; only the byte path is shared, which
+# is the whole reason `PtyBridge` is kinded rather than copied.
 #
 # Notably **absent** from the dependency list:
 #

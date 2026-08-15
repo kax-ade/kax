@@ -1184,6 +1184,17 @@ impl ShellSink for AuthorizedSink {
         }
     }
 
+    /// The three-part negotiation `attach` already computed, made *askable* by the byte path.
+    ///
+    /// Answered from the stored decision rather than re-derived: `raw` is `wants_binary &&
+    /// ctx.raw_binary()`, and the client's `wants_binary` is not recoverable from the reply channel.
+    /// Deliberately **not** re-checked for authorization — that is [`Self::send_binary`]'s job on
+    /// every frame, and folding it in here would make a revoked principal look like a text viewer
+    /// and start base64ing frames at it instead of stopping.
+    fn accepts_binary(&self) -> bool {
+        self.raw
+    }
+
     fn send_binary(&self, header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) {
         if self.raw && self.still_allowed() {
             self.ctx.reply_binary(header, payload);

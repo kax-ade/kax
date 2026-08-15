@@ -45,18 +45,25 @@
 //! # Where the relay path stops, which is not here
 //!
 //! The uplink in `daemon.rs` drives `cadre_forwarder::ManagerHost`, which routes to the
-//! `SessionManager` alone — so `fs.*`, `shell.*` and `project.*` over a relay binding are still
-//! unanswered. That is the state this file inherited for `project.*` and does not change; the
-//! TypeScript hands the forwarder its `compositeHost`, and the Rust forwarder cannot be handed this
-//! one yet for a specific, small reason worth recording rather than rediscovering:
-//! `ForwarderHost::handle` receives a **borrowed** `&Caller`, `FsManager::handle` requires an owned
-//! `Arc<dyn cadre_fs::ReplyContext>`, and `Caller`'s binary reply channel is reachable only through
-//! that borrow (the `BinaryReplier` field is private and `Caller` is not `Clone`). So an `fs.readFile`
-//! routed over the relay today would have to declare itself binary-less and refuse every read.
-//! Closing it is one line in `cadre-forwarder` — derive `Clone`, or expose the replier — and not a
-//! redesign. `shell.*` over the relay is a different matter and needs no fix at all: `ShellManager`
-//! requires a server-verified **local** transport, so a relay caller is refused by the authorizer
-//! whether or not it is routed.
+//! `SessionManager` alone — so `fs.*` and `project.*` over a relay binding are still unanswered.
+//! That is the state this file inherited for `project.*` and does not change.
+//!
+//! For `fs.*` the **blocker** is gone, and the difference is worth being precise about because the
+//! two are easy to confuse. What used to be impossible: `ForwarderHost::handle` receives a
+//! *borrowed* `&Caller`, `FsManager::handle` requires an owned `Arc<dyn cadre_fs::ReplyContext>`,
+//! and `Caller`'s binary reply channel was reachable only through that borrow — so an `fs.readFile`
+//! routed over the relay would have had to declare itself binary-less and refuse **every read**.
+//! `cadre_forwarder::Caller` is now `Clone`, so a `ForwarderHost` builds an owned context
+//! ([`crate::fs::RelayFsContext`]) that answers the same caller on both directions, and
+//! [`crate::fs::RelayFsHost`] is that routing — the relay-side twin of the `fs` branch below,
+//! fenced against the real Go relay in `cadre-forwarder/tests/live_relay.rs`. What remains is the
+//! **wiring**: `daemon.rs` still hands its forwarders a host with no filesystem in it.
+//!
+//! `shell.*` over the relay is a different matter and needs no fix at all — checked rather than
+//! assumed, and it fails closed twice over. `ShellManager::handle` takes an
+//! `&Arc<cadre_transport::ReplyContext>`, a type the relay path never produces, so it cannot be
+//! routed there at all; and if it could, `cadre_shell::authorize_shell` refuses any requester whose
+//! server-measured `local` is false, which every relay caller's is.
 
 use std::sync::Arc;
 
@@ -291,27 +298,30 @@ impl SessionHost for DaemonHost {
                 return;
             }
         }
-        if let Some(fs) = &self.fs {
+        // `from_client` takes the command by value and **returns it in `Err`** when it is not one of
+        // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this
+        // routing used to pay on every message. The rebinding is what carries the command back out
+        // to the session manager below.
+        let command = if let Some(fs) = &self.fs {
             if let ClientCommand::RequestCancel(cancel) = &command {
                 // Registry-wide, not filesystem-specific — see the module header.
                 fs.cancel(cancel, FsContext::of(ctx).as_ref());
                 return;
             }
-            // `FsCommand::from_client` **consumes** the command, and the session manager needs it
-            // back when this is not one. So the command is cloned to ask. That is one clone of a
-            // message this connection deserialized a moment ago — strictly cheaper than the parse
-            // that produced it — and the alternative is a second hand-maintained list of the eight
-            // `fs.*` variants, which is exactly what that constructor exists to remove. (The tidy
-            // fix is `cadre-fs`'s: `from_client` returning `Result<FsCommand, ClientCommand>`.)
-            if let Some(fs_command) = cadre_fs::FsCommand::from_client(command.clone()) {
-                let fs = fs.clone();
-                let fs_ctx = FsContext::of(ctx);
-                tokio::spawn(async move {
-                    fs.handle(fs_command, fs_ctx).await;
-                });
-                return;
+            match cadre_fs::FsCommand::from_client(command) {
+                Ok(fs_command) => {
+                    let fs = fs.clone();
+                    let fs_ctx = FsContext::of(ctx);
+                    tokio::spawn(async move {
+                        fs.handle(fs_command, fs_ctx).await;
+                    });
+                    return;
+                }
+                Err(command) => command,
             }
-        }
+        } else {
+            command
+        };
         let manager = self.manager.clone();
         let daemon_ctx = daemon_context(ctx);
         tokio::spawn(async move {
@@ -350,12 +360,14 @@ impl SessionHost for DaemonHost {
         let Some(fs) = &self.fs else { return };
         let fs = fs.clone();
         let fs_ctx = FsContext::of(ctx);
-        // One copy, at the one place the two crates disagree about ownership: `cadre-transport`
-        // hands out a `Bytes` slice of the received buffer *precisely* so a 10 MiB payload is not
-        // copied, and `cadre_fs::BinaryFrame` owns a `Vec<u8>`. Recorded rather than hidden — it is
-        // a real regression against that crate's stated intent, and the fix is `cadre-fs` taking
-        // `Bytes` (or any `Into<Vec<u8>>`), not a copy elided here.
-        let frame = cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload.to_vec() };
+        // A **move**, not a copy. `cadre-transport` hands out a `Bytes` slice of the received buffer
+        // precisely so a 10 MiB payload is not copied, and `cadre_fs::BinaryFrame::payload` is now
+        // the same type — so this seam re-labels the two fields and touches none of the bytes. It
+        // used to be a `to_vec()`, which undid the whole point of the slice one line after
+        // receiving it. Two structs rather than one because `cadre-fs` must not depend on a
+        // transport crate (see `cadre_fs::reply`), and that is a dependency-direction rule, not a
+        // reason to copy.
+        let frame = cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload };
         tokio::spawn(async move {
             fs.handle_binary(&frame, fs_ctx).await;
         });

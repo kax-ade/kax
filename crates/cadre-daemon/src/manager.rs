@@ -394,9 +394,12 @@ impl Inner {
         // Broadcast, unlike `pty.output`: §7.2 R1's affordance is for the view that did *not*
         // subscribe to the byte stream, so it rides the same channel as `session.lifecycle`.
         let me = self.me.clone();
+        // Already spelled by the bridge's target — an agent binding's edge *is* a `pty.activity`,
+        // and re-wrapping one here would be the second place that decides how a terminal is
+        // addressed.
         options.on_activity = Some(Arc::new(move |activity| {
             let Some(inner) = me.upgrade() else { return };
-            inner.with_state(|state| state.emit(DaemonEvent::PtyActivity(activity)));
+            inner.with_state(|state| state.emit(activity));
         }));
         PtyBridge::new(session_id, channel, options)
     }

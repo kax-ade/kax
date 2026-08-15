@@ -50,6 +50,11 @@ pub trait ForwarderHost: Send + Sync {
     fn list_sessions(&self) -> Vec<SessionSummary>;
 
     /// Dispatch one decrypted, attributed command.
+    ///
+    /// The caller is **lent**, not given: the borrow lasts one dispatch. A host whose subsystem
+    /// needs an owned reply channel — `cadre_fs::FsManager` takes an `Arc<dyn ReplyContext>`, and
+    /// `fs.writeFile` answers long after this future resolves — clones it. See [`Caller`] for what
+    /// that costs and why the borrow was not widened to an `Arc<Caller>` for everybody.
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()>;
 
     /// Whether this host has an inbound bulk path at all.

@@ -254,6 +254,26 @@ impl RelayForwarderOptions {
 /// `pty.*` use. They are one object rather than two so a host cannot answer a request on a channel
 /// belonging to a different caller — which is what a pair of independently-passed closures would
 /// permit.
+///
+/// # `Clone`, and why it is a capability rather than a convenience
+///
+/// [`crate::host::ForwarderHost::handle`] lends a `&Caller` for the length of
+/// one dispatch. That is enough for every command whose answer is produced inside it, and it is not
+/// enough for `fs.*`: `cadre_fs::FsManager::handle` takes an **owned** `Arc<dyn ReplyContext>`, and
+/// `fs.writeFile` needs one for a stronger reason than a signature — its bytes arrive as binary
+/// frames *after* the command, so the reply context is parked in a pending table and answered from
+/// there. With only a borrow, a filesystem routed over a relay binding would have had to declare
+/// itself binary-less and refuse **every read** (the terminal `no-binary-channel` in
+/// `FsManager::read_file`), because the bulk half of this object was reachable only through the
+/// borrow: [`BinaryReplier`] is a private field and there was no other route to it.
+///
+/// Cloning is two `String`s, an `Option<Viewer>` and two `Arc` bumps — measured against the
+/// alternative, which was widening `ForwarderHost::handle` to take an `Arc<Caller>` and changing
+/// every implementor to pay an allocation per dispatch for a capability one of them needs.
+///
+/// A clone answers **the same caller**: both halves carry the same `targetUserId`, so an owned copy
+/// cannot become a broadcast by being kept.
+#[derive(Clone)]
 pub struct Caller {
     ctx: cadre_daemon::ReplyContext,
     binary: BinaryReplier,
@@ -269,6 +289,34 @@ impl std::fmt::Debug for Caller {
 }
 
 impl Caller {
+    /// Pair a manager context with the bulk channel that belongs to the *same* caller.
+    ///
+    /// Public because an embedder writing a [`ForwarderHost`] has no other way to construct one, and
+    /// a host whose `fs.*` routing cannot be unit-tested without a live relay is a host whose `fs.*`
+    /// routing will not be unit-tested.
+    ///
+    /// Nothing built here reaches the wire — the relay path mints its own through
+    /// [`RelayForwarder::caller_for`], from the id the **relay** stamped.
+    ///
+    /// # The obligation this hands to the caller
+    ///
+    /// The struct docs say a host cannot answer a request on a channel belonging to a different
+    /// caller. That remains true of every host, because a host is *given* a `Caller` and cannot
+    /// take it apart. It is not true of this constructor, which was raised in review and is worth
+    /// stating rather than implying: `ctx` and `binary` are supplied separately, so a caller that
+    /// pairs one user's event channel with another's bulk channel produces a `Caller` whose text
+    /// replies and whose file bytes go to two different people — and cloning preserves the
+    /// mismatch faithfully. [`RelayForwarder::caller_for`] derives both from one relay-stamped
+    /// sender and is the only production path; anyone calling this takes that derivation on.
+    ///
+    /// It was left constructible rather than hidden behind a feature because the alternative it
+    /// buys is worse: an untestable composition root is how a filesystem gets shared over a relay
+    /// with nobody having watched it refuse anything.
+    #[must_use]
+    pub fn new(ctx: cadre_daemon::ReplyContext, binary: BinaryReplier) -> Self {
+        Self { ctx, binary }
+    }
+
     /// What `SessionManager::handle` takes.
     #[must_use]
     pub fn ctx(&self) -> &cadre_daemon::ReplyContext {

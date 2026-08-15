@@ -294,7 +294,9 @@ fn chunk(request_id: &str, body: &[u8], seq: Option<i64>, is_final: Option<bool>
             session_id: None,
             truncated: None,
         },
-        payload: body.to_vec(),
+        // `copy_from_slice`, because a test fixture owns nothing to hand over. On the real path the
+        // transport slices its receive buffer and this is a move — see `BinaryFrame`'s docs.
+        payload: bytes::Bytes::copy_from_slice(body),
     }
 }
 

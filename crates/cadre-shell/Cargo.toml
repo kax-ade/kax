@@ -13,9 +13,10 @@
 #   agent PTY path (`PtyBridge` is constructed with an `agent:`-kinded target too), so a copy of it
 #   inside a shell-only crate would be a fork of the coalescing window, the backpressure policy and
 #   the ring's age bound — three mechanisms whose whole value is that there is one of them.
-#   `bytes::ShellBytes` is the seam instead: when the bridge is ported it implements that trait,
-#   and nothing here changes. Stated rather than silently skipped, because it is the one thing a
-#   reader will look for and not find.
+#   `bytes::ShellBytes` is the seam instead. The bridge is now ported, in `cadre-daemon`, and it
+#   carries the `shell`-kinded target itself; `cadred::shell::ShellBridge` is the ten-line adapter
+#   that wears this crate's trait, and nothing here changed to accommodate it. Stated rather than
+#   silently skipped, because it is the one thing a reader will look for and not find.
 # - `dirs` / `home`. The default cwd is an injected dependency (it is in the TypeScript too), and
 #   this crate never guesses at one.
 # - `regex`. `registry::reported_images` parses `tasklist /FO CSV` and `ps -o comm=` by splitting,

@@ -62,6 +62,14 @@ thiserror = { workspace = true }
 tokio = { workspace = true }
 
 [dev-dependencies]
+# **A dev-dependency and deliberately not a real one.** `tests/live_relay.rs` drives a real
+# `FsManager` over the real Go relay, which is the only way to establish that `fs.readFile` works
+# over a binding — the seam it exercises (an owned reply context built from the lent `Caller`) is
+# this crate's, but the routing that uses it belongs to the composition root (`cadred::fs`), for the
+# same reason `cadre-transport` does not depend on `cadre-fs`: a relay uplink has no business
+# knowing what a filesystem grant is. Promoting this edge would put the filesystem policy in the
+# crate that should know least about it.
+cadre-fs = { path = "../cadre-fs" }
 # The live fence mints its own EdDSA tokens and publishes the matching JWKS, exactly as
 # `cadre-relay-client`'s does — so the Go relay under test verifies a credential this workspace
 # produced.
