@@ -72,15 +72,38 @@
 --
 -- The `identity` table group flips **atomically**: after the bump, `cadre-relay` is refused on
 -- every write to `User`, `Device`, `RefreshToken`, `UserRecoveryWrap`, `RecoveryShare` and
--- `OrgRecoveryShare`. `cadre-api` today serves only the six *recovery* write routes. So
--- registration, device enrolment and **token refresh** -- `createRefreshToken`, which every
--- login performs -- would be refused by the relay and unimplemented by `cadre-api`.
+-- `OrgRecoveryShare`.
 --
--- No grant fixes that; it is a migration that is not finished. It is stated here because this
--- file is what an operator reads immediately before a cutover, and because the fence is what
--- made the gap visible: before the relay asserted, a bump would have left the relay writing
--- happily and produced two writers instead of an obvious refusal. **Do not perform step 5 until
--- `cadre-api` serves the rest of the identity write surface.**
+-- An earlier version of this section said registration, device enrolment and token refresh were
+-- unimplemented in `cadre-api` and that a bump would therefore take down every login. **That is
+-- no longer the whole picture, and the difference is the reason to re-read this list.**
+-- `internal/accounts` now serves `POST /auth/register`, `/auth/login`, `/auth/refresh`,
+-- `/auth/logout` and the three `/auth/devices` routes, and the grants below carry exactly the
+-- columns those routes write.
+--
+-- Four identity writes are **still the relay's, and are still refused after a bump**. Each is a
+-- route that stops working at step 5 until it moves; none of them is a privilege problem and no
+-- grant below fixes any of them:
+--
+--   1. **`POST /auth/device/poll`** -- the device-authorization grant. Its approved branch calls
+--      `createDevice` and `createRefreshToken`, both fenced. `DeviceAuthRequest` itself is not
+--      in the identity group, so `/auth/device/start` and `/auth/device/approve` keep working
+--      and only the final redemption fails: a CLI login gets as far as "approved" and then
+--      cannot collect its token.
+--   2. **`GET /auth/verify?token=...`** -- email confirmation, which calls
+--      `setUserEmailVerified`. Only reachable in a deployment that requires verification.
+--   3. **`POST /auth/register` under `REQUIRE_EMAIL_VERIFICATION=true`.** Verification needs an
+--      `EmailVerification` row and an outbound mail transport; `cadre-api` has neither, so it
+--      answers 501 for register when it is configured for a verifying deployment (see
+--      `CADRE_API_REQUIRE_EMAIL_VERIFICATION`) rather than quietly creating accounts whose
+--      addresses were never confirmed. `EmailVerification` is therefore not granted below.
+--   4. **`bootstrapAdmin` at relay boot**, when `RELAY_BOOTSTRAP_ADMIN_PUBLIC_KEY` is set. It is
+--      an identity write on the relay's startup path, so after a bump the relay fails to boot
+--      rather than failing a request. Unset that variable before step 5.
+--
+-- So: **a deployment that requires email verification, or that boots the relay with a bootstrap
+-- admin key, must not perform step 5 yet.** A deployment that does neither loses `POST
+-- /auth/device/poll` at the bump and nothing else.
 
 BEGIN;
 
@@ -242,6 +265,52 @@ GRANT USAGE ON SCHEMA public TO cadre_api_writer;
 -- none.
 GRANT UPDATE ("recoveryPublicKey", "recoveryCodeWrap") ON TABLE public."User" TO cadre_api_writer;
 
+-- `accounts.Session.CreateUser`, which is `POST /auth/register`. Column-level INSERT for the
+-- same reason the UPDATE above is column-level, and the omissions are the interesting part:
+--
+--   * `isAdmin` **is** listed, because the statement writes it explicitly as `false`. Listing it
+--     is not a licence to set it true on an existing row -- INSERT and UPDATE are separate
+--     privileges and the UPDATE grant above does not name it -- but it does mean a future
+--     INSERT could. That is accepted rather than worked around: the alternative is leaving the
+--     column to its default, which makes "no route can create an admin" a property of a schema
+--     this service does not own.
+--   * `createdAt` is absent: the column's DEFAULT fills it, exactly as it does for Prisma.
+--   * `recoveryPublicKey` / `recoveryCodeWrap` are absent from the *insert*: an account is
+--     created without recovery material and provisions it later through the recovery route.
+--
+-- Still no DELETE. `cadre-api` deletes no accounts, and account deletion is §4.3's tombstone
+-- flow rather than a DELETE a route issues.
+GRANT INSERT ("id", "email", "passwordHash", "displayName", "isAdmin", "emailVerifiedAt")
+  ON TABLE public."User" TO cadre_api_writer;
+
+-- `accounts.Session.CreateDevice` (`POST /auth/devices`) and `RevokeDevice`
+-- (`DELETE /auth/devices/:id`).
+--
+-- The UPDATE is one column. That is what makes the revocation route unable to move a device
+-- between accounts (`userId`), relabel it (`name`, `kind`) or -- the one that matters -- rewrite
+-- `publicKey`, which is the credential the challenge/verify flow authenticates against. It also
+-- buys the `FOR UPDATE` lock `OwnDevice` and `LiveDeviceByPublicKey` take, since a locking
+-- clause needs UPDATE on at least one column.
+--
+-- No DELETE: a revoked device's row is retained on purpose -- `listDevices` returns it, and the
+-- recovery routes' ownership checks count it.
+GRANT INSERT ("id", "userId", "publicKey", "kind", "name") ON TABLE public."Device" TO cadre_api_writer;
+GRANT UPDATE ("revokedAt") ON TABLE public."Device" TO cadre_api_writer;
+
+-- `accounts.Session.CreateRefreshToken` (`/auth/login`, `/auth/refresh`) and
+-- `RevokeRefreshTokenOnce` (`/auth/refresh`, `/auth/logout`).
+--
+-- `tokenHash` is the primary key and there is no `id`. The UPDATE is `revokedAt` alone, which is
+-- what keeps the rotation path from being able to extend a token's life (`expiresAt`), move it
+-- to another account (`userId`), or re-bind it to another device -- and it is also what buys the
+-- `FOR UPDATE` lock that makes rotation single-use under concurrency.
+--
+-- No DELETE, again deliberately: revocation is a stamp, not a removal, because the revoked row
+-- is the evidence that a stolen token was replayed.
+GRANT INSERT ("tokenHash", "userId", "deviceId", "expiresAt")
+  ON TABLE public."RefreshToken" TO cadre_api_writer;
+GRANT UPDATE ("revokedAt") ON TABLE public."RefreshToken" TO cadre_api_writer;
+
 -- `Session.UpsertUserRecoveryWrap`: INSERT ... ON CONFLICT DO UPDATE, which needs both verbs.
 -- No DELETE -- a wrap is replaced, never removed.
 GRANT INSERT, UPDATE ON TABLE public."UserRecoveryWrap" TO cadre_api_writer;
@@ -260,9 +329,9 @@ GRANT UPDATE ("recoveryMode", "orgRecoveryPublicKey") ON TABLE public."Workspace
 GRANT INSERT, DELETE ON TABLE public."OrgRecoveryShare" TO cadre_api_writer;
 
 -- Deliberately absent, and this is the list to check against when the write surface grows:
--- `Device` and `RefreshToken`. They are in the `identity` table group and they flip with it, but
--- `cadre-api` has no code that writes them -- see "What this does NOT unblock" above. Granting
--- ahead of the code would make the eventual gap silent instead of a 42501 nobody can miss.
+-- `EmailVerification` and `DeviceAuthRequest`. `cadre-api` has no code that writes either -- see
+-- "What this does NOT unblock" above, items 1 and 3. Granting ahead of the code would make the
+-- eventual gap silent instead of a 42501 nobody can miss.
 
 -- --------------------------------------------------------------------------------------------
 -- The generation row itself
@@ -360,21 +429,26 @@ COMMIT;
 --
 -- Expect exactly: every `cadre_api_reader` row SELECT; `cadre_api_writer` holding INSERT+UPDATE
 -- on `UserRecoveryWrap`, INSERT+DELETE on `RecoveryShare` and `OrgRecoveryShare`, and
--- SELECT+UPDATE on `writer_generation`. `User` and `Workspace` appear here as UPDATE, but the
--- privilege is *column-level*, which this view cannot show -- see the next query.
+-- SELECT+UPDATE on `writer_generation`. `User`, `Device`, `RefreshToken` and `Workspace` appear
+-- here as INSERT and/or UPDATE, but those privileges are *column-level*, which this view cannot
+-- show -- see the next query.
 --
 -- Column-level grants, including the relay's, which the query above does not cover at all:
 --
 --     SELECT grantee, table_schema, table_name, column_name, privilege_type
 --       FROM information_schema.column_privileges
 --      WHERE grantee NOT IN ('PUBLIC')
---        AND table_name IN ('User', 'Workspace', 'writer_generation')
+--        AND table_name IN ('User', 'Device', 'RefreshToken', 'Workspace', 'writer_generation')
 --      ORDER BY grantee, table_name, column_name;
 --
--- Expect `cadre_api_writer` on `User` limited to `recoveryPublicKey` / `recoveryCodeWrap`, on
--- `Workspace` limited to `recoveryMode` / `orgRecoveryPublicKey`, and the relay's login role
--- holding UPDATE on `writer_generation.updated_at` and on no other column of it. A relay role
--- holding UPDATE on `generation` or `holder` can bump itself.
+-- Expect `cadre_api_writer` on `User` limited to UPDATE of `recoveryPublicKey` /
+-- `recoveryCodeWrap` plus INSERT of the six account columns; on `Device` and `RefreshToken`
+-- limited to INSERT of the enrolment columns plus UPDATE of `revokedAt` **and nothing else** --
+-- an UPDATE on `Device."publicKey"` or on `RefreshToken."expiresAt"` is the grant that turns a
+-- revocation route into a credential-rewriting one; on `Workspace` limited to `recoveryMode` /
+-- `orgRecoveryPublicKey`; and the relay's login role holding UPDATE on
+-- `writer_generation.updated_at` and on no other column of it. A relay role holding UPDATE on
+-- `generation` or `holder` can bump itself.
 --
 -- Anything else means something granted more than these two files do -- including a grant to
 -- `PUBLIC`, which both files deliberately leave alone and which the reader file explains how to

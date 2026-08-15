@@ -101,6 +101,9 @@ func applyReaderRole(t *testing.T, name string) *readerRoleFixture {
 	dsn := dbtest.FreshDatabase(t, name)
 	dbtest.CreateIdentityTables(t, dsn)
 	dbtest.CreateRecoveryTables(t, dsn)
+	// `Machine` lives here: `POST /auth/verify` resolves a public key that is not a device's
+	// against it, so the reader role grants SELECT on it and this fixture has to have it.
+	dbtest.CreateRelayTables(t, dsn)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Second)
 	t.Cleanup(cancel)
