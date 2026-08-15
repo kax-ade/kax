@@ -486,18 +486,40 @@ drop it to force a rebuild.
 **Run both before step 5.** The first says the fixtures still describe reality; the second
 says the queries still work against it.
 
-### Step 5 is not ready yet
+### What step 5 still costs
 
 The `identity` table group flips atomically, and after the bump the relay refuses **every**
 write to `User`, `Device`, `RefreshToken`, `UserRecoveryWrap`, `RecoveryShare` and
-`OrgRecoveryShare`. `cadre-api` serves only the six recovery write routes today, so
-registration, device enrolment and token refresh — which every login performs — would be
-refused by one service and unimplemented by the other.
+`OrgRecoveryShare`. So the question is not whether `cadre-api` serves *a* route, it is
+whether it serves every one of them.
 
-No grant fixes that; it is a migration that is not finished. It is worth stating here
-because the fence is what made it visible: before the relay asserted the generation, a bump
-would have left the relay writing happily, which is the two-writer state §10.1 exists to
-prevent rather than a working cutover.
+It now serves registration, login, refresh, logout, device enrolment and revocation, the
+device-authorization poll, and the six recovery writes. **A deployment that neither requires
+email verification nor boots the relay with a bootstrap admin key loses nothing at the
+bump.** Two things still stop everyone else, and neither is a privilege problem — no grant
+fixes either:
+
+- **`REQUIRE_EMAIL_VERIFICATION=true`.** `GET /auth/verify` stamps `User.emailVerifiedAt`
+  and registration has to write an `EmailVerification` row and send mail. `cadre-api` has no
+  mail transport, and giving it one is a larger decision than moving a route, so it answers
+  501 for `/auth/register` in a verifying deployment rather than creating accounts whose
+  addresses were never confirmed. Such a deployment must not perform step 5.
+- **`RELAY_BOOTSTRAP_ADMIN_PUBLIC_KEY`.** `bootstrapAdmin` is an identity write on the
+  relay's *boot path* rather than a route, so after a bump the relay fails to start rather
+  than failing a request — and the fix is therefore a change to the relay, not a route for
+  `cadre-api` to add. Unset the variable before step 5.
+
+`POST /auth/device/poll` was the third item on this list and is the one worth remembering,
+because it was the flip-breaker an ordinary deployment actually hit. `/auth/device/start`
+and `/auth/device/approve` write only `DeviceAuthRequest`, which is not in the group and does
+not flip, so the bump left a CLI login reaching "approved" in the browser and never returning
+in the terminal. It is served now.
+
+That leaves one table both services write after the bump: `DeviceAuthRequest`. Two writers on
+one table is what the generation exists to prevent, and it is tolerable here only because the
+writes are disjoint and the grants enforce it — the relay inserts requests and approves or
+denies them; `cadre-api` holds `UPDATE ("status")` and nothing else, so it can move an
+approved request to `consumed` and can neither mint, approve, extend nor delete one.
 
 ## Health
 
