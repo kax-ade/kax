@@ -404,9 +404,11 @@ func TestALapsedNodesMembershipIsEvictedByTheNextNodeToLook(t *testing.T) {
 	url, prefix := requireRedis(t)
 	ctx := t.Context()
 
-	// A short TTL so the case takes a moment rather than ninety seconds. The production value is
-	// SharedTTL; what is being tested is the mechanism, which does not depend on the number.
-	dying, err := NewRedis(ctx, RedisConfig{URL: url, Prefix: prefix, TTL: 400 * time.Millisecond, NodeID: "node-dying"})
+	// The shortest TTL the shared hash accepts, so the case takes a moment rather than ninety
+	// seconds. The production value is SharedTTL; what is being tested is the mechanism, which does
+	// not depend on the number -- MinSharedTTL is named rather than spelled so a clamp that moved
+	// would move this with it instead of quietly making the sleeps below too short.
+	dying, err := NewRedis(ctx, RedisConfig{URL: url, Prefix: prefix, TTL: MinSharedTTL, NodeID: "node-dying"})
 	if err != nil {
 		t.Fatalf("cannot open Redis: %v", err)
 	}
@@ -431,7 +433,7 @@ func TestALapsedNodesMembershipIsEvictedByTheNextNodeToLook(t *testing.T) {
 
 	// The dying node stops renewing. The survivor keeps going, and its next call reclaims the
 	// other's field -- so the *survivor's* count of who holds this machine becomes right again.
-	time.Sleep(700 * time.Millisecond)
+	time.Sleep(MinSharedTTL + 400*time.Millisecond)
 	fields, err = survivor.Apply(ctx, key, nil, nil)
 	if err != nil {
 		t.Fatalf("the survivor could not read: %v", err)
@@ -458,7 +460,7 @@ func TestANodesOwnFieldsAreRenewedByEveryCallItMakes(t *testing.T) {
 	url, prefix := requireRedis(t)
 	ctx := t.Context()
 
-	node, err := NewRedis(ctx, RedisConfig{URL: url, Prefix: prefix, TTL: 500 * time.Millisecond, NodeID: "node-busy"})
+	node, err := NewRedis(ctx, RedisConfig{URL: url, Prefix: prefix, TTL: MinSharedTTL, NodeID: "node-busy"})
 	if err != nil {
 		t.Fatalf("cannot open Redis: %v", err)
 	}
@@ -468,10 +470,11 @@ func TestANodesOwnFieldsAreRenewedByEveryCallItMakes(t *testing.T) {
 	if _, err := node.Apply(ctx, key, map[string]string{relayViewerField("node-busy", "u-1"): "One"}, nil); err != nil {
 		t.Fatalf("cannot register a viewer: %v", err)
 	}
-	// Four reads spread over more than twice the TTL. Each renews, so the viewer is still there at
-	// the end -- if renewal were missing, the second or third would come back empty.
-	for range 4 {
-		time.Sleep(300 * time.Millisecond)
+	// Six reads spread over well past twice the TTL, each landing inside it. Every one renews, so
+	// the viewer is still there at the end -- if renewal were missing, the third would come back
+	// empty.
+	for range 6 {
+		time.Sleep(MinSharedTTL / 2)
 		fields, err := node.Apply(ctx, key, nil, nil)
 		if err != nil {
 			t.Fatalf("cannot read: %v", err)

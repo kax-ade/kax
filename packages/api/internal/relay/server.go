@@ -154,14 +154,13 @@ func (s *Server) RunCluster(ctx context.Context) {
 	s.cluster.Run(ctx, s.deliverFanout)
 }
 
-// runHeartbeat renews every shared field this node holds, so nothing it is holding is evicted while
-// it is alive.
+// runHeartbeat re-asserts everything this node holds in the shared hashes, so nothing it is holding
+// is evicted while it is alive -- and so anything a failed write left missing is put back.
 //
 // Derived from the trackers rather than from a list maintained alongside them, for the reason
 // Hub.connectionsByUser gives: a second index is a second place for the same fact to be wrong, and
-// the failure it produces here -- a key missing from the renewal set -- is a live machine going
-// silently offline ninety seconds later, which is exactly the kind of bug a periodic task hides
-// well.
+// the failure it produces here -- a subject missing from the set -- is a live machine going silently
+// offline ninety seconds later, which is exactly the kind of bug a periodic task hides well.
 func (s *Server) runHeartbeat(ctx context.Context) {
 	if !s.cluster.hasShared() {
 		return
@@ -173,8 +172,11 @@ func (s *Server) runHeartbeat(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			keys := append(s.presence.sharedKeys(), s.machines.sharedKeys()...)
-			s.cluster.touch(ctx, keys)
+			state := s.presence.sharedState()
+			for key, fields := range s.machines.sharedState() {
+				state[key] = fields
+			}
+			s.cluster.assert(ctx, state)
 		}
 	}
 }

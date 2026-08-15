@@ -112,6 +112,15 @@ func NewRedis(ctx context.Context, config RedisConfig) (*RedisCluster, error) {
 	if ttl <= 0 {
 		ttl = SharedTTL
 	}
+	if ttl < MinSharedTTL {
+		// Clamped rather than accepted, because the script works in **milliseconds**: a TTL under a
+		// millisecond truncates to `PEXPIRE key 0`, which deletes the key the call had just written
+		// and then returns the fields it wrote as though they were live. A caller would be making
+		// online/offline decisions from state that no longer exists. Reachable only
+		// programmatically -- no environment variable sets this -- and clamping is still cheaper
+		// than a footgun with a one-line trigger.
+		ttl = MinSharedTTL
+	}
 	client := redis.NewClient(options)
 	if err := client.Ping(ctx).Err(); err != nil {
 		_ = client.Close()
@@ -120,7 +129,16 @@ func NewRedis(ctx context.Context, config RedisConfig) (*RedisCluster, error) {
 	}
 	return &RedisCluster{
 		client: client, prefix: prefix, ttl: ttl,
-		nodeID: config.NodeID,
+		// Sanitised here as well as in LoadConfig, because a field name that contained the
+		// separator would parse back into the wrong halves -- an id could then be read as another
+		// node's, or as a viewer of a user it does not hold. The invariant belongs to the thing
+		// that writes the field, not to the thing that happens to have read the environment.
+		//
+		// This must be the same id the Cluster was built with; NewCluster sanitises identically, so
+		// passing one value to both (as cmd/cadre-relay does) cannot produce two. A mismatch would
+		// stop the subscriber filtering this node's own echo and stop the script recognising this
+		// node's fields as its own to renew.
+		nodeID: sanitiseNodeID(config.NodeID),
 		apply:  redis.NewScript(applyScript),
 	}, nil
 }
@@ -232,6 +250,12 @@ for n = 1, #entries, 2 do
   if expiresAt == nil or expiresAt < now then
     -- Lapsed, or written by something that did not speak this encoding. Either way it is not a
     -- live holder, and leaving it would report a dead node's uplink as online forever.
+    --
+    -- Deleting the unparseable case is the only safe answer *today*, because a value with no
+    -- deadline could never be reclaimed by anything else. It is also the reason this encoding
+    -- cannot be changed by a rolling deploy: two versions writing one hash would delete each
+    -- other's live fields on sight. A future format change needs a version tag in the value and a
+    -- window in which both are read, or a new key prefix and a cutover.
     redis.call('HDEL', KEYS[1], field)
   else
     local nodeCut = string.find(field, sep, 1, true)
@@ -255,6 +279,10 @@ else
 end
 return out
 `
+
+// NodeID is the id this handle writes into every field it owns. Exposed so a caller can check it
+// against the Cluster's, which must be the same value.
+func (r *RedisCluster) NodeID() string { return r.nodeID }
 
 // Apply runs the script and decodes what survived.
 func (r *RedisCluster) Apply(ctx context.Context, key string, sets map[string]string, deletes []string) ([]SharedField, error) {
