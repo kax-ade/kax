@@ -1338,6 +1338,9 @@
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
         },
+        "pathStyle": {
+          "$ref": "#/$defs/PathStyleField"
+        },
         "bindings": {
           "type": "array",
           "items": {
@@ -2762,6 +2765,9 @@
         },
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
+        },
+        "pathStyle": {
+          "$ref": "#/$defs/PathStyleField"
         }
       },
       "required": [
@@ -3198,6 +3204,23 @@
         "projects"
       ],
       "additionalProperties": true
+    },
+    "PathStyle": {
+      "type": "string",
+      "enum": [
+        "windows",
+        "posix"
+      ]
+    },
+    "PathStyleField": {
+      "anyOf": [
+        {
+          "not": {}
+        },
+        {
+          "$ref": "#/$defs/PathStyle"
+        }
+      ]
     },
     "PermissionDecision": {
       "type": "object",
@@ -5774,6 +5797,9 @@
         },
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
+        },
+        "pathStyle": {
+          "$ref": "#/$defs/PathStyleField"
         },
         "fenceEpoch": {
           "$ref": "#/$defs/Shared_fenceEpoch"
