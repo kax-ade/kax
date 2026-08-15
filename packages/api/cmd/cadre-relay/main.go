@@ -116,6 +116,12 @@ func run(logger *log.Logger) error {
 		Postgres:   databases.ping,
 		Revocation: health.status,
 		Visibility: health.visibility,
+		// Derived from the configured interval, not from the default. A fixed budget would be a
+		// lie in both directions the moment an operator moved the interval: at `2m` the route
+		// would report `stale` before the first sweep could possibly have run, and at `5s` a
+		// watcher could miss eighteen sweeps and still look healthy. Found by an independent
+		// review.
+		VisibilitySweepStaleAfter: relay.VisibilitySweepBudget(cfg.VisibilityInterval),
 	})
 
 	// The visibility watcher runs on every deployment, fixture or Postgres, because the gap it

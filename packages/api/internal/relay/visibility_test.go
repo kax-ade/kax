@@ -471,3 +471,42 @@ func TestVisibilityWatcherRunSweepsOnItsInterval(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 }
+
+// A sweep must not put a torn-down connection back into a room.
+//
+// The sweep snapshots connections, reads the database -- bounded, but not instant -- and then
+// joins. A teardown that completes in that window would otherwise be undone by the join, and
+// nothing would ever undo it again: the teardown runs once, and the only place a later sweep looks
+// for connections is `user:<id>`, which the teardown cleared. The result is a dead connection
+// wedged in a room map for the life of the process, and a member count no operator can use.
+//
+// Found by an independent review of this change, not by a test that existed.
+func TestVisibilitySweepDoesNotResurrectATornDownConnection(t *testing.T) {
+	t.Parallel()
+
+	store := newMutableStore(Fixture{})
+	store.setWorkspaces("u-going", "ws-1")
+	relay, watcher := visibilityHarness(t, store)
+	connectUser(t, relay, "u-going")
+	conn := connFor(t, relay, "u-going")
+
+	// The teardown, in full, exactly as the read loop's deferred remove runs it. The sweep below
+	// still holds the pointer it snapshotted before this.
+	relay.relay.hub.remove(conn)
+	if got := relay.relay.hub.membersOf(workspaceRoom("ws-1")); got != 0 {
+		t.Fatalf("the teardown left %d connections in ws-1", got)
+	}
+
+	// A sweep driven with the stale snapshot: the store still says this user belongs to ws-1, so a
+	// hub that re-joined unconditionally would put the dead connection back.
+	left, joined, err := watcher.sweepUser(context.Background(), "u-going", []*Conn{conn})
+	if err != nil {
+		t.Fatalf("sweepUser: %v", err)
+	}
+	if joined != 0 || left != 0 {
+		t.Errorf("sweeping a removed connection changed %d joins and %d leaves, want none", joined, left)
+	}
+	if got := relay.relay.hub.membersOf(workspaceRoom("ws-1")); got != 0 {
+		t.Fatalf("the sweep put a torn-down connection back into ws-1 (%d members)", got)
+	}
+}

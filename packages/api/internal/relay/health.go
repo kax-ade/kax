@@ -132,13 +132,32 @@ const DefaultHealthCacheTTL = time.Second
 // does not flap the status, and short enough that a stopped consumer is visible within a minute.
 const DefaultOutboxStaleAfter = 30 * time.Second
 
-// DefaultVisibilitySweepStaleAfter is how long without a fully successful sweep counts as stale.
+// DefaultVisibilitySweepStaleAfter is how long without a fully successful sweep counts as stale
+// when nothing says otherwise.
 //
 // Three times DefaultVisibilityInterval, rather than the tighter multiple `outbox` gets, because a
 // sweep is not a fixed-cost poll: it grows with the number of connected users, so one that lands
 // late under load is ordinary and must not flap the status. Three intervals is still inside two
 // minutes, which is the scale at which "visibility is not being enforced" needs an operator.
-const DefaultVisibilitySweepStaleAfter = 3 * DefaultVisibilityInterval
+//
+// A deployment that moves the interval must move this with it -- see VisibilitySweepBudget. This
+// constant is the value for a deployment that moved neither.
+const DefaultVisibilitySweepStaleAfter = VisibilitySweepBudgetFactor * DefaultVisibilityInterval
+
+// VisibilitySweepBudgetFactor is how many intervals a sweep may miss before `/health` says so.
+const VisibilitySweepBudgetFactor = 3
+
+// VisibilitySweepBudget is the staleness budget for a given sweep interval.
+//
+// Exported because the only place that knows the configured interval is the binary, and a health
+// route judging a 2-minute sweep against a 90-second budget would report `stale` forever while a
+// 5-second one could miss eighteen sweeps and look fine. One function, so the two cannot drift.
+func VisibilitySweepBudget(interval time.Duration) time.Duration {
+	if interval <= 0 {
+		return DefaultVisibilitySweepStaleAfter
+	}
+	return VisibilitySweepBudgetFactor * interval
+}
 
 // HealthReport is the body. `status` is `ok` when every configured dependency answered.
 type HealthReport struct {

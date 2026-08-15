@@ -45,7 +45,17 @@ func (h *Hub) join(conn *Conn, room string) {
 
 // joinLocked is join's body, so the visibility resync can take the lock once for a whole diff
 // rather than once per room. Reports whether it added anything.
+//
+// A connection the hub has already removed is **never** re-joined. That is not defensive: the
+// visibility sweep joins from its own goroutine, after two database reads, and a teardown that
+// completed in between would otherwise be undone -- leaving a dead connection in a room forever,
+// because the teardown runs once and the sweep only ever finds connections through `user:<id>`,
+// which the teardown cleared. The check and the removal are both under this mutex, so exactly one
+// of them wins. Found by an independent review.
 func (h *Hub) joinLocked(conn *Conn, room string) bool {
+	if conn.removedFromHub {
+		return false
+	}
 	if _, already := conn.rooms[room]; already {
 		return false
 	}
@@ -80,14 +90,42 @@ func (h *Hub) leaveLocked(conn *Conn, room string) {
 	}
 }
 
-// remove takes a connection out of every room it holds. Called once, from the read loop's
-// deferred teardown.
+// remove takes a connection out of every room it holds, and marks it so nothing puts it back.
+//
+// Called from the read loop's deferred teardown and from detach, in that order and idempotently.
 func (h *Hub) remove(conn *Conn) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.removeLocked(conn)
+}
+
+func (h *Hub) removeLocked(conn *Conn) {
 	for room := range conn.rooms {
 		h.leaveLocked(conn, room)
 	}
+	conn.removedFromHub = true
+}
+
+// removeAndReport is remove, plus the ids of the rooms it dropped under one prefix, in **one**
+// lock acquisition.
+//
+// The two have to be atomic together. detach announces a user's departure to the workspaces that
+// connection was in, and reading them and then removing would leave a window in which the
+// visibility sweep takes a workspace away between the two -- so the departure would be announced
+// to a room the relay had just decided this user may not see. The window is small and the leak is
+// small; taking one lock instead of two removes it entirely, which is cheaper than reasoning about
+// how small.
+func (h *Hub) removeAndReport(conn *Conn, prefix string) []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	ids := make([]string, 0, len(conn.rooms))
+	for room := range conn.rooms {
+		if id, ok := strings.CutPrefix(room, prefix); ok && id != "" {
+			ids = append(ids, id)
+		}
+	}
+	h.removeLocked(conn)
+	return ids
 }
 
 // in reports whether a connection holds a room. This is the authorization check on the
@@ -236,13 +274,8 @@ func (h *Hub) resyncRooms(conn *Conn, prefix string, desired map[string]struct{}
 }
 
 // idsWithPrefix lists the ids of the rooms one connection holds under a prefix, with the prefix
-// stripped.
-//
-// The read half of resyncRooms, and it exists so a *departure* is announced to the workspaces this
-// connection holds **now** rather than to the ones it held when it connected. Before re-derivation
-// those were the same set; they no longer are, and announcing `registry.user.offline` to a
-// workspace the user was removed from an hour ago would leak a presence transition to people who
-// can no longer see them.
+// stripped. A diagnostic and a test seam; the teardown path uses removeAndReport instead, because
+// there the read and the removal must not be two lock acquisitions.
 func (h *Hub) idsWithPrefix(conn *Conn, prefix string) []string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
