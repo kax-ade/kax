@@ -11,7 +11,8 @@
 //! | `secretboxSeal`/`secretboxOpen` around every frame | [`RelayForwarder::send_event`], [`RelayForwarder::dispatch_frame`] |
 //! | `convertPublicKey` → `boxSeal` per grantee | [`crate::grants`] |
 //! | relay-stamped `senderUserId` → `relay:<machine>:<user>` | [`RelayForwarder::caller_for`] |
-//! | `WebRTCDataPath` | **not ported** — see this crate's `lib.rs` |
+//! | `onSignal` → `new WebRTCDataPath(…)` per user | [`RelayForwarder::on_signal`] |
+//! | `sendEvent`'s "if that user has an open channel the reply rides it" | [`crate::channel`] |
 //!
 //! # Two orderings that look arbitrary and are not
 //!
@@ -59,7 +60,12 @@ use cadre_webrtc::chunking::{
     BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits, SealedFrameShape,
     MAX_DATACHANNEL_MESSAGE_BYTES,
 };
+use cadre_webrtc::data_path::{WebRtcDataPath, WebRtcDataPathOptions};
+use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
 
+use crate::channel::{
+    Enqueued, Floor, OutboundChannel, PeerChannel, WebRtcChannel, DEFAULT_CHANNEL_MESSAGE_LIMIT,
+};
 use crate::grants::{build_grant, GrantScope, Grantees};
 use crate::host::ForwarderHost;
 use crate::rest::{RelayRest, RelayRestError};
@@ -173,6 +179,25 @@ pub struct RelayForwarderOptions {
     /// turned **on**: this token source mints a fresh credential per attempt, which is the
     /// condition the client's own docs name for making that safe.
     pub relay_client: Option<RelayClientOptions>,
+    /// 4b: how to build a WebRTC peer when a client offers one.
+    ///
+    /// **`None` is a supported production configuration, not a stub**: it means every reply takes
+    /// the relay socket, which is §7.13's reliability floor and carries everything a channel would.
+    /// Setting it makes the forwarder answer offers itself, which is `forwarder.ts`'s `onSignal`;
+    /// leaving it unset routes offers to [`ForwarderHost::handle_signal`] so an embedder can own
+    /// the exchange instead. The two are exclusive on purpose — two answerers for one `peerId`
+    /// would send two answers for one offer.
+    pub peer_factory: Option<Arc<dyn PeerFactory>>,
+    /// 4c IP privacy: gather TURN candidates only, so this machine's addresses never reach a peer.
+    /// A client that asks for it on its own offer gets it regardless.
+    pub relay_only: bool,
+    /// The per-message ceiling a data channel will carry. Defaults to
+    /// [`crate::channel::DEFAULT_CHANNEL_MESSAGE_LIMIT`].
+    ///
+    /// Injected rather than read from the peer because `webrtc-rs` has no public accessor for the
+    /// negotiated value (`RTCSctpTransport::get_capabilities` is a stub returning 0) and
+    /// `WebRtcDataPath` does not expose the peer it holds. The default is the measured one.
+    pub channel_message_limit: Option<usize>,
 }
 
 impl std::fmt::Debug for RelayForwarderOptions {
@@ -215,6 +240,9 @@ impl RelayForwarderOptions {
             on_fenced: None,
             log: None,
             relay_client: None,
+            peer_factory: None,
+            relay_only: false,
+            channel_message_limit: None,
         }
     }
 }
@@ -326,6 +354,18 @@ struct Inner {
     lease: Mutex<Option<WriterLease>>,
     fenced: AtomicBool,
     client: Mutex<Option<RelayClient>>,
+
+    // ---- 4b: the P2P data path -------------------------------------------------------------
+    /// 4b: one outbound channel per relay-verified user. A `std::sync::Mutex` and not a `tokio`
+    /// one, because [`RelayForwarder::send_event`] reads this map from inside the daemon's own
+    /// broadcast where nothing may await — the same reason every other lock here is a `std` one.
+    channels: Mutex<HashMap<String, OutboundChannel>>,
+    /// 4b: the signal bus per user, so an `ice`/`answer` arriving after the offer reaches the path
+    /// that is answering it. `forwarder.ts`'s `signalBuses`.
+    signal_buses: Mutex<HashMap<String, Arc<RelaySignaling>>>,
+    peer_factory: Option<Arc<dyn PeerFactory>>,
+    relay_only: bool,
+    channel_limit: usize,
 }
 
 impl RelayForwarder {
@@ -380,6 +420,13 @@ impl RelayForwarder {
                 lease: Mutex::new(None),
                 fenced: AtomicBool::new(false),
                 client: Mutex::new(None),
+                channels: Mutex::new(HashMap::new()),
+                signal_buses: Mutex::new(HashMap::new()),
+                peer_factory: options.peer_factory,
+                relay_only: options.relay_only,
+                channel_limit: options
+                    .channel_message_limit
+                    .unwrap_or(DEFAULT_CHANNEL_MESSAGE_LIMIT),
             }),
         }
     }
@@ -428,13 +475,123 @@ impl RelayForwarder {
         Ok(())
     }
 
-    /// Stop the uplink. Half-assembled transfers do not outlive it.
+    /// Stop the uplink. Half-assembled transfers do not outlive it, and neither do data channels.
+    ///
+    /// Frames still sitting in a per-user outbound queue are lost here, and that is the same
+    /// guarantee the socket itself gives: `stop` closes the relay client too, so there is no path
+    /// left to deliver them on. `forwarder.ts` does exactly this (`for (const path of
+    /// this.dataPaths.values()) path.close()`, then `socket.disconnect()`).
     pub async fn stop(&self) {
         let client = self.inner.client.lock().expect("client mutex poisoned").take();
         self.inner.reassemblers.lock().expect("reassembler mutex poisoned").clear();
+        let channels: Vec<OutboundChannel> = {
+            let mut channels = self.inner.channels.lock().expect("channels mutex poisoned");
+            channels.drain().map(|(_, channel)| channel).collect()
+        };
+        self.inner.signal_buses.lock().expect("signal bus mutex poisoned").clear();
+        for channel in channels {
+            channel.channel().close().await;
+        }
         if let Some(client) = client {
             client.close().await;
         }
+    }
+
+    /// 4b: route this user's targeted replies over `channel` while it reports itself open.
+    ///
+    /// The other half of [`ForwarderHost::handle_signal`]: an embedder that owns its own peer
+    /// connections tells the uplink about them here, and from this point every reply addressed to
+    /// `user_id` — including the bulk path's — prefers the channel and falls back to the relay
+    /// socket per frame. An existing entry for the same user is **replaced and closed**, which is
+    /// what a fresh offer means (4b spec §4).
+    ///
+    /// Must be called from within a tokio runtime: it spawns the pump that drains the queue.
+    /// A replacement **swaps the channel inside the user's existing queue** rather than starting a
+    /// new one. Two queues for one user is two pumps draining concurrently, and a frame queued
+    /// before the swap can then arrive after one queued afterwards — the ordering this design
+    /// exists to give. Found by review, and fenced by
+    /// `tests/channel.rs::a_channel_swap_keeps_a_users_frames_in_one_queue`.
+    pub fn attach_channel(&self, user_id: &str, channel: Arc<dyn PeerChannel>) {
+        let mut fresh_pump = None;
+        let previous = {
+            let mut channels = self.inner.channels.lock().expect("channels mutex poisoned");
+            match channels.get(user_id) {
+                Some(existing) => Some(existing.swap(channel)),
+                None => {
+                    let floor: Arc<dyn Floor> =
+                        Arc::new(RelayFloor { inner: Arc::downgrade(&self.inner) });
+                    let (handle, pump) = crate::channel::attach(
+                        channel,
+                        floor,
+                        Arc::clone(&self.inner.log),
+                        user_id.to_owned(),
+                    );
+                    channels.insert(user_id.to_owned(), handle);
+                    fresh_pump = Some(pump);
+                    None
+                }
+            }
+        };
+        // Outside the lock, both of them: `tokio::spawn` while holding a `std::sync::Mutex` that
+        // the synchronous send path also takes is how a scheduler hiccup becomes a stall.
+        if let Some(pump) = fresh_pump {
+            tokio::spawn(pump);
+        }
+        if let Some(previous) = previous {
+            // Closing is async, so it is a task rather than a wait: this is called from the signal
+            // path, where blocking would stall the exchange that is replacing it.
+            tokio::spawn(async move { previous.close().await });
+        }
+    }
+
+    /// 4b: stop preferring this user's channel; their replies go back to the relay socket.
+    ///
+    /// **The user's queue survives**, with a closed stand-in in place of the channel, and that is
+    /// deliberate: removing the entry would send every later frame straight to the floor while the
+    /// pump was still draining the ones before it, which is the reordering the queue exists to
+    /// prevent. The cost is one idle task per user who ever had a channel — bounded by the grantee
+    /// set, the same bound this crate already accepts for `identities` and `reassemblers`, and
+    /// cleared by [`Self::stop`].
+    pub async fn detach_channel(&self, user_id: &str) {
+        self.close_channel(user_id).await;
+        self.inner.signal_buses.lock().expect("signal bus mutex poisoned").remove(user_id);
+    }
+
+    /// Close this user's channel and leave a closed stand-in — **without** touching their signal
+    /// bus.
+    ///
+    /// Separate from [`Self::detach_channel`] because a re-offer needs exactly this half: dropping
+    /// the bus there would discard the exchange being set up. That conflation was a real defect — a
+    /// candidate arriving while the old bus was gone and the new one not yet installed had nowhere
+    /// to go — which is why these are two functions and not one with a flag.
+    async fn close_channel(&self, user_id: &str) {
+        let previous = self
+            .inner
+            .channels
+            .lock()
+            .expect("channels mutex poisoned")
+            .get(user_id)
+            .map(|channel| channel.swap(Arc::new(crate::channel::NoChannel)));
+        if let Some(previous) = previous {
+            previous.close().await;
+        }
+    }
+
+    /// 4b: dispatch one frame that arrived on `user_id`'s data channel.
+    ///
+    /// **The sender is the channel-bound user, and any `senderUserId` inside the frame is
+    /// ignored.** That binding was made at signaling time against a relay-stamped identity, which
+    /// is the only unforgeable one on this seam; trusting the frame's own field instead would let
+    /// anyone who reaches the channel speak as anyone else, with none of the relay's stamping in
+    /// the way.
+    /// A frame for another machine is dropped, by [`Self::dispatch_frame`]'s own check rather than
+    /// by one here. `onChannelFrame` in the TypeScript filters on `machineId` itself because
+    /// `dispatchFrame` does not; this port's does, so a second copy would be a line no test can
+    /// kill — mutation-checked by deleting it and watching
+    /// `a_channel_frame_for_another_machine_is_dropped` stay green.
+    pub async fn dispatch_channel_frame(&self, user_id: &str, wire: &str) {
+        let Ok(frame) = serde_json::from_str::<RelayFrame>(wire) else { return };
+        self.dispatch_frame(&frame, Some(user_id)).await;
     }
 
     /// Republish a session's key to the machine's *current* grantees.
@@ -551,7 +708,19 @@ impl RelayForwarder {
                     if signal.sender_user_id.is_none() {
                         continue;
                     }
-                    self.inner.host.handle_signal(*signal);
+                    if self.inner.peer_factory.is_none() {
+                        // No factory: the embedder owns the exchange. See
+                        // `RelayForwarderOptions::peer_factory` for why both cannot be true.
+                        self.inner.host.handle_signal(*signal);
+                        continue;
+                    }
+                    // Spawned rather than awaited, because answering an offer fetches ICE servers
+                    // over HTTP and this loop also carries every inbound *frame*. Awaiting a TURN
+                    // credential round trip here would stall command dispatch for every user on
+                    // the machine. `forwarder.ts` does the same (`void this.onSignal(raw)`), and
+                    // the supersede check inside covers the races that buys.
+                    let forwarder = self.clone();
+                    tokio::spawn(async move { forwarder.on_signal(*signal).await });
                 }
                 RelayEvent::Event { name, data } => self.on_named_event(&name, data),
                 RelayEvent::Terminal { name, data } => {
@@ -611,6 +780,196 @@ impl RelayForwarder {
             }
             _ => {}
         }
+    }
+
+    // ---------------------------------------------------------------- 4b: the data path
+
+    /// One inbound `relay.signal`, already filtered to this machine and to a relay-stamped sender.
+    ///
+    /// Port of `forwarder.ts`'s `onSignal`. An `answer` or an `ice` is routed to the bus of the
+    /// exchange it belongs to; an **offer** starts a new one, replacing whatever that user had.
+    async fn on_signal(&self, signal: SignalMessage) {
+        let Some(sender) = signal.sender_user_id.clone() else { return };
+        let Some(factory) = self.inner.peer_factory.clone() else { return };
+
+        if !matches!(signal.body, cadre_protocol::generated::SignalBody::SignalOffer(_)) {
+            let bus = self
+                .inner
+                .signal_buses
+                .lock()
+                .expect("signal bus mutex poisoned")
+                .get(&sender)
+                .map(Arc::clone);
+            if let Some(bus) = bus {
+                bus.push(signal);
+            }
+            // No bus means no exchange in progress for this user: an `ice` for a path that was
+            // replaced, or trailing candidates for one that was torn down. Dropped, as the
+            // TypeScript's `this.signalBuses.get(sender)?.push(msg)` drops it.
+            return;
+        }
+
+        // A fresh peer per attempt (4b §4). Whatever that user's old channel was half way through
+        // is unfinishable — a new channel renumbers chunk groups from zero — so the reassembler
+        // goes with it, exactly as `this.reassemblers.delete(sender)` does.
+        self.inner.reassemblers.lock().expect("reassembler mutex poisoned").remove(&sender);
+        // ...and the old *channel* stops carrying frames now, not when the replacement is ready. A
+        // re-offer means the client has already torn its side down, so every frame handed to that
+        // path for the length of the ICE fetch below would be handed to nothing. Closing here also
+        // means the old path is gone before the new one exists rather than the two overlapping,
+        // which matters when a client re-offers with the same `peerId` and the far end cannot tell
+        // the generations apart. The user's queue and its ordering survive: only the channel inside
+        // it is replaced, by a closed stand-in.
+        self.close_channel(&sender).await;
+
+        // **The new bus is installed before anything is torn down, and there is no `.await`
+        // between installing it and buffering the offer.** The first version tore the old exchange
+        // down first (`detach_channel(..).await`), which left a window with *no* bus for this user
+        // — and because each signal is handled in its own task, a candidate for the offer being
+        // answered could land in that window and be dropped as "no exchange in progress". Found by
+        // review. Replacing the map entry here also drops the old bus, which is the teardown that
+        // window was for; the old *channel* is closed by `attach_channel`'s swap below.
+        let bus = Arc::new(RelaySignaling::new(Arc::downgrade(&self.inner)));
+        self.inner
+            .signal_buses
+            .lock()
+            .expect("signal bus mutex poisoned")
+            .insert(sender.clone(), Arc::clone(&bus));
+        let peer_id = signal.peer_id.clone();
+        let relay_only = signal.relay_only.unwrap_or(false) || self.inner.relay_only;
+        // The offer itself is buffered here and delivered the moment the path subscribes, which is
+        // what makes the ICE fetch below safe to await: a candidate that arrives during it queues
+        // behind the offer rather than being applied to a peer that does not exist yet.
+        bus.push(signal);
+
+        let ice_servers = self.inner.rest.ice_servers(&self.token()).await;
+        let path = WebRtcDataPath::new(WebRtcDataPathOptions {
+            role: PeerRole::Answerer,
+            machine_id: self.inner.machine_id.clone(),
+            peer_id,
+            ice_servers,
+            relay_only,
+            peer_factory: factory,
+            signaling: Arc::clone(&bus) as Arc<dyn SignalingChannel>,
+            // The relay-verified offerer. Stamped onto every outbound signal as `targetUserId`,
+            // and bound to every frame that arrives on the resulting channel.
+            user_id: Some(sender.clone()),
+        });
+
+        // Subscribed **before** `start()`, and that ordering is load-bearing: `start` spawns the
+        // driver that delivers the buffered offer, so a subscription made afterwards could miss the
+        // `open` that follows it and leave the mirror permanently low.
+        let open = Arc::new(AtomicBool::new(false));
+        let states = path.subscribe_states();
+        let frames = path.subscribe_frames();
+        tokio::spawn(crate::channel::mirror_openness(states, Arc::clone(&open)));
+        tokio::spawn(self.clone().serve_channel_frames(sender.clone(), frames));
+        self.log_channel_states(&sender, &path);
+
+        // **Superseded-while-fetching, checked *with* the attach rather than before it.** A second
+        // offer from this user during the ICE fetch replaces the bus, and finishing this exchange
+        // then would leave two paths answering one user. Checking and attaching under one lock is
+        // what makes that decision atomic: an earlier version checked first and attached
+        // afterwards, so a second offer that completed in between had its channel overwritten by
+        // the older exchange's. Found by review.
+        //
+        // Lock order is **`signal_buses` → `channels`** (`attach_channel` takes the latter). No
+        // path takes them the other way round: `stop` and `detach_channel` take them one after the
+        // other, never nested.
+        {
+            let buses = self.inner.signal_buses.lock().expect("signal bus mutex poisoned");
+            match buses.get(&sender) {
+                Some(current) if Arc::ptr_eq(current, &bus) => {}
+                // Superseded. The tasks spawned just above end with the path, which is dropped
+                // here along with the last reference to it.
+                _ => return,
+            }
+            self.attach_channel(
+                &sender,
+                Arc::new(WebRtcChannel::new(
+                    Arc::clone(&path),
+                    open,
+                    self.inner.channel_limit,
+                )) as Arc<dyn PeerChannel>,
+            );
+        }
+
+        if let Err(err) = path.start().await {
+            self.log(&format!(
+                "[cadred:webrtc] could not start a data path for {sender}: {err} - replies stay on \
+                 the relay socket"
+            ));
+            // Unwind rather than log and walk away: leaving a path that never started in
+            // `channels` would leave the mirror low forever (no state stream to raise it) while
+            // every frame for this user paid a queue hop to reach the floor, and would leave the
+            // bus taking signals for an exchange nobody is answering. Unreachable for an answerer
+            // today — `WebRtcDataPath::start` only creates a peer for the *offerer* — but that is
+            // a fact about the other crate, not a guarantee this one may rest on.
+            self.detach_channel(&sender).await;
+        }
+    }
+
+    /// Inbound frames from one user's channel, dispatched in arrival order.
+    ///
+    /// Sequential rather than a task per frame, for the reason the relay path is sequential: a
+    /// `session.input` that overtook the `turn.acquire` authorising it would be a role check
+    /// answered against the wrong state.
+    async fn serve_channel_frames(
+        self,
+        sender: String,
+        mut frames: tokio::sync::broadcast::Receiver<String>,
+    ) {
+        loop {
+            match frames.recv().await {
+                Ok(wire) => self.dispatch_channel_frame(&sender, &wire).await,
+                // The path's frame fan-out drops the **oldest** for a lagging receiver, so these
+                // are commands this daemon will never see. Logged rather than swallowed: the
+                // client's retry is the only recovery, and an operator looking at a hung request
+                // needs to know the frame reached the machine and was discarded inside it.
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => self.log(
+                    &format!(
+                        "[cadred:webrtc] dropped {missed} inbound data-channel frames from \
+                         {sender}: this daemon could not consume them fast enough"
+                    ),
+                ),
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+            }
+        }
+    }
+
+    /// 4c telemetry, matching `forwarder.ts`'s `path.onStateChange` logging.
+    fn log_channel_states(&self, sender: &str, path: &Arc<WebRtcDataPath>) {
+        let mut states = path.subscribe_states();
+        let log = Arc::clone(&self.inner.log);
+        // **`Weak`, and it has to be.** This task waits on a broadcast receiver whose *sender* is a
+        // field of the path; holding an `Arc` here would keep the path alive so that the stream
+        // never closes, so the task never ends, so the path is never dropped — a peer connection
+        // and a task leaked per exchange, for a log line.
+        let path = Arc::downgrade(path);
+        let sender = sender.to_owned();
+        tokio::spawn(async move {
+            while let Ok(state) = states.recv().await {
+                match state.as_str() {
+                    "open" => {
+                        let Some(path) = path.upgrade() else { return };
+                        let active = path.active_path().await;
+                        let pair = path.selected_candidate_pair().await;
+                        log(&format!(
+                            "[cadred:webrtc] data path open user={sender} path={active:?}{}",
+                            pair.map_or_else(String::new, |pair| format!(
+                                " pairLocal={} pairRemote={}",
+                                pair.local, pair.remote
+                            ))
+                        ));
+                    }
+                    "closed" => log(&format!(
+                        "[cadred:webrtc] data path closed user={sender}, replies fall back to the \
+                         relay socket"
+                    )),
+                    _ => {}
+                }
+            }
+        });
     }
 
     /// Everything a connect publishes, in the order it must be published in. See the module docs.
@@ -849,8 +1208,24 @@ impl RelayForwarder {
     ///
     /// `value` is the event already serialised, because the caller has usually had to read
     /// `sessionId` out of it anyway and serialising twice is the whole cost of a transcript line.
+    ///
+    /// # This is the function that must never await
+    ///
+    /// It is reached from [`Self::on_daemon_event`], which runs inside the daemon's own event
+    /// broadcast. Everything it does is either pure CPU (the seal, the size arithmetic) or a
+    /// non-blocking queue push — [`RelayClient::send_frame`] for the floor,
+    /// [`OutboundChannel::try_enqueue`] for a user's channel. See [`crate::channel`] for how the
+    /// data path's two `async` operations were moved off this path, and `tests/channel.rs` for the
+    /// test that drives it on a thread with no tokio runtime at all, where an `.await` or a
+    /// `tokio::spawn` would panic rather than merely be slow.
     fn send_event(&self, value: &serde_json::Value, target_user_id: Option<&str>) {
-        let Some(client) = self.client() else { return };
+        // Not "is the connection up" — the client owns its own reconnect and its send is a queue
+        // push that survives an outage. This is "has this uplink been started, and not stopped":
+        // sealing an event for a forwarder that no longer has a client would spend the CPU and
+        // then hand the frame to nothing.
+        if self.client().is_none() {
+            return;
+        }
         let session_id = event_session_id(value);
         let key = match &session_id {
             // Everything with no session id — `session.list.result`, `daemon.protocol.mismatch`,
@@ -873,6 +1248,31 @@ impl RelayForwarder {
             r#type: RelayFrame::TYPE.to_owned(),
         };
 
+        // 4b: this user's channel, if they have one. Read synchronously — an `AtomicBool` mirror
+        // and a `HashMap` lookup — because this path may not await. See [`crate::channel`].
+        let channel = target_user_id.and_then(|user| self.channel_for(user));
+        let channel_open = channel.as_ref().is_some_and(OutboundChannel::is_open);
+
+        // The split budget, and the one place the P2P backend's measured incompatibility bites.
+        // `MAX_DATACHANNEL_MESSAGE_BYTES` is 262144 — what libdatachannel and Chrome negotiate —
+        // while a `webrtc-rs` peer ends up at 65536, so a 100 KB reply is "not oversized" by the
+        // §7.13 test and still four times too large for the channel it was about to ride.
+        //
+        // `min` rather than "the channel's limit when open": every chunk produced here must be
+        // carryable by **either** path, because the fallback is per frame and a chunk that fell to
+        // the floor after being sized for a larger channel would be refused there instead.
+        let limit = if channel_open {
+            channel.as_ref().map_or(MAX_DATACHANNEL_MESSAGE_BYTES, |channel| {
+                channel.message_limit().min(MAX_DATACHANNEL_MESSAGE_BYTES)
+            })
+        } else {
+            MAX_DATACHANNEL_MESSAGE_BYTES
+        };
+        // Cleared when the frame turns out to be too big for the channel but small enough for the
+        // relay: it still goes through this user's queue, so that it cannot overtake a frame
+        // already waiting there, but it may only leave on the floor.
+        let mut allow_channel = channel_open;
+
         // §7.13. Measured *before* anything is sent, because the floor has a ceiling too and an
         // unsplit frame over it does not get dropped — the relay closes this uplink, which is the
         // *machine's* one socket. One oversized reply to one user would end every session on this
@@ -884,10 +1284,10 @@ impl RelayForwarder {
             session_id: frame.session_id.clone(),
             target_user_id: frame.target_user_id.clone(),
         };
-        if frame_may_exceed(&shape, MAX_DATACHANNEL_MESSAGE_BYTES) {
+        if frame_may_exceed(&shape, limit) {
             let wire = serde_json::to_string(&frame).unwrap_or_default();
-            if exceeds_message_limit(&wire, MAX_DATACHANNEL_MESSAGE_BYTES) {
-                if self.send_chunked(value, target_user_id) {
+            if exceeds_message_limit(&wire, limit) {
+                if self.send_chunked(value, target_user_id, limit) {
                     return;
                 }
                 // Against the *frame* budget, not the socket ceiling: the envelope around a frame
@@ -904,9 +1304,54 @@ impl RelayForwarder {
                     ));
                     return;
                 }
+                allow_channel = false;
             }
         }
-        let _ = client.send_frame(&frame);
+
+        let Some(channel) = channel else {
+            // Through the reporting helper, not `let _ = client.send_frame(..)`: a frame the relay
+            // refuses is a frame nobody has, and this is the path most frames take.
+            self.send_on_floor(&frame);
+            return;
+        };
+        match channel.try_enqueue(frame, allow_channel) {
+            Enqueued::Queued => {}
+            Enqueued::Overflowed(frame) => {
+                // Back-pressure, and the one case where ordering yields to delivery. See
+                // `crate::channel`'s back-pressure decision: a stalled channel costs 256 frames of
+                // memory and then this, rather than an unbounded write buffer or a silent drop.
+                self.log(&format!(
+                    "[cadred:webrtc] {}'s outbound queue is full ({} frames); this frame goes over \
+                     the relay socket instead, out of order with what is still queued",
+                    target_user_id.unwrap_or_default(),
+                    crate::channel::CHANNEL_QUEUE_DEPTH
+                ));
+                self.send_on_floor(&frame);
+            }
+        }
+    }
+
+    /// The socket floor, with a failure to reach it **reported** rather than dropped.
+    ///
+    /// `send_frame` refuses anything over the relay's frame budget, so this cannot close the
+    /// uplink; what it can do is fail silently, and a fallback that fails silently is the same
+    /// invisible loss the fallback exists to prevent.
+    fn send_on_floor(&self, frame: &RelayFrame) {
+        let Some(client) = self.client() else {
+            self.log(
+                "[cadred:relay] dropped a frame: the uplink is not connected and there is no other \
+                 path for it",
+            );
+            return;
+        };
+        if let Err(err) = client.send_frame(frame) {
+            self.log(&format!("[cadred:relay] the relay refused a frame: {err}"));
+        }
+    }
+
+    /// This user's outbound channel, if one is attached.
+    fn channel_for(&self, user_id: &str) -> Option<OutboundChannel> {
+        self.inner.channels.lock().expect("channels mutex poisoned").get(user_id).cloned()
     }
 
     /// §7.11: a reply too large for one message, split into `transport.chunk` frames.
@@ -919,7 +1364,18 @@ impl RelayForwarder {
     /// not: a group id names one *sender's* transfer, this daemon is a single process minting them
     /// from one counter, and every member of the room receives the whole group. Each of them
     /// reassembles the same frame independently, exactly as they would a targeted one.
-    fn send_chunked(&self, value: &serde_json::Value, target_user_id: Option<&str>) -> bool {
+    ///
+    /// `limit` is the ceiling of the *narrowest path this frame might take* — the channel's when
+    /// one is open, the 262144 default otherwise. Sizing against the wider number and then falling
+    /// back would produce chunks the channel refuses one at a time; sizing against the narrower one
+    /// costs a few more chunks and is carryable either way. `ChunkOptions::message_limit` exists in
+    /// this workspace and not in the TypeScript for exactly this reason.
+    fn send_chunked(
+        &self,
+        value: &serde_json::Value,
+        target_user_id: Option<&str>,
+        limit: usize,
+    ) -> bool {
         let Ok(envelope) = serde_json::from_value::<BinaryEnvelope>(value.clone()) else {
             return false;
         };
@@ -927,9 +1383,11 @@ impl RelayForwarder {
             return false;
         }
         let Some(frame) = from_binary_envelope(envelope) else { return false };
-        let Some(chunks) =
-            chunk_binary_frame(&frame.header, &frame.payload, &ChunkOptions::default())
-        else {
+        let Some(chunks) = chunk_binary_frame(
+            &frame.header,
+            &frame.payload,
+            &ChunkOptions { message_limit: Some(limit), ..ChunkOptions::default() },
+        ) else {
             return false;
         };
         for chunk in chunks {
@@ -1240,6 +1698,82 @@ fn event_session_id(value: &serde_json::Value) -> Option<String> {
         value
     };
     holder.get("sessionId")?.as_str().map(str::to_owned)
+}
+
+/// The socket floor, as [`crate::channel`]'s pump sees it.
+///
+/// `Weak`, for the reason [`RelayForwarder::caller_for`]'s repliers are weak: the pump task
+/// outlives nothing, but holding an `Arc` here would make forwarder → channel → pump → forwarder a
+/// cycle that `stop()` cannot break.
+#[derive(Debug)]
+struct RelayFloor {
+    inner: std::sync::Weak<Inner>,
+}
+
+impl Floor for RelayFloor {
+    fn send(&self, frame: &RelayFrame) {
+        let Some(inner) = self.inner.upgrade() else {
+            // The uplink was dropped entirely. Nothing to report to and nowhere to send.
+            return;
+        };
+        RelayForwarder { inner }.send_on_floor(frame);
+    }
+}
+
+/// `forwarder.ts`'s `SignalBus`, plus the outbound half.
+///
+/// Two jobs in one object because they are one exchange: signals for a peer that does not exist yet
+/// are buffered until the path subscribes (the answerer's peer is created *by* the offer), and the
+/// path's own outbound signals go back over the relay.
+///
+/// The buffer is the channel itself rather than a `Vec` + a callback: an `mpsc` already holds what
+/// was pushed before anyone received, which is precisely the TypeScript's `queue.splice(0)` on
+/// subscribe, with no second place for a message to sit.
+struct RelaySignaling {
+    inner: std::sync::Weak<Inner>,
+    tx: tokio::sync::mpsc::UnboundedSender<SignalMessage>,
+    rx: Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<SignalMessage>>>,
+    /// Keeps a second subscriber's sender alive. See [`SignalingChannel::subscribe`] below.
+    spare: Mutex<Vec<tokio::sync::mpsc::UnboundedSender<SignalMessage>>>,
+}
+
+impl std::fmt::Debug for RelaySignaling {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RelaySignaling").finish_non_exhaustive()
+    }
+}
+
+impl RelaySignaling {
+    fn new(inner: std::sync::Weak<Inner>) -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        Self { inner, tx, rx: Mutex::new(Some(rx)), spare: Mutex::new(Vec::new()) }
+    }
+
+    /// Hand one inbound signal to the path, or hold it until the path subscribes.
+    fn push(&self, signal: SignalMessage) {
+        let _ = self.tx.send(signal);
+    }
+}
+
+impl SignalingChannel for RelaySignaling {
+    fn send_signal(&self, msg: SignalMessage) {
+        let Some(inner) = self.inner.upgrade() else { return };
+        RelayForwarder { inner }.send_signal(&msg);
+    }
+
+    fn subscribe(&self) -> tokio::sync::mpsc::UnboundedReceiver<SignalMessage> {
+        if let Some(rx) = self.rx.lock().expect("signal receiver mutex poisoned").take() {
+            return rx;
+        }
+        // A second subscribe is a programming error (`WebRtcDataPath::start` calls this once), and
+        // the two obvious answers are both worse than this one: panicking takes a daemon down over
+        // a signaling bug, and returning a receiver whose sender is dropped immediately makes the
+        // path's driver see `None` and **exit**, killing an exchange rather than merely starving
+        // it. Parking the sender here leaves the second subscriber silent and harmless.
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        self.spare.lock().expect("spare sender mutex poisoned").push(tx);
+        rx
+    }
 }
 
 /// The relay client's `TokenSource`, backed by challenge/verify — and caching the result where the

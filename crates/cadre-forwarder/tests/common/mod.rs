@@ -257,6 +257,15 @@ pub struct StubRest {
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
     /// `false` makes `/machines/:id/shares` answer 404 — an older relay with no sharing.
     pub serves_shares: bool,
+    /// Stalls the **first** `/ice-servers` call until the test releases it.
+    ///
+    /// A gate rather than a sleep, and only the first call rather than all of them, because what it
+    /// exists for is one specific interleaving: two offers from one user where the *second*
+    /// overtakes the first inside `on_signal`. A timed delay would make that test a race with the
+    /// scheduler; a gate makes it an ordering the test states.
+    pub ice_gate: Arc<tokio::sync::Notify>,
+    pub ice_calls: Arc<std::sync::atomic::AtomicUsize>,
+    pub gate_first_ice: Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl std::fmt::Debug for StubRest {
@@ -273,6 +282,9 @@ impl StubRest {
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
             serves_shares: true,
+            ice_gate: Arc::new(tokio::sync::Notify::new()),
+            ice_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+            gate_first_ice: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         })
     }
 
@@ -324,6 +336,10 @@ impl HttpTransport for StubRest {
             return json(serde_json::to_value(shares).expect("shares serialize"));
         }
         if request.url.ends_with("/ice-servers") {
+            let nth = self.ice_calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if nth == 0 && self.gate_first_ice.load(std::sync::atomic::Ordering::SeqCst) {
+                self.ice_gate.notified().await;
+            }
             return json(serde_json::json!({ "iceServers": [], "ttlSeconds": 3600 }));
         }
         panic!("unexpected request {} {}", request.method, request.url);

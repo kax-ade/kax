@@ -79,24 +79,45 @@
 //!
 //! `tests/manager.rs` drives this against a real `SessionManager`, and the invariant was checked by
 //! breaking the *other* side: with `cadre-daemon`'s `with_state` changed to deliver while holding
-//! the lock, that test hangs and has to be killed.
+//! the lock, that test hangs and has to be killed. `tests/channel.rs` fences it from this side too,
+//! by driving `on_daemon_event` on a thread with **no tokio runtime at all** — where an `.await`
+//! parked on a reactor or a `tokio::spawn` panics instead of merely being slow.
+//!
+//! # The WebRTC data path is a *preference*, and the socket is the floor
+//!
+//! [`channel`] carries `sendEvent`'s "if this user has an open channel the reply rides it". The two
+//! things that made it a design decision rather than a transcription are the two things that module
+//! is: a **per-user outbound queue** (because `WebRtcDataPath::send` is `async` and this crate's
+//! send path may not await) and a **synchronous openness mirror** (an `AtomicBool` fed from the
+//! path's state stream, because `is_open` is `async` too). Everything that can block lives in one
+//! pump task per user.
+//!
+//! Three properties are worth stating at this level, because each is a decision:
+//!
+//! - **No frame is lost at a boundary.** A channel that is closed, that closes while a frame is
+//!   queued, or that refuses one as oversized ends with that frame on the relay socket — the pump's
+//!   fallback is explicit, and `data-path.ts`'s silent `peer.send` failure is the defect it exists
+//!   not to reproduce. Each boundary has a test.
+//! - **Ordering is total within one user's targeted stream**, across both paths and across a
+//!   re-offer, because every targeted frame for a user with a channel goes through that user's
+//!   single FIFO whichever path it ends on. Two exceptions, both stated in [`channel`] rather than
+//!   glossed: it is *not* ordered against the broadcast stream on the floor, and a **full queue**
+//!   trades order for delivery — that frame overtakes what is still queued, and says so in the log.
+//! - **Back-pressure** is bounded by that queue rather than by `bufferedAmount`, deliberately and
+//!   with the reasoning written down in [`channel`] — including what would have to change in
+//!   `cadre-webrtc` for the real signal to be usable.
 //!
 //! # Scope: what is deliberately absent
 //!
 //! - **socket.io.** Architecture §8.1 rejected carrying it into Go and the Go relay speaks raw
 //!   WebSocket, so `relay-client.ts`'s socket.io specifics are not ported. Their *responsibilities*
 //!   are, and they live in `cadre-relay-client`.
-//! - **The WebRTC data path.** `signal` is carried in both directions
-//!   ([`forwarder::RelayForwarder::send_signal`], and [`host::ForwarderHost::handle_signal`]
-//!   receives one), because a signal is a relay message; the peer connection is not, because it is
-//!   not — the same line `cadre-relay-client` draws. Concretely, `sendEvent`'s "if this user has an
-//!   open channel the reply rides it" is absent, and its consequence is that every reply takes the
-//!   relay hop. That is the **reliability floor**, not a broken path: §7.13's whole point is that
-//!   the floor must carry anything the channel would have, which is why chunking below is ported
-//!   and is exercised on the floor. Wiring `cadre_webrtc::WebRtcDataPath` in needs a per-path
-//!   outbound queue and a synchronous openness mirror (its `send`/`is_open` are `async`, and
-//!   `sendEvent` must stay synchronous — see re-entrancy above), which is a design decision rather
-//!   than a transcription and is not made here.
+//! - **A peer connection this crate builds unasked.** [`forwarder::RelayForwarderOptions::peer_factory`]
+//!   is optional, and `None` — every reply on the relay socket — is a supported configuration
+//!   rather than a stub, because §7.13 requires the floor to carry anything the channel would.
+//!   With no factory, an offer is handed to [`host::ForwarderHost::handle_signal`] and the embedder
+//!   owns the exchange; such an embedder makes its channel *used* through
+//!   [`forwarder::RelayForwarder::attach_channel`].
 //! - **`cadre-daemon`'s unported subsystems.** A forwarded `pty.*`, `fs.*` or `project.*` command is
 //!   decrypted, attributed and dispatched exactly like any other; what happens next is the host's,
 //!   and `cadre-daemon` does not answer them yet. That is a hole in the *daemon*, not in this seam,
@@ -142,12 +163,17 @@
 // `Debug` is one an operator cannot log when an uplink misbehaves.
 #![warn(missing_docs, missing_debug_implementations)]
 
+pub mod channel;
 pub mod forwarder;
 pub mod grants;
 pub mod host;
 pub mod multi_machine;
 pub mod rest;
 
+pub use channel::{
+    mirror_openness, ChannelError, PeerChannel, WebRtcChannel, CHANNEL_QUEUE_DEPTH,
+    DEFAULT_CHANNEL_MESSAGE_LIMIT, WEBRTC_RS_MESSAGE_CEILING,
+};
 pub use forwarder::{
     BinaryReplier, Caller, ClaimLease, LogSink, MachineIdentity,
     ForwarderError, RelayForwarder, RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX,
