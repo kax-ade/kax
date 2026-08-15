@@ -386,6 +386,88 @@ func (s *Session) RevokeRefreshTokenOnce(ctx context.Context, tokenHash string, 
 	return affected == 1, nil
 }
 
+// The `DeviceAuthRequest.status` vocabulary.
+//
+// Named constants rather than string literals at the call sites, because the column is bare
+// `text` with **no CHECK constraint** -- the vocabulary lives entirely in code, in two services,
+// and a typo in one of them is a request that is never redeemable and never reported.
+//
+// `DeviceAuthConsumed` is the terminal state of a successful redemption, and the reason this is
+// a status rather than a DELETE: the relay's poll answers `authorization_pending` for it, so the
+// row has to survive to say "already spent" without saying so out loud.
+const (
+	DeviceAuthPending  = "pending"
+	DeviceAuthApproved = "approved"
+	DeviceAuthDenied   = "denied"
+	DeviceAuthConsumed = "consumed"
+)
+
+// DeviceAuthRequest is the projection `POST /auth/device/poll` needs.
+//
+// `UserID` and `DevicePublicKey` are nullable and both nulls are meaningful: a request has no
+// approver until somebody approves it, and `/auth/device/start` makes the device key optional --
+// a poll that redeems one of those issues a token bound to no device at all.
+type DeviceAuthRequest struct {
+	ID              string
+	Status          string
+	DeviceKind      string
+	DevicePublicKey sql.NullString
+	UserID          sql.NullString
+	ExpiresAt       time.Time
+}
+
+// DeviceAuthRequestByCodeHash reads and **locks** the request a device code names.
+//
+// `FOR UPDATE`, which the relay's `findDeviceAuthRequestByCodeHash` does not take. Over there the
+// find and the consume are separate transactions and the consume re-checks the status inside its
+// own; here the lock makes the whole poll -- read, decide, consume, enrol, issue -- one atomic
+// decision, so two polls arriving together cannot both read `approved`. The second blocks and
+// then sees `consumed`, which is the `authorization_pending` answer the relay gives it anyway.
+//
+// The hash is the lookup key, never the code: `DeviceAuthRequest` stores only
+// `sha256(deviceCode)`, exactly as `RefreshToken` stores only the hash of a refresh token.
+func (s *Session) DeviceAuthRequestByCodeHash(ctx context.Context, codeHash string) (DeviceAuthRequest, error) {
+	var request DeviceAuthRequest
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "id", "status", "deviceKind", "devicePublicKey", "userId", "expiresAt"
+		   FROM public."DeviceAuthRequest" WHERE "deviceCodeHash" = $1 FOR UPDATE`, codeHash,
+	).Scan(&request.ID, &request.Status, &request.DeviceKind,
+		&request.DevicePublicKey, &request.UserID, &request.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The hash is not quoted into the error: it is the lookup key for a live credential.
+		return DeviceAuthRequest{}, fmt.Errorf("%w: no device auth request with that code", ErrNotFound)
+	}
+	if err != nil {
+		return DeviceAuthRequest{}, fmt.Errorf("accounts: reading a device auth request: %w", err)
+	}
+	return request, nil
+}
+
+// ConsumeDeviceAuthRequest spends a grant and reports whether **this call** is what spent it.
+//
+// The same shape as RevokeRefreshTokenOnce and for the same reason: the predicate makes the check
+// and the write one statement, so the answer is authoritative rather than advisory. A caller that
+// gets `false` must not issue anything -- see the poll handler, which does not.
+//
+// `expiresAt > $2` is re-checked here even though the caller has already refused an expired
+// request, matching `consumeDeviceAuthRequest`'s own re-check. Redundant under the row lock
+// DeviceAuthRequestByCodeHash takes, and kept because it is the statement that is true on its own
+// terms: nothing about this method requires its caller to have checked anything.
+func (s *Session) ConsumeDeviceAuthRequest(ctx context.Context, id string, now time.Time) (bool, error) {
+	result, err := s.tx.ExecContext(ctx,
+		`UPDATE public."DeviceAuthRequest" SET "status" = $3
+		  WHERE "id" = $1 AND "status" = $4 AND "expiresAt" > $2`,
+		id, now.UTC(), DeviceAuthConsumed, DeviceAuthApproved)
+	if err != nil {
+		return false, fmt.Errorf("accounts: consuming a device auth request: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("accounts: consuming a device auth request: %w", err)
+	}
+	return affected == 1, nil
+}
+
 // CurrentEpoch is the principal's authorization epoch (§4.3), read on the write transaction.
 //
 // On the write transaction rather than on the reader pool, and that is §4.2's rule rather than
