@@ -1,0 +1,447 @@
+package org
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+)
+
+/*
+The role lattice: `packages/relay/src/effective-role.ts`, layer for layer.
+
+# Why a second copy of internal/relay/role.go
+
+`relay.EffectiveRole` is the same algorithm, and it is not reused. The two packages become two
+binaries (spec §3), so importing it here would be a dependency from `cadre-api`'s org surface onto
+the relay server for one function and five reads -- and the relay's version resolves against
+`relay.Store`, a connection-plane interface holding uplinks, fences and rooms, none of which this
+service has. What must not drift is the *rule*, and both files carry the same four corners in their
+docs so a change to one reads as a change the other has to make.
+
+# The four corners a fresh implementation would get wrong
+
+Reproduced from the TypeScript, and each is pinned by a test in lattice_test.go:
+
+ 1. **A share shadows the machine owner.** The share lookup runs first and returns unconditionally,
+    so an owner who also holds an `observer` share on their own machine resolves to `viewer`.
+    `POST /machines/:id/shares` refuses to create that row and nothing else does, so rows already in
+    the table reach here.
+ 2. **A share's role maps through a two-value table**: `collaborator` -> `member`, and *everything
+    else* -> `viewer`, including a string the vocabulary does not contain. `Share.role` is free
+    `text` with no CHECK, so that is reachable rather than theoretical.
+ 3. **The machine layer widens the scope only when no workspace was named.** An explicit
+    `WorkspaceID` wins over the machine's own.
+ 4. **A missing row narrows nothing.** An unknown machine, project or workspace falls through to the
+    remaining layers exactly as `machine?.ownerUserId` reads through a null, and ends at RoleNone.
+
+# One resolver, two connections
+
+RoleReader is implemented by both *Repository (the read pool, which the GET routes use) and *Session
+(the write transaction, which the write routes use). That is not a convenience: a write route must
+decide "may this caller do this" against the same transaction that performs the write, or a
+concurrent demotion commits in the gap between the check and the row. Session's reads additionally
+take `FOR UPDATE` where the relay's do not -- see FindWorkspaceMember.
+*/
+
+// ShareRole is `public."Share".role`, the daemon-facing vocabulary.
+//
+// Two constants and a free-text column: `shareToRole` is total over every string, so a row carrying
+// something else is a `viewer` rather than an error.
+type ShareRole string
+
+const (
+	ShareCollaborator ShareRole = "collaborator"
+	ShareObserver     ShareRole = "observer"
+)
+
+// RoleScope is what a role question is asked about.
+//
+// `sessionId` is accepted by the TypeScript `RoleScope` and never consulted -- session-layer grants
+// live on the daemon -- so it is not a field here. Adding one would advertise a layer this resolver
+// does not have.
+type RoleScope struct {
+	WorkspaceID string
+	ProjectID   string
+	MachineID   string
+}
+
+// RoleReader is the read surface EffectiveRole needs, and nothing more.
+//
+// Deliberately narrow: a resolver that could reach the whole store would eventually grow a rule
+// that reads something else, and the set of rows an authorization decision depends on would stop
+// being enumerable from a type.
+type RoleReader interface {
+	FindShare(ctx context.Context, machineID, userID string) (ShareRole, error)
+	FindMachine(ctx context.Context, machineID string) (Machine, error)
+	FindProjectMember(ctx context.Context, projectID, userID string) (Role, error)
+	FindWorkspaceProject(ctx context.Context, projectID string) (Project, error)
+	FindWorkspaceMember(ctx context.Context, workspaceID, userID string) (Role, error)
+}
+
+// EffectiveRole resolves a user's role over a scope. Most-specific-wins; RoleNone when no layer
+// grants.
+//
+// # Errors deny, and they are returned
+//
+// A read failure is an error rather than RoleNone, and every caller turns it into a 500. "Could not
+// tell" is not "denied": a route that silently mapped a dead connection onto a 401 would log the
+// fleet out during a Postgres blip, and a route that mapped it onto a grant would be worse.
+func EffectiveRole(ctx context.Context, reader RoleReader, userID string, scope RoleScope) (Role, error) {
+	if scope.MachineID != "" {
+		share, err := reader.FindShare(ctx, scope.MachineID, userID)
+		if err == nil {
+			// Returns unconditionally -- corner 1. The owner check below never runs for a user who
+			// holds an explicit share, which is what makes a share a ceiling as well as a floor.
+			return shareToRole(share), nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return RoleNone, err
+		}
+
+		machine, err := reader.FindMachine(ctx, scope.MachineID)
+		switch {
+		case err == nil:
+			if machine.OwnerUserID == userID {
+				return RoleOwner, nil
+			}
+			if machine.WorkspaceID.Valid && machine.WorkspaceID.String != "" && scope.WorkspaceID == "" {
+				scope.WorkspaceID = machine.WorkspaceID.String
+			}
+		case errors.Is(err, ErrNotFound):
+			// Corner 4: fall through with the scope unchanged.
+		default:
+			return RoleNone, err
+		}
+	}
+
+	if scope.ProjectID != "" {
+		role, err := reader.FindProjectMember(ctx, scope.ProjectID, userID)
+		if err == nil {
+			// Returned verbatim, `owner` included. `OrgProjectMemberRequest` is bounded by
+			// `RedeemableRole` so no route can write one today, but rows predating that bound
+			// exist and the resolver must report what is there.
+			return role, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return RoleNone, err
+		}
+		if scope.WorkspaceID == "" {
+			project, err := reader.FindWorkspaceProject(ctx, scope.ProjectID)
+			switch {
+			case err == nil:
+				scope.WorkspaceID = project.WorkspaceID
+			case errors.Is(err, ErrNotFound):
+			default:
+				return RoleNone, err
+			}
+		}
+	}
+
+	if scope.WorkspaceID != "" {
+		role, err := reader.FindWorkspaceMember(ctx, scope.WorkspaceID, userID)
+		if err == nil {
+			return role, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return RoleNone, err
+		}
+	}
+	return RoleNone, nil
+}
+
+// shareToRole is `shareToWorkspaceRole`: corner 2, total over every string.
+func shareToRole(role ShareRole) Role {
+	if role == ShareCollaborator {
+		return RoleMember
+	}
+	return RoleViewer
+}
+
+// ToDaemonShareRole is `toDaemonShareRole` (`effective-role.ts:43-48`): the inverse mapping, used
+// by the `share` fan-out the member routes emit.
+//
+// `viewer` becomes `observer` and **everything else** becomes `collaborator` -- note the asymmetry
+// with shareToRole, whose default is the restrictive value. Both defaults are the TypeScript's, and
+// swapping either one changes what a daemon is told a user may do.
+func ToDaemonShareRole(role Role) ShareRole {
+	if role == RoleViewer {
+		return ShareObserver
+	}
+	return ShareCollaborator
+}
+
+// CanRead, CanWrite and CanManage are `effective-role.ts:50-58`.
+//
+// CanRead is `role !== null`, so a role outside the four-value vocabulary reads as a grant; the
+// other two are membership tests against explicit sets, so the same string is refused by them. That
+// asymmetry is the TypeScript's and is reachable: every `role` column is free `text`.
+func CanRead(role Role) bool { return role != RoleNone }
+
+func CanWrite(role Role) bool {
+	return role == RoleOwner || role == RoleAdmin || role == RoleMember
+}
+
+func CanManage(role Role) bool { return role == RoleOwner || role == RoleAdmin }
+
+// CanManageProject is `canManageProject` (`app.ts:262-270`): manager of the workspace **or**
+// manager by an explicit project-member row.
+//
+// The workspace id is a parameter rather than derived from the project id inside, because every
+// TypeScript call site passes the **fetched row's** `project.workspaceId` and never the path
+// parameter (matrix §B.1 class 1). Taking a `Project` would look tidier and would let a caller pass
+// a project it had not read; taking the id makes "which workspace" the caller's stated answer,
+// which is the fact under review at each call site.
+func CanManageProject(ctx context.Context, reader RoleReader, userID, projectID, workspaceID string) (bool, error) {
+	workspaceRole, err := EffectiveRole(ctx, reader, userID, RoleScope{WorkspaceID: workspaceID})
+	if err != nil {
+		return false, err
+	}
+	if CanManage(workspaceRole) {
+		return true, nil
+	}
+	projectRole, err := reader.FindProjectMember(ctx, projectID, userID)
+	if errors.Is(err, ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return CanManage(projectRole), nil
+}
+
+// --- the reads the lattice is built from ------------------------------------------------------
+
+// FindShare reads an explicit machine share.
+//
+// ErrNotFound for an absent row rather than an empty ShareRole, because the column is free text and
+// a row holding `""` is a real grant that maps to `viewer` -- the resolver must not confuse it with
+// "no share at all", which falls through to ownership.
+func (r *Repository) FindShare(ctx context.Context, machineID, userID string) (ShareRole, error) {
+	return scanShare(r.reader.QueryRowContext(ctx,
+		`SELECT "role" FROM public."Share" WHERE "machineId" = $1 AND "userId" = $2`,
+		machineID, userID))
+}
+
+// FindShare reads an explicit machine share on the write transaction. No `FOR UPDATE`: a share is
+// never the row a write in this package touches, only an input to the decision, and locking every
+// machine share a request resolves against would serialise unrelated requests.
+func (s *Session) FindShare(ctx context.Context, machineID, userID string) (ShareRole, error) {
+	return scanShare(s.tx.QueryRowContext(ctx,
+		`SELECT "role" FROM public."Share" WHERE "machineId" = $1 AND "userId" = $2`,
+		machineID, userID))
+}
+
+func scanShare(row interface{ Scan(...any) error }) (ShareRole, error) {
+	var role ShareRole
+	err := row.Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", fmt.Errorf("%w: no share", ErrNotFound)
+	}
+	if err != nil {
+		return "", fmt.Errorf("org: reading a machine share: %w", err)
+	}
+	return role, nil
+}
+
+// FindMachine reads one machine through the read pool. The Session twin lives in machines.go.
+func (r *Repository) FindMachine(ctx context.Context, machineID string) (Machine, error) {
+	machine, err := scanMachine(r.reader.QueryRowContext(ctx,
+		`SELECT `+machineColumns+` FROM public."Machine" WHERE "id" = $1`, machineID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Machine{}, fmt.Errorf("%w: no machine %q", ErrNotFound, machineID)
+	}
+	if err != nil {
+		return Machine{}, fmt.Errorf("org: reading a machine: %w", err)
+	}
+	return machine, nil
+}
+
+// FindWorkspaceMember reads a user's role in a workspace through the read pool.
+//
+// The Session twin takes `FOR UPDATE` and this one cannot: the reader runs
+// `default_transaction_read_only=on`. That is the right split -- the locking version exists because
+// it gates a write, and a GET has no write to gate.
+func (r *Repository) FindWorkspaceMember(ctx context.Context, workspaceID, userID string) (Role, error) {
+	var role Role
+	err := r.reader.QueryRowContext(ctx,
+		`SELECT "role" FROM public."WorkspaceMember" WHERE "workspaceId" = $1 AND "userId" = $2`,
+		workspaceID, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RoleNone, fmt.Errorf("%w: %q is not a member of workspace %q", ErrNotFound, userID, workspaceID)
+	}
+	if err != nil {
+		return RoleNone, fmt.Errorf("org: reading a workspace member: %w", err)
+	}
+	return role, nil
+}
+
+// FindProjectMember reads a user's role in a project through the read pool.
+func (r *Repository) FindProjectMember(ctx context.Context, projectID, userID string) (Role, error) {
+	var role Role
+	err := r.reader.QueryRowContext(ctx,
+		`SELECT "role" FROM public."WorkspaceProjectMember" WHERE "projectId" = $1 AND "userId" = $2`,
+		projectID, userID).Scan(&role)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RoleNone, fmt.Errorf("%w: %q is not a member of project %q", ErrNotFound, userID, projectID)
+	}
+	if err != nil {
+		return RoleNone, fmt.Errorf("org: reading a project member: %w", err)
+	}
+	return role, nil
+}
+
+// --- the other reads the routes need on a write transaction ------------------------------------
+
+// FindWorkspace reads one workspace on the write transaction.
+//
+// `PUT /workspaces/:id/archive-settings` computes its next state from the current row and then
+// writes it; reading that row on another connection would let a concurrent update land between the
+// two and be silently overwritten by a merge computed against the old values.
+func (s *Session) FindWorkspace(ctx context.Context, workspaceID string) (Workspace, error) {
+	workspace, err := scanWorkspace(s.tx.QueryRowContext(ctx,
+		`SELECT `+workspaceColumns+` FROM public."Workspace" WHERE "id" = $1 FOR UPDATE`, workspaceID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Workspace{}, fmt.Errorf("%w: no workspace %q", ErrNotFound, workspaceID)
+	}
+	if err != nil {
+		return Workspace{}, fmt.Errorf("org: reading a workspace: %w", err)
+	}
+	return workspace, nil
+}
+
+// ListWorkspaceMemberIDs is the audience of an `org` event: who is allowed to learn that this
+// happened (matrix class 14, "the `userIds` argument of `emitOrg` is itself an authorization
+// decision").
+//
+// Ids only. The routes that need names read the joined list instead, and an event audience that
+// carried display names would be a second place a name could leak from.
+func (s *Session) ListWorkspaceMemberIDs(ctx context.Context, workspaceID string) ([]string, error) {
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT "userId" FROM public."WorkspaceMember" WHERE "workspaceId" = $1 ORDER BY "createdAt" ASC`,
+		workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("org: listing a workspace's member ids: %w", err)
+	}
+	var out []string
+	for rows.Next() {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("org: reading a workspace member id: %w", err)
+		}
+		out = append(out, userID)
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, fmt.Errorf("org: listing a workspace's member ids: %w", err)
+	}
+	return out, nil
+}
+
+// ListMachinesInWorkspace lists a workspace's machines on the write transaction.
+//
+// Two callers, and both are decisions rather than reads: `DELETE /workspaces/:id` refuses while any
+// machine remains, and the member routes fan a `share` event out per machine. Running either
+// through the read pool would let a machine be enrolled into the workspace between the check and
+// the delete.
+func (s *Session) ListMachinesInWorkspace(ctx context.Context, workspaceID string) ([]Machine, error) {
+	rows, err := s.tx.QueryContext(ctx,
+		`SELECT `+machineColumns+` FROM public."Machine" WHERE "workspaceId" = $1 ORDER BY "createdAt" ASC`,
+		workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("org: listing a workspace's machines: %w", err)
+	}
+	var out []Machine
+	for rows.Next() {
+		machine, err := scanMachine(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("org: reading a machine: %w", err)
+		}
+		out = append(out, machine)
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, fmt.Errorf("org: listing a workspace's machines: %w", err)
+	}
+	return out, nil
+}
+
+// DirectoryUser is a user as the member routes and `GET /users` see them.
+//
+// `PublicKey` is the user's **first live device's** key, which is what `toUser`
+// (`store-prisma.ts:739`) joins: `devices where revokedAt is null, oldest first, take 1`. It is the
+// key a daemon needs to talk to this person, and the member routes skip the `share` fan-out
+// entirely when it is empty -- so reporting "" for a user who has a device would silently stop
+// telling daemons about them, and reporting a revoked device's key would hand a daemon a
+// credential that has been retired.
+type DirectoryUser struct {
+	ID          string
+	DisplayName string
+	PublicKey   string
+}
+
+const directoryUserColumns = `u."id", u."displayName", COALESCE((
+	SELECT d."publicKey" FROM public."Device" d
+	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL
+	 ORDER BY d."createdAt" ASC LIMIT 1), '')`
+
+// FindUserByID reads one directory user on the write transaction.
+//
+// `findUserById` is the target-existence check on four write routes, where a missing user is a 400.
+// It runs on the write transaction because the row it proves is the row the membership will name.
+func (s *Session) FindUserByID(ctx context.Context, userID string) (DirectoryUser, error) {
+	var user DirectoryUser
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT `+directoryUserColumns+` FROM public."User" u WHERE u."id" = $1`, userID).
+		Scan(&user.ID, &user.DisplayName, &user.PublicKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DirectoryUser{}, fmt.Errorf("%w: no user %q", ErrNotFound, userID)
+	}
+	if err != nil {
+		return DirectoryUser{}, fmt.Errorf("org: reading a user: %w", err)
+	}
+	return user, nil
+}
+
+// ListUsersVisibleTo is `GET /users`: the caller, plus everyone who shares a workspace with them.
+//
+// # This is the whole of that route's authorization
+//
+// §C-6 of the authorization matrix describes `listUsers`, which returned **every** user on the
+// relay to any principal, and calls it suspected unfinished tenancy work. The relay has since
+// narrowed it to `listUsersVisibleTo` (`store-prisma.ts:728`), and porting the older method would
+// republish the directory that narrowing removed -- the failure being that a Go port looks
+// finished while serving the pre-fix behaviour.
+//
+// One statement, with the caller's workspaces as a subquery rather than a round trip: the
+// membership join *is* the filter, so a version that listed users and filtered in Go would be one
+// forgotten `continue` away from the old behaviour.
+func (r *Repository) ListUsersVisibleTo(ctx context.Context, userID string) ([]DirectoryUser, error) {
+	rows, err := r.reader.QueryContext(ctx,
+		`SELECT `+directoryUserColumns+`
+		   FROM public."User" u
+		  WHERE u."id" = $1
+		     OR EXISTS (
+		          SELECT 1
+		            FROM public."WorkspaceMember" theirs
+		            JOIN public."WorkspaceMember" mine
+		              ON mine."workspaceId" = theirs."workspaceId" AND mine."userId" = $1
+		           WHERE theirs."userId" = u."id")
+		  ORDER BY u."createdAt" ASC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("org: listing the users visible to a caller: %w", err)
+	}
+	var out []DirectoryUser
+	for rows.Next() {
+		var user DirectoryUser
+		if err := rows.Scan(&user.ID, &user.DisplayName, &user.PublicKey); err != nil {
+			_ = rows.Close()
+			return nil, fmt.Errorf("org: reading a user: %w", err)
+		}
+		out = append(out, user)
+	}
+	if err := closeRows(rows); err != nil {
+		return nil, fmt.Errorf("org: listing the users visible to a caller: %w", err)
+	}
+	return out, nil
+}
