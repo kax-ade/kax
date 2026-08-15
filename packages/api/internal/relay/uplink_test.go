@@ -191,9 +191,25 @@ func TestDecodeUplinkMessage(t *testing.T) {
 			kind: UplinkPresenceKind,
 		},
 		{
-			name: "a key grant is recognised, so it can be refused out loud rather than ignored",
-			raw:  `{"type":"uplink.key.grant","grant":{}}`,
+			name: "a key grant",
+			raw: `{"type":"uplink.key.grant","grant":{"scope":"machine","machineId":"m-1",` +
+				`"granteeUserId":"u-1","boxedKey":"k","nonce":"n","senderPublicKey":"p"}}`,
 			kind: UplinkKeyGrantKind,
+		},
+		{
+			// A grant is the one message here whose failure is invisible on every client: a
+			// grantee that never receives it simply cannot open an archive. So a malformed one is
+			// refused rather than half-applied.
+			name: "a key grant missing its boxed key",
+			raw: `{"type":"uplink.key.grant","grant":{"scope":"machine","machineId":"m-1",` +
+				`"granteeUserId":"u-1","nonce":"n","senderPublicKey":"p"}}`,
+			bad: true,
+		},
+		{
+			name: "a key grant with a scope outside the vocabulary",
+			raw: `{"type":"uplink.key.grant","grant":{"scope":"workspace","machineId":"m-1",` +
+				`"granteeUserId":"u-1","boxedKey":"k","nonce":"n","senderPublicKey":"p"}}`,
+			bad: true,
 		},
 		{name: "a type from a newer relay", raw: `{"type":"uplink.something.new"}`, bad: true},
 		{name: "not an object", raw: `[]`, bad: true},

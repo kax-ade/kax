@@ -26,6 +26,7 @@ import (
 // are here so a query naming the wrong one fails against this fixture rather than in production. `Session` carries the routing columns and the three nullable foreign keys
 // -- `projectId` and `checkoutId` are the `ON DELETE SET NULL` pair the constraint inventory
 // calls the dangerous ones (§10.1.2), so a fixture that omitted them would hide the shape.
+// `KeyGrant` carries its whole six-column primary key, for the reason spelled out beside it.
 //
 // `ProjectCheckout` is *not* created, and `Session.checkoutId` therefore carries no foreign
 // key here. The relay's lattice never reads a checkout, and adding the table to satisfy a
@@ -96,6 +97,24 @@ CREATE TABLE "Share" (
   "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT "Share_pkey" PRIMARY KEY ("machineId", "userId")
 );
+
+CREATE TABLE "KeyGrant" (
+  "machineId"       TEXT NOT NULL,
+  "scope"           TEXT NOT NULL,
+  "sessionId"       TEXT NOT NULL DEFAULT '',
+  "granteeUserId"   TEXT NOT NULL,
+  "granteeDeviceId" TEXT NOT NULL DEFAULT '',
+  -- The archive key epoch, and part of the primary key: a rotation adds a grant rather than
+  -- replacing one. A fixture that left it out of the key would let a store that silently drops an
+  -- epoch pass, which is the exact bug that would revoke a grantee's access to older chunks.
+  "keyId"           INTEGER NOT NULL DEFAULT 0,
+  "boxedKey"        TEXT NOT NULL,
+  "nonce"           TEXT NOT NULL,
+  "senderPublicKey" TEXT NOT NULL,
+  CONSTRAINT "KeyGrant_pkey" PRIMARY KEY
+    ("machineId", "scope", "sessionId", "granteeUserId", "granteeDeviceId", "keyId")
+);
+CREATE INDEX "KeyGrant_machineId_granteeUserId_idx" ON "KeyGrant"("machineId", "granteeUserId");
 
 CREATE TABLE "Session" (
   "id"            TEXT NOT NULL,

@@ -202,6 +202,48 @@ func (s *Server) upsertSession(ctx context.Context, machineID string, session Re
 	s.broadcastForMachine(ctx, machineID, registrySessionUpsert{Type: "registry.session.upsert", Session: session})
 }
 
+// upsertKeyGrant stores one boxed scope key and hands it to the grantee's live sockets.
+//
+// # The ownership check is the whole of the authorization here
+//
+// A grant whose `machineId` is not the uplink's own is dropped, which is the same check
+// `onMachineFrame` and `upsertSession` make and it is here for the reason issue #101 taught: the
+// payload names the subject, so without it any enrolled machine could write rows into another
+// machine's `KeyGrant` and emit a `key.grant` naming that machine to anyone it chose. A client that
+// trusted the event would then unbox a key it was handed by the wrong machine, and the row would
+// sit in the victim's grant list for `GET /machines/:id/key-grants` to serve. `live-core.ts` makes
+// the same check and returns silently; so does this.
+//
+// Nothing checks the *grantee*, on either implementation. That is not an oversight: the machine is
+// boxing its own scope key with its own private key, and who it chooses to box it for is the
+// machine's business. The relay cannot read the result either way.
+//
+// # A write that fails is not announced
+//
+// The order is write, then emit -- so a grantee is never told about a grant `GET
+// /machines/:id/key-grants` will not return. The reverse order would produce a client holding a key
+// it cannot re-fetch after a reload, which is worse than not receiving it: the second is a retry,
+// the first is a state nothing converges out of.
+func (s *Server) upsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) {
+	if grant.MachineID != machineID {
+		s.log.Warn("relay: dropping an uplink key grant that names another machine",
+			"machine", machineID, "claimed", grant.MachineID)
+		return
+	}
+	if err := s.registry.UpsertKeyGrant(ctx, grant); err != nil {
+		// Loud, because the symptom is silent everywhere else: a grantee that never receives a
+		// grant simply cannot open an archive, and nothing on the client says why.
+		s.log.Warn("relay: could not store a key grant, so the grantee was not told",
+			"machine", machineID, "scope", grant.Scope, "keyId", grant.Epoch(), "error", err)
+		return
+	}
+	// To the grantee's own room and nowhere else. Not the machine's rooms: a grant is addressed to
+	// one person, and everyone who can see the machine is a much larger set than everyone who was
+	// handed this key.
+	s.hub.emit(event("key.grant", keyGrantEvent{Type: "key.grant", Grant: grant}),
+		userRoom(grant.GranteeUserID))
+}
+
 // removeSession deletes one session and announces it.
 func (s *Server) removeSession(ctx context.Context, machineID, sessionID string) {
 	sessions, err := s.registry.ListSessions(ctx, machineID)
@@ -359,13 +401,7 @@ func (s *Server) onUplink(ctx context.Context, conn *Conn, data []byte) {
 		s.presence.SetLocalViewers(message.SessionID, message.Viewers)
 		s.emitPresence(message.SessionID, machineID)
 	case UplinkKeyGrantKind:
-		// Fail closed and say so, rather than acknowledging a write this service does not make.
-		// `KeyGrant` is not in the registry half of §10.1's split, so a grant accepted here would
-		// be a second writer on a table this relay does not own -- and a grant *dropped* silently
-		// leaves a grantee unable to decrypt an archive with nothing anywhere to say why.
-		s.log.Warn("relay: refusing an uplink key grant; the archive control plane is not served "+
-			"by this relay, so the grant was not stored and the grantee was not told",
-			"machine", machineID)
+		s.upsertKeyGrant(ctx, machineID, message.Grant)
 	}
 }
 

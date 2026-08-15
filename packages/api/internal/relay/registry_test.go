@@ -515,13 +515,15 @@ func TestAUserIsAnnouncedOnlineOnceAndOfflineOnce(t *testing.T) {
 	}
 }
 
-// `uplink.key.grant` is refused, not quietly accepted.
+// `uplink.key.grant` is served: the grant is stored and handed to the grantee, and the uplink keeps
+// working afterwards.
 //
-// The archive control plane is out of scope, and a grant that looked accepted and was not would
-// leave a grantee unable to decrypt an archive with nothing anywhere to say why. What a client can
-// observe is that nothing is emitted and the connection survives; what an operator gets is the
-// warning the handler logs.
-func TestAKeyGrantIsRefusedRatherThanSilentlyAccepted(t *testing.T) {
+// The behaviour itself has its own file (keygrant_test.go); what this case holds is the *sequence*,
+// since a grant arrives interleaved with the registry traffic a live uplink is already producing.
+// The old version of this test asserted the opposite -- that a grant was refused with a log line --
+// which is what it cost to leave `KeyGrant` unserved: a grantee unable to decrypt an archive with
+// nothing on the client to say why.
+func TestAKeyGrantIsServedBetweenRegistryEvents(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, registryFixture(), nil)
 	owner := h.dial(t)
@@ -539,7 +541,12 @@ func TestAKeyGrantIsRefusedRatherThanSilentlyAccepted(t *testing.T) {
 			"boxedKey": "k", "nonce": "n", "senderPublicKey": "p",
 		},
 	})
-	owner.expectNoEvent(300 * time.Millisecond)
+	if envelope := owner.next(2 * time.Second); envelope.Type != "key.grant" {
+		t.Fatalf("expected key.grant, got %+v", envelope)
+	}
+	// A grant is not a registry event and must not appear as one: it goes to the grantee's own
+	// room, while every `registry.*` event goes to whoever may see the machine.
+	owner.expectNoEvent(200 * time.Millisecond)
 	machine.expectNothing(100 * time.Millisecond)
 
 	// The connection still works.

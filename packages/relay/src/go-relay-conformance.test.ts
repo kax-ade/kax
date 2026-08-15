@@ -37,11 +37,11 @@
  * ## What it does not cover, and why that is not hidden
  *
  * The Go relay serves a *slice*. What it does **not** serve, and what therefore has no counterpart
- * here: `key.grant` (refused with a log line rather than stored), the archive control plane, every
- * REST route but `/health`, and the `share`/`org`/`session.fork` bridges. What it *does* serve is
- * the wire, the lattice, revocation, and — since the registry landed — the whole of a machine's
- * uplink: sessions, machine and user liveness, presence, and F1's writer fence. Those have their
- * own block below.
+ * here: the archive control plane, every REST route but `/health`, and the `share`/`org`/
+ * `session.fork` bridges. What it *does* serve is the wire, the lattice, revocation, visibility
+ * re-derivation, and — since the registry landed — the whole of a machine's uplink: sessions,
+ * machine and user liveness, presence, F1's writer fence, and `key.grant`. Those have their own
+ * blocks below.
  *
  * The store is the Go relay's JSON authorization fixture rather than Postgres. That is a real
  * narrowing and it is deliberate: what this suite tests is the wire and the lattice, and routing
@@ -775,18 +775,51 @@ describe.skipIf(!RUN)("the Go relay serves a machine's registry", () => {
   }, 60_000);
 
   /**
-   * `uplink.key.grant` is refused rather than quietly accepted.
+   * `uplink.key.grant` is stored and delivered — to the grantee's own room, and to nobody else's.
    *
-   * `KeyGrant` is not in the registry half of the ownership split, so storing it here would be a
-   * second writer on a table this service does not own. What a client can observe is that nothing
-   * is emitted and the connection survives; the operator gets the warning the handler logs, which
-   * is asserted here because a *silent* drop is the failure mode worth fencing — a grantee unable
-   * to decrypt an archive with nothing anywhere to say why.
+   * The negative half is the assertion that matters. SHAREE holds an explicit share on this
+   * machine, so they receive every `registry.*` event about it; a grant is not one of those. It
+   * carries key material boxed for one person, and addressing it at the machine's audience would
+   * hand it to everyone entitled to *see* the machine.
+   *
+   * `keyId` round-trips unchanged because it is part of the row's identity: a rotation adds a grant
+   * beside the old one, and a grantee who loses the older epochs loses every archive chunk written
+   * before the rotation. The Go suite asserts the accumulation against Postgres; what this asserts
+   * is that the epoch survives the wire.
    */
-  it("refuses a key grant out loud and keeps serving the uplink", async () => {
+  it("stores a key grant and delivers it to the grantee alone", async () => {
     const owner = await connect("user", OWNER);
+    const sharee = await connect("user", SHAREE);
     const machine = await connect("machine", MACHINE);
     await registryEvent(owner, "registry.machine.online");
+
+    const grant = {
+      machineId: MACHINE, scope: "machine" as const, granteeUserId: OWNER,
+      boxedKey: "k", nonce: "n", senderPublicKey: "p", keyId: 4,
+    };
+    machine.send({ type: "uplink", data: { type: "uplink.key.grant", grant } });
+
+    expect((await owner.next<{ type: string; grant: typeof grant }>("key.grant")).data)
+      .toEqual({ type: "key.grant", grant });
+    await settle();
+    expect(sharee.received.filter((message) => message.type === "key.grant")).toEqual([]);
+
+    machine.send({ type: "uplink", data: { type: "uplink.session.upsert", session: session("s-after-grant") } });
+    expect((await registryEvent<{ session: RegistrySession }>(owner, "registry.session.upsert")).session.sessionId)
+      .toBe("s-after-grant");
+  }, 60_000);
+
+  /**
+   * A grant naming a machine that is not the uplink's own is dropped: nothing stored, nobody told.
+   *
+   * The same ownership question the reparenting refusal answers for `uplink.session.upsert`, and it
+   * has to be answered again here because the payload names its own subject. Without it any
+   * enrolled machine could hand a `key.grant` naming *another* machine to anyone it chose, and the
+   * row would sit in that machine's grant list for the REST route to serve.
+   */
+  it("drops a key grant that names another machine", async () => {
+    const owner = await connect("user", OWNER);
+    const machine = await connect("machine", WORKSPACE_MACHINE);
 
     machine.send({
       type: "uplink",
@@ -794,17 +827,12 @@ describe.skipIf(!RUN)("the Go relay serves a machine's registry", () => {
         type: "uplink.key.grant",
         grant: {
           machineId: MACHINE, scope: "machine", granteeUserId: OWNER,
-          boxedKey: "k", nonce: "n", senderPublicKey: "p",
+          boxedKey: "planted", nonce: "n", senderPublicKey: "p",
         },
       },
     });
     await settle();
     expect(owner.received.filter((message) => message.type === "key.grant")).toEqual([]);
-    expect(relay.log()).toContain("refusing an uplink key grant");
-
-    machine.send({ type: "uplink", data: { type: "uplink.session.upsert", session: session("s-after-grant") } });
-    expect((await registryEvent<{ session: RegistrySession }>(owner, "registry.session.upsert")).session.sessionId)
-      .toBe("s-after-grant");
   }, 60_000);
 
   /**

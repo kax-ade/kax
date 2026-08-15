@@ -30,6 +30,21 @@ type FixtureRegistryStore struct {
 	// outcome of a claim (nil, nil) and not an error, and a fixture that answered every claim would
 	// hide the case where a daemon presents a lease for an identity nobody enrolled.
 	machines map[string]struct{}
+	// grants is keyed exactly as `KeyGrant`'s composite primary key is, `keyId` included -- so a
+	// rotation accumulates here for the same reason it accumulates in Postgres. A fixture that
+	// keyed on anything narrower would let a store bug that silently drops an epoch pass the
+	// conformance suite.
+	grants map[keyGrantKey]KeyGrant
+}
+
+// keyGrantKey is `KeyGrant`'s primary key. `granteeDeviceId` is absent because this relay only ever
+// writes `”` for it; see PostgresRegistryStore.UpsertKeyGrant.
+type keyGrantKey struct {
+	machineID     string
+	scope         string
+	sessionID     string
+	granteeUserID string
+	keyID         int
 }
 
 func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
@@ -37,6 +52,7 @@ func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
 		sessions: make(map[string]RegistrySession, len(fixture.Sessions)),
 		fences:   make(map[string]MachineFence),
 		machines: make(map[string]struct{}, len(fixture.Machines)),
+		grants:   make(map[keyGrantKey]KeyGrant),
 	}
 	for _, machine := range fixture.Machines {
 		store.machines[machine.ID] = struct{}{}
@@ -160,4 +176,34 @@ func (s *FixtureRegistryStore) RecordMachineFenceConflict(_ context.Context, mac
 	fence.ConflictAt = pointer(now)
 	s.fences[machineID] = fence
 	return &fence, nil
+}
+
+// UpsertKeyGrant stores one grant under its whole primary key.
+func (s *FixtureRegistryStore) UpsertKeyGrant(_ context.Context, grant KeyGrant) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.grants[keyGrantKey{
+		machineID: grant.MachineID, scope: grant.Scope, sessionID: grant.Session(),
+		granteeUserID: grant.GranteeUserID, keyID: grant.Epoch(),
+	}] = grant
+	return nil
+}
+
+// listKeyGrants is the read side `listKeyGrants` has in the TypeScript store, for tests: a
+// machine's grants for one user, oldest epoch first.
+//
+// There is no such method on RegistryStore, deliberately -- nothing in this relay reads a grant
+// back, and adding a read to the interface to satisfy a test would make the interface describe the
+// test rather than the service.
+func (s *FixtureRegistryStore) listKeyGrants(machineID, granteeUserID string) []KeyGrant {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	grants := []KeyGrant{}
+	for key, grant := range s.grants {
+		if key.machineID == machineID && key.granteeUserID == granteeUserID {
+			grants = append(grants, grant)
+		}
+	}
+	sort.Slice(grants, func(i, j int) bool { return grants[i].Epoch() < grants[j].Epoch() })
+	return grants
 }
