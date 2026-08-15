@@ -93,6 +93,20 @@ type Transport interface {
 // JSON quoting matters beyond cosmetics: the text is a URL with a token in it, and an unquoted
 // newline in a `subject` would put the rest of the message on its own log line where it reads as
 // a separate record.
+//
+// # This writes a live credential to the log, on purpose
+//
+// Stated rather than left to be discovered, because it is exactly what it looks like: the body of
+// a verification mail is `…/auth/verify?token=<raw token>`, and anyone who can read this log can
+// redeem that link for the next 24 hours and confirm somebody else's address. It is the relay's
+// behaviour and it is the *point* of a transport whose job is to print the mail — a version that
+// redacted the token would be a console transport that cannot be used to complete a signup, which
+// is the only reason to run one.
+//
+// What keeps it from being an accident is upstream: `internal/config` refuses to start a
+// deployment with `REQUIRE_EMAIL_VERIFICATION=true` unless `EMAIL_TRANSPORT` is *stated*, so
+// nobody reaches console-mode verification by defaulting into it. Choosing `console` there is
+// choosing this.
 type ConsoleTransport struct {
 	// Log receives one formatted line. Nil means the standard logger, which is where
 	// `cadre-api` sends everything else.
@@ -294,11 +308,24 @@ func (t *SMTPTransport) Send(ctx context.Context, message Message) error {
 		}
 	}
 	if t.auth != nil {
-		if ok, _ := client.Extension("AUTH"); ok {
-			if err := client.Auth(t.auth); err != nil {
-				// The error can quote the server's response but never the password.
-				return fmt.Errorf("email: SMTP authentication failed: %w", err)
-			}
+		// Configured credentials and a server that does not offer AUTH is a **refusal**, not a
+		// branch to skip. Raised in review, and the first version did skip it: the message went
+		// out unauthenticated while the deployment believed it was authenticating, which is the
+		// class of misconfiguration that looks healthy right up until somebody reads a header.
+		//
+		// It cannot be a boot-time check, because whether a server offers AUTH is not knowable
+		// until the EHLO -- and it is deliberately not silently downgraded, for the same reason
+		// `net/smtp` refuses to send PLAIN over an unencrypted connection: a credential that is
+		// configured must be used or the send must fail.
+		if ok, _ := client.Extension("AUTH"); !ok {
+			return fmt.Errorf("email: SMTP_URL carries credentials but %s offers no AUTH extension "+
+				"after EHLO%s. Refusing to send unauthenticated mail through a server this "+
+				"deployment believes it authenticates to: either drop the credentials from "+
+				"SMTP_URL or fix the server", t.addr, starttlsHint(t.implicitTLS))
+		}
+		if err := client.Auth(t.auth); err != nil {
+			// The error can quote the server's response but never the password.
+			return fmt.Errorf("email: SMTP authentication failed: %w", err)
 		}
 	}
 	if err := client.Mail(t.envelopeFrom); err != nil {
@@ -490,4 +517,15 @@ func randomMessageID() (string, error) {
 		return "", fmt.Errorf("email: cannot mint a Message-ID: %w", err)
 	}
 	return base64.RawURLEncoding.EncodeToString(raw), nil
+}
+
+// starttlsHint names the most common cause of a missing AUTH extension, which is not a missing
+// AUTH extension: many servers advertise it only *after* STARTTLS, so a connection that failed to
+// upgrade sees the pre-TLS capability list.
+func starttlsHint(implicitTLS bool) string {
+	if implicitTLS {
+		return ""
+	}
+	return " (many servers advertise AUTH only after STARTTLS, so check that the server offered " +
+		"STARTTLS at all -- or use smtps:// for implicit TLS)"
 }

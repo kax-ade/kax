@@ -639,3 +639,41 @@ func TestSMTPTransportReportsAMessageRefusedAtTheTerminatingDot(t *testing.T) {
 		t.Fatal("a message the server refused was reported as a successful send")
 	}
 }
+
+// Credentials configured, and a server that offers no AUTH at all.
+//
+// Found by review. The first version skipped authentication when the extension was absent and
+// sent the message anyway, which is the shape of misconfiguration that looks healthy: a
+// deployment believes it authenticates to its mail server and does not, and nothing says so
+// until somebody reads a header. Refusing is the only answer that is true -- and it is a *send*
+// failure rather than a boot failure, because whether a server offers AUTH is not knowable until
+// the EHLO.
+func TestSMTPTransportRefusesToSendWhenAuthIsConfiguredAndUnavailable(t *testing.T) {
+	server := startFakeSMTP(t, []string{"8BITMIME", "SIZE 10240000"}, "")
+	transport, err := NewSMTPTransport(SMTPConfig{URL: server.url("user", "hunter2"), From: "cadre@relay.example"})
+	if err != nil {
+		t.Fatalf("NewSMTPTransport: %v", err)
+	}
+	pinned(t, transport)
+
+	err = transport.Send(context.Background(), Message{To: "u@e.co", Subject: "s", Text: "t"})
+	if err == nil {
+		t.Fatal("the message was sent unauthenticated through a server that offers no AUTH, " +
+			"while the configuration says it authenticates")
+	}
+	if !strings.Contains(err.Error(), "AUTH") {
+		t.Errorf("error is %v, want one naming the missing AUTH extension", err)
+	}
+	if strings.Contains(err.Error(), "hunter2") {
+		t.Errorf("the SMTP password is in an error that reaches a log: %v", err)
+	}
+	commands, body := server.transcript(t)
+	if body != "" {
+		t.Errorf("a message body was delivered despite the refusal:\n%s", body)
+	}
+	for _, command := range commands {
+		if strings.HasPrefix(strings.ToUpper(command), "MAIL FROM") {
+			t.Errorf("the conversation reached MAIL FROM after the refusal: %q", commands)
+		}
+	}
+}
