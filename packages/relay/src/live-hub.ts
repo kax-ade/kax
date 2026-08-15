@@ -85,10 +85,14 @@ export interface LiveHub {
  * default would hide, and socket.io's `io.to([])` is not obviously a no-op from the call site.
  */
 export class CompositeHub implements LiveHub {
-  private readonly ingresses: LiveIngress[] = [];
+  private readonly ingresses = new Set<LiveIngress>();
 
-  register(ingress: LiveIngress): void {
-    this.ingresses.push(ingress);
+  /** Returns the disposer. An ingress that shuts down must call it, or the hub keeps a dead one. */
+  register(ingress: LiveIngress): () => void {
+    this.ingresses.add(ingress);
+    return () => {
+      this.ingresses.delete(ingress);
+    };
   }
 
   emit(rooms: readonly string[], event: string, payload: unknown): void {
@@ -96,8 +100,23 @@ export class CompositeHub implements LiveHub {
     for (const ingress of this.ingresses) ingress.emit(rooms, event, payload);
   }
 
+  /**
+   * **All or nothing, deliberately.**
+   *
+   * `Promise.all` means one ingress failing rejects the whole query, and that is the direction to
+   * lose in: the caller that matters most is `disconnectPrincipalIn`, whose *return count* is what
+   * the lifecycle-outbox consumer uses to decide a revocation landed. Settling partially would let
+   * a Redis-adapter timeout report a revocation as complete with the principal's socket.io
+   * connections still live and nothing queued to retry.
+   *
+   * The cost is borne by `resyncVisibility`, which degrades to "no resync" when the query rejects —
+   * exactly as it did before this hub existed, when it called `io.in(...).fetchSockets()` directly
+   * and its `.catch(() => undefined)` swallowed the same rejection. So this is a property inherited,
+   * not introduced. Note also that the raw ingress answers from a local map and cannot reject; in
+   * practice the only ingress that can fail here is socket.io's.
+   */
   async connectionsIn(room: string): Promise<LiveConnection[]> {
-    const lists = await Promise.all(this.ingresses.map((ingress) => ingress.connectionsIn(room)));
+    const lists = await Promise.all([...this.ingresses].map((ingress) => ingress.connectionsIn(room)));
     return lists.flat();
   }
 }

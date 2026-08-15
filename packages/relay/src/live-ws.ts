@@ -45,6 +45,16 @@ import {
  */
 export const MAX_PENDING_HANDSHAKE_BYTES = 64 * 1024;
 
+/**
+ * ...and how many, because a byte budget alone is not a bound.
+ *
+ * An empty text frame costs zero bytes and one array entry, so a peer could queue an unbounded
+ * number of them without the byte budget ever noticing. The handshake timeout caps the *duration*
+ * of that, not the memory. Sixteen is well past any real pipeline — a hello plus the `room`
+ * requests a client opens with — and the two limits together make the queue actually finite.
+ */
+export const MAX_PENDING_HANDSHAKE_MESSAGES = 16;
+
 export type RawWebSocketIngressOptions = {
   /** The HTTP server whose `upgrade` events are inspected. Usually the one socket.io is also on. */
   server: HttpServer;
@@ -156,14 +166,24 @@ export const attachRawWebSocketIngress = (
       if (rooms.length === 0) return;
       const targets = registry.union(rooms);
       if (targets.length === 0) return;
-      // Serialized once for the whole room, not once per connection.
-      const text = encodeEnvelope({ type: event, data: payload });
+      let text: string;
+      try {
+        // Serialized once for the whole room, not once per connection.
+        text = encodeEnvelope({ type: event, data: payload });
+      } catch (err) {
+        // `JSON.stringify` throws on a cycle or a BigInt. Caught here rather than left to escape,
+        // because the hub calls each ingress in turn: a throw would abort the fan-out mid-way, and
+        // which wires had already been served would depend on registration order. Reported through
+        // `onError` rather than swallowed — a payload the relay cannot serialize is a bug upstream.
+        options.onError?.(err as Error);
+        return;
+      }
       for (const target of targets) (target as RawConnection).sendRaw(text);
     },
     // Local only. See the cross-node caveat in this file's header.
     connectionsIn: (room) => Promise.resolve([...registry.members(room)]),
   };
-  runtime.hub.register(ingress);
+  const unregister = runtime.hub.register(ingress);
 
   const onUpgrade = (request: IncomingMessage, socket: Duplex, head: Buffer): void => {
     const url = request.url;
@@ -176,7 +196,13 @@ export const attachRawWebSocketIngress = (
     } catch {
       return;
     }
-    if (pathname !== path) return; // someone else's upgrade — socket.io's, or nobody's
+    // Someone else's upgrade. Returning — rather than destroying the socket — is required, not
+    // lazy: Node calls *every* `upgrade` listener, so socket.io's is about to run on this same
+    // socket and destroying it here would break `/socket.io/`. Cleanup for an upgrade *nobody*
+    // claims is engine.io's: its listener ends the socket after a second when nothing has been
+    // written to it. That is only true because socket.io is always attached alongside this
+    // ingress; an ingress served alone would need to own that cleanup itself.
+    if (pathname !== path) return;
     wss.handleUpgrade(request, socket, head, (ws) => wss.emit("connection", ws, request));
   };
   options.server.on("upgrade", onUpgrade);
@@ -292,8 +318,10 @@ export const attachRawWebSocketIngress = (
         return;
       }
       if (handlers === undefined) {
-        pendingBytes += text.length;
-        if (pendingBytes > MAX_PENDING_HANDSHAKE_BYTES) {
+        // `byteLength`, not `.length`: the latter counts UTF-16 code units, so a payload of
+        // multi-byte characters would be measured at up to a third of what it actually holds.
+        pendingBytes += Buffer.byteLength(text, "utf8");
+        if (pendingBytes > MAX_PENDING_HANDSHAKE_BYTES || pending.length >= MAX_PENDING_HANDSHAKE_MESSAGES) {
           refuse(RELAY_WS_CLOSE.PROTOCOL, "too much data before the handshake completed");
           return;
         }
@@ -321,6 +349,9 @@ export const attachRawWebSocketIngress = (
     close: () =>
       new Promise<void>((resolve) => {
         options.server.removeListener("upgrade", onUpgrade);
+        // Before the sockets, so nothing addressed during the teardown reaches a half-closed
+        // ingress — and so a hub that outlives this ingress does not keep a dead one forever.
+        unregister();
         for (const connection of connections) connection.close();
         wss.close(() => resolve());
       }),
