@@ -2,6 +2,7 @@ package relay
 
 import (
 	"encoding/json"
+	"errors"
 	"testing"
 	"time"
 
@@ -167,19 +168,19 @@ func TestPostgresUpsertKeyGrantKeepsOneRowPerEpoch(t *testing.T) {
 		Scope: "session", MachineID: "m-1", SessionID: pointer("s-1"), GranteeUserID: "u-grantee",
 		BoxedKey: "epoch-0", Nonce: "n", SenderPubKey: "pk",
 	}
-	if err := registry.UpsertKeyGrant(ctx, grant); err != nil {
+	if err := registry.UpsertKeyGrant(ctx, "m-1", grant); err != nil {
 		t.Fatalf("UpsertKeyGrant: %v", err)
 	}
 	// The same epoch again, with fresh material: an update, not a second row.
 	grant.BoxedKey = "epoch-0-again"
-	if err := registry.UpsertKeyGrant(ctx, grant); err != nil {
+	if err := registry.UpsertKeyGrant(ctx, "m-1", grant); err != nil {
 		t.Fatalf("UpsertKeyGrant (same epoch): %v", err)
 	}
 	// A rotation: a new row beside the old one.
 	rotated := grant
 	rotated.KeyID = pointer(7)
 	rotated.BoxedKey = "epoch-7"
-	if err := registry.UpsertKeyGrant(ctx, rotated); err != nil {
+	if err := registry.UpsertKeyGrant(ctx, "m-1", rotated); err != nil {
 		t.Fatalf("UpsertKeyGrant (rotated): %v", err)
 	}
 
@@ -247,10 +248,10 @@ func TestPostgresUpsertKeyGrantStoresAnAbsentSessionAsEmpty(t *testing.T) {
 		Scope: "machine", MachineID: "m-1", GranteeUserID: "u-owner",
 		BoxedKey: "k", Nonce: "n", SenderPubKey: "pk",
 	}
-	if err := registry.UpsertKeyGrant(ctx, grant); err != nil {
+	if err := registry.UpsertKeyGrant(ctx, "m-1", grant); err != nil {
 		t.Fatalf("UpsertKeyGrant: %v", err)
 	}
-	if err := registry.UpsertKeyGrant(ctx, grant); err != nil {
+	if err := registry.UpsertKeyGrant(ctx, "m-1", grant); err != nil {
 		t.Fatalf("UpsertKeyGrant (repeat): %v", err)
 	}
 
@@ -262,5 +263,55 @@ func TestPostgresUpsertKeyGrantStoresAnAbsentSessionAsEmpty(t *testing.T) {
 	}
 	if count != 1 {
 		t.Errorf("a repeated machine-scoped grant produced %d rows, want 1", count)
+	}
+}
+
+// **The containment test.** `POST /machines/:id/key-grants` checks `grant.machineId === :id` at
+// `app.ts:1744` and `upsertKeyGrant` (`store-prisma.ts:1152`) validates nothing -- the third of the
+// three store methods the authorization matrix §B.3 "Twelfth" names as looking complete while the
+// only guard lives in a handler.
+//
+// It is a real capability, not a theoretical one: the payload names its own subject, so without the
+// check any enrolled machine could write rows into another machine's `KeyGrant` and have the relay
+// emit a `key.grant` naming that machine. The victim's `GET /machines/:id/key-grants` would then
+// serve the attacker's row. The uplink handler makes the check too; this proves the store makes it
+// as well, so a handler rewrite cannot lose it.
+func TestPostgresUpsertKeyGrantRefusesAGrantNamingAnotherMachine(t *testing.T) {
+	dsn := dbtest.FreshDatabase(t, "key_grants_containment")
+	dbtest.CreateIdentityTables(t, dsn)
+	dbtest.CreateRecoveryTables(t, dsn)
+	dbtest.CreateRelayTables(t, dsn)
+	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
+	dbtest.SeedMachine(t, dsn, "m-1", "pk-m-1", "mine", "u-owner", "")
+	dbtest.SeedMachine(t, dsn, "m-2", "pk-m-2", "theirs", "u-owner", "")
+
+	ctx := relayTestContext(t)
+	database, err := db.Open(ctx, db.Config{URL: dsn, Schema: "api"})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	_, registry := NewPostgresStores(database)
+
+	victimsGrant := KeyGrant{
+		Scope: "machine", MachineID: "m-2", GranteeUserID: "u-owner",
+		BoxedKey: "k", Nonce: "n", SenderPubKey: "pk",
+	}
+	if err := registry.UpsertKeyGrant(ctx, "m-1", victimsGrant); !errors.Is(err, ErrScopeMismatch) {
+		t.Fatalf("error is %v, want ErrScopeMismatch", err)
+	}
+	var count int
+	if err := database.Reader.QueryRowContext(ctx,
+		`SELECT count(*) FROM public."KeyGrant" WHERE "machineId" = 'm-2'`).Scan(&count); err != nil {
+		t.Fatalf("counting the grants: %v", err)
+	}
+	if count != 0 {
+		t.Errorf("%d grants were written into another machine's key list", count)
+	}
+
+	// The same grant from its own machine lands, so the refusal above is containment rather than
+	// an unconditional failure.
+	if err := registry.UpsertKeyGrant(ctx, "m-2", victimsGrant); err != nil {
+		t.Fatalf("UpsertKeyGrant from the owning machine: %v", err)
 	}
 }

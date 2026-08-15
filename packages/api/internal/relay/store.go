@@ -12,6 +12,15 @@ import (
 // same log line.
 var ErrNotFound = errors.New("relay: not found")
 
+// ErrScopeMismatch reports that two ids in one call name rows that do not belong together -- a key
+// grant whose `machineId` is not the machine the caller may write for.
+//
+// Distinct from ErrNotFound because the two are different verdicts about different things: "there
+// is no such row" is an answer about the database, and this is an answer about the caller. It is
+// the same sentinel org.ErrScopeMismatch is in the other half of the port, for the same class of
+// check (authorization matrix §B.3 "Twelfth").
+var ErrScopeMismatch = errors.New("relay: those ids do not name the same machine")
+
 // Machine is the subset of `public."Machine"` this relay reads.
 //
 // Five columns, not the row. `name` and `lastSeenAt` joined the original three when the registry
@@ -156,8 +165,21 @@ type RegistryStore interface {
 	// chunks rests on: `listKeyGrants` hands back every epoch, and a store that overwrote would
 	// leave them holding only the newest key and unable to open anything written before it.
 	//
-	// The caller has already checked that the grant's `machineId` is the uplink's own. Nothing here
-	// re-checks it, and nothing here checks the *grantee*: a machine boxing its own scope key for
-	// whoever it likes is the machine's prerogative, and it is what the TypeScript relay does.
-	UpsertKeyGrant(ctx context.Context, grant KeyGrant) error
+	// # `machineID` is the containment, and it is a parameter for that reason
+	//
+	// `machineID` is the machine the *caller* is entitled to write for -- the uplink's own id, or
+	// the `:id` of `POST /machines/:id/key-grants`. The grant carries a `machineId` of its own,
+	// chosen by whoever sent it, and the implementation refuses ErrScopeMismatch when the two
+	// disagree.
+	//
+	// The authorization matrix §B.3 "Twelfth" names this as one of three store methods whose only
+	// guard lives in a handler: `upsertKeyGrant` (`store-prisma.ts:1152`) validates nothing, and
+	// `app.ts:1744` compares the two ids. That is a real capability rather than a theoretical one,
+	// because the payload names its own subject: without the check, any enrolled machine can write
+	// rows into another machine's `KeyGrant` and have the relay emit a `key.grant` naming that
+	// machine, which the victim's own `GET /machines/:id/key-grants` then serves.
+	//
+	// Nothing here checks the *grantee*: a machine boxing its own scope key for whoever it likes is
+	// the machine's prerogative, and it is what the TypeScript relay does.
+	UpsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) error
 }
