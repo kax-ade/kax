@@ -1,37 +1,21 @@
-import type { EventEmitter } from "node:events";
-import { MAX_RELAY_SOCKET_MESSAGE_BYTES, RelayFrame, RoomRequest, SignalMessage, UplinkMessage, type MachineFencedEvent, type RegistryEvent, type RegistrySession, type RelayViewerLeft, type SessionForkEvent, type SessionRotateKeyEvent } from "@cadre/protocol";
-import { type Server, type ServerOptions } from "socket.io";
-import { toMachineInfo, type MachineAdvertisements } from "./advertisements.js";
-import { type RelayAuth } from "./auth.js";
-import { canRead, effectiveRole } from "./effective-role.js";
-import type { PresenceTracker } from "./presence.js";
-import {
-  machineRooms,
-  machineRoomsUnknown,
-  readVisibility,
-  resyncVisibilityRooms,
-  userPresenceRooms,
-  userRoom,
-  visibilityRooms,
-  type Visibility,
-} from "./registry-rooms.js";
-import { type RelayStore } from "./store.js";
+/**
+ * The socket.io ingress.
+ *
+ * Framing, connection lifecycle and delivery — nothing else. Every authorization decision, room
+ * membership rule, registry address and presence transition lives in `live-core.ts`, which knows
+ * nothing about socket.io; see `live-hub.ts` for why the seam exists and how it is enforced.
+ *
+ * This file is what a Go relay eventually deletes. `live-core.ts` is what it reimplements.
+ */
+import { MAX_RELAY_SOCKET_MESSAGE_BYTES } from "@cadre/protocol";
+import { type RemoteSocket, type Server, type ServerOptions, type Socket } from "socket.io";
+import type { Principal } from "./auth.js";
+import { disconnectPrincipalIn, type LiveDeps } from "./live-core.js";
+import { CompositeHub, type LiveConnection, type LiveIngress } from "./live-hub.js";
+import { createLiveRuntime, type LiveRuntime } from "./live-runtime.js";
+import type { Visibility } from "./registry-rooms.js";
 
-export type LiveDeps = {
-  store: RelayStore;
-  auth: RelayAuth;
-  online: Set<string>;
-  /** machineId -> what its uplink advertised: vendors, and the `(vendor, mode)` pairs when it says. */
-  advertisements: MachineAdvertisements;
-  presence: PresenceTracker;
-  /** 3R/T5: REST share creations and session.fork requests arrive here; forwarded to the target machine's uplink room. */
-  shareEvents?: EventEmitter;
-  /** U6: REST org mutations arrive here; forwarded to affected user rooms. */
-  orgEvents?: EventEmitter;
-  touchIntervalMs?: number;
-  /** F1: operator-visible warning sink for fenced uplinks. */
-  log?: (line: string) => void;
-};
+export type { LiveDeps } from "./live-core.js";
 
 /**
  * The options every relay socket.io server is constructed with (§7.13).
@@ -42,46 +26,62 @@ export type LiveDeps = {
  * exactly how `maxHttpBufferSize` came to be unset here in the first place — nothing failed when
  * nobody chose it.
  *
- * See {@link MAX_RELAY_SOCKET_MESSAGE_BYTES} for why the ceiling is the number it is.
+ * See {@link MAX_RELAY_SOCKET_MESSAGE_BYTES} for why the ceiling is the number it is. The raw
+ * WebSocket ingress applies the same number through `ws`'s `maxPayload`; see `live-ws.ts`.
  */
 export const RELAY_SOCKET_OPTIONS: Partial<ServerOptions> = {
   transports: ["websocket", "polling"],
   maxHttpBufferSize: MAX_RELAY_SOCKET_MESSAGE_BYTES,
 };
 
-const sessionBelongsToMachine = (session: RegistrySession, machineId: string): boolean =>
-  session.machineId === machineId;
+type AnySocket = Socket | RemoteSocket<Record<string, unknown>, unknown>;
 
 /**
- * Drop the live sockets of one principal whose token no longer clears the floor, after telling
- * them why (§4.3).
+ * Wrap a socket.io socket as a {@link LiveConnection}.
  *
- * §4.3 asks for more than refusing future tokens: "the relay ... rejects any token whose `aze`
- * is below it, **disconnecting live sockets for that principal**". Without this half, a client
- * that is already connected keeps its access until it happens to reconnect — and §2.4 measured
- * that the relay never revalidates a live socket, so "happens to reconnect" can mean never.
- * That is exactly the hole that made the earlier `role.changed` pub/sub design theatre.
+ * `connected` is hard-coded true for a `RemoteSocket`, which has no such property: a remote socket
+ * is only ever produced by `fetchSockets()`, i.e. it was in the room at the moment of the query, and
+ * the one place the core reads `connected` is on the connection it is *handling* — always local.
+ */
+const asConnection = (socket: AnySocket): LiveConnection => ({
+  id: socket.id,
+  get principal(): Principal | undefined {
+    return (socket.data as { principal?: Principal } | undefined)?.principal;
+  },
+  get rooms(): ReadonlySet<string> {
+    return socket.rooms;
+  },
+  get connected(): boolean {
+    return "connected" in socket ? socket.connected : true;
+  },
+  join: (room) => socket.join(room),
+  leave: (room) => socket.leave(room),
+  // socket.io types `emit` against a declared event map; this relay declares none, so the
+  // parameter types collapse to `never`. The cast says "any event name, one argument", which is
+  // exactly the shape every emit on this seam has had since `live.ts` was written.
+  send: (event, payload) => {
+    (socket.emit as (event: string, payload: unknown) => void)(event, payload);
+  },
+  close: () => socket.disconnect(true),
+});
+
+/** socket.io's half of the hub: its own rooms, plus whatever the Redis adapter reaches. */
+const socketIoIngress = (io: Server): LiveIngress => ({
+  emit: (rooms, event, payload) => {
+    // Never `io.to([])`: an empty address must reach nobody, and the core relies on that
+    // (`machineRoomsUnknown` returns `[]` precisely to use it).
+    if (rooms.length === 0) return;
+    io.to([...rooms]).emit(event, payload);
+  },
+  connectionsIn: async (room) => (await io.in(room).fetchSockets()).map(asConnection),
+});
+
+/**
+ * §4.3's second half for a socket.io-only relay.
  *
- * **The predicate is `checkToken`'s, not "everything in the room".** A raised floor is learned
- * from a poll, so a client can legitimately reconnect with a *new* token at the new epoch in
- * the window between `cadre-api` committing the bump and this relay reading it; dropping the
- * whole room would kick a connection that is entitled to be there. So each socket is judged by
- * the epoch it authenticated with, exactly as `auth.ts` judges a token: no `aze` fails once a
- * floor exists, a floor that is not a safe integer fails everything, and `aze < floor` fails.
- *
- * The close itself follows `fenceOtherUplinks`, deliberately rather than by coincidence: emit
- * the terminal reason, then defer the close by one tick so the packet reaches the wire before
- * the transport closes under it. A second pattern for the same problem would be a second thing
- * to get wrong.
- *
- * Rooms rather than a socket registry, because the rooms already exist and are already the
- * relay's authorization scope: a user principal joins `user:<id>` on connect, and a machine
- * principal joins `uplink:<id>`. With the Redis adapter attached, `fetchSockets` and
- * `disconnect` both reach other nodes, so one node's consumer can drop a socket held by
- * another — but that is a bonus, not the mechanism: every node applies every event to its own
- * floor, so each drops the sockets it holds.
- *
- * Returns how many sockets were dropped.
+ * Kept for callers that hold an `io` and no runtime. On a dual-stack relay prefer
+ * {@link LiveRuntime.disconnectPrincipal}, which reaches the raw-WebSocket ingress too — this one
+ * cannot see it, so a revoked principal would keep any raw connection it held.
  */
 export const disconnectPrincipal = async (
   io: Server,
@@ -89,552 +89,68 @@ export const disconnectPrincipal = async (
   floor: number,
   event: unknown,
 ): Promise<number> => {
-  const room = principal.kind === "machine" ? `uplink:${principal.id}` : `user:${principal.id}`;
-  const sockets = await io.in(room).fetchSockets();
-  const doomed = sockets.filter((socket) => {
-    if (!Number.isSafeInteger(floor)) return true;
-    const aze = (socket.data as { principal?: { aze?: unknown } } | undefined)?.principal?.aze;
-    return !Number.isSafeInteger(aze) || (aze as number) < floor;
-  });
-  if (doomed.length === 0) return 0;
-  for (const socket of doomed) socket.emit("revoked", event);
-  setTimeout(() => {
-    // Guarded because this runs outside any promise chain: a throw here would reach the process
-    // as an uncaught exception, and a socket that cannot be closed is not worth a relay that
-    // cannot serve. The consumer keeps the principal queued and retries on its next poll.
-    try {
-      for (const socket of doomed) socket.disconnect(true);
-    } catch {
-      // observed by the retry, not here
-    }
-  }, 0);
-  return doomed.length;
+  const hub = new CompositeHub();
+  hub.register(socketIoIngress(io));
+  return await disconnectPrincipalIn(hub, principal, floor, event);
 };
 
-export const attachLive = (io: Server, deps: LiveDeps): void => {
-  const connections = new Map<string, number>();
-  const touchIntervalMs = deps.touchIntervalMs ?? 30_000;
-
-  /**
-   * The single choke point for every registry event, now with an address.
-   *
-   * It used to be `io.to("clients").emit(...)` — one room every user socket joined unconditionally.
-   * The room list comes from {@link machineRooms} / {@link userPresenceRooms}, which decompose
-   * `effectiveRole`'s machine-scope layers rather than restating them; see `registry-rooms.ts`.
-   *
-   * An empty list emits nothing at all. That is the fail-closed direction: an event whose subject
-   * has no derivable audience is dropped rather than widened.
-   */
-  const broadcast = (rooms: readonly string[], event: RegistryEvent): void => {
-    if (rooms.length === 0) return;
-    io.to([...rooms]).emit("registry", event);
-  };
-
-  /**
-   * Address an event by machine id when the machine row is not already in hand.
-   *
-   * One primary-key read per session event. Deliberately uncached: a cache keyed by machine id would
-   * have to be invalidated by `setMachineWorkspace`, and a stale entry there is a delivery to a
-   * workspace that no longer owns the machine — a privacy bug traded for a lookup that Postgres
-   * answers from an index.
-   */
-  const broadcastForMachine = async (machineId: string, event: RegistryEvent): Promise<void> => {
-    const machine = await deps.store.findMachine(machineId);
-    broadcast(machine === null ? machineRoomsUnknown(machineId) : machineRooms(machine), event);
-  };
-
-  /**
-   * Re-derive one user's visibility rooms on every socket they hold, anywhere in the fleet.
-   *
-   * ## Why membership changes are applied, not deferred
-   *
-   * A user added to a workspace mid-connection is not in its room, and a user *removed* from one is
-   * still in it. Accepting that until reconnect would mean revocation does not take effect on a
-   * live socket — precisely the hole §4.3 closed for tokens, where "happens to reconnect" was
-   * measured to mean "never". So the relay applies it.
-   *
-   * ## Why this hook and not the lifecycle outbox
-   *
-   * `lifecycle-outbox.ts` consumes `cadre-api`'s stream, which carries `authorization.epoch.bumped`
-   * and tombstones — not workspace membership — and `packages/api` is not this change's to extend.
-   * The relay already has the notification it needs: every route that mutates membership emits an
-   * `org` event naming the affected users, and this file already forwards those to `user:<id>`. The
-   * rooms are re-derived from the same signal, so there is one membership-change path, not two.
-   *
-   * ## Why `fetchSockets`, not a socket registry
-   *
-   * With the Redis adapter attached, `fetchSockets` and the returned `RemoteSocket`'s `join`/`leave`
-   * reach sockets held by other nodes, so the one node that served the REST call fixes the whole
-   * fleet. That is the same mechanism `disconnectPrincipal` relies on, for the same reason.
-   */
-  const resyncVisibility = async (userId: string): Promise<void> => {
-    const sockets = await io.in(userRoom(userId)).fetchSockets();
-    if (sockets.length === 0) return; // nobody connected: nothing to fix, and no query to waste
-    const desired = visibilityRooms(await readVisibility(deps.store, userId));
-    await Promise.all(sockets.map((socket) => resyncVisibilityRooms(socket, desired)));
-  };
-
-  const emitPresence = async (sessionId: string, machineId: string): Promise<void> => {
-    const viewers = await deps.presence.listViewers(sessionId);
-    io.to(`session:${sessionId}`).to(`uplink:${machineId}`).emit("presence", { type: "presence", sessionId, viewers });
-  };
-
-  /**
-   * Tell the owning machine that a relay viewer is gone.
-   *
-   * The merged presence list this relay computes is not enough. The daemon keeps its *own* 3a viewer
-   * registry, into which a relay attach inserts a connection keyed `relay:<machineId>:<userId>`, and
-   * nothing local ever retires it — `manager.onDisconnect` fires for local WebSocket clients only.
-   * So the relay is the only party that can close that entry, and until it does the daemon believes
-   * someone is still watching, which is the condition it uses to decide *not* to escalate an
-   * unanswered permission prompt out of band.
-   */
-  const notifyViewerLeft = (machineId: string, sessionId: string, userId: string): void => {
-    const event: RelayViewerLeft = { type: "relay.viewer.left", machineId, sessionId, userId };
-    io.to(`uplink:${machineId}`).emit("viewer.left", event);
-  };
-
-  /**
-   * Retire a relay viewer's presence entry, and tell the machine **only when their last socket for
-   * this session has gone**.
-   *
-   * The distinction is the whole point. Relay presence counts per socket, but the daemon knows this
-   * viewer by one connection id per *user* (`relay:<machineId>:<userId>`), so a per-socket departure
-   * would retire the daemon's attachment — and release the turn it was holding — while another tab of
-   * the same person is still watching. `removeRelayViewer` returns the merged list, and a surviving
-   * `verified` entry for this user is exactly the evidence that another socket remains.
-   */
-  const retireRelayViewer = async (sessionId: string, userId: string, machineId: string | undefined): Promise<void> => {
-    const viewers = await deps.presence.removeRelayViewer(sessionId, userId);
-    if (machineId === undefined) return;
-    const stillWatching = viewers.some((viewer) => viewer.userId === userId && viewer.verified === true);
-    if (!stillWatching) notifyViewerLeft(machineId, sessionId, userId);
-    await emitPresence(sessionId, machineId);
-  };
-
-  const upsertSession = async (machineId: string, session: RegistrySession): Promise<void> => {
-    if (!sessionBelongsToMachine(session, machineId)) return;
-    await deps.store.upsertSession(session);
-    // A session is visible to exactly whoever its machine is visible to: the relay has no
-    // session-layer grant (see `effectiveRole`'s layer 1 note), so there is nothing narrower to say.
-    await broadcastForMachine(machineId, { type: "registry.session.upsert", session });
-  };
-
-  /**
-   * F1: hand the terminal `identity-fenced` reason to every *other* uplink for this
-   * machine id and close them. Emitted before the close so the daemon can log it and
-   * stop retrying; the close is deferred one tick so the packet reaches the wire first.
-   * Returns how many live uplinks were fenced — a non-zero count is the duplicate-identity
-   * signature, since a plain daemon restart has no second live uplink.
-   */
-  const fenceOtherUplinks = async (machineId: string, keepSocketId: string, event: MachineFencedEvent): Promise<number> => {
-    const others = (await io.in(`uplink:${machineId}`).fetchSockets()).filter((sock) => sock.id !== keepSocketId);
-    if (others.length === 0) return 0;
-    for (const other of others) other.emit("fenced", event);
-    setTimeout(() => {
-      for (const other of others) other.disconnect(true);
-    }, 0);
-    return others.length;
-  };
-
-  const removeSession = async (machineId: string, sessionId: string): Promise<void> => {
-    const sessions = await deps.store.listSessions(machineId);
-    const session = sessions.find((candidate) => candidate.sessionId === sessionId);
-    if (!session || !sessionBelongsToMachine(session, machineId)) return;
-    // The audience is resolved *before* the delete, deliberately. `registry.session.removed` carries
-    // only a session id, so its address comes from the machine — and if that lookup were to fail
-    // after the row was gone, the removal would be unannounced with nothing left to retry from. The
-    // machine is the one this uplink is authenticated as, which `sessionBelongsToMachine` has just
-    // confirmed owned the session.
-    const machine = await deps.store.findMachine(machineId);
-    await deps.store.removeSession(sessionId);
-    broadcast(machine === null ? machineRoomsUnknown(machineId) : machineRooms(machine), {
-      type: "registry.session.removed",
-      sessionId,
-    });
-  };
+/** Register socket.io as an ingress of an existing runtime. */
+export const attachSocketIoIngress = (io: Server, runtime: LiveRuntime): void => {
+  const { core } = runtime;
+  runtime.hub.register(socketIoIngress(io));
 
   io.use((socket, next) => {
     void (async () => {
       const token = typeof socket.handshake.auth.token === "string" ? socket.handshake.auth.token : null;
-      const principal = token ? await deps.auth.checkToken(token) : null;
-      if (!principal) {
+      const handshake = await core.authenticate(token);
+      if (!handshake) {
         next(new Error("unauthorized"));
         return;
       }
-      socket.data.principal = principal;
-      // Visibility is read *here*, in the handshake, not in the `connection` handler — so the rooms
-      // can be joined synchronously below. Two store reads deep in `connection` would leave a window
-      // between "client is connected" and "client is in its rooms" in which a registry event is lost
-      // for good: the client's `GET /machines` snapshot has already been taken, and the event that
-      // would have updated it was addressed to a room nobody had joined yet.
-      //
-      // A failure here refuses the connection, because the existing catch below treats every
-      // handshake failure alike. That is the right end of the trade: the client's reconnect loop
-      // recovers, whereas admitting a socket with empty visibility would produce a permanently
-      // registry-blind connection that looks exactly like an idle deployment.
-      if (principal.kind === "user") {
-        socket.data.visibility = await readVisibility(deps.store, principal.id);
-      }
+      socket.data.principal = handshake.principal;
+      // Kept on `socket.data` rather than in a side table: the Redis adapter serializes `data` with
+      // the socket, so `disconnectPrincipal` on another node can still read the epoch this
+      // connection authenticated with.
+      if (handshake.visibility !== undefined) socket.data.visibility = handshake.visibility;
       next();
     })().catch(() => next(new Error("unauthorized")));
   });
 
-  // attachLive must be called at most once per emitter (no teardown; a second attach would double-forward).
-  deps.shareEvents?.on("share", (share: { machineId: string; userId?: string }) => {
-    try {
-      io.to(`uplink:${share.machineId}`).emit("share", share);
-      // ...and re-derive the grantee's visibility, so their live sockets hear about that machine
-      // from now on.
-      //
-      // A full resync rather than a bare `join(share:<machineId>)`, for two reasons. This emitter
-      // carries two different things — `POST /machines/:id/shares` reports a real `Share`, while
-      // workspace member add/patch fans one `MachineShareInfo` out per machine in the workspace
-      // purely to tell the *daemon* a role, with no `Share` row behind it — and a blind join would
-      // put a user in a room their entitlement does not come from. And a resync is subtractive, so
-      // when a revocation route is added (there is none today: no `DELETE /machines/:id/shares`, no
-      // store method for it) emitting the same event will *remove* the room rather than needing a
-      // second mechanism that someone has to remember to write.
-      if (share.userId !== undefined) void resyncVisibility(share.userId).catch(() => undefined);
-    } catch {
-      // never throw into the emitting REST route
-    }
-  });
-
-  deps.shareEvents?.on("session.fork", ({ machineId, event }: { machineId: string; event: SessionForkEvent }) => {
-    try {
-      io.to(`uplink:${machineId}`).emit("session.fork", event);
-    } catch {
-      // never throw into the emitting REST route
-    }
-  });
-
-  deps.shareEvents?.on("session.rotate-key", ({ machineId, event }: { machineId: string; event: SessionRotateKeyEvent }) => {
-    try {
-      io.to(`uplink:${machineId}`).emit("session.rotate-key", event);
-    } catch {
-      // never throw into the emitting REST route
-    }
-  });
-
-  deps.orgEvents?.on("org", ({ event, userIds }: { event: unknown; userIds: string[] }) => {
-    try {
-      for (const userId of userIds) {
-        io.to(userRoom(userId)).emit("org", event);
-      }
-      // The membership-change hook. Only the three changes that can move a user in or out of a
-      // workspace re-derive rooms; `project.*` and `checkout.*` fire inside a workspace whose
-      // membership is unchanged, and resyncing on those would spend two store reads per event to
-      // compute the set the socket already has.
-      const change = (event as { change?: unknown } | null)?.change;
-      if (change === "member.changed" || change === "workspace.created" || change === "workspace.removed") {
-        for (const userId of userIds) void resyncVisibility(userId).catch(() => undefined);
-      }
-    } catch {
-      // never throw into the emitting REST route
-    }
-  });
-
   io.on("connection", (socket) => {
-    const principal = socket.data.principal;
+    const principal = socket.data.principal as Principal | undefined;
     if (!principal) {
       socket.disconnect(true);
       return;
     }
+    const visibility = socket.data.visibility as Visibility | undefined;
+    const handlers = core.connect(asConnection(socket), {
+      principal,
+      ...(visibility === undefined ? {} : { visibility }),
+    });
 
-    if (principal.kind === "user") {
-      void socket.join(userRoom(principal.id));
-      // Derived in the handshake middleware, joined synchronously here: from this line on, this
-      // socket is in exactly the rooms its workspace memberships and explicit shares entitle it to,
-      // and it is in no room that grants sight of anything else.
-      const visibility = (socket.data.visibility ?? { workspaceIds: [], sharedMachineIds: [] }) as Visibility;
-      for (const room of visibilityRooms(visibility)) void socket.join(room);
-      // Then immediately re-derive, because the handshake read happened *before* this socket was in
-      // `user:<id>` — and `resyncVisibility` finds sockets through that room. A membership mutation
-      // committing in the gap would resync a set this socket was not yet part of, and the stale
-      // rooms joined a moment later would never be repaired for the life of the connection. This
-      // call runs strictly after the join, so it either finds nothing to change or fixes exactly
-      // that. Not awaited: it must not delay the connection, and every event it could affect is
-      // addressed later than it.
-      void resyncVisibility(principal.id).catch(() => undefined);
-
-      const joinedSessions = new Set<string>();
-      const sessionMachines = new Map<string, string>();
-      let displayName = principal.id;
-      const ready = (async () => {
-        const user = await deps.store.findUserById(principal.id);
-        displayName = user?.displayName ?? principal.id;
-        if (await deps.presence.addOnline(principal.id)) {
-          broadcast(userPresenceRooms(principal.id, visibility.workspaceIds), {
-            type: "registry.user.online",
-            userId: principal.id,
-          });
-        }
-      })().catch(() => undefined);
-
-      const touchTimer = setInterval(() => {
-        void deps.presence.touch([...joinedSessions], principal.id).catch(() => undefined);
-      }, touchIntervalMs);
-
+    const { onRoom } = handlers;
+    if (onRoom) {
       socket.on("room", (raw: unknown, ack?: (result: { ok: boolean }) => void) => {
-        void (async () => {
-          const parsed = RoomRequest.safeParse(raw);
-          if (!parsed.success) return ack?.({ ok: false });
-          const request = parsed.data;
-          if (request.type === "session.leave") {
-            void socket.leave(`session:${request.sessionId}`);
-            if (joinedSessions.delete(request.sessionId)) {
-              await retireRelayViewer(request.sessionId, principal.id, sessionMachines.get(request.sessionId));
-            }
-            return ack?.({ ok: true });
-          }
-          const machineId =
-            request.type === "machine.join"
-              ? request.machineId
-              : (await deps.store.findSession(request.sessionId))?.machineId;
-          const machine = machineId ? await deps.store.findMachine(machineId) : null;
-          const role = await effectiveRole(deps.store, principal.id, {
-            machineId: machine?.id,
-            sessionId: request.type === "session.join" ? request.sessionId : undefined,
-          });
-          if (!machine || !canRead(role)) return ack?.({ ok: false }); // uniform deny
-          void socket.join(request.type === "machine.join" ? `machine:${machine.id}` : `session:${request.sessionId}`);
-          if (request.type === "session.join") {
-            await ready;
-            // The authorization lookups above are all awaits, so this socket may have disconnected
-            // while they ran — and the disconnect handler has already walked `joinedSessions`, which
-            // did not yet contain this one. Registering a viewer now would create one nothing will
-            // ever clean up: the ghost this whole path exists to prevent.
-            if (!socket.connected) return ack?.({ ok: false });
-            sessionMachines.set(request.sessionId, machine.id);
-            // Idempotent per (socket, session). `addRelayViewer` counts, and a disconnect decrements
-            // once per entry in `joinedSessions` — a Set — so a retried join (an attach retry loop is
-            // the ordinary case) inflated the count past what any departure could ever undo. The
-            // Redis TTL eventually healed it; the in-memory tracker ghosted the viewer forever.
-            if (!joinedSessions.has(request.sessionId)) {
-              joinedSessions.add(request.sessionId);
-              await deps.presence.addRelayViewer(request.sessionId, { userId: principal.id, name: displayName });
-            }
-            // Emitted either way: a retried join still wants to be told who is watching.
-            await emitPresence(request.sessionId, machine.id);
-          }
-          return ack?.({ ok: true });
-        })().catch(() => ack?.({ ok: false }));
+        void onRoom(raw).then((result) => ack?.(result));
       });
-
-      socket.on("frame", (raw: unknown) => {
-        const parsed = RelayFrame.safeParse(raw);
-        if (!parsed.success) return;
-        const frame = parsed.data;
-        const membership = frame.scope === "machine" ? `machine:${frame.machineId}` : `session:${frame.sessionId}`;
-        if (!socket.rooms.has(membership)) return; // not authorized for this scope -> drop
-        // senderUserId is relay-verified (always overwritten); targetUserId is daemon-only — strip it.
-        io.to(`uplink:${frame.machineId}`).emit("frame", { ...frame, senderUserId: principal.id, targetUserId: undefined });
-      });
-
-      socket.on("signal", (raw: unknown) => {
-        const parsed = SignalMessage.safeParse(raw);
-        if (!parsed.success) return;
-        const sig = parsed.data;
-        if (!socket.rooms.has(`machine:${sig.machineId}`)) return; // same auth as a machine-scoped frame
-        io.to(`uplink:${sig.machineId}`).emit("signal", { ...sig, senderUserId: principal.id, targetUserId: undefined });
-      });
-
-      socket.on("disconnect", () => {
-        clearInterval(touchTimer);
-        void (async () => {
-          for (const sessionId of joinedSessions) {
-            await retireRelayViewer(sessionId, principal.id, sessionMachines.get(sessionId));
-          }
-          if (await deps.presence.removeOnline(principal.id)) {
-            // Re-read rather than reuse the connect-time list. `resyncVisibility` can only update
-            // *rooms* on a socket held by another node, not this closure, and `socket.rooms` is
-            // already cleared by the time a `disconnect` handler runs — so the workspace set
-            // captured at connect is the one thing here that could be stale. It costs two indexed
-            // reads, once per user going fully offline.
-            //
-            // The connect-time set is the fallback rather than the read's failure being fatal:
-            // `removeOnline` has already committed the transition, so a rejected read would
-            // otherwise turn a stale audience into no announcement at all.
-            const { workspaceIds } = await readVisibility(deps.store, principal.id)
-              .catch(() => ({ workspaceIds: visibility.workspaceIds }));
-            broadcast(userPresenceRooms(principal.id, workspaceIds), {
-              type: "registry.user.offline",
-              userId: principal.id,
-            });
-          }
-        })().catch(() => undefined);
-      });
-      return;
     }
-
-    const machineId = principal.id;
-    const currentConnections = connections.get(machineId) ?? 0;
-    connections.set(machineId, currentConnections + 1);
-
-    const touched = deps.store.touchMachine(machineId, Date.now());
-    if (currentConnections === 0) {
-      deps.online.add(machineId);
-      void touched
-        .then(() => deps.store.listMachines())
-        .then((machines) => {
-          const machine = machines.find((candidate) => candidate.id === machineId);
-          if (!machine) return;
-          broadcast(machineRooms(machine), {
-            type: "registry.machine.online",
-            machine: toMachineInfo(machine, deps.advertisements, true),
-          });
-        })
-        .catch(() => undefined);
-    } else {
-      void touched.catch(() => undefined);
-    }
-
-    void socket.join(`uplink:${machineId}`);
-
-    const localPresenceSessions = new Set<string>();
-    const machineTouchTimer = setInterval(() => {
-      void deps.presence.touch([...localPresenceSessions], null).catch(() => undefined);
-    }, touchIntervalMs);
-
-    socket.on("frame", (raw: unknown) => {
-      const parsed = RelayFrame.safeParse(raw);
-      if (!parsed.success || parsed.data.machineId !== machineId) return;
-      const frame = parsed.data;
-      if (frame.targetUserId) {
-        io.to(`user:${frame.targetUserId}`).emit("frame", frame);
-        return;
-      }
-      const room = frame.scope === "machine" ? `machine:${machineId}` : `session:${frame.sessionId}`;
-      io.to(room).emit("frame", frame);
-    });
-
-    socket.on("signal", (raw: unknown) => {
-      const parsed = SignalMessage.safeParse(raw);
-      if (!parsed.success || parsed.data.machineId !== machineId) return;
-      const sig = parsed.data;
-      if (!sig.targetUserId) return; // machine signaling always replies to a specific offerer
-      io.to(`user:${sig.targetUserId}`).emit("signal", sig);
-    });
-
-    socket.on("uplink", (message: unknown) => {
-      void (async () => {
-        const parsed = UplinkMessage.safeParse(message);
-        if (!parsed.success) return;
-
-        switch (parsed.data.type) {
-          case "uplink.hello": {
-            // F1: the lease claim. This socket authenticated with the machine keypair
-            // (`principal.kind === "machine"`), which is why raising the high-water mark is
-            // only ever allowed here and never from an archive HTTP request.
-            const { fenceEpoch, writerId } = parsed.data;
-            if (fenceEpoch !== undefined && writerId !== undefined) {
-              const now = Date.now();
-              const warn = deps.log ?? ((line: string) => console.warn(line));
-              const claim = await deps.store.claimMachineFence({ machineId, fenceEpoch, writerId, now });
-              if (claim !== null && claim.outcome === "fenced") {
-                // A newer writer holds this identity. Drop the hello whole - a superseded
-                // writer must not repopulate the registry either - and close this uplink
-                // with the terminal reason.
-                const event: MachineFencedEvent = {
-                  type: "machine.fenced", machineId, reason: "identity-fenced", fenceEpoch: claim.fence.fenceEpoch,
-                };
-                socket.emit("fenced", event);
-                warn(
-                  `[relay] identity-fenced: closing uplink for machine=${machineId} - it claimed epoch ${fenceEpoch} ` +
-                  `but epoch ${claim.fence.fenceEpoch} holds the lease (conflicts=${claim.fence.conflictCount}). ` +
-                  `This machine's state dir appears to be running on more than one host.`,
-                );
-                setTimeout(() => socket.disconnect(true), 0);
-                return;
-              }
-              if (claim !== null && claim.outcome === "claimed" && claim.supersededWriterId !== undefined) {
-                const event: MachineFencedEvent = {
-                  type: "machine.fenced", machineId, reason: "identity-fenced", fenceEpoch: claim.fence.fenceEpoch,
-                };
-                const fenced = await fenceOtherUplinks(machineId, socket.id, event);
-                if (fenced > 0) {
-                  // Two uplinks live at once under different writer ids: a restart cannot
-                  // produce this, so it is worth recording for the operator.
-                  const updated = await deps.store.recordMachineFenceConflict(machineId, now);
-                  warn(
-                    `[relay] identity-fenced: machine=${machineId} has ${fenced + 1} live uplink(s) under one identity; ` +
-                    `epoch ${fenceEpoch} took the lease and the older writer was disconnected ` +
-                    `(conflicts=${updated?.conflictCount ?? "?"}).`,
-                  );
-                }
-              }
-            }
-            // Both halves of the advertisement, and `adapters` only when the hello carried it.
-            // `UplinkHello.capabilities` defaults to `[]` on parse, so a silent daemon lists no
-            // vendors; `adapters` has no default on purpose, and writing `[]` in its place here would
-            // turn "this daemon predates mode advertisement" into "this daemon can run nothing" for
-            // every client on the far side of the relay.
-            deps.advertisements.set(machineId, {
-              capabilities: parsed.data.capabilities,
-              ...(parsed.data.adapters === undefined ? {} : { adapters: parsed.data.adapters }),
-              // Copied, never interpreted: the relay has no opinion on how a machine spells its
-              // paths, it just has to be the hop that carries the answer to a client that does.
-              ...(parsed.data.pathStyle === undefined ? {} : { pathStyle: parsed.data.pathStyle }),
-            });
-            for (const session of parsed.data.sessions) {
-              await upsertSession(machineId, session);
-            }
-            {
-              const machine = await deps.store.findMachine(machineId);
-              if (machine) {
-                broadcast(machineRooms(machine), {
-                  type: "registry.machine.online",
-                  machine: toMachineInfo(machine, deps.advertisements, true),
-                });
-              }
-            }
-            break;
-          }
-          case "uplink.session.upsert":
-            await upsertSession(machineId, parsed.data.session);
-            break;
-          case "uplink.session.removed":
-            await removeSession(machineId, parsed.data.sessionId);
-            break;
-          case "uplink.key.grant":
-            if (parsed.data.grant.machineId !== machineId) return;
-            await deps.store.upsertKeyGrant(parsed.data.grant);
-            io.to(`user:${parsed.data.grant.granteeUserId}`).emit("key.grant", { type: "key.grant", grant: parsed.data.grant });
-            break;
-          case "uplink.presence": {
-            const session = await deps.store.findSession(parsed.data.sessionId);
-            if (!session || session.machineId !== machineId) return;
-            localPresenceSessions.add(parsed.data.sessionId);
-            await deps.presence.setLocalViewers(
-              parsed.data.sessionId,
-              parsed.data.viewers.map((viewer) => ({ userId: viewer.userId, name: viewer.name })),
-            );
-            await emitPresence(parsed.data.sessionId, machineId);
-            break;
-          }
-        }
-      })().catch(() => undefined);
-    });
-
-    socket.on("disconnect", () => {
-      clearInterval(machineTouchTimer);
-      void deps.store.touchMachine(machineId, Date.now()).catch(() => undefined);
-
-      const remainingConnections = connections.get(machineId);
-      if (remainingConnections === undefined) return;
-      if (remainingConnections > 1) {
-        connections.set(machineId, remainingConnections - 1);
-        return;
-      }
-
-      connections.delete(machineId);
-      deps.online.delete(machineId);
-      for (const sessionId of localPresenceSessions) {
-        void deps.presence.setLocalViewers(sessionId, []).then(() => emitPresence(sessionId, machineId)).catch(() => undefined);
-      }
-      void broadcastForMachine(machineId, { type: "registry.machine.offline", machineId })
-        .catch(() => undefined);
-    });
+    socket.on("frame", handlers.onFrame);
+    socket.on("signal", handlers.onSignal);
+    const { onUplink } = handlers;
+    if (onUplink) socket.on("uplink", onUplink);
+    socket.on("disconnect", handlers.onDisconnect);
   });
+};
+
+/**
+ * Build a live runtime and serve it over socket.io.
+ *
+ * Returns the runtime so a second ingress can be attached to the same rooms and the same state —
+ * `attachRawWebSocketIngress` in `live-ws.ts`. Callers that only want socket.io can keep ignoring
+ * the return value, which is why the signature grew a return type rather than changing.
+ */
+export const attachLive = (io: Server, deps: LiveDeps): LiveRuntime => {
+  const runtime = createLiveRuntime(deps);
+  attachSocketIoIngress(io, runtime);
+  return runtime;
 };
