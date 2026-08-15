@@ -70,6 +70,10 @@ type Config struct {
 	// Recovery does -- a deployment with no database should 404 those paths rather than answer
 	// 500 to each. See accounts.go.
 	Accounts *AccountRoutes
+	// Org mounts the workspace/project/member/checkout/credential surface of spec §3: the 31
+	// routes moving off the TypeScript relay. Nil leaves them unmounted entirely, for the same
+	// reason Recovery and Accounts do. See org.go.
+	Org *OrgRoutes
 	// RateLimit is the per-client bound in front of everything. The **zero value is the relay's
 	// policy**, not "no limiter": a Config literal that never mentions it gets 100 requests a
 	// minute per client address, which is what packages/relay registers today.
@@ -180,6 +184,9 @@ func New(config Config) http.Handler {
 	}
 	if config.Accounts != nil {
 		registerAccounts(mux, config.Accounts)
+	}
+	if config.Org != nil {
+		registerOrg(mux, config.Org)
 	}
 	// Unconditional, and in front of the mux rather than inside a route, which is what makes it
 	// run *before* authentication: `@fastify/rate-limit` is registered on Fastify's `onRequest`

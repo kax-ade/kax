@@ -179,6 +179,66 @@ func (r reader) integer(name string) jsonInt {
 	return value
 }
 
+// optionalStr reads a `z.string().min(minLength).optional()` member.
+//
+// Absent is nil; present-and-valid is a pointer; present-and-anything-else fails the body. The
+// middle case is the one that matters: `{"daemonProjectId":null}` is a schema failure to zod and
+// must not read as "absent", which is what a `*string` struct field would have made it.
+func (r reader) optionalStr(name string, minLength int) *string {
+	value, ok := jsonx.OptionalString(r.members, name, minLength)
+	if !ok {
+		r.fail()
+	}
+	return value
+}
+
+// optionalBool reads a `z.boolean().optional()` member.
+func (r reader) optionalBool(name string) *bool {
+	value, ok := jsonx.OptionalBool(r.members, name)
+	if !ok {
+		r.fail()
+	}
+	return value
+}
+
+// optionalInteger reads a `z.number().int().optional()` member. See jsonInt for what counts as one.
+func (r reader) optionalInteger(name string) *jsonInt {
+	raw, present := r.members[name]
+	if !present {
+		return nil
+	}
+	var value jsonInt
+	if err := json.Unmarshal(raw, &value); err != nil {
+		// Covers an explicit `null` as well: it reaches jsonInt.UnmarshalJSON as the literal
+		// `null` and fails to parse, so `{"maxUses":null}` is refused rather than defaulted.
+		r.fail()
+		return nil
+	}
+	return &value
+}
+
+// nullableStr reads a `z.string().min(1).nullable().optional()` member: the tri-state.
+//
+// Three outcomes, and all three are reachable on `orgRecoveryPublicKey`, which is the only member
+// in this service that has them: **absent** (nil, false) means leave the value alone; **`null`**
+// (nil, true) means clear it; **a string** (&value, false) means set it. Collapsing null onto
+// absent would make the route that turns org recovery off do nothing.
+func (r reader) nullableStr(name string, minLength int) (*string, bool) {
+	raw, present := r.members[name]
+	if !present {
+		return nil, false
+	}
+	if string(raw) == "null" {
+		return nil, true
+	}
+	value, ok := jsonx.StringValue(raw)
+	if !ok || len(value) < minLength {
+		r.fail()
+		return nil, false
+	}
+	return &value, false
+}
+
 // array reads a required `z.array(...)` member; elements stay encoded for object.
 func (r reader) array(name string) []json.RawMessage {
 	elements, ok := jsonx.RequiredArray(r.members, name)
