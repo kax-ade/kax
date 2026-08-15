@@ -46,6 +46,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -179,8 +180,15 @@ func ensureRealSchemaTemplate(adminDSN string) (string, error) {
 			return "", err
 		}
 		if err := assertMigrated(ctx, reusedDSN); err != nil {
-			return "", fmt.Errorf("the cached template database %q is not the relay's schema: %w\n"+
-				"Drop it and re-run: DROP DATABASE %q", name, err, name)
+			// Only advise dropping it when the database was *reached* and found wrong. A
+			// connection failure here is a connection failure -- on Windows, most often
+			// ephemeral-port exhaustion after a long run -- and telling an operator to drop the
+			// template over one would destroy a good cache to fix a network hiccup.
+			if errors.Is(err, errNotMigrated) {
+				return "", fmt.Errorf("the cached template database %q is not the relay's schema: %w\n"+
+					"Drop it and re-run: DROP DATABASE %q", name, err, name)
+			}
+			return "", fmt.Errorf("cannot check the cached template database %q: %w", name, err)
 		}
 		return name, nil
 	}
@@ -301,12 +309,18 @@ func assertMigrated(ctx context.Context, dsn string) error {
 	// purpose -- this is checking that the migrations landed *here* and not somewhere else, not
 	// counting them.
 	if tables < 10 {
-		return fmt.Errorf("prisma reported success but the target database has %d tables in public; "+
-			"it migrated something else. Check that DATABASE_URL reaches this package's database "+
-			"rather than packages/relay/.env's", tables)
+		return fmt.Errorf("%w: the database has %d tables in public. Either prisma reported "+
+			"success about a *different* database -- check that DATABASE_URL reaches this "+
+			"package's database rather than packages/relay/.env's -- or this one was not built "+
+			"by these migrations at all", errNotMigrated, tables)
 	}
 	return nil
 }
+
+// errNotMigrated distinguishes "reached it, and it is not the relay's schema" from "could not
+// reach it". The two want opposite advice, and conflating them told an operator to drop a
+// perfectly good template cache over a transient connection failure.
+var errNotMigrated = errors.New("not the relay's migrated schema")
 
 func databaseExists(ctx context.Context, admin *sql.DB, name string) (bool, error) {
 	var one int
