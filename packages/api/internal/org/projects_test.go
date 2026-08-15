@@ -163,6 +163,7 @@ func TestUpsertAndRemoveProjectMember(t *testing.T) {
 	f := afterTheCutover(t, "pm_upsert")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
+	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u1", "member")
 	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Website")
 
 	f.write(t, func(ctx context.Context, s *Session) error {
@@ -196,6 +197,65 @@ func TestUpsertAndRemoveProjectMember(t *testing.T) {
 	if !errors.Is(err, ErrNotFound) {
 		t.Errorf("removing an absent project member: error is %v, want ErrNotFound", err)
 	}
+}
+
+// **A containment test, and a fourth member of §B.3 "Twelfth" that the matrix does not list**
+// because b2ea0d5 added the guard after it was written: `USER_NOT_IN_WORKSPACE` at `app.ts:1386`
+// is the only thing stopping a project admin granting project read/write to a user who belongs to
+// no workspace at all, and `upsertProjectMember` inserts whatever it is handed.
+//
+// That grant is #102's escalation: the user holds `canRead`/`canWrite` on the project while being
+// invisible in `GET /workspaces/:id/members` and absent from their own `GET /org`. Leaving the
+// guard in the handler is worth little when RemoveWorkspaceMember already carries the other half
+// of the same invariant -- a cascade that sweeps these rows up is undone by an insert side that
+// can put back a row which never had a membership.
+func TestUpsertProjectMemberRefusesAUserOutsideTheProjectsWorkspace(t *testing.T) {
+	f := afterTheCutover(t, "pm_containment")
+	dbtest.SeedUser(t, f.dsn, "u_member", "Member", "m@example.com")
+	dbtest.SeedUser(t, f.dsn, "u_outsider", "Outsider", "o@example.com")
+	dbtest.SeedUser(t, f.dsn, "u_elsewhere", "Elsewhere", "e@example.com")
+	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
+	dbtest.SeedWorkspace(t, f.dsn, "w2", "Other")
+	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u_member", "member")
+	dbtest.SeedWorkspaceMember(t, f.dsn, "w2", "u_elsewhere", "admin")
+	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Website")
+
+	for _, refused := range []struct {
+		what   string
+		userID string
+	}{
+		{"a user in no workspace at all", "u_outsider"},
+		{"a user who belongs to another workspace", "u_elsewhere"},
+		{"a user that does not exist", "u_ghost"},
+	} {
+		err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+			_, err := s.UpsertProjectMember(ctx, "p1", refused.userID, RoleAdmin)
+			return err
+		})
+		if !errors.Is(err, ErrScopeMismatch) {
+			t.Errorf("granting a project role to %s: error is %v, want ErrScopeMismatch",
+				refused.what, err)
+		}
+	}
+	if n := countRows(t, f.dsn, `SELECT count(*) FROM public."WorkspaceProjectMember"`); n != 0 {
+		t.Errorf("%d project-member rows were written by a refused call", n)
+	}
+
+	// A project that does not exist is refused for the same reason: the pairing cannot be proven.
+	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
+		_, err := s.UpsertProjectMember(ctx, "p_ghost", "u_member", RoleAdmin)
+		return err
+	})
+	if !errors.Is(err, ErrScopeMismatch) {
+		t.Errorf("granting a role on a project that does not exist: error is %v, want ErrScopeMismatch", err)
+	}
+
+	// The workspace member is admitted, so the refusals above are containment and not an
+	// unconditional failure.
+	f.write(t, func(ctx context.Context, s *Session) error {
+		_, err := s.UpsertProjectMember(ctx, "p1", "u_member", RoleAdmin)
+		return err
+	})
 }
 
 // The second of the two N+1 reads spec §8 names (`app.ts:1321-1326`).

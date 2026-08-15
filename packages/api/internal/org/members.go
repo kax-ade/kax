@@ -71,7 +71,20 @@ func (s *Session) AddWorkspaceMemberIfAbsent(ctx context.Context, workspaceID, u
 }
 
 // RemoveWorkspaceMember removes a membership **and** every project-member row the user holds in
-// that workspace, in one transaction.
+// that workspace, in one transaction. It reports whether a membership was actually removed.
+//
+// # Why absence is a return value and not ErrNotFound
+//
+// Found in review, and the answer is Prisma's: `removeWorkspaceMember` returns `boolean` and its
+// transaction **commits either way**, so an orphaned `WorkspaceProjectMember` -- a project grant
+// whose workspace membership has already gone -- is cleaned up even when there is no membership
+// left to delete. That orphan is exactly the #102 escalation state, so the cleanup is the safety
+// net, not the side effect.
+//
+// An ErrNotFound would destroy it: Writer.Do rolls back on a callback error, so the one call that
+// could remove an invisible grant would be the one call guaranteed not to. Hence `(bool, error)`,
+// and hence RemoveProjectMember -- which has no cascade and so loses nothing -- keeps the
+// ErrNotFound shape. The asymmetry is deliberate and this paragraph is why.
 //
 // # Why the project rows go too
 //
@@ -95,38 +108,63 @@ func (s *Session) AddWorkspaceMemberIfAbsent(ctx context.Context, workspaceID, u
 // no workspace column, so "their rows in *this* workspace" is a subquery, and getting that wrong
 // in the widening direction would delete the user's project roles everywhere on the relay.
 //
-// Reports ErrNotFound when there was no membership, which is `false` on the TypeScript side.
-func (s *Session) RemoveWorkspaceMember(ctx context.Context, workspaceID, userID string) error {
+// # The membership row is locked first, and the order is the race fix
+//
+// Without a lock, this and UpsertProjectMember interleave into exactly the state the cascade
+// exists to prevent: this transaction deletes the project rows, a concurrent grant reads the
+// membership (still there, since nothing has committed), inserts a project role, and both commit
+// -- leaving a project grant with no workspace membership. Found in review.
+//
+// So the membership is taken `FOR UPDATE` **before** anything is deleted, and UpsertProjectMember
+// locks the same row before it inserts. Both take that lock first, so they serialise rather than
+// deadlock, and whichever loses re-reads a row that is either gone (the grant is refused) or still
+// there (the cascade sweeps the new row up).
+func (s *Session) RemoveWorkspaceMember(ctx context.Context, workspaceID, userID string) (bool, error) {
+	var lockedUserID string
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "userId" FROM public."WorkspaceMember"
+		  WHERE "workspaceId" = $1 AND "userId" = $2 FOR UPDATE`,
+		workspaceID, userID).Scan(&lockedUserID)
+	memberPresent := err == nil
+	if err != nil && !errors.Is(err, sql.ErrNoRows) {
+		return false, fmt.Errorf("org: locking a workspace member before removing them: %w", err)
+	}
+
+	// Unconditional on `memberPresent`: see the doc above. This is the statement that removes an
+	// invisible grant, and making it depend on the membership still existing would mean it only
+	// ran when the grant was visible anyway.
 	if _, err := s.tx.ExecContext(ctx,
 		`DELETE FROM public."WorkspaceProjectMember"
 		  WHERE "userId" = $2
 		    AND "projectId" IN (SELECT "id" FROM public."WorkspaceProject" WHERE "workspaceId" = $1)`,
 		workspaceID, userID); err != nil {
-		return fmt.Errorf("org: dropping a leaver's project memberships: %w", err)
+		return false, fmt.Errorf("org: dropping a leaver's project memberships: %w", err)
 	}
 
-	result, err := s.tx.ExecContext(ctx,
+	if !memberPresent {
+		return false, nil
+	}
+	if _, err := s.tx.ExecContext(ctx,
 		`DELETE FROM public."WorkspaceMember" WHERE "workspaceId" = $1 AND "userId" = $2`,
-		workspaceID, userID)
-	if err != nil {
-		return fmt.Errorf("org: removing a workspace member: %w", err)
+		workspaceID, userID); err != nil {
+		return false, fmt.Errorf("org: removing a workspace member: %w", err)
 	}
-	affected, err := result.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("org: removing a workspace member: %w", err)
-	}
-	if affected == 0 {
-		return fmt.Errorf("%w: %q is not a member of workspace %q", ErrNotFound, userID, workspaceID)
-	}
-	return nil
+	return true, nil
 }
 
-// FindWorkspaceMember reads a user's role in a workspace **on the write transaction**.
+// FindWorkspaceMember reads and **locks** a user's role in a workspace, on the write transaction.
 //
 // On the write transaction rather than through Repository because every caller is a write's gate:
 // the owner-target refusal, the non-member refusal on the project-member routes. A rule read on
 // another connection can be stale by the time the write lands, and each of these decides whether
 // the write happens at all.
+//
+// `FOR UPDATE`, which the relay's read does not take, and which the shared transaction alone does
+// not provide: under READ COMMITTED a plain SELECT lets one request read a target as `member`,
+// another promote them to `owner` and commit, and the first then demote or remove an owner -- the
+// exact rule the 409 exists to enforce. Found in review. `FOR UPDATE` rather than `FOR SHARE` so
+// that two managers acting on one member serialise, instead of both taking a share lock and
+// deadlocking when each tries to upgrade it.
 //
 // Returns ErrNotFound rather than RoleNone for a missing membership: the difference between "no
 // row" and "a row whose role is the empty string" is real -- the column is free text with no CHECK
@@ -134,7 +172,8 @@ func (s *Session) RemoveWorkspaceMember(ctx context.Context, workspaceID, userID
 func (s *Session) FindWorkspaceMember(ctx context.Context, workspaceID, userID string) (Role, error) {
 	var role Role
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT "role" FROM public."WorkspaceMember" WHERE "workspaceId" = $1 AND "userId" = $2`,
+		`SELECT "role" FROM public."WorkspaceMember"
+		  WHERE "workspaceId" = $1 AND "userId" = $2 FOR UPDATE`,
 		workspaceID, userID).Scan(&role)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RoleNone, fmt.Errorf("%w: %q is not a member of workspace %q", ErrNotFound, userID, workspaceID)
