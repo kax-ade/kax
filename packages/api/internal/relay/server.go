@@ -116,22 +116,26 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (s *Server) serve(ctx context.Context, conn *Conn) {
 	defer s.hub.remove(conn)
 
-	// The handshake deadline is a timer rather than a context on the first Read, because the
-	// two produce different close codes: a cancelled Read tears the socket down without a
-	// close frame, and §3 requires 4408. The timer fires once and is stopped the moment the
-	// principal is known.
-	handshakeDone := make(chan struct{})
+	// The handshake deadline is a timer rather than a context on the first Read, because the two
+	// produce different close codes: a cancelled Read tears the socket down without a close
+	// frame, and §3 requires 4408.
+	//
+	// A compare-and-swap decides the race between the deadline and a successful handshake, not a
+	// "has it finished yet" check. The first version read a `done` channel and could be
+	// descheduled between reading it and closing the connection -- so a handshake that had
+	// already succeeded and sent `ready` could be torn down with 4408 afterwards. Caught by an
+	// independent review. With a CAS exactly one side wins: either the timer closes the
+	// connection and no `ready` is ever written, or `ready` goes out and the timer can no longer
+	// fire. `settled` is the seam through which handshake learns which.
+	var settled atomic.Bool
 	timer := time.AfterFunc(s.handshakeTimeout, func() {
-		select {
-		case <-handshakeDone:
-		default:
+		if settled.CompareAndSwap(false, true) {
 			conn.closeWith(CloseHandshakeTimeout, "handshake timeout")
 		}
 	})
 	defer timer.Stop()
 
-	principal, ok := s.handshake(ctx, conn)
-	close(handshakeDone)
+	principal, ok := s.handshake(ctx, conn, &settled)
 	timer.Stop()
 	if !ok {
 		return
@@ -185,7 +189,7 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 // `ready` -- holds. The 64 KiB bound is unobservable here, and a client that exceeded it is
 // served rather than closed. Recorded in the findings note as a place the document specifies
 // an artifact of one implementation's event loop as if it were wire behaviour.
-func (s *Server) handshake(ctx context.Context, conn *Conn) (auth.Principal, bool) {
+func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool) (auth.Principal, bool) {
 	messageType, raw, err := conn.ws.Read(ctx)
 	if err != nil {
 		// The peer went away, or the handshake timer closed the socket under us. Either way
@@ -224,6 +228,12 @@ func (s *Server) handshake(ctx context.Context, conn *Conn) (auth.Principal, boo
 		return auth.Principal{}, false
 	}
 
+	// The deadline's other half. Claiming `settled` here means the timer can no longer fire;
+	// losing it means the timer already closed this connection, so `ready` must not be written
+	// and the caller must not treat the principal as admitted.
+	if !settled.CompareAndSwap(false, true) {
+		return auth.Principal{}, false
+	}
 	conn.send(mustEncode(Envelope{
 		Type: "ready",
 		ID:   envelope.ID,
@@ -277,8 +287,10 @@ func (s *Server) dispatch(ctx context.Context, conn *Conn, envelope Envelope) {
 //
 // A request with no id is processed and not answered, matching socket.io, where the ack
 // callback is optional and a client that passes none never learns the verdict.
+// An id that is present and *empty* is still an id: the other implementation admits `""` and
+// acks it, so a client correlating on it is answered there and must be answered here.
 func (s *Server) ackIfCorrelated(conn *Conn, envelope Envelope, ok bool) {
-	if envelope.ID == "" {
+	if envelope.ID == nil {
 		return
 	}
 	conn.send(ack(envelope.ID, ok))

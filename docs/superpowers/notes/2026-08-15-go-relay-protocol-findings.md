@@ -63,6 +63,40 @@ Found by a test rather than by reading (`envelope_test.go`, "a null id"). Fixed 
 through a `*string`. **The document should state that a member present with the value `null` is
 treated as absent-and-invalid, i.e. the message is ignored.**
 
+### A3b. …and the same trap is in every *payload*, not just the envelope — §2, §4
+
+A3 was found and fixed in the envelope decoder in the first pass, written up here, and then
+**reintroduced in every payload decoder in the same commit** — `hello`, `frame`, `signal`,
+`room` all went through a struct decode. An independent review found it. Two consequences,
+measured:
+
+- `{"Token":"<valid token>"}` **authenticates**, because `encoding/json` matches field names
+  case-insensitively and JavaScript property lookup does not. Likewise
+  `{"TYPE":"machine.join","MACHINEID":"m-1"}` is a room join. Neither is a privilege escalation —
+  the token still has to verify and the join still goes through the lattice — but both are
+  messages the other relay drops.
+- `{"targetUserId": null}` on a machine's `frame` decoded to a nil pointer, was read as "no
+  target", and the frame was **delivered to the whole scope room** instead of being dropped.
+  That one changed delivery.
+
+The generalisable lesson is not "Go is different"; it is that **the document describes the
+envelope's JSON semantics and delegates the payloads' to zod**, so an implementer fixes the trap
+once where the document talks about it and reintroduces it everywhere the document points
+elsewhere. Fixed here by routing every decode through one place (`jsonmembers.go`) with the
+rule stated once. **The document should state the JSON-value semantics as applying to `data`
+too, not only to the envelope.**
+
+### A3c. `.optional()` on a `min(1)` string means an empty value is *invalid*, not absent — §4
+
+`RelayFrame.targetUserId` is `UserId.optional()` where `UserId` is `z.string().min(1)`. So
+`{"targetUserId":""}` does not mean "no target": it fails the schema and the **whole frame is
+dropped**. The natural implementation treats an empty optional string as absent and delivers the
+frame to the scope room — which is what this one did until the review.
+
+The document never mentions minimum lengths at all, so this is only discoverable from
+`packages/protocol`. It matters because the difference is *where a message goes*, not whether it
+is well formed.
+
 ### A4. Nothing says the relay *strips unknown members* from a payload — §2, §4
 
 > A malformed **payload** — a `data` that fails the schema for its `type` — is dropped silently.
@@ -128,6 +162,18 @@ That divergence is strictly more permissive, so it is safe in the direction that
 conformance suite asserting the close would fail this implementation. **§3 should separate the
 guarantee (order is preserved) from the implementation detail (this relay's queue is bounded),
 and say that a client must not rely on the close.**
+
+### B1b. `id` may be present and empty, and §5 does not say whether that is an id — §2, §5
+
+> **A `room` message with no `id` is processed and not answered.**
+
+`{"type":"room","id":""}` has an `id`: it is a string and 0 ≤ 64, so the TypeScript codec accepts
+it, and `live-ws.ts` acks whenever `envelope.id !== undefined` — so an empty id **is** answered,
+with `"id":""` echoed. The natural Go representation is a plain `string`, which collapses
+"absent" and `""` into one value and leaves such a client waiting for an ack forever. Fixed here
+with a `*string`; found by review, not by the document.
+
+**§5 should say "no `id` member" rather than "no `id`", or forbid the empty id outright.**
 
 ### B2. Close-code sequencing after the handshake deadline is unspecified — §3
 
@@ -214,14 +260,37 @@ implemented from the document alone and passed the TypeScript conformance suite 
 
 ## E. Recommended edits, ranked
 
-1. **A5** — state the `sessionId`-required-for-session-scope rule in §4.1. Only finding with a
-   security consequence.
-2. **A3, A1, A2** — one paragraph in §2 nailing down JSON-value semantics: `null` members, what
-   counts as an object, and the unit of the id bound.
+1. **A5** — state the `sessionId`-required-for-session-scope rule in §4.1. Routing consequence.
+2. **A3, A3b, A3c, A1, A2** — one section in §2 nailing down JSON-value semantics, stated as
+   applying to `data` as well as to the envelope: `null` members are not absent members, an
+   optional member with a minimum length is invalid rather than absent when empty, what counts as
+   an object, and the unit of the id bound. This is the cluster that produced the most defects,
+   including one that changed delivery.
 3. **A4** — say whether a forwarded payload is stripped to its schema.
-4. **B1** — separate §3's ordering guarantee from the queue bound; say a client must not rely on
+4. **B1b** — say whether `id: ""` is a correlation id. One word: "no `id` **member**".
+5. **B1** — separate §3's ordering guarantee from the queue bound; say a client must not rely on
    the `4400`.
-5. **C1** — make 1009 a requirement rather than an observation.
-6. **B3** — decide keepalive, or say explicitly that it is the deployment's business and that
+6. **C1** — make 1009 a requirement rather than an observation.
+7. **B3** — decide keepalive, or say explicitly that it is the deployment's business and that
    implementations differ.
-7. **A6, B2, C3** — one sentence each.
+8. **A6, B2, C3** — one sentence each.
+
+---
+
+## F. Postscript: how these were found, and what that says about the method
+
+Six of the fifteen findings — A3b, A3c, B1b, and the three concurrency defects noted in the
+commit that fixed them — came from **an independent model reviewing the finished Go diff**, not
+from writing it and not from the conformance suite. That is worth recording, because the
+conformance suite was green on every one of them:
+
+- `{"targetUserId":null}` broadcasting to the scope room was not covered, because the suite was
+  written from the same misunderstanding as the server.
+- `{"Token":"…"}` authenticating was not covered, for the same reason.
+- A teardown deadlock behind a peer that stops reading has no natural test at all.
+
+The suite's value is real and was demonstrated separately (removing the sender stamping fails one
+case; removing the room check and the lattice verdict fails four). But a conformance suite
+written by the implementer tests the implementer's *reading* of the spec, and the class of defect
+it cannot catch is exactly the class where the reading was wrong in both halves. A second reader
+is what closes that, and on this slice it found the only defect with a delivery consequence.

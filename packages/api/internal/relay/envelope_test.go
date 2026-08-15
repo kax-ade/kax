@@ -14,23 +14,31 @@ import (
 func TestDecodeEnvelopeAcceptsTheDocumentsShapes(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
-		name     string
-		raw      string
-		wantType string
-		wantID   string
-		wantData string
+		name      string
+		raw       string
+		wantType  string
+		wantID    string
+		wantHasID bool
+		wantData  string
 	}{
 		{name: "type only", raw: `{"type":"frame"}`, wantType: "frame"},
 		{
-			name: "the document's worked example", wantType: "room", wantID: "7",
+			name: "the document's worked example", wantType: "room", wantID: "7", wantHasID: true,
 			raw:      `{"type":"room","id":"7","data":{"type":"session.join","sessionId":"s-1"}}`,
 			wantData: `{"type":"session.join","sessionId":"s-1"}`,
 		},
 		{name: "data may be any JSON", raw: `{"type":"x","data":[1,2]}`, wantType: "x", wantData: "[1,2]"},
 		{name: "an unknown type decodes", raw: `{"type":"from-the-future"}`, wantType: "from-the-future"},
 		{
-			name: "an id of exactly the limit", wantType: "room", wantID: strings.Repeat("i", 64),
+			name: "an id of exactly the limit", wantType: "room", wantHasID: true, wantID: strings.Repeat("i", 64),
 			raw: `{"type":"room","id":"` + strings.Repeat("i", 64) + `"}`,
+		},
+		{
+			// An id that is present and empty is *not* absent. The other implementation admits
+			// it and answers a `room` carrying it, so a relay that read it as "no id" would
+			// leave that client waiting for an ack forever.
+			name: "an empty id is present, not absent", raw: `{"type":"room","id":""}`,
+			wantType: "room", wantID: "", wantHasID: true,
 		},
 		{
 			// Duplicate keys: JavaScript takes the last occurrence, and so does a Go map
@@ -49,8 +57,10 @@ func TestDecodeEnvelopeAcceptsTheDocumentsShapes(t *testing.T) {
 			if envelope.Type != testCase.wantType {
 				t.Errorf("type = %q, want %q", envelope.Type, testCase.wantType)
 			}
-			if envelope.ID != testCase.wantID {
-				t.Errorf("id = %q, want %q", envelope.ID, testCase.wantID)
+			if (envelope.ID != nil) != testCase.wantHasID {
+				t.Errorf("id present = %v, want %v", envelope.ID != nil, testCase.wantHasID)
+			} else if envelope.ID != nil && *envelope.ID != testCase.wantID {
+				t.Errorf("id = %q, want %q", *envelope.ID, testCase.wantID)
 			}
 			if got := string(envelope.Data); got != testCase.wantData {
 				t.Errorf("data = %q, want %q", got, testCase.wantData)
@@ -132,11 +142,21 @@ func TestEncodeEnvelopeOmitsAbsentMembers(t *testing.T) {
 		t.Errorf("encoded = %s, want %s", got, want)
 	}
 
-	encoded, err = EncodeEnvelope(Envelope{Type: "ack", ID: "7"})
+	encoded, err = EncodeEnvelope(Envelope{Type: "ack", ID: pointer("7")})
 	if err != nil {
 		t.Fatalf("EncodeEnvelope: %v", err)
 	}
 	if got, want := string(encoded), `{"type":"ack","id":"7"}`; got != want {
+		t.Errorf("encoded = %s, want %s", got, want)
+	}
+
+	// ...and an id that is present and empty survives the round trip, which `omitempty` on a
+	// plain string could not express.
+	encoded, err = EncodeEnvelope(Envelope{Type: "ack", ID: pointer("")})
+	if err != nil {
+		t.Fatalf("EncodeEnvelope: %v", err)
+	}
+	if got, want := string(encoded), `{"type":"ack","id":""}`; got != want {
 		t.Errorf("encoded = %s, want %s", got, want)
 	}
 }

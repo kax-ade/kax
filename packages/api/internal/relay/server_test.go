@@ -169,13 +169,19 @@ func (c *client) send(envelope Envelope) {
 	}
 }
 
+// sendJSON sends one envelope. An empty `id` means *no* correlation id -- which is a different
+// message from one carrying `""`, so the empty-id case below builds its envelope by hand.
 func (c *client) sendJSON(envelopeType, id string, payload any) {
 	c.t.Helper()
 	data, err := json.Marshal(payload)
 	if err != nil {
 		c.t.Fatalf("cannot marshal %+v: %v", payload, err)
 	}
-	c.send(Envelope{Type: envelopeType, ID: id, Data: data})
+	envelope := Envelope{Type: envelopeType, Data: data}
+	if id != "" {
+		envelope.ID = &id
+	}
+	c.send(envelope)
 }
 
 // next reads the next envelope, failing the test on a timeout or an early close.
@@ -227,8 +233,8 @@ func (c *client) hello(token, id string) (kind, principalID string) {
 	if envelope.Type != "ready" {
 		c.t.Fatalf("expected ready, got %+v", envelope)
 	}
-	if envelope.ID != id {
-		c.t.Fatalf("ready echoed id %q, want %q", envelope.ID, id)
+	if envelope.ID == nil || *envelope.ID != id {
+		c.t.Fatalf("ready echoed id %v, want %q", envelope.ID, id)
 	}
 	var payload struct {
 		Principal struct {
@@ -247,7 +253,7 @@ func (c *client) room(request any, id string) bool {
 	c.t.Helper()
 	c.sendJSON("room", id, request)
 	envelope := c.next(5 * time.Second)
-	if envelope.Type != "ack" || envelope.ID != id {
+	if envelope.Type != "ack" || envelope.ID == nil || *envelope.ID != id {
 		c.t.Fatalf("expected ack %q, got %+v", id, envelope)
 	}
 	var payload struct {
@@ -731,4 +737,116 @@ type alwaysUser struct{}
 
 func (alwaysUser) Verify(context.Context, string) (auth.Principal, error) {
 	return auth.Principal{Kind: tokens.KindUser, ID: testOwner}, nil
+}
+
+// --- regressions from the independent review of the first slice ---------------------------
+
+// An id that is present and empty is an id. The other implementation admits `""` and answers a
+// `room` carrying it, so a client correlating on it waits forever against a relay that reads it
+// as absent.
+func TestAnEmptyCorrelationIDIsStillAcked(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+
+	data, err := json.Marshal(map[string]string{"type": "machine.join", "machineId": testMachine})
+	if err != nil {
+		t.Fatalf("cannot marshal: %v", err)
+	}
+	owner.send(Envelope{Type: "room", ID: pointer(""), Data: data})
+
+	envelope := owner.next(5 * time.Second)
+	if envelope.Type != "ack" || envelope.ID == nil || *envelope.ID != "" {
+		t.Fatalf("expected an ack correlated on the empty id, got %+v", envelope)
+	}
+}
+
+// The delivery bug: `targetUserId:null` decoded to "no target" and broadcast the frame to the
+// scope room. The TypeScript relay drops the payload outright, so nobody receives it.
+func TestAMachineFrameWithANullTargetIsDroppedRatherThanBroadcast(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+
+	machine.sendJSON("frame", "", map[string]any{
+		"type": "relay.frame", "scope": "session", "machineId": testMachine,
+		"sessionId": testSession, "nonce": "n", "ciphertext": "ct", "targetUserId": nil,
+	})
+	owner.expectNothing(300 * time.Millisecond)
+
+	// ...and the connection still works, because a dropped payload is not a protocol error.
+	machine.sendJSON("frame", "", sessionFrame("still-works"))
+	if envelope := owner.next(5 * time.Second); envelope.Type != "frame" {
+		t.Fatalf("the uplink stopped forwarding after a dropped frame, got %+v", envelope)
+	}
+}
+
+// A credential spelled in a case JavaScript would not read must not authenticate.
+func TestACaseVariantHelloIsRefused(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	c := h.dial(t)
+	c.sendJSON("hello", "h", map[string]string{"Token": h.token(t, tokens.KindUser, testOwner)})
+	if code := c.closeCode(5 * time.Second); code != CloseUnauthorized {
+		t.Errorf("close code = %d, want %d", code, CloseUnauthorized)
+	}
+}
+
+// A room request spelled the same way must be denied rather than joined.
+func TestACaseVariantRoomRequestIsDenied(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	if owner.room(map[string]string{"TYPE": "machine.join", "MACHINEID": testMachine}, "r1") {
+		t.Errorf("a case-variant room request was admitted")
+	}
+}
+
+// A peer that stops reading must not be able to hold a relay goroutine.
+//
+// The bound is exercised rather than the deadlock reproduced: filling the outbound queue closes
+// the connection, and what this asserts is that the *sender* -- here the machine's uplink, whose
+// goroutine is shared with every other viewer of that session -- keeps working afterwards. The
+// deadlock this replaced was in the teardown path and is closed by WriteTimeout and
+// CloseDrainTimeout, neither of which a test can observe in under ten seconds.
+func TestAPeerThatStopsReadingDoesNotStallTheSender(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+
+	stalled := h.dial(t)
+	stalled.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	stalled.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
+	// Stop reading, hard: the socket stays open and nothing drains it.
+	_ = stalled.socket.CloseNow()
+
+	// Far more than the queue depth. None of these may block the uplink's read loop.
+	done := make(chan struct{})
+	go func() {
+		for index := 0; index < OutboundQueueDepth*4; index++ {
+			machine.sendJSON("frame", "", sessionFrame("flood"))
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("the uplink's sends blocked behind a peer that stopped reading")
+	}
+
+	// The uplink is still a working connection afterwards.
+	watcher := h.dial(t)
+	watcher.hello(h.token(t, tokens.KindUser, testOwner), "h2")
+	watcher.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r2")
+	machine.sendJSON("frame", "", sessionFrame("after-the-flood"))
+	if envelope := watcher.next(5 * time.Second); envelope.Type != "frame" {
+		t.Fatalf("the uplink stopped forwarding, got %+v", envelope)
+	}
 }

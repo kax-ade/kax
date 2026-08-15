@@ -9,10 +9,12 @@ reading TypeScript.
 > **Read this alongside
 > [the first independent implementation's findings](./superpowers/notes/2026-08-15-go-relay-protocol-findings.md).**
 > The Go relay of §9 was written from this document and then driven by the TypeScript relay's own
-> clients. Twelve places where this document is ambiguous, silent or wrong came out of that, five
-> of which change observable behaviour between two conforming implementations — including one with
-> a routing consequence (§4.1 does not say `sessionId` is required when `scope` is `session`). The
-> edits are ranked at the end of that note and are **not yet applied here**.
+> clients, then reviewed by a second model. Fifteen places where this document is ambiguous,
+> silent or wrong came out of that, eight of which change observable behaviour between two
+> conforming implementations — including two that change *where a message goes* (§4.1 does not say
+> `sessionId` is required when `scope` is `session`, and nothing says a `null` optional member is
+> invalid rather than absent). The edits are ranked at the end of that note and are **not yet
+> applied here**.
 
 The relay serves **two** ingresses concurrently, on distinct paths, carrying the same semantics:
 
