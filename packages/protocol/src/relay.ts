@@ -493,9 +493,23 @@ export type WorkspaceInviteConsumeRequest = z.infer<typeof WorkspaceInviteConsum
 export const OrgProjectCreateRequest = z.object({ name: z.string().min(1) });
 export type OrgProjectCreateRequest = z.infer<typeof OrgProjectCreateRequest>;
 
+/**
+ * A project-member grant. `role` is bounded by {@link RedeemableRole} for the same reason the
+ * redeemable credentials are, and for one more that is specific to this route.
+ *
+ * `effectiveRole` returns a project-member row verbatim, so a row carrying `owner` confers
+ * `canManage` on the project — and the route that writes it, `POST /projects/:id/members`, is
+ * itself authorised by `canManageProject`, which any project `admin` satisfies. Unbounded, the
+ * grant is therefore self-sustaining: a project admin mints project owners, who mint more, none
+ * of it touching workspace-level authority. Every other grant path already refuses `owner` —
+ * invites and auth keys via `RedeemableRole`, machine shares via `ShareRole`, and the
+ * workspace-member routes in the handler — so the omission here was an escalation by oversight
+ * rather than a deliberate capability (issue #102). Ownership is a property of the workspace and
+ * is conferred by creating one, not by being added to something inside it.
+ */
 export const OrgProjectMemberRequest = z.object({
   userId: UserId,
-  role: WorkspaceRole,
+  role: RedeemableRole,
 });
 export type OrgProjectMemberRequest = z.infer<typeof OrgProjectMemberRequest>;
 

@@ -3020,7 +3020,7 @@
           "$ref": "#/$defs/UserId"
         },
         "role": {
-          "$ref": "#/$defs/WorkspaceRole"
+          "$ref": "#/$defs/AuthKeyRole"
         }
       },
       "required": [
