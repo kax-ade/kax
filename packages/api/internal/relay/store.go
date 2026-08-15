@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"errors"
+	"time"
 )
 
 // ErrNotFound is "no such row". Distinct from a query failure, so a caller can tell "this
@@ -11,16 +12,27 @@ import (
 // same log line.
 var ErrNotFound = errors.New("relay: not found")
 
-// Machine is the subset of `public."Machine"` the lattice reads.
+// Machine is the subset of `public."Machine"` this relay reads.
 //
-// Four columns, not the row: the F1 lease columns and `lastSeenAt` belong to code this slice
-// does not have, and a struct carrying them would invite a write.
+// Five columns, not the row. `name` and `lastSeenAt` joined the original three when the registry
+// arrived, because `MachineInfo` -- the payload of `registry.machine.online` -- carries both, and a
+// relay that emitted a machine event without them would be emitting a different event from the one
+// the TypeScript relay emits under the same name.
+//
+// The F1 lease columns are still absent, and now for a sharper reason than "no code needs them":
+// they are superseded by `public."MachineFence"` (§10.1.2), which is the table the fence reads and
+// writes. A struct carrying both would make it possible to decide against the dead copy.
 type Machine struct {
 	ID          string
 	OwnerUserID string
 	// WorkspaceID is empty when the machine belongs to no workspace, which is the common case
 	// for a personal machine shared directly.
 	WorkspaceID string
+	// Name is free text chosen at enrolment. Carried into `MachineInfo`.
+	Name string
+	// LastSeenAt is the machine's liveness half. **Read, never written**: `touchMachine` is not
+	// ported. See RegistryStore for what this relay does and does not write.
+	LastSeenAt time.Time
 }
 
 // Session is the subset of `public."Session"` the lattice reads. `session.join` needs exactly
@@ -59,4 +71,52 @@ type Store interface {
 	FindProjectMember(ctx context.Context, projectID, userID string) (Role, error)
 	// FindProjectWorkspace reads which workspace a project belongs to.
 	FindProjectWorkspace(ctx context.Context, projectID string) (string, error)
+	// FindUserDisplayName reads the name a presence list shows for a user.
+	FindUserDisplayName(ctx context.Context, userID string) (string, error)
+	// ListWorkspacesForUser lists the workspaces a user belongs to, in any role.
+	ListWorkspacesForUser(ctx context.Context, userID string) ([]string, error)
+	// ListSharedMachinesForUser lists the machines explicitly shared with a user, independent of
+	// any workspace.
+	ListSharedMachinesForUser(ctx context.Context, userID string) ([]string, error)
+}
+
+// RegistryStore is the **write** side, and it is a second interface rather than five more methods
+// on Store for the reason dbhandles.go sets out at length: the two are backed by different pools
+// with different privileges, and a single interface would make "which handle does this run on" a
+// property of the implementation rather than of the call.
+//
+// # Exactly which tables this may touch
+//
+// `public."Session"` and `public."MachineFence"`. That is the registry half of §10.1's split -- the
+// half that stays with the relay -- and nothing else in this service writes anything.
+//
+// # What is deliberately absent
+//
+// `touchMachine`. The TypeScript relay stamps `Machine.lastSeenAt` on every uplink connect and
+// disconnect, and that column lives on the *identity* table. Writing it would put this service's
+// only write path into a row `cadre-api` owns the rest of, for a value nothing in this slice reads
+// back. So `registry.machine.online` reports the `lastSeenAt` already on the row, and a machine's
+// last-seen stamp is advanced by the TypeScript relay alone until §10.1.2's contract migration
+// moves the liveness columns out of `Machine`. A client sees a stale `lastSeenAt` on a machine
+// whose only uplink is to the Go relay; it does not see a wrong `online`, which is the field that
+// answers the question anyone is asking.
+//
+// `upsertKeyGrant` is absent too, and that one is a scope line rather than an ownership line: see
+// the package doc.
+type RegistryStore interface {
+	// UpsertSession writes one session row.
+	UpsertSession(ctx context.Context, session RegistrySession) error
+	// RemoveSession deletes one session row. Removing a row that is not there is not an error:
+	// the caller has already checked that the session belonged to this machine, and a delete that
+	// raced another is the same end state.
+	RemoveSession(ctx context.Context, sessionID string) error
+	// ListSessions reads a machine's sessions, oldest update first.
+	ListSessions(ctx context.Context, machineID string) ([]RegistrySession, error)
+	// ClaimMachineFence is F1's compare-and-set. It returns nil, nil when the machine id names no
+	// machine -- "no such identity" is not an error, it is a claim with nothing to claim against,
+	// and the TypeScript store answers it with `null` for the same reason.
+	ClaimMachineFence(ctx context.Context, input FenceClaimInput) (*FenceClaimResult, error)
+	// RecordMachineFenceConflict increments the operator-visible conflict counter without
+	// touching the lease. Returns nil, nil for a machine id that names no machine.
+	RecordMachineFenceConflict(ctx context.Context, machineID string, now time.Time) (*MachineFence, error)
 }
