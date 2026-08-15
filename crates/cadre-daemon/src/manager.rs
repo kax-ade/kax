@@ -1,0 +1,935 @@
+//! The public surface: command dispatch, the async paths, and the lock discipline that makes one
+//! `std::sync::Mutex` safe. See `lib.rs` for why the ownership model is a mutex and not an actor.
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::time::Duration;
+
+use cadre_archive::{KeyRotationSink, SessionKeyStore};
+use cadre_daemon_support::conversation::vault::TranscriptVault;
+use cadre_daemon_support::conversation::ConversationStore;
+use cadre_daemon_support::liveness::{DefaultProcessProbe, ProcessProbe};
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, Presence, RebindTarget, RebindTier, Role, SessionLifecycleChange,
+    SessionListResult, SessionState, SessionStatus, SessionSummary, SpawnTarget, Viewer,
+};
+
+use crate::adapter::ApprovalScope;
+use crate::archive::{ArchiveEnvironment, ForkRestorer, LocateTranscript};
+use crate::contact_channel::{ApprovalContext, ContactChannel};
+use crate::durability::VendorTranscriptPath;
+use crate::liveness::LivenessProbe;
+use crate::registry::AdapterRegistry;
+use crate::pty::{PtyBridge, PtyBridgeOptions, PtySubscriber};
+use crate::state::{
+    identity_of, state_key, Origin, Outgoing, PtyOp, Replier, State, DEFAULT_MAX_LIVE_MIRRORS,
+};
+
+pub use crate::state::OUT_OF_BAND_SEQ;
+
+/// Cancels a scheduled callback. Must be idempotent: a lease is re-armed on every keystroke and the
+/// previous cancel is fired without checking whether the timer already ran.
+pub type Cancel = Arc<dyn Fn() + Send + Sync>;
+
+/// The injected scheduler.
+///
+/// Injected for the reason everything else here is: an escalation grace period is 30 seconds and a
+/// turn lease is 60, and a test that waits them out is a test nobody runs. The manual harness in
+/// [`crate::testing`] is the whole reason the escalation tests are deterministic rather than timed.
+pub trait Timers: Send + Sync {
+    fn schedule(&self, delay: Duration, cb: Box<dyn FnOnce() + Send>) -> Cancel;
+}
+
+/// `setTimeout`, on the ambient tokio runtime.
+pub struct TokioTimers;
+
+impl Timers for TokioTimers {
+    fn schedule(&self, delay: Duration, cb: Box<dyn FnOnce() + Send>) -> Cancel {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        tokio::spawn(async move {
+            tokio::select! {
+                () = tokio::time::sleep(delay) => cb(),
+                _ = rx => {}
+            }
+        });
+        let tx = Mutex::new(Some(tx));
+        Arc::new(move || {
+            if let Some(tx) = tx.lock().unwrap().take() {
+                let _ = tx.send(());
+            }
+        })
+    }
+}
+
+/// Where a command came from, and how to answer it alone.
+///
+/// `identity` is what a role check reads. Over the relay it is **stamped by the relay** rather than
+/// claimed by the sender; on a local socket it is self-asserted by design (design §3a).
+#[derive(Clone)]
+pub struct ReplyContext {
+    pub connection_id: String,
+    pub identity: Option<Viewer>,
+    pub binding_id: Option<String>,
+    pub reply: Replier,
+}
+
+impl ReplyContext {
+    /// A context that answers nobody — the `{ connectionId: "direct", reply: () => {} }` default.
+    #[must_use]
+    pub fn direct() -> Self {
+        Self {
+            connection_id: "direct".to_string(),
+            identity: None,
+            binding_id: None,
+            reply: Arc::new(|_| {}),
+        }
+    }
+}
+
+type Clock = Arc<dyn Fn() -> String + Send + Sync>;
+type IdGen = Arc<dyn Fn() -> String + Send + Sync>;
+
+/// What one connection's reply channel can do **beyond** delivering a `DaemonEvent`.
+///
+/// # Divergence: registered per connection, not carried on every [`ReplyContext`]
+///
+/// The TypeScript builds a fresh context per message and hangs `replyBinary`, `rawBinary` and
+/// `bufferedBytes` off it. Both are facts about the *socket*, not about the command, so they are
+/// registered once here — which also keeps [`ReplyContext`] a plain struct that every caller
+/// (including `cadre-forwarder`, which needs neither capability) can still build by literal.
+///
+/// A connection that registers nothing is a text-only subscriber with no backpressure signal, which
+/// is exactly the relay's position and exactly what the TypeScript's three-condition check produces
+/// for it.
+#[derive(Clone, Default)]
+pub struct ConnectionChannel {
+    /// A byte path that is **genuinely raw**. A channel that re-encodes its payload as base64 (the
+    /// relay) must register `None`: choosing bytes there pays for a second wrapper around the same
+    /// base64 and saves nothing.
+    pub send_binary: Option<crate::pty::bridge::BinarySender>,
+    /// Bytes queued toward this connection but not yet on the wire. Absent means this connection is
+    /// neither paused for nor cut off — see [`crate::pty::PtySubscriber::buffered_bytes`].
+    pub buffered_bytes: Option<crate::pty::bridge::BacklogProbe>,
+}
+
+impl std::fmt::Debug for ConnectionChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionChannel")
+            .field("binary", &self.send_binary.is_some())
+            .field("reports_backlog", &self.buffered_bytes.is_some())
+            .finish()
+    }
+}
+
+/// The terminal channel's knobs, all `None` meaning "the documented default".
+///
+/// `SessionManagerDeps`'s `ptyRingBytes` / `ptyCoalesceMs` / … gathered into one struct rather than
+/// six loose fields on [`Deps`]: they are only ever set together, by a test that wants a small ring
+/// or a short debounce.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PtyTuning {
+    pub ring_bytes: Option<usize>,
+    pub coalesce_ms: Option<u64>,
+    pub idle_debounce_ms: Option<u64>,
+    pub high_water_bytes: Option<u64>,
+    pub subscriber_limit_bytes: Option<u64>,
+    pub max_pause_ms: Option<u64>,
+}
+
+/// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
+pub struct Deps {
+    pub registry: Arc<AdapterRegistry>,
+    pub now: Clock,
+    pub new_id: IdGen,
+    /// A *separate* generator from `new_id` on purpose: a conversation id and a session id name
+    /// different things with different lifetimes, and drawing both from one counter would make them
+    /// look like the same sequence to anyone reading a log.
+    pub new_conversation_id: IdGen,
+    pub timers: Arc<dyn Timers>,
+    pub contact_channel: Option<Arc<dyn ContactChannel>>,
+    pub liveness: Option<Arc<dyn LivenessProbe>>,
+    pub turn_timeout_ms: u64,
+    pub escalation_grace_ms: u64,
+    /// How long the daemon waits for a [`ContactChannel`] to answer before giving up on it.
+    ///
+    /// The trait documents that a channel resolves `None` on its own timeout, but a daemon that
+    /// trusts that is trusting third-party code with its liveness. Default 15 minutes — long enough
+    /// for a person to read a Slack message, short enough to be a bound.
+    pub channel_timeout_ms: u64,
+    pub max_live_mirrors: usize,
+    /// See [`PtyTuning`].
+    pub pty: PtyTuning,
+    /// The durable conversation/binding rows (§2.2). **Optional**, and every call site treats a
+    /// failure as a metadata failure: the agent is running whatever the row says, so a store that
+    /// will not write reports into the session's stream rather than taking the session down.
+    pub conversations: Option<Arc<dyn ConversationStore>>,
+    /// Resolves a `session.spawn` `target` (a project or a worktree) to a directory.
+    ///
+    /// Injected rather than reached for. The project registry is another crate's, and the manager's
+    /// entire interest in it is one question — which directory, under which project — so depending
+    /// on `ProjectManager` here would pull a VCS, a filesystem watcher and a JSON store into the
+    /// arbitration core to answer it.
+    pub resolve_target: Option<Arc<dyn SpawnTargetResolver>>,
+
+    // -------------------------------------------------------------- archiving
+
+    /// The relay archive environment. **Absent means no archiving**, which is a supported
+    /// configuration rather than a degraded one: grants are then released at epoch 0 and everything
+    /// else is unchanged. See [`crate::archive`].
+    pub archive: Option<Arc<dyn ArchiveEnvironment>>,
+    /// Per-session symmetric keys and their epochs — **the same store the forwarder reads**.
+    ///
+    /// Always present, never optional, and shared by `Arc`. Two stores would be two epochs for one
+    /// archive, which is the key-epoch invariant breaking silently; `cadre-archive`'s crate docs
+    /// state what that costs.
+    pub session_key_store: Arc<SessionKeyStore>,
+    /// Told when a session's key changes, so grants can be republished. The forwarder's hook.
+    pub on_session_key_rotated: Option<Arc<dyn KeyRotationSink>>,
+    /// Rebuilds a forked session's transcript. See [`crate::archive::ArchiveForkRestorer`] for why
+    /// there is no default.
+    pub restore_fork_transcript: Option<Arc<dyn ForkRestorer>>,
+    /// Attempts to locate a transcript before giving up. Codex names its rollout after a thread id
+    /// it mints only once the thread starts, so the first read is usually empty.
+    pub archive_locate_attempts: usize,
+    pub archive_locate_delay_ms: u64,
+
+    // ------------------------------------------------------------ durability
+
+    /// Local transcript mirror (§2.2 layers 2 and 3). Requires [`Self::locate_transcript`] to know
+    /// where the vendor keeps the file; absent, nothing is copied and nothing is restored.
+    pub vault: Option<Arc<TranscriptVault>>,
+    /// Where a vendor transcript is *now*. Shared by archiving and durability — see
+    /// [`crate::archive::LocateTranscript`] for why it is one trait rather than two.
+    pub locate_transcript: Option<Arc<dyn LocateTranscript>>,
+    pub capture_interval_ms: u64,
+    /// Where a vendor transcript *would* live. Only layer 3 needs it.
+    pub vendor_transcript_path: Option<Arc<dyn VendorTranscriptPath>>,
+    /// Is this pid alive, and when did this machine last boot?
+    ///
+    /// One injected probe rather than two closures, and `cadre-daemon-support`'s own rather than a
+    /// second declaration of it: `live_session` reconciliation asks exactly the two questions
+    /// `ClaudeLiveness` already asks, with the same pid-reuse bound, and two spellings of that
+    /// contract would be two answers to "is this process still that process".
+    pub process_probe: Arc<dyn ProcessProbe>,
+}
+
+/// Where a `session.spawn` `target` points.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ResolvedTarget {
+    pub cwd: String,
+    pub project_id: Option<String>,
+    pub worktree_id: Option<String>,
+    /// The branch or ref the worktree is on, which becomes the session's display name.
+    ///
+    /// A worktree's *name* is the useful label — `feat/x` rather than the last path component of a
+    /// checkout directory that is usually a hash — so this is what `basename(cwd)` is beaten by.
+    pub r#ref: Option<String>,
+}
+
+/// Turns a `SpawnTarget` into a directory. See [`Deps::resolve_target`].
+#[async_trait::async_trait]
+pub trait SpawnTargetResolver: Send + Sync {
+    /// `Err` carries the sentence the caller is told. The TypeScript throws and `resolveAndStart`'s
+    /// `catch` turns the message into a `session.event` error; a `Result` says the same thing in the
+    /// type, and keeps the catch from also swallowing refusals that are already precise.
+    async fn resolve(&self, target: &SpawnTarget) -> Result<ResolvedTarget, String>;
+}
+
+impl Deps {
+    /// Defaults matching `SessionManagerDeps`.
+    #[must_use]
+    pub fn new(registry: Arc<AdapterRegistry>) -> Self {
+        Self {
+            registry,
+            now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            new_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
+            new_conversation_id: Arc::new(|| uuid::Uuid::new_v4().to_string()),
+            timers: Arc::new(TokioTimers),
+            contact_channel: None,
+            liveness: None,
+            turn_timeout_ms: 60_000,
+            escalation_grace_ms: 30_000,
+            channel_timeout_ms: 15 * 60_000,
+            max_live_mirrors: DEFAULT_MAX_LIVE_MIRRORS,
+            pty: PtyTuning::default(),
+            conversations: None,
+            resolve_target: None,
+            archive: None,
+            session_key_store: Arc::new(SessionKeyStore::new()),
+            on_session_key_rotated: None,
+            restore_fork_transcript: None,
+            archive_locate_attempts: 6,
+            archive_locate_delay_ms: 500,
+            vault: None,
+            locate_transcript: None,
+            capture_interval_ms: 10_000,
+            vendor_transcript_path: None,
+            process_probe: Arc::new(DefaultProcessProbe::new()),
+        }
+    }
+}
+
+type Handler = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
+
+pub(crate) struct Inner {
+    /// A handle to itself, for the callbacks a bridge and a timer own. `State` keeps the same one;
+    /// this is a second holder rather than a second identity.
+    me: Weak<Inner>,
+    pub(crate) state: Mutex<State>,
+    handlers: RwLock<Vec<(u64, Handler)>>,
+    next_handler_id: Mutex<u64>,
+    /// One entry per *running* pump task, so a caller can wait for the teardown it triggered without
+    /// holding a `JoinHandle` across the state lock.
+    ///
+    /// **A `Semaphore` rather than a `Notify`, and an entry that exists for the pump's lifetime
+    /// rather than being created by the waiter.** Both are answers to the same race, and the second
+    /// one was a live hang: `Notify::notified()` only wakes for notifications created *after* the
+    /// future is, so a waiter that arrived after the pump had already finished parked forever — and
+    /// with the entry minted by the waiter, "no entry" was indistinguishable from "not finished". A
+    /// closed `Semaphore` fails `acquire()` immediately however late the waiter is, and an absent
+    /// entry now means *finished (or never started)*, which is exactly what a waiter should treat as
+    /// "nothing to wait for". Reachable from two places: `stop` on a session whose agent had already
+    /// exited, and a T1 rebind of the same.
+    pump_done: Mutex<HashMap<(String, u64), Arc<tokio::sync::Semaphore>>>,
+    /// One terminal channel per PTY-backed session — `ptyBridges` in the TypeScript.
+    ///
+    /// **Beside the state, not inside it.** A bridge is driven from the PTY reader thread and calls
+    /// back into the manager to broadcast `pty.activity`, so a bridge reachable only under the state
+    /// lock would put the two locks in opposite orders on the two hot paths. This map is locked for
+    /// the length of a `get`/`insert`/`remove` and never across a call into a bridge.
+    pty_bridges: Mutex<HashMap<String, Arc<PtyBridge>>>,
+    /// What each connection's reply channel can do beyond `reply`. See
+    /// [`SessionManager::register_connection_channel`].
+    connection_channels: Mutex<HashMap<String, ConnectionChannel>>,
+    /// One entry per archiver start still in flight — `archiverStarts` in the TypeScript.
+    ///
+    /// The same `Semaphore`-registered-before-the-task shape as [`Self::pump_done`], and for the
+    /// same measured reason: a waiter-minted entry cannot tell "not started yet" from "already
+    /// finished", and the difference between those is a return and a hang.
+    archiver_starts: Mutex<HashMap<String, Arc<tokio::sync::Semaphore>>>,
+    pub(crate) deps: Arc<Deps>,
+}
+
+impl Inner {
+    /// Mutate state, then deliver.
+    ///
+    /// The two halves are separated on purpose: handlers re-enter the manager (the relay forwarder
+    /// calls `list_session_summaries` from inside one), and a re-entrant `std::sync::Mutex` lock is
+    /// a deadlock rather than a bug you can see.
+    pub(crate) fn with_state<R>(&self, f: impl FnOnce(&mut State) -> R) -> R {
+        let (result, out) = {
+            let mut state = self.state.lock().unwrap();
+            let result = f(&mut state);
+            (result, std::mem::take(&mut state.out))
+        };
+        self.deliver(out);
+        result
+    }
+
+    fn deliver(&self, out: Vec<Outgoing>) {
+        if out.is_empty() {
+            return;
+        }
+        let handlers: Vec<Handler> =
+            self.handlers.read().unwrap().iter().map(|(_, h)| Arc::clone(h)).collect();
+        for item in out {
+            match item {
+                Outgoing::Broadcast(event) => {
+                    for handler in &handlers {
+                        handler(event.clone());
+                    }
+                }
+                Outgoing::Reply(reply, event) => reply(event),
+                Outgoing::Pty(op) => self.apply_pty_op(op),
+            }
+        }
+    }
+
+    /// Install or retire a terminal channel, with the state lock already gone.
+    fn apply_pty_op(&self, op: PtyOp) {
+        match op {
+            PtyOp::Install { session_id, channel } => {
+                let previous = self.pty_bridges.lock().unwrap().remove(&session_id);
+                if let Some(previous) = previous {
+                    previous.dispose();
+                }
+                let Some(channel) = channel else { return };
+                let bridge = self.build_bridge(&session_id, channel);
+                self.pty_bridges.lock().unwrap().insert(session_id, bridge);
+            }
+            PtyOp::Dispose { session_id } => {
+                let bridge = self.pty_bridges.lock().unwrap().remove(&session_id);
+                if let Some(bridge) = bridge {
+                    bridge.dispose();
+                }
+            }
+        }
+    }
+
+    fn build_bridge(
+        &self,
+        session_id: &str,
+        channel: Arc<dyn crate::adapter::PtyChannel>,
+    ) -> Arc<PtyBridge> {
+        let tuning = &self.deps.pty;
+        let mut options = PtyBridgeOptions::new(Arc::clone(&self.deps.timers));
+        options.now = Arc::clone(&self.deps.now);
+        options.ring_bytes = tuning.ring_bytes;
+        if let Some(ms) = tuning.coalesce_ms {
+            options.coalesce_ms = ms;
+        }
+        if let Some(ms) = tuning.idle_debounce_ms {
+            options.idle_debounce_ms = ms;
+        }
+        if let Some(bytes) = tuning.high_water_bytes {
+            options.high_water_bytes = bytes;
+        }
+        if let Some(bytes) = tuning.subscriber_limit_bytes {
+            options.subscriber_limit_bytes = bytes;
+        }
+        if let Some(ms) = tuning.max_pause_ms {
+            options.max_pause_ms = ms;
+        }
+        // Broadcast, unlike `pty.output`: §7.2 R1's affordance is for the view that did *not*
+        // subscribe to the byte stream, so it rides the same channel as `session.lifecycle`.
+        let me = self.me.clone();
+        // Already spelled by the bridge's target — an agent binding's edge *is* a `pty.activity`,
+        // and re-wrapping one here would be the second place that decides how a terminal is
+        // addressed.
+        options.on_activity = Some(Arc::new(move |activity| {
+            let Some(inner) = me.upgrade() else { return };
+            inner.with_state(|state| state.emit(activity));
+        }));
+        PtyBridge::new(session_id, channel, options)
+    }
+
+    /// Retire a session's terminal channel now. Idempotent.
+    pub(crate) fn dispose_pty_bridge(&self, session_id: &str) {
+        self.apply_pty_op(PtyOp::Dispose { session_id: session_id.to_string() });
+    }
+
+    pub(crate) fn pty_bridge(&self, session_id: &str) -> Option<Arc<PtyBridge>> {
+        self.pty_bridges.lock().unwrap().get(session_id).cloned()
+    }
+
+    pub(crate) fn has_pty_bridge(&self, session_id: &str) -> bool {
+        self.pty_bridges.lock().unwrap().contains_key(session_id)
+    }
+
+    pub(crate) fn pty_session_ids(&self) -> Vec<String> {
+        self.pty_bridges.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// The subscriber for one connection: its reply channel, plus whatever capabilities the
+    /// transport registered for it.
+    ///
+    /// **The byte path is offered only where it was registered, and that is how the relay stays on
+    /// base64 without a flag it could get wrong.** The TypeScript reads three fields — the client
+    /// asked, the channel has a binary path, and that path is *raw* — and the third exists purely to
+    /// keep the relay out, because a relay frame is re-encoded as base64 inside the sealed envelope
+    /// and choosing bytes there buys a second wrapper around the same base64. Here a relay caller
+    /// simply registers no `send_binary`, so the condition is structural rather than a boolean.
+    pub(crate) fn subscriber_for(&self, ctx: &ReplyContext, binary: bool) -> PtySubscriber {
+        let registered = self.connection_channels.lock().unwrap().get(&ctx.connection_id).cloned();
+        let mut subscriber = PtySubscriber::text(Arc::clone(&ctx.reply));
+        let Some(registered) = registered else { return subscriber };
+        subscriber.buffered_bytes = registered.buffered_bytes;
+        if binary {
+            subscriber.send_binary = registered.send_binary;
+        }
+        subscriber
+    }
+
+    /// Called before the pump task is spawned, so "no entry" can only ever mean "finished".
+    pub(crate) fn pump_started(&self, session_id: &str, epoch: u64) {
+        self.pump_done
+            .lock()
+            .unwrap()
+            .insert((session_id.to_string(), epoch), Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    pub(crate) fn pump_finished(&self, session_id: &str, epoch: u64) {
+        let gate = self.pump_done.lock().unwrap().remove(&(session_id.to_string(), epoch));
+        if let Some(gate) = gate {
+            gate.close();
+        }
+    }
+
+    /// Return once this pump has drained and recorded its end. Returns immediately if it already
+    /// has, or if it never started.
+    pub(crate) async fn await_pump(&self, session_id: &str, epoch: u64) {
+        let gate = self.pump_done.lock().unwrap().get(&(session_id.to_string(), epoch)).cloned();
+        let Some(gate) = gate else { return };
+        // `acquire` on a semaphore that is closed — now, or at any point after this clone — resolves
+        // with `Err`. There is no window in which the close can be missed, which is the whole reason
+        // for the type.
+        let _ = gate.acquire().await;
+    }
+
+    /// Registered before the task is spawned, so "no entry" can only ever mean "finished".
+    pub(crate) fn archiver_start_began(&self, session_id: &str) {
+        self.archiver_starts
+            .lock()
+            .unwrap()
+            .insert(session_id.to_string(), Arc::new(tokio::sync::Semaphore::new(0)));
+    }
+
+    pub(crate) fn archiver_start_finished(&self, session_id: &str) {
+        let gate = self.archiver_starts.lock().unwrap().remove(session_id);
+        if let Some(gate) = gate {
+            gate.close();
+        }
+    }
+
+    pub(crate) async fn await_archiver_start(&self, session_id: &str) {
+        let gate = self.archiver_starts.lock().unwrap().get(session_id).cloned();
+        let Some(gate) = gate else { return };
+        let _ = gate.acquire().await;
+    }
+
+    /// Chase a human who is not looking at the app.
+    ///
+    /// The four guards are re-read *now* rather than captured when the timer was armed: a session
+    /// can be stopped, a request answered in-app, or a viewer can attach during the grace period,
+    /// and all three mean nobody's phone should buzz.
+    pub(crate) async fn escalate(self: Arc<Self>, ctx: ApprovalContext) {
+        let Some(channel) = self.deps.contact_channel.clone() else { return };
+        let proceed = self.with_state(|state| {
+            state.sessions.contains_key(&ctx.session_id)
+                && !state.is_resolved(&ctx.session_id, &ctx.request_id)
+                && !state.has_viewers(&ctx.session_id)
+        });
+        if !proceed {
+            return;
+        }
+        // Bounded here rather than trusted to the channel. `request_approval` is third-party code;
+        // one that never settles would otherwise hold this task and leave the prompt unanswered for
+        // the life of the daemon.
+        let deadline_channel = Arc::clone(&channel);
+        let deadline_ctx = ctx.clone();
+        let result = self
+            .await_with_deadline(channel.request_approval(ctx.clone()), self.deps.channel_timeout_ms, move || {
+                deadline_channel.cancel(&deadline_ctx.session_id, &deadline_ctx.request_id);
+            })
+            .await;
+        let Some(Some(decision)) = result else { return };
+        self.with_state(|state| {
+            state.resolve_decision(
+                &ctx.session_id,
+                &ctx.request_id,
+                decision.decision,
+                ApprovalScope::Once,
+                decision.approver,
+            );
+        });
+    }
+
+    /// `future`, or `None` once `ms` elapses — whichever comes first.
+    ///
+    /// The deadline rides the **injected** scheduler, not `tokio::time::sleep`, so a test drives it
+    /// with the same clock it drives the escalation grace period with. `on_deadline` runs after the
+    /// result is decided, never before: it is a third-party call (a channel's `cancel`), and letting
+    /// it run first would put the deadline's own completion behind it.
+    async fn await_with_deadline<T>(
+        &self,
+        future: impl Future<Output = T>,
+        ms: u64,
+        on_deadline: impl FnOnce() + Send + 'static,
+    ) -> Option<T> {
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let tx = Mutex::new(Some(tx));
+        let cancel = self.deps.timers.schedule(
+            Duration::from_millis(ms),
+            Box::new(move || {
+                if let Some(tx) = tx.lock().unwrap().take() {
+                    let _ = tx.send(());
+                }
+            }),
+        );
+        tokio::pin!(future);
+        let outcome = tokio::select! {
+            value = &mut future => Some(value),
+            _ = rx => None,
+        };
+        cancel();
+        if outcome.is_none() {
+            on_deadline();
+        }
+        outcome
+    }
+}
+
+/// The session state machine. Cheap to clone; every clone names the same daemon.
+#[derive(Clone)]
+pub struct SessionManager {
+    /// `pub(crate)` because the command paths live in [`crate::ops`] — one `impl` block per
+    /// concern, in a crate where the alternative was a 2,000-line file.
+    pub(crate) inner: Arc<Inner>,
+}
+
+impl SessionManager {
+    #[must_use]
+    pub fn new(deps: Deps) -> Self {
+        let deps = Arc::new(deps);
+        let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
+            me: me.clone(),
+            state: Mutex::new(State::new(Arc::clone(&deps), me.clone())),
+            handlers: RwLock::new(Vec::new()),
+            next_handler_id: Mutex::new(0),
+            pump_done: Mutex::new(HashMap::new()),
+            pty_bridges: Mutex::new(HashMap::new()),
+            connection_channels: Mutex::new(HashMap::new()),
+            archiver_starts: Mutex::new(HashMap::new()),
+            deps,
+        });
+        Self { inner }
+    }
+
+    /// Subscribe to everything this daemon broadcasts. The returned value unsubscribes when called.
+    pub fn on_event(&self, handler: impl Fn(DaemonEvent) + Send + Sync + 'static) -> impl Fn() {
+        let id = {
+            let mut next = self.inner.next_handler_id.lock().unwrap();
+            *next += 1;
+            *next
+        };
+        self.inner.handlers.write().unwrap().push((id, Arc::new(handler)));
+        let inner = Arc::clone(&self.inner);
+        move || {
+            inner.handlers.write().unwrap().retain(|(existing, _)| *existing != id);
+        }
+    }
+
+    /// # Divergence: this is `async` where the TypeScript is synchronous.
+    ///
+    /// `SessionManager.handle` in TypeScript dispatches a mix of synchronous handlers and
+    /// `void`-ed promises, and its tests then `await` a 10 ms timer to let the detached work land.
+    /// Here every path a command starts is awaited before `handle` returns, except the agent event
+    /// pump — which is a task by nature. That is strictly more deterministic (a spawn has either
+    /// happened or failed by the time this resolves) and it is the reason the tests in this crate
+    /// assert directly rather than sleeping.
+    pub async fn handle(&self, command: ClientCommand, ctx: &ReplyContext) {
+        match command {
+            ClientCommand::SessionSpawn(cmd) => self.spawn(cmd, ctx).await,
+            // The narrow T0 front door: same machinery, with the tier ceiling pinned at "no
+            // restart". An adapter that cannot change model in place therefore produces a *reported*
+            // T1 rather than a silent process restart (§4.2).
+            ClientCommand::SessionSetModel(cmd) => {
+                let to = RebindTarget {
+                    model: Some(cmd.model.clone()),
+                    vendor: None,
+                    mode: None,
+                    endpoint: None,
+                    mcp_servers: None,
+                    cols: None,
+                    rows: None,
+                };
+                self.enqueue_rebind(&cmd.session_id, to, RebindTier::T0, false, ctx).await;
+            }
+            ClientCommand::SessionRebind(cmd) => {
+                self.enqueue_rebind(&cmd.session_id, cmd.to, cmd.accept_tier, cmd.interrupt, ctx)
+                    .await;
+            }
+            ClientCommand::SessionInput(cmd) => self.input(cmd, ctx, false).await,
+            ClientCommand::PermissionDecision(cmd) => self.decision(&cmd, ctx),
+            ClientCommand::SessionList(_) => {
+                let sessions = self.inner.with_state(State::publishable_all);
+                self.inner.with_state(|state| {
+                    state.reply(
+                        ctx,
+                        DaemonEvent::SessionListResult(SessionListResult {
+                            r#type: SessionListResult::TYPE.to_string(),
+                            sessions,
+                        }),
+                    );
+                });
+            }
+            ClientCommand::SessionAttach(cmd) => self.attach(&cmd.session_id, cmd.from_seq, ctx).await,
+            ClientCommand::SessionDetach(cmd) => self.inner.with_state(|state| {
+                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else { return };
+                if !conn.sessions.remove(&cmd.session_id) {
+                    return;
+                }
+                state.emit_presence(&cmd.session_id);
+            }),
+            ClientCommand::SessionRename(cmd) => self.inner.with_state(|state| {
+                let Some(summary) = state.summaries.get_mut(&cmd.session_id) else {
+                    state.reply_error(
+                        ctx,
+                        &cmd.session_id,
+                        &format!("unknown session {}", cmd.session_id),
+                        None,
+                    );
+                    return;
+                };
+                summary.name = cmd.name.clone();
+                state.emit_lifecycle(&cmd.session_id, SessionLifecycleChange::Created, None);
+            }),
+            ClientCommand::SessionTakeover(cmd) => self.takeover(&cmd, ctx).await,
+            ClientCommand::RoleGrant(cmd) => self.inner.with_state(|state| {
+                if !state.sessions.contains_key(&cmd.session_id) {
+                    state.reply_error(
+                        ctx,
+                        &cmd.session_id,
+                        &format!("unknown session {}", cmd.session_id),
+                        None,
+                    );
+                    return;
+                }
+                let who = identity_of(ctx, None);
+                if state.effective_role(&cmd.session_id, &who.user_id) != Role::Owner {
+                    state.reply_error(ctx, &cmd.session_id, "only the owner may grant roles", None);
+                    return;
+                }
+                state.set_role(&cmd.session_id, &cmd.user_id, cmd.role);
+                state.emit_presence(&cmd.session_id);
+            }),
+            // The transport has already written the identity onto `ctx` by the time this arrives;
+            // what is left is the copy this manager cached at attach time, which presence reads from.
+            ClientCommand::ClientHello(_) => self.inner.with_state(|state| {
+                let next = identity_of(ctx, None);
+                let Some(conn) = state.connections.get_mut(&ctx.connection_id) else { return };
+                // Nothing is emitted for a connection that is not attached anywhere, or whose
+                // identity did not actually change: a hello arrives on every connect, and
+                // re-broadcasting the roster for each of them would be pure noise.
+                if conn.identity.user_id == next.user_id && conn.identity.name == next.name {
+                    return;
+                }
+                conn.identity = next;
+                for session_id in conn.sessions.iter().cloned().collect::<Vec<_>>() {
+                    state.emit_presence(&session_id);
+                }
+            }),
+            ClientCommand::TurnAcquire(cmd) => self.acquire_turn(&cmd.session_id, ctx),
+            ClientCommand::TurnRelease(cmd) => self.inner.with_state(|state| {
+                let who = identity_of(ctx, None);
+                let held = state
+                    .turns
+                    .get(&cmd.session_id)
+                    .is_some_and(|t| t.holder.user_id == who.user_id);
+                if !held {
+                    return;
+                }
+                if let Some(lease) = state.turns.remove(&cmd.session_id) {
+                    (lease.cancel)();
+                }
+                state.emit_turn(&cmd.session_id, None);
+            }),
+            ClientCommand::PtyAttach(cmd) => self.pty_attach(&cmd, ctx),
+            ClientCommand::PtyDetach(cmd) => {
+                if let Some(bridge) = self.inner.pty_bridge(&cmd.session_id) {
+                    bridge.detach(&ctx.connection_id);
+                }
+            }
+            ClientCommand::PtyInput(cmd) => self.pty_input(&cmd, ctx),
+            ClientCommand::PtyResize(cmd) => self.pty_resize(&cmd, ctx),
+            // Everything else belongs to a subsystem this crate does not carry (`shell.*`, `fs.*`,
+            // `project.*`). Deliberately not answered with a refusal: a composition root routes by
+            // owner, and inventing "not implemented" here would make this crate look like the party
+            // that decided.
+            _ => {}
+        }
+    }
+
+    // ------------------------------------------------------------ accessors
+
+    #[must_use]
+    pub fn list_sessions(&self) -> Vec<String> {
+        self.inner.with_state(|state| state.sessions.keys())
+    }
+
+    #[must_use]
+    pub fn list_session_summaries(&self) -> Vec<SessionSummary> {
+        self.inner.with_state(State::publishable_all)
+    }
+
+    #[must_use]
+    pub fn list_session_summaries_for(&self, binding_id: &str) -> Vec<SessionSummary> {
+        self.inner.with_state(|state| {
+            state
+                .publishable_all()
+                .into_iter()
+                .filter(|s| state.session_bindings.get(&s.session_id).map(String::as_str) == Some(binding_id))
+                .collect()
+        })
+    }
+
+    /// What is executing this conversation right now. See [`State::state_of`].
+    #[must_use]
+    pub fn state_of(&self, session_id: &str) -> SessionState {
+        self.inner.with_state(|state| state.state_of(session_id))
+    }
+
+    /// True if a transcript with this id should NOT be discovered: CADRE spawned the process writing
+    /// it, or it was awakened/taken over in place. An **origin** question, not a state one — a
+    /// session CADRE spawned and which has since died still owns its transcript path.
+    #[must_use]
+    pub fn is_claimed(&self, id: &str) -> bool {
+        self.inner.with_state(|state| {
+            state.origins.get(id) == Some(&Origin::Spawned)
+                || state.claimed_native_ids.contains(id)
+                || state.taken_over.contains(id)
+        })
+    }
+
+    /// 3R: set a user's machine-level default role (a relay share role — never `owner`).
+    pub fn set_default_role(&self, user_id: &str, role: Role) {
+        self.inner.with_state(|state| {
+            state.default_roles.insert(user_id.to_string(), role);
+        });
+    }
+
+    /// 3R: the machine-level role a user holds, or `None` when this machine has never been shared
+    /// with them.
+    ///
+    /// The session-scoped `effective_role` cannot answer for a filesystem request, which names no
+    /// session — and its `collaborator` fallback would be exactly the wrong default there, since D2
+    /// denies by default. This returns the share verbatim so the caller decides what absence means.
+    #[must_use]
+    pub fn machine_role_for(&self, user_id: &str) -> Option<Role> {
+        self.inner.with_state(|state| state.default_roles.get(user_id).copied())
+    }
+
+    /// 0c: relay-merged presence injected by the forwarder; rebroadcast to local clients.
+    pub fn emit_external_presence(&self, presence: Presence) {
+        self.inner.with_state(|state| state.emit(DaemonEvent::Presence(presence)));
+    }
+
+    /// 0c: current local viewer lists (the same data the presence events carry).
+    #[must_use]
+    pub fn list_local_presence(&self) -> Vec<Presence> {
+        self.inner.with_state(|state| {
+            let mut session_ids: Vec<String> = Vec::new();
+            for conn in state.connections.values() {
+                for session_id in &conn.sessions {
+                    if !session_ids.contains(session_id) {
+                        session_ids.push(session_id.clone());
+                    }
+                }
+            }
+            session_ids.iter().map(|id| state.presence_for(id)).collect()
+        })
+    }
+
+    /// Register what this connection's reply channel can do beyond `reply` — a raw byte path, a
+    /// backlog probe, or neither. See [`ConnectionChannel`].
+    ///
+    /// Called by the transport when a connection is established; retired by [`Self::on_disconnect`].
+    /// A connection that never registers is a text-only subscriber with no backpressure signal,
+    /// which is the correct and safe answer for the relay.
+    pub fn register_connection_channel(&self, connection_id: &str, channel: ConnectionChannel) {
+        self.inner
+            .connection_channels
+            .lock()
+            .unwrap()
+            .insert(connection_id.to_string(), channel);
+    }
+
+    /// Called by the transport when a connection closes; drop its attachments.
+    pub fn on_disconnect(&self, connection_id: &str) {
+        // Before the state lock, and outside it: a bridge's `detach` re-checks pressure and may
+        // resume the channel, which is a call into the PTY. See `crate::pty::bridge`'s header for
+        // why the two locks are never held together.
+        for session_id in self.inner.pty_session_ids() {
+            if let Some(bridge) = self.inner.pty_bridge(&session_id) {
+                bridge.detach(connection_id);
+            }
+        }
+        self.inner.connection_channels.lock().unwrap().remove(connection_id);
+        self.inner.with_state(|state| {
+            for session_id in state.turns.keys().cloned().collect::<Vec<_>>() {
+                state.release_turn_of(&session_id, connection_id);
+            }
+            let Some(conn) = state.connections.remove(connection_id) else { return };
+            for session_id in conn.sessions {
+                state.emit_presence(&session_id);
+            }
+        });
+    }
+
+    /// A relay-attached viewer left (3R). Retires exactly what a local socket close retires.
+    ///
+    /// Called by the forwarder from the relay's `relay.viewer.left`, because nothing local can
+    /// observe it: `on_disconnect` fires for WebSocket clients only, so a relay viewer's connection
+    /// entry outlived them and resurfaced forever as a presence ghost — and, worse, kept
+    /// [`State::has_viewers`] true, which is the test that decides whether an unanswered prompt
+    /// escalates out of band.
+    pub fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.inner.with_state(|state| {
+            let Some(conn) = state.connections.get_mut(connection_id) else { return };
+            if !conn.sessions.remove(session_id) {
+                return;
+            }
+            // Drop the whole entry once nothing is attached: an empty one is invisible to presence
+            // but keeps a name and a userId alive for a connection that no longer exists.
+            if conn.sessions.is_empty() {
+                state.connections.remove(connection_id);
+            }
+            state.release_turn_of(session_id, connection_id);
+            state.emit_presence(session_id);
+        });
+    }
+
+    /// Update a session's status and broadcast a lifecycle change. Used by discovery to flip mirrors
+    /// between running and ended on idle.
+    pub fn mark_status(&self, session_id: &str, status: SessionStatus) {
+        self.inner.with_state(|state| {
+            let Some(summary) = state.summaries.get_mut(session_id) else { return };
+            if summary.status == status {
+                return;
+            }
+            summary.status = status;
+            if status != SessionStatus::Running {
+                state.session_bindings.remove(session_id);
+            }
+            let change = match status {
+                SessionStatus::Running => SessionLifecycleChange::Created,
+                SessionStatus::Ended => SessionLifecycleChange::Ended,
+                SessionStatus::Error => SessionLifecycleChange::Error,
+            };
+            state.emit_lifecycle(session_id, change, None);
+        });
+    }
+
+    /// Record when a session's underlying transcript was last written.
+    ///
+    /// Deliberately silent: no lifecycle event, no roster push. The value rides the messages the
+    /// daemon already sends, because a broadcast per write would put the whole roster on the wire at
+    /// the rate an agent appends to a file. Monotonic, so a stat racing a newer one cannot walk it
+    /// backwards.
+    pub fn mark_modified(&self, session_id: &str, modified_at: &str) {
+        self.inner.with_state(|state| {
+            if let Some(summary) = state.summaries.get_mut(session_id) {
+                crate::state::advance_modified(summary, modified_at);
+            }
+        });
+    }
+
+    /// Re-read liveness and broadcast the sessions whose state changed.
+    ///
+    /// State is derived, which would make it *silent* without this: the process occupying a
+    /// discovered conversation exits and nothing tells anybody, so a roster keeps offering to stop a
+    /// process that is already gone instead of letting the user simply type.
+    pub async fn refresh_liveness(&self) {
+        let Some(probe) = self.inner.deps.liveness.clone() else { return };
+        probe.refresh().await;
+        self.inner.with_state(|state| {
+            for session_id in state.summaries.keys() {
+                let previous = state.last_broadcast_state.get(&session_id).cloned();
+                let current = state.state_of(&session_id);
+                let occupant = if current == SessionState::Occupied {
+                    state.occupant_of(&session_id)
+                } else {
+                    None
+                };
+                // Compared *with the occupant*, not by state alone. One `claude` exiting and another
+                // taking the same conversation leaves the state `occupied` throughout, and a client
+                // that never heard about the change would offer to stop a pid that no longer exists.
+                if Some(state_key(current, occupant.as_ref())) == previous {
+                    continue;
+                }
+                state.emit_lifecycle(&session_id, SessionLifecycleChange::Created, None);
+            }
+        });
+    }
+}

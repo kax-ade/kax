@@ -1,0 +1,64 @@
+# Rust workspace for the cadred port.
+#
+# Deliberately *not* at the repo root: `packages/client/src-tauri` is a standalone crate
+# with its own lockfile, and a root manifest would either swallow it or fight it.
+# `pnpm-workspace.yaml` globs `packages/*`, so `crates/` is invisible to pnpm too.
+#
+# `members` is a **glob** so that a crate can be added without editing this file. That is
+# not tidiness — crates here are authored in parallel, and a shared manifest is the one
+# file they would all have to write to at once.
+#
+# Dependency versions are pinned centrally for the same reason: two crates that
+# independently pick different majors of serde compile fine alone and refuse to compose.
+[workspace]
+resolver = "2"
+# `cadred` is listed literally because the glob does not reach it: the daemon binary's package name
+# has no hyphen (it is the process name `cadre up` starts, and renaming it to fit a glob would be
+# the manifest dictating the product's vocabulary). One line, and the glob still covers every
+# library crate.
+members = ["cadre-*", "cadred"]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2021"
+license = "MIT"
+publish = false
+
+[workspace.dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+futures = "0.3"
+async-trait = "0.1"
+uuid = { version = "1", features = ["v4", "serde"] }
+chrono = { version = "0.4", features = ["serde"] }
+
+# Crypto — chosen to match what `@cadre/crypto` actually uses (tweetnacl + ed2curve +
+# hash-wasm + shamir-secret-sharing), not to a general-purpose wishlist.
+ed25519-dalek = { version = "2", features = ["rand_core"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
+crypto_box = "0.9"
+xsalsa20poly1305 = "0.9"
+blake3 = "1"
+sha2 = "0.10"
+rand_core = "0.6"
+base64 = "0.22"
+subtle = "2"
+# `hash-wasm` is a bag of hashes and the pin above guessed at blake3/sha2; the *only* thing
+# `@cadre/crypto` actually calls from it is `argon2id` (the recovery-code KDF) plus `sha512`
+# in one vector assertion. So Argon2 is not an addition to the wishlist — it is the
+# dependency the pin was missing. `blake3` stays pinned for other crates; cadre-crypto does
+# not use it, because the TypeScript never did.
+argon2 = "0.5"
+# Mirrors `ed2curve.convertSecretKey`, which explicitly zeroes its 64-byte SHA-512 scratch
+# buffer before returning. A plain `[0u8; 64]` assignment in Rust is dead-store-eliminable,
+# so reproducing that hygiene needs a volatile wipe rather than good intentions.
+zeroize = "1"
+
+[profile.release]
+# The whole point of the port is footprint. Measure against these, never a debug build.
+lto = true
+codegen-units = 1
+strip = true

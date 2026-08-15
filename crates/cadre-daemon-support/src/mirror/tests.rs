@@ -1,0 +1,1040 @@
+//! Ported from `packages/daemon/src/mirror-discovery.test.ts`.
+//!
+//! The TypeScript builds a real `SessionManager` per case and asserts on the `DaemonEventMsg`
+//! stream. Here the manager is [`RecordingManager`], and the assertions are on the same calls the
+//! manager would have turned into those events — `registerDeferredMirror` is
+//! `session.lifecycle{created}`, `markStatus(ended)` is `session.lifecycle{ended}`, `dropMirror`
+//! is the eviction that emits `ended` before dropping the summary. Cases the TypeScript does not
+//! have are marked **new**.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, UNIX_EPOCH};
+
+use cadre_protocol::generated::Vendor;
+
+use super::*;
+use crate::testing::TempDir;
+
+// ── The seam doubles ──────────────────────────────────────────────────────────────────────────
+
+/// What discovery asked the manager to do, in order. One string per call so a test can assert on
+/// a sequence the way the TypeScript asserts on `events.map(e => `${e.change}:${e.sessionId}`)`.
+#[derive(Default)]
+struct RecordingManager {
+    calls: Mutex<Vec<String>>,
+    registered: Mutex<Vec<DeferredMirror<TestTail>>>,
+    claimed: Mutex<HashSet<String>>,
+    liveness_refreshes: AtomicUsize,
+}
+
+/// The adapter's session handle, opaque to discovery. A unit struct is enough: discovery never
+/// looks inside one, which is the property the `Tail` type parameter exists to keep honest.
+#[derive(Debug, PartialEq, Eq)]
+struct TestTail;
+
+impl RecordingManager {
+    fn calls(&self) -> Vec<String> {
+        self.calls.lock().unwrap().clone()
+    }
+
+    fn registered_ids(&self) -> Vec<String> {
+        self.registered
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|m| m.session_id.clone())
+            .collect()
+    }
+
+    fn push(&self, call: impl Into<String>) {
+        self.calls.lock().unwrap().push(call.into());
+    }
+}
+
+#[async_trait::async_trait]
+impl MirrorManager<TestTail> for RecordingManager {
+    fn is_claimed(&self, id: &str) -> bool {
+        self.claimed.lock().unwrap().contains(id)
+    }
+
+    fn mark_modified(&self, session_id: &str, modified_at: &str) {
+        self.push(format!("modified:{session_id}:{modified_at}"));
+    }
+
+    fn mark_status(&self, session_id: &str, status: MirrorStatus) {
+        let status = match status {
+            MirrorStatus::Running => "running",
+            MirrorStatus::Ended => "ended",
+        };
+        self.push(format!("{status}:{session_id}"));
+    }
+
+    fn register_deferred_mirror(&self, mirror: DeferredMirror<TestTail>) {
+        self.push(format!("created:{}", mirror.session_id));
+        self.registered.lock().unwrap().push(mirror);
+    }
+
+    async fn drop_mirror(&self, session_id: &str) {
+        self.push(format!("dropped:{session_id}"));
+    }
+
+    async fn refresh_liveness(&self) {
+        self.liveness_refreshes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A stand-in for `locateClaude` / `locateCodex`: session id from the filename, `cwd` from the
+/// first JSON line. Reduced deliberately — the real ones live in `@cadre/adapter`, which is not
+/// this crate, and a copy of them here would be a second source of truth for a parse this module
+/// does not own.
+struct TestLocator {
+    vendor: Vendor,
+}
+
+#[async_trait::async_trait]
+impl MirrorLocator for TestLocator {
+    async fn locate(&self, path: &Path) -> Option<MirrorLocation> {
+        let stem = path.file_stem()?.to_str()?.to_string();
+        let raw = tokio::fs::read_to_string(path).await.ok()?;
+        let first = raw.lines().next()?;
+        let value: serde_json::Value = serde_json::from_str(first).ok()?;
+        let (session_id, cwd) = match self.vendor {
+            Vendor::Claude => (stem, value.get("cwd")?.as_str()?.to_string()),
+            Vendor::Codex => {
+                let payload = value.get("payload")?;
+                (
+                    payload.get("id")?.as_str()?.to_string(),
+                    payload.get("cwd")?.as_str()?.to_string(),
+                )
+            }
+        };
+        Some(MirrorLocation {
+            vendor: self.vendor,
+            resume_id: session_id.clone(),
+            session_id,
+            cwd,
+        })
+    }
+}
+
+/// An adapter that counts `start()` calls instead of tailing a real file — the TypeScript's
+/// `countingSource`.
+#[derive(Default)]
+struct CountingAdapter {
+    starts: AtomicUsize,
+    args: Mutex<Vec<MirrorStartOptions>>,
+}
+
+#[async_trait::async_trait]
+impl MirrorAdapter<TestTail> for CountingAdapter {
+    async fn start(&self, options: MirrorStartOptions) -> Result<TestTail, String> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        self.args.lock().unwrap().push(options);
+        Ok(TestTail)
+    }
+}
+
+// ── Fixtures ──────────────────────────────────────────────────────────────────────────────────
+
+fn claude_source(
+    roots: &[&Path],
+    adapter: Arc<CountingAdapter>,
+) -> MirrorSource<TestTail> {
+    MirrorSource {
+        vendor: Vendor::Claude,
+        roots: roots.iter().map(|r| r.to_path_buf()).collect(),
+        locate: Arc::new(TestLocator {
+            vendor: Vendor::Claude,
+        }),
+        adapter,
+    }
+}
+
+fn codex_source(roots: &[&Path], adapter: Arc<CountingAdapter>) -> MirrorSource<TestTail> {
+    MirrorSource {
+        vendor: Vendor::Codex,
+        roots: roots.iter().map(|r| r.to_path_buf()).collect(),
+        locate: Arc::new(TestLocator {
+            vendor: Vendor::Codex,
+        }),
+        adapter,
+    }
+}
+
+fn write_transcript(root: &TempDir, session_id: &str, cwd: &str) -> PathBuf {
+    root.write(
+        Path::new("encoded-cwd").join(format!("{session_id}.jsonl")),
+        format!(r#"{{"type":"user","cwd":"{cwd}","sessionId":"{session_id}"}}"#) + "\n",
+    )
+}
+
+fn write_rollout(root: &TempDir, id: &str, cwd: &str) -> PathBuf {
+    root.write(
+        Path::new("2026").join("06").join("08").join(format!(
+            "rollout-2026-06-08T10-00-00-{id}.jsonl"
+        )),
+        format!(
+            r#"{{"type":"session_meta","payload":{{"id":"{id}","cwd":"{cwd}","originator":"codex-tui"}}}}"#
+        ) + "\n",
+    )
+}
+
+fn append(path: &Path, line: &str) {
+    use std::io::Write as _;
+    let mut file = std::fs::OpenOptions::new().append(true).open(path).unwrap();
+    file.write_all(line.as_bytes()).unwrap();
+    file.write_all(b"\n").unwrap();
+}
+
+/// Set a file's mtime. `utimes` in the TypeScript.
+fn set_mtime(path: &Path, ms: i64) {
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    let ms = u64::try_from(ms).expect("post-epoch");
+    file.set_modified(UNIX_EPOCH + Duration::from_millis(ms))
+        .unwrap();
+}
+
+fn fixed_clock(ms: i64) -> Clock {
+    Arc::new(move || ms)
+}
+
+struct Fixture {
+    discovery: Arc<MirrorDiscovery<TestTail>>,
+    manager: Arc<RecordingManager>,
+    adapter: Arc<CountingAdapter>,
+}
+
+fn build(
+    sources: impl FnOnce(Arc<CountingAdapter>) -> Vec<MirrorSource<TestTail>>,
+    binding_id: Option<&str>,
+    tuning: MirrorTuning,
+    now_ms: Option<Clock>,
+) -> Fixture {
+    let manager = Arc::new(RecordingManager::default());
+    let adapter = Arc::new(CountingAdapter::default());
+    let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+        manager: Arc::clone(&manager) as Arc<dyn MirrorManager<TestTail>>,
+        sources: sources(Arc::clone(&adapter)),
+        machine_id: "local".into(),
+        binding_id: binding_id.map(str::to_string),
+        tuning,
+        now_ms,
+    }));
+    Fixture {
+        discovery,
+        manager,
+        adapter,
+    }
+}
+
+// ── Cases ─────────────────────────────────────────────────────────────────────────────────────
+
+/// `dead`, not read-only: discovery registers a *conversation*, and what may be done with it
+/// follows from whether anything can be seen running it — which nothing here can.
+#[tokio::test]
+async fn adopts_a_fresh_transcript_with_no_binding() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "abc-1", "/home/me/proj");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+
+    let registered = f.manager.registered.lock().unwrap();
+    assert_eq!(registered.len(), 1);
+    assert_eq!(registered[0].session_id, "abc-1");
+    assert_eq!(registered[0].vendor, Vendor::Claude);
+    assert_eq!(registered[0].cwd, "/home/me/proj");
+    // And no binding, because nothing of CADRE's is executing it.
+    assert_eq!(registered[0].binding_id, None);
+}
+
+#[tokio::test]
+async fn tags_discovered_mirrors_to_the_configured_binding() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "bound-1", "/home/me/proj");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        Some("b1"),
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(
+        f.manager.registered.lock().unwrap()[0].binding_id.as_deref(),
+        Some("b1")
+    );
+}
+
+#[tokio::test]
+async fn adopts_the_same_transcript_path_only_once() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "once-1", "/home/me/proj");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered_ids(), vec!["once-1".to_string()]);
+}
+
+#[tokio::test]
+async fn discovers_a_codex_rollout_via_a_codex_source() {
+    let root = TempDir::new("cadre-disc");
+    const ULID: &str = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
+    write_rollout(&root, ULID, "/home/me/proj");
+    let f = build(
+        |adapter| vec![codex_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    let registered = f.manager.registered.lock().unwrap();
+    assert_eq!(registered[0].session_id, ULID);
+    assert_eq!(registered[0].vendor, Vendor::Codex);
+    assert_eq!(registered[0].cwd, "/home/me/proj");
+}
+
+#[tokio::test]
+async fn ignores_transcripts_older_than_the_freshness_window() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "old-1", "/x");
+    let now = now_ms();
+    set_mtime(&path, now - 48 * 60 * 60 * 1000);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(now)),
+    );
+    f.discovery.scan_once().await;
+    assert!(f.manager.calls().is_empty(), "{:?}", f.manager.calls());
+}
+
+/// The roster's answer to "when was this last worked on". `startedAt` is only when this daemon
+/// first saw the file, which for a session a human has been in for hours is off by hours.
+#[tokio::test]
+async fn dates_a_mirror_from_its_transcript_mtime_and_advances_it_as_the_file_grows() {
+    // Whole seconds. The TypeScript version of this test learned the hard way that `utimes`
+    // hands the kernel a float number of seconds and ext4 stores .100 as 33.099999997; whole
+    // seconds are exact everywhere, and what this is about is ordering, not sub-second fidelity.
+    let base = (now_ms() / 1000) * 1000;
+    let seconds_ago = |n: i64| base - n * 1000;
+
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "mtime-1", "/x");
+    let an_hour_ago = seconds_ago(60 * 60);
+    set_mtime(&path, an_hour_ago);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(
+        f.manager.registered.lock().unwrap()[0].modified_at,
+        iso_8601(an_hour_ago)
+    );
+
+    let a_minute_ago = seconds_ago(60);
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"mtime-1"}"#);
+    set_mtime(&path, a_minute_ago);
+    f.discovery.scan_once().await;
+    assert_eq!(
+        f.manager.calls().last().unwrap(),
+        &format!("modified:mtime-1:{}", iso_8601(a_minute_ago))
+    );
+
+    // A rewrite that does not grow the file is still work…
+    let half_a_minute_ago = seconds_ago(30);
+    set_mtime(&path, half_a_minute_ago);
+    f.discovery.scan_once().await;
+    assert_eq!(
+        f.manager.calls().last().unwrap(),
+        &format!("modified:mtime-1:{}", iso_8601(half_a_minute_ago))
+    );
+
+    // …and a timestamp that goes backwards (a restore, a clock correction) must not walk the row
+    // back.
+    let before = f.manager.calls();
+    set_mtime(&path, seconds_ago(60 * 10));
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.calls(), before, "an mtime went backwards");
+}
+
+#[tokio::test]
+async fn flips_a_mirror_to_ended_after_the_idle_window_with_no_growth() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "idle-1", "/x");
+    let clock = Arc::new(Mutex::new(1000i64));
+    let read = Arc::clone(&clock);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            idle: Duration::from_millis(500),
+            ..MirrorTuning::default()
+        },
+        Some(Arc::new(move || *read.lock().unwrap())),
+    );
+    f.discovery.scan_once().await;
+    *clock.lock().unwrap() = 2000; // advance past idle since last activity
+    f.discovery.check_idle();
+    assert!(
+        f.manager.calls().contains(&"ended:idle-1".to_string()),
+        "{:?}",
+        f.manager.calls()
+    );
+}
+
+#[tokio::test]
+async fn does_not_mirror_a_transcript_whose_stem_is_a_claimed_app_managed_id() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "owned-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.manager.claimed.lock().unwrap().insert("owned-1".into());
+    f.discovery.scan_once().await;
+    assert!(f.manager.registered_ids().is_empty());
+    // Proves discovery short-circuited before tracking, not merely that the manager deduped.
+    assert_eq!(f.discovery.tracked_len(), 0);
+}
+
+#[tokio::test]
+async fn flips_an_ended_mirror_back_to_running_when_its_file_grows_again() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "regrow-1", "/x");
+    let clock = Arc::new(Mutex::new(1000i64));
+    let read = Arc::clone(&clock);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            idle: Duration::from_millis(500),
+            ..MirrorTuning::default()
+        },
+        Some(Arc::new(move || *read.lock().unwrap())),
+    );
+    f.discovery.scan_once().await; // adopt
+    *clock.lock().unwrap() = 2000;
+    f.discovery.check_idle(); // -> ended
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"regrow-1"}"#);
+    *clock.lock().unwrap() = 2500;
+    f.discovery.scan_once().await; // growth -> running
+
+    let statuses: Vec<String> = f
+        .manager
+        .calls()
+        .into_iter()
+        .filter(|call| !call.starts_with("modified:"))
+        .collect();
+    assert_eq!(
+        statuses,
+        vec![
+            "created:regrow-1".to_string(),
+            "ended:regrow-1".to_string(),
+            "running:regrow-1".to_string()
+        ]
+    );
+}
+
+/// Design D1, and the reason the 417 MB of `2026-08-06-mirror-indexing-footprint-design.md` §2.1
+/// is not allocated here: discovery registers a summary and hands over a factory. Nothing starts.
+#[tokio::test]
+async fn registers_a_fresh_transcript_without_starting_a_tailer() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "defer-1", "/home/me/proj");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            poll: Duration::from_millis(5),
+            ..MirrorTuning::default()
+        },
+        None,
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered_ids(), vec!["defer-1".to_string()]);
+    assert_eq!(
+        f.adapter.starts.load(Ordering::SeqCst),
+        0,
+        "discovery started a tailer"
+    );
+}
+
+/// **new** — the factory the manager is handed has to reach the right file with the right
+/// arguments, and has to pass `startOffset` through on re-materialisation. The TypeScript
+/// asserts this indirectly, through a real manager and an attach.
+#[tokio::test]
+async fn the_deferred_factory_starts_the_right_transcript_when_the_manager_runs_it() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "mat-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            poll: Duration::from_millis(5),
+            ..MirrorTuning::default()
+        },
+        None,
+    );
+    f.discovery.scan_once().await;
+
+    let factory = Arc::clone(&f.manager.registered.lock().unwrap()[0].factory);
+    factory(None).await.expect("tail");
+    factory(Some(4242)).await.expect("tail");
+
+    let args = f.adapter.args.lock().unwrap();
+    assert_eq!(args.len(), 2);
+    assert_eq!(args[0].transcript_path, path);
+    assert_eq!(args[0].cwd, "/x");
+    assert_eq!(args[0].poll, Duration::from_millis(5));
+    assert_eq!(args[0].start_offset, None);
+    assert_eq!(args[1].start_offset, Some(4242));
+}
+
+#[tokio::test]
+async fn drops_the_least_recently_active_summary_at_max_listed_mirrors() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "old-list", "/x");
+    let clock = Arc::new(Mutex::new(1000i64));
+    let read = Arc::clone(&clock);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            max_listed_mirrors: 1,
+            ..MirrorTuning::default()
+        },
+        Some(Arc::new(move || *read.lock().unwrap())),
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered_ids(), vec!["old-list".to_string()]);
+
+    *clock.lock().unwrap() = 2000;
+    write_transcript(&root, "new-list", "/x");
+    f.discovery.scan_once().await;
+
+    let lifecycle: Vec<String> = f
+        .manager
+        .calls()
+        .into_iter()
+        .filter(|call| call.starts_with("created:") || call.starts_with("dropped:"))
+        .collect();
+    assert_eq!(
+        lifecycle,
+        vec![
+            "created:old-list".to_string(),
+            "dropped:old-list".to_string(),
+            "created:new-list".to_string()
+        ]
+    );
+}
+
+/// The cap is one budget for the whole daemon, not one per source. A per-source cap would
+/// multiply by the number of vendors, and a third vendor root is one array entry away.
+#[tokio::test]
+async fn keeps_the_listed_cap_global_across_sources() {
+    let claude_root = TempDir::new("cadre-disc");
+    let codex_root = TempDir::new("cadre-disc");
+    write_transcript(&claude_root, "g-1", "/x");
+    write_transcript(&claude_root, "g-2", "/x");
+    write_rollout(&codex_root, "019ea295-811a-7ec2-9e24-84a4b0ea1111", "/y");
+    write_rollout(&codex_root, "019ea295-811a-7ec2-9e24-84a4b0ea2222", "/y");
+    let claude_path = claude_root.path().to_path_buf();
+    let codex_path = codex_root.path().to_path_buf();
+    let f = build(
+        move |adapter| {
+            vec![
+                claude_source(&[&claude_path], Arc::clone(&adapter)),
+                codex_source(&[&codex_path], adapter),
+            ]
+        },
+        None,
+        MirrorTuning {
+            max_listed_mirrors: 2,
+            ..MirrorTuning::default()
+        },
+        Some(fixed_clock(1000)),
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(
+        f.manager.registered_ids().len(),
+        2,
+        "2 in total, not 2 per source"
+    );
+}
+
+#[tokio::test]
+async fn scan_paths_handles_only_the_reported_paths_not_the_whole_root() {
+    let root = TempDir::new("cadre-disc");
+    let changed = write_transcript(&root, "seen-1", "/x");
+    write_transcript(&root, "unseen-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery
+        .scan_paths([changed, root.join("not-a-source-of-ours.jsonl")])
+        .await;
+    assert_eq!(f.manager.registered_ids(), vec!["seen-1".to_string()]);
+}
+
+/// **new** — the guard `scanOnce` opens with, tested directly.
+///
+/// Broken deliberately (`store(true)` + always `Some`) and the case below it stayed green, which
+/// is how this one came to exist: overlapping scans do not double-adopt *anyway*, because `adopt`
+/// re-checks `tracked` under the lock after `locate()`. The guard's real job is the one asserted
+/// here and in [`a_watcher_flush_defers_to_a_sweep_in_flight`] — one sweep at a time, and a flush
+/// that finds one running re-queues rather than interleaves.
+#[test]
+fn the_scan_guard_admits_one_holder_at_a_time() {
+    let flag = std::sync::atomic::AtomicBool::new(false);
+    let first = ScanGuard::acquire(&flag).expect("the first scan");
+    assert!(
+        ScanGuard::acquire(&flag).is_none(),
+        "two sweeps ran at once"
+    );
+    drop(first);
+    assert!(
+        ScanGuard::acquire(&flag).is_some(),
+        "the guard stayed stuck after a sweep finished"
+    );
+}
+
+/// **new** — "a sweep in flight covers these paths, but it may already have passed them: keep
+/// them queued and retry once it finishes." A flush that dropped the queue instead would lose
+/// exactly the wakeups a busy transcript generates.
+#[tokio::test]
+async fn a_watcher_flush_defers_to_a_sweep_in_flight() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "queued-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    let _sweep = ScanGuard::acquire(&f.discovery.scanning).expect("pretend a sweep is running");
+    f.discovery
+        .pending
+        .lock()
+        .unwrap()
+        .insert(path.clone());
+    assert!(
+        !f.discovery.flush_pending().await,
+        "the flush claimed to have run while a sweep held the guard"
+    );
+    assert!(
+        f.discovery.pending.lock().unwrap().contains(&path),
+        "a queued path was dropped instead of re-queued"
+    );
+    assert!(f.manager.calls().is_empty());
+}
+
+/// A sweep adopts each path once, and a second sweep launched alongside it is a no-op rather
+/// than a second pass — the guard above is what makes the second call return immediately.
+#[tokio::test]
+async fn two_scans_over_the_same_tree_adopt_each_path_once() {
+    let root = TempDir::new("cadre-disc");
+    for i in 0..40 {
+        write_transcript(&root, &format!("race-{i}"), "/x");
+    }
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    let a = Arc::clone(&f.discovery);
+    let b = Arc::clone(&f.discovery);
+    let (_, _) = tokio::join!(
+        tokio::spawn(async move { a.scan_once().await }),
+        tokio::spawn(async move { b.scan_once().await })
+    );
+    let mut ids = f.manager.registered_ids();
+    ids.sort();
+    let unique: HashSet<String> = ids.iter().cloned().collect();
+    assert_eq!(ids.len(), unique.len(), "a path was adopted twice");
+    assert_eq!(f.discovery.tracked_len(), 40);
+}
+
+/// A root that cannot be watched recursively must not stop the others, and must not stop the
+/// sweep that covers it.
+#[tokio::test]
+async fn start_still_resolves_and_scans_when_a_root_cannot_be_watched() {
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "watch-1", "/x");
+    let missing = root.join("missing-root");
+    let present = root.path().to_path_buf();
+    let f = build(
+        move |adapter| {
+            vec![
+                claude_source(&[&missing], Arc::clone(&adapter)),
+                claude_source(&[&present], adapter),
+            ]
+        },
+        None,
+        MirrorTuning {
+            rescan: Duration::from_millis(20),
+            ..MirrorTuning::default()
+        },
+        None,
+    );
+    f.discovery.start().await;
+    assert_eq!(f.manager.registered_ids(), vec!["watch-1".to_string()]);
+    // `start()` refreshes liveness *before* the first scan publishes anything, and again on every
+    // tick. At least the one.
+    assert!(f.manager.liveness_refreshes.load(Ordering::SeqCst) >= 1);
+    f.discovery.stop();
+}
+
+/// **new, and the point of it is the platform claim in `watch.rs`.**
+///
+/// Runs the real `notify` watcher against a real directory on this machine and reports what it
+/// actually delivers, so the divergence notes are measured rather than asserted from
+/// documentation. The assertion is deliberately weak — event *counts* from
+/// `ReadDirectoryChangesW` are not a contract — but "at least one wakeup names the file that
+/// changed, with an absolute path" is, and it is the property `scan_paths` depends on.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_recursive_watch_names_the_file_that_changed() {
+    let root = TempDir::new("cadre-watch");
+    let nested = root.join("encoded-cwd");
+    std::fs::create_dir_all(&nested).unwrap();
+
+    let seen = Arc::new(Mutex::new(Vec::<Wakeup>::new()));
+    let sink = Arc::clone(&seen);
+    let watcher = RootWatcher::start(
+        root.path().to_path_buf(),
+        Arc::new(move |wakeup| sink.lock().unwrap().push(wakeup)),
+    )
+    .expect("a recursive watch on a temp directory");
+
+    // Give the backend a moment to arm before the first write; ReadDirectoryChangesW is armed
+    // asynchronously and a write that beats it is simply not reported.
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    let path = nested.join("watched-1.jsonl");
+    std::fs::write(&path, "{}\n").unwrap();
+    for _ in 0..5 {
+        append(&path, "{}");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    std::fs::write(nested.join("ignored.txt"), "not a transcript").unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    drop(watcher);
+
+    let seen = seen.lock().unwrap();
+    let named: Vec<&PathBuf> = seen
+        .iter()
+        .filter_map(|wakeup| match wakeup {
+            Wakeup::Path(path) => Some(path),
+            Wakeup::Sweep => None,
+        })
+        .collect();
+    assert!(
+        named.iter().any(|p| p.as_path() == path),
+        "the changed transcript was never named: {seen:?}"
+    );
+    assert!(
+        named.iter().all(|p| p.is_absolute()),
+        "notify handed back a relative path, which the port does not join a root onto"
+    );
+    assert!(
+        named.iter().all(|p| p.extension().is_some_and(|e| e == "jsonl")),
+        "the .jsonl filter let something else through: {named:?}"
+    );
+    eprintln!(
+        "[measured] notify wakeups for 1 create + 5 appends + 1 non-transcript write: \
+         {} named, {} sweep",
+        named.len(),
+        seen.len() - named.len()
+    );
+}
+
+/// **A measurement, not a fence** — `#[ignore]`d because it stalls a thread for 1.5 s on purpose
+/// and because event counts from `ReadDirectoryChangesW` are not a contract. Run it with
+/// `cargo test -p cadre-daemon-support -- --ignored --nocapture notify_drops`.
+///
+/// It exists because `watch.rs` claims, from reading `notify-8.2.0/src/windows.rs`, that a
+/// `ReadDirectoryChangesW` **buffer overflow is dropped silently on Windows** where Node reports
+/// it as `filename === null` — and a claim read out of a dependency's source is a hypothesis
+/// until it is run.
+///
+/// Measured on this machine (Windows 11 Pro 26200, notify 8.2.0), 2026-08-15:
+///
+/// | run | events delivered | `Flag::Rescan` |
+/// | --- | --- | --- |
+/// | 6,000 files created, callback returns immediately | **12,000** (create + modify each) | 0 |
+/// | 6,000 files created, callback stalled 1.5 s once | **2** | **0** |
+///
+/// The second row is the divergence, and it is worse than "some events are late": ~11,998
+/// notifications were lost with **no** signal that anything was missed. Node, on the same
+/// overflow, calls back with a null filename and `mirror-discovery.ts:214` turns that into a full
+/// sweep. The port cannot, so the `rescanMs` interval is the only thing that recovers — which is
+/// the same safety net the TypeScript has, just carrying more weight here.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement: stalls a thread and writes 6,000 files"]
+async fn notify_drops_a_windows_overflow_without_saying_so() {
+    let root = TempDir::new("cadre-overflow");
+    let seen = Arc::new(Mutex::new(Vec::<Wakeup>::new()));
+    let sink = Arc::clone(&seen);
+    // Stalling the first callback keeps notify's watch thread from servicing the next completion,
+    // which is what lets the kernel's 16 KiB buffer overflow. Without the stall the backend keeps
+    // up and every event arrives (the first row of the table above).
+    let first = std::sync::atomic::AtomicBool::new(true);
+    let watcher = RootWatcher::start(
+        root.path().to_path_buf(),
+        Arc::new(move |wakeup| {
+            if first.swap(false, Ordering::SeqCst) {
+                std::thread::sleep(Duration::from_millis(1500));
+            }
+            sink.lock().unwrap().push(wakeup);
+        }),
+    )
+    .expect("a recursive watch");
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    for i in 0..6000 {
+        std::fs::write(root.join(format!("burst-{i:06}.jsonl")), "{}").unwrap();
+    }
+    tokio::time::sleep(Duration::from_millis(4000)).await;
+    drop(watcher);
+
+    let seen = seen.lock().unwrap();
+    let sweeps = seen.iter().filter(|w| matches!(w, Wakeup::Sweep)).count();
+    eprintln!(
+        "[measured] 6,000 .jsonl creations against a stalled watcher: {} delivered, {sweeps} rescan",
+        seen.len() - sweeps
+    );
+    assert_eq!(
+        sweeps, 0,
+        "notify grew a Windows rescan signal; watch.rs's mitigation note can be retired"
+    );
+    assert!(
+        seen.len() < 6000,
+        "the overflow did not reproduce, so this run measures nothing"
+    );
+}
+
+/// **new** — `adopt`'s re-check after `locate()`, tested by racing two adoptions of one path.
+///
+/// This deliberately bypasses [`ScanGuard`]: the guard serialises *sweeps*, and the race lives
+/// inside one. `adopt` awaits `locate()` — a file read — between deciding a path is new and
+/// recording that it took it, so a watcher flush and an interval sweep can both get past the
+/// `tracked` check for the same file. Without the second check under the lock, the manager gets
+/// two `registerDeferredMirror` calls for one transcript and one of the two tailers is orphaned.
+#[tokio::test]
+async fn adopting_one_path_twice_concurrently_registers_it_once() {
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "raced-1", "/x");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    let source = &f.discovery.opts.sources[0];
+    let size = std::fs::metadata(&path).unwrap().len();
+    let now = 1000;
+    tokio::join!(
+        f.discovery.adopt(source, &path, size, now, now),
+        f.discovery.adopt(source, &path, size, now, now),
+    );
+    assert_eq!(f.manager.registered_ids(), vec!["raced-1".to_string()]);
+    assert_eq!(f.discovery.tracked_len(), 1);
+}
+
+/// **new** — the `relist` branch: a mirror dropped for the listed cap that becomes active again.
+///
+/// Untested in the TypeScript, and it is the half of design D6 that keeps eviction from being
+/// one-way. Without it a transcript that lost its summary once could never get one back, however
+/// busy it became — which on a machine at the cap means the session a human is actually working
+/// in is the one missing from the roster.
+#[tokio::test]
+async fn re_lists_a_mirror_that_was_dropped_for_the_cap_and_became_active_again() {
+    let root = TempDir::new("cadre-disc");
+    let a = write_transcript(&root, "aaa-1", "/x");
+    let clock = Arc::new(Mutex::new(1000i64));
+    let read = Arc::clone(&clock);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            max_listed_mirrors: 1,
+            ..MirrorTuning::default()
+        },
+        Some(Arc::new(move || *read.lock().unwrap())),
+    );
+    f.discovery.scan_once().await;
+
+    *clock.lock().unwrap() = 2000;
+    write_transcript(&root, "bbb-1", "/x");
+    f.discovery.scan_once().await; // bbb-1 displaces aaa-1
+
+    *clock.lock().unwrap() = 3000;
+    append(&a, r#"{"type":"user","cwd":"/x","sessionId":"aaa-1"}"#);
+    f.discovery.scan_once().await; // aaa-1 grew, so it takes the slot back
+
+    let lifecycle: Vec<String> = f
+        .manager
+        .calls()
+        .into_iter()
+        .filter(|call| !call.starts_with("modified:"))
+        .collect();
+    assert_eq!(
+        lifecycle,
+        vec![
+            "created:aaa-1".to_string(),
+            "dropped:aaa-1".to_string(),
+            "created:bbb-1".to_string(),
+            "dropped:bbb-1".to_string(),
+            "created:aaa-1".to_string(),
+        ]
+    );
+    // Both are still tracked: `makeRoom` un-lists, it does not forget, so the next sweep does not
+    // re-adopt and thrash the roster.
+    assert_eq!(f.discovery.tracked_len(), 2);
+}
+
+/// **new, from an independent review of this port.**
+///
+/// `sourceFor` in the TypeScript is `path.startsWith(root)` — a *string* prefix — so a sibling
+/// directory whose name merely begins with a root's is claimed by that root. With
+/// `~/.claude/projects` configured, `~/.claude/projects-old/x.jsonl` is handed to the Claude
+/// locator and adopted under the Claude adapter. `Path::starts_with` is a component match and
+/// does not, which is the one intentional behaviour difference in this module.
+#[tokio::test]
+async fn a_sibling_directory_whose_name_starts_with_a_root_is_not_that_root() {
+    let parent = TempDir::new("cadre-disc");
+    let root = parent.join("projects");
+    let sibling = parent.join("projects-old");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&sibling).unwrap();
+    std::fs::write(
+        sibling.join("intruder.jsonl"),
+        r#"{"type":"user","cwd":"/x","sessionId":"intruder"}"#.to_string() + "\n",
+    )
+    .unwrap();
+
+    let f = build(
+        move |adapter| vec![claude_source(&[&root], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery
+        .scan_paths([sibling.join("intruder.jsonl")])
+        .await;
+    assert!(
+        f.manager.registered_ids().is_empty(),
+        "a file outside every root was adopted under a source's vendor and adapter"
+    );
+}
+
+/// **new, from an independent review of this port.**
+///
+/// Every mirror adopted in one sweep shares that sweep's `now`, so ties in `makeRoom` are the
+/// common case, not the exotic one. The TypeScript's `tracked` is an insertion-ordered `Map` and
+/// its comparison is strictly `<`, so a tie keeps the first-adopted entry as the victim.
+///
+/// **Repeated, and that is the point.** A `HashMap` without the `seq` tie-break picks whichever
+/// tied entry its (randomly seeded) iteration order reaches first, so a single round would pass
+/// one run in eight by luck. Eight tied entries over ten rounds makes a tie-blind comparison
+/// survive with probability 8^-10 — small enough to call this a fence rather than a coin flip,
+/// and the failure message says which round caught it.
+#[tokio::test]
+async fn a_tie_in_the_listed_cap_evicts_the_first_adopted_mirror() {
+    const TIED: usize = 8;
+    for round in 0..10 {
+        let root = TempDir::new("cadre-disc");
+        for i in 0..TIED {
+            write_transcript(&root, &format!("t-{i}"), "/x");
+        }
+        let clock = Arc::new(Mutex::new(1000i64));
+        let read = Arc::clone(&clock);
+        let f = build(
+            |adapter| vec![claude_source(&[root.path()], adapter)],
+            None,
+            MirrorTuning {
+                max_listed_mirrors: TIED,
+                ..MirrorTuning::default()
+            },
+            Some(Arc::new(move || *read.lock().unwrap())),
+        );
+        f.discovery.scan_once().await;
+        let adopted = f.manager.registered_ids();
+        assert_eq!(adopted.len(), TIED);
+
+        // One more, a tick later, so something tied has to be displaced.
+        *clock.lock().unwrap() = 2000;
+        write_transcript(&root, "t-late", "/x");
+        f.discovery.scan_once().await;
+
+        let dropped: Vec<String> = f
+            .manager
+            .calls()
+            .into_iter()
+            .filter(|call| call.starts_with("dropped:"))
+            .collect();
+        assert_eq!(
+            dropped,
+            vec![format!("dropped:{}", adopted[0])],
+            "round {round}: a tie evicted something other than the first-adopted mirror"
+        );
+    }
+}
+
+/// **new, from an independent review of this port.**
+///
+/// `checkIdle` walks an insertion-ordered `Map` in the TypeScript, so its `ended` events arrive in
+/// adoption order. Collecting under the lock and emitting after it is forced here (calling the
+/// manager while holding the lock invites a deadlock through any handler that reads back), but the
+/// *order* is not forced and must not become a `HashMap`'s.
+#[tokio::test]
+async fn idle_mirrors_end_in_adoption_order() {
+    let root = TempDir::new("cadre-disc");
+    let ids = ["i-1", "i-2", "i-3", "i-4", "i-5", "i-6", "i-7", "i-8"];
+    for id in ids {
+        write_transcript(&root, id, "/x");
+    }
+    let clock = Arc::new(Mutex::new(1000i64));
+    let read = Arc::clone(&clock);
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning {
+            idle: Duration::from_millis(500),
+            ..MirrorTuning::default()
+        },
+        Some(Arc::new(move || *read.lock().unwrap())),
+    );
+    f.discovery.scan_once().await;
+    let adopted = f.manager.registered_ids();
+    assert_eq!(adopted.len(), ids.len());
+
+    *clock.lock().unwrap() = 2000;
+    f.discovery.check_idle();
+
+    let ended: Vec<String> = f
+        .manager
+        .calls()
+        .into_iter()
+        .filter_map(|call| call.strip_prefix("ended:").map(str::to_string))
+        .collect();
+    assert_eq!(ended, adopted, "ended events did not follow adoption order");
+}

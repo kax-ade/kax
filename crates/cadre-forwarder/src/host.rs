@@ -1,0 +1,235 @@
+//! What the forwarder needs from whatever is hosting sessions.
+//!
+//! In `forwarder.ts` this is nine closures on `RelayForwarderOptions` (`listSessions`, `handle`,
+//! `handleBinary?`, `listLocalPresence?`, `advertisement?`, `emitExternalPresence?`,
+//! `setDefaultRole?`, `releaseRelayViewer?`, `handleSessionFork?`, `handleSessionRotateKey?`). Every
+//! one of them is `manager.<something>` at the composition root, and every `?` means "an embedder
+//! that has no such thing". So they become one trait with defaulted methods: the optionality is
+//! kept exactly (a default body is the absent closure), and the ten separate `Arc<dyn Fn…>` fields
+//! a literal transcription would need — each independently settable, so an embedder could wire
+//! `releaseRelayViewer` to one manager and `handle` to another — collapse into one object that
+//! cannot be assembled inconsistently.
+//!
+//! # `handle` is async here and synchronous in the TypeScript
+//!
+//! `SessionManager::handle` in this workspace is `async` (its own docs explain why: every path a
+//! command starts is awaited before it returns, which is strictly more deterministic than the
+//! TypeScript's mix of sync handlers and `void`ed promises). The forwarder dispatches from its
+//! relay-event loop, which is already a task, so awaiting there costs nothing and keeps a
+//! connection's commands in the order they arrived. A synchronous `handle` that spawned would lose
+//! exactly that ordering — `session.input` overtaking the `turn.acquire` that authorises it.
+//!
+//! The *other* direction stays synchronous and must:
+//! [`crate::forwarder::RelayForwarder::on_daemon_event`] calls [`ForwarderHost::list_sessions`]
+//! from inside the manager's own broadcast, which `cadre-daemon` supports precisely because its
+//! lock is dropped before delivery. See this crate's `lib.rs`.
+
+use std::sync::Arc;
+
+use cadre_daemon::registry::AdapterAdvertisement;
+use cadre_daemon::SessionManager;
+use cadre_protocol::generated::{
+    ClientCommand, Presence, Role, SessionForkEvent, SessionRotateKeyEvent, SessionSummary,
+    ShareRole, SignalMessage,
+};
+use cadre_transport::BinaryFrameMessage;
+
+use crate::forwarder::Caller;
+
+/// A boxed future, spelled out rather than reached for through `async-trait`, matching
+/// `cadre_transport::session_transport::BoxFuture`.
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
+
+/// The daemon surface an uplink drives.
+pub trait ForwarderHost: Send + Sync {
+    /// The sessions this uplink advertises and owns.
+    ///
+    /// **Called from inside the daemon's own event broadcast** (ownership filtering, and building
+    /// the registry snapshot for a lifecycle change), so an implementation must not block on
+    /// anything the emitting path holds. See the module docs.
+    fn list_sessions(&self) -> Vec<SessionSummary>;
+
+    /// Dispatch one decrypted, attributed command.
+    ///
+    /// The caller is **lent**, not given: the borrow lasts one dispatch. A host whose subsystem
+    /// needs an owned reply channel — `cadre_fs::FsManager` takes an `Arc<dyn ReplyContext>`, and
+    /// `fs.writeFile` answers long after this future resolves — clones it. See [`Caller`] for what
+    /// that costs and why the borrow was not widened to an `Arc<Caller>` for everybody.
+    fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()>;
+
+    /// Whether this host has an inbound bulk path at all.
+    ///
+    /// Mirrors `handleBinary?` being undefined, and is checked *before* a frame is reassembled:
+    /// `forwarder.ts` drops binary frames outright when the option is absent, so a host with no
+    /// binary path must not be able to have its memory filled by a peer opening chunk groups.
+    fn handles_binary(&self) -> bool {
+        false
+    }
+
+    /// Dispatch one decrypted bulk payload. Only called when [`Self::handles_binary`].
+    fn handle_binary<'a>(
+        &'a self,
+        frame: BinaryFrameMessage,
+        caller: &'a Caller,
+    ) -> BoxFuture<'a, ()> {
+        let _ = (frame, caller);
+        Box::pin(async {})
+    }
+
+    /// 0c: the local viewer snapshot, uplinked on every connect.
+    fn list_local_presence(&self) -> Vec<Presence> {
+        Vec::new()
+    }
+
+    /// 5a: the machine advertisement, evaluated on every connect.
+    ///
+    /// **One call, not two.** The TypeScript keeps `capabilities()` and `adapters()` as separate
+    /// options for embedders that have only a vendor list, and then documents that `advertisement`
+    /// supersedes both — because reading them separately asks the adapter probes twice, and a
+    /// `codex` uninstalled between the two calls would put a vendor in `capabilities` with no mode
+    /// beside it. There is no reason to carry the superseded pair into a fresh API, so the
+    /// superseding one is the only one here.
+    fn advertisement(&self) -> AdapterAdvertisement {
+        AdapterAdvertisement {
+            capabilities: Vec::new(),
+            adapters: Vec::new(),
+            unavailable: Vec::new(),
+        }
+    }
+
+    /// 0c: inject relay-merged presence into the local broadcast.
+    fn emit_external_presence(&self, presence: Presence) {
+        let _ = presence;
+    }
+
+    /// 3R: a machine-level default role for a shared user.
+    fn set_default_role(&self, user_id: &str, role: ShareRole) {
+        let _ = (user_id, role);
+    }
+
+    /// 3R: a relay viewer stopped watching a session.
+    ///
+    /// Takes the **connection id**, not the user id, because that is the handle the manager knows
+    /// this viewer by — the same one
+    /// [`crate::forwarder::RelayForwarder`] minted when their commands arrived. A mismatch between
+    /// the two spellings retires nothing at all, and the ghost survives.
+    fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        let _ = (connection_id, session_id);
+    }
+
+    /// T5: a relay-pushed fork-resume for this machine.
+    fn handle_session_fork(&self, event: SessionForkEvent) {
+        let _ = event;
+    }
+
+    /// T7: a relay-pushed archive key rotation for a local session.
+    fn handle_session_rotate_key(&self, event: SessionRotateKeyEvent) {
+        let _ = event;
+    }
+
+    /// 4b: an inbound WebRTC signal, already filtered to this machine and to a **relay-stamped**
+    /// sender.
+    ///
+    /// The peer connection is not in this crate (see `lib.rs`), so this is where an embedder that
+    /// wires `cadre-webrtc` picks the exchange up. An unstamped signal never reaches here: without
+    /// a relay-verified sender there is nothing to bind the resulting channel's identity to, and a
+    /// channel bound to nobody is a channel any peer may speak as.
+    fn handle_signal(&self, signal: SignalMessage) {
+        let _ = signal;
+    }
+}
+
+/// [`ForwarderHost`] over a real [`SessionManager`], scoped to one binding.
+///
+/// The binding scoping is the whole reason this is a type rather than a blanket impl: a daemon runs
+/// one forwarder **per relay binding**, each advertising only its own sessions
+/// (`listSessionSummariesFor(bindingId)`), and `forwarder.test.ts`'s first three cases are about
+/// exactly that isolation — two forwarders over one manager, and a session spawned through one must
+/// not appear in the other's hello, upserts, or reconnect snapshot.
+pub struct ManagerHost {
+    manager: SessionManager,
+    binding_id: String,
+    advertisement: Arc<dyn Fn() -> AdapterAdvertisement + Send + Sync>,
+}
+
+impl std::fmt::Debug for ManagerHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ManagerHost").field("binding_id", &self.binding_id).finish_non_exhaustive()
+    }
+}
+
+impl ManagerHost {
+    /// Bind a manager to one relay binding id.
+    #[must_use]
+    pub fn new(manager: SessionManager, binding_id: impl Into<String>) -> Self {
+        Self {
+            manager,
+            binding_id: binding_id.into(),
+            // Empty by default rather than `registry.advertisement()`: probing is a filesystem
+            // walk per adapter, and a composition root that has already probed for `daemon.info`
+            // should hand the answer over rather than pay for it twice on every reconnect.
+            advertisement: Arc::new(|| AdapterAdvertisement {
+                capabilities: Vec::new(),
+                adapters: Vec::new(),
+                unavailable: Vec::new(),
+            }),
+        }
+    }
+
+    /// Supply the capability advertisement. Evaluated on every connect, as the hello is a snapshot
+    /// the relay keeps until the next one.
+    #[must_use]
+    pub fn with_advertisement(
+        mut self,
+        advertisement: impl Fn() -> AdapterAdvertisement + Send + Sync + 'static,
+    ) -> Self {
+        self.advertisement = Arc::new(advertisement);
+        self
+    }
+
+    /// The manager underneath, for a composition root that also subscribes to it.
+    #[must_use]
+    pub fn manager(&self) -> &SessionManager {
+        &self.manager
+    }
+}
+
+impl ForwarderHost for ManagerHost {
+    fn list_sessions(&self) -> Vec<SessionSummary> {
+        self.manager.list_session_summaries_for(&self.binding_id)
+    }
+
+    fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.manager.handle(command, caller.ctx()).await })
+    }
+
+    fn list_local_presence(&self) -> Vec<Presence> {
+        self.manager.list_local_presence()
+    }
+
+    fn advertisement(&self) -> AdapterAdvertisement {
+        (self.advertisement)()
+    }
+
+    fn emit_external_presence(&self, presence: Presence) {
+        self.manager.emit_external_presence(presence);
+    }
+
+    fn set_default_role(&self, user_id: &str, role: ShareRole) {
+        // A share role is a *subset* of the manager's role lattice: the relay can hand out
+        // `collaborator` and `observer` and never `owner`, which is why the two enums are separate
+        // in the artifact. Widening here rather than at the call site keeps the fact that `owner`
+        // is unreachable over a share in one place.
+        self.manager.set_default_role(
+            user_id,
+            match role {
+                ShareRole::Collaborator => Role::Collaborator,
+                ShareRole::Observer => Role::Observer,
+            },
+        );
+    }
+
+    fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
+        self.manager.release_relay_viewer(connection_id, session_id);
+    }
+}

@@ -1,0 +1,516 @@
+//! `controlHost` + `compositeHost` — the one object the transport server dispatches into.
+//!
+//! Three routing layers in the TypeScript, one type here, because the layering bought nothing: a
+//! `SessionHost` wrapping a `SessionHost` wrapping a `SessionManager` is three `handle` methods
+//! that all begin with the same `if (command.type === …)` chain, and the wrapping order is a fourth
+//! thing to get right. [`DaemonHost`] is that chain, once, with the sub-managers as fields.
+//!
+//! # The one shape that had to change: `handle` is sync here and async there
+//!
+//! `cadre_transport::SessionHost::handle` is synchronous *by design* — its own docs say a host that
+//! needs to await must spawn, because blocking there blocks the connection's read loop and
+//! therefore every later command on it, including the `request.cancel` for this one.
+//! `cadre_daemon::SessionManager::handle` is `async` (also by design: every path a command starts is
+//! awaited before it returns, which is more deterministic than the TypeScript's mix of sync handlers
+//! and `void`ed promises).
+//!
+//! So this file spawns. That is exactly what the TypeScript does — `void projectManager.handle(…)`
+//! is a spawn with no name — and it has the same consequence, stated here because it is the kind of
+//! thing that gets rediscovered as a bug: **two commands on one connection can interleave**. The
+//! relay path does not have this property (`cadre-forwarder` awaits, keeping a connection's commands
+//! in arrival order), and the difference is a real one: over the local socket a `session.input` can
+//! overtake the `turn.acquire` that authorises it if a client sends both without waiting. The
+//! TypeScript has the same hole, so this is a *ported* behaviour rather than an introduced one —
+//! recorded rather than silently reproduced.
+//!
+//! # What is routed, and what falls through to nobody
+//!
+//! - `daemon.info`, `daemon.shutdown` — answered here. They are the two commands the composition
+//!   root is the only party that can answer: the state dir, the log path, the boot nonce and the
+//!   bindings all live at this level, and `TransportServer` only exempts `daemon.info` from the
+//!   token requirement rather than answering it.
+//! - the nine `project.*` / `worktree.*` commands — [`cadre_daemon_support::projects`].
+//! - the eight `fs.*` commands — [`cadre_fs::FsManager`], plus `request.cancel` (see below) and
+//!   every inbound binary frame, which is where `fs.writeFile`'s bytes arrive.
+//! - the nine `shell.*` commands — [`cadre_shell::ShellManager`]. Routed here rather than into the
+//!   session manager because a shell has **no session**: every lookup there is keyed by one, and
+//!   `None` is a key — which is how two terminals end up sharing an entry.
+//! - everything else — [`cadre_daemon::SessionManager`].
+//!
+//! `request.cancel` goes to the filesystem manager, and that is not a filesystem decision:
+//! cancellation is registry-wide, and `FsManager` happens to own the `RequestRegistry` because it is
+//! the only thing registering work in it today. The session manager does not handle
+//! `request.cancel` at all, so there is nothing here to arbitrate between.
+//!
+//! # Where the relay path stops, which is not here
+//!
+//! The uplink in `daemon.rs` drives `cadre_forwarder::ManagerHost`, which routes to the
+//! `SessionManager` alone — so `fs.*` and `project.*` over a relay binding are still unanswered.
+//! That is the state this file inherited for `project.*` and does not change.
+//!
+//! For `fs.*` the **blocker** is gone, and the difference is worth being precise about because the
+//! two are easy to confuse. What used to be impossible: `ForwarderHost::handle` receives a
+//! *borrowed* `&Caller`, `FsManager::handle` requires an owned `Arc<dyn cadre_fs::ReplyContext>`,
+//! and `Caller`'s binary reply channel was reachable only through that borrow — so an `fs.readFile`
+//! routed over the relay would have had to declare itself binary-less and refuse **every read**.
+//! `cadre_forwarder::Caller` is now `Clone`, so a `ForwarderHost` builds an owned context
+//! ([`crate::fs::RelayFsContext`]) that answers the same caller on both directions, and
+//! [`crate::fs::RelayFsHost`] is that routing — the relay-side twin of the `fs` branch below,
+//! fenced against the real Go relay in `cadre-forwarder/tests/live_relay.rs`. What remains is the
+//! **wiring**: `daemon.rs` still hands its forwarders a host with no filesystem in it.
+//!
+//! `shell.*` over the relay is a different matter and needs no fix at all — checked rather than
+//! assumed, and it fails closed twice over. `ShellManager::handle` takes an
+//! `&Arc<cadre_transport::ReplyContext>`, a type the relay path never produces, so it cannot be
+//! routed there at all; and if it could, `cadre_shell::authorize_shell` refuses any requester whose
+//! server-measured `local` is false, which every relay caller's is.
+
+use std::sync::Arc;
+
+use cadre_daemon::SessionManager;
+use cadre_daemon_support::projects::{ProjectCommand, ProjectEvent, ProjectManager, Reply};
+use cadre_fs::FsManager;
+use cadre_protocol::generated::{
+    ClientCommand, DaemonEvent, DaemonInfoResult, DaemonShutdownAck, EventKind, ProjectListResult,
+    SessionEvent, SessionEventEvent, Viewer, WorktreeListResult,
+};
+use cadre_shell::ShellManager;
+use cadre_transport::{BinaryFrameMessage, EventHandler, ReplyContext, SessionHost, Subscription};
+
+use crate::fs::FsContext;
+
+/// Builds the `daemon.info` payload. A closure because every field but the port is known before the
+/// server binds, and the port is known only after — see [`crate::daemon::start_daemon`].
+pub type InfoFn = Arc<dyn Fn() -> DaemonInfoResult + Send + Sync>;
+
+/// The daemon's session id for a VCS reply, matching the TypeScript's `sessionId: "vcs"`.
+///
+/// A project command has no session, but the only reply channel the protocol gives an arbitrary
+/// failure is `session.event{kind: error}`, which requires one. `"vcs"` is a sentinel a client
+/// recognises rather than a session it could attach to.
+const VCS_SESSION_ID: &str = "vcs";
+
+/// The whole daemon, as the transport sees it.
+pub struct DaemonHost {
+    manager: SessionManager,
+    projects: Option<Arc<ProjectManager>>,
+    fs: Option<FsManager>,
+    shells: Option<Arc<ShellManager>>,
+    info: InfoFn,
+    request_shutdown: Arc<dyn Fn() + Send + Sync>,
+    now: Arc<dyn Fn() -> String + Send + Sync>,
+}
+
+impl std::fmt::Debug for DaemonHost {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DaemonHost")
+            .field("projects", &self.projects.is_some())
+            .field("fs", &self.fs.is_some())
+            .field("shells", &self.shells.is_some())
+            .finish_non_exhaustive()
+    }
+}
+
+impl DaemonHost {
+    /// Compose. `projects` is optional so a daemon can be built without a VCS registry (the tests
+    /// that only exercise `daemon.info` do exactly that, as `startDaemon`'s `options.host` embedders
+    /// do).
+    ///
+    /// The filesystem and shell managers are supplied afterwards rather than as two more positional
+    /// arguments, for one reason: a six-argument constructor of same-shaped `Option`s is a
+    /// constructor whose arguments can be swapped silently, and this one is called from exactly two
+    /// places.
+    #[must_use]
+    pub fn new(
+        manager: SessionManager,
+        projects: Option<Arc<ProjectManager>>,
+        info: InfoFn,
+        request_shutdown: Arc<dyn Fn() + Send + Sync>,
+    ) -> Self {
+        Self {
+            manager,
+            projects,
+            fs: None,
+            shells: None,
+            info,
+            request_shutdown,
+            now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+        }
+    }
+
+    /// Answer `fs.*`, `request.cancel` and inbound binary frames.
+    ///
+    /// Absent means those commands reach the session manager and are not answered — which is what a
+    /// host built for a `daemon.info` test wants, and what a real daemon must never ship.
+    #[must_use]
+    pub fn with_fs(mut self, fs: FsManager) -> Self {
+        self.fs = Some(fs);
+        self
+    }
+
+    /// Answer `shell.*`.
+    #[must_use]
+    pub fn with_shells(mut self, shells: Arc<ShellManager>) -> Self {
+        self.shells = Some(shells);
+        self
+    }
+
+    /// The manager, for the relay uplink and for `stop`.
+    #[must_use]
+    pub fn manager(&self) -> &SessionManager {
+        &self.manager
+    }
+}
+
+/// The transport's caller context, as the session manager's.
+///
+/// `identity` is *self-asserted* on this transport and the daemon knows it (design §3a): the relay
+/// stamps its own, and `ReplyContext::identity` here is whatever `client.hello` claimed.
+/// `binding_id` is `None` because a local socket belongs to no relay binding — which is what makes
+/// a locally-spawned session invisible to every uplink's roster until it is bound to one.
+fn daemon_context(ctx: &Arc<ReplyContext>) -> cadre_daemon::ReplyContext {
+    let for_reply = Arc::clone(ctx);
+    cadre_daemon::ReplyContext {
+        connection_id: ctx.connection_id().to_string(),
+        identity: ctx.identity().map(|id| Viewer { user_id: id.user_id, name: id.name }),
+        binding_id: None,
+        reply: Arc::new(move |event: DaemonEvent| for_reply.reply(&event)),
+    }
+}
+
+/// The nine commands `ProjectManager` answers, as it spells them. `None` means "not a VCS command".
+///
+/// A `match` rather than a name-set membership test plus a downcast: the TypeScript needs
+/// `VCS_COMMAND_TYPES` because its command union is one flat type, and it pays for that with a set
+/// and a cast that can disagree. Here a missing arm is a compile error the day a tenth command is
+/// added to the protocol.
+fn project_command(command: &ClientCommand) -> Option<ProjectCommand> {
+    Some(match command {
+        ClientCommand::ProjectListCmd(_) => ProjectCommand::ProjectList,
+        ClientCommand::ProjectAddCmd(cmd) => ProjectCommand::ProjectAdd {
+            machine_id: cmd.machine_id.clone(),
+            path: cmd.path.clone(),
+            request_id: cmd.request_id.clone(),
+        },
+        ClientCommand::ProjectRemoveCmd(cmd) => {
+            ProjectCommand::ProjectRemove { project_id: cmd.project_id.clone() }
+        }
+        ClientCommand::ProjectReconnectCmd(cmd) => {
+            ProjectCommand::ProjectReconnect { project_id: cmd.project_id.clone() }
+        }
+        ClientCommand::WorktreeListCmd(cmd) => {
+            ProjectCommand::WorktreeList { project_id: cmd.project_id.clone() }
+        }
+        ClientCommand::WorktreeCreateCmd(cmd) => ProjectCommand::WorktreeCreate {
+            project_id: cmd.project_id.clone(),
+            git_ref: cmd.r#ref.clone(),
+            base: cmd.base.clone(),
+        },
+        ClientCommand::WorktreeRemoveCmd(cmd) => ProjectCommand::WorktreeRemove {
+            worktree_id: cmd.worktree_id.clone(),
+            // Absent means "keep the ref": the protocol's optional flag defaults to the
+            // non-destructive answer, and `unwrap_or(true)` would delete a branch nobody asked to
+            // delete.
+            delete_ref: cmd.delete_ref.unwrap_or(false),
+        },
+        ClientCommand::WorktreeMergeCmd(cmd) => {
+            ProjectCommand::WorktreeMerge { worktree_id: cmd.worktree_id.clone(), into: cmd.into.clone() }
+        }
+        ClientCommand::WorktreeOpenReviewCmd(cmd) => {
+            ProjectCommand::WorktreeOpenReview { worktree_id: cmd.worktree_id.clone() }
+        }
+        _ => return None,
+    })
+}
+
+/// The three closures `ProjectManager` answers through, over one transport connection.
+fn project_reply(ctx: &Arc<ReplyContext>, now: &Arc<dyn Fn() -> String + Send + Sync>) -> Reply {
+    let for_projects = Arc::clone(ctx);
+    let for_worktrees = Arc::clone(ctx);
+    let for_error = Arc::clone(ctx);
+    let now = Arc::clone(now);
+    Reply {
+        projects: Box::new(move |projects| {
+            for_projects.reply(&DaemonEvent::ProjectListResult(ProjectListResult {
+                r#type: ProjectListResult::TYPE.to_string(),
+                projects,
+            }));
+        }),
+        worktrees: Box::new(move |project_id, worktrees| {
+            for_worktrees.reply(&DaemonEvent::WorktreeListResult(WorktreeListResult {
+                r#type: WorktreeListResult::TYPE.to_string(),
+                project_id,
+                worktrees,
+            }));
+        }),
+        error: Box::new(move |message| {
+            for_error.reply(&DaemonEvent::SessionEvent(SessionEvent {
+                r#type: SessionEvent::TYPE.to_string(),
+                session_id: VCS_SESSION_ID.to_string(),
+                // Out of band: this event belongs to no session's numbered stream, so it must not
+                // consume a seq any client is using to detect gaps.
+                seq: cadre_daemon::manager::OUT_OF_BAND_SEQ,
+                ts: now(),
+                request_id: None,
+                event: SessionEventEvent {
+                    kind: EventKind::Error,
+                    data: Some(serde_json::json!({ "message": message })),
+                },
+            }));
+        }),
+    }
+}
+
+impl SessionHost for DaemonHost {
+    fn handle(&self, command: ClientCommand, ctx: &Arc<ReplyContext>) {
+        match &command {
+            ClientCommand::DaemonInfoCmd(_) => {
+                ctx.reply(&DaemonEvent::DaemonInfoResult((self.info)()));
+                return;
+            }
+            ClientCommand::DaemonShutdownCmd(_) => {
+                // Ack **before** requesting the shutdown, so the frame is on the wire before
+                // anything starts closing sockets (§7.5).
+                ctx.reply(&DaemonEvent::DaemonShutdownAck(DaemonShutdownAck {
+                    r#type: DaemonShutdownAck::TYPE.to_string(),
+                    accepted: true,
+                    reason: None,
+                }));
+                (self.request_shutdown)();
+                return;
+            }
+            _ => {}
+        }
+        if let (Some(projects), Some(project_command)) = (&self.projects, project_command(&command)) {
+            let projects = Arc::clone(projects);
+            let reply = project_reply(ctx, &self.now);
+            tokio::spawn(async move {
+                projects.handle(project_command, &reply).await;
+            });
+            return;
+        }
+        // **Synchronous**, unlike every other branch here, and that is `ShellManager`'s design
+        // rather than an inconsistency: §5 asks for the per-principal caps to be "enforced
+        // atomically against concurrent opens", which holds only while no await sits between
+        // counting and reserving. It answers `false` for anything that is not a `shell.*` command.
+        if let Some(shells) = &self.shells {
+            if shells.handle(&command, ctx) {
+                return;
+            }
+        }
+        // `from_client` takes the command by value and **returns it in `Err`** when it is not one of
+        // the eight, so asking costs a `match` rather than the clone of a whole `ClientCommand` this
+        // routing used to pay on every message. The rebinding is what carries the command back out
+        // to the session manager below.
+        let command = if let Some(fs) = &self.fs {
+            if let ClientCommand::RequestCancel(cancel) = &command {
+                // Registry-wide, not filesystem-specific — see the module header.
+                fs.cancel(cancel, FsContext::of(ctx).as_ref());
+                return;
+            }
+            match cadre_fs::FsCommand::from_client(command) {
+                Ok(fs_command) => {
+                    let fs = fs.clone();
+                    let fs_ctx = FsContext::of(ctx);
+                    tokio::spawn(async move {
+                        fs.handle(fs_command, fs_ctx).await;
+                    });
+                    return;
+                }
+                Err(command) => command,
+            }
+        } else {
+            command
+        };
+        let manager = self.manager.clone();
+        let daemon_ctx = daemon_context(ctx);
+        tokio::spawn(async move {
+            manager.handle(command, &daemon_ctx).await;
+        });
+    }
+
+    fn on_event(&self, handler: EventHandler) -> Subscription {
+        let unsubscribe = self.manager.on_event({
+            let handler = Arc::clone(&handler);
+            move |event| handler(&event)
+        });
+        // `ProjectManager::on_event` has no unsubscribe — it appends to a `Vec` that lives as long
+        // as the manager. That asymmetry is the crate's, not this file's, and it is harmless here
+        // for one reason worth stating: this host registers exactly one project handler for the
+        // lifetime of the process (the transport server subscribes once and fans out to
+        // connections), so nothing accumulates. A future caller that subscribes per connection
+        // would leak, and would have to fix it there.
+        if let Some(projects) = &self.projects {
+            let handler = Arc::clone(&handler);
+            projects.on_event(Arc::new(move |event: &ProjectEvent| {
+                handler(&match event.clone() {
+                    ProjectEvent::Project(e) => DaemonEvent::ProjectLifecycle(e),
+                    ProjectEvent::Worktree(e) => DaemonEvent::WorktreeLifecycle(e),
+                    ProjectEvent::Status(e) => DaemonEvent::WorktreeStatusEvent(e),
+                });
+            }));
+        }
+        Subscription::new(unsubscribe)
+    }
+
+    fn handle_binary(&self, frame: BinaryFrameMessage, ctx: &Arc<ReplyContext>) {
+        // File content arrives **here**, not in `handle`: `fs.writeFile` receives its bytes as
+        // binary frames. Without this the command parses, authorizes and then waits for a payload
+        // that never arrives — the routing missing, not the feature.
+        let Some(fs) = &self.fs else { return };
+        let fs = fs.clone();
+        let fs_ctx = FsContext::of(ctx);
+        // A **move**, not a copy. `cadre-transport` hands out a `Bytes` slice of the received buffer
+        // precisely so a 10 MiB payload is not copied, and `cadre_fs::BinaryFrame::payload` is now
+        // the same type — so this seam re-labels the two fields and touches none of the bytes. It
+        // used to be a `to_vec()`, which undid the whole point of the slice one line after
+        // receiving it. Two structs rather than one because `cadre-fs` must not depend on a
+        // transport crate (see `cadre_fs::reply`), and that is a dependency-direction rule, not a
+        // reason to copy.
+        let frame = cadre_fs::BinaryFrame { header: frame.header, payload: frame.payload };
+        tokio::spawn(async move {
+            fs.handle_binary(&frame, fs_ctx).await;
+        });
+    }
+
+    fn on_disconnect(&self, connection_id: &str) {
+        self.manager.on_disconnect(connection_id);
+        // A closed connection cancels everything it was waiting for — nothing will read the
+        // replies — and abandons every half-finished upload.
+        if let Some(fs) = &self.fs {
+            fs.on_disconnect(connection_id);
+        }
+        // A terminal is **not** closed here: ownership is by principal, so a panel survives a
+        // reload. What goes is the byte subscription and the keyboard.
+        if let Some(shells) = &self.shells {
+            shells.on_disconnect(connection_id);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use cadre_protocol::generated::{DaemonInfoResultStartedBy, DaemonShutdownCmd, WorktreeRemoveCmd};
+    use std::sync::Mutex;
+
+    fn info_stub() -> DaemonInfoResult {
+        DaemonInfoResult {
+            r#type: DaemonInfoResult::TYPE.to_string(),
+            adapters: None,
+            bindings: Vec::new(),
+            cadre_version: "0.0.0".into(),
+            capabilities: Vec::new(),
+            log_file: String::new(),
+            node_version: "none".into(),
+            nonce: "n".into(),
+            // Deliberately absent, like `adapters` above: this fixture stands for a daemon that
+            // did not state a path style, which is the compatibility case worth holding open in
+            // the tests. Filling it from `host_path_style()` would also make any assertion about
+            // it circular, since production derives the value the same way.
+            path_style: None,
+            pid: 1,
+            port: 0,
+            protocol_version: "1".into(),
+            started_at: "t".into(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+            state_dir: String::new(),
+            unavailable: None,
+            url: String::new(),
+        }
+    }
+
+    #[derive(Default)]
+    struct Collector {
+        events: Mutex<Vec<DaemonEvent>>,
+    }
+
+    impl cadre_transport::ReplyChannel for Collector {
+        fn reply(&self, event: &DaemonEvent) {
+            self.events.lock().unwrap().push(event.clone());
+        }
+    }
+
+    fn host_with(shutdowns: Arc<Mutex<u32>>) -> DaemonHost {
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        DaemonHost::new(
+            manager,
+            None,
+            Arc::new(info_stub),
+            Arc::new(move || *shutdowns.lock().unwrap() += 1),
+        )
+    }
+
+    #[tokio::test]
+    async fn daemon_info_is_answered_by_the_composition_root_and_not_forwarded() {
+        let host = host_with(Arc::new(Mutex::new(0)));
+        let channel = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new("c1".into(), true, Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>));
+        host.handle(
+            ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
+                r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
+            }),
+            &ctx,
+        );
+        let events = channel.events.lock().unwrap();
+        assert!(
+            matches!(events.as_slice(), [DaemonEvent::DaemonInfoResult(_)]),
+            "expected exactly one daemon.info.result, got {events:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_shutdown_is_acked_before_the_shutdown_is_requested() {
+        // Ordering, not just occurrence: the ack has to be on the wire before anything begins
+        // closing sockets, or a client learns of its own request by losing the connection.
+        let ordering: Arc<Mutex<Vec<&'static str>>> = Arc::new(Mutex::new(Vec::new()));
+        let seen = Arc::clone(&ordering);
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let host = DaemonHost::new(
+            manager,
+            None,
+            Arc::new(info_stub),
+            Arc::new(move || seen.lock().unwrap().push("shutdown")),
+        );
+
+        struct Ordered(Arc<Mutex<Vec<&'static str>>>);
+        impl cadre_transport::ReplyChannel for Ordered {
+            fn reply(&self, _event: &DaemonEvent) {
+                self.0.lock().unwrap().push("ack");
+            }
+        }
+        let channel = Arc::new(Ordered(Arc::clone(&ordering)));
+        let ctx = Arc::new(ReplyContext::new("c1".into(), true, channel as Arc<dyn cadre_transport::ReplyChannel>));
+        host.handle(
+            ClientCommand::DaemonShutdownCmd(DaemonShutdownCmd {
+                r#type: DaemonShutdownCmd::TYPE.to_string(),
+            }),
+            &ctx,
+        );
+        assert_eq!(*ordering.lock().unwrap(), vec!["ack", "shutdown"]);
+    }
+
+    #[test]
+    fn an_absent_delete_ref_keeps_the_branch() {
+        // The one defaulting decision in the command mapping that destroys data if it is inverted.
+        let command = ClientCommand::WorktreeRemoveCmd(WorktreeRemoveCmd {
+            r#type: WorktreeRemoveCmd::TYPE.to_string(),
+            worktree_id: "w1".into(),
+            delete_ref: None,
+        });
+        assert_eq!(
+            project_command(&command),
+            Some(ProjectCommand::WorktreeRemove { worktree_id: "w1".into(), delete_ref: false })
+        );
+    }
+
+    #[test]
+    fn a_session_command_is_not_mistaken_for_a_vcs_one() {
+        let command = ClientCommand::SessionList(cadre_protocol::generated::SessionList {
+            r#type: cadre_protocol::generated::SessionList::TYPE.to_string(),
+        });
+        assert_eq!(project_command(&command), None);
+    }
+}

@@ -1,0 +1,1589 @@
+//! The manager's state and every decision that can be made without awaiting anything.
+//!
+//! Everything here runs under one `std::sync::Mutex` held by [`crate::manager::Inner`]. Two rules
+//! make that safe, and both are visible in the shapes below rather than enforced by a type:
+//!
+//! - **Nothing in this file awaits.** Where an agent has to be called, the `Arc<dyn AgentSession>`
+//!   is cloned out and the work is done by the caller (or a spawned task) after the guard drops.
+//! - **Nothing in this file emits.** Events are pushed onto [`State::out`] and delivered by
+//!   [`crate::manager::Inner::with_state`] once the guard is gone. In the TypeScript the event
+//!   handlers re-enter the manager, and a re-entrant lock is a deadlock rather than a bug you can
+//!   see.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Weak};
+use std::time::Duration;
+
+use cadre_protocol::binding::redact_endpoint;
+use cadre_protocol::generated::{
+    ApprovalResolvedData, ApprovalResolvedDataDecision, ApprovalResolvedDataScope, BindingSpec,
+    DaemonEvent, EventKind, McpServerConfig, PermissionWithdrawalCause, PermissionWithdrawnData,
+    Presence, PresenceViewer, Role, SessionEvent, SessionEventEvent, SessionLifecycle,
+    SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
+    SessionStatus, SessionSummary, Turn, Vendor, Viewer,
+};
+use serde_json::{json, Value};
+
+use crate::adapter::{AgentSession, ApprovalDecider, Decision, StartedAgent};
+use crate::contact_channel::ApprovalContext;
+use crate::manager::{Deps, Inner, ReplyContext};
+use crate::session::{
+    approval_resolved_json, parse_ms, permission_withdrawn_json, Buffered, Session, SessionOptions,
+};
+
+/// Out-of-band events carry this seq rather than 0.
+///
+/// `packages/protocol/src/events.ts:59`. Not 0, because these never enter the replay ring and are
+/// never archived, so they have no position among the numbered events — and claiming seq 0 asserted
+/// a position they do not have, which put a refusal at the top of the transcript next to the spawn
+/// banner instead of after the send it refused.
+pub const OUT_OF_BAND_SEQ: i64 = -1;
+
+/// Live tailers across ALL vendors, not per source: a per-source cap would multiply the ceiling by
+/// the number of vendors. See design D6.
+pub(crate) const DEFAULT_MAX_LIVE_MIRRORS: usize = 8;
+
+/// Composite key for the escalation map: requestIds are unique per session, not globally.
+///
+/// NUL as the separator rather than a dash or a colon: both of those occur inside real sessionIds
+/// and requestIds, and a separator that can appear in a component lets two different pairs collide
+/// on one key — which is the bug this composite exists to prevent.
+pub(crate) fn escalation_key(session_id: &str, request_id: &str) -> String {
+    format!("{session_id}\u{0}{request_id}")
+}
+
+/// How this daemon came to know about a session — **internal bookkeeping, never on the wire**.
+///
+/// This is what is left of the old `SessionClass` after the liveness model replaced it, and the
+/// reduction is the point: origin answers exactly two questions, both about *files on disk* rather
+/// than about what a user may do. `Spawned` means CADRE launched the process, so its transcript is
+/// CADRE's to claim from discovery; `Discovered` means discovery found the transcript, so evicting
+/// it from the roster is a cache decision rather than ending anything.
+///
+/// Every other consumer of the old class was asking who controls the session *now*, and those all
+/// moved to [`State::state_of`]. Keeping origin here rather than on `SessionSummary` is what stops it
+/// being read as a permission again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Origin {
+    Spawned,
+    Discovered,
+}
+
+/// A reply channel back to one connection. Cloned into the outbox rather than called in place.
+pub(crate) type Replier = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
+
+/// Something to send once the state lock is gone.
+pub(crate) enum Outgoing {
+    Broadcast(DaemonEvent),
+    Reply(Replier, DaemonEvent),
+    /// Install or retire a terminal channel.
+    ///
+    /// **Not done inline, and that is the second lock rule rather than tidiness.** Building a bridge
+    /// subscribes to the PTY, and disposing one flushes its last batch to every subscriber — which
+    /// over the relay re-enters the manager and takes this very lock. Riding the outbox puts both on
+    /// the far side of the guard, where every other side effect of a state change already is.
+    Pty(PtyOp),
+}
+
+pub(crate) enum PtyOp {
+    /// Replace whatever terminal this session had. `channel: None` means "it now has none", which is
+    /// what an `sdk` binding replacing a `pty` one is.
+    Install { session_id: String, channel: Option<Arc<dyn crate::adapter::PtyChannel>> },
+    Dispose { session_id: String },
+}
+
+/// Builds the tailer for a deferred mirror. `start_offset` resumes an evicted tailer exactly, so a
+/// re-attach does not re-emit lines the client already saw.
+pub type MirrorFactory = Arc<
+    dyn Fn(Option<u64>) -> futures::future::BoxFuture<'static, Result<StartedAgent, crate::adapter::AgentError>>
+        + Send
+        + Sync,
+>;
+
+pub(crate) struct DeferredMirror {
+    pub factory: MirrorFactory,
+    /// Continues seq numbering across evict / re-materialise.
+    pub start_seq: i64,
+    pub start_offset: Option<u64>,
+    pub last_attached_tick: u64,
+}
+
+pub(crate) struct LiveMirror {
+    pub factory: MirrorFactory,
+    pub last_attached_tick: u64,
+}
+
+/// The engine half of the conversation/binding split, per live session.
+///
+/// `conversation_id` is durable and survives every rebind; everything else describes the *current*
+/// binding and holds the ingredients for building the next one, because that is exactly what a T1
+/// does — it relaunches *these* args, under *this* cwd, with the endpoint materialised into *this*
+/// env. Note the naming hazard the TypeScript records too: `binding_id` elsewhere in this crate is
+/// a **relay** binding (which daemon↔relay connection a session belongs to) and has nothing to do
+/// with a [`BindingSpec`].
+///
+/// **Two fields of the TypeScript's are deliberately absent**: `machineId` and `ownerUserId`. Both
+/// exist there for the archive and fork paths, and both are now carried — but neither is *read*
+/// from here: the machine id comes off the summary the archiver is handed, and the owner off
+/// [`crate::ops::StartParams`], which is where the identity that authorised the spawn actually is.
+/// The TypeScript writes both onto this row and reads neither. Carrying them here unread would be a
+/// claim that a rebind maintains them.
+pub(crate) struct LiveConversation {
+    pub conversation_id: String,
+    /// The live binding. Holds the endpoint **unredacted** — it is what the next process gets and
+    /// what the next tier calculation compares against. Everything leaving the daemon goes through
+    /// [`redact_binding`].
+    pub binding: BindingSpec,
+    pub cwd: String,
+    /// Passthrough adapter args: everything except the typed binding keys.
+    pub args: BTreeMap<String, Value>,
+    /// Empty rather than `Option`, because every read merges it; `SpawnOptions::env` is a map too.
+    pub env: BTreeMap<String, String>,
+    /// `None` and `Some(empty)` are different answers: `None` means the caller never named any, and
+    /// [`cadre_protocol::binding::rebind_tier`] prices a target's servers against "nothing known"
+    /// rather than against "known to be empty".
+    pub mcp_servers: Option<BTreeMap<String, McpServerConfig>>,
+    /// The vendor transcript this conversation resumes from. Known late for Codex.
+    pub native_session_id: Option<String>,
+    /// Which incarnation of this row a rebind started against.
+    ///
+    /// The TypeScript compares object identity (`this.conversationOf.get(id) !== live`) to answer
+    /// "was the conversation torn down while the new process was starting". Rust cannot: the row is
+    /// owned by the state map and a rebind holds no reference to it across the `.await`. A
+    /// monotonic stamp answers the same question by value — the same trick the permission rollback
+    /// already plays with `epoch`, and for the same reason.
+    pub generation: u64,
+}
+
+pub(crate) struct TurnLease {
+    pub holder: Viewer,
+    pub connection_id: String,
+    pub cancel: crate::manager::Cancel,
+    pub expires_at: String,
+}
+
+pub(crate) struct Connection {
+    pub identity: Viewer,
+    pub sessions: HashSet<String>,
+}
+
+/// One entry of the in-memory audit.
+///
+/// Only the *key* is read by the ported paths (`is_resolved`), and the three fields are kept anyway
+/// because this map **is** the account of who approved what — the same reason the TypeScript keeps
+/// them. Dropping them would leave a set that answers "was this decided" and can no longer answer
+/// "by whom", which is the question the ledger exists for.
+#[allow(dead_code)]
+pub(crate) struct ResolvedEntry {
+    pub by: Viewer,
+    pub decision: Decision,
+    pub ts: String,
+}
+
+pub(crate) struct Escalation {
+    pub session_id: String,
+    pub cancel_timer: crate::manager::Cancel,
+}
+
+/// Insertion-ordered map.
+///
+/// Not a convenience: presence lists viewers in the order their connections attached and
+/// `session.list.result` lists sessions in the order they were registered, both of which a client
+/// renders directly. A `HashMap` makes that arbitrary and a `BTreeMap` makes it alphabetical — two
+/// different rules wearing the same code. Linear scan is right at this size (a daemon holds tens of
+/// sessions, not thousands) and keeps the ordering guarantee obvious.
+pub(crate) struct OrderedMap<V> {
+    entries: Vec<(String, V)>,
+}
+
+impl<V> Default for OrderedMap<V> {
+    fn default() -> Self {
+        Self { entries: Vec::new() }
+    }
+}
+
+impl<V> OrderedMap<V> {
+    pub fn get(&self, key: &str) -> Option<&V> {
+        self.entries.iter().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn get_mut(&mut self, key: &str) -> Option<&mut V> {
+        self.entries.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
+    }
+
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.entries.iter().any(|(k, _)| k == key)
+    }
+
+    pub fn insert(&mut self, key: String, value: V) {
+        match self.entries.iter_mut().find(|(k, _)| *k == key) {
+            Some(slot) => slot.1 = value,
+            None => self.entries.push((key, value)),
+        }
+    }
+
+    pub fn remove(&mut self, key: &str) -> Option<V> {
+        let index = self.entries.iter().position(|(k, _)| k == key)?;
+        Some(self.entries.remove(index).1)
+    }
+
+    pub fn keys(&self) -> Vec<String> {
+        self.entries.iter().map(|(k, _)| k.clone()).collect()
+    }
+
+    pub fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, v)| v)
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+    }
+}
+
+pub(crate) struct State {
+    pub deps: Arc<Deps>,
+    /// For timer callbacks and spawned tasks. `Weak` so the timers a session owns cannot keep the
+    /// manager alive after the last handle is dropped.
+    pub me: Weak<Inner>,
+
+    pub sessions: OrderedMap<Session>,
+    /// Sessions removed by `stop` whose pump has not finished yet.
+    ///
+    /// The TypeScript's `stop()` deletes the map entry and then awaits the agent, so the `onClose`
+    /// that emits the ended lifecycle runs against a `Session` the map no longer holds — it works
+    /// because the closure captured the object. This is that capture, made explicit.
+    pub closing: HashMap<String, Session>,
+    pub summaries: OrderedMap<SessionSummary>,
+    pub deferred_mirrors: OrderedMap<DeferredMirror>,
+    pub live_mirrors: OrderedMap<LiveMirror>,
+    /// One gate per mirror being materialised.
+    ///
+    /// A `tokio::sync::Mutex` rather than a `Notify`, and the difference is a real race rather than
+    /// taste: `Notify::notified()` only wakes for notifications that arrive *after* the future is
+    /// created, and the waiter can only create that future once it has dropped the state lock — so a
+    /// builder that finishes in that window leaves the waiter parked forever. Awaiting a mutex has
+    /// no such window.
+    pub materialising: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    pub mirror_tick: u64,
+    pub live_mirror_cap_warned: bool,
+    pub mirror_resume_ids: HashMap<String, String>,
+
+    pub session_bindings: HashMap<String, String>,
+    pub origins: HashMap<String, Origin>,
+    /// Conversations awakened or taken over in place, keyed by vendor-native id. Never cleared,
+    /// because the transcript outlives the session.
+    pub taken_over: HashSet<String>,
+    /// Vendor-native ids of sessions CADRE spawned, so discovery skips cadred's own rollouts.
+    /// Intentionally never cleared, for the same reason.
+    pub claimed_native_ids: HashSet<String>,
+
+    /// sessionId → requestId → who decided + outcome. First decision wins. This map **is** the
+    /// in-memory audit.
+    pub resolved: HashMap<String, HashMap<String, ResolvedEntry>>,
+    /// sessionId → requestIds the agent has asked about and nobody has answered yet. This is what
+    /// makes a decision auditable: without it a decision records an attributed audit entry for any
+    /// id at all, including one the agent never raised. A `Vec` rather than a set because withdrawal
+    /// emits one event per open id and their order is the order they were asked in.
+    pub pending_requests: HashMap<String, Vec<String>>,
+    pub escalations: HashMap<String, Escalation>,
+
+    pub connections: OrderedMap<Connection>,
+    /// sessionId → userId → role. Only explicit grants are stored; absence falls through to the
+    /// machine default and then to `collaborator`.
+    pub roles: HashMap<String, HashMap<String, Role>>,
+    /// 3R: machine-level default roles from relay shares. Consulted beneath per-session grants;
+    /// relay-verified userIds are what make this enforceable rather than advisory.
+    pub default_roles: HashMap<String, Role>,
+
+    pub conversation_of: HashMap<String, LiveConversation>,
+    /// Sessions whose agent is being torn down for a rebind.
+    ///
+    /// **This is the one suppression the epoch match cannot express**, and the difference is worth
+    /// stating because an eviction *is* expressed by it. `evict_mirror` takes the session out of
+    /// `sessions` before stopping the agent, so `finish_session` finds no registration and returns
+    /// without a word. A T1 cannot do that: it has to emit the `rebound` withdrawals **into the
+    /// outgoing session's own stream** (they belong where the requests did), and it has to read the
+    /// outgoing seq and replay ring afterwards to hand them to the replacement — so the outgoing
+    /// registration must still be reachable while its pump ends. With the id still in `sessions` at
+    /// the outgoing epoch, `finish_session` would match and broadcast `ended` for a conversation
+    /// that is not ending. Hence an explicit set, exactly as the TypeScript has one.
+    pub rebinding: HashSet<String>,
+    /// Sessions with a rebind **anywhere** inside `do_rebind` right now — wider than
+    /// [`Self::rebinding`], and answering a different question.
+    ///
+    /// `stop` waits for an in-flight rebind to settle, and the wait is a lock acquisition, so it
+    /// must never run on a task that already holds that lock. Two paths do: the T1 failure branch
+    /// calls `stop` itself, and `do_rebind`'s "awaken a discovered conversation into the mode asked
+    /// for" branch calls `awaken`, which calls `stop`. The TypeScript guards only the first (its
+    /// `rebinding` set), which leaves the second awaiting the very promise it is running inside —
+    /// a hang. This set covers both.
+    ///
+    /// Skipping the wait costs nothing that matters: what actually protects a rebind from a
+    /// concurrent teardown is [`LiveConversation::generation`], not the ordering. A `stop` that
+    /// lands mid-rebind removes the conversation row, the generation check then fails, and the
+    /// replacement agent is stopped instead of being registered over a session that is gone.
+    pub rebind_active: HashSet<String>,
+    /// One in-flight rebind per session — invariant I1.
+    ///
+    /// A `tokio::sync::Mutex` because it is **fair**: waiters are served in the order they started
+    /// waiting, which is what makes "each request recomputes its tier against the binding the
+    /// previous one produced" a property rather than a hope. The TypeScript gets the same ordering
+    /// from chaining promises.
+    pub rebind_gates: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    /// How many callers are holding or queued on each gate, so the map can be pruned. See
+    /// `SessionManager::acquire_rebind_gate` for why `Arc::strong_count` is not the answer.
+    pub rebind_waiters: HashMap<String, usize>,
+    pub spawn_requests: HashMap<String, String>,
+    /// Awakenings in flight. Invariant I1 at the one entry that is triggered *implicitly*: two
+    /// messages typed into a dead conversation in quick succession must not start two agents against
+    /// one transcript. A mutex for the same reason [`State::materialising`] is one.
+    pub awakening: HashMap<String, Arc<tokio::sync::Mutex<()>>>,
+    pub turns: HashMap<String, TurnLease>,
+    pub last_broadcast_state: HashMap<String, String>,
+    pub tracked_sessions: HashMap<String, bool>,
+
+    /// One archiver per live session, while it is archiving.
+    ///
+    /// Kept in the state map rather than beside it because every read of it is a decision taken
+    /// with the rest of the state — "is this session still running, and does it already have one"
+    /// is one question, and answering half of it under a different lock is how a stop and a start
+    /// end up both believing they own the archiver.
+    pub archivers: HashMap<String, Arc<cadre_archive::SessionArchiver>>,
+    /// New session ids a `session.fork` is currently building. See `archive::ForkReservation`.
+    pub forking: HashSet<String>,
+    /// Exactly one capture loop per binding (§2.2). Replaced, never doubled, on rebind.
+    pub captures: HashMap<String, Arc<cadre_daemon_support::conversation::vault::CaptureLoop>>,
+    /// Sessions whose current binding has a terminal, and the native id its `live_session` row was
+    /// written under.
+    ///
+    /// This is the reduction of the TypeScript's `ptyBridges.has(sessionId)`: the bridge is the
+    /// terminal *channel*, which this crate does not carry (see `lib.rs`), while the question
+    /// `retirePty` asks of it is only "did this binding have a PTY, and under what name did I
+    /// record it". Recording the name rather than re-deriving it matters for Codex, whose native id
+    /// is learned late — a row written under one name and cleared under another is a row that never
+    /// goes away.
+    pub pty_sessions: HashMap<String, String>,
+    /// PTYs from an **earlier** daemon that are still running, keyed by native session id. Read by
+    /// the spawn gate; see [`crate::durability`].
+    pub foreign_live_ptys: HashMap<String, cadre_daemon_support::conversation::store::LiveSessionRecord>,
+
+    pub stopping_all: bool,
+    pub next_epoch: u64,
+    /// Stamps [`LiveConversation::generation`]. Separate from `next_epoch`, which counts agent
+    /// registrations: a T1 mints one of each and they answer different questions.
+    pub next_generation: u64,
+
+    pub out: Vec<Outgoing>,
+}
+
+impl State {
+    pub fn new(deps: Arc<Deps>, me: Weak<Inner>) -> Self {
+        Self {
+            deps,
+            me,
+            sessions: OrderedMap::default(),
+            closing: HashMap::new(),
+            summaries: OrderedMap::default(),
+            deferred_mirrors: OrderedMap::default(),
+            live_mirrors: OrderedMap::default(),
+            materialising: HashMap::new(),
+            mirror_tick: 0,
+            live_mirror_cap_warned: false,
+            mirror_resume_ids: HashMap::new(),
+            session_bindings: HashMap::new(),
+            origins: HashMap::new(),
+            taken_over: HashSet::new(),
+            claimed_native_ids: HashSet::new(),
+            resolved: HashMap::new(),
+            pending_requests: HashMap::new(),
+            escalations: HashMap::new(),
+            connections: OrderedMap::default(),
+            roles: HashMap::new(),
+            default_roles: HashMap::new(),
+            conversation_of: HashMap::new(),
+            rebinding: HashSet::new(),
+            rebind_active: HashSet::new(),
+            rebind_gates: HashMap::new(),
+            rebind_waiters: HashMap::new(),
+            spawn_requests: HashMap::new(),
+            awakening: HashMap::new(),
+            turns: HashMap::new(),
+            last_broadcast_state: HashMap::new(),
+            tracked_sessions: HashMap::new(),
+            archivers: HashMap::new(),
+            forking: HashSet::new(),
+            captures: HashMap::new(),
+            pty_sessions: HashMap::new(),
+            foreign_live_ptys: HashMap::new(),
+            stopping_all: false,
+            next_epoch: 0,
+            next_generation: 0,
+            out: Vec::new(),
+        }
+    }
+
+    pub fn now(&self) -> String {
+        (self.deps.now)()
+    }
+
+    pub fn emit(&mut self, event: DaemonEvent) {
+        self.out.push(Outgoing::Broadcast(event));
+    }
+
+    pub fn reply(&mut self, ctx: &ReplyContext, event: DaemonEvent) {
+        self.out.push(Outgoing::Reply(Arc::clone(&ctx.reply), event));
+    }
+
+    /// Queue a terminal channel change for after the guard drops. See [`Outgoing::Pty`].
+    pub fn install_pty(
+        &mut self,
+        session_id: &str,
+        channel: Option<Arc<dyn crate::adapter::PtyChannel>>,
+    ) {
+        self.out
+            .push(Outgoing::Pty(PtyOp::Install { session_id: session_id.to_string(), channel }));
+    }
+
+    pub fn dispose_pty(&mut self, session_id: &str) {
+        self.out.push(Outgoing::Pty(PtyOp::Dispose { session_id: session_id.to_string() }));
+    }
+
+    /// Take or renew the turn lease for this writer, or say who is holding it (§7.2 R3).
+    ///
+    /// **What this adds over [`crate::SessionManager::acquire_turn`] is one thing: silence on
+    /// renewal.** Everything else is the existing lease — `arm_turn`, the idle timer it schedules,
+    /// `release_turn_of`, and the observer gate the caller applies before getting here. An explicit
+    /// `turn.acquire` announces every arming, which is right for a deliberate act; a keystroke is
+    /// not one. A `turn` broadcast per keystroke would put the whole viewer roster on the wire at
+    /// typing speed, so the holder is announced when it *changes* — which is the only thing a
+    /// viewer's "keyboard" indicator reflects — and the expiry it counts down from is refreshed
+    /// silently and re-read on the next attach.
+    ///
+    /// `Some(message)` is a refusal naming the holder; `None` means the caller may write.
+    pub fn claim_turn(&mut self, session_id: &str, ctx: &ReplyContext) -> Option<String> {
+        let who = identity_of(ctx, None);
+        let existing = self.turns.get(session_id).map(|t| t.holder.clone());
+        if let Some(holder) = &existing {
+            if holder.user_id != who.user_id {
+                return Some(format!(
+                    "{} holds the turn; acquire it before writing to this session",
+                    holder.name
+                ));
+            }
+        }
+        self.arm_turn(session_id, who, &ctx.connection_id);
+        // Only when it *changes* hands. See the header: this is the whole difference from an
+        // explicit acquire, and the property is fenced by
+        // `announces_the_holder_once_not_once_per_keystroke`.
+        if existing.is_none() {
+            self.emit_turn(session_id, None);
+        }
+        None
+    }
+
+    // ---------------------------------------------------------------- errors
+
+    /// Broadcast an error that is not part of the session's event stream.
+    ///
+    /// Correlated when this session is a spawn still waiting for its answer, which is exactly the
+    /// case the id alone cannot cover: a pre-session refusal names a session nobody has ever heard
+    /// of. Consumed, so the next error on a session that *did* start is not mistaken for its
+    /// spawn's. An explicit `answers` (the `clientMsgId` of the command being refused) wins.
+    pub fn emit_error(&mut self, session_id: &str, message: &str, answers: Option<&str>) {
+        let request_id = answers
+            .map(str::to_string)
+            .or_else(|| self.take_spawn_request(session_id));
+        let ts = self.now();
+        self.emit(DaemonEvent::SessionEvent(SessionEvent {
+            r#type: SessionEvent::TYPE.to_string(),
+            session_id: session_id.to_string(),
+            seq: OUT_OF_BAND_SEQ,
+            ts,
+            event: SessionEventEvent {
+                kind: EventKind::Error,
+                data: Some(json!({ "message": message })),
+            },
+            request_id,
+        }));
+    }
+
+    /// Reply an error to the originating connection only (does **not** broadcast).
+    ///
+    /// `answers` is the `clientMsgId` of the command this refuses. Without it a refusal is a
+    /// sentence with no subject: the daemon says "Alice holds the turn", the client shows it, and
+    /// the message the reader typed is gone, because nothing on this path knew *which* send failed
+    /// and no draft could be handed back.
+    pub fn reply_error(
+        &mut self,
+        ctx: &ReplyContext,
+        session_id: &str,
+        message: &str,
+        answers: Option<&str>,
+    ) {
+        let ts = self.now();
+        self.reply(
+            ctx,
+            DaemonEvent::SessionEvent(SessionEvent {
+                r#type: SessionEvent::TYPE.to_string(),
+                session_id: session_id.to_string(),
+                seq: OUT_OF_BAND_SEQ,
+                ts,
+                event: SessionEventEvent {
+                    kind: EventKind::Error,
+                    data: Some(json!({ "message": message })),
+                },
+                request_id: answers.map(str::to_string),
+            }),
+        );
+    }
+
+    /// A refusal that names its reason twice: once for a person, once for a program.
+    ///
+    /// Separate from [`Self::reply_error`] because most refusals are *failures* — a git command
+    /// that returned non-zero, a session id nobody knows — and inventing a reason code for those
+    /// would put a vocabulary on the wire that means nothing. This is for the ones where the daemon
+    /// knows **which kind** of no it is saying, and where a client must be able to tell a permanent
+    /// boundary ("CADRE has no codex terminal adapter") from a local one ("this install registered
+    /// none") without matching on English.
+    pub fn reply_refusal(
+        &mut self,
+        ctx: &ReplyContext,
+        session_id: &str,
+        refusal: &cadre_protocol::binding::ModeRefusal,
+    ) {
+        let ts = self.now();
+        self.reply(
+            ctx,
+            DaemonEvent::SessionEvent(SessionEvent {
+                r#type: SessionEvent::TYPE.to_string(),
+                session_id: session_id.to_string(),
+                seq: OUT_OF_BAND_SEQ,
+                ts,
+                event: SessionEventEvent {
+                    kind: EventKind::Error,
+                    data: Some(
+                        json!({ "message": refusal.message, "denied": refusal.reason.as_str() }),
+                    ),
+                },
+                request_id: None,
+            }),
+        );
+    }
+
+    pub fn take_spawn_request(&mut self, session_id: &str) -> Option<String> {
+        self.spawn_requests.remove(session_id)
+    }
+
+    // ------------------------------------------------------------ derivation
+
+    /// What is executing this conversation right now. Derived on every read.
+    ///
+    /// The order of the two questions is the model:
+    ///
+    /// 1. **Does a binding of this daemon's execute it?** That is `alive`, and the daemon knows it
+    ///    directly. When the process it names exits, `status` leaves `running` and the same
+    ///    conversation becomes `dead` — precisely the transition the old `app-managed` class could
+    ///    not express, where a corpse read writable.
+    /// 2. **Otherwise, is somebody else executing it?** That is the probe's question, and `dead` is
+    ///    only ever returned when a probe positively looked and found nothing.
+    ///
+    /// Note what is **not** here: whether another person holds the keyboard. That is the turn lease,
+    /// a property of *(viewer, session)* rather than of the session — the same summary would have to
+    /// say two different things to two viewers.
+    pub fn state_of(&self, session_id: &str) -> SessionState {
+        let Some(summary) = self.summaries.get(session_id) else {
+            return SessionState::Dead;
+        };
+        if self.origins.get(session_id) == Some(&Origin::Spawned)
+            || self.conversation_of.contains_key(session_id)
+        {
+            return if summary.status == SessionStatus::Running {
+                SessionState::Alive
+            } else {
+                SessionState::Dead
+            };
+        }
+        if self.occupant_of(session_id).is_none() {
+            SessionState::Dead
+        } else {
+            SessionState::Occupied
+        }
+    }
+
+    /// What occupies a session this daemon does not execute, or `None` for "nothing I can see".
+    pub fn occupant_of(&self, session_id: &str) -> Option<SessionOccupant> {
+        let summary = self.summaries.get(session_id)?;
+        if self.origins.get(session_id) == Some(&Origin::Spawned)
+            || self.conversation_of.contains_key(session_id)
+        {
+            return None;
+        }
+        let native_id = self
+            .mirror_resume_ids
+            .get(session_id)
+            .cloned()
+            .unwrap_or_else(|| session_id.to_string());
+        // A PTY from a *previous* life of this daemon, still running. A `process` occupant and not
+        // some third "another CADRE" category: its parent cadred is gone, so nothing is reading that
+        // terminal and there is no counterparty to hand the right to write to. A PTY master cannot
+        // be inherited by a process that did not create it, so the only way to reclaim the
+        // conversation is to stop the orphan — which is exactly what a `process` occupant means.
+        if let Some(foreign) = self.foreign_pty_running(&native_id) {
+            return Some(SessionOccupant {
+                kind: SessionOccupantKind::Process,
+                pid: Some(foreign.pid),
+                cwd: Some(foreign.cwd.clone()),
+                detail: Some(
+                    "a terminal orphaned by an earlier cadred is still running it".to_string(),
+                ),
+                proc_start: None,
+            });
+        }
+        // No probe configured is no signal, so `dead` — see `LivenessProbe`.
+        self.deps
+            .liveness
+            .as_ref()
+            .and_then(|probe| probe.occupant_of(summary.vendor, &native_id))
+    }
+
+    /// A surviving foreign PTY for this native id, re-probed now.
+    ///
+    /// **Read-only**, unlike [`crate::manager::SessionManager::foreign_pty_still_running`], which is
+    /// the same question asked from the spawn gate and additionally *prunes* the row it just found
+    /// dead. The two agree on the answer; only the pruning differs, and it is deliberately not done
+    /// here because this runs under the state lock and the prune's other half is a database delete.
+    /// A row left un-pruned costs one more probe, never a wrong answer.
+    pub(crate) fn foreign_pty_running(
+        &self,
+        native_session_id: &str,
+    ) -> Option<&cadre_daemon_support::conversation::store::LiveSessionRecord> {
+        let row = self.foreign_live_ptys.get(native_session_id)?;
+        crate::durability::live_session_running(self.deps.process_probe.as_ref(), row)
+            .then_some(row)
+    }
+
+    /// Does this daemon hold a conversation row for the session — the second, independent axis.
+    fn is_tracked(&self, session_id: &str) -> bool {
+        if self.origins.get(session_id) == Some(&Origin::Spawned) {
+            return true;
+        }
+        self.tracked_sessions.get(session_id) == Some(&true)
+    }
+
+    /// A summary as it goes on the wire: the stored row plus the two axes derived *now*.
+    ///
+    /// State is derived and never stored, so it exists only at the boundary. Every
+    /// `session.lifecycle` and every `session.list.result` goes through here; a caller that cloned
+    /// the stored row directly would publish the schema default instead.
+    pub fn publishable(&mut self, session_id: &str) -> Option<SessionSummary> {
+        let state = self.state_of(session_id);
+        let occupant = if state == SessionState::Occupied {
+            self.occupant_of(session_id)
+        } else {
+            None
+        };
+        let tracked = self.is_tracked(session_id);
+        self.last_broadcast_state
+            .insert(session_id.to_string(), state_key(state, occupant.as_ref()));
+        let summary = self.summaries.get(session_id)?;
+        let mut row = summary.clone();
+        row.state = state;
+        row.tracked = Some(tracked);
+        row.occupant = occupant;
+        // **`mode` is stripped unless the conversation is `alive`**, which makes the rule structural
+        // rather than documentary: a mode describes a binding, and a `dead` or `occupied`
+        // conversation has none. Leaving the last one on the row would let a client read a stale
+        // `pty` as "there is a terminal here" for a process that is gone.
+        if state != SessionState::Alive {
+            row.mode = None;
+        }
+        Some(row)
+    }
+
+    pub fn publishable_all(&mut self) -> Vec<SessionSummary> {
+        let mut out = Vec::new();
+        for session_id in self.summaries.keys() {
+            if let Some(row) = self.publishable(&session_id) {
+                out.push(row);
+            }
+        }
+        out
+    }
+
+    /// `session.lifecycle` with the current publishable summary. `created` rather than a
+    /// state-specific change: the roster's contract is that a `created` carries the current summary,
+    /// and inventing a new `change` value would break every client that switches on the three it
+    /// knows.
+    pub fn emit_lifecycle(
+        &mut self,
+        session_id: &str,
+        change: SessionLifecycleChange,
+        request_id: Option<String>,
+    ) {
+        let Some(summary) = self.publishable(session_id) else { return };
+        self.emit(DaemonEvent::SessionLifecycle(SessionLifecycle {
+            r#type: SessionLifecycle::TYPE.to_string(),
+            session_id: session_id.to_string(),
+            change,
+            summary,
+            request_id,
+        }));
+    }
+
+    // ----------------------------------------------------------------- roles
+
+    /// The role a user holds on this session.
+    ///
+    /// Per-session grant first, then the machine-level share default, then `collaborator`. Both maps
+    /// are keyed by `userId`, and over the relay that id is *stamped by the relay* rather than
+    /// claimed by the sender (see [`identity_of`]) — which is what makes a downgrade enforceable
+    /// rather than advisory, and what makes it apply live: nothing is cached per connection.
+    pub fn effective_role(&self, session_id: &str, user_id: &str) -> Role {
+        self.roles
+            .get(session_id)
+            .and_then(|m| m.get(user_id))
+            .or_else(|| self.default_roles.get(user_id))
+            .copied()
+            .unwrap_or(Role::Collaborator)
+    }
+
+    pub fn set_role(&mut self, session_id: &str, user_id: &str, role: Role) {
+        self.roles
+            .entry(session_id.to_string())
+            .or_default()
+            .insert(user_id.to_string(), role);
+    }
+
+    /// The one refusal every write gate shares. `true` when the caller was refused.
+    pub fn refuse_observer(&mut self, ctx: &ReplyContext, session_id: &str, user_id: &str) -> bool {
+        if self.effective_role(session_id, user_id) != Role::Observer {
+            return false;
+        }
+        self.reply_error(ctx, session_id, "observer role is read-only", None);
+        true
+    }
+
+    // -------------------------------------------------------------- presence
+
+    pub fn presence_for(&self, session_id: &str) -> Presence {
+        let mut seen: HashSet<String> = HashSet::new();
+        let mut viewers = Vec::new();
+        for conn in self.connections.values() {
+            if !conn.sessions.contains(session_id) {
+                continue;
+            }
+            if !seen.insert(conn.identity.user_id.clone()) {
+                continue;
+            }
+            viewers.push(PresenceViewer {
+                user_id: conn.identity.user_id.clone(),
+                name: conn.identity.name.clone(),
+                role: Some(self.effective_role(session_id, &conn.identity.user_id)),
+                verified: None,
+            });
+        }
+        Presence { r#type: Presence::TYPE.to_string(), session_id: session_id.to_string(), viewers }
+    }
+
+    pub fn emit_presence(&mut self, session_id: &str) {
+        let presence = self.presence_for(session_id);
+        self.emit(DaemonEvent::Presence(presence));
+    }
+
+    pub fn has_viewers(&self, session_id: &str) -> bool {
+        self.connections.values().any(|c| c.sessions.contains(session_id))
+    }
+
+    // ----------------------------------------------------------------- turns
+
+    pub fn emit_turn(&mut self, session_id: &str, taken_from: Option<Viewer>) {
+        let lease = self.turns.get(session_id);
+        let event = Turn {
+            r#type: Turn::TYPE.to_string(),
+            session_id: session_id.to_string(),
+            holder: lease.map(|t| t.holder.clone()),
+            expires_at: lease.map(|t| t.expires_at.clone()),
+            // Only ever set by a forced hand-over. Broadcast rather than sent to the loser alone, so
+            // every viewer sees an attributed take rather than a lease that looks like it lapsed.
+            taken_from,
+        };
+        self.emit(DaemonEvent::Turn(event));
+    }
+
+    /// Take or renew the lease, arming the idle timer.
+    ///
+    /// The expiry is derived from the **injected** clock, so the countdown a client renders and the
+    /// lease the injected scheduler enforces are measured against the same time. It falls back to
+    /// the wall clock when `now()` yields something unparseable — several tests inject a placeholder
+    /// stamp, and a display-only field must not be able to throw out of an acquire.
+    pub fn arm_turn(&mut self, session_id: &str, holder: Viewer, connection_id: &str) {
+        if let Some(existing) = self.turns.get(session_id) {
+            (existing.cancel)();
+        }
+        let base = parse_ms(&self.now()).unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
+        let timeout = self.deps.turn_timeout_ms;
+        let expires_at = format_ms(base + i64::try_from(timeout).unwrap_or(i64::MAX));
+        let cancel = {
+            let me = self.me.clone();
+            let session_id = session_id.to_string();
+            self.deps.timers.schedule(
+                Duration::from_millis(timeout),
+                Box::new(move || {
+                    let Some(inner) = me.upgrade() else { return };
+                    inner.with_state(|state| {
+                        state.turns.remove(&session_id);
+                        state.emit_turn(&session_id, None);
+                    });
+                }),
+            )
+        };
+        self.turns.insert(
+            session_id.to_string(),
+            TurnLease { holder, connection_id: connection_id.to_string(), cancel, expires_at },
+        );
+    }
+
+    /// Release the lease this connection holds on `session_id`, if it holds one.
+    pub fn release_turn_of(&mut self, session_id: &str, connection_id: &str) {
+        let held = self
+            .turns
+            .get(session_id)
+            .is_some_and(|t| t.connection_id == connection_id);
+        if !held {
+            return;
+        }
+        if let Some(lease) = self.turns.remove(session_id) {
+            (lease.cancel)();
+        }
+        self.emit_turn(session_id, None);
+    }
+
+    // ---------------------------------------------------------- registration
+
+    /// Register a started agent under `session_id` and begin pumping its events.
+    ///
+    /// `resumed` is set when a deferred mirror materialises: continue its seq numbering, carry the
+    /// replay ring, and skip the `created` lifecycle (`register_deferred_mirror` already emitted
+    /// one).
+    pub fn register(
+        &mut self,
+        session_id: &str,
+        summary: SessionSummary,
+        started: StartedAgent,
+        binding_id: Option<String>,
+        resumed: Option<(i64, Vec<Buffered>)>,
+    ) {
+        self.summaries.insert(session_id.to_string(), summary);
+        if let Some(binding_id) = binding_id {
+            self.session_bindings.insert(session_id.to_string(), binding_id);
+        }
+        // The terminal channel, if this agent has one — queued **before** the `created` lifecycle
+        // below, so a client that reacts to `created` with a `pty.attach` finds a bridge rather than
+        // a race. Replaced rather than added to on a rebind: the previous binding's PTY is gone, and
+        // its retained bytes describe a screen that no longer exists. Subscribers are not carried
+        // across either — a client learns of the restart from `binding_changed` and re-attaches,
+        // which is what gets it a snapshot of the *new* terminal.
+        self.install_pty(session_id, started.session.pty());
+        let epoch = self.next_epoch;
+        self.next_epoch += 1;
+        let (start_seq, seed) = resumed.clone().unwrap_or((0, Vec::new()));
+        let session = Session::new(
+            session_id.to_string(),
+            Arc::clone(&started.session),
+            epoch,
+            SessionOptions { start_seq, seed, ..SessionOptions::default() },
+        );
+        self.sessions.insert(session_id.to_string(), session);
+        if resumed.is_none() {
+            // The success half of the spawn correlation. Consumed here for the same reason a refusal
+            // consumes it: exactly one answer retires one request.
+            let request_id = self.take_spawn_request(session_id);
+            self.emit_lifecycle(session_id, SessionLifecycleChange::Created, request_id);
+        }
+        // `begin()`: a resumed session was already announced as spawned, and re-emitting it would
+        // surface an internal re-materialise as a lifecycle change to clients.
+        if self.sessions.get(session_id).is_some_and(Session::is_fresh) {
+            self.emit_session_event(session_id, EventKind::Status, json!({ "phase": "spawned" }));
+        }
+        self.spawn_pump(session_id.to_string(), epoch, started.events);
+    }
+
+    /// Drain an agent's event stream into this session, and record its end exactly once.
+    fn spawn_pump(&self, session_id: String, epoch: u64, mut events: crate::adapter::EventStream) {
+        let me = self.me.clone();
+        // Registered *before* the task exists, not by whoever waits. See `Inner::pump_done` — a
+        // waiter-minted entry cannot tell "not started yet" from "already finished", and the
+        // difference between those is a return and a hang.
+        if let Some(inner) = me.upgrade() {
+            inner.pump_started(&session_id, epoch);
+        }
+        tokio::spawn(async move {
+            use futures::StreamExt;
+            let mut status = SessionStatus::Ended;
+            while let Some(item) = events.next().await {
+                let Some(inner) = me.upgrade() else { return };
+                match item {
+                    Ok(event) => inner.with_state(|state| {
+                        state.on_agent_event(&session_id, epoch, event);
+                    }),
+                    Err(err) => {
+                        status = SessionStatus::Error;
+                        inner.with_state(|state| {
+                            state.emit_session_event(
+                                &session_id,
+                                EventKind::Error,
+                                json!({ "message": err.to_string() }),
+                            );
+                        });
+                        break;
+                    }
+                }
+            }
+            let Some(inner) = me.upgrade() else { return };
+            inner.with_state(|state| state.finish_session(&session_id, epoch, status));
+            inner.pump_finished(&session_id, epoch);
+        });
+    }
+
+    fn on_agent_event(&mut self, session_id: &str, epoch: u64, event: crate::adapter::NormalizedEvent) {
+        let now = self.now();
+        let Some(session) = self.sessions.get_mut(session_id) else { return };
+        if session.epoch != epoch {
+            return;
+        }
+        let data = session.from_agent(event.kind, event.data, &now);
+        let emitted = session.emit_event(event.kind, data, &now);
+        self.on_emitted(session_id, emitted);
+    }
+
+    /// Emit a manager-authored event into a session's numbered stream.
+    pub fn emit_session_event(&mut self, session_id: &str, kind: EventKind, data: Value) {
+        let now = self.now();
+        let Some(session) = self.sessions.get_mut(session_id) else { return };
+        let emitted = session.emit_event(kind, data, &now);
+        self.on_emitted(session_id, emitted);
+    }
+
+    /// What the TypeScript's `emit` closure in `register` does: keep the summary in step with the
+    /// stream, tap the permission ledger, and publish.
+    fn on_emitted(&mut self, session_id: &str, event: SessionEvent) {
+        let state = self.state_of(session_id);
+        let alive = state == SessionState::Alive;
+        if let Some(summary) = self.summaries.get_mut(session_id) {
+            summary.last_seq = event.seq;
+            // `alive` only. A tailed transcript's events are stamped with the clock at the moment the
+            // tailer *reads* the line, so backfilling a week-old file on first attach would date it
+            // "just now". The file's mtime is the honest witness there, and discovery feeds it
+            // through `mark_modified`.
+            if alive {
+                advance_modified(summary, &event.ts);
+            }
+        }
+        let request_id = event
+            .event
+            .data
+            .as_ref()
+            .and_then(|d| d.get("requestId"))
+            .and_then(Value::as_str)
+            .map(str::to_string);
+        match event.event.kind {
+            // `alive` only, and independent of whether a ContactChannel is configured: what makes a
+            // decision auditable must not depend on an optional dependency. A session nothing of ours
+            // is executing cannot answer a prompt, so tracking one would only accumulate ids nothing
+            // can ever drain — a slow leak over a long-lived tail.
+            EventKind::PermissionRequest if alive => {
+                if let Some(request_id) = request_id {
+                    self.track_pending_request(session_id, &request_id);
+                    if self.deps.contact_channel.is_some() {
+                        let tool = event
+                            .event
+                            .data
+                            .as_ref()
+                            .and_then(|d| d.get("tool"))
+                            .and_then(Value::as_str)
+                            .map(str::to_string);
+                        let (cwd, vendor) = self
+                            .summaries
+                            .get(session_id)
+                            .map(|s| (s.cwd.clone(), vendor_name(s.vendor).to_string()))
+                            .unwrap_or_default();
+                        self.schedule_escalation(session_id, &request_id, tool, cwd, vendor);
+                    }
+                }
+            }
+            // The other end of the same ledger. An agent that withdraws a question has to be able to
+            // *retire* the id, or the two halves disagree: the ledger would keep accepting a decision
+            // for a request nothing can answer, and an escalation would still go out to a human's
+            // phone for it. The event is already in the stream, so nothing is re-emitted here.
+            EventKind::PermissionWithdrawn => {
+                if let Some(request_id) = request_id {
+                    self.retire_pending_request(session_id, &request_id);
+                }
+            }
+            _ => {}
+        }
+        self.emit(DaemonEvent::SessionEvent(event));
+    }
+
+    /// The agent's stream ended. Runs on the pump task, which is the only party that knows.
+    ///
+    /// **The epoch match is what makes eviction silent**, and it replaces the TypeScript's separate
+    /// `evicting` set. An evicted mirror is being re-deferred rather than ended, so it must emit no
+    /// lifecycle change — and `evict_mirror` takes the session out of both maps before stopping the
+    /// agent, so there is no registration here to retire and this returns without a word. The
+    /// TypeScript needs the extra set because its `onClose` reads the *summary*, which survives an
+    /// eviction; this reads the registration, which does not. Fenced by
+    /// `materialising_past_the_cap_evicts_the_least_recently_attached_unwatched_mirror`, which
+    /// asserts both that nothing is emitted and that the summary stays on the roster.
+    pub fn finish_session(&mut self, session_id: &str, epoch: u64, status: SessionStatus) {
+        // The conversation is not ending, it is changing how it runs. See [`State::rebinding`] for
+        // why this cannot be folded into the epoch match below the way eviction is.
+        if self.rebinding.contains(session_id) {
+            return;
+        }
+        let known = self
+            .closing
+            .get(session_id)
+            .map(|s| s.epoch)
+            .or_else(|| self.sessions.get(session_id).map(|s| s.epoch));
+        if known != Some(epoch) {
+            return;
+        }
+        // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else would retire
+        // its terminal: `stop` is what disposes bridges, and a client that never calls it would be
+        // left with a bridge holding subscribers for a process that is gone, and a spinner animating
+        // a dead session because the `idle` edge never came.
+        self.dispose_pty(session_id);
+        // Every question this agent was still holding. The CLI died mid-prompt, or somebody stopped
+        // the session; either way nothing can answer them now, and a client left showing an
+        // actionable Allow / Deny would be offering a decision that cannot land.
+        self.withdraw_pending(
+            session_id,
+            PermissionWithdrawalCause::SessionEnded,
+            "the session ended before anyone answered",
+        );
+        if let Some(summary) = self.summaries.get_mut(session_id) {
+            summary.status = status;
+            self.session_bindings.remove(session_id);
+            let change = match status {
+                SessionStatus::Error => SessionLifecycleChange::Error,
+                _ => SessionLifecycleChange::Ended,
+            };
+            self.emit_lifecycle(session_id, change, None);
+        }
+        self.closing.remove(session_id);
+    }
+
+    // ------------------------------------------------------------- approvals
+
+    pub fn track_pending_request(&mut self, session_id: &str, request_id: &str) {
+        let open = self.pending_requests.entry(session_id.to_string()).or_default();
+        if !open.iter().any(|id| id == request_id) {
+            open.push(request_id.to_string());
+        }
+    }
+
+    /// Drop one request from the ledger and stop chasing a human for it.
+    ///
+    /// Not merely the inverse of [`Self::track_pending_request`]: cancelling the escalation is the
+    /// half that matters outside this process. Without it a withdrawn request still reaches a
+    /// `ContactChannel` — somebody's phone buzzes asking them to approve a tool call that was
+    /// refused ten minutes ago, and their answer would then be rejected for an id no longer pending.
+    pub fn retire_pending_request(&mut self, session_id: &str, request_id: &str) {
+        if let Some(open) = self.pending_requests.get_mut(session_id) {
+            open.retain(|id| id != request_id);
+        }
+        self.cancel_escalation(session_id, request_id);
+    }
+
+    pub fn is_pending(&self, session_id: &str, request_id: &str) -> bool {
+        self.pending_requests
+            .get(session_id)
+            .is_some_and(|open| open.iter().any(|id| id == request_id))
+    }
+
+    pub fn is_resolved(&self, session_id: &str, request_id: &str) -> bool {
+        self.resolved.get(session_id).is_some_and(|m| m.contains_key(request_id))
+    }
+
+    /// Withdraw every question this session is still holding, and say so in its own stream.
+    ///
+    /// The general form of a defect first found in one place: a `pty` gate's deadline denied a tool
+    /// call and told nobody, leaving the ledger populated, an escalation possibly in flight, and
+    /// every attached client rendering an **actionable** Allow / Deny for a decision that could no
+    /// longer land. Expiry is only the first of four ways that happens — a CLI can die mid-prompt, a
+    /// session can be stopped, a conversation can be rebound — and all four end here.
+    ///
+    /// **Idempotent against the adapter, on purpose.** An adapter with its own gate withdraws its
+    /// requests individually as it refuses them, with a reason only it knows, and the tap in
+    /// [`Self::on_emitted`] has already drained those ids. So this emits only for what is *still*
+    /// outstanding, and a session with nothing pending adds no event.
+    pub fn withdraw_pending(
+        &mut self,
+        session_id: &str,
+        cause: PermissionWithdrawalCause,
+        reason: &str,
+    ) {
+        let open = self.pending_requests.get(session_id).cloned().unwrap_or_default();
+        for request_id in open {
+            self.retire_pending_request(session_id, &request_id);
+            let data = permission_withdrawn_json(&PermissionWithdrawnData {
+                request_id: request_id.clone(),
+                cause,
+                reason: reason.to_string(),
+            });
+            self.emit_in_stream(session_id, EventKind::PermissionWithdrawn, data);
+        }
+    }
+
+    /// Emit into whichever session object owns the stream now — including one `stop` has already
+    /// removed from the live map. `finish_session` runs after that removal, and the withdrawals it
+    /// makes are the last thing anyone hears about those requests.
+    fn emit_in_stream(&mut self, session_id: &str, kind: EventKind, data: Value) {
+        let now = self.now();
+        let emitted = if let Some(session) = self.closing.get_mut(session_id) {
+            session.emit_event(kind, data, &now)
+        } else if let Some(session) = self.sessions.get_mut(session_id) {
+            session.emit_event(kind, data, &now)
+        } else {
+            return;
+        };
+        self.on_emitted(session_id, emitted);
+    }
+
+    /// Idempotent first-wins resolution of a permission request, shared by the client decision path
+    /// and the async ContactChannel injection. `true` when THIS call resolved it. **Skips role
+    /// checks** — callers gate as appropriate.
+    ///
+    /// Refuses an id the agent never asked about. The audit record here is the only account of who
+    /// approved what, and one that can be written by naming an arbitrary `requestId` is not an
+    /// account of anything: a caller could manufacture "Alice approved rm -rf" for a request that
+    /// never existed. [`Self::is_pending`] is the whole authority for "this is a real, open
+    /// question".
+    pub fn resolve_decision(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        decision: Decision,
+        scope: crate::adapter::ApprovalScope,
+        by: Viewer,
+    ) -> bool {
+        let Some(session) = self.sessions.get(session_id) else { return false };
+        let agent = Arc::clone(&session.agent);
+        let epoch = session.epoch;
+        if !self.is_pending(session_id, request_id) {
+            return false;
+        }
+        let per_session = self.resolved.entry(session_id.to_string()).or_default();
+        if per_session.contains_key(request_id) {
+            return false;
+        }
+        let ts = (self.deps.now)();
+        per_session.insert(
+            request_id.to_string(),
+            ResolvedEntry { by: by.clone(), decision, ts },
+        );
+        if let Some(open) = self.pending_requests.get_mut(session_id) {
+            open.retain(|id| id != request_id);
+        }
+        // Fire-and-forget, but not unobserved: the audit entry above and the event below both claim
+        // the decision reached the agent. If it did not, that claim has to be retracted, not left
+        // standing. `by` goes to the agent as well as into the audit event: in `pty` mode the
+        // decision reaches the vendor as a reason the TUI prints and the model reads, so a denial
+        // that carried no identity would be the attribution gap surviving where a human and a model
+        // both look. Adapters with nowhere to put it ignore it.
+        self.spawn_decision_delivery(session_id, request_id, decision, scope, &by, agent, epoch);
+        let data = approval_resolved_json(&ApprovalResolvedData {
+            request_id: request_id.to_string(),
+            user_id: by.user_id.clone(),
+            name: by.name.clone(),
+            decision: match decision {
+                Decision::Allow => ApprovalResolvedDataDecision::Allow,
+                Decision::Deny => ApprovalResolvedDataDecision::Deny,
+            },
+            scope: match scope {
+                crate::adapter::ApprovalScope::Once => ApprovalResolvedDataScope::Once,
+                crate::adapter::ApprovalScope::Session => ApprovalResolvedDataScope::Session,
+            },
+        });
+        self.emit_session_event(session_id, EventKind::ApprovalResolved, data);
+        self.cancel_escalation(session_id, request_id);
+        true
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn spawn_decision_delivery(
+        &self,
+        session_id: &str,
+        request_id: &str,
+        decision: Decision,
+        scope: crate::adapter::ApprovalScope,
+        by: &Viewer,
+        agent: Arc<dyn AgentSession>,
+        epoch: u64,
+    ) {
+        let me = self.me.clone();
+        let session_id = session_id.to_string();
+        let request_id = request_id.to_string();
+        let decider = ApprovalDecider { user_id: by.user_id.clone(), name: by.name.clone() };
+        tokio::spawn(async move {
+            let result = agent
+                .respond_permission(&request_id, decision, scope, Some(decider))
+                .await;
+            let Err(err) = result else { return };
+            let Some(inner) = me.upgrade() else { return };
+            inner.with_state(|state| {
+                state.unrecord_decision(&session_id, &request_id, &err.to_string(), epoch);
+            });
+        });
+    }
+
+    /// Undo a recorded decision the agent refused to accept, and say so where the claim was made.
+    ///
+    /// Restoring the pending entry matters as much as dropping the audit one: [`Self::resolve_decision`]
+    /// will not touch a request that is not outstanding, so a rollback that forgot it would leave the
+    /// prompt permanently undecidable — a worse failure than the stale audit record it set out to fix.
+    ///
+    /// **"Still pending" is only true while there is something left to answer it.** A decision leaves
+    /// the pending ledger *before* the agent has confirmed it, so a rejection arriving after the agent
+    /// is gone lands in a gap the teardown sweep has already passed. Re-opening the id there would put
+    /// a permanently unanswerable request back into the ledger, on a session with no process behind
+    /// it; a later click would be accepted, recorded, routed to nothing, and rejected again.
+    ///
+    /// Two ways the agent can be gone, told apart by **epoch** rather than by state, because a rebind
+    /// leaves a perfectly healthy `running` summary over a different process: a different registration
+    /// holds this id (the conversation was rebound), or the same one is no longer running (the CLI
+    /// exited). Either way the honest statement is a withdrawal, not a re-open.
+    pub fn unrecord_decision(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        message: &str,
+        epoch: u64,
+    ) {
+        if let Some(per_session) = self.resolved.get_mut(session_id) {
+            per_session.remove(request_id);
+        }
+        // The session is already gone: `stop()` cleared the audit map and nobody is listening, so
+        // there is no standing claim left to retract.
+        let Some(session) = self.sessions.get(session_id) else { return };
+        let replaced = session.epoch != epoch;
+        let ended = self
+            .summaries
+            .get(session_id)
+            .is_some_and(|s| s.status != SessionStatus::Running);
+        if replaced || ended {
+            self.retire_pending_request(session_id, request_id);
+            self.emit_session_event(
+                session_id,
+                EventKind::Error,
+                json!({
+                    "message": format!(
+                        "permission {request_id} was not applied ({message}); the agent it was \
+                         meant for is gone, so it cannot be answered"
+                    )
+                }),
+            );
+            let data = permission_withdrawn_json(&PermissionWithdrawnData {
+                request_id: request_id.to_string(),
+                cause: if replaced {
+                    PermissionWithdrawalCause::Rebound
+                } else {
+                    PermissionWithdrawalCause::SessionEnded
+                },
+                reason: if replaced {
+                    "the conversation was rebound before this decision reached the agent".to_string()
+                } else {
+                    "the session ended before this decision reached the agent".to_string()
+                },
+            });
+            self.emit_session_event(session_id, EventKind::PermissionWithdrawn, data);
+            return;
+        }
+        self.track_pending_request(session_id, request_id);
+        // Into the stream, not out of band. The `approval_resolved` this retracts is in the replay
+        // ring and in the archive; a correction that was not would leave every later reader — a
+        // reconnect, a replay, the archive — still being told the permission was applied.
+        self.emit_session_event(
+            session_id,
+            EventKind::Error,
+            json!({
+                "message": format!(
+                    "permission {request_id} was not applied ({message}); it is still pending"
+                )
+            }),
+        );
+    }
+
+    // ------------------------------------------------------------ escalation
+
+    fn schedule_escalation(
+        &mut self,
+        session_id: &str,
+        request_id: &str,
+        tool: Option<String>,
+        cwd: String,
+        vendor: String,
+    ) {
+        let key = escalation_key(session_id, request_id);
+        if self.escalations.contains_key(&key) {
+            return;
+        }
+        let ctx = ApprovalContext {
+            session_id: session_id.to_string(),
+            request_id: request_id.to_string(),
+            tool,
+            cwd: Some(cwd),
+            vendor: Some(vendor),
+        };
+        let me = self.me.clone();
+        let timer_key = key.clone();
+        let cancel_timer = self.deps.timers.schedule(
+            Duration::from_millis(self.deps.escalation_grace_ms),
+            Box::new(move || {
+                let Some(inner) = me.upgrade() else { return };
+                inner.with_state(|state| {
+                    state.escalations.remove(&timer_key);
+                });
+                tokio::spawn(async move { inner.escalate(ctx).await });
+            }),
+        );
+        self.escalations
+            .insert(key, Escalation { session_id: session_id.to_string(), cancel_timer });
+    }
+
+    pub fn cancel_escalation(&mut self, session_id: &str, request_id: &str) {
+        let key = escalation_key(session_id, request_id);
+        if let Some(pending) = self.escalations.remove(&key) {
+            (pending.cancel_timer)();
+        }
+        // Unconditional, outside that guard. The map entry is deleted the moment the grace timer
+        // fires, so by the time the channel is actually *waiting* there is nothing in it — which is
+        // precisely when telling the channel to stop matters most. Guarding this on the timer meant
+        // an in-app decision never recalled a prompt that had already gone out.
+        if let Some(channel) = self.deps.contact_channel.as_ref() {
+            channel.cancel(session_id, request_id);
+        }
+    }
+
+    // ------------------------------------------------------------- summaries
+
+    pub fn occupied_refusal(&self, session_id: &str) -> String {
+        let occupant = self.occupant_of(session_id);
+        if let Some(occupant) = &occupant {
+            if occupant.kind == SessionOccupantKind::Process {
+                if let Some(pid) = occupant.pid {
+                    let mut message = format!("another process is running this session (pid {pid}");
+                    if let Some(cwd) = &occupant.cwd {
+                        message.push_str(&format!(" in {cwd}"));
+                    }
+                    message.push_str("); taking it over will stop that process");
+                    return message;
+                }
+            }
+        }
+        // `unnamed`: something was **found**, not merely suspected. The wording says so, because the
+        // one thing this must not sound like is a guess.
+        let mut message = "another process is running this session".to_string();
+        if let Some(detail) = occupant.as_ref().and_then(|o| o.detail.as_ref()) {
+            message.push_str(&format!(" — {detail}"));
+        }
+        message.push_str("; close it to write to this conversation here");
+        message
+    }
+}
+
+/// The identity of a published liveness answer: the state, plus which process it names.
+///
+/// Keyed on both because `occupied -> occupied` with a different process is a real change: a client
+/// holding the old pid would offer to stop something that no longer exists.
+pub(crate) fn state_key(state: SessionState, occupant: Option<&SessionOccupant>) -> String {
+    let state = match state {
+        SessionState::Alive => "alive",
+        SessionState::Dead => "dead",
+        SessionState::Occupied => "occupied",
+    };
+    match occupant {
+        None => state.to_string(),
+        Some(o) => format!(
+            "{state} {} {} {}",
+            match o.kind {
+                SessionOccupantKind::Process => "process",
+                SessionOccupantKind::Unnamed => "unnamed",
+            },
+            o.pid.map(|p| p.to_string()).unwrap_or_default(),
+            o.proc_start.clone().unwrap_or_default()
+        ),
+    }
+}
+
+/// Flatten a binding onto a summary, so a roster row says how a conversation is being executed.
+///
+/// The endpoint is **redacted here rather than at the emit boundary**, because a summary is not one
+/// boundary: it is broadcast in `session.lifecycle`, replied to in `session.list.result`, and read
+/// by the relay forwarder. Redacting at each of those is three places to forget; redacting where
+/// the value is written down is one.
+pub(crate) fn apply_binding(
+    summary: &mut SessionSummary,
+    conversation_id: &str,
+    binding: &BindingSpec,
+) {
+    summary.conversation_id = Some(conversation_id.to_string());
+    summary.mode = Some(binding.mode);
+    summary.model.clone_from(&binding.model);
+    summary.endpoint = binding.endpoint.as_deref().map(|e| redact_endpoint(e).into_owned());
+}
+
+/// A binding safe to broadcast, archive or persist.
+///
+/// The live [`BindingSpec`] holds the endpoint exactly as the user gave it, because that is what
+/// the agent process must receive and what the next rebind compares against. Everything that leaves
+/// the daemon gets the credential-free form instead — `SessionSummary` reaches every viewer of a
+/// shared machine, and `binding_changed` is archived.
+pub(crate) fn redact_binding(binding: &BindingSpec) -> BindingSpec {
+    match binding.endpoint.as_deref() {
+        None => binding.clone(),
+        Some(endpoint) => BindingSpec {
+            endpoint: Some(redact_endpoint(endpoint).into_owned()),
+            ..binding.clone()
+        },
+    }
+}
+
+/// Move a summary's "last worked on" forward, never backwards.
+///
+/// Both feeds are wall clocks that can step: the daemon's own `now()` stamps the events of a binding
+/// it owns, and a transcript's mtime can be restored or corrected under it. A row that walks
+/// backwards is worse than one that is a minute stale, so the later value always wins.
+pub(crate) fn advance_modified(summary: &mut SessionSummary, modified_at: &str) {
+    let Some(at) = parse_ms(modified_at) else { return };
+    if let Some(current) = summary.modified_at.as_deref().and_then(parse_ms) {
+        if at <= current {
+            return;
+        }
+    }
+    summary.modified_at = Some(modified_at.to_string());
+}
+
+pub(crate) fn format_ms(ms: i64) -> String {
+    chrono::DateTime::from_timestamp_millis(ms)
+        .unwrap_or_else(chrono::Utc::now)
+        .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+}
+
+pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
+    match vendor {
+        Vendor::Claude => "claude",
+        Vendor::Codex => "codex",
+    }
+}
+
+/// The last path component of `cwd`, for a session's default display name.
+pub(crate) fn basename(path: &str) -> String {
+    path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or(path).to_string()
+}
+
+/// Who is issuing this command.
+///
+/// One helper for every command, because attribution that varies by command type is attribution
+/// nobody can reason about: `session.input` used to fall back to the command's own `userId` while
+/// `permission.decision` and the turn commands fell back to `anon-<connId>`, so the same caller was
+/// recorded — and role-checked — as two different people depending on which message they sent.
+///
+/// `asserted_user_id` is the command's self-declared field, used only when the connection never sent
+/// `client.hello`. It is no *less* trustworthy than `ctx.identity` on a local socket (identity is
+/// self-asserted there by design) and it never applies over the relay, where **the relay stamps
+/// `ctx.identity` over anything the sender claimed** — which is what makes a role check enforceable
+/// rather than advisory. Deliberately not offered to `role.grant`, whose `userId` names the grantee.
+pub(crate) fn identity_of(ctx: &ReplyContext, asserted_user_id: Option<&str>) -> Viewer {
+    if let Some(identity) = &ctx.identity {
+        return identity.clone();
+    }
+    if let Some(user_id) = asserted_user_id.filter(|id| !id.is_empty()) {
+        return Viewer { user_id: user_id.to_string(), name: user_id.to_string() };
+    }
+    let short: String = ctx.connection_id.chars().take(8).collect();
+    Viewer { user_id: format!("anon-{short}"), name: "anonymous".to_string() }
+}
+
+/// The summary of a conversation **discovery** found rather than CADRE started.
+///
+/// It deliberately asserts no state: `state` is derived at the boundary, because whether anything is
+/// executing this transcript is a question about a process, and the answer changes without anybody
+/// registering anything.
+pub(crate) fn discovered_summary(
+    session_id: &str,
+    machine_id: &str,
+    vendor: Vendor,
+    cwd: &str,
+    modified_at: Option<String>,
+    started_at: String,
+) -> SessionSummary {
+    SessionSummary {
+        session_id: session_id.to_string(),
+        machine_id: machine_id.to_string(),
+        vendor,
+        cwd: cwd.to_string(),
+        status: SessionStatus::Running,
+        // `startedAt` is when *this daemon* first saw the transcript, not when the human started it,
+        // so it is the worst of the two candidates; the file's mtime is the real answer.
+        modified_at: Some(modified_at.unwrap_or_else(|| started_at.clone())),
+        started_at,
+        last_seq: -1,
+        // Placeholders: both axes are overwritten by the derivation on every emit. `occupied` rather
+        // than `dead` because if one ever *did* escape underived, the cautious value is the one that
+        // must escape; `tracked: false` claims nothing.
+        state: SessionState::Occupied,
+        tracked: Some(false),
+        name: basename(cwd),
+        // **No `mode`.** A conversation nothing of CADRE's is executing has no binding, so there is
+        // no mode to report — which is what `mirror` was pretending to be.
+        mode: None,
+        model: None,
+        endpoint: None,
+        conversation_id: None,
+        project_id: None,
+        worktree_id: None,
+        occupant: None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn spawned_summary(
+    session_id: &str,
+    machine_id: &str,
+    vendor: Vendor,
+    cwd: &str,
+    name: Option<String>,
+    mode: SessionMode,
+    model: Option<String>,
+    started_at: String,
+) -> SessionSummary {
+    SessionSummary {
+        session_id: session_id.to_string(),
+        machine_id: machine_id.to_string(),
+        vendor,
+        cwd: cwd.to_string(),
+        status: SessionStatus::Running,
+        // Spawning is work: a session with no events yet was last touched when it started.
+        modified_at: Some(started_at.clone()),
+        started_at,
+        last_seq: -1,
+        tracked: Some(true),
+        // `state` is derived on every emit, so the stored row carries the schema default and never a
+        // claim of its own.
+        state: SessionState::Alive,
+        name: name.unwrap_or_else(|| basename(cwd)),
+        mode: Some(mode),
+        model,
+        endpoint: None,
+        conversation_id: None,
+        project_id: None,
+        worktree_id: None,
+        occupant: None,
+    }
+}

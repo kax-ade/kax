@@ -1,0 +1,29 @@
+//! `codex-app-server/` — JSON-RPC over the `codex app-server` stdio, and **the default codex
+//! driver**.
+//!
+//! `DEFAULT_ADAPTER_BY_VENDOR` maps `codex` to this adapter, so an unpinned
+//! `session.spawn --vendor codex` lands here. That is why it is ported and `codex-sdk` is not: this
+//! is the path a user actually gets.
+//!
+//! # What it is honest about
+//!
+//! The method literals were confirmed against `codex app-server generate-ts` (codex 0.133.0), by
+//! inspecting the generated `ServerRequest` union, and the reply dialects were **live-validated**
+//! against `codex-cli 0.133` — see [`adapter::CodexAppServerSession::respond_permission`] for the
+//! two of them and why sending the wrong one is a hard rejection rather than a fallback.
+//!
+//! Nothing here validates the notification payloads it normalizes: [`normalize`] reads the fields it
+//! knows and produces nothing for a shape it does not, exactly as the TypeScript does. A vendor that
+//! renames `item/completed` makes a mirror go quiet; it does not make the session fail. That is a
+//! deliberate choice on a stream whose schema is not versioned, and it is the same one
+//! `cadre-claude-sdk`'s `wire` module argues for at greater length.
+
+pub mod adapter;
+pub mod client;
+pub mod normalize;
+pub mod protocol;
+
+pub use adapter::CodexAppServerAdapter;
+pub use client::{JsonRpcClient, Transport};
+pub use normalize::normalize_app_server_notification;
+pub use protocol::{is_approval_method, JsonRpcMessage, APPROVAL_METHODS};
