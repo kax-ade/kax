@@ -75,27 +75,34 @@
 //! spawn-target resolution; encrypted archiving ([`archive`]) including the key store, the
 //! epoch-0 grant release, `session.rotate-key` and archive fork restore; and transcript durability
 //! ([`durability`]) — the vault capture loop, restore-before-resume, `live_session` and the
-//! foreign-PTY refusal.
+//! foreign-PTY refusal; and **the terminal channel** ([`pty`]) — the snapshot ring and its boundary
+//! scanner, the coalescing/backpressure bridge, `pty.attach` / `pty.detach` / `pty.input` /
+//! `pty.resize`, the `pty.activity` broadcast and its replay on `session.attach`, §7.2 R3's
+//! keystroke arbitration, and §7.2 R2's no-optimistic-rendering rule (a `pty`-mode `session.input`
+//! parks its sender rather than emitting a turn the transcript tail will report anyway).
 //!
 //! **Not ported** — one named subsystem, and it is not stubbed:
 //!
-//! - **The terminal channel** (`pty/ring.ts`, `pty/bridge.ts`, and the `pty.*` half of
-//!   `manager.pty.test.ts` / `manager.pty-approval.test.ts`). What is here is everything a PTY
-//!   binding needs *outside* the byte stream: [`adapter::PtyChannel`] carries the allocated size and
-//!   the child's pid, a `pty` binding records the size the PTY actually allocated rather than the
-//!   one requested, a T1 hands the adapter a `transcriptPath`, and `live_session` records and reaps
-//!   the processes this daemon owns. What is absent is the byte stream itself and everything built
-//!   on it: the snapshot ring and its boundary scanner, the coalescing/backpressure bridge,
-//!   `pty.attach` / `pty.input` / `pty.resize` (still unanswered by [`SessionManager::handle`]), the
-//!   `pty.activity` broadcast, and §7.2 R2's no-optimistic-rendering rule.
+//! - **The shell terminal** (`packages/daemon/src/shell/`, and the shell half of `pty/bridge.test.ts`).
+//!   [`pty::PtyBridge`] is an *agent* binding's terminal: its messages are `pty.*`, keyed by
+//!   `sessionId`. The TypeScript's bridge is kinded — the same class also serves a `shell.*` target
+//!   keyed by `terminalId`, and spec §3 makes that kind structural so a shell can never enter session
+//!   bookkeeping. Adding the second kind here with nothing able to construct it would be exactly the
+//!   stub this header refuses; it lands with `shell/`, along with the ring's age bound
+//!   ([`pty::DEFAULT_SHELL_RING_AGE_MS`]), which is implemented and unit-tested because it belongs to
+//!   the ring, and which no agent binding switches on.
 //!
-//!   **§7.2 R3 keystroke arbitration therefore has no `claim_turn`, and that absence is
-//!   deliberate.** R3 is a *consequence* of the existing lease rather than a second lease: the
-//!   difference between it and [`SessionManager::acquire_turn`] is that a keystroke *takes* the
-//!   lease when it is free and renews it silently when it is held, where an explicit acquire
-//!   announces every arming. A `claim_turn` with nothing calling it would be a stub with the right
-//!   signature, which this crate's header says is worse than a missing function; it lands with
-//!   `pty.input`.
+//! # §7.2 R3: what the terminal channel's `claim_turn` adds over `turn.acquire`
+//!
+//! Exactly one thing, and the rest is the lease that was already here — `arm_turn`, its idle timer,
+//! `release_turn_of`, and the observer gate the caller applies first. The difference is that a
+//! keystroke **takes** a free lease and **renews a held one silently**, where an explicit acquire
+//! announces every arming: a `turn` broadcast per keystroke would put the whole viewer roster on the
+//! wire at typing speed. The holder is announced when it *changes*, which is the only thing a
+//! viewer's "keyboard" indicator reflects; the expiry is refreshed underneath and re-read on the next
+//! attach. Both halves are fenced — `announces_the_holder_once_not_once_per_keystroke` for the
+//! silence, `renewing_the_lease_silently_still_pushes_the_expiry_out` for the renewal actually
+//! happening, because quiet must not mean inert.
 //!
 //! `manager.mirror.test.ts` is *partially* covered: registration, materialisation, eviction and
 //! `dropMirror` are here; the discovery source that feeds them is `mirror-discovery.ts`.
@@ -141,10 +148,12 @@ pub mod contact_channel;
 pub mod durability;
 pub mod liveness;
 pub mod manager;
+pub mod pty;
 pub mod registry;
 pub mod testing;
 
 mod ops;
+mod pty_ops;
 mod rebind;
 mod session;
 mod state;
@@ -153,7 +162,8 @@ pub use state::MirrorFactory;
 
 pub use adapter::{
     AdapterAvailability, AdapterCapabilities, AgentAdapter, AgentError, AgentSession, ApprovalScope,
-    Decision, EventStream, NormalizedEvent, PtyChannel, SpawnOptions, StartedAgent,
+    Decision, EventStream, NormalizedEvent, PtyChannel, PtyDataListener, PtySubscription,
+    SpawnOptions, StartedAgent,
 };
 pub use archive::{
     ArchiveEnvironment, ArchiveForkRestorer, ForkContext, ForkRestoreDeps, ForkRestorer,
@@ -163,6 +173,7 @@ pub use durability::VendorTranscriptPath;
 pub use contact_channel::{ApprovalContext, ChannelDecision, ContactChannel, InMemoryContactChannel};
 pub use liveness::LivenessProbe;
 pub use manager::{
-    Deps, ReplyContext, ResolvedTarget, SessionManager, SpawnTargetResolver, Timers,
+    ConnectionChannel, Deps, PtyTuning, ReplyContext, ResolvedTarget, SessionManager,
+    SpawnTargetResolver, Timers,
 };
 pub use registry::{AdapterAdvertisement, AdapterRegistry};

@@ -47,7 +47,7 @@
 //! absent: if `cadred` exists, so does its PTY support. The probe is not "skipped", it is
 //! *answered at compile time* — which is the same class of win as `runtime.json` disappearing.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use cadre_adapter as ad;
 use cadre_daemon as dm;
@@ -235,17 +235,23 @@ impl dm::AgentSession for BridgedSession {
     }
 }
 
-/// The adapter's terminal channel, narrowed to the three questions the arbitration core asks.
+/// The adapter's terminal channel, in full.
 ///
-/// `cadre-daemon`'s `PtyChannel` is `cols`/`rows`/`pid` and nothing else, deliberately: the byte
-/// stream (`on_data`, `write`, `pause`/`resume`, `resize`) belongs to the terminal channel that
-/// crate does not carry. So this bridge is *lossy on purpose* and the loss is exactly the surface
-/// `pty.attach` / `pty.input` / `pty.resize` would need — those commands are still unanswered.
+/// This used to be `cols`/`rows`/`pid` and nothing else, because the byte stream had nowhere to
+/// go: `pty.attach` / `pty.input` / `pty.resize` were unanswered, so forwarding `on_data` would
+/// have been a subscription nobody read. `cadre-daemon` now carries the ring, the bridge and
+/// those three handlers, so the seam is no longer lossy and the doc comment that said it was has
+/// gone with the loss.
 ///
-/// What does cross is what §2.2 needs: **the pid**, which is what a `live_session` row records and
-/// therefore what makes the foreign-PTY refusal work across a daemon restart, and the size the
-/// terminal actually allocated, which is what a `{ cols }` rebind must be priced against rather
-/// than the size that was requested.
+/// `cadre-daemon/tests/live_terminal.rs` holds a deliberate duplicate of this type. That is not
+/// an oversight: the daemon crate must not depend on the composition root, so the *shape* of this
+/// seam is re-stated by the test that proves it carries bytes — and if the two ever disagree,
+/// that test is what notices.
+///
+/// The two numeric conversions are the whole reason a bridge exists rather than one shared trait:
+/// the adapter speaks `u16` because that is what a ConPTY/termios window is, and the protocol
+/// speaks `i64` because that is what JSON gives. A resize whose numbers do not fit `u16` is
+/// refused here rather than truncated into a window nobody asked for.
 struct BridgedPty(Arc<dyn ad::PtyChannel>);
 
 impl dm::PtyChannel for BridgedPty {
@@ -259,6 +265,38 @@ impl dm::PtyChannel for BridgedPty {
 
     fn pid(&self) -> i64 {
         i64::from(self.0.pid())
+    }
+
+    fn on_data(&self, listener: dm::PtyDataListener) -> dm::PtySubscription {
+        let subscription = self.0.on_data(Box::new(move |chunk| listener(chunk)));
+        // The adapter hands back its own guard; the daemon's `PtySubscription` is a closure, so
+        // the guard is *moved into* it and dropped when the daemon drops the subscription. A
+        // `Mutex<Option<_>>` rather than a bare move because the closure is `Fn`, not `FnOnce`.
+        let held = Mutex::new(Some(subscription));
+        dm::PtySubscription::new(move || drop(held.lock().unwrap().take()))
+    }
+
+    fn write(&self, data: &[u8]) {
+        self.0.write(data);
+    }
+
+    fn can_pause(&self) -> bool {
+        true
+    }
+
+    fn pause(&self) -> bool {
+        self.0.pause()
+    }
+
+    fn resume(&self) -> bool {
+        self.0.resume()
+    }
+
+    fn resize(&self, cols: i64, rows: i64) -> bool {
+        let (Ok(cols), Ok(rows)) = (u16::try_from(cols), u16::try_from(rows)) else {
+            return false;
+        };
+        self.0.resize(cols, rows)
     }
 }
 

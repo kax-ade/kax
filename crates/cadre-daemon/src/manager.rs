@@ -21,8 +21,9 @@ use crate::contact_channel::{ApprovalContext, ContactChannel};
 use crate::durability::VendorTranscriptPath;
 use crate::liveness::LivenessProbe;
 use crate::registry::AdapterRegistry;
+use crate::pty::{PtyBridge, PtyBridgeOptions, PtySubscriber};
 use crate::state::{
-    identity_of, state_key, Origin, Outgoing, Replier, State, DEFAULT_MAX_LIVE_MIRRORS,
+    identity_of, state_key, Origin, Outgoing, PtyOp, Replier, State, DEFAULT_MAX_LIVE_MIRRORS,
 };
 
 pub use crate::state::OUT_OF_BAND_SEQ;
@@ -89,6 +90,53 @@ impl ReplyContext {
 type Clock = Arc<dyn Fn() -> String + Send + Sync>;
 type IdGen = Arc<dyn Fn() -> String + Send + Sync>;
 
+/// What one connection's reply channel can do **beyond** delivering a `DaemonEvent`.
+///
+/// # Divergence: registered per connection, not carried on every [`ReplyContext`]
+///
+/// The TypeScript builds a fresh context per message and hangs `replyBinary`, `rawBinary` and
+/// `bufferedBytes` off it. Both are facts about the *socket*, not about the command, so they are
+/// registered once here — which also keeps [`ReplyContext`] a plain struct that every caller
+/// (including `cadre-forwarder`, which needs neither capability) can still build by literal.
+///
+/// A connection that registers nothing is a text-only subscriber with no backpressure signal, which
+/// is exactly the relay's position and exactly what the TypeScript's three-condition check produces
+/// for it.
+#[derive(Clone, Default)]
+pub struct ConnectionChannel {
+    /// A byte path that is **genuinely raw**. A channel that re-encodes its payload as base64 (the
+    /// relay) must register `None`: choosing bytes there pays for a second wrapper around the same
+    /// base64 and saves nothing.
+    pub send_binary: Option<crate::pty::bridge::BinarySender>,
+    /// Bytes queued toward this connection but not yet on the wire. Absent means this connection is
+    /// neither paused for nor cut off — see [`crate::pty::PtySubscriber::buffered_bytes`].
+    pub buffered_bytes: Option<crate::pty::bridge::BacklogProbe>,
+}
+
+impl std::fmt::Debug for ConnectionChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ConnectionChannel")
+            .field("binary", &self.send_binary.is_some())
+            .field("reports_backlog", &self.buffered_bytes.is_some())
+            .finish()
+    }
+}
+
+/// The terminal channel's knobs, all `None` meaning "the documented default".
+///
+/// `SessionManagerDeps`'s `ptyRingBytes` / `ptyCoalesceMs` / … gathered into one struct rather than
+/// six loose fields on [`Deps`]: they are only ever set together, by a test that wants a small ring
+/// or a short debounce.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct PtyTuning {
+    pub ring_bytes: Option<usize>,
+    pub coalesce_ms: Option<u64>,
+    pub idle_debounce_ms: Option<u64>,
+    pub high_water_bytes: Option<u64>,
+    pub subscriber_limit_bytes: Option<u64>,
+    pub max_pause_ms: Option<u64>,
+}
+
 /// Everything injected. Held behind an `Arc` so a timer callback can read it without the state lock.
 pub struct Deps {
     pub registry: Arc<AdapterRegistry>,
@@ -110,6 +158,8 @@ pub struct Deps {
     /// for a person to read a Slack message, short enough to be a bound.
     pub channel_timeout_ms: u64,
     pub max_live_mirrors: usize,
+    /// See [`PtyTuning`].
+    pub pty: PtyTuning,
     /// The durable conversation/binding rows (§2.2). **Optional**, and every call site treats a
     /// failure as a metadata failure: the agent is running whatever the row says, so a store that
     /// will not write reports into the session's stream rather than taking the session down.
@@ -202,6 +252,7 @@ impl Deps {
             escalation_grace_ms: 30_000,
             channel_timeout_ms: 15 * 60_000,
             max_live_mirrors: DEFAULT_MAX_LIVE_MIRRORS,
+            pty: PtyTuning::default(),
             conversations: None,
             resolve_target: None,
             archive: None,
@@ -222,6 +273,9 @@ impl Deps {
 type Handler = Arc<dyn Fn(DaemonEvent) + Send + Sync>;
 
 pub(crate) struct Inner {
+    /// A handle to itself, for the callbacks a bridge and a timer own. `State` keeps the same one;
+    /// this is a second holder rather than a second identity.
+    me: Weak<Inner>,
     pub(crate) state: Mutex<State>,
     handlers: RwLock<Vec<(u64, Handler)>>,
     next_handler_id: Mutex<u64>,
@@ -238,6 +292,16 @@ pub(crate) struct Inner {
     /// "nothing to wait for". Reachable from two places: `stop` on a session whose agent had already
     /// exited, and a T1 rebind of the same.
     pump_done: Mutex<HashMap<(String, u64), Arc<tokio::sync::Semaphore>>>,
+    /// One terminal channel per PTY-backed session — `ptyBridges` in the TypeScript.
+    ///
+    /// **Beside the state, not inside it.** A bridge is driven from the PTY reader thread and calls
+    /// back into the manager to broadcast `pty.activity`, so a bridge reachable only under the state
+    /// lock would put the two locks in opposite orders on the two hot paths. This map is locked for
+    /// the length of a `get`/`insert`/`remove` and never across a call into a bridge.
+    pty_bridges: Mutex<HashMap<String, Arc<PtyBridge>>>,
+    /// What each connection's reply channel can do beyond `reply`. See
+    /// [`SessionManager::register_connection_channel`].
+    connection_channels: Mutex<HashMap<String, ConnectionChannel>>,
     /// One entry per archiver start still in flight — `archiverStarts` in the TypeScript.
     ///
     /// The same `Semaphore`-registered-before-the-task shape as [`Self::pump_done`], and for the
@@ -277,8 +341,101 @@ impl Inner {
                     }
                 }
                 Outgoing::Reply(reply, event) => reply(event),
+                Outgoing::Pty(op) => self.apply_pty_op(op),
             }
         }
+    }
+
+    /// Install or retire a terminal channel, with the state lock already gone.
+    fn apply_pty_op(&self, op: PtyOp) {
+        match op {
+            PtyOp::Install { session_id, channel } => {
+                let previous = self.pty_bridges.lock().unwrap().remove(&session_id);
+                if let Some(previous) = previous {
+                    previous.dispose();
+                }
+                let Some(channel) = channel else { return };
+                let bridge = self.build_bridge(&session_id, channel);
+                self.pty_bridges.lock().unwrap().insert(session_id, bridge);
+            }
+            PtyOp::Dispose { session_id } => {
+                let bridge = self.pty_bridges.lock().unwrap().remove(&session_id);
+                if let Some(bridge) = bridge {
+                    bridge.dispose();
+                }
+            }
+        }
+    }
+
+    fn build_bridge(
+        &self,
+        session_id: &str,
+        channel: Arc<dyn crate::adapter::PtyChannel>,
+    ) -> Arc<PtyBridge> {
+        let tuning = &self.deps.pty;
+        let mut options = PtyBridgeOptions::new(Arc::clone(&self.deps.timers));
+        options.now = Arc::clone(&self.deps.now);
+        options.ring_bytes = tuning.ring_bytes;
+        if let Some(ms) = tuning.coalesce_ms {
+            options.coalesce_ms = ms;
+        }
+        if let Some(ms) = tuning.idle_debounce_ms {
+            options.idle_debounce_ms = ms;
+        }
+        if let Some(bytes) = tuning.high_water_bytes {
+            options.high_water_bytes = bytes;
+        }
+        if let Some(bytes) = tuning.subscriber_limit_bytes {
+            options.subscriber_limit_bytes = bytes;
+        }
+        if let Some(ms) = tuning.max_pause_ms {
+            options.max_pause_ms = ms;
+        }
+        // Broadcast, unlike `pty.output`: §7.2 R1's affordance is for the view that did *not*
+        // subscribe to the byte stream, so it rides the same channel as `session.lifecycle`.
+        let me = self.me.clone();
+        options.on_activity = Some(Arc::new(move |activity| {
+            let Some(inner) = me.upgrade() else { return };
+            inner.with_state(|state| state.emit(DaemonEvent::PtyActivity(activity)));
+        }));
+        PtyBridge::new(session_id, channel, options)
+    }
+
+    /// Retire a session's terminal channel now. Idempotent.
+    pub(crate) fn dispose_pty_bridge(&self, session_id: &str) {
+        self.apply_pty_op(PtyOp::Dispose { session_id: session_id.to_string() });
+    }
+
+    pub(crate) fn pty_bridge(&self, session_id: &str) -> Option<Arc<PtyBridge>> {
+        self.pty_bridges.lock().unwrap().get(session_id).cloned()
+    }
+
+    pub(crate) fn has_pty_bridge(&self, session_id: &str) -> bool {
+        self.pty_bridges.lock().unwrap().contains_key(session_id)
+    }
+
+    pub(crate) fn pty_session_ids(&self) -> Vec<String> {
+        self.pty_bridges.lock().unwrap().keys().cloned().collect()
+    }
+
+    /// The subscriber for one connection: its reply channel, plus whatever capabilities the
+    /// transport registered for it.
+    ///
+    /// **The byte path is offered only where it was registered, and that is how the relay stays on
+    /// base64 without a flag it could get wrong.** The TypeScript reads three fields — the client
+    /// asked, the channel has a binary path, and that path is *raw* — and the third exists purely to
+    /// keep the relay out, because a relay frame is re-encoded as base64 inside the sealed envelope
+    /// and choosing bytes there buys a second wrapper around the same base64. Here a relay caller
+    /// simply registers no `send_binary`, so the condition is structural rather than a boolean.
+    pub(crate) fn subscriber_for(&self, ctx: &ReplyContext, binary: bool) -> PtySubscriber {
+        let registered = self.connection_channels.lock().unwrap().get(&ctx.connection_id).cloned();
+        let mut subscriber = PtySubscriber::text(Arc::clone(&ctx.reply));
+        let Some(registered) = registered else { return subscriber };
+        subscriber.buffered_bytes = registered.buffered_bytes;
+        if binary {
+            subscriber.send_binary = registered.send_binary;
+        }
+        subscriber
     }
 
     /// Called before the pump task is spawned, so "no entry" can only ever mean "finished".
@@ -413,10 +570,13 @@ impl SessionManager {
     pub fn new(deps: Deps) -> Self {
         let deps = Arc::new(deps);
         let inner = Arc::new_cyclic(|me: &Weak<Inner>| Inner {
+            me: me.clone(),
             state: Mutex::new(State::new(Arc::clone(&deps), me.clone())),
             handlers: RwLock::new(Vec::new()),
             next_handler_id: Mutex::new(0),
             pump_done: Mutex::new(HashMap::new()),
+            pty_bridges: Mutex::new(HashMap::new()),
+            connection_channels: Mutex::new(HashMap::new()),
             archiver_starts: Mutex::new(HashMap::new()),
             deps,
         });
@@ -552,10 +712,18 @@ impl SessionManager {
                 }
                 state.emit_turn(&cmd.session_id, None);
             }),
-            // Everything else belongs to a subsystem this crate does not carry (`pty.*`, `shell.*`,
-            // `fs.*`, `project.*`). Deliberately not answered with a refusal: a composition root
-            // routes by owner, and inventing "not implemented" here would make this crate look like
-            // the party that decided.
+            ClientCommand::PtyAttach(cmd) => self.pty_attach(&cmd, ctx),
+            ClientCommand::PtyDetach(cmd) => {
+                if let Some(bridge) = self.inner.pty_bridge(&cmd.session_id) {
+                    bridge.detach(&ctx.connection_id);
+                }
+            }
+            ClientCommand::PtyInput(cmd) => self.pty_input(&cmd, ctx),
+            ClientCommand::PtyResize(cmd) => self.pty_resize(&cmd, ctx),
+            // Everything else belongs to a subsystem this crate does not carry (`shell.*`, `fs.*`,
+            // `project.*`). Deliberately not answered with a refusal: a composition root routes by
+            // owner, and inventing "not implemented" here would make this crate look like the party
+            // that decided.
             _ => {}
         }
     }
@@ -640,8 +808,31 @@ impl SessionManager {
         })
     }
 
+    /// Register what this connection's reply channel can do beyond `reply` — a raw byte path, a
+    /// backlog probe, or neither. See [`ConnectionChannel`].
+    ///
+    /// Called by the transport when a connection is established; retired by [`Self::on_disconnect`].
+    /// A connection that never registers is a text-only subscriber with no backpressure signal,
+    /// which is the correct and safe answer for the relay.
+    pub fn register_connection_channel(&self, connection_id: &str, channel: ConnectionChannel) {
+        self.inner
+            .connection_channels
+            .lock()
+            .unwrap()
+            .insert(connection_id.to_string(), channel);
+    }
+
     /// Called by the transport when a connection closes; drop its attachments.
     pub fn on_disconnect(&self, connection_id: &str) {
+        // Before the state lock, and outside it: a bridge's `detach` re-checks pressure and may
+        // resume the channel, which is a call into the PTY. See `crate::pty::bridge`'s header for
+        // why the two locks are never held together.
+        for session_id in self.inner.pty_session_ids() {
+            if let Some(bridge) = self.inner.pty_bridge(&session_id) {
+                bridge.detach(connection_id);
+            }
+        }
+        self.inner.connection_channels.lock().unwrap().remove(connection_id);
         self.inner.with_state(|state| {
             for session_id in state.turns.keys().cloned().collect::<Vec<_>>() {
                 state.release_turn_of(&session_id, connection_id);

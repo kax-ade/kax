@@ -176,22 +176,67 @@ pub trait AgentSession: Send + Sync {
     /// Presence *is* the advertisement, exactly as in `cadre_adapter::AgentSession::pty` — nothing
     /// can claim a channel the running process does not have.
     ///
-    /// **The manager reads three things from it and no more**: the size the PTY actually allocated
-    /// (so a recorded binding describes the process rather than the request), the child's pid (so
-    /// `live_session` can record which processes this daemon owns), and — once the terminal channel
-    /// is ported — the byte stream. See `lib.rs` for what of §7 is here and what is not.
+    /// **The manager reads four things from it**: the size the PTY actually allocated (so a recorded
+    /// binding describes the process rather than the request), the child's pid (so `live_session` can
+    /// record which processes this daemon owns), the byte stream in both directions, and whether the
+    /// channel can be paused for backpressure. See [`crate::pty`].
     fn pty(&self) -> Option<Arc<dyn PtyChannel>> {
         None
     }
 }
 
-/// The byte channel of a PTY-backed session (§7.2), narrowed to what this crate consumes.
+/// Cancels a [`PtyChannel::on_data`] subscription. Dropping it unsubscribes, so a listener cannot
+/// outlive the scope that registered it — the shape `cadre_adapter::Subscription` has, and it is a
+/// separate declaration here for the same reason [`AgentSession`] is: this crate depends on no
+/// adapter, so the seam is spelled where the consumer is.
+pub struct PtySubscription {
+    inner: Option<Box<dyn FnOnce() + Send>>,
+}
+
+impl std::fmt::Debug for PtySubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtySubscription").field("live", &self.inner.is_some()).finish()
+    }
+}
+
+impl PtySubscription {
+    #[must_use]
+    pub fn new(cancel: impl FnOnce() + Send + 'static) -> Self {
+        Self { inner: Some(Box::new(cancel)) }
+    }
+
+    /// A subscription to nothing — what a channel with no byte stream hands back.
+    #[must_use]
+    pub fn inert() -> Self {
+        Self { inner: None }
+    }
+}
+
+impl Drop for PtySubscription {
+    fn drop(&mut self) {
+        if let Some(cancel) = self.inner.take() {
+            cancel();
+        }
+    }
+}
+
+/// One subscriber to a [`PtyChannel`]'s byte stream. Boxed because the trait is used as `dyn`.
+pub type PtyDataListener = Box<dyn Fn(&[u8]) + Send + Sync>;
+
+/// The byte channel of a PTY-backed session (§7.2).
 ///
-/// The full channel — `on_data`, `pause`/`resume`, the subscription handle — lives in
-/// `cadre_adapter::PtyChannel`, and a composition root bridges the two exactly as it bridges
-/// [`AgentSession`]. What is here is deliberately the subset the *arbitration core* reads, and the
-/// omissions are the terminal channel this crate does not carry rather than capabilities that do
-/// not exist.
+/// **This used to be `cols`/`rows`/`pid` and nothing else**, because the terminal channel was not
+/// ported and a trait carrying a byte stream nothing read would have been an advertisement of a
+/// capability this crate could not use. [`crate::pty`] is that channel, so the stream is here now,
+/// and the shape is `cadre_adapter::PtyChannel`'s: a composition root bridges the two exactly as it
+/// bridges [`AgentSession`].
+///
+/// [`Self::pause`], [`Self::resume`] and [`Self::resize`] answer `false` by default, which is how a
+/// fake or a replay channel says "this terminal does not do that" — asking is how a caller discovers
+/// it, rather than being refused a layer above. `on_data` and `write` have **no** default, and that
+/// is deliberate: a channel that silently delivered no bytes and swallowed every keystroke would
+/// present as a working terminal to `pty.attach` and `pty.input`, which is precisely the false-green
+/// shape a default here would manufacture.
 pub trait PtyChannel: Send + Sync {
     /// Current size. On a channel that resizes these **follow** the resize, so a consumer must read
     /// rather than cache them.
@@ -199,6 +244,46 @@ pub trait PtyChannel: Send + Sync {
     fn rows(&self) -> Option<i64>;
     /// The PTY child's process id, so a daemon can record which processes it owns (§2.2).
     fn pid(&self) -> i64;
+
+    /// Subscribe to terminal output. Dropping the [`PtySubscription`] unsubscribes.
+    ///
+    /// The listener runs on whatever thread the channel reads on — for a real PTY that is a
+    /// dedicated OS thread with no async runtime attached, which is why [`crate::pty::PtyBridge`]
+    /// captures a runtime handle rather than assuming one is ambient.
+    fn on_data(&self, listener: PtyDataListener) -> PtySubscription;
+
+    /// Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence.
+    fn write(&self, data: &[u8]);
+
+    /// Whether [`Self::pause`] does anything.
+    ///
+    /// Asked *before* pausing rather than inferred from `pause`'s return value, because the daemon
+    /// has to distinguish "paused" from "cannot pause" **without** performing the pause: recording a
+    /// pause that never happened leaves the pressure poll running forever, waiting to resume
+    /// something that was never stopped.
+    fn can_pause(&self) -> bool {
+        false
+    }
+
+    /// Stop reading the PTY master, so the child blocks on its next write.
+    ///
+    /// The **only** honest answer to a slow consumer on a byte stream: there is no `seq` to
+    /// re-request, so a daemon that cannot keep up must choose between buffering without bound and
+    /// dropping bytes it can never replace. Pausing pushes the choice back to the program producing
+    /// the output. Nothing is lost and nothing is buffered.
+    fn pause(&self) -> bool {
+        false
+    }
+
+    fn resume(&self) -> bool {
+        false
+    }
+
+    /// Change the terminal's size, which the child learns as `SIGWINCH`. `false` means this terminal
+    /// does not resize, which a caller must treat as a fact rather than an error.
+    fn resize(&self, _cols: i64, _rows: i64) -> bool {
+        false
+    }
 }
 
 #[async_trait::async_trait]

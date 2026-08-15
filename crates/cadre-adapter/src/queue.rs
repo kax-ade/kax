@@ -33,23 +33,53 @@ use crate::types::NormalizedEvent;
 /// status events — which is what `PtySession` does (the tail pump and the exit handler both push).
 #[derive(Clone, Debug)]
 pub struct EventSink<T = NormalizedEvent> {
-    tx: tokio::sync::mpsc::UnboundedSender<T>,
+    /// Shared and takeable, so [`EventSink::close`] can end the stream for **every** clone.
+    ///
+    /// A bare `UnboundedSender` would not do, and the difference was a measured hang rather than a
+    /// preference: a session that keeps a sink for its own status events (`pty::PtySession` does,
+    /// and hands a second clone to its approval gate) holds a live sender for as long as the session
+    /// object exists — and the daemon holds that object across a `stop`, so the receiver never ends,
+    /// so the agent pump the daemon waits for never finishes. Dropping clones cannot fix it: the
+    /// last one is inside the thing being stopped. Found by `cadre-daemon`'s `tests/live_terminal.rs`
+    /// against a real `claude`, where `stop_all` never returned.
+    ///
+    /// Costs one uncontended lock per event. Nothing hot goes through here — terminal *bytes* travel
+    /// on `PtyChannel`, not on this queue, which carries normalized events at conversation rate.
+    tx: std::sync::Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<T>>>>,
 }
 
 impl<T> EventSink<T> {
+    fn with_tx<R>(&self, f: impl FnOnce(Option<&tokio::sync::mpsc::UnboundedSender<T>>) -> R) -> R {
+        let guard = self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        f(guard.as_ref())
+    }
+
+    /// End the stream for every clone of this sink, now.
+    ///
+    /// **Idempotent, and it must be called after the session's last event rather than before.** The
+    /// `pty` adapter emits its `exited` status and *then* closes; closing first would swallow the
+    /// one event that says how the session ended.
+    pub fn close(&self) {
+        self.tx.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    }
+
     /// Push an item. Silent when the consumer is gone, matching `AsyncEventQueue.push`'s
     /// `if (this.closed) return`: a session that has ended still has in-flight producers (a poll
     /// loop mid-`await`, a child's exit handler), and turning each of those into an error would
     /// make every teardown log a failure that is the ordinary path.
     pub fn push(&self, item: T) {
-        let _ = self.tx.send(item);
+        self.with_tx(|tx| {
+            if let Some(tx) = tx {
+                let _ = tx.send(item);
+            }
+        });
     }
 
     /// True once every receiver has been dropped. Lets a pump stop reading a file whose events
     /// nobody will see, instead of discovering it one item at a time.
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.tx.is_closed()
+        self.with_tx(|tx| tx.is_none_or(tokio::sync::mpsc::UnboundedSender::is_closed))
     }
 }
 
@@ -104,7 +134,7 @@ impl<T> Events<T> {
 #[must_use]
 pub fn channel<T>() -> (EventSink<T>, Events<T>) {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-    (EventSink { tx }, Events { rx })
+    (EventSink { tx: std::sync::Arc::new(std::sync::Mutex::new(Some(tx))) }, Events { rx })
 }
 
 #[cfg(test)]

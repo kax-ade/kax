@@ -450,6 +450,56 @@ mod tests {
         assert!(text.contains("cadre-pty-ok"), "the PTY produced {text:?}");
     }
 
+    /// An **interactive** shell, which reads its commands from the PTY rather than from argv.
+    fn interactive_shell() -> SpawnPtyOptions {
+        let (file, args) = if cfg!(windows) {
+            ("cmd.exe".to_string(), Vec::new())
+        } else {
+            ("/bin/sh".to_string(), vec!["-i".to_string()])
+        };
+        SpawnPtyOptions {
+            file,
+            args,
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cols: 80,
+            rows: 24,
+            env: None,
+            term: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_keystroke_written_to_the_master_reaches_the_child() {
+        // **The write half had no test at all** until a live `pty.attach` run found bytes coming out
+        // and nothing going in. Every other test here reads; `PtyChannel::write` is the other
+        // direction and it is what `pty.input` ultimately calls, so a fake that recorded a `Vec<u8>`
+        // could never have caught a master whose writer went nowhere.
+        let handle = spawn_pty(&interactive_shell()).expect("a PTY and a shell");
+        let seen = Arc::new(Mutex::new(Vec::<u8>::new()));
+        let sink = Arc::clone(&seen);
+        let channel = handle.channel();
+        let _sub = channel.on_data(Box::new(move |chunk| {
+            sink.lock().unwrap().extend_from_slice(chunk);
+        }));
+        // Let the shell draw its banner and prompt before typing into it.
+        tokio::time::sleep(std::time::Duration::from_millis(750)).await;
+        channel.write(b"echo cadre-write-ok
+");
+        let mut text = String::new();
+        for _ in 0..150 {
+            tokio::time::sleep(std::time::Duration::from_millis(40)).await;
+            text = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+            if text.contains("cadre-write-ok") {
+                break;
+            }
+        }
+        handle.kill();
+        assert!(
+            text.contains("cadre-write-ok"),
+            "nothing typed into the master reached the child; the terminal produced {text:?}"
+        );
+    }
+
     #[tokio::test]
     async fn dropping_a_subscription_stops_delivery() {
         let handle = spawn_pty(&echo()).expect("a PTY and a shell");

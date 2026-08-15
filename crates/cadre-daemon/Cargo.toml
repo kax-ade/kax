@@ -11,10 +11,9 @@
 # transcript durability (§2.2 layers 2 and 3, and the `live_session` table that carries invariant I1
 # across a daemon restart).
 #
-# **What it deliberately does not own is listed in `lib.rs` under "Not ported", and is now one
-# subsystem: the terminal byte channel.** A crate that stubs a subsystem it has not read is a place
-# for a wrong assumption to be committed; naming the gap is worth more than an empty function with
-# the right signature.
+# Since the terminal channel landed it also owns that: the snapshot ring, the coalescing and
+# backpressure bridge, and the `pty.*` command paths. What `lib.rs` lists under "Not ported" is now
+# the shell terminal (`shell/`), which is a different subsystem with different rules.
 #
 # Notably **absent** from the dependency list:
 #
@@ -61,6 +60,10 @@ cadre-daemon-support = { path = "../cadre-daemon-support" }
 # It links no HTTP stack (`ArchiveClientLike` and `HttpTransport` are traits), so this edge costs
 # the daemon nothing it was not already paying for the relay uplink.
 cadre-archive = { path = "../cadre-archive" }
+# `pty.output` / `pty.snapshot` carry `dataB64`, and `pty.input` arrives as one: the terminal
+# channel is a byte stream on a text wire. Arrived with `pty/` and with nothing else — the rest of
+# this crate moves JSON.
+base64 = { workspace = true }
 serde_json = { workspace = true }
 tokio = { workspace = true }
 futures = { workspace = true }
@@ -83,3 +86,11 @@ tokio = { workspace = true, features = ["test-util"] }
 # fake public key would make the wrap assertions pass by never being reached, which is the exact
 # shape of false-green this repository has been finding.
 cadre-crypto = { path = "../cadre-crypto", default-features = false }
+# **Dev only, and for exactly one test.** `tests/live_terminal.rs` drives a real `claude` under a
+# real PTY through this crate's `pty.attach`, which needs the vendor driver — and the two claims it
+# makes (that a PTY reader *thread* can drive the bridge at all, and that the snapshot is a prefix of
+# what a real TUI wrote) are unreachable with the `FakePty` every other test uses. The library keeps
+# depending on no adapter, which is what makes `AgentAdapter` a seam rather than a wrapper.
+cadre-adapter = { path = "../cadre-adapter" }
+tempfile = "3"
+tokio-stream = { workspace = true }

@@ -716,6 +716,9 @@ impl SessionManager {
                 state.reply(ctx, cadre_protocol::generated::DaemonEvent::Turn(event));
             }
         });
+        // Outside `with_state`, because reading it means touching the bridge. See
+        // `SessionManager::replay_pty_activity`.
+        self.replay_pty_activity(session_id, ctx);
     }
 
     // ----------------------------------------------------------- write intent
@@ -746,6 +749,9 @@ impl SessionManager {
                 Awaken,
                 Deliver(Arc<dyn crate::adapter::AgentSession>),
             }
+            // Read before the lock, because the bridge map is a different lock and the two are never
+            // held together. See `crate::pty::bridge`'s header.
+            let has_terminal = self.has_terminal(&session_id);
             let next = self.inner.with_state(|state| {
                 // An id nobody has heard of is **unknown**, not dead — checked first so it keeps
                 // answering with the `clientMsgId` echo that lets a client hand the typed message
@@ -791,6 +797,40 @@ impl SessionManager {
                 if state.effective_role(&session_id, &who.user_id) == Role::Observer {
                     state.reply_error(ctx, &session_id, "observer role is read-only", Some(&msg_id));
                     return Next::Done;
+                }
+                if has_terminal {
+                    // In `pty` mode `send()` is a byte write to the terminal, so it goes through the
+                    // same lease every keystroke does (§7.2 R3). Deliberately *not* extended to `sdk`
+                    // mode, where the lease has always been advisory: R3 is about arbitrating a
+                    // channel that has no message boundaries to attribute.
+                    //
+                    // **The identity mismatch is the TypeScript's**, and is ported rather than
+                    // corrected: the role check above reads `identity_of(ctx, Some(user_id))` and
+                    // `claim_turn` reads `identity_of(ctx, None)`, so on a socket that never sent
+                    // `client.hello` the caller is authorised as one person and holds the lease as
+                    // another. Harmless over the relay, which stamps `ctx.identity` over both. See
+                    // the defect list in the port notes.
+                    if let Some(denied) = state.claim_turn(&session_id, ctx) {
+                        state.reply_error(ctx, &session_id, &denied, Some(&msg_id));
+                        return Next::Done;
+                    }
+                    // §7.2 R2: **no optimistic rendering in PTY mode.** The PTY echoes the keystrokes
+                    // to every terminal view and the CLI then writes the user turn to the transcript,
+                    // which the tail normalizes — so emitting one here would put the same turn in the
+                    // log twice, and `clientMsgId` cannot reconcile them because the transcript does
+                    // not carry it. The tail is the sole writer (I4).
+                    //
+                    // **But who typed it is not the tail's to know.** The vendor transcript records
+                    // no identity, so the `user_message` that comes back carries only text, and every
+                    // reader — including the person who typed it — saw their own turn drawn as
+                    // somebody else's. R2 forbids *emitting* a turn here; it does not forbid
+                    // remembering who sent one, so the sender is parked and stamped onto the tail's
+                    // own event when it arrives.
+                    let now = state.now();
+                    if let Some(session) = state.sessions.get_mut(&session_id) {
+                        session.expect_user_message(&who.user_id, &who.name, &command.text, &now);
+                    }
+                    return Next::Deliver(agent);
                 }
                 state.emit_session_event(
                     &session_id,
@@ -1352,6 +1392,10 @@ impl SessionManager {
         // in it is the durable row — and deleting that while the process is still running opens a
         // window in which a daemon that dies has surrendered invariant I1 for a CLI that is still
         // writing. The row's whole purpose is to survive exactly that.
+        // The bridge goes with the row. `finish_session` already disposed it if the pump ended on
+        // its own; this covers the paths with no pump — a never-materialised mirror, and a session
+        // whose agent had already exited.
+        self.inner.dispose_pty_bridge(session_id);
         self.retire_pty(session_id, native_id.as_deref()).await;
         // Also after the agent is gone, so the final pass copies whatever it flushed on the way out
         // — and *before* the conversation row is deleted, because that row is what the pass reads to
