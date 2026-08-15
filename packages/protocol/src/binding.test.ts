@@ -190,12 +190,30 @@ describe("reservedCliFlag", () => {
     // be a second `--settings` competing with the gate. Neither has a short form in 2.1.218
     // (checked: `claude --help` lists `--settings <file-or-json>` and
     // `--setting-sources <sources>` only), which is why nothing is added to VALUE_ATTACHING_SHORTS.
+    // `--bare` is the third that is not about identity, and it is the one the help text will not
+    // settle: "Minimal mode: skip hooks, LSP, plugin sync…" sits a few lines above "`--settings`
+    // … settings still apply". Measured instead, two runs identical but for the flag, with a
+    // PreToolUse command hook supplied through `--settings` and a prompt that uses a tool:
+    // without it the hook fired 5 times, with it the hook never fired and the tool ran anyway.
     expect([...RESERVED_CLI_FLAGS.claude].sort()).toEqual(
       [
-        "--", "--continue", "--fork-session", "--from-pr", "--resume", "--session-id",
+        "--", "--bare", "--continue", "--fork-session", "--from-pr", "--resume", "--session-id",
         "--setting-sources", "--settings", "-c", "-r",
       ],
     );
+  });
+
+  /**
+   * `--bare` suppresses hooks, and CADRE's approval gate *is* a hook, so an unreserved `--bare`
+   * is a second route to the ungated session `--settings` and `--` are reserved against.
+   */
+  it("refuses --bare, which silently disables the approval gate", () => {
+    expect(reservedCliFlag("claude", { cliArgs: ["--bare"] })).toBe("--bare");
+    // Not only in first position — the scan is over every token, not the head.
+    expect(reservedCliFlag("claude", { cliArgs: ["--verbose", "--bare"] })).toBe("--bare");
+    // Long-form only in 2.1.218, so there is no attached-value or cluster spelling to cover,
+    // and codex must not inherit a claude flag.
+    expect(reservedCliFlag("codex", { cliArgs: ["--bare"] })).toBeUndefined();
   });
 
   /** The approval hook cannot be replaced through the raw argv escape hatch. */
