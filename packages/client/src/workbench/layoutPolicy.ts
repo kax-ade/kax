@@ -42,10 +42,13 @@ export function setEditorLayoutEnforced(value: boolean): void {
 }
 
 /**
- * Watch for the mode switch (§4 of the buddy spec: it is a setting the user can flip at any time).
+ * Watch for the mode switch, which can still happen mid-session.
  *
- * Without this the affordances gated on the flag would be right only until the user changed layout
- * mode, and stale in whichever direction they were last painted.
+ * §4 of the buddy spec had it as a setting the user could flip at any time; the setting is
+ * withdrawn, so the flip now comes from the store rather than from a control - a scenario
+ * pinning a mode, or buddy mode degrading and standing down. Without this the affordances
+ * gated on the flag would be right only until then, and stale in whichever direction they
+ * were last painted.
  */
 export function onEditorLayoutEnforcedChange(listener: () => void): () => void {
   listeners.add(listener);

@@ -155,10 +155,18 @@ export const MARKDOWN_MODE_LABELS: Readonly<Record<MarkdownViewMode, string>> = 
  */
 export const MARKDOWN_SIDE_BY_SIDE_UNAVAILABLE = "Side by side needs a column the buddy layout does not have";
 
-/** The detail line under it. Names the setting, because that is the whole of the fix. */
+/**
+ * The detail line under it.
+ *
+ * It used to name the setting, because that used to be the whole of the fix; the setting
+ * is gone - workbench mode is withdrawn from the GUI - so there is no fix to name and
+ * pretending otherwise would send the reader looking for a section that is not there.
+ * What is left is the reason, plus the thing that does still work: the preview opens as
+ * a tab of its own.
+ */
 export const MARKDOWN_SIDE_BY_SIDE_HINT =
-  "The buddy layout keeps a chat and its files in two columns and moves anything else back. "
-  + "Switch to the Workbench layout in Settings - Appearance to open a preview beside its source.";
+  "The buddy layout keeps a chat and its files in two columns and moves anything else back, "
+  + "so a preview cannot sit beside its source. Use Open Preview to render it in place.";
 
 /** The one condition Side by side is offered under, and the one it acts under. */
 export function canOpenMarkdownToTheSide(): boolean {
@@ -240,8 +248,8 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
  * `sideBySideAvailable` is the exception to "every mode reachable from every mode", and the reason
  * is not this pane's: a layout mode that arranges the groups itself has no column to give (see
  * {@link MARKDOWN_SIDE_BY_SIDE_UNAVAILABLE}). Two buttons then, not three greyed ones - a disabled
- * control invites the reader to work out why it is disabled, and the answer is in a settings pane
- * they cannot see from here.
+ * control invites the reader to work out how to enable it, and since the layout mode was withdrawn
+ * from the GUI there is no longer any answer to find.
  */
 export function MarkdownDocument({
   name,

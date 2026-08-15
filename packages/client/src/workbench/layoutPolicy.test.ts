@@ -11,8 +11,9 @@ import {
  *
  * The flag exists so a feature needing a column of its own (the markdown pane's Side by side) can
  * ask *"is the layout mine to arrange?"* without importing buddy mode and closing a cycle. The
- * subscription is what keeps the affordances gated on it correct across a mid-session layout switch,
- * which §4 of the buddy spec makes a setting the user can flip at any time.
+ * subscription is what keeps the affordances gated on it correct across a mid-session layout switch
+ * - which is no longer a user flipping the setting §4 of the buddy spec describes, since that was
+ * withdrawn, but is still reachable by a scenario and by buddy mode standing down on a degrade.
  */
 
 describe("editor layout policy", () => {

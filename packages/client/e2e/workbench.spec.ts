@@ -1773,10 +1773,11 @@ test.describe("buddy mode", () => {
    *
    * The test above loads a document where buddy mode never ran, so a guard that installs correctly
    * and then never uninstalls would pass it. This one turns buddy mode off in the window it is
-   * running in, through the Settings control a user would use, and then splits. Worth the extra
-   * steps because the disposal is wired to `onStopped`, which fires on **degrade** as well as on
-   * teardown - so a mistake here strands the user with a button that has stopped working and no
-   * mode change to blame it on.
+   * running in - through the scenario handle, since withdrawing workbench mode from the GUI took
+   * the Settings control with it - and then splits. Worth the extra steps because the disposal is
+   * wired to `onStopped`, which fires on **degrade** as well as on teardown - so a mistake here
+   * strands the user with a button that has stopped working and no mode change to blame it on,
+   * and a degrade is something buddy mode can still do to a user who cannot switch modes at all.
    */
   test("switching to workbench mode gives Split Editor back in the same window", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
@@ -1785,9 +1786,7 @@ test.describe("buddy mode", () => {
     await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight"));
     await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
 
-    await page.getByRole("button", { name: "open settings" }).click();
-    await page.getByRole("button", { name: "Workbench", exact: true }).click();
-    await page.keyboard.press("Escape");
+    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
 
     // Polled: `AppShell` tears the enforcer down from an effect, and `onStopped` is what hands the
     // commands back - so the split is refused for as long as that has not run.
@@ -2000,8 +1999,11 @@ test.describe("buddy mode", () => {
    * that decoration coming off again. The unit tests cover the restore itself; this
    * covers the wiring from a mode switch to it, which is the link they cannot see.
    *
-   * The mode is switched the way a user switches it - Settings → Appearance - and the
-   * discriminating step is activating the *session's* group first: in workbench mode a
+   * The mode is switched through the scenario handle, because there is no longer a way
+   * a user switches it: Settings → Appearance was the only one, and withdrawing
+   * workbench mode from the GUI deleted that section. What is left of the mode is what
+   * this test drives, and the reason it is still worth driving. The discriminating step
+   * is activating the *session's* group first: in workbench mode a
    * file opens in the active group and stays there, so a decoration still installed
    * would show up here as the file landing on the right anyway.
    */
@@ -2011,10 +2013,7 @@ test.describe("buddy mode", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
     expect(await page.evaluate(() => window.__cadreWorkbench!.openEditorDirected())).toBe(true);
 
-    await page.getByRole("button", { name: "open settings" }).click();
-    await page.getByRole("button", { name: "Workbench", exact: true }).click();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: "Settings" })).toBeHidden();
+    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
     // The wrapper is *gone*, not merely quiet: an inert one left on the service would
     // behave identically today and be indistinguishable from a bug tomorrow.
     await expect
