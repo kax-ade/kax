@@ -312,6 +312,15 @@ export interface RelayStore {
   upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow>;
   findShare(machineId: string, userId: string): Promise<ShareRow | null>;
   listShares(machineId: string): Promise<ShareRow[]>;
+  /**
+   * The other direction of {@link listShares}: every machine explicitly shared *with* one user.
+   *
+   * The registry fan-out needs this. `effectiveRole` answers "may this user see machine X?" one
+   * machine at a time, which is the right shape for a request about a named machine and the wrong
+   * shape for a socket that must be told which machines it may hear about — asking it per machine is
+   * the N+1 `GET /machines` already has. One indexed read by `userId` answers it instead.
+   */
+  listSharesForUser(userId: string): Promise<ShareRow[]>;
   findUserByEmail(email: string): Promise<UserRow | null>;
   createUserWithPassword(input: {
     email: string;
@@ -545,6 +554,12 @@ export class InMemoryRelayStore implements RelayStore {
   async listShares(machineId: string): Promise<ShareRow[]> {
     return [...this.shares.values()]
       .filter((row) => row.machineId === machineId)
+      .map((row) => ({ ...row }));
+  }
+
+  async listSharesForUser(userId: string): Promise<ShareRow[]> {
+    return [...this.shares.values()]
+      .filter((row) => row.userId === userId)
       .map((row) => ({ ...row }));
   }
   async listUsers(): Promise<UserRow[]> {

@@ -143,6 +143,11 @@ model Share {
 
   @@id([machineId, userId])
   @@index([machineId])
+  // Shares are now read by grantee as well as by machine: a connecting socket asks "which machines
+  // am I explicitly shared?" once, to join its registry visibility rooms. The composite primary key
+  // is `(machineId, userId)`, so it cannot serve a `userId`-only predicate — without this index that
+  // read is a sequential scan on every socket connect.
+  @@index([userId])
 }
 
 model Device {
