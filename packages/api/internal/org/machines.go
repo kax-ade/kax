@@ -81,20 +81,6 @@ type NewMachine struct {
 	WorkspaceID string
 }
 
-// User is the projection `GET /users` needs: the directory entry, without the credential columns.
-//
-// `passwordHash`, `recoveryCodeWrap` and `recoveryPublicKey` are deliberately absent, for the
-// reason accounts.LoginUser's doc gives about `PasswordHash`: a field that cannot reach a log line
-// or a JSON response is one that will not. The relay's `listUsers` additionally joins the user's
-// first live device to fill `publicKey`; no route in this port reads it, so the join is not
-// reproduced.
-type User struct {
-	ID          string
-	DisplayName string
-	IsAdmin     bool
-	CreatedAt   time.Time
-}
-
 const machineColumns = `"id", "publicKey", "name", "ownerUserId", "workspaceId", "createdAt", "lastSeenAt"`
 
 func scanMachine(row interface{ Scan(...any) error }) (Machine, error) {
@@ -184,34 +170,25 @@ func (r *Repository) ListMachinesForUser(ctx context.Context, userID string) ([]
 	return out, nil
 }
 
-// ListUsers is the whole user directory, oldest first.
+// There is deliberately no unscoped user-directory read on this type.
 //
-// Unscoped and unfiltered, matching `store-prisma.ts:721` and the route above it. §C-6 of the
-// authorization matrix flags `GET /users` as suspected unfinished tenancy work -- it returns every
-// user on the relay to any principal, including a machine uplink token, and the same argument that
-// narrowed `GET /machines` applies to it verbatim. Porting it unchanged is a decision recorded in
-// spec §9 and filed as issue #104, not an oversight; narrowing it here would break the member
-// picker with no scoped replacement to take over.
-func (r *Repository) ListUsers(ctx context.Context) ([]User, error) {
-	rows, err := r.reader.QueryContext(ctx,
-		`SELECT "id", "displayName", "isAdmin", "createdAt" FROM public."User" ORDER BY "createdAt" ASC`)
-	if err != nil {
-		return nil, fmt.Errorf("org: listing users: %w", err)
-	}
-	var out []User
-	for rows.Next() {
-		var user User
-		if err := rows.Scan(&user.ID, &user.DisplayName, &user.IsAdmin, &user.CreatedAt); err != nil {
-			_ = rows.Close()
-			return nil, fmt.Errorf("org: reading a user: %w", err)
-		}
-		out = append(out, user)
-	}
-	if err := closeRows(rows); err != nil {
-		return nil, fmt.Errorf("org: listing users: %w", err)
-	}
-	return out, nil
-}
+// A `ListUsers` returning every row of `public."User"` used to live here, transcribed from
+// `store-prisma.ts:721` with a comment saying that porting `GET /users` unchanged was a decision
+// (spec §9, issue #104 item 1) and that narrowing it would break the member picker. Issue #104
+// item 1 has since been decided the other way -- narrow the directory to the users the caller
+// shares a workspace with, and refuse machine principals -- and ListUsersVisibleTo (lattice.go) is
+// what the route reads. The method had no route consumer left, so what remained was an unscoped
+// whole-relay directory read sitting on the read-only Repository with a doc comment asserting it
+// was the shipped behaviour of `GET /users`. That is the leak in latent form plus documentation
+// pointing the next porter at it, and one mistaken call site away from being the leak itself.
+//
+// TestRepositoryExposesNoWriteMethods (org_test.go) enumerates this type's exported methods
+// exhaustively, so a re-added `ListUsers` -- or any other new exported read -- fails as an
+// undeclared method until somebody writes its name into that list. That is a **tripwire, not a
+// proof**: it cannot tell a scoped read from an unscoped one, and a method added together with its
+// allowlist entry passes. What it buys is that re-publishing the directory cannot happen without
+// a diff a reviewer has to approve, which is precisely the failure mode issue #104 exists to
+// prevent -- a decision made by transcription and recorded nowhere.
 
 // --- writes ---------------------------------------------------------------------------------
 

@@ -500,6 +500,44 @@ deployment leaks the names and liveness of other tenants' hosts to anybody who c
 tenancy work.** Note that narrowing it in the port would break the member-picker UI unless a
 scoped replacement lands with it.
 
+> **Resolved — #104 item 1, decided by the repo owner.** Narrow to the users the caller shares a
+> workspace with; refuse machine principals. In the port that is `org.ListUsersVisibleTo` behind
+> `RequireUser`, and the unscoped read is deleted rather than left unused.
+>
+> **The member-picker caveat above turned out not to bite.** Surveyed at this commit: no client in
+> this repo has a workspace- or project-member picker. `POST /workspaces/:id/members` and
+> `POST /projects/:id/members` have no UI or CLI consumer at all — they are reachable only by
+> hand. The two things that *do* read `GET /users` are `SharePanel` via `relay/shares.ts:45`,
+> which is a **machine**-share picker, and the CLI's `cadre users`, which is not a picker at all
+> but a directory *print* (`cli.ts:1291`, sharing a code path with `cadre share`). `SharePanel`
+> survives unchanged, because `POST /machines/:id/shares` is owner-only and refuses a sharee with
+> no public key, so sharing a machine with somebody you have no workspace in common with was never
+> a supported flow. `cadre users` keeps working and simply prints less — a behaviour change, and
+> the intended one.
+>
+> Bringing in somebody you share no workspace with is `POST /workspaces/:id/invites` +
+> `POST /invites/workspace/consume`. That case is **not servable by a directory** at all, narrowed
+> or wide: the invitee is by definition someone the inviter cannot already see, so a picker could
+> not have listed them either. The narrowing therefore removes no reachable flow.
+>
+> **What the narrowing does *not* close, recorded rather than claimed shut.** Two inference
+> channels survive, both judged acceptable rather than overlooked:
+>
+> 1. **Within the shared scope, the directory is still a directory.** A co-member's
+>    `displayName`, `online` flag and relative account age (`ORDER BY "createdAt" ASC`) are all
+>    observable, and polling shows when somebody enters or leaves a workspace the caller shares —
+>    though not which one. That is the point of the route; the scope is the control, not the
+>    payload.
+> 2. **`POST /workspaces/:id/members` remains a user-*existence* oracle for a workspace manager.**
+>    `setWorkspaceMember` (`server/org_writes.go:962`) answers **400** for a target id that does
+>    not exist and proceeds (200, or 409 for an owner target) for one that does. A manager can
+>    therefore test a user id they already hold. What the narrowing removes is the *seed*: ids are
+>    cuids resting on 60 bits of `crypto/rand` (`internal/cuid`), so with `GET /users` no longer
+>    handing over the list, there is nothing to feed the oracle. This is the sense in which #104
+>    item 1 reduces #102 — the probe survives, the enumeration does not. Changing that 400 is a
+>    separate decision and is deliberately **not** made here: the matrix records it as reproduced
+>    relay behaviour, and #104's other items stay open.
+
 ### C-7. `DELETE /workspaces/:id/auth-keys/:keyId` — containment exists only in the handler
 
 `revokeAuthKey` (**store-prisma.ts:2074-2082**) is `updateMany where: { id }` with no workspace

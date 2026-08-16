@@ -192,19 +192,6 @@ func TestListMachinesForUserIsOneQueryAndCarriesTheRoleInputs(t *testing.T) {
 	}
 }
 
-func TestListUsersIsTheWholeDirectoryOldestFirst(t *testing.T) {
-	f := newFixture(t, "users_list")
-	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
-	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
-
-	users, err := f.repo.ListUsers(f.ctx)
-	if err != nil {
-		t.Fatalf("ListUsers: %v", err)
-	}
-	if len(users) != 2 {
-		t.Fatalf("%d users, want 2", len(users))
-	}
-	if users[0].ID != "u1" || users[0].DisplayName != "One" {
-		t.Errorf("users[0] = %+v", users[0])
-	}
-}
+// The whole-directory read this file used to cover is gone; #104 item 1 decided `GET /users` is
+// scoped to shared workspaces, and TestListUsersVisibleToIsScopedToSharedWorkspaces (lattice_test.go)
+// is the read the route actually makes.
