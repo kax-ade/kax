@@ -71,11 +71,11 @@ To reproduce those two jobs locally, run them exactly as CI does. Keep `--locked
 Cargo may quietly update the lockfile, and CI will then reject what passed for you.
 
 ```sh
-# Subshells on purpose: both paths are relative to the repo root, so a bare
-# `cd` in the first line would send the second one looking for
-# crates/packages/client/src-tauri.
-(cd crates && cargo test --workspace --locked --no-fail-fast)   # the daemon port
-(cd packages/client/src-tauri && cargo test --locked)           # the Tauri shell
+# Run from the repo root. `--manifest-path` rather than `cd`, so these work in
+# any shell -- both paths are relative to the root, and PowerShell 5.1 rejects
+# the `(cd x && ...)` form outright.
+cargo test --manifest-path crates/Cargo.toml --workspace --locked --no-fail-fast
+cargo test --manifest-path packages/client/src-tauri/Cargo.toml --locked
 ```
 
 It also runs `go test -p 1 -count=1 -v ./...` against a throwaway Postgres and
