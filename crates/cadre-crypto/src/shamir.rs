@@ -324,9 +324,11 @@ pub fn combine_shares(share_bytes_b64: &[String]) -> Result<String> {
 //    error surfaced to the user is "your archive is corrupt", not "guardian 3's share is".
 //    Adding a checksum is a format change and is out of scope for a port.
 // 2. `combine()` accepts fewer than `threshold` shares and returns garbage instead of
-//    refusing. The share format carries no threshold, so it *cannot* know — but the API does
-//    not say so, and `@cadre/crypto`'s `combineShares` doc comment ("Combine threshold or more
-//    shares") reads as though it were checked.
+//    refusing. The share format carries no threshold, so it *cannot* know. `@cadre/crypto`'s
+//    `combineShares` doc comment used to read as though it were checked ("Combine threshold or
+//    more shares"); both doc comments now say plainly that it is not (issue #100 A3), and the
+//    TypeScript suite pins the flipped-bit case. Adding a real check is a format change,
+//    tracked separately.
 // 3. The GF(256) table lookups are secret-index-dependent, so `combine` is not constant time.
 //    Reconstruction happens on the recovering user's own device with their own shares, so the
 //    exposure is limited, but it is not nothing.
