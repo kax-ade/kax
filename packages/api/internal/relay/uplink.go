@@ -17,6 +17,14 @@ import (
 // Vendor is `z.enum(["claude","codex"])`.
 type Vendor string
 
+// PathStyle is `z.enum(["windows","posix"])` -- how a machine spells its paths.
+//
+// The relay copies it and never interprets it. It exists because a client may be on a different
+// machine than the daemon, so reading the *reader's* platform is the bug rather than the answer
+// (issue #33): a Linux client attached to a Windows machine decided `C:/work` was not absolute and
+// refused to open any file under it.
+type PathStyle string
+
 // SessionMode is `z.enum(["sdk","pty","acp"])`.
 type SessionMode string
 
@@ -169,6 +177,8 @@ func isSessionStatus(value string) bool {
 
 func isVendor(value string) bool { return value == "claude" || value == "codex" }
 
+func isPathStyle(value string) bool { return value == "windows" || value == "posix" }
+
 func isSessionMode(value string) bool {
 	return value == "sdk" || value == "pty" || value == "acp"
 }
@@ -204,6 +214,9 @@ type UplinkMessage struct {
 	// optional: absent means "this daemon predates mode advertisement, fall back to what you
 	// assumed", and empty means "this daemon advertises modes and has none".
 	Adapters []MachineCapability
+	// PathStyle is nil when the hello did not carry the member **or** carried a value this build
+	// does not recognise; both mean "did not say" to every reader downstream. See the decode.
+	PathStyle *PathStyle
 	// FenceEpoch and WriterID are the F1 lease, both optional and both required *together* --
 	// `live-core.ts` claims only when neither is undefined.
 	FenceEpoch *int
@@ -445,6 +458,27 @@ func decodeUplinkHello(members map[string]json.RawMessage) (UplinkMessage, error
 		}
 	}
 
+	// `PathStyle.optional().catch(undefined)`, and the `.catch` is the load-bearing half.
+	//
+	// An enum is a closed set on the wire, so a style added later -- by a newer daemon talking to
+	// an older relay -- would otherwise fail the *whole* hello and take a machine's entire row
+	// with it. Degrading an unrecognised value to "did not say" keeps the additive rule true in
+	// the direction that is easy to forget (decisions §8), and it is why an unknown string here
+	// is **not** ErrMalformedPayload while an unknown vendor above is: the vendor list is a
+	// closed contract both ends ship together, this is a hint a newer peer may extend.
+	//
+	// A non-string is still refused, because that is a malformed message rather than a newer one.
+	if raw, present := members["pathStyle"]; present {
+		var style string
+		if err := json.Unmarshal(raw, &style); err != nil {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		if isPathStyle(style) {
+			parsed := PathStyle(style)
+			message.PathStyle = &parsed
+		}
+	}
+
 	// `WriterLeaseFields`: `fenceEpoch` is a positive int32, `writerId` is 1..64 characters.
 	// Bounded at the edge so a corrupt counter file is refused here rather than failing an INSERT
 	// against an `integer` column.
@@ -511,6 +545,10 @@ type MachineInfo struct {
 	// case: `omitempty` on a nil slice drops the key, which is the only spelling that means "not
 	// advertised" identically on both implementations.
 	Adapters []MachineCapability `json:"adapters,omitempty"`
+	// PathStyle is omitted when the machine did not say, and **absent means "did not say" rather
+	// than "posix"** -- readers answer that case from the path's own shape, never from their own
+	// platform. Same `omitempty` reasoning as `adapters`: the missing key is the message.
+	PathStyle *PathStyle `json:"pathStyle,omitempty"`
 }
 
 // toMachineInfo is `advertisements.ts`'s builder: the one place a MachineInfo is made, so the
@@ -529,6 +567,7 @@ func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool
 		LastSeenAt:   machine.LastSeenAt.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
 		Capabilities: capabilities,
 		Adapters:     advertised.Adapters,
+		PathStyle:    advertised.PathStyle,
 	}
 }
 
@@ -538,6 +577,7 @@ func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool
 type MachineAdvertisement struct {
 	Capabilities []Vendor
 	Adapters     []MachineCapability
+	PathStyle    *PathStyle
 }
 
 // The registry events, as they go on the wire. Each is the payload of an envelope whose `type` is
