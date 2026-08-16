@@ -16,9 +16,11 @@
 // rests on is the 60 bits of `crypto/rand` at the end and the primary key that would refuse a
 // collision anyway.
 //
-// Adding `DEFAULT gen_random_uuid()` to the column instead was the other option and is rejected:
-// it would be `cadre-api` altering a table `packages/relay` also writes, which is the exact
-// coupling §10.1's ownership transfer exists to remove.
+// Adding `DEFAULT gen_random_uuid()` to the column instead was the other option and was rejected
+// when it mattered: it would have been `cadre-api` altering a table `packages/relay` also wrote,
+// which is the exact coupling §10.1's ownership transfer existed to remove. That relay is gone
+// and the option is now open; it is still not taken, because the ids already written are cuids
+// and a column with two shapes of id in it is worse than either.
 //
 // # Why a package rather than a function in each writer
 //

@@ -32,8 +32,8 @@ const GooseTableName = "goose_db_version"
 // it works, and the migration file says so.
 //
 // Idempotent: goose applies only what its version table says is missing, so calling this on
-// every boot is the intended usage -- the same posture as the relay's `prisma migrate deploy`
-// on start (packages/relay/package.json).
+// every boot is the intended usage -- the same posture the deleted TypeScript relay had with
+// `prisma migrate deploy` on start.
 func (d *DB) Migrate(ctx context.Context) error { return d.migrate(ctx, migrateAll) }
 
 // migrateAll is the `upTo` that means "no ceiling", distinguishable from a real version.

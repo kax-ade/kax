@@ -1,16 +1,42 @@
 # CADRE self-host stack
 
-Five services: `caddy` (TLS termination), `relay` (auth + registry + signaling + TURN
-credentials), `postgres`, `redis` (used from Phase 0c), and `coturn` (active in Phase 4).
+Seven services and a one-shot: `caddy` (TLS termination and the path split),
+`cadre-api` (identity, accounts, tokens, devices, recovery, and the org model),
+`cadre-relay` (the `/relay/v1` ingress, the machine plane, presence, archives),
+`web` (the browser sign-in pages), `postgres`, `redis`, `minio` (archive object store),
+and `coturn` (active in Phase 4). `jwks-init` runs once at boot and exits.
 
-The relay consumes `REDIS_URL` for cross-node presence and room fan-out via the
-socket.io Redis adapter, and degrades to single-node in-memory presence when unset.
+Both services are **Go binaries** (`packages/api`). A TypeScript relay -- Fastify,
+socket.io, Prisma -- served all of this until 2026-08-16 and is deleted; where this
+document still describes measurements taken against it, it says so.
 
-**`caddy` is the only service published to a public interface.** The relay speaks
-plaintext HTTP and has no host binding at all; postgres and minio publish to `127.0.0.1`
+`cadre-relay` consumes `CADRE_RELAY_REDIS_URL` for cross-node presence and room fan-out,
+and degrades to single-node in-memory presence when unset. `cadre-api` reads the same
+variable for the org projection bus -- the channel that tells a live socket its user was
+removed from a workspace -- and reports `orgbus: "disabled"` when it has none.
+
+**`caddy` is the only service published to a public interface.** Both Go services speak
+plaintext HTTP and have no host binding at all; postgres and minio publish to `127.0.0.1`
 for local tooling, and coturn uses host networking because TURN needs the real
 interfaces. See [TLS](#tls) for what that needs from you before the stack will come up
 usefully.
+
+### Which service serves what
+
+Caddy routes by path prefix (`caddy/Caddyfile`). The table is the migration spec's §3:
+
+```
+/auth/*  /users  /org  /workspaces  /workspaces/*  /projects/*  /checkouts/*
+/invites  /invites/*  /enroll/*  /.well-known/*                    -> cadre-api
+/machines  /machines/*  /ice-servers  /relay/v1  /archives
+/archives/*                                                       -> cadre-relay
+/  /login  /register  /verify  /device                            -> web
+```
+
+`/health` is in neither matcher, because **both binaries serve it with different bodies**
+and no single answer through the proxy would be true about the deployment. Reach each
+service's own view from the compose network (`cadre-api:8788/health`,
+`cadre-relay:8790/health`) or read the container healthchecks.
 
 ## Prerequisites
 
@@ -31,17 +57,36 @@ Neither applies if you are only testing locally; see
 
 ## Run
 
-1. `cp .env.example .env` and fill in real values - `CADRE_RELAY_DOMAIN` and
-   `WEB_BASE_URL` are the two this section depends on, and they name the same host.
+1. `cp .env.example .env` and fill in real values. Four matter before anything will
+   start: `CADRE_RELAY_DOMAIN` and `WEB_BASE_URL` (the same host), `POSTGRES_PASSWORD`,
+   and **`CADRE_API_SIGNING_KEY`** -- the Ed25519 key every token is signed with, 32
+   base64 bytes from `openssl rand -base64 32`. There is deliberately no fallback for it:
+   replicas signing with different keys would each publish only their own JWKS, so a
+   token would verify or not depending on which one answered.
+
    Generate the admin keypair and print its public key:
    `node -e "const n=require('tweetnacl');const k=n.sign.keyPair();console.log('pub:',Buffer.from(k.publicKey).toString('base64'));console.log('sec:',Buffer.from(k.secretKey).toString('base64'))"`
    Keep the secret key safe - it is your admin identity.
 2. `docker compose up -d --build`
-3. Relay: `https://<CADRE_RELAY_DOMAIN>`; Postgres bound to `127.0.0.1:15433` for local
-   tooling (5432 is often taken by a native Postgres); coturn serves STUN/TURN
+3. Everything is on `https://<CADRE_RELAY_DOMAIN>`; Postgres bound to `127.0.0.1:15433`
+   for local tooling (5432 is often taken by a native Postgres); coturn serves STUN/TURN
    for Phase 4 signaling.
 
-Migrations run automatically on relay start (`prisma migrate deploy`).
+Migrations run automatically, inside `cadre-api`, before it listens: the goose migrations
+are embedded in the binary (`packages/api/migrations`), so a container can never hold code
+whose DDL it does not carry. `cadre-relay` does **not** migrate -- two containers racing
+`goose up` on one database is lock contention with no upside.
+
+**The JWKS hand-off.** `cadre-relay` verifies tokens against a file named by
+`CADRE_API_JWKS_FILE`, and `cadre-api` publishes that document at
+`/.well-known/jwks.json`; nothing in either binary carries it across. The `jwks-init`
+one-shot does: it waits for `cadre-api` to be healthy, fetches the key set into a shared
+volume, and exits, and `cadre-relay` is gated on it having succeeded. **Rotating
+`CADRE_API_SIGNING_KEY` therefore needs it to run again:**
+
+```sh
+docker compose up -d --force-recreate jwks-init cadre-relay
+```
 
 ## TLS
 
@@ -67,17 +112,17 @@ possible without a second tool.
 
 ### What goes through the proxy
 
-Everything on one upstream: REST, the browser bundle (`/`, `/login`, `/device`) and
-**socket.io** (`/socket.io/`) are one Fastify server on one port.
+Three upstreams, split by path (see [Which service serves what](#which-service-serves-what)):
+REST on `cadre-api` and `cadre-relay`, the browser bundle on `web`, and the
+**`/relay/v1` WebSocket** on `cadre-relay`.
 
-socket.io is the part worth being careful about - registry, presence and frame
-forwarding all ride it, and the relay offers both of its transports
-(`RELAY_SOCKET_OPTIONS` in `packages/relay/src/live.ts`). A client starts on long-polling and
-upgrades, so a proxy that broke polling would break connection setup rather than just a
-fallback. Caddy v2 hijacks the connection on any `101 Switching Protocols` and streams
-proxied responses instead of buffering them, so both work with no `@websockets` matcher
-and no `header_up Connection` lines - the Caddy **v1** recipe still circulating for this
-is a no-op here. `deploy/caddy/Caddyfile` says the same thing at the line that omits it.
+The WebSocket is the part worth being careful about - registry, presence and frame
+forwarding all ride it, and unlike the socket.io ingress it replaced it has **no polling
+fallback**: a proxy that cannot carry a `101 Switching Protocols` does not degrade, it
+fails. Caddy v2 hijacks the connection on any `101` and streams proxied responses instead
+of buffering them, so this works with no `@websockets` matcher and no `header_up
+Connection` lines - the Caddy **v1** recipe still circulating for this is a no-op here.
+`deploy/caddy/Caddyfile` says the same thing at the line that omits it.
 
 Verified, not assumed - see [What was and was not
 verified](#what-was-and-was-not-verified).
@@ -123,10 +168,10 @@ allows 5 certificates per name per week. A few `docker compose down -v` cycles i
 to be rate-limited out of your own relay for a week. Back the volume up, or at minimum
 do not pass `-v` to `down` out of habit.
 
-### The relay behind a proxy
+### The services behind a proxy
 
-Two things follow from the relay no longer seeing clients directly, and
-`docker-compose.yml` sets `TRUST_PROXY=true` for both:
+Two things follow from the services no longer seeing clients directly, and
+`docker-compose.yml` sets `TRUST_PROXY=1` -- one hop -- for both:
 
 - **The rate limiter keys on `request.ip`.** Untrusted, that is Caddy's container
   address for every request in the deployment - so the 100/minute limit becomes a single
@@ -134,7 +179,8 @@ Two things follow from the relay no longer seeing clients directly, and
 - **So does the request log.** `remoteAddress` in every record would read as the same
   container address, which is no help to anyone investigating anything.
 
-`TRUST_PROXY` defaults to `false` in the relay itself, and that asymmetry is deliberate:
+`TRUST_PROXY` defaults to trusting nothing in the services themselves, and that asymmetry
+is deliberate:
 believing `X-Forwarded-For` is only safe when the caller cannot have written it. Two
 things make it safe here, and it is worth being precise about which does the work.
 
@@ -142,12 +188,14 @@ things make it safe here, and it is worth being precise about which does the wor
 `X-Forwarded-For` from an untrusted peer is discarded and rewritten with that peer's
 address, so a public client that sends `X-Forwarded-For: 1.2.3.4` does not get to choose
 its own rate-limit key. Measured: that request is attributed to the real client address,
-not to `1.2.3.4`. This is what makes `true` - rather than a hop count - correct here.
+not to `1.2.3.4`. That is what makes trusting the header correct here, and `1` -- exactly
+one hop -- is the narrowest statement of it.
 
 **`expose` is documentation, not an ACL.** It is worth saying plainly, because the
 tempting version of this paragraph is "nothing but Caddy can reach the relay" and that is
-not true: the relay has no *host* binding, but every container on the compose network can
-open `relay:8787` directly, and one that did could set any `X-Forwarded-For` it liked.
+not true: neither service has a *host* binding, but every container on the compose network
+can open `cadre-api:8788` or `cadre-relay:8790` directly, and one that did could set any
+`X-Forwarded-For` it liked.
 That is a much weaker threat than the open internet - it needs a container on this
 network already - but the trust boundary is the network, not the proxy.
 
@@ -158,19 +206,27 @@ happened no relay-side setting can recover it, which would make the CDN the rate
 key for all of its users. Configure Caddy's own `trusted_proxies` first, then narrow
 `TRUST_PROXY` to a hop count to match.
 
-**An address/CIDR list is Fastify-only and the Go services refuse it at startup**, by
-name rather than silently. `proxy-addr`'s grammar - which `trustProxy` accepts - includes
-the symbolic sets `loopback`, `linklocal` and `uniquelocal`, and a subtly wrong
-reimplementation of it trusts a header it should not, which is the whole failure this
-setting exists to prevent. So the Go limiter accepts `true`, `false`, and a hop count of
-1-10 with the same `[socket] ++ reverse(X-Forwarded-For)` walk, and rejects the list form
-loudly instead of approximating it. A deployment using the list form must convert it to a
-hop count before `cadre-api` and `cadre-relay` replace the TypeScript relay.
+**An address/CIDR list was a Fastify feature and the Go services refuse it at startup**,
+by name rather than silently. `proxy-addr`'s grammar - which the deleted relay's
+`trustProxy` accepted - includes the symbolic sets `loopback`, `linklocal` and
+`uniquelocal`, and a subtly wrong reimplementation of it trusts a header it should not,
+which is the whole failure this setting exists to prevent. So the Go limiter accepts
+`true`, `false`, and a hop count of 1-10 with the same
+`[socket] ++ reverse(X-Forwarded-For)` walk, and rejects the list form loudly instead of
+approximating it. A `.env` carried over from the TypeScript relay with a list in it will
+fail startup with a message naming the variable; convert it to a hop count.
 
-Leave it `false` for a relay that is directly reachable, where trusting the header would
+Leave it `false` for a service that is directly reachable, where trusting the header would
 let any caller choose its own rate-limit key.
 
 ### What was and was not verified
+
+**Read the date.** Everything in this subsection was measured on 2026-08-08 against the
+**TypeScript relay**, which no longer exists. The TLS machinery, the proxy behaviour and
+the `X-Forwarded-For` findings are properties of Caddy and carry over unchanged; the
+socket.io transport bullet describes a protocol that is gone, and the `TRUST_PROXY`
+bullet names a test file that went with it. What has been measured against the Go stack is
+listed after it.
 
 Measured against a live stack (`CADRE_RELAY_DOMAIN=localhost`, Caddy's internal CA, the
 production `relay.Dockerfile` image):
@@ -184,7 +240,7 @@ production `relay.Dockerfile` image):
   host and container-to-container.
 - `POST /auth/register` and `POST /auth/login` return `200` over HTTPS - the credential
   path this issue is about.
-- **socket.io works on both transports.** An authenticated client connects with
+- **socket.io works on both transports** *(superseded: that ingress no longer exists)*. An authenticated client connects with
   `transports: ["polling"]` and with `transports: ["websocket"]` (a real `101` Caddy
   passed through), and with the default pair it connects on polling and reports
   `engine.transport.name === "websocket"` afterwards, i.e. the upgrade completed through
@@ -193,8 +249,8 @@ production `relay.Dockerfile` image):
   started.
 - **`TRUST_PROXY` does what it claims**, measured both ways against the same request:
   with it on the relay logs `remoteAddress` `192.168.16.1` (the client), with it off it
-  logs `192.168.16.5` (Caddy's container address). `packages/relay/src/trust-proxy.test.ts`
-  pins the same behaviour as a unit test.
+  logs `192.168.16.5` (Caddy's container address). The unit test that pinned the same
+  behaviour went with the relay; `packages/api/internal/ratelimit` has its own.
 - **A client-supplied `X-Forwarded-For` does not survive Caddy.** A request carrying
   `X-Forwarded-For: 1.2.3.4` through the proxy is still logged as `192.168.16.1`, so the
   header the relay trusts is the one Caddy wrote.
@@ -208,8 +264,34 @@ redirect, if the proxy has opinions). `NO_PROXY` covering `localhost,127.0.0.1` 
 help, because the upstream is neither. Add `relay` to `NO_PROXY` on the caddy service, or
 clear the proxy variables there.
 
+**Measured on 2026-08-16, against the Go images** (`cadre-api.Dockerfile`,
+`cadre-relay.Dockerfile`, `web.Dockerfile`), and against both binaries run directly on the
+host over a fresh database built from the goose baseline:
+
+- **All three images build and boot.** `caddy validate` adapts both Caddyfiles;
+  `docker compose config` parses the base and dev overlays together.
+- **The whole enrolment path works end to end on an empty database:** register, login,
+  create a workspace, mint an auth key, enrol a machine, sign a challenge for a machine
+  token, then `/relay/v1` -- handshake, `machine.join`, `uplink.hello`, and the viewer
+  receiving `registry.machine.online` over the room it joined.
+- **`docker stop` is a graceful shutdown.** Both containers exit `0` in under a second on
+  SIGTERM, because the binary is PID 1. The image this replaces ended in
+  `CMD ["sh", "-c", ...]`, so `sh` was PID 1, the shell forwarded nothing, and node was
+  SIGKILLed when the timeout expired -- a successful `docker stop` proved the shell had
+  exited and nothing about the server having finished a write.
+- **Two defects in this wiring were found by measuring rather than reasoning**, and both
+  are recorded where they were fixed: busybox `wget` honours the `HTTP_PROXY` Docker
+  Desktop injects and ignores its `NO_PROXY`, so every healthcheck came back `502` against
+  a healthy service until they passed `--proxy=off`; and a fresh named volume is owned by
+  root, so the unprivileged `jwks-init` container could not write the file the whole stack
+  waits on.
+
 **Not verified, and not claimable from here:**
 
+- **`docker compose up` for the whole stack.** The images build and each service was
+  booted and driven individually; the composed stack has not been brought up on this
+  machine, because its Docker daemon cannot reach the registry the postgres/redis/minio
+  images come from.
 - **ACME issuance end to end.** There is no public domain and no reachable `:80`/`:443`
   on this machine, so no certificate has been obtained from a real CA by this
   configuration. The internal-CA path exercises the same Caddy TLS machinery and the
@@ -239,28 +321,32 @@ in this change touched it.
 
 ## Configuration
 
-`.env.example` documents every variable the relay reads — purpose, default, and which
-mode makes it required — and `docker-compose.yml` passes all of them through. Compose
-expands an unset `${VAR}` to an empty string, and the relay treats empty as unset, so
-leaving an optional line out of `.env` is safe.
+`.env.example` documents every variable the two services read — purpose, default, and
+which mode makes it required — and `docker-compose.yml` passes all of them through.
+Compose expands an unset `${VAR}` to an empty string, and both services treat empty as
+unset, so leaving an optional line out of `.env` is safe.
 
-**Misconfiguration stops the relay.** `packages/relay/src/config.ts` validates the
-environment before anything listens, collects *every* problem, and exits with all of
-them at once (one restart per typo is not a debugging loop anyone should have to run).
-`RELAY_LOG_LEVEL` is the one exception: `buildApp` reads it itself and reports an
-unrecognised value at `warn` rather than refusing, so a typo there cannot take a relay
-down over log verbosity.
+**Misconfiguration stops the service.** `packages/api/internal/config` (for `cadre-api`)
+and `packages/api/internal/relay/config.go` (for `cadre-relay`) validate the environment
+before anything listens, collect *every* problem, and exit with all of them at once — one
+restart per typo is not a debugging loop anyone should have to run.
 
 ```
-[relay] relay configuration is invalid (2 problems); see deploy/.env.example:
-  - WEB_BASE_URL is required: it is the origin email verification links and the device-flow
-    verificationUrl point at, and the relay cannot guess how it is reached from outside
+cadre-api configuration is invalid (2 problems):
+  - CADRE_API_SIGNING_KEY is required: it holds the Ed25519 private key cadre-api signs
+    every token with, and there is deliberately no ephemeral fallback
   - SMTP_URL is required when EMAIL_TRANSPORT="smtp" (smtp://user:password@host:587)
 ```
 
-Always required: `RELAY_JWT_SECRET` (≥ 32 chars), `DATABASE_URL`, `WEB_BASE_URL`. Compose
-additionally needs `CADRE_RELAY_DOMAIN`, which is caddy's rather than the relay's, so a
-missing one is a caddy startup error and not one of the messages above.
+Always required by `cadre-api`: `CADRE_API_SIGNING_KEY`, `DATABASE_URL`,
+`CADRE_API_DB_SCHEMA`, `CADRE_API_ISSUER`. Always required by `cadre-relay`:
+`DATABASE_URL`, `CADRE_API_ISSUER`, `CADRE_API_JWKS_FILE`. Compose additionally needs
+`CADRE_RELAY_DOMAIN`, which is caddy's rather than either service's, so a missing one is a
+caddy startup error and not one of the messages above.
+
+Several names are shared on purpose — `CADRE_API_ISSUER`, the two audiences,
+`CADRE_API_DB_SCHEMA`, `TRUST_PROXY`, the S3 trio. "Which issuer does this deployment use"
+has one answer, and two variables holding it is two values to disagree.
 
 `WEB_BASE_URL` has no default on purpose. It used to fall back to
 `http://localhost:8787`, so a deployed relay mailed every user a verification link to
@@ -271,7 +357,7 @@ The rest are required only in the mode that uses them:
 
 | Variable | Required when |
 | --- | --- |
-| `EMAIL_TRANSPORT` | `REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
+| `EMAIL_TRANSPORT` | `CADRE_API_REQUIRE_EMAIL_VERIFICATION=true` — you have to say where verification mail goes |
 | `SMTP_URL`, `EMAIL_FROM` | `EMAIL_TRANSPORT=smtp` (the default `cadre-relay@localhost` is undeliverable) |
 | `TURN_SECRET` | `TURN_URL` is set — and vice versa; half a pair issues no TURN credentials at all |
 | `TURN_URL` | `TURN_TLS_URL` is set |
@@ -280,487 +366,45 @@ The rest are required only in the mode that uses them:
 Values are checked as well as presence: URLs must carry the scheme they need
 (`postgresql://`, `redis://`, `smtp://`, `turn:`) *and* name a host, `WEB_BASE_URL` must
 be absolute `http(s)` with no query or fragment (a trailing slash is dropped), booleans
-must be `true`/`false`, `CADRE_BOOTSTRAP_ADMIN_PUBKEY` must be a 32-byte base64 key, and
-every duration must be a positive integer — `ACCESS_TOKEN_TTL=1h` used to reach the token
-signer as `NaN`. A value that is set is checked even when the feature it belongs to is
+must be `true`/`false`, `CADRE_BOOTSTRAP_ADMIN_PUBKEY` and `CADRE_API_SIGNING_KEY` must
+each be 32 base64 bytes, and every duration must be a positive integer — the TypeScript
+relay's `ACCESS_TOKEN_TTL=1h` used to reach the token signer as `NaN`, and the Go loader
+refuses it by name. A value that is set is checked even when the feature it belongs to is
 off, and secrets are used exactly as given: nothing is trimmed, because the `TURN_SECRET`
 the relay signs with has to be byte-identical to the one compose hands coturn.
 
 ### The browser UI
 
-`relay.Dockerfile` builds `@cadre/relay-web` into `packages/relay/dist/web`, which is
-where `WEB_ROOT` defaults to, so the image serves `/`, `/login`, `/register`, `/verify`
-and the `cadre login` device page at `/device`.
-
-`@cadre/relay-web` is not a dependency of `cadre-relay` — the bundle is an artifact the
-relay serves, not something it imports — so it has to be named explicitly in the image's
-`pnpm --filter` arguments. Drop it from those filters and the relay logs
-
-```json
-{"level":40,"msg":"no web bundle at <path>; serving API only (/, /login, /device will 404)"}
-```
-
-and keeps serving the REST + socket API. That degradation is deliberate: an API-only
-deployment is legitimate, and a missing bundle must never keep the relay from booting.
-
-Setting `WEB_ROOT` yourself is the one case that does *not* degrade. An unset `WEB_ROOT`
-means "wherever the image put it", so a missing directory there is the API-only
-deployment above; an explicit `WEB_ROOT` is a statement that the bundle is at that path,
-so if it is not a directory the relay refuses to start rather than 404ing the pages you
-just told it where to find.
-
-## The `cadre-api` reader role
-
-`cadre-api` reads the relay's identity and recovery tables and **never writes them** — the
-relay holds the writer generation for those table groups, and will until the cutover in
-§10.1 of the services-migration architecture. Two layers already enforce that inside the
-Go service, and neither is a real boundary: its repositories have no write path (a code
-property, protected by review) and its read pool sets `default_transaction_read_only=on` (a
-*session* setting, which the session itself can turn off with one statement).
-
-The boundary is a Postgres role granted `SELECT` and nothing else.
-
-### Applying it
-
-```sh
-# As a superuser, or as the owner of the relay's tables with CREATEROLE.
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 -f deploy/sql/cadre-api-reader-role.sql
-```
-
-**`cadre-api` must have booted against this database at least once first.** The script grants
-`SELECT` on `api.authorization_epoch` and revokes from the `api` schema, so on a database where
-that schema does not yet exist it stops with
-
-```
-psql:cadre-api-reader-role.sql:140: ERROR:  schema "api" does not exist
-```
-
-and — because the whole file is one transaction — leaves nothing behind, not even the role.
-That is the correct behaviour and not a bug to work around; it just means the deploy order is
-"`cadre-api` first, then the grants". The cutover sequence below states it as a numbered step.
-
-That creates `cadre_api_reader`, a **NOLOGIN group role** holding the privileges. It holds no
-password, because the file is committed. Create the login account yourself and grant it
-membership:
-
-```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-CREATE ROLE cadre_api_svc LOGIN PASSWORD 'put-a-generated-password-here';
-GRANT cadre_api_reader TO cadre_api_svc;
-GRANT CONNECT ON DATABASE cadre TO cadre_api_svc;
-SQL
-```
-
-Two things to get right, both of which silently defeat the whole exercise:
-
-- **The login role must not be a superuser, and must not own the relay's tables.** A
-  superuser bypasses every privilege check, and an owner can always grant itself more. The
-  role would look correct in `information_schema` and refuse nothing.
-- **`INHERIT` must be left on** (it is the default), or the login role holds the membership
-  without the privileges and every read fails.
-
-Verify:
-
-```sh
-psql "$DATABASE_URL" -c "SELECT table_schema, table_name, privilege_type
-                           FROM information_schema.table_privileges
-                          WHERE grantee = 'cadre_api_reader'
-                          ORDER BY 1, 2;"
-```
-
-Every row must read `SELECT`. Anything else means something granted more than the script does.
-
-### Re-run it after a reset
-
-**A table's privileges are stored on the table, so dropping it takes its grants with it.**
-`prisma migrate reset` drops and recreates the relay's tables, which silently leaves
-`cadre_api_reader` holding nothing. Re-run the script:
-
-- after `prisma migrate reset` or a restore from a pre-role backup;
-- after a relay migration adds a table `cadre-api` must read (add it to the script first);
-- after changing `CADRE_API_DB_SCHEMA`.
-
-The script is idempotent and converges rather than accumulating, so re-running it is always
-safe. `packages/api/internal/db/reader_role_test.go` exercises all of this against a
-throwaway database, including the reset case.
-
-### Why this is not a `cadre-api` migration
-
-It would be tidier in `packages/api/migrations/`, and it would be wrong there. Those run on
-**every boot**, so a `GRANT` on a relay table would fail on any database where Prisma has not
-run yet — `cadre-api` refusing to start because of another service's table. They would also
-put `CREATE ROLE` on the runtime credential's path. And a migration runs *once*: after a
-Prisma reset, goose would consider it applied and never restore the grants.
-
-Note this is a different hazard from the standing rule that `api` DDL must not reference
-`public` (a Prisma reset cascade-drops cross-schema references). A `GRANT` creates no object
-in `api` at all — it is an ACL entry on the relay's own table — so there is nothing for a
-reset to cascade into. The failure mode inverts, too: a cascade-dropped foreign key leaves
-the guarantee silently gone, while a dropped grant produces `permission denied for table
-User` on the very next query.
-
-### Not yet wired by default
-
-`cadre-api` currently opens both its pools from one `DATABASE_URL`, and its **writer** pool
-needs full rights on the `api` schema — so pointing that variable at the reader role would
-break migrations. Using the role today means running `cadre-api` with a DSN whose account is
-a member of it *and* separately provisioning the `api` schema, or waiting for the separate
-reader DSN that the write cutover needs anyway. The role, its grants and its tests exist now
-so that the boundary is ready before the data is.
-
-## The `cadre-api` writer role, and the cutover ordering
-
-`deploy/sql/cadre-api-reader-role.sql` grants `SELECT` and nothing else, so on its own it
-leaves `cadre-api` in a state where the *cutover* would produce a service the database says
-is the writer and Postgres refuses every statement from: SQLSTATE 42501, on every recovery
-write, until somebody with superuser finds this paragraph.
-
-`deploy/sql/cadre-api-writer-role.sql` is the companion. It creates `cadre_api_writer`, a
-second NOLOGIN group role, holding the exact verbs the write path issues — `UPDATE` on
-`User` and `Workspace`, `INSERT`/`UPDATE` on `UserRecoveryWrap`, `INSERT`/`DELETE` on
-`RecoveryShare` and `OrgRecoveryShare` — and nothing else. No `ALL TABLES`, no default
-privileges: a table the relay adds next year must not become writable by another service
-because nobody said no.
-
-It also grants the *relay's* login role what it needs to read the generation row, which is
-why the file has one line at the top to edit.
-
-### The ordering, which is the whole point
-
-**The grant lands before the bump.** In full — this is the order a rehearsal against a clone
-of a real database actually worked in, which is *not* the order an earlier version of this
-list gave (see [What the rehearsal found](#what-the-rehearsal-found)):
-
-1. create the `cadre-api` login role, and give it enough to build its own schema:
-
-   ```sh
-   psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-   CREATE ROLE cadre_api_svc LOGIN PASSWORD 'put-a-generated-password-here';
-   GRANT CONNECT, CREATE ON DATABASE cadre TO cadre_api_svc;
-   SQL
-   ```
-
-2. **deploy `cadre-api` first, with `CADRE_API_IDENTITY_WRITER_GENERATION` unset.** Its boot
-   runs `CREATE SCHEMA IF NOT EXISTS api` and its goose migrations, which is what creates
-   `api.writer_generation` and seeds `('identity', 1, 'cadre-relay')`. **Both role scripts
-   fail without that schema**, so this cannot be step 3 as it once was;
-3. apply `cadre-api-reader-role.sql`;
-4. apply `cadre-api-writer-role.sql`, and grant the login role both memberships:
-   `GRANT cadre_api_reader TO cadre_api_svc; GRANT cadre_api_writer TO cadre_api_svc;`
-5. deploy the relay that asserts the writer generation — it still holds generation 1, so
-   nothing changes. Its boot line reads
-   `identity writer generation: asserting api.writer_generation, claiming generation 1 as cadre-relay`;
-6. **configure the relay to verify `cadre-api`'s tokens** — `CADRE_API_JWKS_URL` and
-   `CADRE_API_ISSUER` (the config refuses a JWKS URL without an issuer). Leave
-   `RELAY_ACCEPT_HS256` at its default of `true`: the relay's own HS256 tokens, minted right
-   up to the bump, stay valid until they expire. This step is not optional and it is not part
-   of "flip the route": see
-   [The step that is easy to miss](#the-step-that-is-easy-to-miss);
-7. redeploy `cadre-api` with `CADRE_API_IDENTITY_WRITER_GENERATION` set to the generation the
-   bump *will* produce, and watch it refuse every write with the `ahead` verdict. Its boot
-   line names both halves — `identity-writer="cadre-relay"@1 identity-writes=cadre-api@2` —
-   and every mutating route answers 501;
-8. **bump** the generation to `cadre-api`;
-9. flip the route.
-
-Steps 1–7 change **who writes** not at all, which is the property that matters: holding write
-privileges is inert while the generation row names the relay, because every write asserts that
-row first. Only step 8 is the flip.
-
-"Reversible" is a weaker claim than it sounds, and step 2 is the reason to say so precisely.
-Undoing it means stopping `cadre-api` and revoking the grants; it does **not** mean unmaking
-the `api` schema, because goose migrations are forward-only. That costs the relay nothing —
-the schema `cadre-api` creates is its own and the relay's tables in `public` are untouched —
-with one exception worth reading before you start: an asserting relay is affected by that
-schema's *existence*, which is the second bullet under "Two orderings that hurt". Roll back the
-*cutover* freely; the schema stays.
-
-#### Performing the bump
-
-There is **no CLI for this.** `writergen.Store.Bump` has no non-test caller, so an operator
-performs the bump in SQL. Reproduce what `Bump` does — the `lock_timeout`, the exclusive
-row lock, and `generation + 1` — rather than issuing a bare `UPDATE`:
-
-```sh
-psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-BEGIN;
-SET LOCAL lock_timeout = '3s';
-DO $$
-DECLARE
-  current_row api.writer_generation%ROWTYPE;
-BEGIN
-  SELECT * INTO current_row FROM api.writer_generation
-   WHERE table_group = 'identity' FOR UPDATE;
-  -- Bump raises "no such row" here rather than reporting success over a no-op. A bare
-  -- UPDATE would commit having changed nothing, which reads as a completed cutover.
-  IF NOT FOUND THEN
-    RAISE EXCEPTION 'no writer_generation row for table group %', 'identity';
-  END IF;
-  RAISE NOTICE 'bumping identity: generation % held by % -> generation % held by %',
-    current_row.generation, current_row.holder, current_row.generation + 1, 'cadre-api';
-  UPDATE api.writer_generation
-     SET generation = current_row.generation + 1, holder = 'cadre-api', updated_at = now()
-   WHERE table_group = 'identity';
-END
-$$;
-COMMIT;
-SQL
-```
-
-`FOR UPDATE` is the part that matters: it conflicts with the `FOR SHARE` every in-flight
-writer holds, so the bump waits for them to drain rather than landing mid-transaction. The
-`lock_timeout` turns "something is still holding the generation" into SQLSTATE 55P03 instead
-of a command that hangs forever.
-
-Two things this does **not** reproduce from `Bump`, both of which stay the operator's problem:
-it does not refuse an unknown holder (`Bump` rejects anything outside `cadre-relay` /
-`cadre-api`, because a typo raises the generation to a service that does not exist and fences
-out both real writers), and it does not check the *current* holder — bumping to the holder
-already named is legitimate, and is how you fence every in-flight writer of one service.
-Spell the holder carefully; there is nothing here to catch `cadre-ap1`.
-
-Measured on a clone of a live database with both services running: **3.1 ms of statement time,
-~250 ms wall including process startup.** That number describes an *uncontended* bump — the
-clone was idle, so `FOR UPDATE` never actually waited on an in-flight writer. It sets no
-expectation for a production cutover, where the wait for the drain is the whole cost of this
-step and the `lock_timeout` exists precisely because that wait can fail to end.
-
-Both services pick the new generation up **without a restart** — the assertion is a read
-inside every write transaction, not boot-time state.
-
-#### The step that is easy to miss
-
-Both services mint tokens up to the bump — the relay signs **HS256**, `cadre-api` signs
-**EdDSA** — and the bump ends the relay's half: once its `/auth/login` is fenced it can issue
-nothing new, so every token minted from then on is `cadre-api`'s and is EdDSA. Tokens the
-relay minted *before* the bump keep working until they expire, which is why
-`RELAY_ACCEPT_HS256` stays at its default rather than being turned off in the same change.
-
-A relay that has not been given `CADRE_API_JWKS_URL` cannot verify an EdDSA token at all, so
-after the bump it rejects the only kind anyone can still obtain — while `/health` still reads
-`ok` and the login that produced the token returned `200`. The failure is entirely on the
-relay's side of an otherwise healthy-looking cutover. Measured, both ways, on `GET /workspaces`
-carrying a freshly minted `cadre-api` token: without the variables, `401
-{"error":"unauthorized"}`; with them, the relay logs
-
-```
-[relay] EdDSA token verification enabled (jwks=..., iss=..., hs256=accepted)
-```
-
-and serves the request against the real workspace row. Verification is middleware, so the
-refusal applies to every authenticated route, but one route is what was actually observed.
-
-#### Rolling back
-
-**A bump alone does not roll a cutover back**, and this is the sharpest edge in the
-procedure. `Bump` only ever increments, so the reverse handoff produces
-`generation 3, holder 'cadre-relay'` — and the relay claims generation **1** by default, so
-it is now refused as `stale` exactly as it was at generation 2. Both services are fenced and
-**nobody can write the account tables.** Observed, in exactly that order.
-
-A rollback is therefore two steps:
-
-1. bump back to `cadre-relay` (the same SQL as above with `holder = 'cadre-relay'`);
-2. redeploy the relay with `CADRE_RELAY_IDENTITY_WRITER_GENERATION` set to the generation the
-   rollback bump produced.
-
-After both, the relay's boot line reads `claiming generation 3 as cadre-relay` and identity
-writes serve again. `deploy/.env.example` documents the variable; nothing in this file used to.
-What the bump takes with it is now **nothing in the identity group**. Registration, login,
-refresh, logout, device enrolment and revocation, the device-authorization poll, email
-confirmation (`GET /auth/verify?token=`) and registration under `REQUIRE_EMAIL_VERIFICATION`
-are all served by `cadre-api`. Two earlier caveats are gone:
-
-- **A bootstrap admin key no longer blocks the bump.** `CADRE_BOOTSTRAP_ADMIN_PUBKEY` used to
-  make the relay fail to *boot* after a cutover, because seeding the first admin is an identity
-  write on its startup path. The relay now logs the refusal and starts, and `cadre-api` performs
-  the same seed from the same variable when it holds the generation. Leave the variable set on
-  both; whichever service may write does it, and only while the users table is empty.
-- **A verifying deployment no longer loses registration.** `cadre-api` sends its own mail; set
-  `EMAIL_TRANSPORT` (and `SMTP_URL` / `EMAIL_FROM` for `smtp`) and `WEB_BASE_URL` for it as well
-  as for the relay — they are the same unprefixed variables, so one `.env` covers both.
-
-Two orderings that hurt:
-
-- **Bumping before granting** gives you a writer that is authorised and permitted to do
-  nothing, while the relay correctly refuses every identity write because it is no longer
-  the holder. Nobody can write the account tables.
-- **Deploying `cadre-api` before granting the relay its read** takes the relay's identity
-  writes down immediately, long before any cutover. `to_regclass('api.writer_generation')`
-  *raises* `42501` rather than answering NULL when the schema exists and the caller has no
-  `USAGE` on it (measured on PostgreSQL 17.10), so the relay's assertion fails closed from
-  the moment `cadre-api` first creates its schema.
-
-  **Step 2 above is exactly this move, and the ordering does not make it free.** Booting
-  `cadre-api` first is forced — the role scripts cannot run without the schema — so between
-  step 2 and step 4 the `api` schema exists and the relay may hold no `USAGE` on it. Whether
-  that window is an outage depends on the relay already running:
-
-  - a relay from **before** the assertion shipped does not read the row at all, and notices
-    nothing. This is the ordinary first cutover;
-  - a relay that **already asserts** starts failing every identity write the moment step 2
-    completes, and keeps failing until step 4 grants it `USAGE`.
-
-  So on any deployment already running an asserting relay, treat steps 2–4 as one maintenance
-  window rather than three changes, and apply the writer file immediately after `cadre-api`'s
-  first boot. **Not exercised in the rehearsal** — the relay there was started after the
-  grants, so this window was never opened. What *was* observed is the benign half: a relay
-  pointed at a database with no `api` schema logs `no writer_generation table in this
-  database, so the assertion is a no-op` and writes normally.
-
-### What the rehearsal found
-
-The sequence above was executed on 2026-08-15 against a `TEMPLATE` clone of a live
-development database — real rows (2 users, 3 refresh tokens, 1 machine, 1 workspace), the
-relay's actual 20 applied Prisma migrations, and `cadre-api` connected as a **non-superuser**
-`cadre_api_svc` holding only `cadre_api_reader` + `cadre_api_writer`. Everything above that
-is stated as measured was measured there. What it proved, and what it did not:
-
-**Proved.**
-
-- **Argon2 compatibility on a real hash.** `POST /auth/login` on `cadre-api` authenticated
-  `dev@cadre.local` against an `$argon2id$v=19$m=19456...` hash written months earlier by
-  `@node-rs/argon2`, and returned `200` with a token. A wrong password returned `401`. This
-  is the claim that had only ever been checked against Go-written fixtures.
-- **The grants are sufficient.** Under that role, with no superuser anywhere: register,
-  login, refresh, device enrolment, device revocation, `GET /auth/verify`, recovery
-  provision, recovery wrap (including the `ON CONFLICT DO UPDATE` re-send) and the two-share
-  quorum replacement all succeeded. **No 42501 on any route.**
-- **The grants are not excessive.** Ten forbidden writes were refused with `permission denied`:
-  `User.passwordHash`, `User.isAdmin`, `User.email`, `DELETE FROM User`, `Device.publicKey`,
-  `RefreshToken.expiresAt`, `INSERT INTO DeviceAuthRequest`, `DeviceAuthRequest.userId`,
-  `Machine.name`, `Workspace.name`.
-- **The relay boots while fenced.** Restarted after the bump *with*
-  `CADRE_BOOTSTRAP_ADMIN_PUBKEY` set — the case that used to make it fail to start — it
-  logged one `warn` naming the `stale` verdict and served `/health: ok`. Identity writes
-  answered `503 writer_generation_fenced` with a diagnostic naming both generations.
-- **Data equivalence on values a fixture lacked.** A `User` row whose `passwordHash` is the
-  literal string `h` (not an argon2 hash at all) produced `401` from both implementations
-  rather than a 500 or a panic. `RefreshToken.deviceId` is NULL on every pre-existing row and
-  both services handled it.
-
-**Found, and fixed above.** The ordering (steps 1–4 could not be performed as written — both
-role scripts fail with `ERROR: schema "api" does not exist` before `cadre-api` has booted);
-the missing token-verification step; the missing second half of the rollback; and the absence
-of any documented bump command.
-
-**Found, and not fixed — these are judgement calls.**
-
-- **`cadre-api`'s runtime credential can bump itself.** `cadre_api_writer` holds table-level
-  `UPDATE` on `writer_generation`, so `cadre_api_svc` can execute
-  `UPDATE ... SET generation = 99` — verified. The relay's grant is deliberately narrowed to
-  `updated_at` precisely so it *cannot*, and the writer script calls that "a real second layer
-  rather than a formality". The asymmetry is intentional (`Store.Bump` lives in `cadre-api`),
-  but since nothing in the deployment calls `Bump`, the service holds a privilege it never
-  exercises. Narrowing it to `updated_at` as well, and leaving the bump to the operator's
-  psql session, would close the gap at the cost of `Store.Bump`.
-- **`cadre-api-reader-role.sql` hard-codes the schema name `api`** in six places, where the
-  writer script parameterises it through `SET LOCAL cadre.api_schema`. "Re-run it after
-  changing `CADRE_API_DB_SCHEMA`" above cannot work as written for any other schema name.
-- **The 501 body names the relay as the holder even when it is not.** A `cadre-api` whose
-  claim is *stale* rather than *ahead* still answers "the relay holds the writer generation
-  for this table group". The single body is deliberate — it is what makes a refused write
-  indistinguishable from an unserved route, which
-  `TestARefusedWriteIsIndistinguishableFromAnUnservedRoute` pins — but the wording could be
-  neutral without weakening that. It also says "reads the recovery tables" on `/auth/login`.
-- **`cadre-api-writer-role.sql`'s footer contradicts its own grants** on `EmailVerification`
-  (corrected in that file).
-
-**Not covered, and a production cutover would still meet it.**
-
-- **No concurrency.** The bump was taken against an idle database, so `FOR UPDATE` never
-  actually waited and the 55P03 `lock_timeout` path never fired. The drain is the part of
-  step 8 that a production cutover exercises and this did not.
-- **The relay's narrowed grant was never tested.** The dev relay connects as the superuser
-  `cadre`, so `SET LOCAL cadre.relay_role = 'cadre'` granted the generation-row privileges to
-  a role that bypasses every check anyway. That a relay holding only
-  `UPDATE (updated_at)` can take its `FOR SHARE` lock — and cannot bump itself — remains
-  checked only by the Go tests.
-- **Org recovery** (`Workspace` + `OrgRecoveryShare`) needs an admin principal and was not
-  exercised; those two grants are unproven against real data.
-- **`REQUIRE_EMAIL_VERIFICATION` and SMTP** were not exercised; the run used the default
-  console transport with verification off.
-- **Scale.** 2 users and 3 refresh tokens. Nothing here says anything about a bump against a
-  `User` table large enough for the lock wait to matter.
-
-### Verifying the schema `cadre-api` was written against
-
-§10.1 puts a "verify equivalence against the actual database" step between the read-only
-deploy and the writer transfer, and this is how it is discharged.
-
-Every Postgres-backed Go test builds its database by running `packages/api/migrations/`
-itself — `dbtest.Create*Tables` is a call to goose, not to hand-written DDL. So the suite
-already runs against the schema this repository ships, and the question left is narrower:
-does that schema still match the one Prisma's 23 migrations produced?
-
-That is one test, and it needs no Node, no Prisma and no relay checkout — only a Postgres
-this user may `CREATE DATABASE` on:
-
-```sh
-cd packages/api
-DATABASE_URL='postgresql://cadre:<pw>@127.0.0.1:15433/cadre' \
-  go test -count=1 -run Baseline ./internal/dbtest/
-```
-
-It applies `migrations/testdata/prisma-reference.sql` — a frozen `pg_dump` of the Prisma
-schema, taken at migration `20260815210000_registry_share_by_user` — to one throwaway
-database and the goose migrations to another, then compares what Postgres says it ended up
-with: tables, columns (including the `timestamp(3)` precision), nullability, defaults,
-indexes, constraints and extensions. Three tables are absent by design and carry a written
-reason in the allow-list beside the test; **any** other difference fails. The same run
-exercises the migration's `Down`.
-
-Until this landed the equivalent check was two of them, behind `CADRE_API_REAL_SCHEMA`:
-one diffing 18 transcribed `CREATE TABLE` fixtures against a live `prisma migrate deploy`,
-and one re-running every database-backed suite against Prisma's output. Both are gone with
-the fixtures they existed to police, and the environment variable with them.
-
-**Run it before step 5.** Nothing is pointed at the database `DATABASE_URL` names: as
-always, that connection is used only to `CREATE DATABASE`, and every database created
-carries the `cadre_api_test_` prefix.
-
-### What step 5 still costs
-
-The `identity` table group flips atomically, and after the bump the relay refuses **every**
-write to `User`, `Device`, `RefreshToken`, `UserRecoveryWrap`, `RecoveryShare` and
-`OrgRecoveryShare`. So the question is not whether `cadre-api` serves *a* route, it is
-whether it serves every one of them.
-
-It now serves registration, login, refresh, logout, device enrolment and revocation, the
-device-authorization poll, and the six recovery writes. **A deployment that neither requires
-email verification nor boots the relay with a bootstrap admin key loses nothing at the
-bump.** Two things still stop everyone else, and neither is a privilege problem — no grant
-fixes either:
-
-- **`REQUIRE_EMAIL_VERIFICATION=true`.** `GET /auth/verify` stamps `User.emailVerifiedAt`
-  and registration has to write an `EmailVerification` row and send mail. `cadre-api` has no
-  mail transport, and giving it one is a larger decision than moving a route, so it answers
-  501 for `/auth/register` in a verifying deployment rather than creating accounts whose
-  addresses were never confirmed. Such a deployment must not perform step 5.
-- **`RELAY_BOOTSTRAP_ADMIN_PUBLIC_KEY`.** `bootstrapAdmin` is an identity write on the
-  relay's *boot path* rather than a route, so after a bump the relay fails to start rather
-  than failing a request — and the fix is therefore a change to the relay, not a route for
-  `cadre-api` to add. Unset the variable before step 5.
-
-`POST /auth/device/poll` was the third item on this list and is the one worth remembering,
-because it was the flip-breaker an ordinary deployment actually hit. `/auth/device/start`
-and `/auth/device/approve` write only `DeviceAuthRequest`, which is not in the group and does
-not flip, so the bump left a CLI login reaching "approved" in the browser and never returning
-in the terminal. It is served now.
-
-That leaves one table both services write after the bump: `DeviceAuthRequest`. Two writers on
-one table is what the generation exists to prevent, and it is tolerable here only because the
-writes are disjoint and the grants enforce it — the relay inserts requests and approves or
-denies them; `cadre-api` holds `UPDATE ("status")` and nothing else, so it can move an
-approved request to `consumed` and can neither mint, approve, extend nor delete one.
+`/`, `/login`, `/register`, `/verify` and the `cadre login` device page at `/device` are
+the `web` container: `web.Dockerfile` builds `@cadre/web` with vite and serves the result
+from a `caddy:2-alpine` with a `try_files` fallthrough, because the bundle is a
+client-side router and none of those paths is a file.
+
+**It is its own container because nothing else can serve it.** The Node relay served these
+pages from its own process through `@fastify/static`; neither Go binary serves static
+files, deliberately, and the alternative to a container is teaching one of them to -- which
+is a route surface and a path-traversal question added to a service whose job is neither.
+
+**Do not drop it from the stack.** `packages/web/src/api.ts` is the only caller of
+`POST /auth/device/approve` anywhere in the repository, so without it `cadre login` can
+start a device flow that nobody can approve. It is also the only sign-in and
+email-verification UI. An API-only deployment is still legitimate -- omit the service and
+those five paths 404, everything else works -- but it is a deployment where humans cannot
+sign in from a browser.
 
 ## Health
 
 `GET /health` is unauthenticated — a container healthcheck has no token to present — and
-answers with status only:
+answers with status only. **Both services serve it, with different bodies**, which is why
+caddy routes it to neither:
 
 ```json
-{"status":"ok","checks":{"postgres":"up","redis":"disabled"}}
+// cadre-api
+{"status":"ok","checks":{"postgres":"up","orgbus":"up"}}
+
+// cadre-relay
+{"status":"ok","checks":{"postgres":"up","redis":"up","outbox":"ok","visibility":"ok",
+                         "orgbus":"up","archivegc":"enabled","shares":"ok"}}
 ```
 
 `status` is `ok` when every configured dependency answered and `degraded` when one did
@@ -770,68 +414,79 @@ Nothing else is in the body: no versions, no hostnames, no error text. A driver 
 quotes the connection string it failed to dial, so including it would publish
 `DATABASE_URL`'s password to anyone who can reach the port.
 
+Two checks are worth knowing before they alarm someone. `archivegc: "disabled"` makes the
+relay `degraded` **on purpose**: with the sweep off, `Workspace.archiveRetentionDays` is
+not enforced anywhere and unconfirmed chunk slots accumulate forever, and nothing else in
+the deployment would say so. `orgbus: "disabled"` is the same shape on either service -- the
+routes serve and the mutations commit, but a removed workspace member keeps their role on
+a daemon until it reconnects.
+
 **The HTTP status is liveness, not readiness.** It stays `200` while the process can
-reply at all, even with Postgres down. Prisma and ioredis reconnect on their own, so a
-database failover is a blip the relay rides out; a supervisor that killed it instead
+reply at all, even with Postgres down. pgx and go-redis reconnect on their own, so a
+database failover is a blip the services ride out; a supervisor that killed one instead
 would drop every live uplink, attached viewer and signalling exchange for a fault a
 restart cannot fix. Alert on `status: "degraded"` in the body, and let the status code
 answer only "does this process need replacing?". Each probe is bounded at one second, so
 a hung dependency cannot stall the reply past the healthcheck's own timeout.
 
-The route is exempt from the relay's 100/minute rate limit — a `429` would tell a
-supervisor that a healthy process was dead — so the probes behind it are cached for one
-second and share a single in-flight round trip. An anonymous flood therefore costs one
-`SELECT 1` and one `PING` per second, not one per request. Health requests are logged at
-`warn`, so a 10s probe interval does not bury the request log below.
+The route is exempt from the 100/minute rate limit — a `429` would tell a supervisor that
+a healthy process was dead — so the probes behind it are cached and share a single
+in-flight round trip. An anonymous flood therefore costs one `SELECT 1` and one `PING` per
+cache window, not one per request.
 
-Compose gives `relay`, `postgres` and `redis` healthchecks and makes `relay` wait on
-`condition: service_healthy`, so it no longer races Postgres on boot and no longer
-depends on `restart: unless-stopped` to converge. Two details in those checks are
-load-bearing: `pg_isready` is pointed at `-h 127.0.0.1` because the Postgres image's
-first-boot initdb server listens on the unix socket only, and would otherwise report
-ready while TCP is still refused; and the Redis check greps for `PONG` because
-`redis-cli ping` exits `0` even when the server answers with an error such as `NOAUTH`.
+Compose gives every service a healthcheck and makes each wait on
+`condition: service_healthy`, so nothing races Postgres on boot and nothing depends on
+`restart: unless-stopped` to converge. Four details in those checks are load-bearing:
+
+- `pg_isready` is pointed at `-h 127.0.0.1` because the Postgres image's first-boot
+  initdb server listens on the unix socket only, and would otherwise report ready while
+  TCP is still refused.
+- The Redis check greps for `PONG` because `redis-cli ping` exits `0` even when the server
+  answers with an error such as `NOAUTH`.
+- The two Go checks pass `wget --proxy=off`. Docker Desktop injects `HTTP_PROXY` into
+  every container when the host has a system proxy, busybox `wget` honours it and ignores
+  its own `NO_PROXY`, and the check then goes out to the host's proxy and comes back
+  `502` against a perfectly healthy service. Measured here, not guessed.
+- Neither Go check asserts the *body*. `/health` answers `200` with `degraded` in several
+  supported configurations, so a check demanding `"status":"ok"` would report a correctly
+  configured deployment as permanently unhealthy and teach an operator to ignore the
+  column.
 
 ## Logs
 
-The relay logs one JSON record per line to **stdout**. It keeps no log files of its own -
-the daemon does that (`cadre daemon logs --follow`), but the relay runs under a supervisor
-that already captures stdout, so a second copy on the container filesystem would only be a
+Both services log to **stderr** and keep no log files of their own. The container runtime
+already captures the stream, so a second copy on the container filesystem would only be a
 disk-fill risk:
 
 ```
-docker compose logs -f relay
-# --no-log-prefix, or the "relay  | " prefix makes every line invalid JSON
-docker compose logs --no-log-prefix relay | jq 'select(.reqId=="<id from the user>")'
+docker compose logs -f cadre-api cadre-relay
 ```
 
-Two records per request, `incoming request` and `request completed`:
+The first line each writes is the whole of its resolved configuration -- every switch,
+every default it took, and every degraded mode it is in, with no secret on it. It is the
+most useful line in the file and is worth reading on every deploy:
 
-```json
-{"level":30,"time":1786632205582,"reqId":"9c5f006a-9378-4634-880a-3dfd62d8f653","req":{"method":"GET","url":"/auth/verify?token=[redacted]","host":"relay.example","remoteAddress":"10.0.0.7"},"msg":"incoming request"}
-{"level":30,"time":1786632205587,"reqId":"9c5f006a-9378-4634-880a-3dfd62d8f653","res":{"statusCode":400},"responseTime":3.5,"msg":"request completed"}
+```
+cadre-api listening on :8788 (iss="cadre-api" aud="cadre-relay"/"cadre-relay-uplink"
+  kid="XXg1..." ttl=5m0s refresh-ttl=720h0m0s schema="api" migration=4 register=served
+  bootstrap-admin=seeded (user cmsv...) rate-limit=100/1m0s auth-rate-limit=10/1m0s
+  trust-proxy=1-hop org-bus=redis prefix="cadre" archive=configured)
 ```
 
-- **`RELAY_LOG_LEVEL`** sets the level: `fatal`, `error`, `warn`, `info` (default),
-  `debug`, `trace`, or `silent`. An unrecognised value is reported at startup and `info`
-  is used. Request lines are `info`; drop to `warn` to keep only problems.
-- **Request id.** Every reply carries an `x-request-id` header holding the same value as
-  the `reqId` field on that request's records, so a bug report can quote one string that
-  finds the request. An inbound `x-request-id` is reused when it is a short opaque token
-  (`[A-Za-z0-9_.:-]{8,64}`), which lets a client correlate its own logs with the relay's;
-  anything else is replaced with a fresh uuid rather than trusted into a log line.
-- **Secrets are never logged.** Bodies and headers are not serialised at all, query
-  parameter values are redacted unless explicitly allowlisted (`/auth/verify?token=...`
-  is the reason), and pino `redact` paths censor password/token/auth-key/ciphertext field
-  names as a second fence. `packages/relay/src/logging.test.ts` drives real requests
-  carrying a password, an access and refresh token, an auth key, a verification token and
-  two kinds of E2E ciphertext, then fails if any of them appears anywhere in the output.
-  Add a secret-bearing field or query parameter to `packages/relay/src/logging.ts` when
-  you add one to the API.
-- **The one thing redaction cannot cover** is free text an exception has already built:
-  `err.message` and `err.stack` are logged verbatim, so relay code must never interpolate
-  a credential or a ciphertext into an `Error` message. Structured error properties are
-  redacted like any other field.
+**Per-request logging is gone, and that is a regression rather than a simplification.**
+The TypeScript relay emitted two pino records per request with an `x-request-id` a bug
+report could quote, 75 redact paths, and a query-parameter allowlist that existed because
+`GET /auth/verify?token=...` is a URL the service *emails*. The Go services have no
+successor for any of it: there is no request log, no request id header, and correspondingly
+nothing to redact. Restoring it is tracked as follow-up work; until then, correlating a
+user's report with a server-side event means reading Postgres.
+
+What has survived is the property the redaction existed to protect, by a blunter route:
+**nothing logs a request at all**, so no credential can reach the log through one. The
+remaining hazard is free text an error has already built -- an error message must never
+interpolate a credential, a DSN or a ciphertext. `internal/db.redactError` is the pattern:
+it strips the DSN from every driver error on the startup path, because pgx quotes the
+connection string it failed to dial.
 
 ## Backup and restore
 
@@ -843,8 +498,9 @@ Two volumes hold everything a relay cannot regenerate:
 | `miniodata` | archive chunk ciphertext | archived transcripts are gone; the rest of the deployment is fine |
 | `caddydata` | ACME account key + issued certificates | re-issuance, against a limit of 5 certificates per name per week |
 
-Redis has no volume on purpose: presence, socket.io room state and rate-limit counters are
-derived, and the relay degrades to single-node in-memory presence without it.
+Redis has no volume on purpose: presence, room fan-out, the org projection bus and
+rate-limit counters are all derived, and the relay degrades to single-node in-memory
+presence without it.
 
 ### Taking a backup
 
@@ -872,7 +528,7 @@ Two limits of that argument, both stated in the script and worth knowing here:
 
 - Ordering fixes the create race, not the delete race. An object deleted between the two
   snapshots leaves a row in the dump with no ciphertext behind it. Only the two GC sweeps
-  in `packages/relay/src/archive/gc.ts` delete objects - unconfirmed chunks, and archives
+  in `packages/api/internal/relay/archive_gc.go` delete objects - unconfirmed chunks, and archives
   past their retention window - and there is no archive-delete route, so in this stack
   that window can only lose things already destined for deletion. **Do not add a bucket
   lifecycle rule to this bucket**; that would put deletions outside the argument.
@@ -894,8 +550,8 @@ nothing else. A copy on the machine that is on fire is not a backup. Point
 plain files, so `restic`, `rclone` or `aws s3 sync` from cron all work. Suggested cadence:
 hourly retained for a day, daily retained for a fortnight.
 
-**`.env` is not in the backup.** It holds `POSTGRES_PASSWORD`, `RELAY_JWT_SECRET` and the
-S3 credentials, and copying it into every backup would replicate all of them into whatever
+**`.env` is not in the backup.** It holds `POSTGRES_PASSWORD`, `CADRE_API_SIGNING_KEY` and
+the S3 credentials, and copying it into every backup would replicate all of them into whatever
 off-host store you sync to. Its sha256 goes into the manifest instead and `restore.sh`
 warns on a mismatch. Keep `.env` in a password manager or a secrets store.
 
@@ -915,8 +571,8 @@ recoverable outage into an unrecoverable one.
 
 Two things it cannot check for you:
 
-- **Version skew.** The relay image must be no older than the dump - the container runs
-  `prisma migrate deploy` on boot, so an older database under a newer image migrates
+- **Version skew.** The `cadre-api` image must be no older than the dump - it applies its
+  embedded goose migrations on boot, so an older database under a newer image migrates
   itself forward, while the reverse leaves rows the code has never heard of. Postgres has
   the same asymmetry, and `restore.sh` warns when the manifest's server version differs
   from the one it is restoring into. MinIO's on-disk format is likewise only guaranteed
@@ -927,6 +583,12 @@ Two things it cannot check for you:
   recovery - it is idempotent, and the drill below exercised exactly that.
 
 ### The drill: what was actually exercised
+
+*Run on 2026-08-14, against the TypeScript relay image this stack no longer builds. The
+backup and restore scripts do not know what serves the database, so what was exercised --
+`pg_dump`/`pg_restore`, the MinIO tar, the ordering argument, and reading an archive back
+through a real unwrap -- carries over unchanged. It has not been re-run against the Go
+images.*
 
 Run on Docker 29.5.2 against a throwaway `cadre-drill` compose project using the
 production `relay.Dockerfile` image. Seeded a registered user, a device, a provisioned
@@ -999,7 +661,7 @@ outside this deployment. Three consequences, in descending order of how badly th
    Postgres-only backup still restores every non-archive thing (users, devices,
    workspaces, machines, shares), it just restores archives you cannot open.
 2. **The secrets that open the wraps are not yours to back up.** A wrap is sealed to one of
-   three recipients (`packages/relay/src/archive/routes.ts`, `unwrapSessionKey` in
+   three recipients (`packages/api/internal/relay/archive_routes.go`, `unwrapSessionKey` in
    `packages/client/src/crypto/archive-reader.ts`):
    - `owner` → the user's USK. The relay keeps it only re-wrapped, to a device
      (`UserRecoveryWrap`) and to the printed recovery code (`User.recoveryCodeWrap`), so it
@@ -1029,8 +691,8 @@ scripts could.
 ### What a restore does not recover
 
 - **Anything written since the backup.** RPO is the backup interval, full stop.
-- **Redis.** No volume, not restored: presence, socket.io room state and rate-limit
-  counters start empty. Users show offline until their clients reconnect.
+- **Redis.** No volume, not restored: presence, room state, the org projection bus and
+  rate-limit counters start empty. Users show offline until their clients reconnect.
 - **Live state.** Sessions, WebRTC data channels and device-flow codes in progress are
   gone; clients re-establish.
 - **Chunks uploaded but not confirmed** when the dump was taken, and any object uploaded
@@ -1047,61 +709,66 @@ scripts could.
 
 ## Development
 
-### Dev stack: source-mounted, self-reloading relay
-
-`docker-compose.dev.yml` overrides the relay with a dev image that carries only
-dependencies. Source is bind-mounted read-only and watched, so editing code
-reloads the relay without a rebuild:
+### Dev stack
 
 ```
 cd deploy
 docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml up -d
-docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml logs -f relay
+docker compose --env-file .env -f docker-compose.yml -f docker-compose.dev.yml logs -f cadre-api cadre-relay
 ```
 
-- Edits under `packages/{relay,protocol,crypto}/src` restart the relay on their own.
-  `packages/relay/tsconfig.dev.json` maps the two workspace deps to their `src`, so
-  one watcher covers the whole closure and neither needs a `dist` build.
-- **Rebuild (`--build`) only when `pnpm-lock.yaml`, a `package.json`, or
-  `prisma/schema.prisma` changes.** The image copies no source, so code edits can
-  never invalidate a layer.
-- `node_modules` are image-owned and deliberately never shadowed by a mount, which
-  keeps the Linux native builds (`@node-rs/argon2`, prisma engines) intact on a
-  Windows host.
-- Watching uses polling (`CHOKIDAR_USEPOLLING`) because inotify events do not
-  cross a Windows bind mount.
+**There is no source-mounted watching container any more, and its absence is the point
+rather than a gap.** The old override bind-mounted `packages/relay/src` into a nodemon
+container so an edit restarted the relay. A Go service is a compiled binary, so the
+equivalent is `docker compose up -d --build cadre-api cadre-relay` -- about the same wall
+clock as the tsc rebuild was, with none of the `CHOKIDAR_USEPOLLING` machinery a Windows
+bind mount needed.
+
+- **Faster still for a tight loop: skip Docker.** Run the binaries on the host against
+  this stack's Postgres (`127.0.0.1:15433`) and Redis. `go run ./cmd/cadre-api` needs
+  `DATABASE_URL`, `CADRE_API_DB_SCHEMA`, `CADRE_API_ISSUER` and `CADRE_API_SIGNING_KEY`;
+  `go run ./cmd/cadre-relay` needs the same DSN plus `CADRE_API_JWKS_FILE`, which
+  `curl -s localhost:8788/.well-known/jwks.json > jwks.json` produces.
 - The project is pinned to `name: cadre-dev`. Without it the project name defaults
   to the directory name (`deploy`) and collides with any other stack living in a
   `deploy/` directory — compose will recreate that stack's containers as its own.
-- The browser UI is not built in dev, so the relay runs API-only (it logs
-  `no web bundle at ...`) and `/`, `/login` etc. return 404 while the REST + socket
-  API work normally. Use the desktop app against this relay.
-- **The dev override puts the plaintext port back**, on `127.0.0.1:8787` - the loopback
-  interface specifically, since a bare `8787:8787` would publish an in-development relay
-  to whatever network the laptop is on. TLS in front of a process that restarts on every
-  keystroke is only ceremony, so `caddy` is behind a `proxy` profile here and does not
-  start unless you ask for it (the "Testing TLS without a domain" recipe above is how).
-  `TRUST_PROXY` is `false` in dev to match: with the port published, anything that can
-  reach it could otherwise set its own `X-Forwarded-For`.
+- **The dev override puts the plaintext ports back**, on `127.0.0.1:8788` and
+  `127.0.0.1:8790` - the loopback interface specifically, since a bare `8788:8788` would
+  publish an in-development service to whatever network the laptop is on. `caddy` is
+  behind a `proxy` profile and does not start unless you ask for it, and `TRUST_PROXY` is
+  `false` in dev to match: with the ports published, anything that can reach them could
+  otherwise set its own `X-Forwarded-For`.
+- **The browser pages need the `proxy` profile.** They are same-origin fetch against the
+  two services, so reaching them on their own port would put the API on a different origin
+  and every request would be a CORS failure. The `web` service is therefore in the same
+  profile as caddy. Use the desktop app against the loopback ports instead.
 
 ### Migrations
 
-Create/evolve the Prisma migration against the compose Postgres:
+Goose, embedded in `cadre-api`. Add a file to `packages/api/migrations/`, named
+`NNNNN_description.sql` with `-- +goose Up` and `-- +goose Down` sections, and commit it;
+`cadre-api` applies everything outstanding before it listens.
 
-```
+```sh
+# Never author or test against `cadre` -- that is the live dev database, and it holds
+# your account, workspace and machine auth keys. Make a throwaway one:
 docker compose up -d postgres
-# Author migrations against a DISPOSABLE database, never `cadre`. `migrate dev` diffs the
-# schema and can offer to reset, and `cadre` is the database the dev relay is using — a
-# reset there costs your account, workspace and machine auth keys. Route through the
-# `prisma` script rather than `exec prisma`: it refuses destructive subcommands against a
-# database whose name does not mark it disposable. (`migrate deploy` is forward-only and
-# is not gated, so the boot path is unaffected.)
-DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre_test \
-  pnpm --filter cadre-relay prisma migrate dev --name <name>
+docker exec -it deploy-postgres-1 psql -U cadre -d postgres -c 'CREATE DATABASE cadre_scratch'
+DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre_scratch \
+  CADRE_API_DB_SCHEMA=api CADRE_API_ISSUER=dev \
+  CADRE_API_SIGNING_KEY="$(openssl rand -base64 32)" \
+  go run ./cmd/cadre-api      # from packages/api; applies and then serves
 ```
 
-Commit the generated `packages/relay/prisma/migrations/`. The relay applies
-migrations on start (`prisma migrate deploy`).
+Two rules the migration set enforces on itself, both with a test behind them:
+
+- **Do not edit a migration that has been applied.** Add a new one. Rewriting history here
+  makes `goose status` report a version whose contents it no longer describes.
+- **Qualify identifiers as `public."Name"` when you mean `public`.** The migrating
+  connection's `search_path` is the single schema `cadre-api` owns, so an unqualified
+  `CREATE` lands there. `internal/db.TestUnqualifiedMigrationsCreateNothingInPublic` fences
+  the first two migrations against leaking, and `internal/dbtest/baseline_test.go` diffs
+  the whole `public` schema against a committed reference dump.
 
 ## TURN/STUN
 
@@ -1168,10 +835,11 @@ at that role. The defaults and the bounds follow from that, and the ones marked
 - **Revocable** with `cadre invite revoke <keyId>`, which stops any further enrolment at once,
   including with a key already handed out. `cadre invite list` shows each key's state
   (live / spent / expired / revoked), who minted it, when, and when it expires.
-- **Stored hashed.** The relay keeps only SHA-256 of the key, the minting CLI writes it to no
-  file, and the request logger's redaction fence covers the `authKey` field
-  (`packages/relay/src/logging.ts`, whose test mints a key, enrols with it and then fails if the
-  raw key appears anywhere in the log). A key lost in transit is re-minted, not recovered.
+- **Stored hashed.** The service keeps only SHA-256 of the key and the minting CLI writes it
+  to no file. The redaction fence that covered the `authKey` field in the request log went
+  with the TypeScript relay, along with the request log itself; nothing on the Go side logs
+  a request body, so there is no line for the key to appear on. A key lost in transit is
+  re-minted, not recovered.
 
 Use `--uses`/`--ttl` in *both* directions: a long-lived fleet key is a legitimate thing to
 want, and it is also the thing worth revoking first if a laptop is lost.
