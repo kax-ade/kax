@@ -22,9 +22,29 @@ pnpm typecheck    # tsc --noEmit, and go vet ./... for packages/api
 ```
 
 The Go suites skip the database-backed cases when `DATABASE_URL` is unset, so
-`pnpm test` passes on a machine with no Postgres. Set it — to a **disposable**
-database, never a live one — to run them, and pass `-p 1`: parallel packages
-exhaust Windows' ephemeral ports and fail with a misleading `connectex` error.
+`pnpm test` passes on a machine with no Postgres. To run them:
+
+```sh
+cd packages/api
+# The password lives in deploy/.env, and that is its only home: nothing on the Go
+# side reads a .env file, so this is an environment variable you export rather than
+# a file you create. A `packages/api/.env` would be a file that looks configured
+# and is never read.
+export DATABASE_URL="postgresql://cadre:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
+go test -p 1 -count=1 ./...
+```
+
+Two rules, both learned the hard way:
+
+- **Point it at a throwaway database, never `cadre`.** That is the live dev
+  environment and it holds your account, workspace and machine auth keys. The
+  suites do not use the database you name for anything but `CREATE DATABASE`
+  — each one makes and drops its own `cadre_api_test_*` — which is why the
+  DSN above ends in `postgres`.
+- **Pass `-p 1`.** Parallel packages exhaust Windows' ephemeral ports and the
+  suite fails with a misleading `connectex: Only one usage of each socket address`
+  that looks like Postgres refusing connections. If it happens anyway, the ports
+  are still in `TIME_WAIT` from the last run; wait a couple of minutes.
 
 `pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
 starts every suite at once and each spawns a Vitest worker thread per
