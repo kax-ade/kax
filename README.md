@@ -49,7 +49,7 @@ See [DESIGN.md](./DESIGN.md) for the full architecture, prior-art analysis, tran
 
 Three languages, each with a clear job:
 
-- **Rust for the machine side** — the daemon (`crates/`) and, later, the CLI. The Tauri 2 shell is Rust too, in `packages/client/src-tauri`, outside that workspace.
+- **Rust for the machine side** — the daemon (`crates/`), with the CLI port underway on a branch. The Tauri 2 shell is Rust too, in `packages/client/src-tauri`, outside that workspace.
 - **Go for the server side** — the two service binaries in `packages/api`, on Postgres and Redis, with goose for migrations.
 - **TypeScript for the front end** — React in the Tauri webview and the browser sign-in surface.
 
@@ -114,7 +114,8 @@ is a standalone crate outside it). Built and tested in CI — `cargo test --work
 | `cadre-crypto` | `packages/crypto`'s daemon half. |
 | `cadre-shell`, `cadre-fs`, `cadre-vcs`, `cadre-archive`, `cadre-daemon-support` | The corresponding subsystems in `packages/daemon`. |
 
-There is no `cadre-cli` crate yet, so `packages/cli` remains the sole CLI implementation.
+No `cadre-cli` crate has landed on `main` yet, so `packages/cli` is the CLI that ships. Its
+Rust port is underway on a branch.
 
 ## Getting started
 
