@@ -857,6 +857,11 @@ mod tests {
     struct FakeSink {
         painted: Mutex<Vec<u8>>,
         raw: Mutex<Vec<bool>>,
+        /// Run once, from inside `set_raw(false)` — which is the **first** thing the cleanup does,
+        /// after the outcome has been chosen and before the subscriptions are dropped. It is the
+        /// only handle a test has on that window; see the test that uses it.
+        #[allow(clippy::type_complexity)]
+        on_leave_raw: Mutex<Option<Box<dyn FnOnce() + Send>>>,
     }
 
     impl FakeSink {
@@ -876,6 +881,11 @@ mod tests {
 
         fn set_raw(&self, raw: bool) {
             self.raw.lock().expect("raw").push(raw);
+            if !raw {
+                if let Some(step) = self.on_leave_raw.lock().expect("on_leave_raw").take() {
+                    step();
+                }
+            }
         }
     }
 
@@ -1456,6 +1466,59 @@ mod tests {
         exited(&client, "s-1", 0);
         run.await.expect("join");
         assert_eq!(closed.load(Ordering::SeqCst), 1);
+    }
+
+    /// **The window a settled outcome has to survive**, and the one an earlier draft of this file
+    /// got wrong by returning the outcome with `take()`.
+    ///
+    /// Cleanup is not instantaneous: between the outcome being chosen and the subscriptions being
+    /// dropped, the wrapper sends `turn.release` and `pty.detach` and leaves raw mode — and the
+    /// event handler is still registered for all of it. A `spawned` arriving there must find the
+    /// outcome still set and refuse to adopt, or this wrapper attaches a terminal it is in the
+    /// middle of tearing down and walks away holding that session's lease.
+    ///
+    /// The hook is `set_raw(false)`, which is the first cleanup step, so the event lands in the
+    /// window rather than near it. Without it the defect is invisible: every other assertion runs
+    /// after the unsubscribe, where nothing reaches the wrapper at all.
+    #[tokio::test]
+    async fn an_event_that_arrives_while_the_wrapper_is_tearing_down_adopts_nothing() {
+        let client = Arc::new(FakeTransport::default());
+        let (_tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let sink = Arc::new(FakeSink::default());
+        let late = Arc::clone(&client);
+        *sink.on_leave_raw.lock().expect("on_leave_raw") = Some(Box::new(move || {
+            spawned(&late, "s-late", ".");
+        }));
+        let run = tokio::spawn(run_wrapped(RunWrappedOptions {
+            client: Arc::clone(&client) as Arc<dyn SessionTransport>,
+            vendor: Vendor::Claude,
+            cwd: ".".to_string(),
+            terminal: WrapperTerminal {
+                cols: 80,
+                rows: 24,
+                sink: Arc::clone(&sink) as Arc<dyn TerminalSink>,
+                bytes: Box::new(QueueBytes { rx, closed: Arc::new(AtomicUsize::new(0)) }),
+            },
+            user_id: "u".to_string(),
+            name: "U".to_string(),
+            cli_args: Vec::new(),
+            model: None,
+            endpoint: None,
+            stderr: Arc::new(|_: &str| {}),
+        }));
+        wait_for(|| client.commands("session.spawn").len() == 1, "spawn").await;
+        client.emit(&error_event("s-1", "no adapter for vendor claude in mode pty", None));
+        let outcome = run.await.expect("join");
+
+        assert!(matches!(outcome, WrapperOutcome::Failed { .. }), "{outcome:?}");
+        assert!(
+            client.commands("pty.attach").is_empty(),
+            "a session offered during cleanup must not be adopted"
+        );
+        assert!(
+            client.commands("turn.acquire").is_empty(),
+            "and its keyboard must not be taken"
+        );
     }
 
     /// `run.test.ts`: "reports the daemon going away as its own outcome, with the lifetime rule in
