@@ -62,6 +62,40 @@ func (v *Verifier) RequireUser(next http.Handler) http.Handler {
 // RequireUserFrom is RequireUser over any TokenVerifier. The whole of the gate lives here so the
 // two services cannot drift apart on what a missing, malformed or machine credential answers.
 func RequireUserFrom(v TokenVerifier, next http.Handler) http.Handler {
+	return gate(v, true, next)
+}
+
+// RequireBearerFrom admits **either** kind of verified principal, and is `readBearerPrincipal`
+// (`app-helpers.ts:10-22`) rather than `readUserPrincipal`.
+//
+// # Why the relaxed gate exists at all, given §4.1's rule
+//
+// Six of the relay's machine routes are read by a *daemon* holding a machine token: it asks
+// `GET /machines/{id}/owner` for the key it boxes to, `GET /machines/{id}/shares` for who may talk
+// to it, `GET /machines/{id}/fence` for its own lease, `GET /machines/{id}/sessions`,
+// `GET /machines`, and `GET /ice-servers` for a TURN credential. Refusing a machine token on those
+// is not hardening, it is the daemon not working -- and the migration spec §2 measured what that
+// looks like: `forwarder.ts:409` treats a 401 from `/shares` as *"older relay: sharing simply stays
+// off"*, so every share and key grant silently stops publishing with nothing in any log.
+//
+// The rule §4.1 states is that a route must not have to *remember* to check the kind, and that is
+// preserved: this gate has a name that says what it admits, the kind is on the Principal every
+// handler already reads, and the routes that must refuse a machine -- `GET /machines/{id}/keys`,
+// both share writes, `POST /machines/{id}/key-grants` -- stand behind RequireUserFrom instead.
+// Nothing here weakens what that gate does; it is a second, wider door with a different sign, not
+// the same door left open.
+//
+// Everything else is identical: the same `Bearer ` parsing, the same 401 body for a missing or
+// invalid credential, and the same 503 for a floor that could not be read.
+func RequireBearerFrom(v TokenVerifier, next http.Handler) http.Handler {
+	return gate(v, false, next)
+}
+
+// gate is the whole of both middlewares: verify, then optionally refuse a machine.
+//
+// One function so the two cannot drift on the parts that are not about kind -- which is where the
+// consequential rules are. `usersOnly` is a bool rather than two copies for that reason.
+func gate(v TokenVerifier, usersOnly bool, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		token, ok := bearerToken(r)
 		if !ok {
@@ -82,7 +116,7 @@ func RequireUserFrom(v TokenVerifier, next http.Handler) http.Handler {
 			writeUnauthorized(w)
 			return
 		}
-		if !principal.IsUser() {
+		if usersOnly && !principal.IsUser() {
 			// Same body and same status as an invalid token, deliberately: telling a machine
 			// credential that it was understood but rejected by kind is information a
 			// legitimate uplink does not need and an attacker with a stolen uplink token does.
