@@ -43,11 +43,20 @@ entry point, and relay chrome absent rather than disabled when there is no accou
 rule is unchanged; only the door's label and destination move. `RelayControls`,
 `AccountMenu` and the rest stay absent with zero accounts.
 
-The `AppShell` login gate overlay (`AppShell.tsx:346`) also goes. It exists to cover the
-editor pane when a relay context has no account, which is a state the new flow cannot
-produce from the UI — you cannot select a relay you are not signed in to. The web build,
-which has no local daemon and so has nothing to show when signed out, opens the
-workspace dialog on boot instead of rendering a gate.
+The `AppShell` login gate overlay (`AppShell.tsx:346`) **stays**, and this paragraph used to
+say it went.
+
+The argument for deleting it was that a relay context with no usable account is unreachable
+from the new UI, because you cannot select a relay you are not signed in to. That is wrong,
+and an independent review caught it: an account can be *persisted and no longer valid*.
+Tokens expire, a device is revoked, an account is deleted on the relay, settings are restored
+onto a new machine. In each case the app boots straight into a relay context whose
+credentials do not work, and with no gate that is a blank editor and nothing to press.
+
+What changed instead is what the gate contains. It used to *be* the sign-in form; it is now
+`RelayAuthRequired` -- a sentence naming the state and a button that opens the same dialog
+the rail opens, pre-filled with the relay in question. One implementation of sign-in reached
+from two places, rather than two implementations.
 
 ## 4. `WorkspaceDialog`
 
@@ -366,3 +375,35 @@ claim that this renders.
   in plaintext `localStorage` under `cadre.settings` (`store/store.ts:366`) even in the
   packaged app. This change neither improves nor worsens that, and it should be its own
   issue.
+
+## 12. What implementation changed about this design
+
+Recorded here rather than silently edited above, because the reasons are the useful part.
+
+**The `AppShell` gate stays** (§3, rewritten). The claim that an auth-expired relay context
+was unreachable was simply false.
+
+**`maxnumber` is lower-case** (§7.2). Written as `maxNumber` here originally, from upstream's
+Go port, which has it wrong. `altcha-lib`'s own `Challenge` type is the authority and the
+official widget reads that spelling.
+
+**The relay probe refuses more than the design said.** It also rejects cleartext to anything
+but loopback *after* following redirects, and both credential routes send
+`redirect: "error"`. Vetting where `/version` landed constrains nothing about where
+`/auth/login` lands, and `fetch` re-sends a body on 307/308.
+
+**The account is persisted before the recovery code is acknowledged** (§5.3). The relay has
+already committed the provisioning by then, so a dismissed dialog would otherwise leave the
+server believing recovery exists while this device has nothing — a lockout caused by closing
+a window. `LoginPanel` got this right and the first implementation of the move lost it, which
+is a fair verdict on §5.3's claim that extracting the chain was sufficient mitigation: the
+step that went missing was in the component half, not the extracted half.
+
+**`useAltcha` carries more states than "solving, solved, failed"** — a challenge expires while
+the form is being filled in, and that is `stale`, with a retry.
+
+**Deliberately not done.** Proofs are not bound to a deployment identifier, so two relays
+sharing an `ALTCHA_HMAC_KEY` would each accept one submission of the same solution. The
+mitigation is not sharing keys, which `.env.example` requires; binding the issuer into the
+HMAC input would enforce it rather than ask for it, is invisible on the wire, and is worth
+doing separately.
