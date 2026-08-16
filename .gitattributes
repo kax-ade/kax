@@ -17,6 +17,16 @@
 # reads, and "the committed bytes are exactly the emitted bytes" is the guarantee.
 packages/protocol/schema/generated/*.json text eol=lf
 
+# The Rust bindings generated from those artifacts, for the same reason and with the same
+# test shape: `cadre-protocol/tests/generated_fresh.rs` byte-compares the committed file
+# against a fresh run of the generator, and the generator writes LF.
+#
+# This was invisible until the crates gained a CI job, because the file is usually *written*
+# by the generator on a developer's machine and so never round-trips through a checkout. On
+# a clean Windows clone with core.autocrlf=true it comes back CRLF, the byte comparison
+# fails, and the diff renders identical on screen.
+crates/cadre-protocol/src/generated.rs text eol=lf
+
 # Go sources, for the third time the same reason: gofmt's output is LF, so on a Windows
 # checkout with core.autocrlf=true every .go file reports as unformatted even when it was
 # written by gofmt itself. The compiler tolerates CRLF, so nothing fails today - this is
