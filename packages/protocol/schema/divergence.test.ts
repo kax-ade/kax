@@ -95,17 +95,27 @@ describe("measured artifact/zod divergences", () => {
    * code points. `TerminalId` is `z.string().min(1).max(128)`, so 100 astral characters are
    * 200 units and 100 points.
    *
-   * The lengths are computed rather than written down, so the case cannot quietly stop being
-   * a boundary case if the bound moves: it asserts the two counts straddle 128 first, then
-   * asserts the verdicts.
+   * The bound is read out of the artifact rather than written down, and the two counts are
+   * asserted to straddle it. Otherwise the case stops being a boundary case the moment
+   * `TerminalId`'s bound moves: at `max(150)` a 100-astral string still diverges, so the
+   * verdicts alone would stay green while the boundary this documents had shifted.
    */
   it("counts a string's length in two different units", () => {
+    const bound = (artifact.$defs["TerminalId"] as { maxLength?: number }).maxLength;
+    expect(bound).toBe(128);
+
     const astral = "\u{1F600}".repeat(100);
     expect(astral.length).toBe(200);
     expect([...astral].length).toBe(100);
+    // Straddling the bound is what makes the two engines disagree; without it the case
+    // would be measuring nothing but "a long string is long".
+    expect(astral.length).toBeGreaterThan(bound!);
+    expect([...astral].length).toBeLessThanOrEqual(bound!);
 
     expect(diverges("TerminalId", astral)).toEqual(DIVERGES);
-    // Under 128 in both units, so both accept: the bound itself still travels.
-    expect(diverges("TerminalId", "\u{1F600}".repeat(50))).toEqual(AGREES);
+    // Under the bound in both units, so both accept: the bound itself still travels.
+    const short = "\u{1F600}".repeat(50);
+    expect(short.length).toBeLessThanOrEqual(bound!);
+    expect(diverges("TerminalId", short)).toEqual(AGREES);
   });
 });

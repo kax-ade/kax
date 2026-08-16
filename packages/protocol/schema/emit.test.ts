@@ -27,6 +27,11 @@ describe("schema emission", () => {
    * reword that keeps the shape "N `$defs`" stays covered, and one that abandons the shape
    * simply stops being fenced rather than failing a test nobody can satisfy. Anything else
    * would make every edit to this document an exercise in appeasing a regex.
+   *
+   * Narrow is not the same as vacuous, and the difference is the `matched` floor. Comparing
+   * only the numbers a pattern happens to find means a document that stopped quoting the
+   * census at all — reworded, or with the paragraphs deleted — produces no mismatches and
+   * passes. Each rule therefore has to hit something.
    */
   it("README quotes the censuses it actually measures", async () => {
     const exported = Object.keys(await collectSchemas()).length;
@@ -39,10 +44,13 @@ describe("schema emission", () => {
 
     const wrong: string[] = [];
     const check = (pattern: RegExp, want: number) => {
+      let matched = 0;
       for (const match of prose.matchAll(pattern)) {
+        matched += 1;
         const got = Number(match[1]);
         if (got !== want) wrong.push(`"${match[0].trim()}" should say ${want}`);
       }
+      if (matched === 0) wrong.push(`nothing in README.md matches ${pattern}; it quoted ${want}`);
     };
     // The pre-hoist census is the export count, not the artifact's, so it is excluded from
     // the `$defs` rule and fenced separately rather than left out.
@@ -50,6 +58,7 @@ describe("schema emission", () => {
     check(/artifact has (\d+)/g, defs);
     check(/(\d+) `\$defs` emitted pre-hoist/g, exported);
     check(/(\d+) (?:exported zod schemas|zod parsers)/g, exported);
+    check(/(\d+) are the barrel's exported zod schemas/g, exported);
     check(/across all (\d+) schemas/g, exported);
 
     expect(wrong).toEqual([]);
