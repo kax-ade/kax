@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"testing"
 	"time"
@@ -73,6 +74,26 @@ func TestTheWireFormatMatchesAltchaV1(t *testing.T) {
 
 	if challenge.Algorithm != "SHA-256" {
 		t.Errorf("algorithm %q, want SHA-256", challenge.Algorithm)
+	}
+
+	// `maxnumber`, lower-case n. The reference implementation
+	// (altcha-org/altcha-lib, dist/cjs/v1/types.d.ts) spells the `Challenge` field that way,
+	// and the official widget reads that spelling; only `ChallengeOptions` accepts `maxNumber`
+	// as an alias, which is how the camel-case version gets mistaken for the wire name. A
+	// challenge carrying the wrong one is solvable only by a client that guesses the bound.
+	encoded, err := json.Marshal(challenge)
+	if err != nil {
+		t.Fatalf("marshalling the challenge: %v", err)
+	}
+	var onTheWire map[string]any
+	if err := json.Unmarshal(encoded, &onTheWire); err != nil {
+		t.Fatalf("unmarshalling the challenge: %v", err)
+	}
+	if _, ok := onTheWire["maxnumber"]; !ok {
+		t.Errorf("challenge fields %v, want a lower-case \"maxnumber\"", keysOf(onTheWire))
+	}
+	if _, ok := onTheWire["maxNumber"]; ok {
+		t.Errorf("challenge carries \"maxNumber\"; the v1 wire name is \"maxnumber\"")
 	}
 	// The salt carries its own expiry and always ends in the delimiter, which is upstream's
 	// guard against a second parameter being spliced onto the end of the first.
@@ -211,4 +232,13 @@ func TestNewChallengeRefusesAWeakKey(t *testing.T) {
 	if _, err := NewChallenge([]byte("short"), 1000, now, bytes.NewReader(bytes.Repeat([]byte{7}, 64))); err == nil {
 		t.Fatal("a five-byte hmac key was accepted")
 	}
+}
+
+func keysOf(m map[string]any) []string {
+	out := make([]string, 0, len(m))
+	for k := range m {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out
 }

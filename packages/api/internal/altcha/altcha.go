@@ -95,10 +95,18 @@ var (
 )
 
 // Challenge is the object handed to a client. The json tags are upstream's v1 field names.
+//
+// `maxnumber` is lower-case, and that is not a typo to be tidied up. The reference
+// implementation spells the *Challenge* field that way (altcha-org/altcha-lib,
+// dist/cjs/v1/types.d.ts) and the official widget reads that spelling; `maxNumber` appears
+// only as an accepted alias on *ChallengeOptions*, the server-side input struct, which is
+// how the camel-case version gets mistaken for the wire name -- upstream's own Go port has
+// it wrong. A challenge carrying `maxNumber` is solvable only by a client that already
+// knows the bound, which no conforming one does.
 type Challenge struct {
 	Algorithm string `json:"algorithm"`
 	Challenge string `json:"challenge"`
-	MaxNumber int64  `json:"maxNumber"`
+	MaxNumber int64  `json:"maxnumber"`
 	Salt      string `json:"salt"`
 	Signature string `json:"signature"`
 }
