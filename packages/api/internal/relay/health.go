@@ -175,6 +175,8 @@ type HealthChecks struct {
 	Visibility VisibilityHealth `json:"visibility,omitempty"`
 	// OrgBus is present only when the carrier is wired into the reporter -- see HealthConfig.OrgBus.
 	OrgBus DependencyStatus `json:"orgbus,omitempty"`
+	// ArchiveGC is present only when the sweeper is wired in -- see HealthConfig.ArchiveGC.
+	ArchiveGC DependencyStatus `json:"archivegc,omitempty"`
 }
 
 // HealthConfig is what the reporter probes.
@@ -211,6 +213,24 @@ type HealthConfig struct {
 	// and invisible from every other angle, since every socket, every token check and every route
 	// still looks perfect.
 	OrgBus func() (OrgBusStatus, bool)
+	// ArchiveGC reports §6's garbage collector. Nil, or a false second return, omits the
+	// `archivegc` key entirely -- which is what a fixture relay in a test gets.
+	// `cmd/cadre-relay` always wires it on a deployment that has an archive store, so the key is
+	// always present there and always says something.
+	//
+	// **`disabled` degrades the report here, as it does for `orgbus` and unlike `redis`**, and the
+	// asymmetry is again the point. A single-node relay genuinely needs no Redis. There is no
+	// deployment in which archives are meant to be kept forever *by accident*: a workspace that set
+	// `archiveRetentionDays = 30` has made a promise, and a relay that is not sweeping is a relay
+	// breaking it silently -- there is no route to call, no error to log and no counter that moves,
+	// which is exactly the shape of failure this key exists for.
+	//
+	// The trade that comes with that: a deployment running both relays side by side, where the
+	// TypeScript one is still sweeping, reports `degraded` throughout the cutover. That is
+	// intentional pressure rather than an oversight -- the sweep ships off precisely so somebody
+	// has to turn it on, and a health report that stayed green would leave "somebody forgot"
+	// indistinguishable from "everything is fine" forever after.
+	ArchiveGC func() (ArchiveGCStatus, bool)
 	// Now is the clock, injectable so the staleness rule can be tested without sleeping.
 	Now func() time.Time
 
@@ -333,6 +353,13 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 		}
 	}
 
+	if h.config.ArchiveGC != nil {
+		if status, wired := h.config.ArchiveGC(); wired {
+			checks.ArchiveGC = h.archiveGCHealth(status)
+			degraded = degraded || checks.ArchiveGC != DependencyUp
+		}
+	}
+
 	report := HealthReport{Status: "ok", Checks: checks}
 	if degraded {
 		report.Status = "degraded"
@@ -399,6 +426,40 @@ func (h *HealthReporter) visibilityHealth(status VisibilityStatus) VisibilityHea
 		return VisibilityStale
 	}
 	return VisibilityOK
+}
+
+// archiveGCHealth turns the sweeper's state into one of the three dependency words.
+//
+//   - `disabled` -- this relay is not sweeping. Retention is unenforced and unconfirmed chunk slots
+//     accumulate. Degrading; see HealthConfig.ArchiveGC.
+//   - `down` -- it is sweeping and the last pass did not complete, or no pass has completed inside
+//     the staleness budget. Both mean the same thing to an operator: reclamation has stopped, and
+//     the only other trace is a log line.
+//   - `up` -- a pass completed with nothing failed inside the budget.
+//
+// The budget is derived from the *configured* interval (ArchiveGCBudget), not from a constant, for
+// the reason VisibilitySweepBudget exists: an hourly sweep judged against a fixed 90 seconds would
+// report down forever, and a one-minute sweep judged against three hours could miss 180 passes and
+// look healthy.
+//
+// The baseline before the first sweep is the sweeper's start, not the zero instant, so a relay does
+// not report `down` for the first interval of its life -- the same rule visibilityHealth follows,
+// and the reason both take a StartedAt.
+func (h *HealthReporter) archiveGCHealth(status ArchiveGCStatus) DependencyStatus {
+	if !status.Enabled {
+		return DependencyDisabled
+	}
+	if status.LastError != nil {
+		return DependencyDown
+	}
+	since := status.LastSweepAt
+	if since.IsZero() {
+		since = status.StartedAt
+	}
+	if since.IsZero() || h.config.Now().Sub(since) > ArchiveGCBudget(status.Interval) {
+		return DependencyDown
+	}
+	return DependencyUp
 }
 
 // orgBusHealth turns the carrier's state into one of the three dependency words.

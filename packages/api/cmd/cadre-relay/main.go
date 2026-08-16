@@ -46,6 +46,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/org"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/relay"
 )
@@ -140,6 +141,15 @@ func run(logger *log.Logger) error {
 	// reports `postgres: "disabled"` -- a true statement about that deployment rather than a
 	// failure. The revocation half is installed below, once it is known whether a watcher runs.
 	health := &healthWiring{}
+	// §6's sweeps. Built before the reporter because the reporter reads their status, and before
+	// the listener because a misconfigured sweep must fail the boot rather than be discovered at
+	// the first tick. Disabled unless CADRE_RELAY_ARCHIVE_GC says otherwise, which is the whole
+	// point: the TypeScript relay is still sweeping the same rows and the same bucket until it is
+	// stopped. internal/relay/archive_gc.go argues what the flag does and does not buy.
+	archiveGC, describeArchiveGC, err := openArchiveGC(cfg, databases)
+	if err != nil {
+		return err
+	}
 	reporter := relay.NewHealthReporter(relay.HealthConfig{
 		Postgres:   databases.ping,
 		Redis:      redisPing,
@@ -149,6 +159,12 @@ func run(logger *log.Logger) error {
 		// missing carrier shows: every socket, every token check and every route still looks
 		// perfect while `cadre-api`'s decisions reach nobody.
 		OrgBus: server.OrgBusStatus,
+		// Also always wired, and `disabled` here degrades exactly as `orgbus: disabled` does. The
+		// sweep ships off so that two relays cannot both delete from one bucket during the
+		// cutover; the cost of that default is that a deployment which never turns it on keeps
+		// every transcript forever, with no route, no error and no counter to say so. This key is
+		// the only place it shows. See internal/relay/archive_gc.go.
+		ArchiveGC: archiveGCStatus(archiveGC),
 		// Derived from the configured interval, not from the default. A fixed budget would be a
 		// lie in both directions the moment an operator moved the interval: at `2m` the route
 		// would report `stale` before the first sweep could possibly have run, and at `5s` a
@@ -172,31 +188,10 @@ func run(logger *log.Logger) error {
 	}
 	health.installVisibility(visibility)
 
-	// The share sweep, built beside the visibility watcher and started with it. Both are correcting
-	// loops over the same authority for the same reason; what differs is who they correct -- rooms
-	// on a socket, and a role on a daemon.
-	shares, err := server.ShareWatcher(logging(), 0)
-	if err != nil {
-		return err
-	}
-
 	// §6's archive control plane. Nil when this deployment has no archive store to serve it from,
 	// which mounts no `/archives` route at all rather than mounting nine that 500 -- see
 	// openArchive for why a fixture relay is one of those deployments.
 	archive, describeArchive, err := openArchive(cfg, databases, server, verifier)
-	if err != nil {
-		return err
-	}
-
-	// §9's machine plane: the last ten routes the TypeScript relay served alone. Built over the
-	// Server so that its liveness view and its path to a daemon's uplink are the same ones the
-	// registry events use -- see MachinePlane for why those two are not parameters.
-	machines, err := server.MachinePlane(relay.MachineConfig{
-		Store:  databases.store,
-		Grants: databases.grants,
-		Ice:    cfg.Ice,
-		Logger: logging(),
-	})
 	if err != nil {
 		return err
 	}
@@ -210,7 +205,7 @@ func run(logger *log.Logger) error {
 	}
 
 	httpServer := &http.Server{
-		Handler: server.Handler(reporter, archive, machines),
+		Handler: server.Handler(reporter, archive),
 		// ReadHeaderTimeout only. The other three would apply to the hijacked WebSocket
 		// connection and kill every long-lived socket at the deadline: `WriteTimeout` in
 		// particular is an absolute deadline from the start of the connection, not an idle
@@ -222,22 +217,16 @@ func run(logger *log.Logger) error {
 	// Everything on this line is public: the address, the pinned `iss`, the audiences that appear
 	// in every token, and the cluster's node id and key prefix -- which are on every fan-out
 	// message anyway. Not here: the DSNs, either of them, which carry passwords.
-	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s rate-limit=%d/%s trust-proxy=%s)",
+	logger.Printf("listening on %s path=%s health=%s (iss=%q aud=%q/%q store=%s registry=%s floor=%s visibility=%s cluster=%s archive=%s archive-gc=%s rate-limit=%d/%s trust-proxy=%s)",
 		listener.Addr(), relay.Path, relay.HealthPath, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience,
 		databases.describeStore, databases.describeRegistry, databases.describeFloor,
-		cfg.VisibilityInterval, describeCluster(cfg), describeArchive,
+		cfg.VisibilityInterval, describeCluster(cfg), describeArchive, describeArchiveGC,
 		cfg.RateLimit.Max, cfg.RateLimit.Window, describeTrust(cfg.TrustProxy))
 
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
 	go visibility.Run(ctx)
-	// The daemon half of §7's reconciling backstop, and it runs on every deployment for the reason
-	// the visibility watcher does: the gap it closes is a property of the *carrier*, not of the
-	// store. Without it a dropped `share.revoked` leaves a daemon enforcing a role nobody holds
-	// until it happens to reconnect, which orgbus.go records as the one requirement the bus could
-	// not meet on its own. See internal/relay/sharesweep.go.
-	go shares.Run(ctx)
 	// The publisher, the subscriber and the shared-state heartbeat. A no-op on a single-node relay.
 	go server.RunCluster(ctx)
 	// The inbound org channel. Started *after* the visibility watcher, so a decision that arrives
@@ -255,6 +244,13 @@ func run(logger *log.Logger) error {
 		return err
 	}
 	go fence.Run(ctx)
+
+	// The sweeps, or a single warning line and a return. Started after the listener is bound so a
+	// relay is answering `/health` -- and therefore reporting `archivegc` -- before the first
+	// eager pass begins deleting anything. Nil on a relay with no archive store at all.
+	if archiveGC != nil {
+		go archiveGC.Run(ctx)
+	}
 
 	// The watcher is primed before anything is served, which is what lets it start at the head
 	// of the outbox rather than replaying it: an event that settled before this point cannot
@@ -474,11 +470,16 @@ type databases struct {
 	// tables and there is no JSON fixture for them, so a fixture deployment serves no `/archives`
 	// rather than serving one that fails on every call.
 	archives relay.ArchiveStore
-	// grants is the `public."KeyGrant"` read behind `GET /machines/{id}/keys`. Never nil: on
-	// Postgres it is the archive store, which already reads those rows for
-	// `GET /archives/{id}/contents`, and on a fixture relay it is the in-memory registry -- so the
-	// machine plane serves ten routes in both deployments rather than nine in one of them.
-	grants relay.KeyGrantReader
+	// sweepable is the same object as `archives`, narrowed to the five reads and deletes the GC
+	// sweeps use. Nil alongside archives, and a separate field because ArchiveStore and
+	// ArchiveGCStore are deliberately separate interfaces: nothing that holds the route-facing one
+	// can delete a row.
+	sweepable relay.ArchiveGCStore
+	// retention answers "which workspaces set a finite retention", which is the one question the
+	// sweep asks of a table `cadre-api` owns. Backed by `internal/org`'s read-only Repository
+	// rather than by a query written here, so the `archiveRetentionDays > 0` rule -- and the test
+	// that fences it -- lives in exactly one place. Nil for a fixture relay.
+	retention relay.ArchiveRetentionSource
 	// ping is the health route's probe, nil when there is no database to probe.
 	ping func(ctx context.Context) error
 	// floor is nil when there is no database to read `authorization_epoch` from, which means no
@@ -522,7 +523,6 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		}
 		resolved.store = fixture
 		resolved.registry = fixture.Registry()
-		resolved.grants = fixture.Registry()
 		resolved.describeStore = "FIXTURE (" + cfg.FixturePath + ") - not for production"
 		resolved.describeRegistry = "FIXTURE (in memory) - not for production"
 	} else {
@@ -545,7 +545,13 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		// NewPostgresStores gives: reads of `Workspace` and `User` go to the read-only pool and
 		// writes of the three archive tables to the read-write one, and a call site cannot express
 		// the swap.
-		resolved.archives = relay.NewPostgresArchiveStore(database)
+		archiveStore := relay.NewPostgresArchiveStore(database)
+		resolved.archives = archiveStore
+		resolved.sweepable = archiveStore
+		// The read-only pool, because `public."Workspace"` is `cadre-api`'s table and this service
+		// only ever reads it -- the same handle FindWorkspaceArchiveSettings uses, reached through
+		// the package that owns the query.
+		resolved.retention = orgRetention{repo: org.NewRepository(database.Reader)}
 		resolved.ping = database.Ping
 		resolved.describeStore = "postgres (read-only)"
 		resolved.describeRegistry = `postgres public."Session" + public."MachineFence" (read-write)`
@@ -619,4 +625,96 @@ func (h *healthWiring) visibility() (relay.VisibilityStatus, bool) {
 		return relay.VisibilityStatus{}, false
 	}
 	return watcher.Status(), true
+}
+
+// openArchiveGC resolves §6's sweeps, and returns the startup line's description of what it
+// resolved.
+//
+// # Four outcomes, and the log line distinguishes all four
+//
+//  1. **No archive store** (a fixture relay). Nil, and `/health` omits `archivegc` entirely --
+//     there are no archive tables to sweep, so `disabled` would be a claim about a deployment
+//     rather than a gap in one.
+//  2. **An archive store and the flag off.** The supported state until the cutover, and the
+//     default. Nothing is swept; the line and `/health` both say retention is unenforced.
+//  3. **The flag on with no object store.** Refused by LoadConfig, so it does not reach here: the
+//     sweep would delete rows naming objects it cannot delete, stranding ciphertext permanently.
+//  4. **The flag on with an object store.** Both sweeps run, eagerly at boot and then on the
+//     interval.
+//
+// # A second S3ArchiveStorage rather than openArchive's
+//
+// The two are built at different points -- the health reporter needs the sweeper's status before
+// the archive routes exist -- and S3ArchiveStorage is a validated configuration with no connection,
+// no cache and no mutable field, so two of them cost a struct. Threading one through would mean
+// reordering a startup sequence whose order is load-bearing (see healthWiring for the last time
+// that came up) to save an allocation.
+func openArchiveGC(cfg *relay.ServiceConfig, databases *databases) (*relay.ArchiveGC, string, error) {
+	if databases.sweepable == nil {
+		return nil, "NONE - no archive store (fixture relay); nothing to sweep", nil
+	}
+	var storage relay.ArchiveObjectDeleter
+	if cfg.Archive != nil {
+		built, err := relay.NewS3ArchiveStorage(*cfg.Archive)
+		if err != nil {
+			return nil, "", err
+		}
+		storage = built
+	}
+	gc, err := relay.NewArchiveGC(relay.ArchiveGCConfig{
+		Enabled:        cfg.ArchiveGC,
+		Interval:       cfg.ArchiveGCInterval,
+		UnconfirmedTTL: cfg.ArchiveUnconfirmedTTL,
+		Archives:       databases.sweepable,
+		Workspaces:     databases.retention,
+		Storage:        storage,
+		Logger:         logging(),
+	})
+	if err != nil {
+		return nil, "", err
+	}
+	if !cfg.ArchiveGC {
+		// The consequence, not the setting. A relay that is not sweeping looks identical from
+		// every other angle to one with nothing to sweep, which is why this sentence names what
+		// stops rather than saying "disabled".
+		return gc, "DISABLED - Workspace.archiveRetentionDays is not enforced by this relay and " +
+			"unconfirmed chunk slots accumulate forever; set " + relay.EnvArchiveGC +
+			"=true once the TypeScript relay is stopped (two sweepers on one bucket is duplicated " +
+			"destructive work on rows nothing fences)", nil
+	}
+	return gc, "every " + cfg.ArchiveGCInterval.String() +
+		", unconfirmed chunks older than " + cfg.ArchiveUnconfirmedTTL.String(), nil
+}
+
+// archiveGCStatus adapts the sweeper to the health route's optional-dependency shape.
+//
+// Nil in, nil out, which is what omits the `archivegc` key for a relay that has no archive store.
+func archiveGCStatus(gc *relay.ArchiveGC) func() (relay.ArchiveGCStatus, bool) {
+	if gc == nil {
+		return nil
+	}
+	return func() (relay.ArchiveGCStatus, bool) { return gc.Status(), true }
+}
+
+// orgRetention adapts `internal/org`'s read-only Repository to the sweep's retention source.
+//
+// The adapter exists so `internal/relay` does not import `internal/org` for a workspace id and an
+// integer: the sweep's seam is two fields, the query is org's, and this is the ten lines that keep
+// both true. `ListWorkspacesWithArchiveRetention` already filters `archiveRetentionDays > 0` --
+// zero is the column default and means "keep forever" -- and the sweep applies the same rule again
+// on the value below, because a seam with one implementation today has two tomorrow.
+type orgRetention struct{ repo *org.Repository }
+
+func (o orgRetention) ListWorkspacesWithArchiveRetention(ctx context.Context) ([]relay.ArchiveRetentionWindow, error) {
+	workspaces, err := o.repo.ListWorkspacesWithArchiveRetention(ctx)
+	if err != nil {
+		return nil, err
+	}
+	windows := make([]relay.ArchiveRetentionWindow, 0, len(workspaces))
+	for _, workspace := range workspaces {
+		windows = append(windows, relay.ArchiveRetentionWindow{
+			WorkspaceID: workspace.ID, RetentionDays: workspace.ArchiveRetentionDays,
+		})
+	}
+	return windows, nil
 }
