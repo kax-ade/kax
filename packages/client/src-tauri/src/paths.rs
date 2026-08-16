@@ -18,6 +18,9 @@ pub struct Paths {
     pub engine_dir: Option<String>,
     /// The engine script itself — what `CADRE_ENGINE` is set to for every spawn.
     pub engine_entry: Option<String>,
+    /// The native CLI, when this installation has one. `null` in every shipping build today; the
+    /// webview surfaces it so a contributor can see *which* implementation their clicks are driving.
+    pub native_cli: Option<String>,
     pub state_dir: String,
     pub is_dev: bool,
 }
@@ -65,6 +68,65 @@ const DEV_ENGINE_ENTRY: [&str; 4] = ["packages", "cli", "dist", "bin.js"];
 
 /// The packaged bundle, when a contributor has also run `pnpm --filter cadre build:engine`.
 const DEV_BUNDLED_ENTRY: [&str; 4] = ["packages", "cli", "dist-engine", "cadre.js"];
+
+/// The native CLI's binary name — `[[bin]] name = "cadre"` in `crates/cadre-cli/Cargo.toml`.
+///
+/// Distinct from the app's own binary (`cadre-desktop`), which is what makes the sidecar lookup
+/// below safe: a bundled `cadre` beside the executable can never resolve to the GUI itself.
+const NATIVE_CLI_STEM: &str = "cadre";
+
+/// Where a contributor's `cargo build` leaves the native CLI, relative to the repository root.
+///
+/// `debug` is tried first for the same reason `dist/bin.js` beats `dist-engine/cadre.js`: it is what
+/// an ordinary build produces (`cargo build`, and the `cargo test` CI runs), whereas `release` is a
+/// packaging step nobody need run. A contributor holding both gets the one they just rebuilt.
+const DEV_NATIVE_CLI_DIRS: [[&str; 3]; 2] =
+    [["crates", "target", "debug"], ["crates", "target", "release"]];
+
+/// The native CLI, if this installation has one — `None` is the normal answer today.
+///
+/// The Rust port is **not packaged**: no installer ships it, so in a real install this returns
+/// `None` and the caller falls back to `node <engine>`. It resolves in a checkout where the
+/// contributor has run `cargo build`, which is what makes the two implementations differentially
+/// testable through the same GUI. Adding a Tauri `externalBin` entry to bundle it is deliberately
+/// *not* part of this change: Tauri fails the bundle when a declared sidecar is absent, so
+/// declaring one would make packaging depend on a `cargo build` the packaging job does not run.
+///
+/// Pure over `(exe_dir, is_dev, resource_dir, exists)`, like [`resolve_engine_entry`], so the
+/// dev-vs-bundled decision is testable with no filesystem and no app.
+pub fn resolve_native_cli(
+    exe_dir: &Path,
+    is_dev: bool,
+    resource_dir: Option<&Path>,
+    exists: &dyn Fn(&Path) -> bool,
+) -> Option<PathBuf> {
+    // `.exe` on Windows, empty elsewhere — the suffix the same `cargo build` just wrote.
+    let file = format!("{NATIVE_CLI_STEM}{}", std::env::consts::EXE_SUFFIX);
+    if is_dev {
+        // Walked upward rather than counted, for the reason `resolve_engine_entry` documents: the
+        // app's own exe sits under `target/debug` or `target/debug/deps` depending on the build.
+        for ancestor in exe_dir.ancestors() {
+            for dir in DEV_NATIVE_CLI_DIRS {
+                let candidate = dir
+                    .iter()
+                    .fold(ancestor.to_path_buf(), |path, part| path.join(part))
+                    .join(&file);
+                if exists(&candidate) {
+                    return Some(candidate);
+                }
+            }
+        }
+        return None;
+    }
+    // Beside the executable first: that is where Tauri installs an `externalBin` sidecar. The
+    // resource directory is checked second so a hand-placed binary works too.
+    let beside = without_verbatim_prefix(exe_dir).join(&file);
+    if exists(&beside) {
+        return Some(beside);
+    }
+    let resource = without_verbatim_prefix(resource_dir?).join(&file);
+    exists(&resource).then_some(resource)
+}
 
 /// Strip Windows' **verbatim** prefix (`\\?\`) from a path, leaving one `Command` can hand to Node.
 ///
@@ -188,7 +250,10 @@ pub fn resolve_engine_entry(
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_engine_entry, state_dir_from, without_verbatim_prefix, BUNDLED_ENGINE_ENTRY};
+    use super::{
+        resolve_engine_entry, resolve_native_cli, state_dir_from, without_verbatim_prefix,
+        BUNDLED_ENGINE_ENTRY,
+    };
     use std::collections::HashMap;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -638,5 +703,110 @@ mod tests {
             PathBuf::from("/home/me/.cadre"),
         );
         assert!(state_dir_from(None, None).is_err());
+    }
+
+    /// The CLI as it lands on *this* platform — `cadre.exe` on Windows, `cadre` elsewhere. Built
+    /// from the same constant the resolver uses, so these tests assert the resolution rather than
+    /// re-asserting the suffix.
+    fn native_at(dir: &str) -> String {
+        format!("{dir}/cadre{}", std::env::consts::EXE_SUFFIX)
+    }
+
+    #[test]
+    fn dev_finds_the_native_cli_by_walking_up_to_the_crates_target_dir() {
+        let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
+        let built = native_at("/repo/crates/target/debug");
+        assert_eq!(
+            resolve_native_cli(exe_dir, true, None, &only(&[&built])),
+            Some(PathBuf::from(&built)),
+        );
+    }
+
+    #[test]
+    fn dev_prefers_the_debug_build_a_plain_cargo_build_produces() {
+        let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
+        let debug = native_at("/repo/crates/target/debug");
+        let release = native_at("/repo/crates/target/release");
+        assert_eq!(
+            resolve_native_cli(exe_dir, true, None, &only(&[&debug, &release])),
+            Some(PathBuf::from(&debug)),
+        );
+    }
+
+    #[test]
+    fn dev_falls_back_to_release_when_that_is_the_only_build() {
+        let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
+        let release = native_at("/repo/crates/target/release");
+        assert_eq!(
+            resolve_native_cli(exe_dir, true, None, &only(&[&release])),
+            Some(PathBuf::from(&release)),
+        );
+    }
+
+    /// The normal answer in a checkout where nobody has run `cargo build`, and what sends
+    /// `cadre_exec` down the Node path.
+    #[test]
+    fn dev_without_a_cargo_build_resolves_nothing() {
+        let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
+        assert_eq!(resolve_native_cli(exe_dir, true, None, &only(&[])), None);
+    }
+
+    #[test]
+    fn bundled_finds_the_sidecar_beside_the_executable() {
+        let sidecar = native_at("/Applications/Gear Cadre.app/Contents/MacOS");
+        assert_eq!(
+            resolve_native_cli(
+                Path::new("/Applications/Gear Cadre.app/Contents/MacOS"),
+                false,
+                None,
+                &only(&[&sidecar]),
+            ),
+            Some(PathBuf::from(&sidecar)),
+        );
+    }
+
+    #[test]
+    fn bundled_falls_back_to_the_resource_dir() {
+        let resource = PathBuf::from("/Applications/Gear Cadre.app/Contents/Resources");
+        let placed = native_at("/Applications/Gear Cadre.app/Contents/Resources");
+        assert_eq!(
+            resolve_native_cli(Path::new("/app"), false, Some(&resource), &only(&[&placed])),
+            Some(PathBuf::from(&placed)),
+        );
+    }
+
+    /// What every shipping install answers today: the port is not packaged, so `cadre_exec` keeps
+    /// running `node <engine>` and this change is inert there.
+    #[test]
+    fn bundled_without_a_packaged_cli_resolves_nothing() {
+        let resource = PathBuf::from("/app/resources");
+        assert_eq!(
+            resolve_native_cli(Path::new("/app"), false, Some(&resource), &only(&[])),
+            None,
+        );
+    }
+
+    /// The hazard that makes the "beside the executable" lookup safe to have at all. The app binary
+    /// is `cadre-desktop`, and a prefix match on `cadre` would resolve the GUI as its own CLI —
+    /// `cadre_exec` would then spawn a second copy of the app on every status poll.
+    #[test]
+    fn the_apps_own_binary_is_never_mistaken_for_the_cli() {
+        let app = format!("/app/cadre-desktop{}", std::env::consts::EXE_SUFFIX);
+        assert_eq!(resolve_native_cli(Path::new("/app"), false, None, &only(&[&app])), None);
+    }
+
+    /// Windows canonicalisation returns `\\?\C:\…`, and a verbatim path is not one `Command` can
+    /// spawn — the same defect `without_verbatim_prefix` exists to prevent for the engine entry.
+    #[test]
+    fn bundled_strips_the_windows_verbatim_prefix() {
+        let resource = PathBuf::from(r"\\?\C:\Program Files\Gear Cadre\resources");
+        let placed = native_at("C:/Program Files/Gear Cadre/resources");
+        let resolved = resolve_native_cli(Path::new("/app"), false, Some(&resource), &only(&[&placed]))
+            .expect("resolves once the verbatim prefix is stripped");
+        assert!(
+            !resolved.to_string_lossy().starts_with(r"\\?\"),
+            "resolved path still carries the verbatim prefix: {}",
+            resolved.display(),
+        );
     }
 }

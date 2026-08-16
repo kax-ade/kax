@@ -38,6 +38,17 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let entry = paths::resolve_engine_entry(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
         path.exists()
     });
+    // Opt-in, and deliberately not "use it whenever it is there". A contributor who has ever run
+    // `cargo build` has a `cadre` binary in their checkout, and silently routing the app's daemon
+    // control through it would change which implementation they are debugging without telling them.
+    // Switching engines is a thing to *ask* for; it becomes the default when the port is packaged.
+    let native_cli = std::env::var_os("CADRE_NATIVE_CLI")
+        .filter(|value| !value.is_empty() && value != "0")
+        .and_then(|_| {
+            paths::resolve_native_cli(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
+                path.exists()
+            })
+        });
 
     Ok(paths::Paths {
         engine_dir: entry
@@ -45,6 +56,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
             .and_then(|path| path.parent())
             .map(|dir| dir.to_string_lossy().into_owned()),
         engine_entry: entry.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
         state_dir: state_dir.to_string_lossy().into_owned(),
         is_dev,
     })
@@ -64,6 +76,21 @@ fn cadre_exec(
     // Validate before resolving anything: an unrecognised verb should cost nothing.
     let checked = argv::validate_engine_args(&args)?;
     let resolved = resolve_paths(&app)?;
+    let timeout = exec::clamp_timeout(timeout_ms.unwrap_or(exec::DEFAULT_TIMEOUT_MS));
+
+    // The native CLI wins when one is present, and is checked before both the engine and the Node
+    // gate: it *is* the engine, so neither a missing `cadre.js` nor an unusable Node should stop it.
+    // Absent in every shipping build today (`resolve_native_cli`), so this is a no-op in an install
+    // and the differential path in a checkout.
+    //
+    // No env overrides. `CADRE_ENGINE` names a script for Node to run and `CADRE_NODE` names the
+    // runtime to detach the daemon with; the native binary re-execs *itself* for that, so both would
+    // be inert at best and, if it ever grew a Node fallback, a way to send it back to the runtime
+    // this branch exists to avoid.
+    if let Some(native) = resolved.native_cli.as_deref() {
+        return exec::run_engine(Path::new(native), &checked, &[], timeout);
+    }
+
     let entry = resolved
         .engine_entry
         .ok_or_else(|| "no CADRE engine found next to the app".to_string())?;
@@ -82,7 +109,6 @@ fn cadre_exec(
         // the daemon it starts free to land on different runtimes.
         (OsString::from("CADRE_NODE"), node.path.clone().into_os_string()),
     ];
-    let timeout = exec::clamp_timeout(timeout_ms.unwrap_or(exec::DEFAULT_TIMEOUT_MS));
     exec::run_engine(&node.path, &argv, &overrides, timeout)
 }
 
