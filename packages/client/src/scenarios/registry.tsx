@@ -1293,18 +1293,24 @@ function WorkbenchBoot({
           // button was even pressed. Measured, the mode switch is the transition
           // `.monaco-editor` 0 -> 1; the pane body is kept as the other half's liveness.
           //
-          // Guarded on the button rather than skipped with an early return: the boot has steps
-          // after this one that settle the page, so bailing out here would leave the marker
-          // uncleared and hang the shot a second way.
+          // Gated on **buddy**, not on whether the button happened to be there. Those are the same
+          // thing today and would stop being the same thing the moment the selector was renamed:
+          // a guard that reads "no control, nothing to wait for" turns a real regression into a
+          // preview-only screenshot that passes. Only buddy is allowed to have no control, so
+          // everywhere else its absence is a settle condition that never holds and the shot fails
+          // naming it. Skipped rather than returned early in buddy, because the boot has steps
+          // after this one that settle the page.
           if (
-            sideBySide
-            && !(await settleWhen(
+            !(await settleWhen(
               marker,
-              () => [
-                ...unless(markdownPaneBody() !== null, "the preview half to stay on screen"),
-                ...unless(document.querySelector(".monaco-editor") !== null, "the source half to mount"),
-                ...unless(editorTokenized(), "the source half to tokenize"),
-              ],
+              () => (buddy
+                ? []
+                : [
+                    ...unless(sideBySide != null, "the side by side control to exist"),
+                    ...unless(markdownPaneBody() !== null, "the preview half to stay on screen"),
+                    ...unless(document.querySelector(".monaco-editor") !== null, "the source half to mount"),
+                    ...unless(editorTokenized(), "the source half to tokenize"),
+                  ]),
               alive,
             ))
           ) {
