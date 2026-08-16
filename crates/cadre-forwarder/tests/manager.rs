@@ -95,11 +95,11 @@ async fn a_lifecycle_change_is_upserted_from_inside_the_managers_own_broadcast()
     .await;
     h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
 
-    // Subscribe the uplink to the daemon, as a composition root does. From here every manager
-    // broadcast re-enters the manager through `ForwarderHost::list_sessions`.
-    let forwarder = h.forwarder.clone();
-    let _unsubscribe = manager.on_event(move |event| forwarder.on_daemon_event(&event));
-
+    // **Nothing subscribes the uplink here, and that is the assertion.** `start()` took the
+    // daemon's broadcast through `ForwarderHost::subscribe_events` — see issue #177, where it did
+    // not, and a composition root that was supposed to do it by hand never did. Re-adding a manual
+    // `manager.on_event(…)` line here would make this test pass with the subscription deleted
+    // again.
     manager
         .handle(
             serde_json::from_value(spawn("/w")).expect("a spawn decodes"),
@@ -172,10 +172,8 @@ async fn two_bindings_over_one_manager_advertise_only_their_own_sessions() {
     let key1 = machine_key(&r1, &h1.rest.owner.secret_key);
     let key2 = machine_key(&r2, &h2.rest.owner.secret_key);
 
-    let f1 = h1.forwarder.clone();
-    let _u1 = manager.on_event(move |event| f1.on_daemon_event(&event));
-    let f2 = h2.forwarder.clone();
-    let _u2 = manager.on_event(move |event| f2.on_daemon_event(&event));
+    // Both uplinks subscribed themselves in `start()`; each then filters the shared broadcast down
+    // to its own binding's sessions, which is what the two `wait_for`s below are separating.
 
     // A spawn arriving over uplink 1 must be tagged `binding-1` — the forwarder stamps its own
     // binding on every caller it mints, which is what `list_session_summaries_for` then reads.

@@ -498,6 +498,14 @@ pub struct TestHost {
     /// binary frames *after* the command, so `FsManager` stores the reply context in its pending
     /// table and answers minutes later — which a `&Caller` cannot express.
     pub retained: Mutex<Vec<Caller>>,
+    /// Whoever `subscribe_events` handed a handler to — the uplink itself, once it has started.
+    ///
+    /// A real list rather than `Subscription::noop()`, so [`TestHost::broadcast`] can drive the
+    /// daemon-broadcast path a composition root drives in production. A `noop` here would make
+    /// every test in this crate pass whether or not the uplink subscribes at all, which is exactly
+    /// how issue #177 survived a green suite.
+    pub subscribers: Arc<Mutex<Vec<(u64, cadre_transport::host::EventHandler)>>>,
+    pub next_subscriber: Mutex<u64>,
 }
 
 impl std::fmt::Debug for TestHost {
@@ -521,7 +529,27 @@ impl TestHost {
             echo: Mutex::new(None),
             echo_binary: Mutex::new(None),
             retained: Mutex::new(Vec::new()),
+            subscribers: Arc::new(Mutex::new(Vec::new())),
+            next_subscriber: Mutex::new(0),
         })
+    }
+
+    /// Emit one event on the daemon's broadcast, as `SessionManager::on_event` would.
+    ///
+    /// Returns how many subscribers heard it, so a test can assert on the wiring itself and not
+    /// only on what came out of the relay.
+    pub fn broadcast(&self, event: &cadre_protocol::generated::DaemonEvent) -> usize {
+        let handlers: Vec<cadre_transport::host::EventHandler> = self
+            .subscribers
+            .lock()
+            .expect("subscribers mutex")
+            .iter()
+            .map(|(_, handler)| Arc::clone(handler))
+            .collect();
+        for handler in &handlers {
+            handler(event);
+        }
+        handlers.len()
     }
 
     /// The owned callers `handle` kept, in arrival order.
@@ -545,6 +573,24 @@ impl TestHost {
 impl ForwarderHost for TestHost {
     fn list_sessions(&self) -> Vec<SessionSummary> {
         self.sessions.lock().expect("sessions mutex").clone()
+    }
+
+    fn subscribe_events(
+        &self,
+        handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        let id = {
+            let mut next = self.next_subscriber.lock().expect("next subscriber mutex");
+            *next += 1;
+            *next
+        };
+        self.subscribers.lock().expect("subscribers mutex").push((id, handler));
+        // Unsubscribing has to really unsubscribe: `stop()` drops this, and a test that then
+        // broadcasts must find nobody listening.
+        let subscribers = Arc::clone(&self.subscribers);
+        cadre_transport::host::Subscription::new(move || {
+            subscribers.lock().expect("subscribers mutex").retain(|(held, _)| *held != id);
+        })
     }
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {

@@ -511,6 +511,15 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
         self.inner.handle(command, caller)
     }
 
+    /// The manager's broadcast, passed through. Terminals have no broadcast of their own: a shell's
+    /// output goes to the connection that opened it.
+    fn subscribe_events(
+        &self,
+        handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        self.inner.subscribe_events(handler)
+    }
+
     fn list_local_presence(&self) -> Vec<cadre_protocol::generated::Presence> {
         self.inner.list_local_presence()
     }
@@ -698,5 +707,73 @@ mod tests {
         // for a reason a reader recognises rather than for an identity comparison.
         keys.set_key_id("s1", 7);
         assert_eq!(options.session_key_store.key_id_of("s1"), 7);
+    }
+
+    /// The host this daemon actually hands an uplink carries the manager's **broadcast**, through
+    /// every wrapper.
+    ///
+    /// **Issue #177.** `start_forwarders` builds `RelayFsHost(SharedMachineHost(ManagerHost))`, and
+    /// nothing in this file ever connected the manager's event stream to the forwarder. The uplink
+    /// answered every *request* — that path runs through the caller's own `ReplyContext` — so a
+    /// remote `cadre attach` replayed a transcript and `cadre ps` listed machines, while every
+    /// broadcast the daemon made (`status: spawned` first among them) went nowhere. A cross-machine
+    /// `cadre spawn` exited 0, printed nothing, and left no session behind.
+    ///
+    /// It is asserted here, at the composition root, and not only in `cadre-forwarder`: the trait
+    /// method makes forgetting it a compile error, but a wrapper answering `Subscription::noop()`
+    /// would compile and would restore the bug exactly. Both wrappers in this daemon must pass it
+    /// down, and this is the test that says so.
+    #[test]
+    fn the_host_this_daemon_hands_an_uplink_carries_the_managers_broadcast() {
+        use cadre_forwarder::ForwarderHost;
+
+        let mut deps = Deps::new(Arc::new(create_adapter_registry()));
+        let keys = wire_session_keys(&mut deps);
+        let _ = keys;
+        let manager = SessionManager::new(deps);
+
+        // The exact chain `start_forwarders` builds. The shell and filesystem managers are the
+        // bare ones — neither is consulted on this path, and the point of the test is the two
+        // wrappers around `ManagerHost`, not what they hold.
+        let shells = ShellManager::builder(
+            Arc::new(|_| None),
+            Arc::new(|_| unreachable!("no terminal is opened in this test")),
+        )
+        .build();
+        let host = SharedMachineHost {
+            inner: cadre_forwarder::ManagerHost::new(manager.clone(), "b1"),
+            shells: Arc::new(shells),
+        };
+        let host = crate::fs::RelayFsHost::new(Arc::new(host), cadre_fs::FsManager::builder().build());
+
+        let heard = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&heard);
+        let subscription =
+            host.subscribe_events(Arc::new(move |event: &cadre_protocol::generated::DaemonEvent| {
+                if let cadre_protocol::generated::DaemonEvent::Presence(presence) = event {
+                    sink.lock().expect("heard").push(presence.session_id.clone());
+                }
+            }));
+
+        manager.emit_external_presence(cadre_protocol::generated::Presence {
+            session_id: "s-1".to_owned(),
+            r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
+            viewers: Vec::new(),
+        });
+        assert_eq!(
+            heard.lock().expect("heard").clone(),
+            vec!["s-1".to_owned()],
+            "a manager broadcast did not reach the uplink's handler: some layer of the host chain \
+             swallowed the subscription"
+        );
+
+        // And it really unsubscribes, so `RelayForwarder::stop` releases the manager.
+        drop(subscription);
+        manager.emit_external_presence(cadre_protocol::generated::Presence {
+            session_id: "s-2".to_owned(),
+            r#type: cadre_protocol::generated::Presence::TYPE.to_owned(),
+            viewers: Vec::new(),
+        });
+        assert_eq!(heard.lock().expect("heard").len(), 1, "the subscription outlived its handle");
     }
 }

@@ -601,6 +601,15 @@ impl ForwarderHost for FsHost {
         vec![summary(SESSION)]
     }
 
+    /// No broadcast: every `fs.*` answer here goes back down the requesting caller's channel, and
+    /// this test drives `on_daemon_event` by hand where it wants one.
+    fn subscribe_events(
+        &self,
+        _handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        cadre_transport::host::Subscription::noop()
+    }
+
     fn handle<'a>(
         &'a self,
         command: cadre_protocol::generated::ClientCommand,

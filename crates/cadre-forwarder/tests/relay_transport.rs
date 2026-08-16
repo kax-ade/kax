@@ -542,6 +542,79 @@ async fn a_grant_from_an_unpinned_key_buys_the_impostor_nothing() {
     assert!(!harness.client.has_machine_key());
 }
 
+/// A grant this client's identity cannot unbox is **named**, and the commands it then drops are
+/// reported once rather than once each.
+///
+/// **This is the diagnostic issue #177 was missing, and the failure it hid.** A machine seals its
+/// grants to the public key the relay serves for the grantee, and the relay serves exactly one per
+/// user — the oldest live device's. A second machine's `cadre login` mints its own keypair, so its
+/// CLI holds a key no grant is sealed to: `box_open` fails, the client holds no key at all, every
+/// command it sends is discarded and every reply it receives is unreadable. Before this, all three
+/// of those were bare `return`s, and the result was indistinguishable from a machine that was
+/// simply not answering — `cadre spawn --machine` exited 0 with nothing on screen and nothing in
+/// any log to search for.
+///
+/// The once-per-scope rule is asserted with a second command, because the alternative — a line per
+/// dropped command — turns a permanent misconfiguration into a log that grows with the session's
+/// traffic. (The rate limit was raised by an independent review; the line itself was not.)
+#[tokio::test]
+async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_once() {
+    let harness = built(|_| {}).await;
+    // Sealed to somebody else's device key — the relay's directory answer for this user, which is
+    // not the key this client holds.
+    let stranger = generate_signing_key_pair();
+    let sealed = box_seal(
+        &harness.machine_key,
+        &convert_public_key(&stranger.public_key).expect("the stranger key converts"),
+        &convert_secret_key(&harness.machine.secret_key).expect("the machine key converts"),
+    )
+    .expect("seal");
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    harness.rest.grant(&KeyGrant {
+        boxed_key: sealed.ciphertext,
+        grantee_user_id: "u-1".to_owned(),
+        key_id: None,
+        machine_id: MACHINE_ID.to_owned(),
+        nonce: sealed.nonce,
+        scope: FrameScope::Machine,
+        sender_public_key: harness.machine.public_key.clone(),
+        session_id: None,
+    });
+    harness.client.connect().await.expect("connect");
+
+    assert!(!harness.client.has_machine_key(), "the grant must not have been accepted");
+    let logged = harness.logged();
+    assert!(logged.contains("could not open a machine key grant"), "{logged}");
+    assert!(logged.contains("with no machine key"), "the connect itself must say so: {logged}");
+
+    // Two machine-scope commands, one line.
+    harness.client.send(&ClientCommand::SessionList(SessionList {
+        r#type: SessionList::TYPE.to_owned(),
+    }));
+    harness.client.send(&ClientCommand::SessionList(SessionList {
+        r#type: SessionList::TYPE.to_owned(),
+    }));
+    settle().await;
+    assert!(harness.frames().is_empty(), "a client with no key sends nothing");
+    // Counted into a local **before** the assertion, and that is not style. `assert_eq!` keeps the
+    // temporaries of its argument expression alive across the panic path, so a lock guard taken
+    // inline would still be held when the failure message calls `logged()` and locks the same
+    // `std::sync::Mutex` again — a self-deadlock that turns a red test into a hung one. Measured:
+    // the inline version ran for minutes with no output.
+    let drops = harness
+        .logs
+        .lock()
+        .expect("log mutex")
+        .iter()
+        .filter(|line| line.contains("dropped a session.list command"))
+        .count();
+    assert_eq!(
+        drops, 1,
+        "the drop is reported once per scope, not once per command: {}",
+        harness.logged()
+    );
+}
+
 /// "refuses a live key.grant push from an unpinned key".
 #[tokio::test]
 async fn a_pushed_grant_from_an_unpinned_key_is_refused() {

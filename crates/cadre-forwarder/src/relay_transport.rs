@@ -228,6 +228,14 @@ impl RelayTransportClientOptions {
 /// A named relay event this transport does not interpret. See the module docs.
 pub type RelayEventHandler = Arc<dyn Fn(&str, Option<&Value>) + Send + Sync>;
 
+/// `machine` / `session`, for the log lines that name a scope.
+fn describe_scope(scope: FrameScope) -> &'static str {
+    match scope {
+        FrameScope::Machine => "machine",
+        FrameScope::Session => "session",
+    }
+}
+
 #[derive(Default)]
 struct Handlers {
     events: Vec<(u64, EventHandler)>,
@@ -254,6 +262,9 @@ struct Inner {
     next_handler_id: AtomicU64,
     close_announced: AtomicBool,
     refetching: AtomicBool,
+    /// Which scopes have already had a missing key reported, so a client that can open no grant at
+    /// all logs once per scope rather than once per command. Cleared per scope by `accept_grant`.
+    reported_misses: Mutex<std::collections::HashSet<String>>,
     /// One reassembler for the whole transport, because a chunk group id is only unique within the
     /// sender that minted it and there is exactly one sender on the far side of this socket.
     reassembler: Mutex<BinaryChunkReassembler>,
@@ -318,6 +329,7 @@ impl RelayTransportClient {
                 next_handler_id: AtomicU64::new(0),
                 close_announced: AtomicBool::new(false),
                 refetching: AtomicBool::new(false),
+                reported_misses: Mutex::new(std::collections::HashSet::new()),
                 reassembler: Mutex::new(
                     BinaryChunkReassembler::new(&ChunkReassemblerLimits::default())
                         .with_drop_reporter(move |reason| {
@@ -376,6 +388,24 @@ impl RelayTransportClient {
         }
     }
 
+    /// The key one scope's misses are remembered under. `machine` cannot collide with a session id,
+    /// which is a cuid.
+    fn miss_key(scope: FrameScope, session_id: Option<&str>) -> String {
+        match scope {
+            FrameScope::Machine => "machine".to_owned(),
+            FrameScope::Session => format!("session:{}", session_id.unwrap_or_default()),
+        }
+    }
+
+    /// Whether this scope's missing key has already been reported. Records it either way.
+    fn first_miss_for(&self, scope: FrameScope, session_id: Option<&str>) -> bool {
+        self.inner
+            .reported_misses
+            .lock()
+            .expect("reported miss mutex poisoned")
+            .insert(Self::miss_key(scope, session_id))
+    }
+
     fn key_for(&self, scope: FrameScope, session_id: Option<&str>) -> Option<String> {
         match scope {
             FrameScope::Machine => {
@@ -403,8 +433,32 @@ impl RelayTransportClient {
         let Some(client) = self.client() else { return false };
         let (scope, session_id) = Self::scope_of(value);
         let Some(key) = self.key_for(scope, session_id.as_deref()) else {
-            // The key may have been granted since connect. Pre-§7.13 behaviour, kept: a key still
-            // in flight is a race, not a refusal, so the caller is told the command went out.
+            // **Said out loud, and issue #177 is why.** The `true` below is pre-§7.13 behaviour and
+            // is kept — a key still in flight is a race, not a refusal, and a caller with a text
+            // fallback would only send the fallback into the same missing key. What is *not* kept is
+            // the silence: a caller told "sent" about a discarded command has no evidence at all,
+            // and `cadre spawn --machine` is exactly the case where the discarded command is the
+            // only one the run ever sends.
+            //
+            // Once per scope, not once per command. `refetch_once` bounds the REST calls and not
+            // the log, and a client whose identity can open no grant at all never stops dropping —
+            // so a line per command is a log that grows with the session's traffic. The mark is
+            // cleared by [`Self::accept_grant`], so a key that arrives and later goes missing is
+            // reported again. (Raised by an independent review.)
+            if self.first_miss_for(scope, session_id.as_deref()) {
+                self.log(&format!(
+                    "[cadre:relay] dropped a {kind} command for machine={machine}{session}: this \
+                     client holds no {scope} key yet. Re-fetching grants; if this repeats, the key \
+                     grants the machine published cannot be opened by this device's identity. \
+                     Further drops on this {scope} scope are not repeated.",
+                    kind = value.get("type").and_then(Value::as_str).unwrap_or("unknown"),
+                    machine = self.inner.machine_id,
+                    session = session_id
+                        .as_deref()
+                        .map_or_else(String::new, |id| format!(" session={id}")),
+                    scope = describe_scope(scope),
+                ));
+            }
             self.refetch_once();
             return true;
         };
@@ -650,10 +704,7 @@ impl RelayTransportClient {
                     "[cadre:relay] refused a {scope} key grant for machine={machine}{session}: it \
                      is sealed by a key this client has not pinned. Either the pinned machine key \
                      is stale (re-pair) or the relay substituted its own.",
-                    scope = match grant.scope {
-                        FrameScope::Machine => "machine",
-                        FrameScope::Session => "session",
-                    },
+                    scope = describe_scope(grant.scope),
                     machine = grant.machine_id,
                     session = grant
                         .session_id
@@ -663,18 +714,50 @@ impl RelayTransportClient {
                 return;
             }
         }
-        let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else { return };
+        let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
+            self.log(&format!(
+                "[cadre:relay] refused a {} key grant from machine={}: its senderPublicKey is not \
+                 a usable ed25519 key.",
+                describe_scope(grant.scope),
+                grant.machine_id,
+            ));
+            return;
+        };
         let Ok(recipient_curve) = convert_secret_key(&self.inner.identity.secret_key) else {
+            self.log(
+                "[cadre:relay] this client's own secret key will not convert to curve25519; no key \
+                 grant can be opened. Re-run `cadre login`.",
+            );
             return;
         };
         let sealed = Sealed { nonce: grant.nonce.clone(), ciphertext: grant.boxed_key.clone() };
-        let Some(key) = box_open(&sealed, &sender_curve, &recipient_curve) else { return };
+        let Some(key) = box_open(&sealed, &sender_curve, &recipient_curve) else {
+            // **Loud, and issue #177 is why.** This was a bare `else { return }`, and a grant that
+            // will not open is the one failure that looks *exactly* like a machine that is offline:
+            // no key, so every command is dropped upstream and every reply is dropped downstream,
+            // with nothing anywhere naming the cause. It is also not a race — retrying opens
+            // nothing — so unlike the pin refusal above there is no reason to wait for a second
+            // opinion before saying so.
+            self.log(&format!(
+                "[cadre:relay] could not open a {} key grant for machine={}{}: it is sealed to \
+                 grantee={} and this client's identity cannot unbox it. That device's public key \
+                 is not the one the machine sealed to — check that this machine's `cadre login` \
+                 identity is the one the relay serves for this user.",
+                describe_scope(grant.scope),
+                grant.machine_id,
+                grant.session_id.as_deref().map_or_else(String::new, |id| format!(" session={id}")),
+                grant.grantee_user_id,
+            ));
+            return;
+        };
         match grant.scope {
             FrameScope::Machine => {
                 *self.inner.machine_key.lock().expect("machine key mutex poisoned") = Some(key);
+                self.clear_reported_miss(FrameScope::Machine, None);
             }
             FrameScope::Session => {
                 if let Some(session_id) = grant.session_id.clone() {
+                    self.clear_reported_miss(FrameScope::Session, Some(&session_id));
                     self.inner
                         .session_keys
                         .lock()
@@ -685,10 +768,29 @@ impl RelayTransportClient {
         }
     }
 
+    /// Forget that this scope's missing key was reported, so a key that arrives and is later lost
+    /// (a rotation this client did not receive) is reported again rather than suppressed forever.
+    fn clear_reported_miss(&self, scope: FrameScope, session_id: Option<&str>) {
+        self.inner
+            .reported_misses
+            .lock()
+            .expect("reported miss mutex poisoned")
+            .remove(&Self::miss_key(scope, session_id));
+    }
+
     /// `GET /machines/:id/keys`, and accept everything that unwraps.
     async fn fetch_grants(&self) {
         let token = self.inner.token.lock().expect("token mutex poisoned").clone();
-        let Ok(grants) = self.inner.rest.key_grants(&token).await else { return };
+        let grants = match self.inner.rest.key_grants(&token).await {
+            Ok(grants) => grants,
+            Err(err) => {
+                // `key_grants` turns every status refusal into an empty list, so reaching here means
+                // the request did not happen at all — which is worth a line, because the connection
+                // it was made beside is up.
+                self.log(&format!("[cadre:relay] could not fetch key grants: {err}"));
+                return;
+            }
+        };
         for grant in &grants {
             self.accept_grant(grant);
         }
@@ -959,6 +1061,20 @@ impl SessionTransport for RelayTransportClient {
             }
 
             self.fetch_grants().await;
+            if !self.has_machine_key() {
+                // The connection is up, the room was joined, and this client still cannot seal a
+                // single machine-scoped command — which is every command a fresh `spawn` sends.
+                // Not an error: the machine may simply not have published yet, and the grant push
+                // heals that within a round trip. But it is the *only* moment at which the
+                // difference between "not yet" and "never" is cheap to look for, so it is named
+                // here rather than discovered later as a session that never starts (issue #177).
+                self.log(&format!(
+                    "[cadre:relay] connected to machine={} with no machine key: no usable \
+                     machine-scope grant was published for this client. Commands sent before one \
+                     arrives are dropped.",
+                    self.inner.machine_id,
+                ));
+            }
             tokio::spawn(self.clone().serve(events));
             Ok(())
         })
