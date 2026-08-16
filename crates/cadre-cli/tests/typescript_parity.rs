@@ -1,14 +1,17 @@
-//! Differential parity against the TypeScript CLI, which is still on disk.
+//! Differential parity against the TypeScript CLI, which has since been deleted.
 //!
 //! The unit tests in `src/verbs/` assert what this port *should* do, read off the TypeScript
-//! source. This file asserts what the TypeScript *actually did*, read off the TypeScript running.
-//! Those are different claims, and the second one is the reason `packages/cli` has not been
-//! deleted yet — the port design's ordering rules exist to keep it available for exactly this.
+//! source. This file asserts what the TypeScript *actually did*, read off the TypeScript running —
+//! and keeping it available for exactly that was the reason `packages/cli` outlived the port.
+//!
+//! It is now the **only** surviving record of that behaviour. Every string below is a measurement
+//! taken while the original was still here, so a failure means this port has drifted from what it
+//! replaced; it can no longer be re-derived by running the original, only re-read from git history.
 //!
 //! # How the expectations here were produced
 //!
-//! Every string below was printed by the built TypeScript CLI on 2026-08-16 and copied in. To
-//! reproduce:
+//! Every string below was printed by the built TypeScript CLI on 2026-08-16 and copied in. It was
+//! reproducible, while the package existed, with:
 //!
 //! ```text
 //! pnpm --filter cadre build
@@ -20,11 +23,12 @@
 //! EOF
 //! ```
 //!
-//! This is deliberately **not** a test that shells out to `node`. The `rust (daemon crates)` CI job
-//! runs `cargo test --workspace` over `crates/` with no pnpm install and no built `dist/`, so a
-//! test that invoked the TypeScript would either fail there or — far worse — skip itself and go
-//! green. A pinned measurement fails loudly when this port drifts, and the header above is what
-//! makes it re-measurable by hand.
+//! This was deliberately **not** a test that shells out to `node`, even while it could have been.
+//! The `rust (daemon crates)` CI job runs `cargo test --workspace` over `crates/` with no pnpm
+//! install and no built `dist/`, so a test that invoked the TypeScript would either fail there or —
+//! far worse — skip itself and go green. That choice is what left this file still meaningful after
+//! the package it measured was removed: a pinned measurement fails loudly when this port drifts,
+//! where a test that shelled out would now do nothing at all.
 
 use cadre_cli::verbs::session_format::format_event;
 use cadre_protocol::generated::{SessionEvent, SessionEventEvent};

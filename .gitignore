@@ -9,9 +9,6 @@ node_modules/
 dist/
 build/
 *.tsbuildinfo
-# Packed single-file engine, produced by `pnpm --filter cadre bundle` and copied into the
-# desktop app's resources at package time. Regenerated, never reviewed.
-dist-engine/
 # The native `cadre` binary under the target-triple name Tauri's `bundle.externalBin` demands,
 # produced by `pnpm --filter @cadre/client build:sidecar`. A copy of a `crates/target` artifact,
 # and a placeholder of zero bytes in a checkout that has not run it (src-tauri/build.rs).

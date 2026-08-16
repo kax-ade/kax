@@ -74,14 +74,28 @@ error: port 7996 is in use by pid 75976 (node), which is not a CADRE daemon
 `status` reports it as `running` instead and there is nothing to fix — you already have
 one. Kill only the pid named; never bulk-kill `node`.
 
-### The engine is not built
+### The desktop app cannot find the `cadre` binary
 
 ```
-error: CADRE's engine files are missing (expected <path>/dist/bin.js)
-hint: Reinstall CADRE, or run `pnpm -r build` in a development checkout.
+error: This installation of CADRE shipped no `cadre` binary, so there is nothing for the
+       app to run.
+hint: Reinstall CADRE. The binary is packaged beside the app executable; an install
+      missing it cannot be repaired from here.
 ```
 
-**Fix:** `pnpm -r build`. Reproduced here by moving `packages/cli/dist/bin.js` aside.
+**Fix in an install:** reinstall. **Fix in a checkout** — where the wording is different
+and names the build instead — `cargo build -p cadre-cli --manifest-path crates/Cargo.toml`.
+
+The app spawns that binary and nothing else: the Node engine it used to fall back to was
+deleted with `packages/cli`, so this failure is now fatal rather than a slower path. It
+should not be reachable from an installer at all (`src-tauri/build.rs` fails a release
+build whose sidecar is missing or is a zero-byte placeholder); reaching it means packaging
+itself went wrong.
+
+The predecessor of this error, `CADRE's engine files are missing (expected
+<path>/dist/bin.js)`, is gone along with the engine. `engine-missing` survives as an error
+*kind* in the CLI, but it now classifies a `cadre` that cannot locate or re-exec its own
+image rather than a missing script.
 
 ### A config file is corrupt
 

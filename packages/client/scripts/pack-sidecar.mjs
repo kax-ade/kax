@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * The native CLI's half of packaging, and the counterpart to `packages/cli/scripts/pack-engine.mjs`:
+ * The whole of packaging's payload half, now that the engine packer it used to sit beside is gone:
  * build `crates/`'s `cadre` binary and put it where Tauri's `bundle.externalBin` expects a sidecar.
  *
  *   src-tauri/
