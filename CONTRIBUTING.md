@@ -71,8 +71,11 @@ To reproduce those two jobs locally, run them exactly as CI does. Keep `--locked
 Cargo may quietly update the lockfile, and CI will then reject what passed for you.
 
 ```sh
-cd crates && cargo test --workspace --locked --no-fail-fast   # the daemon port
-cd packages/client/src-tauri && cargo test --locked           # the Tauri shell
+# Subshells on purpose: both paths are relative to the repo root, so a bare
+# `cd` in the first line would send the second one looking for
+# crates/packages/client/src-tauri.
+(cd crates && cargo test --workspace --locked --no-fail-fast)   # the daemon port
+(cd packages/client/src-tauri && cargo test --locked)           # the Tauri shell
 ```
 
 It also runs `go test -p 1 -count=1 -v ./...` against a throwaway Postgres and
