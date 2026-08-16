@@ -432,7 +432,8 @@ func TestWorkspaceRoleOnTheWriteTransactionMatchesTheReadPath(t *testing.T) {
 	}
 }
 
-func TestOwnDeviceIDsIncludesRevokedDevices(t *testing.T) {
+// The write half of issue #97: "own devices" excludes revoked ones, everywhere.
+func TestOwnDeviceIDsExcludesRevokedDevices(t *testing.T) {
 	writer, _, dsn, ctx := newFixture(t, "wr_devices")
 	dbtest.SeedUser(t, dsn, "u-1", "Ada", "")
 	dbtest.SeedUser(t, dsn, "u-2", "Grace", "")
@@ -446,11 +447,14 @@ func TestOwnDeviceIDsIncludesRevokedDevices(t *testing.T) {
 	if err != nil {
 		t.Fatalf("OwnDeviceIDs: %v", err)
 	}
-	// Revoked included, matching `store.listDevices`, which the two write routes use as a bare
-	// ownership test with no revocation filter. Being stricter would refuse a wrap the relay
-	// accepts.
-	if !ids["d-live"] || !ids["d-revoked"] {
-		t.Errorf("device set is %v, want both of the caller's devices including the revoked one", ids)
+	// Revoked excluded (#97): a wrap sealed to a revoked device is one `/auth/recovery/status`
+	// will never report as missing and no live device can ever open, so storing it produces a
+	// state a client cannot reconcile.
+	if !ids["d-live"] {
+		t.Errorf("device set is %v, want the caller's live device", ids)
+	}
+	if ids["d-revoked"] {
+		t.Errorf("device set is %v, want the revoked device excluded (#97)", ids)
 	}
 	if ids["d-other"] {
 		t.Error("another user's device is in the caller's device set")

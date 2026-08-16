@@ -342,15 +342,17 @@ func TestOwnDeviceRefusesAnotherUsersDeviceTheSameWayAsAMissingOne(t *testing.T)
 	dbtest.SeedUser(t, dsn, "u_b", "B", "b@example.com")
 	dbtest.SeedDevice(t, dsn, "d_a", "u_a", "pk-a", "cli", "a", false)
 	dbtest.SeedDevice(t, dsn, "d_b", "u_b", "pk-b", "cli", "b", false)
-	// A revoked device is still "yours": the relay's listDevices has no revocation filter.
+	// A revoked device is **not** one of yours -- issue #97, decided rather than discovered.
 	dbtest.SeedDevice(t, dsn, "d_a_dead", "u_a", "pk-a-dead", "cli", "a-dead", true)
 
 	if err := writer.Do(ctx, func(ctx context.Context, session *Session) error {
 		if err := session.OwnDevice(ctx, "d_a", "u_a"); err != nil {
 			t.Errorf("the caller's own device was refused: %v", err)
 		}
-		if err := session.OwnDevice(ctx, "d_a_dead", "u_a"); err != nil {
-			t.Errorf("a revoked device of the caller's was refused: %v", err)
+		// A revoked device of the caller's is refused the same way a stranger's is, so the
+		// route's 401 stays uniform and revoking twice cannot be told from revoking nothing.
+		if err := session.OwnDevice(ctx, "d_a_dead", "u_a"); !errors.Is(err, ErrNotFound) {
+			t.Errorf("a revoked device of the caller's returned %v, want ErrNotFound (#97)", err)
 		}
 		if err := session.OwnDevice(ctx, "d_b", "u_a"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("another user's device returned %v, want ErrNotFound", err)
