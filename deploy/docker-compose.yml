@@ -1,6 +1,7 @@
 services:
-  # TLS terminator, and the only service that publishes a port (issue #5). See
-  # caddy/Caddyfile for the routing and for why Caddy rather than Traefik.
+  # TLS terminator and path-splitting gateway, and the only service that publishes a
+  # port (issue #5). See caddy/Caddyfile for the routing table, for why Caddy rather
+  # than Traefik, and for why /health is routed to neither Go service.
   caddy:
     image: caddy:2-alpine
     ports:
@@ -12,13 +13,14 @@ services:
       CADDY_TLS_DIRECTIVE: ${CADDY_TLS_DIRECTIVE}
       # Caddy's proxy transport is Go's, which reads HTTP_PROXY/HTTPS_PROXY from the
       # environment - and Docker Desktop injects those into every container when the
-      # host has a system proxy configured. Without this, `relay` (a name that exists
-      # only on this compose network) is dialled through that external proxy and the
-      # site answers 502. Measured on a Windows host; the inherited NO_PROXY covered
-      # localhost and 127.0.0.1, neither of which the upstream is. Only the upstream is
-      # excluded, so ACME still goes out through the proxy on hosts that require it.
-      NO_PROXY: relay
-      no_proxy: relay
+      # host has a system proxy configured. Without this, the upstream names below
+      # (which exist only on this compose network) are dialled through that external
+      # proxy and the site answers 502. Measured on a Windows host; the inherited
+      # NO_PROXY covered localhost and 127.0.0.1, neither of which the upstreams are.
+      # Only the upstreams are excluded, so ACME still goes out through the proxy on
+      # hosts that require it.
+      NO_PROXY: cadre-api,cadre-relay,web
+      no_proxy: cadre-api,cadre-relay,web
     volumes:
       - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       # caddydata holds the issued certificates and the ACME account key, and losing it
@@ -28,61 +30,159 @@ services:
       - "caddydata:/data"
       - "caddyconfig:/config"
     # Start order only - deliberately *not* `condition: service_healthy`. That condition
-    # gates *startup*, so it would not stop a running caddy when the relay later went
+    # gates *startup*, so it would not stop a running caddy when a service later went
     # unhealthy; what it would do is keep caddy from ever starting on a cold start whose
-    # relay is unhealthy, taking the :80 ACME responder with it - so a stack restarted
+    # services are unhealthy, taking the :80 ACME responder with it - so a stack restarted
     # during an outage could fail to renew a certificate on top of being down. Caddy
-    # answering 502 while the relay boots is the truthful answer and costs nothing.
-    depends_on: [relay]
+    # answering 502 while a service boots is the truthful answer and costs nothing.
+    depends_on: [cadre-api, cadre-relay, web]
     restart: unless-stopped
 
-  relay:
-    build: { context: .., dockerfile: deploy/relay.Dockerfile }
-    # No `ports:` on purpose. The relay speaks plaintext HTTP and `cadre login` posts a
-    # password to it, so it is reachable only from the compose network - caddy above is
-    # the way in. `expose` publishes nothing; it documents the port for the proxy.
-    expose: ["8787"]
-    # Every variable the relay reads is passed here, and every one of them is documented
-    # in .env.example. An unset ${VAR} expands to an empty string, which the relay's
-    # config loader treats as "not set" - so optional knobs can stay out of .env, while
-    # a missing *required* one stops the relay with a message instead of booting into a
-    # broken sign-in flow (issue #4). PORT is the one exception: `ports:` and the
-    # healthcheck below both name 8787, so it stays pinned at the default.
+  # -----------------------------------------------------------------------------------
+  # cadre-api: identity, accounts, tokens, devices, recovery, and the org model.
+  #
+  # It owns the schema. Both services read the same database and only this one migrates
+  # it - see cadre-relay.Dockerfile for why the second container does not.
+  cadre-api:
+    build: { context: .., dockerfile: deploy/cadre-api.Dockerfile }
+    # No `ports:` on purpose, for the reason the header gives: `cadre login` posts a
+    # password here, so the service is reachable only from the compose network and caddy
+    # is the way in. `expose` publishes nothing; it documents the port for the proxy.
+    expose: ["8788"]
     environment:
+      # `:8788`, not the in-process default of `127.0.0.1:8788`. The default is right for
+      # a developer running the binary directly and unreachable from outside a container.
+      CADRE_API_ADDR: ":8788"
       DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
-      REDIS_URL: redis://redis:6379
-      RELAY_JWT_SECRET: ${RELAY_JWT_SECRET}
-      CADRE_BOOTSTRAP_ADMIN_PUBKEY: ${CADRE_BOOTSTRAP_ADMIN_PUBKEY}
-      RELAY_LOG_LEVEL: ${RELAY_LOG_LEVEL:-info}
-      # Defaults to `true` here, which is safe *because* of the missing `ports:` above:
-      # the only thing that can reach this container is caddy, so the X-Forwarded-For it
-      # sets is the only client address there is. Without it the rate limiter keys every
-      # request in the deployment on caddy's container IP - one shared 100/minute bucket
-      # for all users - and every request log line reads as coming from the proxy.
-      # Override it only if you put something else in front of caddy.
-      TRUST_PROXY: ${TRUST_PROXY:-true}
-      # The public origin of this relay. Verification links and the device-flow page the
-      # desktop app opens are built from it, so an unset value is fatal by design.
-      WEB_BASE_URL: ${WEB_BASE_URL}
-      WEB_ROOT: ${WEB_ROOT}
-      ACCESS_TOKEN_TTL: ${ACCESS_TOKEN_TTL}
-      REFRESH_TOKEN_TTL: ${REFRESH_TOKEN_TTL}
-      # Token verification (architecture §4.1). All five unset until a `cadre-api` exists
-      # to sign anything, which leaves the relay verifying only the HS256 tokens it mints.
-      CADRE_API_JWKS_URL: ${CADRE_API_JWKS_URL}
-      CADRE_API_ISSUER: ${CADRE_API_ISSUER}
+      # No default, deliberately, in the service as well as here: it names the schema
+      # cadre-api owns and creates objects in.
+      CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
+      # The `iss` every token carries and cadre-relay pins. The relay reads the same
+      # variable name, below, so the two cannot disagree.
+      CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
       RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
       RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
-      RELAY_ACCEPT_HS256: ${RELAY_ACCEPT_HS256}
-      # Revocation (architecture §4.3). Unset until `cadre-api` owns the epochs and issues
-      # the tokens carrying them; with no schema named the relay keeps no floor at all.
-      CADRE_API_OUTBOX_SCHEMA: ${CADRE_API_OUTBOX_SCHEMA}
-      CADRE_API_OUTBOX_CONSUMER: ${CADRE_API_OUTBOX_CONSUMER}
-      CADRE_API_OUTBOX_POLL_MS: ${CADRE_API_OUTBOX_POLL_MS}
-      REQUIRE_EMAIL_VERIFICATION: ${REQUIRE_EMAIL_VERIFICATION}
+      # The Ed25519 private key every token is signed with, base64, 32 bytes. There is
+      # deliberately no ephemeral fallback: replicas signing with different keys would
+      # each publish only their own JWKS, so a token would verify or not depending on
+      # which one answered. `openssl rand -base64 32`.
+      CADRE_API_SIGNING_KEY: ${CADRE_API_SIGNING_KEY}
+      CADRE_API_ACCESS_TOKEN_TTL: ${CADRE_API_ACCESS_TOKEN_TTL}
+      CADRE_API_REFRESH_TOKEN_TTL: ${CADRE_API_REFRESH_TOKEN_TTL}
+      # The public origin of this deployment. Verification links and the device-flow page
+      # the desktop app opens are built from it, so an unset value is fatal whenever
+      # email verification is on.
+      WEB_BASE_URL: ${WEB_BASE_URL}
+      CADRE_API_REQUIRE_EMAIL_VERIFICATION: ${CADRE_API_REQUIRE_EMAIL_VERIFICATION}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
       SMTP_URL: ${SMTP_URL}
       EMAIL_FROM: ${EMAIL_FROM}
+      CADRE_BOOTSTRAP_ADMIN_PUBKEY: ${CADRE_BOOTSTRAP_ADMIN_PUBKEY}
+      # Defaults to trusting one hop here, which is safe *because* of the missing
+      # `ports:` above: the only thing that can reach this container is caddy, so the
+      # X-Forwarded-For it sets is the only client address there is. Without it the rate
+      # limiter keys every request in the deployment on caddy's container IP - one shared
+      # bucket for all users. Override it only if you put something else in front of caddy.
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      CADRE_API_RATE_LIMIT_MAX: ${CADRE_API_RATE_LIMIT_MAX}
+      CADRE_API_RATE_LIMIT_WINDOW: ${CADRE_API_RATE_LIMIT_WINDOW}
+      CADRE_API_AUTH_RATE_LIMIT_MAX: ${CADRE_API_AUTH_RATE_LIMIT_MAX}
+      CADRE_API_AUTH_RATE_LIMIT_WINDOW: ${CADRE_API_AUTH_RATE_LIMIT_WINDOW}
+      # The org projection bus (spec §7): how a membership change here reaches the live
+      # sockets on cadre-relay. Unset is a supported and *degraded* deployment - the
+      # mutations commit and nobody is told until the relay's backstop sweep notices - and
+      # `/health` reports `orgbus: "disabled"` with `status: "degraded"` when it is.
+      CADRE_RELAY_REDIS_URL: redis://redis:6379
+      CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
+      # The archive credentials are here for one question only: whether this deployment
+      # has an object store at all. cadre-api never talks to S3 - it makes
+      # `PUT /workspaces/{id}/archive-settings` answer 409 to a request that *enables*
+      # archiving where nothing can store it. It reads the same three variables the relay
+      # does, and refuses the same partial set, so an environment one accepts and the
+      # other refuses cannot exist.
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY}
+      S3_BUCKET: ${S3_BUCKET}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    restart: unless-stopped
+    # busybox wget, from the alpine runtime stage - the image ships no curl and adding
+    # one to ask a question of localhost is the wrong trade. `GET /health` is liveness,
+    # so this goes red only when the process cannot answer at all; the dependency state
+    # is in the body. start_period covers the goose migrations, which run before the
+    # server listens.
+    #
+    # `--proxy=off` is load-bearing and was measured, not guessed. Docker Desktop injects
+    # HTTP_PROXY/http_proxy into every container when the host has a system proxy, and
+    # busybox wget honours them; on this machine the healthcheck went out to the host's
+    # proxy and came back **502**, marking a perfectly healthy service unhealthy. Its
+    # NO_PROXY did list 127.0.0.1 and busybox ignored it. Same reason the caddy service
+    # above sets NO_PROXY for its upstreams, one layer down.
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8788/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 3
+      start_period: 60s
+
+  # The one piece of wiring the split needs that neither binary provides.
+  #
+  # cadre-relay verifies tokens against a JWKS **file** named by CADRE_API_JWKS_FILE, and
+  # cadre-api publishes that document at /.well-known/jwks.json. Nothing carries it from
+  # one to the other, so this does: a one-shot container that fetches the key set into a
+  # volume both services see, gated on cadre-api being healthy, with cadre-relay gated on
+  # it having succeeded.
+  #
+  # It reuses the cadre-api image rather than pulling a curl image, so the stack needs no
+  # extra base image.
+  #
+  # Consequence worth knowing: rotating the signing key needs this to run again and
+  # cadre-relay to restart. `docker compose up -d --force-recreate jwks-init cadre-relay`.
+  jwks-init:
+    build: { context: .., dockerfile: deploy/cadre-api.Dockerfile }
+    # Root, unlike every other container here, and measured rather than assumed: a fresh
+    # named volume is created owned by root:root, so the image's unprivileged `cadre` user
+    # got `wget: can't open '/jwks/jwks.json': Permission denied` and the whole stack
+    # stalled on a dependency that had "succeeded" at nothing. This container performs one
+    # unauthenticated GET of a public document and exits; cadre-relay reads the result
+    # read-only, as itself.
+    user: "0:0"
+    # `--proxy=off` for the reason cadre-api's healthcheck gives: Docker Desktop injects
+    # HTTP_PROXY into every container, busybox wget honours it, and `cadre-api` is a name
+    # that exists only on this compose network - so the fetch would be dialled through an
+    # external proxy and answer 502.
+    #
+    # `chmod` because the file inherits root's umask and cadre-relay reads it as uid 10001.
+    entrypoint: ["sh", "-c", "wget -q --proxy=off -O /jwks/jwks.json http://cadre-api:8788/.well-known/jwks.json && chmod 0644 /jwks/jwks.json"]
+    volumes: ["jwks:/jwks"]
+    depends_on:
+      cadre-api: { condition: service_healthy }
+    restart: "no"
+
+  # -----------------------------------------------------------------------------------
+  # cadre-relay: the /relay/v1 WebSocket ingress, the machine plane, the archive control
+  # plane, and the archive GC sweep.
+  cadre-relay:
+    build: { context: .., dockerfile: deploy/cadre-relay.Dockerfile }
+    expose: ["8790"]
+    volumes: ["jwks:/jwks:ro"]
+    environment:
+      CADRE_RELAY_ADDR: ":8790"
+      DATABASE_URL: postgresql://cadre:${POSTGRES_PASSWORD}@postgres:5432/cadre
+      CADRE_API_DB_SCHEMA: ${CADRE_API_DB_SCHEMA:-api}
+      # Pinned to cadre-api's, from the same variable, so a staging key set can never
+      # verify against a production issuer by omission.
+      CADRE_API_ISSUER: ${CADRE_API_ISSUER:-cadre-api}
+      CADRE_API_JWKS_FILE: /jwks/jwks.json
+      RELAY_TOKEN_AUDIENCE: ${RELAY_TOKEN_AUDIENCE}
+      RELAY_UPLINK_AUDIENCE: ${RELAY_UPLINK_AUDIENCE}
+      CADRE_RELAY_REDIS_URL: redis://redis:6379
+      CADRE_RELAY_REDIS_PREFIX: ${CADRE_RELAY_REDIS_PREFIX}
+      CADRE_RELAY_VISIBILITY_INTERVAL: ${CADRE_RELAY_VISIBILITY_INTERVAL}
+      TRUST_PROXY: ${TRUST_PROXY:-1}
+      CADRE_RELAY_RATE_LIMIT_MAX: ${CADRE_RELAY_RATE_LIMIT_MAX}
+      CADRE_RELAY_RATE_LIMIT_WINDOW: ${CADRE_RELAY_RATE_LIMIT_WINDOW}
       STUN_URL: ${STUN_URL}
       TURN_URL: ${TURN_URL}
       TURN_TLS_URL: ${TURN_TLS_URL}
@@ -98,6 +198,15 @@ services:
       # supported deployment - impossible to express.
       S3_BUCKET: ${S3_BUCKET}
       ARCHIVE_URL_TTL: ${ARCHIVE_URL_TTL:-300}
+      # The retention sweep. Off unless this says otherwise, and off means
+      # `Workspace.archiveRetentionDays` is not enforced and unconfirmed chunk slots
+      # accumulate forever - both reported on the startup line and in `/health`.
+      #
+      # It cannot be turned on without an object store: the sweep deletes an archive's
+      # objects and *then* its row, because the row is the only record of where those
+      # objects live, so a bucketless sweep would strand ciphertext permanently. The
+      # relay refuses that configuration at boot rather than doing it.
+      CADRE_RELAY_ARCHIVE_GC: ${CADRE_RELAY_ARCHIVE_GC}
       ARCHIVE_GC_INTERVAL_MS: ${ARCHIVE_GC_INTERVAL_MS}
       ARCHIVE_UNCONFIRMED_TTL_MS: ${ARCHIVE_UNCONFIRMED_TTL_MS}
     depends_on:
@@ -122,18 +231,34 @@ services:
       # restarted the one-shot every time (its StartedAt moved). So `docker compose up -d
       # relay` after `mc mb` was undone re-provisions before the relay looks.
       minio-bucket-init: { condition: service_completed_successfully }
+      jwks-init: { condition: service_completed_successfully }
     restart: unless-stopped
-    # `node -e` rather than curl: node:22-alpine ships neither curl nor wget, and adding a
-    # package to the runtime image to ask one question of localhost is the wrong trade.
-    # GET /health is liveness (see packages/relay/src/health.ts), so this goes red only
-    # when the process cannot answer at all - not when Postgres blips.
-    # start_period covers `prisma migrate deploy`, which runs before the server listens.
+    # Liveness, exactly like cadre-api's above, and deliberately **not** an assertion on
+    # the body. `/health` here answers 200 with `status: "degraded"` in several supported
+    # configurations - no Redis, no object store, the GC sweep off - so a check that
+    # demanded `"status":"ok"` would report a correctly-configured deployment as
+    # permanently unhealthy and teach an operator to ignore the column. The distinction
+    # that matters here is "can this process answer at all"; what is degraded and why is
+    # in the body, and the startup line says it too.
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8787/health').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8790/health"]
       interval: 10s
       timeout: 5s
       retries: 3
-      start_period: 60s
+      start_period: 30s
+
+  # The browser sign-in surface: /, /login, /register, /verify, and the `cadre login`
+  # device-approval page at /device. Static files - see web.Dockerfile for why they are
+  # their own container rather than a route on either Go service.
+  web:
+    build: { context: .., dockerfile: deploy/web.Dockerfile }
+    expose: ["8080"]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--proxy=off", "-O", "-", "http://127.0.0.1:8080/index.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
 
   postgres:
     image: postgres:17-alpine
@@ -141,13 +266,13 @@ services:
       POSTGRES_USER: cadre
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
       POSTGRES_DB: cadre
-    ports: ["127.0.0.1:15433:5432"]  # 5432 is taken by a native Windows postgres; relay still uses postgres:5432 internally
+    ports: ["127.0.0.1:15433:5432"]  # 5432 is taken by a native Windows postgres; the services still use postgres:5432 internally
     volumes: ["pgdata:/var/lib/postgresql/data"]
     restart: unless-stopped
     # -h is load-bearing, not decoration. On a first boot the image's entrypoint runs a
     # temporary server with `listen_addresses=''` (verified in docker-entrypoint.sh) to
     # apply initdb: it answers on the unix socket, so a socket-mode pg_isready reports
-    # ready while TCP - the only thing the relay can reach - is still refused. Checking
+    # ready while TCP - the only thing the services can reach - is still refused. Checking
     # 127.0.0.1 waits for the real server. -U/-d because the default is the root user.
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U cadre -d cadre"]
@@ -261,3 +386,7 @@ volumes:
   miniodata:
   caddydata:
   caddyconfig:
+  # The JWKS document jwks-init copies out of cadre-api and cadre-relay verifies against.
+  # A volume rather than a bind mount so it has no representation on the host that could
+  # go stale after a signing-key rotation and be silently reused.
+  jwks:

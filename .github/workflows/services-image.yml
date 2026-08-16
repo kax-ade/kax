@@ -1,0 +1,367 @@
+name: Service images
+
+# Why this workflow exists at all.
+#
+# `ci.yml` builds, typechecks and tests the workspace; nothing anywhere built `deploy/`. That gap
+# has already shipped a broken deployment once: PR #26 added a `prisma generate` postinstall to the
+# relay's package.json, which was correct for a checkout and fired *before* the schema was COPYed
+# in the image, so the build died outright. The relay image - which *is* the deployment - was
+# unbuildable from the moment #26 merged until PR #42 reordered the COPY, and every gate was green
+# for the whole of it (issue #44).
+#
+# So this job builds the images the same way a deploy does, and then boots them. What it is *not*
+# is a publish: no push, no registry credentials, no tags. The question being answered is "does
+# this still build and come up", not "where does it go".
+#
+# ## What changed when the TypeScript relay was deleted
+#
+# One Node image became three: two Go binaries (`cadre-api`, `cadre-relay`) and the static sign-in
+# bundle (`web`). The failure modes moved with them, and two of the checks below exist because of
+# specific defects found while writing the compose file, not out of caution:
+#
+#   - **`cadre-relay` boots against Postgres.** `cmd/cadre-relay`'s `openDatabases` assigned its
+#     key-grant reader only on the fixture branch, so every Postgres deployment died at boot with
+#     "the machine plane needs a key-grant reader" while every unit test passed - the suites build
+#     the machine plane directly and take the fixture path. Only booting the real binary against a
+#     real database finds that.
+#   - **The JWKS hand-off works.** `cadre-relay` verifies tokens against a file named by
+#     CADRE_API_JWKS_FILE and `cadre-api` publishes that document over HTTP; nothing in either
+#     binary carries it across. Compose does it with a one-shot `jwks-init` container, and this job
+#     performs the same fetch, because a relay with no key set refuses every token in a way no
+#     route test can see.
+#
+# ## When it runs, and why not on every PR
+#
+# On every push to `main`, on a pull request **only when it touches something an image consumes**,
+# and on demand - the same shape `installer.yml` argues for, for the same reason: the failure modes
+# are determined entirely by a known set of input files, and a PR that edits a React component
+# cannot break a build that never reads one.
+#
+# One consequence to know before adding this to branch protection: a path-filtered workflow reports
+# no status at all on a PR that does not match, so requiring this check would block every unrelated
+# PR forever. `installer.yml` is in the same position. Require it only if both are changed to run
+# unconditionally.
+on:
+  # Unfiltered on `main` on purpose, unlike the pull_request trigger. Partly so a break is found
+  # within one commit of landing however it arrived, and partly because it is what keeps the
+  # buildx layer cache warm: GitHub scopes cache writes to the branch that made them and lets a PR
+  # read its base branch's entries, so `main` populating the cache on every merge is what makes the
+  # PR runs cheap.
+  push:
+    branches: [main]
+  pull_request:
+    paths:
+      - 'deploy/**'
+      - 'packages/api/**'
+      - 'packages/web/**'
+      - 'package.json'
+      - 'pnpm-workspace.yaml'
+      - 'pnpm-lock.yaml'
+      # There is no `.dockerignore` today, so this matches nothing - which is the point. Docker
+      # reads `<context>/.dockerignore` implicitly, so the day someone adds one it becomes an
+      # input to these builds that no COPY line mentions, and a filter written without it would
+      # skip the one PR most able to break an image by omission.
+      - '.dockerignore'
+      - '.github/workflows/services-image.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: services-image-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+# Actions are pinned to commit SHAs, not tags, exactly as `ci.yml` and `installer.yml` are: a tag
+# is a movable pointer, so `@v3` silently re-points at whatever the action author pushes next. The
+# trailing comment is the tag that SHA carried when it was pinned - update both together.
+jobs:
+  services:
+    name: service images (build, boot, health)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Throwaway Postgres and Redis, so the built images are exercised against the dependencies
+    # they actually have rather than being declared healthy for starting a process. Both are the
+    # images `deploy/docker-compose.yml` runs, so a version skew between what CI proves and what a
+    # deployment gets cannot creep in silently.
+    #
+    # Redis is here where the old relay job left it out: it is no longer only room fan-out, it is
+    # the org projection bus, and `cadre-api` refuses to boot with a Redis that is configured and
+    # unreachable. That refusal is the behaviour worth proving.
+    #
+    # MinIO is deliberately absent: archive storage is optional in both services (all of
+    # S3_ACCESS_KEY_ID / S3_SECRET_ACCESS_KEY / S3_BUCKET, or none of them), so leaving it out is a
+    # supported deployment rather than a gap. It also keeps this job clear of #25 - compose pins
+    # `minio/minio` and `minio/mc` at an all-zeros timestamp and neither tag exists.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cadre
+          POSTGRES_PASSWORD: cadre
+          POSTGRES_DB: cadre
+        ports:
+          - 5432:5432
+        # `-h 127.0.0.1` is load-bearing and the reason is copied from the compose file rather than
+        # rediscovered here: on a first boot the image's entrypoint runs a temporary server with
+        # `listen_addresses=''` to apply initdb, which answers on the unix socket. A socket-mode
+        # `pg_isready` therefore reports ready while TCP - the only thing a container can reach -
+        # is still refused, and the boot check would race it.
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U cadre -d cadre"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports:
+          - 6379:6379
+        # The reply is checked, not just the exit code, for the reason compose records: `redis-cli
+        # ping` exits 0 on an error reply, so a server answering "NOAUTH Authentication required"
+        # reads as healthy.
+        options: >-
+          --health-cmd "redis-cli ping | grep -q PONG"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 12
+
+    env:
+      API_IMAGE: cadre-api:ci
+      RELAY_IMAGE: cadre-relay:ci
+      WEB_IMAGE: cadre-web:ci
+      # Throwaway credentials for containers that live for about a minute on a disposable runner
+      # and are never reachable from outside it. Inline rather than in `secrets` on purpose: a
+      # secret here would be a secret in name only, and hiding it would make the boot steps harder
+      # to reproduce locally.
+      # base64 of the literal `ci-only-not-a-secret-32-bytes!!!` - exactly 32 bytes, which the
+      # Ed25519 seed loader requires and refuses to round.
+      CADRE_API_SIGNING_KEY: Y2ktb25seS1ub3QtYS1zZWNyZXQtMzItYnl0ZXMhISE=
+      DATABASE_URL: postgresql://cadre:cadre@127.0.0.1:5432/cadre
+      CADRE_RELAY_REDIS_URL: redis://127.0.0.1:6379
+      WEB_BASE_URL: http://127.0.0.1:8788
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # buildx rather than the stock builder, for the cache alone: `type=gha` needs the
+      # docker-container driver.
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
+      # `load: true`, `push: false`: the images are wanted in the local daemon for the boot checks
+      # and nowhere else, so this job needs no registry credentials and cannot publish anything.
+      #
+      # `mode=max` caches the intermediate build stage as well as the final one. The build stage is
+      # where all the time goes and none of its layers survive into the runtime image, so `min`
+      # would cache the cheap half and re-run the expensive one. Distinct `scope`s because three
+      # builds sharing one cache key evict each other on every run.
+      #
+      # `context: .` because the Dockerfiles COPY from the repo root - which is also what compose
+      # passes them (`context: ..`).
+      - name: Build cadre-api
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/cadre-api.Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.API_IMAGE }}
+          cache-from: type=gha,scope=cadre-api
+          cache-to: type=gha,mode=max,scope=cadre-api
+
+      - name: Build cadre-relay
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/cadre-relay.Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.RELAY_IMAGE }}
+          cache-from: type=gha,scope=cadre-relay
+          cache-to: type=gha,mode=max,scope=cadre-relay
+
+      - name: Build web
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
+        with:
+          context: .
+          file: deploy/web.Dockerfile
+          load: true
+          push: false
+          tags: ${{ env.WEB_IMAGE }}
+          cache-from: type=gha,scope=cadre-web
+          cache-to: type=gha,mode=max,scope=cadre-web
+
+      # `--network host` so the containers reach the service containers on the runner's published
+      # ports. Service containers sit on a network only a *job* container can join, and this job
+      # runs on the runner itself, so there is no shared bridge to attach to; host networking is
+      # the supported way across that line on Linux runners. It also puts each service's own port
+      # on the runner, which is what the checks below curl.
+      #
+      # No S3_* and no TURN_*: both are all-or-nothing optional groups, so omitting them is a valid
+      # configuration rather than a stripped-down one.
+      - name: Boot cadre-api
+        run: |
+          docker run -d --name cadre-api --network host \
+            -e CADRE_API_ADDR=":8788" \
+            -e CADRE_API_ISSUER=cadre-api \
+            -e CADRE_API_DB_SCHEMA=api \
+            -e CADRE_API_SIGNING_KEY="$CADRE_API_SIGNING_KEY" \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e CADRE_RELAY_REDIS_URL="$CADRE_RELAY_REDIS_URL" \
+            -e WEB_BASE_URL="$WEB_BASE_URL" \
+            "$API_IMAGE"
+
+      # The container applies the embedded goose migrations to an empty database before it listens,
+      # so this wait covers a full migration. The loop gives up after 120s, but it also gives up
+      # the moment the container is no longer running: a service that refused its configuration
+      # exits in seconds, and waiting out the full budget to report a timeout would hide the actual
+      # error under a stopwatch.
+      #
+      # `--max-time` is what makes "120s" true. A process that accepts the connection and then
+      # never answers would otherwise park curl on the first iteration until the job timeout fires
+      # 30 minutes later, and the failure would be reported as the wrong thing.
+      - name: Wait for cadre-api GET /health
+        run: |
+          for _ in $(seq 1 60); do
+            code=$(curl -sS --connect-timeout 2 --max-time 5 \
+              -o /tmp/api-health.json -w '%{http_code}' http://127.0.0.1:8788/health) || code=000
+            if [ "$code" = "200" ]; then break; fi
+            if [ -z "$(docker ps -q -f name=cadre-api -f status=running)" ]; then
+              echo "::error::cadre-api exited before it answered /health"
+              docker logs cadre-api
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::cadre-api GET /health answered $code after 120s"
+            docker logs cadre-api
+            exit 1
+          fi
+          cat /tmp/api-health.json
+
+      # The status code is not enough on its own, and that is by design rather than by omission:
+      # `/health` is liveness, so it answers 200 whenever the process can reply at all and puts the
+      # dependency state in the body. A 200 alone would pass for a service whose migrations ran and
+      # whose pool then died.
+      - name: Assert cadre-api's dependencies answered
+        run: |
+          jq -e '.checks.postgres == "up" and .checks.orgbus == "up"' /tmp/api-health.json \
+            || { echo "::error::/health reported $(cat /tmp/api-health.json)"; docker logs cadre-api; exit 1; }
+
+      # The hand-off compose performs with the `jwks-init` container. Doing it here rather than
+      # baking a key set into the repo is the point: it proves the document cadre-api *publishes*
+      # is the document cadre-relay *accepts*, which is the only way a signing-key format change
+      # gets caught before a deploy.
+      - name: Fetch the JWKS the way jwks-init does
+        run: |
+          mkdir -p /tmp/jwks
+          curl -sS --max-time 10 -o /tmp/jwks/jwks.json http://127.0.0.1:8788/.well-known/jwks.json
+          jq -e '.keys[0].kty == "OKP" and .keys[0].alg == "EdDSA"' /tmp/jwks/jwks.json \
+            || { echo "::error::cadre-api published $(cat /tmp/jwks/jwks.json)"; exit 1; }
+
+      - name: Boot cadre-relay
+        run: |
+          docker run -d --name cadre-relay --network host \
+            -v /tmp/jwks:/jwks:ro \
+            -e CADRE_RELAY_ADDR=":8790" \
+            -e CADRE_API_ISSUER=cadre-api \
+            -e CADRE_API_DB_SCHEMA=api \
+            -e CADRE_API_JWKS_FILE=/jwks/jwks.json \
+            -e DATABASE_URL="$DATABASE_URL" \
+            -e CADRE_RELAY_REDIS_URL="$CADRE_RELAY_REDIS_URL" \
+            "$RELAY_IMAGE"
+
+      - name: Wait for cadre-relay GET /health
+        run: |
+          for _ in $(seq 1 30); do
+            code=$(curl -sS --connect-timeout 2 --max-time 5 \
+              -o /tmp/relay-health.json -w '%{http_code}' http://127.0.0.1:8790/health) || code=000
+            if [ "$code" = "200" ]; then break; fi
+            if [ -z "$(docker ps -q -f name=cadre-relay -f status=running)" ]; then
+              echo "::error::cadre-relay exited before it answered /health"
+              docker logs cadre-relay
+              exit 1
+            fi
+            sleep 2
+          done
+          if [ "$code" != "200" ]; then
+            echo "::error::cadre-relay GET /health answered $code after 60s"
+            docker logs cadre-relay
+            exit 1
+          fi
+          cat /tmp/relay-health.json
+
+      # `postgres` and `redis` up is the assertion that the read pool and the cluster carrier both
+      # work in the *runtime* image. `visibility` is asserted too: it is the sweep that enforces a
+      # revocation when the org bus drops a message, and a relay reporting it `stale` is one whose
+      # authorization decisions are going out of date without any route failing.
+      - name: Assert cadre-relay's dependencies answered
+        run: |
+          jq -e '.checks.postgres == "up" and .checks.redis == "up" and .checks.visibility == "ok"' /tmp/relay-health.json \
+            || { echo "::error::/health reported $(cat /tmp/relay-health.json)"; docker logs cadre-relay; exit 1; }
+
+      # The machine plane, hit unauthenticated. 401 is the pass: it proves the ten `/machines`
+      # routes are *mounted* and reached their auth gate, which is what the key-grant reader defect
+      # broke - that failure was a boot refusal, so a service answering anything at all here is
+      # past it. A 404 would mean the routes never registered.
+      - name: Assert the machine plane is mounted
+        run: |
+          code=$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' http://127.0.0.1:8790/machines) || code=000
+          if [ "$code" != "401" ]; then
+            echo "::error::GET /machines answered $code, want 401 (mounted and refusing an anonymous caller)"
+            docker logs cadre-relay
+            exit 1
+          fi
+
+      - name: Boot web and assert the sign-in bundle shipped
+        run: |
+          docker run -d --name cadre-web --network host "$WEB_IMAGE"
+          for _ in $(seq 1 15); do
+            code=$(curl -sS --connect-timeout 2 --max-time 5 \
+              -o /tmp/device.html -w '%{http_code}' http://127.0.0.1:8080/device) || code=000
+            if [ "$code" = "200" ]; then break; fi
+            sleep 2
+          done
+          # `/device` and not `/`, because /device is the page with no file behind it: it exercises
+          # the `try_files` fallthrough as well as the bundle's presence, and it is the only UI
+          # anywhere that can approve a `cadre login` device request. The body is checked as well
+          # as the code so that "200" cannot come from something other than the bundle.
+          if [ "$code" != "200" ] || ! grep -q 'id="root"' /tmp/device.html; then
+            echo "::error::GET /device answered $code; the image booted without the @cadre/web bundle"
+            head -c 500 /tmp/device.html || true
+            docker logs cadre-web
+            exit 1
+          fi
+
+      # The defect the Node image had, checked rather than asserted in a comment: its
+      # `CMD ["sh", "-c", ...]` made `sh` PID 1, so `docker stop` signalled the shell, the shell
+      # forwarded nothing, and node was SIGKILLed 10 seconds later. A successful `docker stop`
+      # proved the shell had exited and nothing about the server having finished a write.
+      #
+      # Exit 0 well inside the timeout is what distinguishes a handled SIGTERM from a SIGKILL - a
+      # container killed by the daemon reports 137.
+      - name: Assert SIGTERM is handled, not waited out
+        run: |
+          for name in cadre-relay cadre-api; do
+            start=$(date +%s)
+            docker stop --timeout 20 "$name" >/dev/null
+            elapsed=$(( $(date +%s) - start ))
+            status=$(docker inspect -f '{{.State.ExitCode}}' "$name")
+            echo "$name: exit $status after ${elapsed}s"
+            if [ "$status" != "0" ] || [ "$elapsed" -ge 15 ]; then
+              echo "::error::$name did not shut down on SIGTERM (exit $status after ${elapsed}s); is the binary PID 1?"
+              docker logs "$name"
+              exit 1
+            fi
+          done
+
+      # Unconditional, because the interesting logs are the ones from a run that failed somewhere
+      # the steps above did not think to dump them.
+      - name: Logs
+        if: always()
+        run: |
+          for name in cadre-api cadre-relay cadre-web; do
+            echo "===== $name ====="
+            docker logs "$name" 2>&1 || true
+          done
