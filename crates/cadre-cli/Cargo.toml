@@ -51,6 +51,11 @@ cadre-daemon-support = { path = "../cadre-daemon-support" }
 cadre-protocol = { path = "../cadre-protocol" }
 cadre-transport = { path = "../cadre-transport" }
 
+# `pty.input` is base64 on the wire and `pty.output`/`pty.snapshot` arrive that way. Node's
+# `Buffer.from(x, "base64")` is *forgiving* and the receive-side schema carries no base64 regex, so
+# the decode here is deliberately built on the no-pad engine plus a filter rather than on the
+# strict one — see `verbs::run_wrapper::decode_forgiving_base64`.
+base64 = { workspace = true }
 chrono = { workspace = true }
 clap = { workspace = true }
 serde = { workspace = true }
@@ -67,6 +72,11 @@ windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
+# One test, one constant: `run_wrapper` re-declares `PTY_OUTPUT_BINARY_TYPE` because the Rust
+# original lives in the *daemon* half (`cadre-daemon/src/pty/mod.rs`), which this crate reaches
+# only transitively. The dev-dependency is what makes the second copy an assertion rather than a
+# hope — two copies of a wire string is exactly how a binary path goes quietly dark.
+cadre-daemon = { path = "../cadre-daemon" }
 # Only to *implement* `cadre_archive::HttpTransport` in tests — the stand-in for `fanout.test.ts`'s
 # `fetchImpl` fake. The trait is `#[async_trait]`, so an implementor needs the macro; nothing in
 # `src/` declares an async trait of its own.

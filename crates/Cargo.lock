@@ -354,8 +354,10 @@ name = "cadre-cli"
 version = "0.0.0"
 dependencies = [
  "async-trait",
+ "base64",
  "cadre-adapter",
  "cadre-archive",
+ "cadre-daemon",
  "cadre-daemon-support",
  "cadre-forwarder",
  "cadre-protocol",
