@@ -64,6 +64,40 @@ var transformDependent = map[string]string{
 	"RegistrySession": "expect.ok depends on the stateFromLegacyClass preprocess transform",
 }
 
+// catchDependent names the vectors whose verdict depends on zod's `.catch()` fallback
+// (PathStyleField, src/paths.ts). Draft 2020-12 has no fallback keyword, so the artifact
+// describes the strict two-value enum and rejects a style it does not know, while zod degrades
+// the field to "the peer did not say" and keeps the rest of the message. That divergence is
+// #108, and it is the artifact's, not this runner's: validating these here would report
+// ok=false against a corpus that says ok=true and would be asserting the bug.
+//
+// Keyed by "schema/label", not by schema name the way transformDependent is, and the difference
+// is deliberate. Every SessionSummary vector needs the preprocess, so the schema is the right
+// unit there. Only the *degrading* pathStyle vectors need the fallback: a known `windows` style
+// and an unknown `startedBy` are both decided by the artifact alone, and skipping them because
+// of their schema would have thrown away three vectors of genuinely portable coverage and made
+// the split look worse than it is.
+//
+// Skipping the rest is honest but it is not coverage, and the gap is worth naming. Rust closes
+// it by running the same vectors through generated types that port the fallback
+// (crates/cadre-protocol/src/serde_support.rs, `optional_degrading`). Go has no generated types
+// here at all — this package is a validator, `~emersion/go-jsonschema` structs are not built in
+// CI, and validation alone can never express a fallback. Covering the degrade path in Go
+// therefore needs the same three things Rust needed: a struct generator wired into the build, a
+// per-field degrading unmarshaller, and a hand-maintained list of which enums a peer may
+// extend — because, as `codegen.rs`'s OPEN_ENUMS records, that list cannot be read off the
+// artifact.
+const catchReason = "expect.ok depends on the PathStyleField .catch() fallback"
+
+var catchDependent = map[string]string{
+	"DaemonInfoResult/an unknown style degrades and the rest of the result survives":                 catchReason,
+	"DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum": catchReason,
+	"DaemonInfoResult/a non-string style degrades rather than being a type error":                    catchReason,
+	"DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type":          catchReason,
+	"UplinkHello/an unknown style does not cost the machine its session list":                        catchReason,
+	"MachineInfo/the relay's copy degrades the same way the uplink's does":                           catchReason,
+}
+
 // vector is one corpus entry.
 //
 // `Input` stays raw so it can be decoded a second time with number precision preserved.
@@ -72,16 +106,18 @@ var transformDependent = map[string]string{
 // zero value `false` and the vector would go on reporting green while asserting a verdict
 // nobody wrote. vectors.test.ts makes it a required boolean; nil here is a load error.
 //
-// `Output`/`Absent` are accepted but unused: they assert the result of the transform, which
-// this runner does not model. Declaring them is what makes DisallowUnknownFields safe.
+// `Output`/`Absent`/`Degraded` are accepted but unused: they assert the result of a transform
+// or a fallback, neither of which this runner models. Declaring them is what makes
+// DisallowUnknownFields safe.
 type vector struct {
 	Schema string          `json:"schema"`
 	Label  string          `json:"label"`
 	Input  json.RawMessage `json:"input"`
 	Expect struct {
-		OK     *bool                      `json:"ok"`
-		Output map[string]json.RawMessage `json:"output"`
-		Absent []string                   `json:"absent"`
+		OK       *bool                      `json:"ok"`
+		Output   map[string]json.RawMessage `json:"output"`
+		Absent   []string                   `json:"absent"`
+		Degraded []string                   `json:"degraded"`
 	} `json:"expect"`
 
 	file string
@@ -262,7 +298,11 @@ func TestConformanceVectors(t *testing.T) {
 			continue
 		}
 
-		if reason, ok := transformDependent[v.Schema]; ok {
+		reason, skip := transformDependent[v.Schema]
+		if !skip {
+			reason, skip = catchDependent[v.Schema+"/"+v.Label]
+		}
+		if skip {
 			skipped++
 			skippedLabels = append(skippedLabels, v.Schema+"/"+v.Label)
 			skipReasons[fmt.Sprintf("%s: %s", v.Schema, reason)]++
@@ -308,8 +348,8 @@ func TestConformanceVectors(t *testing.T) {
 	// rows it cannot interpret, and the corpus would report green while the transform cases
 	// stopped being tracked as unreachable. Zero skips means the skip list has gone stale.
 	if skipped == 0 {
-		t.Errorf("no vectors were skipped, but %v are transform-dependent: the skip list is stale",
-			keys(transformDependent))
+		t.Errorf("no vectors were skipped, but %v are transform-dependent and %v are .catch()-dependent: the skip list is stale",
+			keys(transformDependent), keys(catchDependent))
 	}
 
 	// `ran > 0` and `skipped > 0` together still admit 1 ran of 35, which would be a green
@@ -325,10 +365,16 @@ func TestConformanceVectors(t *testing.T) {
 	assertSameSet(t, "skipped", skippedLabels, wantSkipped)
 }
 
-// wantRan is every vector this validator is expected to execute. They are the four
+// wantRan is every vector this validator is expected to execute. Twenty of them are the four
 // cross-field constraints, which are the whole point of the artifact: they exist in
 // TypeScript only inside `.refine()` closures, and are enforced here from the emitted JSON
 // alone, by a validator that has never seen CADRE.
+//
+// The other three come from path-style.json and are here to keep the skip honest: a known
+// `pathStyle` and an unrecognised `startedBy` are decided by the artifact on its own, so they
+// belong on this side of the boundary even though the file they live in exists to document a
+// divergence. Skipping a whole file because part of it diverges is how a split starts
+// overstating what a runner cannot do.
 var wantRan = []string{
 	"BinaryFrameHeader/pty frame may carry sessionId",
 	"BinaryFrameHeader/shell frame may not carry sessionId",
@@ -336,6 +382,8 @@ var wantRan = []string{
 	"BinaryFrameHeader/the delimiter is part of the prefix: 'shellish.x' is not a shell frame",
 	"BinaryFrameHeader/the prefix is anchored: 'x.shell.y' is not a shell frame",
 	"BinaryFrameHeader/the prefix is case-sensitive: 'Shell.output' is not a shell frame",
+	"DaemonInfoResult/a style this build knows is kept, not degraded",
+	"DaemonInfoResult/degrading is scoped to pathStyle: a closed enum elsewhere still rejects",
 	"RelayFrame/machine scope does not require sessionId",
 	"RelayFrame/machine scope may still carry sessionId: the rule is one-way",
 	"RelayFrame/session scope requires sessionId",
@@ -350,12 +398,19 @@ var wantRan = []string{
 	"WorkspaceArchiveSettingsRequest/org-key requires a non-blank key",
 	"WorkspaceArchiveSettingsRequest/org-key with a key",
 	"WorkspaceArchiveSettingsRequest/org-key with an absent key",
+	"UplinkHello/a known style crosses the uplink unchanged",
 }
 
-// wantSkipped is every vector whose verdict depends on the stateFromLegacyClass preprocess
-// transform, which no JSON Schema construct can express. Porting that transform is what
-// moves these across, and doing so should fail this test until both lists are updated.
+// wantSkipped is every vector whose verdict depends on a zod construct no JSON Schema keyword
+// can express: the stateFromLegacyClass preprocess transform, and the PathStyleField `.catch()`
+// fallback. Porting either is what moves these across, and doing so should fail this test until
+// both lists are updated.
 var wantSkipped = []string{
+	"DaemonInfoResult/a non-string style degrades rather than being a type error",
+	"DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum",
+	"DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type",
+	"DaemonInfoResult/an unknown style degrades and the rest of the result survives",
+	"MachineInfo/the relay's copy degrades the same way the uplink's does",
 	"SessionSummary/a missing required field is still rejected after the transform",
 	"SessionSummary/an explicit name is preserved, not overwritten by the default",
 	"SessionSummary/explicit dead wins even though the legacy pair computes occupied",
@@ -371,6 +426,7 @@ var wantSkipped = []string{
 	"SessionSummary/no class and no state defaults to dead",
 	"SessionSummary/unrecognised legacy class + ended is dead, not alive",
 	"SessionSummary/unrecognised legacy class falls to the app-managed branch",
+	"UplinkHello/an unknown style does not cost the machine its session list",
 }
 
 // assertSameSet reports the two directions separately, so a vector that moved across the

@@ -22,6 +22,12 @@
     clippy::too_many_lines
 )]
 
+/// The `$defs` a peer may extend: every field referencing one of these degrades an
+/// unrecognised value to `None` instead of rejecting the message, matching zod's
+/// `.catch()`. Enumerated in `codegen.rs`'s `OPEN_ENUMS`, with a reason each; the
+/// artifact carries no trace of the fallback, so it cannot be derived from there.
+pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
+
 /// `#/$defs/AgentPtyTarget`
 ///
 /// Unknown keys are **rejected** (`z.strictObject`, `additionalProperties: false`
@@ -1165,7 +1171,11 @@ pub struct DaemonInfoResult {
     #[serde(rename = "nodeVersion")]
     pub node_version: String,
     pub nonce: String,
-    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
+    /// rejecting the enclosing message, matching zod. See `OPEN_ENUMS` in `codegen.rs`.
+    ///
+    /// Open because: `PathStyle.optional().catch(undefined)` (packages/protocol/src/paths.ts): a peer that names a path style this build has never heard of still carries capabilities, sessions and a URL in the same message, and `usesWindowsPaths` already answers the `undefined` case by reading the path rather than the reader's own platform.
+    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_degrading")]
     pub path_style: Option<PathStyleField>,
     pub pid: i64,
     pub port: i64,
@@ -2170,7 +2180,11 @@ pub struct MachineInfo {
     pub machine_id: MachineId,
     pub name: String,
     pub online: bool,
-    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
+    /// rejecting the enclosing message, matching zod. See `OPEN_ENUMS` in `codegen.rs`.
+    ///
+    /// Open because: `PathStyle.optional().catch(undefined)` (packages/protocol/src/paths.ts): a peer that names a path style this build has never heard of still carries capabilities, sessions and a URL in the same message, and `usesWindowsPaths` already answers the `undefined` case by reading the path rather than the reader's own platform.
+    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_degrading")]
     pub path_style: Option<PathStyleField>,
 }
 
@@ -2495,6 +2509,10 @@ pub enum PathStyle {
 }
 
 /// `#/$defs/PathStyleField`
+///
+/// **A peer may extend this set.** Every field that references it degrades an
+/// unrecognised value to `None` instead of rejecting the message; the enum itself
+/// stays closed. Open because: `PathStyle.optional().catch(undefined)` (packages/protocol/src/paths.ts): a peer that names a path style this build has never heard of still carries capabilities, sessions and a URL in the same message, and `usesWindowsPaths` already answers the `undefined` case by reading the path rather than the reader's own platform.
 pub type PathStyleField = PathStyle;
 
 /// `#/$defs/PermissionDecision`
@@ -4549,7 +4567,11 @@ pub struct UplinkHello {
     pub capabilities: Vec<Vendor>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
-    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
+    /// rejecting the enclosing message, matching zod. See `OPEN_ENUMS` in `codegen.rs`.
+    ///
+    /// Open because: `PathStyle.optional().catch(undefined)` (packages/protocol/src/paths.ts): a peer that names a path style this build has never heard of still carries capabilities, sessions and a URL in the same message, and `usesWindowsPaths` already answers the `undefined` case by reading the path rather than the reader's own platform.
+    #[serde(rename = "pathStyle", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_degrading")]
     pub path_style: Option<PathStyleField>,
     pub sessions: Vec<RegistrySession>,
     pub r#type: String,

@@ -40,7 +40,8 @@ use std::fs;
 use std::path::Path;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, RelayFrame, SessionOccupant, SessionSummary, WorkspaceArchiveSettingsRequest,
+    BinaryFrameHeader, DaemonInfoResult, MachineInfo, RelayFrame, SessionOccupant, SessionSummary,
+    UplinkHello, WorkspaceArchiveSettingsRequest,
 };
 use cadre_protocol::{artifact_path, legacy, vectors_dir, CODEGEN_ARTIFACT, PERMISSIVE_ARTIFACT};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -55,6 +56,20 @@ use serde_json::Value;
 /// classification is still by schema *name*, so a rename on both sides moves vectors across the
 /// boundary and the pinned sets below say which ones.
 const TRANSFORM_DEPENDENT: &[&str] = &["RegistrySession", "SessionSummary"];
+
+/// Schemas whose corpus verdict depends on zod's `.catch()` fallback — #108.
+///
+/// The three messages carrying `PathStyleField`
+/// (`PathStyle.optional().catch(undefined)`, `src/paths.ts`). The fallback has no JSON Schema
+/// equivalent, so *both* artifacts describe the strict two-value enum and reject a `pathStyle`
+/// they do not know, while zod degrades the field and keeps the message. The Go runner skips
+/// these for the same reason it skips the transform ones — no generated types — and this runner
+/// takes them down [`degrade_path`], which asserts the divergence rather than validating around
+/// it.
+///
+/// By schema name, like [`TRANSFORM_DEPENDENT`], so a rename moves vectors across the boundary
+/// and the pinned label sets below say which ones.
+const DEGRADE_DEPENDENT: &[&str] = &["DaemonInfoResult", "MachineInfo", "UplinkHello"];
 
 /// Every vector this runner validates directly, with no transform.
 ///
@@ -107,6 +122,41 @@ const WANT_TRANSFORMED: &[&str] = &[
     "SessionSummary/unrecognised legacy class falls to the app-managed branch",
 ];
 
+/// Every vector this runner takes down the degrade path — the ones the Go runner skips as
+/// `.catch()`-dependent.
+///
+/// Pinned as labels for the same reason as the other two sets: a vector moving between paths is
+/// a change in what the artifact alone can decide, and has to be an explicit edit.
+const WANT_DEGRADING: &[&str] = &[
+    "DaemonInfoResult/a non-string style degrades rather than being a type error",
+    "DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum",
+    "DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type",
+    "DaemonInfoResult/a style this build knows is kept, not degraded",
+    "DaemonInfoResult/an unknown style degrades and the rest of the result survives",
+    "DaemonInfoResult/degrading is scoped to pathStyle: a closed enum elsewhere still rejects",
+    "MachineInfo/the relay's copy degrades the same way the uplink's does",
+    "UplinkHello/a known style crosses the uplink unchanged",
+    "UplinkHello/an unknown style does not cost the machine its session list",
+];
+
+/// The degrade vectors zod accepts and the artifact rejects — the #108 gap itself, pinned per
+/// vector rather than counted.
+///
+/// A floor of "at least one diverged" is satisfied by one surviving case: four of the five could
+/// stop measuring anything and the run would stay green. This set names them, so a vector that
+/// stops diverging — because the emitter learned to carry the fallback, or because the vector
+/// was weakened — has to be an explicit edit. Its complement within [`WANT_DEGRADING`] is the
+/// three vectors the artifact decides on its own, which are exactly the three the Go runner
+/// executes.
+const WANT_ARTIFACT_REJECTS: &[&str] = &[
+    "DaemonInfoResult/a non-string style degrades rather than being a type error",
+    "DaemonInfoResult/a null style degrades too: .catch() wraps the whole schema, not just the enum",
+    "DaemonInfoResult/a structured style degrades too, so the claim covers every JSON type",
+    "DaemonInfoResult/an unknown style degrades and the rest of the result survives",
+    "MachineInfo/the relay's copy degrades the same way the uplink's does",
+    "UplinkHello/an unknown style does not cost the machine its session list",
+];
+
 /// One corpus entry.
 ///
 /// `deny_unknown_fields` mirrors `vectors.test.ts`'s `strictObject` and Go's
@@ -141,6 +191,11 @@ struct Expect {
     output: BTreeMap<String, Value>,
     #[serde(default)]
     absent: Vec<String>,
+    /// Keys a fallback answered "the peer did not say" for — `None` here, present-but-undefined
+    /// in zod, and gone from the wire in both. Distinct from `absent`, which is zod's strip
+    /// *deleting* a key; see `vectors.test.ts`, where the two are observably different.
+    #[serde(default)]
+    degraded: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -314,9 +369,21 @@ fn conformance_vectors() {
 
     let mut direct: Vec<String> = Vec::new();
     let mut transformed: Vec<String> = Vec::new();
+    let mut degrading: Vec<String> = Vec::new();
+    let mut diverged: Vec<String> = Vec::new();
 
     for vector in &vectors {
         let expected = vector.expect.ok.expect("checked by collect_vectors");
+
+        // The `.catch()` vectors never reach the artifact-verdict comparison below: the artifact
+        // *is* the thing that disagrees with zod here, so asserting agreement would be asserting
+        // the bug.
+        if DEGRADE_DEPENDENT.contains(&vector.schema.as_str()) {
+            degrading.push(vector.key());
+            degrade_path(vector, expected, &permissive, &mut diverged, &mut failures);
+            continue;
+        }
+
         let is_transform_dependent = TRANSFORM_DEPENDENT.contains(&vector.schema.as_str());
 
         // The migration runs *before* validation, which is the whole point: the permissive
@@ -368,10 +435,13 @@ fn conformance_vectors() {
     // A runner that quietly reclassifies everything reports green forever. Make the split
     // visible; `cargo test -- --nocapture` prints it.
     println!(
-        "vectors: {} total, {} validated directly, {} migrated first",
+        "vectors: {} total, {} validated directly, {} migrated first, {} degraded ({} of those \
+         accepted by zod and rejected by the artifact)",
         vectors.len(),
         direct.len(),
-        transformed.len()
+        transformed.len(),
+        degrading.len(),
+        diverged.len()
     );
 
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -389,6 +459,69 @@ fn conformance_vectors() {
     );
     assert_same_set("direct", &direct, WANT_DIRECT);
     assert_same_set("transformed", &transformed, WANT_TRANSFORMED);
+    assert_same_set("degrading", &degrading, WANT_DEGRADING);
+    // Named rather than counted: a floor of "at least one diverged" leaves the other five free
+    // to stop measuring the gap in silence. These are the vectors where zod keeps a message the
+    // artifact refuses, which is #108 itself.
+    assert_same_set("artifact-rejected", &diverged, WANT_ARTIFACT_REJECTS);
+}
+
+/// The `.catch()` path: assert the divergence, then assert the generated type closes it.
+///
+/// `expected` is zod's verdict, taken from the corpus. What this checks is the pair of claims
+/// #108 rests on:
+///
+/// - **the artifact cannot express the fallback** — for a degrading input it rejects what zod
+///   accepts, which is recorded in `diverged` and pinned per vector by the caller against
+///   [`WANT_ARTIFACT_REJECTS`];
+/// - **the generated type does express it** — the message still deserialises, the field reads as
+///   "did not say", the rest of the message is intact, and the value that goes back out no
+///   longer carries the key. That last step is the one a `#[serde(other)]`-style `Unknown`
+///   variant would fail: it would put a token on the wire that no producer defines.
+///
+/// A vector zod *rejects* is checked the other way round: the generated type must refuse it too.
+/// That is what keeps the fix scoped — `startedBy` is a closed enum in the same struct as
+/// `pathStyle`, and if opening one had opened the other, the message would parse here.
+fn degrade_path(
+    vector: &Vector,
+    expected: bool,
+    permissive: &Validators,
+    diverged: &mut Vec<String>,
+    failures: &mut Vec<String>,
+) {
+    let at = vector.at();
+    let artifact_verdict = permissive.validate(&vector.schema, &vector.input).is_ok();
+    if expected && !artifact_verdict {
+        diverged.push(vector.key());
+    }
+    if !expected && artifact_verdict {
+        failures.push(format!(
+            "{at}: zod rejects this and the artifact accepts it, which is the one direction \
+             schema/README.md says nothing may drift"
+        ));
+    }
+
+    match (round_trip(&vector.schema, &vector.input), expected) {
+        (Ok(parsed), true) => {
+            // Post-degrade the value must be describable by the artifact again: the degrade
+            // removes the unreadable field rather than replacing it with something invented.
+            if let Err(error) = permissive.validate(&vector.schema, &parsed) {
+                failures.push(format!(
+                    "{at}: the degraded value does not validate: {error}"
+                ));
+            }
+            check_round_trip_preserved(vector, &vector.input, &parsed, failures);
+            check_output(vector, &parsed, failures);
+        }
+        (Err(error), true) => failures.push(format!(
+            "{at}: zod keeps this message and the generated type does not — this is #108: {error}"
+        )),
+        (Ok(_), false) => failures.push(format!(
+            "{at}: zod rejects this message and the generated type accepted it, so the degrade \
+             has widened past the field it was written for"
+        )),
+        (Err(_), false) => {}
+    }
 }
 
 /// Apply the hand-ported preprocess for the schema named, or fail loudly.
@@ -411,9 +544,12 @@ fn migrate(schema: &str, input: &Value) -> Value {
 fn round_trip(schema: &str, value: &Value) -> Result<Value, String> {
     match schema {
         "BinaryFrameHeader" => reserialise::<BinaryFrameHeader>(value),
+        "DaemonInfoResult" => reserialise::<DaemonInfoResult>(value),
+        "MachineInfo" => reserialise::<MachineInfo>(value),
         "RelayFrame" => reserialise::<RelayFrame>(value),
         "SessionOccupant" => reserialise::<SessionOccupant>(value),
         "SessionSummary" => reserialise::<SessionSummary>(value),
+        "UplinkHello" => reserialise::<UplinkHello>(value),
         "WorkspaceArchiveSettingsRequest" => reserialise::<WorkspaceArchiveSettingsRequest>(value),
         other => Err(format!(
             "no generated type is wired up for {other}; add it to round_trip"
@@ -454,7 +590,7 @@ fn check_round_trip_preserved(
     };
     let at = vector.at();
     for (key, want) in input {
-        if vector.expect.absent.contains(key) {
+        if vector.expect.absent.contains(key) || vector.expect.degraded.contains(key) {
             continue;
         }
         match parsed.get(key) {
@@ -474,7 +610,10 @@ fn check_round_trip_preserved(
 /// `class` is gone from the output rather than echoed back.
 fn check_output(vector: &Vector, parsed: &Value, failures: &mut Vec<String>) {
     let Some(object) = parsed.as_object() else {
-        if !vector.expect.output.is_empty() || !vector.expect.absent.is_empty() {
+        if !vector.expect.output.is_empty()
+            || !vector.expect.absent.is_empty()
+            || !vector.expect.degraded.is_empty()
+        {
             failures.push(format!("{}: output assertions need an object", vector.at()));
         }
         return;
@@ -503,6 +642,25 @@ fn check_output(vector: &Vector, parsed: &Value, failures: &mut Vec<String>) {
         }
         if let Some(got) = object.get(key) {
             failures.push(format!("{}: {key} should be absent, got {got}", vector.at()));
+        }
+    }
+    for key in &vector.expect.degraded {
+        // Same vacuity guard, same reason as above.
+        if vector.input.get(key).is_none() {
+            failures.push(format!(
+                "{}: expect.degraded names {key}, which the input never carried — the assertion \
+                 would pass vacuously",
+                vector.at()
+            ));
+        }
+        // `None` plus `skip_serializing_if` means the key is gone from the re-serialised value,
+        // which is the same bytes zod's present-but-undefined produces. Anything else — a
+        // retained unknown value, or an invented `"Unknown"` token — shows up here.
+        if let Some(got) = object.get(key) {
+            failures.push(format!(
+                "{}: {key} should have degraded to \"did not say\", got {got}",
+                vector.at()
+            ));
         }
     }
 }
@@ -673,8 +831,18 @@ fn the_corpus_is_the_size_both_other_runners_pin() {
     for vector in &vectors {
         *per_file.entry(vector.file.as_str()).or_default() += 1;
     }
-    assert_eq!(per_file, BTreeMap::from([("refinements.json", 20), ("session-state.json", 15)]));
-    assert_eq!(vectors.len(), WANT_DIRECT.len() + WANT_TRANSFORMED.len());
+    assert_eq!(
+        per_file,
+        BTreeMap::from([
+            ("path-style.json", 9),
+            ("refinements.json", 20),
+            ("session-state.json", 15)
+        ])
+    );
+    assert_eq!(
+        vectors.len(),
+        WANT_DIRECT.len() + WANT_TRANSFORMED.len() + WANT_DEGRADING.len()
+    );
 }
 
 /// An empty corpus directory is a load error, not a vacuous pass.
