@@ -15,7 +15,7 @@
 | D1 | **All filesystem access goes through the daemon**, including the local machine. The Tauri `plugin-fs` path is removed once the protocol carries the operations. |
 | D2 | **Remote filesystem access is authorized by root + existing share role.** Grants are per checkout / worktree / session cwd, deny by default, enforced daemon-side. No second ACL. |
 | D3 | **The wire stays WebSocket + JSON + zod for control frames, with binary frames for bulk payloads.** No gRPC. No protobuf. |
-| D4 | **The Rust daemon port is deferred, not rejected.** Feasibility is proven (§5); the case is stronger than the earlier evaluation concluded, and the sequencing still says not yet. |
+| D4 | **The Rust daemon port is deferred, not rejected.** Feasibility is proven (§5); the case is stronger than the earlier evaluation concluded, and the sequencing still says not yet. — **Overtaken 2026-08-17:** the sequencing changed and the port started. `crates/` exists, is tested in CI, and is not yet packaged. §5's feasibility argument held; only the "not yet" expired. See DESIGN.md §4.1. |
 
 ---
 

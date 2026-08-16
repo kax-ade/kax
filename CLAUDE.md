@@ -2,6 +2,29 @@
 
 A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex. See [DESIGN.md](./DESIGN.md) for the full architecture. Phase 1a (the engine: `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), Phase 1b (the `@cadre/client` Tauri 2 + React desktop GUI), Phase 2 (read-only mirror of human-started Claude + Codex sessions, plus take-over into a writable session), Phase 0a (relay core), Phase 0b (E2E relay forwarding + relay-mode clients), Phase 0c (relay-wide presence — relay-authenticated `verified` viewers, user online/offline, Redis-backed multi-node), Phase 3R (machine sharing — multi-human over relay: relay-stamped sender identity, multi-grantee key grants, targeted replies, enforceable share roles), Phase 4 (P2P transport — WebRTC data channels established via relay signaling with ephemeral TURN credentials, channel-bound identity, automatic re-establish, relay-only IP-privacy mode, socket.io frame forwarding retained as the reliability floor), and Phase 5 (multi-machine fan-out — machine capability advertisement, a `MultiMachineTransport` pooling one relay client per machine so one client drives sessions across many machines, capability-filtered spawn targeting, and `cadre ps`/`cadre attach`; daemon↔daemon links deferred) are built and tested end-to-end; Phase 6 (hardening / SaaS prep) onward remains at the design stage.
 
+## Languages: where each one belongs
+
+**Rust on the machine side, Go on the server side, TypeScript in the front end**, with Zod as
+the schema source of truth. Two of those three are settled; one is mid-flight, so check which
+tree you are in before assuming:
+
+- **`packages/api/`** — Go. Both server binaries. Settled; the TypeScript relay was deleted.
+- **`crates/`** — Rust. A fifteen-crate workspace porting the daemon. Compiled and tested in
+  CI (`cd crates && cargo test --workspace --locked --no-fail-fast`) but **not packaged** —
+  no installer ships it, and the port is out of scope for Preview.
+- **`packages/daemon/`, `packages/cli/`, `packages/adapter/`** — TypeScript. What users
+  actually run today. `packages/cli` has no Rust counterpart at all yet.
+- **`packages/client/`, `packages/web/`** — TypeScript. The front end; stays.
+- **`packages/protocol/`** — TypeScript, and **permanent**. Zod is the authoring format; the
+  Go and Rust types are generated from the JSON Schema it emits. Never hand-edit
+  `crates/cadre-protocol/src/generated.rs` — regenerate.
+- **`packages/transport/`, `packages/crypto/`** — TypeScript, and **permanent** despite having
+  Rust twins. The client also runs in a plain browser where no Rust exists in the page, so
+  these are the client half of the wire. Deleting them "to finish the port" breaks browser mode.
+
+Two name traps: the package named `cadred` in `package.json` is `packages/daemon`, the
+**TypeScript** daemon — not `crates/cadred`. And `@cadre/api` is Go, not TypeScript.
+
 ## Working on the GUI (view + test it)
 
 The desktop GUI (`@cadre/client`) renders in a Tauri webview you can't see directly. To
@@ -103,7 +126,7 @@ Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
 ```
 
 - **type**: one of `feat`, `fix`, `docs`, `refactor`, `test`, `chore`, `build`, `ci`, `perf`, `style`.
-- **scope**: the component the change touches, using the names from [DESIGN.md §4 Components](./DESIGN.md): `cadred`, `adapter`, `relay`, `desktop`, `cli`, `protocol`. Use the matching DESIGN.md section name for changes elsewhere (e.g. `transport`, `security`).
+- **scope**: the component the change touches, using the names from [DESIGN.md §4 Components](./DESIGN.md): `cadred`, `adapter`, `relay`, `desktop`, `cli`, `protocol`. Use the matching DESIGN.md section name for changes elsewhere (e.g. `transport`, `security`). The scope names the **component, not the language or the directory**: work in `crates/` takes the same scope as the TypeScript it replaces (`feat(cadred): port the shell subsystem`, `fix(protocol): degrade an unknown enum in the generated Rust`). Say in the body which side you touched when the diff does not make it obvious.
 - **summary**: imperative mood, lower case, no trailing period, ≤ 72 chars.
 - **body**: optional; wrap at 72 chars and explain the *why*, not the *what*. Reference the relevant DESIGN.md section (e.g. `See DESIGN.md §6`) when a commit implements or changes a documented decision.
 
