@@ -349,6 +349,7 @@ func run(logger *log.Logger) error {
 				RequireEmailVerification: cfg.RequireEmailVerification,
 				Email:                    mailer,
 				WebBaseURL:               cfg.WebBaseURL,
+				AltchaHMACKey:            []byte(cfg.AltchaHMACKey),
 			},
 			// The org surface (spec §3): workspaces, projects, members, checkouts, invites,
 			// auth keys, enrolment and the user directory. Same shape again -- reads through the

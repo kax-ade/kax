@@ -120,6 +120,13 @@ var CredentialPaths = []string{
 	"/auth/register",
 	"/auth/device/approve",
 	"/enroll/machine",
+	// The proof-of-work challenge. Not a credential path in the sense the four above are --
+	// nothing here is guessable and nothing expensive runs -- but it is the *doorway* to
+	// `/auth/register`, and leaving it on the global bucket lets a caller mint challenges an
+	// order of magnitude faster than it can spend them. That is free entropy and free HMAC
+	// work on an anonymous route, and it is the natural place to start if you are looking for
+	// solved challenges to farm. It costs a legitimate user one request per registration.
+	"/auth/altcha/challenge",
 }
 
 // ExemptPaths are the paths no bucket applies to, and there is exactly one.
@@ -134,7 +141,13 @@ var CredentialPaths = []string{
 // `/.well-known/jwks.json` is deliberately **not** exempt. It is cheap and it is public, but it
 // is served from a per-process cache with no dependency behind it, so a flood of it costs
 // bandwidth rather than work -- and the relay does not exempt it either.
-var ExemptPaths = []string{"/health"}
+// `/version` is exempt for the same reason, one audience along. It is the first request a
+// client makes when a user types a relay address, and a 429 there is indistinguishable from
+// an unreachable host -- so the dialog would tell the user to check an address that was
+// correct. It reads no database and holds no cache, so an anonymous flood costs bandwidth
+// rather than work, which is the property `/.well-known/jwks.json` does *not* have a
+// stronger claim to and is why that one is still metered.
+var ExemptPaths = []string{"/health", "/version"}
 
 // DefaultJWKSMaxAge matches the relay's DEFAULT_JWKS_CACHE_MAX_AGE_MS (300s), so the
 // document does not advertise a freshness the consumer is not using anyway. The relay's
@@ -172,6 +185,11 @@ func New(config Config) http.Handler {
 		// all) and the body answers "is it serving correctly right now?". The full reasoning
 		// is in packages/relay/src/health.ts and summarised at the top of health.go.
 		writeJSON(w, http.StatusOK, reporter.Report(r.Context()))
+	}))
+	mux.HandleFunc("/version", onlyGET(func(w http.ResponseWriter, _ *http.Request) {
+		// Constant, cheap and public. See version.go for why this is a separate endpoint
+		// from /health rather than a field added to it.
+		writeJSON(w, http.StatusOK, versionReport())
 	}))
 	mux.HandleFunc("/.well-known/jwks.json", onlyGET(func(w http.ResponseWriter, _ *http.Request) {
 		// A JWKS is public by definition: it is the *public* half of the signing key, and

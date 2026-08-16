@@ -66,19 +66,20 @@ test("retrying the daemon connection calls controller.connect", async ({ page })
 
 // The rail's `+` is the only relay entry point now that the footer "Sign in" is gone, so the
 // dismissible-modal-over-a-live-shell behaviour that button owned is this one's to keep.
-test("the rail's add button opens a dismissible sign-in modal without hiding the shell", async ({ page }) => {
+test("the rail's add button opens a dismissible workspace dialog without hiding the shell", async ({ page }) => {
   await gotoScenario(page, "local-boot");
-  await expect(page.getByRole("dialog", { name: "add workspace" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Workspaces" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "add workspace" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "add workspace" });
+  const dialog = page.getByRole("dialog", { name: "Workspaces" });
   await expect(dialog).toBeVisible();
-  // With no account the dialog opens straight onto the shared login panel.
-  await expect(dialog.getByLabel("relay url")).toBeVisible();
+  // Signed out, so the one thing on offer is a relay -- the dialog leads somewhere rather than
+  // presenting an empty pair of panes.
+  await expect(dialog.getByRole("button", { name: /add a relay/i })).toBeVisible();
 
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "add workspace" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Workspaces" })).toHaveCount(0);
   // The shell is still behind the dismissed dialog, not blanked.
   await expect(page.getByLabel("chats", { exact: true })).toBeVisible();
 });

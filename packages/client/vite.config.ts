@@ -161,6 +161,11 @@ export default defineConfig(({ mode }) => {
     define: {
       CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri"),
       CADRE_APP_VERSION: JSON.stringify(productVersion()),
+      // The relay offered as "official" on the first step of sign-in, so a first-run user
+      // does not need to know a URL. Empty is the default and hides the option rather than
+      // pointing it at nothing -- see src/platform/officialRelay.ts. A distribution sets
+      // CADRE_OFFICIAL_RELAY_URL in the build environment.
+      CADRE_OFFICIAL_RELAY_URL: JSON.stringify(process.env.CADRE_OFFICIAL_RELAY_URL ?? ""),
     },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: {

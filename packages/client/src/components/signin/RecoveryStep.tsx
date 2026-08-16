@@ -1,0 +1,175 @@
+import { useEffect, useRef, useState } from "react";
+import { Copy } from "lucide-react";
+import type { RecoveryStatusResponse } from "@cadre/protocol";
+import { recoverWithCode } from "../../relay/enrolment.js";
+import type { PersistedRelayAccount } from "../../store/context.js";
+import { Button } from "../ui/button.js";
+import { Input } from "../ui/input.js";
+import { Label } from "../ui/label.js";
+
+/**
+ * The recovery half of enrolment, moved out of `LoginPanel` unchanged.
+ *
+ * This is the part of sign-in that has nothing to do with how the token was obtained, and it
+ * is the part that is easiest to lose while rewriting everything around it — losing it looks
+ * like success until someone loses their last device. The logic now lives in relay/enrolment.ts
+ * with tests naming each step; this file is the two screens that logic needs.
+ *
+ * Two screens, because there are two situations:
+ *
+ *   - **A new account.** Material was just minted and the code exists in memory exactly once.
+ *     It is shown, and the user acknowledges it before anything continues.
+ *   - **An existing account on a new machine.** Material exists elsewhere and this device holds
+ *     none. It must not mint more — that would orphan every other device's wrap — so the user's
+ *     code is the only way through. "Continue without recovery" stays available because a
+ *     working session now is worth more than a recovery path later, and it is their call.
+ */
+export function ShowRecoveryCode({
+  recoveryCode,
+  onAcknowledged,
+}: {
+  recoveryCode: string;
+  onAcknowledged: () => void;
+}) {
+  const [copyStatus, setCopyStatus] = useState("");
+
+  async function copy(): Promise<void> {
+    if (typeof navigator === "undefined" || !navigator.clipboard) {
+      setCopyStatus("copy unavailable");
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(recoveryCode);
+      setCopyStatus("copied");
+    } catch {
+      setCopyStatus("copy failed");
+    }
+  }
+
+  return (
+    <div className="grid gap-3 rounded-md border border-border bg-background p-4" role="status" aria-live="polite">
+      <div>
+        <h2 className="text-sm font-semibold">Save this recovery code</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Save this recovery code. It&apos;s the only way to recover your sessions if you lose all devices.
+        </p>
+      </div>
+      <p className="select-all rounded-md border border-border bg-card px-3 py-2 font-mono text-lg font-semibold tracking-widest">
+        {recoveryCode}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        <Button type="button" variant="outline" onClick={() => void copy()} aria-label="copy recovery code">
+          <Copy aria-hidden />
+          Copy
+        </Button>
+        <Button type="button" onClick={onAcknowledged}>
+          I saved it
+        </Button>
+      </div>
+      {copyStatus ? <p className="text-xs text-muted-foreground">{copyStatus}</p> : null}
+    </div>
+  );
+}
+
+export function RecoverWithCode({
+  account,
+  token,
+  status,
+  onRecovered,
+  onSkipped,
+  fetchImpl,
+}: {
+  account: PersistedRelayAccount;
+  token: string;
+  status?: RecoveryStatusResponse;
+  onRecovered: (account: PersistedRelayAccount) => void;
+  onSkipped: () => void;
+  fetchImpl?: typeof fetch;
+}) {
+  const [showForm, setShowForm] = useState(false);
+  const [code, setCode] = useState("");
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+
+  // The same guard `SignInDialog` holds, one level down and for the same reason: recovery is a
+  // network round trip, and a user who closes the dialog while it is in flight must not be
+  // signed in by its completion. Guarding only the parent does not cover this -- `onRecovered`
+  // is called from here, after an await.
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+
+  async function submit(): Promise<void> {
+    const trimmed = code.trim();
+    if (!trimmed) return;
+    setBusy(true);
+    setProblem("");
+    try {
+      const unlocked = await recoverWithCode(account, token, trimmed, status, undefined, fetchImpl);
+      if (!live.current) return;
+      // Null is a wrong code, which is an ordinary thing for a person to do rather than an
+      // error to render as a stack of relay wording.
+      if (unlocked === null) {
+        setProblem("incorrect recovery code");
+        return;
+      }
+      onRecovered(unlocked);
+    } catch (err) {
+      setProblem(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="grid gap-3 rounded-md border border-border bg-background p-4">
+      <div>
+        <h2 className="text-sm font-semibold">Recover this device</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          This account already has a recovery key. Use your recovery code to unlock recovery on this device.
+        </p>
+      </div>
+      {!showForm ? (
+        <div className="flex flex-wrap gap-2">
+          <Button type="button" onClick={() => setShowForm(true)}>
+            Recover with code
+          </Button>
+          <Button type="button" variant="outline" onClick={onSkipped}>
+            Continue without recovery
+          </Button>
+        </div>
+      ) : (
+        <form
+          className="grid gap-3"
+          onSubmit={(event) => {
+            event.preventDefault();
+            void submit();
+          }}
+        >
+          <div className="grid gap-2">
+            <Label htmlFor="signin-recovery-code">Recovery code</Label>
+            <Input
+              id="signin-recovery-code"
+              aria-label="recovery code"
+              value={code}
+              placeholder="ABCD-EFGH-JKLM-NPQR"
+              onChange={(event) => setCode(event.target.value.toUpperCase())}
+            />
+          </div>
+          {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+          <div className="flex flex-wrap gap-2">
+            <Button type="submit" disabled={busy || !code.trim()}>
+              {busy ? "Recovering..." : "Recover"}
+            </Button>
+            {/* Disabled while a recovery is in flight. Skipping mid-request completes the
+                sign-in without the material, and then the request lands and completes it
+                again with it: two completions, and which one wins is a matter of timing. The
+                button before the form is not gated, because nothing is in flight there. */}
+            <Button type="button" variant="outline" disabled={busy} onClick={onSkipped}>
+              Continue without recovery
+            </Button>
+          </div>
+        </form>
+      )}
+    </div>
+  );
+}

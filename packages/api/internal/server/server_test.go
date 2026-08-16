@@ -232,3 +232,61 @@ func TestTheRateLimitWindowRefills(t *testing.T) {
 		t.Fatalf("status %d after the window elapsed, want 200", code)
 	}
 }
+
+// `/version` is what a client with nothing but a URL asks first, so it has to answer three
+// distinct questions: is anything there, is it CADRE, and can this build talk to it.
+func TestVersionIdentifiesTheProduct(t *testing.T) {
+	handler, _ := testHandler(t)
+	response := get(t, handler, "/version")
+	if response.Code != http.StatusOK {
+		t.Fatalf("status %d, want 200", response.Code)
+	}
+
+	var body VersionReport
+	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
+		t.Fatalf("unmarshalling the version report: %v", err)
+	}
+	if body.Product != "cadre" {
+		t.Errorf("product %q, want cadre -- this is the marker that makes the origin identifiable", body.Product)
+	}
+	if body.APIVersion == "" || body.MinClientVersion == "" {
+		t.Errorf("version report %+v, want both versions populated", body)
+	}
+}
+
+// The same discipline health.go holds: a public endpoint says what it must and nothing else.
+// A hostname or a dependency status here would be a free reconnaissance answer to an
+// unauthenticated caller.
+func TestVersionSaysNothingBeyondTheContract(t *testing.T) {
+	handler, _ := testHandler(t)
+	var fields map[string]any
+	if err := json.Unmarshal(get(t, handler, "/version").Body.Bytes(), &fields); err != nil {
+		t.Fatalf("unmarshalling the version report: %v", err)
+	}
+	for field := range fields {
+		switch field {
+		case "product", "apiVersion", "minClientVersion":
+		default:
+			t.Errorf("unexpected field %q in the version report", field)
+		}
+	}
+}
+
+// A first-run probe that answers 429 is indistinguishable from an unreachable relay, and the
+// remedy a user would infer -- check the address -- is the wrong one. Same argument as
+// /health, different consumer.
+func TestVersionIsNeverRateLimited(t *testing.T) {
+	handler, _ := limitedHandler(t, 2, 1)
+	for attempt := 1; attempt <= 10; attempt++ {
+		if code := get(t, handler, "/version").Code; code != http.StatusOK {
+			t.Fatalf("version probe %d: status %d, want 200", attempt, code)
+		}
+	}
+}
+
+func TestVersionRefusesAWrite(t *testing.T) {
+	handler, _ := testHandler(t)
+	if code := post(t, handler, "/version").Code; code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /version: status %d, want 405", code)
+	}
+}

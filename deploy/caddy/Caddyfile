@@ -49,9 +49,17 @@
 	# `/workspaces/*`): Caddy's `path` matcher is exact unless a wildcard says otherwise,
 	# so `/invites/*` alone would leave `POST /invites` - the 410 tombstone an old client
 	# still calls - to fall through to the SPA and answer 404 instead.
-	@api path /auth/* /users /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /enroll/* /.well-known/*
+	@api path /version /auth/* /users /org /workspaces /workspaces/* /projects/* /checkouts/* /invites /invites/* /enroll/* /.well-known/*
 	@relay path /machines /machines/* /ice-servers /relay/v1 /archives /archives/*
 
+	# `/version` is in @api and `/health` is in neither, which looks inconsistent and is
+	# not. `/health` has no single true answer at this origin - both binaries serve it with
+	# different bodies - and its audience is an operator who can reach each container
+	# directly. `/version` describes the *deployment* a client is about to sign in to, has
+	# one answer, and is useless anywhere but the public origin: it is the first request the
+	# desktop app makes when a user types an address, and it is what tells them "that is not
+	# a CADRE relay" instead of "something went wrong". See packages/api/internal/server/version.go.
+	#
 	# `/health` is deliberately in neither matcher. Both binaries serve it, with different
 	# bodies, so there is no single answer this proxy could give that would be the truth
 	# about the deployment. What an operator actually wants - each service's own view of

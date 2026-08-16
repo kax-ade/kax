@@ -662,7 +662,7 @@ test("local boot is usable with no relay account and no login gate", async ({ pa
   await gotoScenario(page, "local-boot");
 
   // The gate is open: no login overlay, and the editor part is mounted.
-  await expect(page.getByLabel("relay login")).toHaveCount(0);
+  await expect(page.getByLabel("relay sign-in required")).toHaveCount(0);
   await expect(page.getByLabel("daemon unavailable")).toHaveCount(0);
   await expect(page.locator("[data-workbench-part='editor'] .part")).toBeVisible();
 
@@ -730,7 +730,7 @@ test("no daemon reachable shows the url, the cadre up hint and a retry", async (
   await expect(panel.getByText("cadre up")).toBeVisible();
 
   // Not a login problem, and the rail stays interactive outside the overlay.
-  await expect(page.getByLabel("relay login")).toHaveCount(0);
+  await expect(page.getByLabel("relay sign-in required")).toHaveCount(0);
   await expect(page.getByRole("button", { name: "add workspace" })).toBeVisible();
 });
 
@@ -744,35 +744,28 @@ test("a failed connect shows the reason verbatim and no cadre up hint", async ({
   await expect(panel.getByText("cadre up")).toHaveCount(0);
 });
 
-test("the rail's add button hosts the shared login panel over the shell with no account", async ({ page }) => {
+/**
+ * The one door, over a working local shell.
+ *
+ * The dialog opening is not the assertion; a `+` that opened an empty box would be the
+ * first-run dead end this replaced. What matters is that a user with no account finds
+ * something to press.
+ */
+test("the rail's add button opens the workspace dialog with a way forward", async ({ page }) => {
   await gotoScenario(page, "local-sign-in-modal");
 
-  const dialog = page.getByRole("dialog", { name: "add workspace" });
+  const dialog = page.getByRole("dialog", { name: "Workspaces" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByLabel("relay url")).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /add a relay/i })).toBeVisible();
 });
 
-/**
- * The recovery path for a browser hop that did not happen (#47).
- *
- * A packaged window drops `window.open` silently, and until this landed the verification URL was
- * never rendered anywhere - so the panel showed a code, a spinner, and no way to finish signing in.
- * The address has to be on screen and selectable, and the failure has to be said out loud.
+/*
+ * The device flow's "browser refused" recovery test (#47) lived here and is gone with the
+ * device flow itself: the desktop signs in with a password now, so there is no browser hop to
+ * refuse. The server routes remain and the flow returns as a QR / mobile approval in its own
+ * issue, which is where that test's replacement belongs -- reinstating it here would be
+ * asserting a code path this application no longer has.
  */
-test("a refused browser hop still shows the verification URL, and why", async ({ page }) => {
-  await gotoScenario(page, "login-browser-refused");
-
-  const panel = page.getByLabel("relay login");
-  // Exact, because the URL below carries the same code and a substring match hits both.
-  await expect(panel.getByText("ABCDEFGH", { exact: true })).toBeVisible();
-
-  const url = panel.getByTestId("verification-url");
-  await expect(url).toHaveText("http://relay.test/device?user_code=ABCDEFGH");
-  // Sweepable with one click, which is the whole point of showing it.
-  await expect(url).toHaveCSS("user-select", "all");
-  await expect(panel.getByText(/no default browser is registered/)).toBeVisible();
-  await expect(panel.getByLabel("copy verification url")).toBeVisible();
-});
 
 test("local connection settings keep local fields and drop the relay toggle", async ({ page }) => {
   await gotoScenario(page, "local-relay-ui-absent");

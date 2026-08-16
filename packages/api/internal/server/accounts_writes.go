@@ -143,8 +143,19 @@ func writeInvalidOrExpiredToken(w http.ResponseWriter) {
 // reason: the response must not be written until the transaction has been rolled back or
 // committed. `errRouteBadRequest` and `errRouteForbidden` are shared with that file.
 var (
-	errRouteUnauthorized  = errors.New("unauthorized")
-	errRouteEmailTaken    = errors.New("email already registered")
+	errRouteUnauthorized = errors.New("unauthorized")
+	errRouteEmailTaken   = errors.New("email already registered")
+
+	// The three proof-of-work refusals on register. Three rather than one because the client
+	// has three different things to do about them: send a proof at all, send a correct one,
+	// or go and get a fresh challenge.
+	errRouteAltchaRequired = errors.New("altcha required")
+	errRouteAltchaInvalid  = errors.New("altcha invalid")
+	// errRouteAltchaExpired covers a stale challenge *and* a replayed one, deliberately. The
+	// remedy is identical -- take a new challenge and solve it -- and separating them would
+	// tell a prober whether a particular salt had been spent before, which is the one thing
+	// the single-use table knows and has no reason to say.
+	errRouteAltchaExpired = errors.New("altcha expired")
 	errRouteDeviceKeyUsed = errors.New("device key in use")
 	errRouteInvalidToken  = errors.New("invalid or expired token")
 	// errRouteInvalidRequest is `INVALID_REQUEST`, and it is deliberately **400 rather than 404**:
@@ -238,6 +249,11 @@ type registerRequest struct {
 	Email       string `json:"email"`
 	Password    string `json:"password"`
 	DisplayName string `json:"displayName"`
+	// Altcha is the base64 proof of work, when the deployment asks for one. Absent from the
+	// relay's RegisterRequest and so absent from valid(): whether it is required is a property
+	// of this deployment, not of the request shape, and a client talking to a relay with no key
+	// configured correctly sends nothing. The requirement is enforced in register.
+	Altcha string `json:"altcha"`
 }
 
 // valid is `RegisterRequest`: `z.string().email()`, `z.string().min(8)`, `z.string().min(1)`.
@@ -251,6 +267,10 @@ func decodeRegisterRequest(raw []byte) (registerRequest, error) {
 			Email:       r.str("email"),
 			Password:    r.str("password"),
 			DisplayName: r.str("displayName"),
+			// optionalStr, not str: a relay with no key configured asks for no proof, and a
+			// client talking to one correctly sends no member. Requiring it here would refuse
+			// every registration on exactly the deployments the feature is opt-in for.
+			Altcha: derefOr(r.optionalStr("altcha", 0), ""),
 		}
 	})
 }
@@ -487,6 +507,19 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 		if parseErr != nil || !body.valid() {
 			return errRouteBadRequest
 		}
+		now := time.Now()
+		// Before EmailRegistered and before password.Hash, and the ordering is the mechanism
+		// rather than a preference. argon2 at the relay's parameters is ~19 MiB of memory-hard
+		// work per attempt; a proof of work that ran after it would have this process pay
+		// first and the attacker second, which is the arrangement it exists to invert.
+		//
+		// Spending the solution inside this transaction means a registration that goes on to
+		// fail -- a taken email, a driver error -- rolls the consumption back with everything
+		// else, so a user is never asked to solve a second puzzle because the first attempt
+		// hit a 409.
+		if err := h.consumeAltcha(ctx, session, body.Altcha, now); err != nil {
+			return err
+		}
 		taken, err := session.EmailRegistered(ctx, body.Email)
 		if err != nil {
 			return err
@@ -498,7 +531,6 @@ func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) 
 		if err != nil {
 			return err
 		}
-		now := time.Now()
 		// `emailVerifiedAt: requireEmailVerification ? undefined : now`. A zero time leaves the
 		// column NULL, which is what makes the account unverified -- and unable to log in.
 		verifiedAt := now
@@ -1332,6 +1364,11 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeEmailNotVerified(w)
 	case errors.Is(err, errRouteEmailTaken):
 		writeEmailAlreadyRegistered(w)
+	case errors.Is(err, errRouteAltchaRequired), errors.Is(err, errRouteAltchaInvalid),
+		errors.Is(err, errRouteAltchaExpired):
+		// 400 with the sentinel's own text, so the client can branch on it. The three strings
+		// are a contract with packages/client/src/relay/accounts.ts.
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 	case errors.Is(err, errRouteDeviceKeyUsed):
 		writeDeviceKeyInUse(w)
 	case errors.Is(err, errRouteInvalidToken):
