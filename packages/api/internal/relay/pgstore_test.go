@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"testing"
 	"time"
@@ -234,5 +235,190 @@ func TestTheIdentityPoolRefusesAWrite(t *testing.T) {
 		`INSERT INTO public."Share" ("machineId", "userId", "role") VALUES ('m', 'u', 'observer')`,
 	); err == nil {
 		t.Fatalf("the identity pool accepted a write; default_transaction_read_only is not in effect")
+	}
+}
+
+// The machine plane's SQL: five reads and two writes the fixture store cannot prove anything about.
+//
+// What is at stake in each is a *query*, not a rule. The rules -- share precedence, the owner
+// exclusion, the keyless drop -- are proved over the fixture in shares_test.go and are the same code
+// either way. These prove that the columns exist, that the joins reach the right rows, and that the
+// two writes land on the composite primary key.
+
+// execRelayFixture runs one statement against the throwaway database, for the state dbtest has no
+// seeder for. Kept here rather than added to internal/dbtest because it exists for exactly one
+// property -- device ordering -- and a seeder that took a timestamp would invite tests to fabricate
+// histories.
+func execRelayFixture(t *testing.T, dsn, statement string, args ...any) {
+	t.Helper()
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("cannot open a fixture connection: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := conn.ExecContext(ctx, statement, args...); err != nil {
+		t.Fatalf("fixture statement failed: %v", err)
+	}
+}
+
+// FindUser's join is the one a daemon's ability to encrypt depends on: the *first live* device.
+//
+// Both clauses are asserted, because each fails silently in its own way. Without `revokedAt IS NULL`
+// a daemon is handed a retired credential; without the ordering, which key a grantee is boxed
+// against depends on the plan.
+func TestTheDirectoryJoinTakesTheFirstLiveDeviceKey(t *testing.T) {
+	store, _, dsn, ctx := newTestPostgresStores(t, "directory_join")
+	dbtest.SeedUser(t, dsn, "u-many", "Many", "")
+	dbtest.SeedUser(t, dsn, "u-revoked", "Revoked", "")
+	dbtest.SeedUser(t, dsn, "u-none", "None", "")
+
+	dbtest.SeedDevice(t, dsn, "d-new", "u-many", "pk-new", "desktop", "new", false)
+	dbtest.SeedDevice(t, dsn, "d-old", "u-many", "pk-old", "desktop", "old", false)
+	execRelayFixture(t, dsn,
+		`UPDATE public."Device" SET "createdAt" = $2 WHERE "id" = $1`,
+		"d-old", time.Now().UTC().Add(-time.Hour))
+	dbtest.SeedDevice(t, dsn, "d-dead", "u-revoked", "pk-dead", "desktop", "dead", true)
+
+	oldest, err := store.FindUser(ctx, "u-many")
+	if err != nil {
+		t.Fatalf("FindUser: %v", err)
+	}
+	if oldest.PublicKey != "pk-old" || oldest.DisplayName != "Many" {
+		t.Errorf("user = %+v, want the oldest live device's key", oldest)
+	}
+
+	revoked, err := store.FindUser(ctx, "u-revoked")
+	if err != nil {
+		t.Fatalf("FindUser: %v", err)
+	}
+	if revoked.PublicKey != "" {
+		t.Errorf("a revoked device's key was published: %q", revoked.PublicKey)
+	}
+
+	none, err := store.FindUser(ctx, "u-none")
+	if err != nil {
+		t.Fatalf("FindUser: %v", err)
+	}
+	if none.PublicKey != "" {
+		t.Errorf("a user with no device reported key %q", none.PublicKey)
+	}
+
+	if _, err := store.FindUser(ctx, "u-nobody"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("an unknown user gave %v, want ErrNotFound", err)
+	}
+}
+
+func TestTheMachineSurfaceReadsItsTables(t *testing.T) {
+	store, _, dsn, ctx := newTestPostgresStores(t, "machine_reads")
+	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
+	dbtest.SeedUser(t, dsn, "u-member", "Member", "")
+	dbtest.SeedUser(t, dsn, "u-sharee", "Sharee", "")
+	dbtest.SeedUser(t, dsn, "u-stranger", "Stranger", "")
+	dbtest.SeedWorkspace(t, dsn, "ws-1", "Core")
+	dbtest.SeedWorkspaceMember(t, dsn, "ws-1", "u-owner", "owner")
+	dbtest.SeedWorkspaceMember(t, dsn, "ws-1", "u-member", "member")
+	dbtest.SeedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "ws-1")
+	dbtest.SeedMachine(t, dsn, "m-personal", "pk-m-2", "laptop", "u-owner", "")
+	dbtest.SeedShare(t, dsn, "m-personal", "u-sharee", "observer")
+
+	shares, err := store.ListShares(ctx, "m-personal")
+	if err != nil {
+		t.Fatalf("ListShares: %v", err)
+	}
+	if len(shares) != 1 || shares[0].UserID != "u-sharee" || shares[0].Role != ShareObserver {
+		t.Errorf("shares = %+v", shares)
+	}
+	// Empty rather than ErrNotFound: "who is this shared with" has the answer "nobody".
+	if none, err := store.ListShares(ctx, "m-1"); err != nil || len(none) != 0 {
+		t.Errorf("ListShares on an unshared machine = %v, %v", none, err)
+	}
+
+	members, err := store.ListWorkspaceMembers(ctx, "ws-1")
+	if err != nil {
+		t.Fatalf("ListWorkspaceMembers: %v", err)
+	}
+	if len(members) != 2 {
+		t.Fatalf("members = %+v, want two", members)
+	}
+
+	// The three relationships, one caller each. The disjunction *is* `GET /machines`' authorization,
+	// so a machine appearing for the wrong caller here is a disclosure rather than a wrong list.
+	for _, testCase := range []struct {
+		userID string
+		want   []string
+	}{
+		{"u-owner", []string{"m-1", "m-personal"}},
+		{"u-member", []string{"m-1"}},
+		{"u-sharee", []string{"m-personal"}},
+		{"u-stranger", nil},
+	} {
+		machines, err := store.ListMachinesForUser(ctx, testCase.userID)
+		if err != nil {
+			t.Fatalf("ListMachinesForUser(%s): %v", testCase.userID, err)
+		}
+		ids := []string{}
+		for _, machine := range machines {
+			ids = append(ids, machine.ID)
+		}
+		if len(ids) != len(testCase.want) {
+			t.Errorf("%s sees %v, want %v", testCase.userID, ids, testCase.want)
+			continue
+		}
+		for i, id := range ids {
+			if id != testCase.want[i] {
+				t.Errorf("%s sees %v, want %v", testCase.userID, ids, testCase.want)
+				break
+			}
+		}
+	}
+
+	// A machine in no workspace must arrive with an *absent* workspace rather than "", or the
+	// lattice would ask `WorkspaceMember` about the workspace named "" -- where a row can exist.
+	personal, err := store.ListMachinesForUser(ctx, "u-sharee")
+	if err != nil {
+		t.Fatalf("ListMachinesForUser: %v", err)
+	}
+	if personal[0].WorkspaceID != "" || personal[0].Name != "laptop" {
+		t.Errorf("the personal machine is %+v", personal[0])
+	}
+}
+
+// The two writes, on the composite primary key.
+func TestTheShareWritesLandOnTheCompositeKey(t *testing.T) {
+	store, registry, dsn, ctx := newTestPostgresStores(t, "share_writes")
+	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
+	dbtest.SeedUser(t, dsn, "u-sharee", "Sharee", "")
+	dbtest.SeedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "")
+
+	if err := registry.UpsertShare(ctx, "m-1", "u-sharee", ShareCollaborator); err != nil {
+		t.Fatalf("UpsertShare: %v", err)
+	}
+	// The second write must *move* the row, not add one: `(machineId, userId)` is the primary key,
+	// and a second row would make the lattice's answer depend on which one it read.
+	if err := registry.UpsertShare(ctx, "m-1", "u-sharee", ShareObserver); err != nil {
+		t.Fatalf("UpsertShare (demote): %v", err)
+	}
+	shares, err := store.ListShares(ctx, "m-1")
+	if err != nil {
+		t.Fatalf("ListShares: %v", err)
+	}
+	if len(shares) != 1 || shares[0].Role != ShareObserver {
+		t.Fatalf("after a demotion the shares are %+v", shares)
+	}
+
+	removed, err := registry.DeleteShare(ctx, "m-1", "u-sharee")
+	if err != nil || !removed {
+		t.Fatalf("DeleteShare = %v, %v; want true", removed, err)
+	}
+	// Deleting nothing is not an error and *is* distinguishable, because the route decides whether
+	// to announce a revocation from exactly this answer.
+	again, err := registry.DeleteShare(ctx, "m-1", "u-sharee")
+	if err != nil || again {
+		t.Fatalf("a second DeleteShare = %v, %v; want false, nil", again, err)
+	}
+	if _, err := store.FindShare(ctx, "m-1", "u-sharee"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the share survived the delete: %v", err)
 	}
 }
