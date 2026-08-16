@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
@@ -57,6 +57,23 @@ export function SignInDialog({
   const persist = onPersist ?? onSignedIn;
   const knownAccounts = useSessionState((s) => s.relayAccounts);
 
+  /**
+   * Completion is ignored once this dialog is gone.
+   *
+   * Inherited, and deliberately so. `LoginDialog` held this guard, `AddWorkspaceDialog`
+   * inherited it when the rail's `+` became the only relay entry point, and its comment there
+   * said it was "the only place left holding" it. This component replaced both, so it is that
+   * place now — dropping the guard along with the files would have been an invisible
+   * regression of somebody else's fix.
+   *
+   * The original reason was a device-flow poll that could not be told to stop. That flow is
+   * gone, and the guard outlives it: `enrol` is still four awaits (login, device registration,
+   * recovery status, provisioning), any of which can land after the user has dismissed the
+   * dialog and walked away. Without it, cancelling still adds the account and switches context.
+   */
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+
   async function enrol(relayUrl: string, credentials: Credentials): Promise<void> {
     setStep({ kind: "enrolling" });
     try {
@@ -108,10 +125,12 @@ export function SignInDialog({
          * through anyway because the dropped step was in the *component* half rather than the
          * extracted one. Found by review, not by a test; the test is below it now.
          */
+        if (!live.current) return;
         persist(result.account);
         setStep({ kind: "show-code", account: result.account, recoveryCode: result.recoveryCode });
         return;
       }
+      if (!live.current) return;
       if (result.kind === "needs-recovery-code") {
         setStep({
           kind: "recover",
@@ -123,6 +142,7 @@ export function SignInDialog({
       }
       onSignedIn(result.account);
     } catch (err) {
+      if (!live.current) return;
       setStep({ kind: "failed", detail: err instanceof Error ? err.message : String(err) });
     }
   }

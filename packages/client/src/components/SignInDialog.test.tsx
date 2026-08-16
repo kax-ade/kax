@@ -145,4 +145,45 @@ describe("SignInDialog", () => {
     expect(screen.queryByText(/Recover this device/i)).toBeNull();
     expect(onSignedIn.mock.calls[0][0]).toMatchObject({ usk: "USK", recoverySecretKey: "RSK" });
   });
+
+  it("ignores a completion that lands after the dialog is dismissed", async () => {
+    /*
+     * The guard LoginDialog held, then AddWorkspaceDialog, and now this. Enrolment is four
+     * awaits deep; any of them can resolve after the user has closed the window, and without
+     * the check that still adds the account and switches context under someone who cancelled.
+     */
+    let release: (() => void) | undefined;
+    const deps = enrolmentDeps({
+      registerDevice: vi.fn(async () => {
+        await new Promise<void>((resolve) => { release = resolve; });
+        return { deviceId: "d1", publicKey: KEYS.publicKey };
+      }),
+    });
+    const store = createSessionStore();
+    const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
+    const onSignedIn = vi.fn();
+    const onPersist = vi.fn();
+    const view = render(
+      <AppProvider value={{ store, controller }}>
+        <SignInDialog
+          onClose={() => {}}
+          onSignedIn={onSignedIn}
+          onPersist={onPersist}
+          fetchImpl={relayFetch()}
+          enrolmentDeps={deps}
+        />
+      </AppProvider>,
+    );
+
+    await signIn();
+    await waitFor(() => expect(release).toBeDefined());
+
+    // The user gives up and closes it, while device registration is still in flight.
+    view.unmount();
+    release?.();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(onPersist).not.toHaveBeenCalled();
+    expect(onSignedIn).not.toHaveBeenCalled();
+  });
 });
