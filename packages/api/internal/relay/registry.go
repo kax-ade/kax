@@ -592,6 +592,10 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, message UplinkMe
 	s.machines.advertise(machineID, MachineAdvertisement{
 		Capabilities: message.Capabilities,
 		Adapters:     message.Adapters,
+		// Copied, never interpreted -- for the two styles this build knows. An unrecognised one
+		// has already become nil in the decode, so this relay does not forward a style it cannot
+		// name; it erases it, and the far side reads that as "did not say".
+		PathStyle: message.PathStyle,
 	})
 	for _, session := range message.Sessions {
 		s.upsertSession(ctx, machineID, session)

@@ -555,3 +555,67 @@ func TestAKeyGrantIsServedBetweenRegistryEvents(t *testing.T) {
 	})
 	expectRegistry(t, owner, "registry.session.upsert")
 }
+
+// The path style crosses the relay, and an unrecognised one is erased rather than fatal.
+//
+// This is the Go half of what `packages/relay/src/live.test.ts` asserted before that file was
+// deleted with the TypeScript relay, and it is here because the port had dropped the field
+// outright: `MachineInfo` carried `capabilities` and `adapters` and nothing else, so a client on
+// the far side of a Go relay learned nothing about how its machine spells paths and fell back to
+// guessing from its own platform -- issue #33, which #78 fixed and which the cutover would
+// otherwise have quietly reopened.
+//
+// The third case is the one worth having. `PathStyleField` is `.catch(undefined)`, so a style a
+// newer daemon names must degrade to "did not say" instead of failing the whole hello; a relay
+// that refused it would take the machine's entire row down over a forward-compatible hint.
+func TestTheHelloPathStyleCrossesTheRelayAndAnUnknownOneIsErased(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, registryFixture(), nil)
+
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h")
+	owner.expectEvent(2*time.Second, "registry") // registry.user.online, for itself
+
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	online := expectRegistry(t, owner, "registry.machine.online")
+	info, _ := online["machine"].(map[string]any)
+	if _, present := info["pathStyle"]; present {
+		t.Errorf("pathStyle was present before any hello stated it: %v", info)
+	}
+
+	// Stated, and carried through verbatim.
+	machine.sendJSON("uplink", "", map[string]any{
+		"type": "uplink.hello", "sessions": []any{}, "capabilities": []string{"claude"},
+		"pathStyle": "windows",
+	})
+	online = expectRegistry(t, owner, "registry.machine.online")
+	info, _ = online["machine"].(map[string]any)
+	if info["pathStyle"] != "windows" {
+		t.Errorf("pathStyle = %v after a hello that said windows", info["pathStyle"])
+	}
+
+	// Not stated: absent again, never defaulted to posix.
+	machine.sendJSON("uplink", "", map[string]any{
+		"type": "uplink.hello", "sessions": []any{}, "capabilities": []string{"claude"},
+	})
+	online = expectRegistry(t, owner, "registry.machine.online")
+	info, _ = online["machine"].(map[string]any)
+	if _, present := info["pathStyle"]; present {
+		t.Errorf("pathStyle = %v after a hello that said nothing", info["pathStyle"])
+	}
+
+	// Named by a newer peer: the hello still applies, and the field reads as "did not say".
+	machine.sendJSON("uplink", "", map[string]any{
+		"type": "uplink.hello", "sessions": []any{}, "capabilities": []string{"claude"},
+		"pathStyle": "plan9",
+	})
+	online = expectRegistry(t, owner, "registry.machine.online")
+	info, _ = online["machine"].(map[string]any)
+	if _, present := info["pathStyle"]; present {
+		t.Errorf("an unrecognised pathStyle was forwarded as %v", info["pathStyle"])
+	}
+	if capabilities, _ := info["capabilities"].([]any); len(capabilities) != 1 {
+		t.Errorf("the hello carrying an unknown pathStyle was not applied: %v", info)
+	}
+}
