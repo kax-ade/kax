@@ -364,6 +364,40 @@ export const MachineShareInfo = z.object({
 });
 export type MachineShareInfo = z.infer<typeof MachineShareInfo>;
 
+/**
+ * `share.revoked` uplink event payload: this user holds **no** machine-level role here any more.
+ *
+ * # Why this is a separate event rather than a member of {@link MachineShareInfo}
+ *
+ * The revoking signal had three candidate shapes, and they differ in exactly one thing that
+ * matters — what a daemon that predates the signal does with it.
+ *
+ * 1. **A `revoked: boolean` member on `MachineShareInfo`.** `MachineShareInfo` is a plain
+ *    `z.object`, so zod *strips* unknown keys instead of refusing them: an old daemon parses the
+ *    revocation successfully, never sees the flag, and hands the surviving `{ role }` to
+ *    `setDefaultRole`. A revocation would be applied as a **grant**. Rejected.
+ * 2. **A nullable `role`.** An old daemon's `safeParse` fails on `role: null` and drops the
+ *    message, which is safe — but `MachineShareInfo` is also the body of
+ *    `GET /machines/:id/shares` and the element type of `computeMachineShares`, where a null role
+ *    is meaningless, so every consumer of a *listing* would grow a branch that can never fire.
+ * 3. **A distinct event** (this). An old daemon has no handler for the name, so socket.io drops
+ *    it and the raw ingress ignores an unknown envelope `type` by documented rule — the same
+ *    outcome as (2), without widening the grant type. It also carries only what a revocation
+ *    actually knows: there is no `publicKey` or `displayName` to assert about access that has
+ *    just ceased to exist.
+ *
+ * (1) is a regression against an old daemon, (2) and (3) are not: an old daemon keeps the stale
+ * role, which is precisely what it does today with no signal at all. That is the compatibility
+ * floor this shape was chosen to hold. The daemon's own reconciliation on reconnect
+ * (`RelayForwarder.syncShares`) is the mechanism that closes the gap for old *relays* and for
+ * events missed while disconnected.
+ */
+export const MachineShareRevoked = z.object({
+  machineId: MachineId,
+  userId: UserId,
+});
+export type MachineShareRevoked = z.infer<typeof MachineShareRevoked>;
+
 // ---- accounts (U1) ----
 export const DeviceKind = z.enum(["cli", "desktop", "web"]);
 export type DeviceKind = z.infer<typeof DeviceKind>;
@@ -493,9 +527,23 @@ export type WorkspaceInviteConsumeRequest = z.infer<typeof WorkspaceInviteConsum
 export const OrgProjectCreateRequest = z.object({ name: z.string().min(1) });
 export type OrgProjectCreateRequest = z.infer<typeof OrgProjectCreateRequest>;
 
+/**
+ * A project-member grant. `role` is bounded by {@link RedeemableRole} for the same reason the
+ * redeemable credentials are, and for one more that is specific to this route.
+ *
+ * `effectiveRole` returns a project-member row verbatim, so a row carrying `owner` confers
+ * `canManage` on the project — and the route that writes it, `POST /projects/:id/members`, is
+ * itself authorised by `canManageProject`, which any project `admin` satisfies. Unbounded, the
+ * grant is therefore self-sustaining: a project admin mints project owners, who mint more, none
+ * of it touching workspace-level authority. Every other grant path already refuses `owner` —
+ * invites and auth keys via `RedeemableRole`, machine shares via `ShareRole`, and the
+ * workspace-member routes in the handler — so the omission here was an escalation by oversight
+ * rather than a deliberate capability (issue #102). Ownership is a property of the workspace and
+ * is conferred by creating one, not by being added to something inside it.
+ */
 export const OrgProjectMemberRequest = z.object({
   userId: UserId,
-  role: WorkspaceRole,
+  role: RedeemableRole,
 });
 export type OrgProjectMemberRequest = z.infer<typeof OrgProjectMemberRequest>;
 

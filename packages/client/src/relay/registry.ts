@@ -1,7 +1,7 @@
-import { io, type Socket } from "socket.io-client";
 import { signDetached } from "@cadre/crypto";
 import { MachineInfo, RegistryEvent, type MachineInfo as MachineInfoData, type RegistryEvent as RegistryEventData } from "@cadre/protocol";
-import type { RelayIdentity } from "@cadre/transport/client";
+import { createRelayWsSocket } from "@cadre/transport/client";
+import type { RelayIdentity, RelaySocket, RelaySocketFactory } from "@cadre/transport/client";
 
 export interface RelayRegistryOptions {
   relayUrl: string;
@@ -9,7 +9,14 @@ export interface RelayRegistryOptions {
   onMachines(machines: MachineInfoData[]): void;
   onRegistryEvent(event: RegistryEventData): void;
   fetchImpl?: typeof fetch;
-  ioFactory?: (url: string, opts: { auth: { token: string }; transports: string[] }) => Socket;
+  /**
+   * Test seam. Default: {@link createRelayWsSocket}, the relay's raw-WebSocket protocol.
+   *
+   * `getToken` is the challenge/verify round trip, handed over rather than called once: this
+   * connection outlives its first token, and re-minting per attempt is what lets it come back
+   * after an outage longer than the token's lifetime.
+   */
+  socketFactory?: RelaySocketFactory;
   /** Test seam: replaces ed25519 signing (default @cadre/crypto signDetached). */
   signImpl?: (nonceB64: string, secretKeyB64: string) => string;
 }
@@ -22,7 +29,7 @@ export interface RelayRegistry {
 export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistry {
   const fetchImpl = options.fetchImpl ?? fetch;
   const sign = options.signImpl ?? signDetached;
-  let socket: Socket | undefined;
+  let socket: RelaySocket | undefined;
 
   async function authenticate(): Promise<string> {
     const challengeRes = await fetchImpl(`${options.relayUrl}/auth/challenge`, {
@@ -54,8 +61,22 @@ export function createRelayRegistry(options: RelayRegistryOptions): RelayRegistr
         });
         options.onMachines(machines);
       }
-      const factory = options.ioFactory ?? ((url, opts) => io(url, opts));
-      socket = factory(options.relayUrl, { auth: { token }, transports: ["websocket"] });
+      // Spend the token the `/machines` snapshot just used on the first connection attempt, then
+      // re-mint per attempt after that. Two challenge/verify round trips to open one socket is a
+      // needless cost at every app start; a socket that never re-mints cannot survive an outage
+      // longer than one token's life.
+      let minted: string | undefined = token;
+      const getToken = async (): Promise<string> => {
+        if (minted !== undefined) {
+          const spent = minted;
+          minted = undefined;
+          return spent;
+        }
+        return authenticate();
+      };
+      const factory = options.socketFactory
+        ?? ((url, mint) => createRelayWsSocket({ relayUrl: url, getToken: mint }));
+      socket = factory(options.relayUrl, getToken);
       socket.on("registry", (raw: unknown) => {
         const parsed = RegistryEvent.safeParse(raw);
         if (parsed.success) options.onRegistryEvent(parsed.data);

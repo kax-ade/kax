@@ -452,6 +452,113 @@ func (s *Session) DeviceAuthRequestByCodeHash(ctx context.Context, codeHash stri
 	return request, nil
 }
 
+// NewDeviceAuthRequest is one device-authorization request to mint. An empty DevicePublicKey
+// stores NULL, which is a `/auth/device/start` that carried no key -- the branch whose redemption
+// issues a token bound to no device at all.
+type NewDeviceAuthRequest struct {
+	DeviceCodeHash  string
+	UserCode        string
+	DeviceKind      string
+	DevicePublicKey string
+	ExpiresAt       time.Time
+}
+
+// CreateDeviceAuthRequest inserts a pending request, **retrying on a `userCode` collision**.
+//
+// # A retry the relay does not have
+//
+// `createDeviceAuthRequest` (`store-prisma.ts:2148`) has none, while `createWorkspaceInvite` right
+// beside it retries five times on `P2002` for exactly this reason. `userCode` is 8 symbols over a
+// 32-character alphabet and the column is unique, so a collision is rare -- and its failure mode
+// over there is a **500 on an unauthenticated route** rather than a second code. §C-12 of the
+// authorization matrix flags it and leaves the retry policy to the port; this is the policy.
+//
+// `ON CONFLICT DO NOTHING` rather than catching the 23505, for the reason CreateDevice and
+// org.CreateWorkspaceInvite both give: a raised unique violation aborts the whole Postgres
+// transaction, so a loop that caught it would fail on its second attempt with "current transaction
+// is aborted" and be decorative.
+// The *retry* itself is the caller's, because the caller owns the generator and has to return the
+// code it settled on; what this method owes is a distinguishable "that code is taken".
+func (s *Session) CreateDeviceAuthRequest(ctx context.Context, request NewDeviceAuthRequest) (DeviceAuthRequest, error) {
+	id, err := cuid.New()
+	if err != nil {
+		return DeviceAuthRequest{}, fmt.Errorf("accounts: minting a device auth request id: %w", err)
+	}
+	var publicKey any
+	if request.DevicePublicKey != "" {
+		publicKey = request.DevicePublicKey
+	}
+	var created DeviceAuthRequest
+	err = s.tx.QueryRowContext(ctx,
+		`INSERT INTO public."DeviceAuthRequest"
+		   ("id", "deviceCodeHash", "userCode", "status", "deviceKind", "devicePublicKey", "expiresAt")
+		 VALUES ($1, $2, $3, $4, $5, $6, $7)
+		 ON CONFLICT ("userCode") DO NOTHING
+		 RETURNING "id", "status", "deviceKind", "devicePublicKey", "userId", "expiresAt"`,
+		id, request.DeviceCodeHash, request.UserCode, DeviceAuthPending, request.DeviceKind,
+		publicKey, request.ExpiresAt.UTC()).
+		Scan(&created.ID, &created.Status, &created.DeviceKind,
+			&created.DevicePublicKey, &created.UserID, &created.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return DeviceAuthRequest{}, ErrUserCodeTaken
+	}
+	if err != nil {
+		return DeviceAuthRequest{}, fmt.Errorf("accounts: creating a device auth request: %w", err)
+	}
+	return created, nil
+}
+
+// ErrUserCodeTaken reports a `userCode` collision, so the handler can mint another and retry.
+//
+// A distinct sentinel rather than a generic error because the two outcomes need different actions:
+// this one is retryable and everything else is a 500.
+var ErrUserCodeTaken = errors.New("accounts: that device auth user code is already in use")
+
+// DeviceAuthRequestByUserCode reads and **locks** the request a user code names.
+//
+// `FOR UPDATE`, which the relay's `findUnique` does not take, so that the approval below is one
+// atomic decision rather than a check followed by an act. The relay re-checks inside its own
+// transaction instead; the lock makes the re-check authoritative rather than hopeful.
+func (s *Session) DeviceAuthRequestByUserCode(ctx context.Context, userCode string) (DeviceAuthRequest, error) {
+	var request DeviceAuthRequest
+	err := s.tx.QueryRowContext(ctx,
+		`SELECT "id", "status", "deviceKind", "devicePublicKey", "userId", "expiresAt"
+		   FROM public."DeviceAuthRequest" WHERE "userCode" = $1 FOR UPDATE`, userCode,
+	).Scan(&request.ID, &request.Status, &request.DeviceKind,
+		&request.DevicePublicKey, &request.UserID, &request.ExpiresAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		// The code is not quoted into the error: it is a live credential, and one an attacker
+		// guesses rather than steals.
+		return DeviceAuthRequest{}, fmt.Errorf("%w: no device auth request with that user code", ErrNotFound)
+	}
+	if err != nil {
+		return DeviceAuthRequest{}, fmt.Errorf("accounts: reading a device auth request: %w", err)
+	}
+	return request, nil
+}
+
+// ApproveDeviceAuthRequest binds an approver to a pending request and reports whether **this call**
+// is what approved it.
+//
+// The same shape as ConsumeDeviceAuthRequest and RevokeRefreshTokenOnce: the status and expiry
+// guards are in the `WHERE`, so the check and the write are one statement. The handler's identical
+// pre-check is advisory -- `approveDeviceAuthRequest`'s own doc says the store's is authoritative,
+// and a caller that gets `false` must not report success.
+func (s *Session) ApproveDeviceAuthRequest(ctx context.Context, id, userID string, now time.Time) (bool, error) {
+	result, err := s.tx.ExecContext(ctx,
+		`UPDATE public."DeviceAuthRequest" SET "status" = $4, "userId" = $3
+		  WHERE "id" = $1 AND "status" = $5 AND "expiresAt" > $2`,
+		id, now.UTC(), userID, DeviceAuthApproved, DeviceAuthPending)
+	if err != nil {
+		return false, fmt.Errorf("accounts: approving a device auth request: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("accounts: approving a device auth request: %w", err)
+	}
+	return affected == 1, nil
+}
+
 // ConsumeDeviceAuthRequest spends a grant and reports whether **this call** is what spent it.
 //
 // The same shape as RevokeRefreshTokenOnce and for the same reason: the predicate makes the check

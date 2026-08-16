@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 )
 
 // A valid 32-byte seed, base64. Derived here rather than hard-coded so the file contains no
@@ -787,5 +789,240 @@ func TestLoadNeverEchoesTheSMTPPassword(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "hunter2") {
 		t.Errorf("the SMTP password is in a message that goes to a log: %v", err)
+	}
+}
+
+// --- the rate limiter (§ the relay's @fastify/rate-limit registration) -------------------
+
+// A deployment that configures nothing gets the relay's policy, not an unlimited service. This
+// is the whole point of the defaults: the protection has to survive the TypeScript relay's
+// deletion without anybody having to know it existed.
+func TestLoadDefaultsTheRateLimitToTheRelaysPolicy(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RateLimit.Max != ratelimit.DefaultMax || cfg.RateLimit.Window != ratelimit.DefaultWindow {
+		t.Errorf("global bucket %d/%s, want the relay's 100/1m", cfg.RateLimit.Max, cfg.RateLimit.Window)
+	}
+	if cfg.CredentialRateLimit.Max != ratelimit.DefaultCredentialMax ||
+		cfg.CredentialRateLimit.Window != ratelimit.DefaultWindow {
+		t.Errorf("credential bucket %d/%s, want %d/1m",
+			cfg.CredentialRateLimit.Max, cfg.CredentialRateLimit.Window, ratelimit.DefaultCredentialMax)
+	}
+	// The security decision: off unless a deployment says otherwise. See ratelimit.Trust.
+	if cfg.TrustProxy != ratelimit.TrustNoProxy {
+		t.Errorf("TrustProxy=%d by default, want TrustNoProxy: with it on and no proxy in "+
+			"front, a caller names its own rate-limit bucket", cfg.TrustProxy)
+	}
+}
+
+func TestLoadReadsTheRateLimitPolicy(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRateLimitMax] = "250"
+	env[EnvRateLimitWindow] = "30s"
+	env[EnvCredentialRateLimitMax] = "4"
+	env[EnvCredentialRateLimitWindow] = "5m"
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RateLimit.Max != 250 || cfg.RateLimit.Window != 30*time.Second {
+		t.Errorf("global bucket %d/%s, want 250/30s", cfg.RateLimit.Max, cfg.RateLimit.Window)
+	}
+	if cfg.CredentialRateLimit.Max != 4 || cfg.CredentialRateLimit.Window != 5*time.Minute {
+		t.Errorf("credential bucket %d/%s, want 4/5m",
+			cfg.CredentialRateLimit.Max, cfg.CredentialRateLimit.Window)
+	}
+}
+
+// Zero has no spelling here on purpose: a rate limiter is a security control, and "turn it off"
+// must be an argument somebody makes rather than a digit somebody types.
+func TestLoadRefusesAnUnusableRateLimit(t *testing.T) {
+	for name, pair := range map[string][2]string{
+		"a zero global max":       {EnvRateLimitMax, "0"},
+		"a negative global max":   {EnvRateLimitMax, "-1"},
+		"a non-numeric max":       {EnvRateLimitMax, "lots"},
+		"a zero window":           {EnvRateLimitWindow, "0s"},
+		"a non-duration window":   {EnvRateLimitWindow, "1 minute"},
+		"a zero credential max":   {EnvCredentialRateLimitMax, "0"},
+		"a bad credential window": {EnvCredentialRateLimitWindow, "soon"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := minimalEnv()
+			env[pair[0]] = pair[1]
+			if _, err := Load(envOf(env)); err == nil {
+				t.Errorf("%s=%q was accepted", pair[0], pair[1])
+			}
+		})
+	}
+}
+
+// The variable is unprefixed and shared with the TypeScript relay, because the fact it states --
+// "is there a proxy in front of this origin" -- is one fact about the deployment. Its grammar is
+// therefore the relay's, minus the address-list form this service does not implement.
+func TestLoadParsesTrustProxy(t *testing.T) {
+	for raw, want := range map[string]ratelimit.Trust{
+		"false": ratelimit.TrustNoProxy,
+		"true":  ratelimit.TrustEveryProxy,
+		"TRUE":  ratelimit.TrustEveryProxy,
+		"1":     ratelimit.Trust(1),
+		"2":     ratelimit.Trust(2),
+	} {
+		env := minimalEnv()
+		env[EnvTrustProxy] = raw
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("TRUST_PROXY=%q: %v", raw, err)
+		}
+		if cfg.TrustProxy != want {
+			t.Errorf("TRUST_PROXY=%q parsed to %d, want %d", raw, cfg.TrustProxy, want)
+		}
+	}
+}
+
+func TestLoadRefusesAnUnusableTrustProxy(t *testing.T) {
+	for name, raw := range map[string]string{
+		// 0 already has a spelling, and two spellings of the default means one of them looks
+		// configured. The relay refuses it for the same reason.
+		"zero hops":            "0",
+		"more hops than exist": "11",
+		"negative":             "-1",
+		// The relay hands a list to proxy-addr; nothing here implements that grammar, so it is
+		// refused loudly rather than silently read as "trust nothing".
+		"an address list": "10.0.0.0/8",
+		"a name":          "loopback",
+		"nonsense":        "yes",
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := minimalEnv()
+			env[EnvTrustProxy] = raw
+			if _, err := Load(envOf(env)); err == nil {
+				t.Errorf("TRUST_PROXY=%q was accepted", raw)
+			}
+		})
+	}
+}
+
+// --- object storage, read here so `PUT /workspaces/{id}/archive-settings` can answer ---------------
+
+// TestArchiveIsUnconfiguredByDefault pins the 409 path: a workspace with archiving on and no
+// storage behind it accepts sessions it cannot store, so enabling it is refused rather than
+// accepted-and-broken.
+func TestArchiveIsUnconfiguredByDefault(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.ArchiveConfigured {
+		t.Error("a deployment with no S3 variables reports archive storage configured")
+	}
+}
+
+// TestArchiveIsConfiguredFromTheSameVariablesTheRelayReads is item 3's whole design: object storage
+// is *deployment configuration*, not state, so both binaries read it and nothing has to be
+// exchanged at runtime. The variable names are the relay's, unprefixed, on purpose -- two names for
+// one bucket is how the two binaries come to disagree about whether one exists.
+func TestArchiveIsConfiguredFromTheSameVariablesTheRelayReads(t *testing.T) {
+	env := minimalEnv()
+	env[EnvS3AccessKey] = "key"
+	env[EnvS3Secret] = "secret"
+	env[EnvS3Bucket] = "cadre-archives"
+
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if !cfg.ArchiveConfigured {
+		t.Error("all three S3 variables are set and the archive still reads as unconfigured")
+	}
+}
+
+// TestPartlyConfiguredArchiveStorageIsRefused copies the relay's rule rather than re-deriving it:
+// `config.ts` learned the hard way that skipping storage whenever any part is missing turns a
+// one-line typo into archiving being silently off, and an archive that never grows looks exactly
+// like an idle session.
+//
+// Refusing here rather than reporting `false` matters for a second reason on this side: the relay
+// would fail to start on the same environment, so a `cadre-api` that came up regardless would
+// answer 200 to a request to enable archiving in a deployment whose relay is down.
+func TestPartlyConfiguredArchiveStorageIsRefused(t *testing.T) {
+	env := minimalEnv()
+	env[EnvS3AccessKey] = "key"
+	env[EnvS3Bucket] = "cadre-archives"
+
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("archive storage missing its secret was accepted")
+	}
+	if !strings.Contains(err.Error(), EnvS3Secret) {
+		t.Errorf("the error does not name the missing variable: %v", err)
+	}
+}
+
+// --- the org-event carrier -------------------------------------------------------------------------
+
+// TestTheOrgBusIsUnconfiguredByDefault: Redis is optional in development and the process must still
+// start. What must not happen is silence, and that is `/health`'s job -- see internal/server's
+// checks.orgbus.
+func TestTheOrgBusIsUnconfiguredByDefault(t *testing.T) {
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RedisURL != "" {
+		t.Errorf("redis url %q, want empty", cfg.RedisURL)
+	}
+}
+
+// TestTheOrgBusReadsTheRelaysRedisVariables pins the shared names. One Redis, one prefix, one
+// variable pair: the two binaries have to meet on the same channel, and separate names for each
+// binary is precisely how a deployment ends up with a publisher nobody is subscribed to.
+func TestTheOrgBusReadsTheRelaysRedisVariables(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRedisURL] = "redis://127.0.0.1:6379/2"
+	env[EnvRedisPrefix] = "cadre:go-relay:"
+
+	cfg, err := Load(envOf(env))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.RedisURL != "redis://127.0.0.1:6379/2" {
+		t.Errorf("redis url %q", cfg.RedisURL)
+	}
+	if cfg.RedisPrefix != "cadre:go-relay:" {
+		t.Errorf("redis prefix %q", cfg.RedisPrefix)
+	}
+}
+
+// TestAnUnusableRedisURLIsRefusedAtLoad, rather than at the first publish. The failure a bad DSN
+// produces at runtime is an org decision that reaches nobody, which is the exact silence this whole
+// change is about.
+func TestAnUnusableRedisURLIsRefusedAtLoad(t *testing.T) {
+	env := minimalEnv()
+	env[EnvRedisURL] = "postgres://not-a-redis"
+
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("a non-redis DSN was accepted")
+	}
+	if !strings.Contains(err.Error(), EnvRedisURL) {
+		t.Errorf("the error does not name the variable: %v", err)
+	}
+}
+
+// TestTheRedisURLIsNeverQuotedIntoAnError: a Redis DSN carries a password, and internal/db has a
+// whole redaction layer because an error message ends up in a log, a ticket and a screenshot.
+func TestTheRedisURLIsNeverQuotedIntoAnError(t *testing.T) {
+	const secret = "redis://user:sup3rs3cr3t@127.0.0.1:6379"
+	env := minimalEnv()
+	env[EnvRedisURL] = "not-a-url-at-all://" + secret
+
+	_, err := Load(envOf(env))
+	if err == nil {
+		t.Fatal("a malformed DSN was accepted")
+	}
+	if strings.Contains(err.Error(), "sup3rs3cr3t") {
+		t.Errorf("the error quotes the DSN's password: %v", err)
 	}
 }

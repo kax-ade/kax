@@ -75,12 +75,19 @@ does, so the property the withdrawal was protecting is preserved by doing the wo
 declining it. `POST /auth/login`'s 403 for an unconfirmed address was already here and is what
 makes the account genuinely unusable until the link is clicked.
 
-# 5. `POST /auth/device/poll` is here because it was the flip-breaker
+# 5. The whole device-authorization flow is here now
 
-Nothing about its shape is special -- it is one more gated write. It is called out because it is
-the route whose absence broke an ordinary cutover: `/auth/device/start` and `/auth/device/approve`
-write only `DeviceAuthRequest`, which is not in the `identity` group and does not flip, so a bump
-left a CLI login reaching "approved" and unable to collect its token. See devicePoll.
+`POST /auth/device/poll` arrived first, because it was the route whose absence broke an ordinary
+cutover: a bump left a CLI login reaching "approved" and unable to collect its token. Its two
+siblings -- `/auth/device/start` and `/auth/device/approve` -- came with the org surface (spec §3
+counts them among the 31), so all three now read and write `DeviceAuthRequest` from one place.
+
+They are **gated like everything else here**, and that is a change worth stating: `DeviceAuthRequest`
+is not in the `identity` group, so neither route was a cutover hazard on its own, and a service
+that served them ungated would have been defensible. Gating them keeps one rule -- every write on
+this service asserts the generation -- instead of an exception a reader has to hold in mind, and
+the relay is being deleted rather than run alongside, so there is no window in which the 501
+strands a caller who has nowhere else to go.
 
 # 6. What is left for the relay, which is now nothing in the identity group
 
@@ -90,8 +97,6 @@ here (see register and verifyEmail); the third was never a route, and both halve
 `app.ts` tolerates a refused bootstrap instead of failing to boot, and the seed itself lives in
 `accounts.BootstrapFirstAdmin`.
 
-`/auth/device/start` and `/auth/device/approve` remain the relay's and are *not* on that list,
-because `DeviceAuthRequest` is not in the `identity` group and does not flip with it.
 `deploy/sql/cadre-api-writer-role.sql` carries the operator's version.
 */
 
@@ -144,6 +149,10 @@ var (
 	errRouteEmailTaken    = errors.New("email already registered")
 	errRouteDeviceKeyUsed = errors.New("device key in use")
 	errRouteInvalidToken  = errors.New("invalid or expired token")
+	// errRouteInvalidRequest is `INVALID_REQUEST`, and it is deliberately **400 rather than 404**:
+	// `POST /auth/device/approve` answers it for an unknown, expired and non-pending user code
+	// alike, so the route does not disclose whether a code exists.
+	errRouteInvalidRequest = errors.New("invalid request")
 )
 
 type accountWriteHandlers struct {
@@ -185,6 +194,8 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	mux.HandleFunc("POST /auth/refresh", handlers.refresh)
 	mux.HandleFunc("POST /auth/logout", handlers.logout)
 	mux.HandleFunc("POST /auth/device/poll", handlers.devicePoll)
+	mux.HandleFunc("POST /auth/device/start", handlers.deviceStart)
+	guarded("POST /auth/device/approve", handlers.deviceApprove)
 	guarded("POST /auth/devices", handlers.registerDevice)
 	guarded("DELETE /auth/devices/{id}", handlers.revokeDevice)
 }
@@ -203,16 +214,23 @@ var (
 		// Unauthenticated on purpose, and the clearest case of the five: the caller is a CLI
 		// that has no token, and collecting one is the whole point of the flow.
 		"POST /auth/device/poll",
+		// Anonymous by the same argument, and the relay does not even *read* an `Authorization`
+		// header here: one that is present is ignored rather than rejected, which is the opposite
+		// of `POST /enroll/machine`'s rule and is deliberate -- there is no credential to spend.
+		"POST /auth/device/start",
 	}
 	authenticatedWritePatterns = []string{
 		"POST /auth/devices",
 		"DELETE /auth/devices/{id}",
+		// User-only: the approver's own id is what the device receives a token for.
+		"POST /auth/device/approve",
 	}
 )
 
 // --- request bodies -------------------------------------------------------------------------
 //
-// Transcribed from packages/protocol/src/relay.ts.
+// Transcribed from packages/protocol/src/relay.ts. Each type is read by its own decoder rather
+// than by its `json:` tags, which are descriptive only -- see requestbody.go.
 
 type registerRequest struct {
 	Email       string `json:"email"`
@@ -223,6 +241,16 @@ type registerRequest struct {
 // valid is `RegisterRequest`: `z.string().email()`, `z.string().min(8)`, `z.string().min(1)`.
 func (r registerRequest) valid() bool {
 	return validEmail(r.Email) && jsLength(r.Password) >= 8 && r.DisplayName != ""
+}
+
+func decodeRegisterRequest(raw []byte) (registerRequest, error) {
+	return decodeObject(raw, func(r reader) registerRequest {
+		return registerRequest{
+			Email:       r.str("email"),
+			Password:    r.str("password"),
+			DisplayName: r.str("displayName"),
+		}
+	})
 }
 
 // jsLength is JavaScript's `String.prototype.length`: **UTF-16 code units**, not bytes and not
@@ -260,6 +288,15 @@ func (r loginRequest) valid() bool {
 	return validEmail(r.Email) && r.Password != ""
 }
 
+func decodeLoginRequest(raw []byte) (loginRequest, error) {
+	return decodeObject(raw, func(r reader) loginRequest {
+		return loginRequest{
+			Email:    r.str("email"),
+			Password: r.str("password"),
+		}
+	})
+}
+
 type refreshTokenRequest struct {
 	RefreshToken string `json:"refreshToken"`
 }
@@ -267,12 +304,65 @@ type refreshTokenRequest struct {
 // valid is `RefreshRequest` and `LogoutRequest`, which are the same schema.
 func (r refreshTokenRequest) valid() bool { return r.RefreshToken != "" }
 
+func decodeRefreshTokenRequest(raw []byte) (refreshTokenRequest, error) {
+	return decodeObject(raw, func(r reader) refreshTokenRequest {
+		return refreshTokenRequest{RefreshToken: r.str("refreshToken")}
+	})
+}
+
 type devicePollRequest struct {
 	DeviceCode string `json:"deviceCode"`
 }
 
 // valid is `DeviceAuthPollRequest`: `z.object({ deviceCode: z.string().min(1) })`.
 func (r devicePollRequest) valid() bool { return r.DeviceCode != "" }
+
+func decodeDevicePollRequest(raw []byte) (devicePollRequest, error) {
+	return decodeObject(raw, func(r reader) devicePollRequest {
+		return devicePollRequest{DeviceCode: r.str("deviceCode")}
+	})
+}
+
+type deviceStartRequest struct {
+	DeviceKind      string  `json:"deviceKind"`
+	DevicePublicKey *string `json:"devicePublicKey"`
+}
+
+// valid is `DeviceAuthStartRequest`: `deviceKind` is the closed `DeviceKind` enum and
+// `devicePublicKey` is `z.string().min(1).optional()`.
+//
+// The public key is **caller-asserted and never verified** -- it is whatever the device says it is,
+// and the flow's security rests on the user code rather than on the key. Reproduced rather than
+// tightened: verifying it here would refuse a device the relay enrols.
+func (r deviceStartRequest) valid() bool {
+	switch r.DeviceKind {
+	case "cli", "desktop", "web":
+		return true
+	}
+	return false
+}
+
+func decodeDeviceStartRequest(raw []byte) (deviceStartRequest, error) {
+	return decodeObject(raw, func(r reader) deviceStartRequest {
+		return deviceStartRequest{
+			DeviceKind:      r.str("deviceKind"),
+			DevicePublicKey: r.optionalStr("devicePublicKey", 1),
+		}
+	})
+}
+
+type deviceApproveRequest struct {
+	UserCode string `json:"userCode"`
+}
+
+// valid is `DeviceAuthApproveRequest`: `z.object({ userCode: z.string().min(1) })`.
+func (r deviceApproveRequest) valid() bool { return r.UserCode != "" }
+
+func decodeDeviceApproveRequest(raw []byte) (deviceApproveRequest, error) {
+	return decodeObject(raw, func(r reader) deviceApproveRequest {
+		return deviceApproveRequest{UserCode: r.str("userCode")}
+	})
+}
 
 type deviceRegisterRequest struct {
 	PublicKey string `json:"publicKey"`
@@ -290,6 +380,16 @@ func (r deviceRegisterRequest) valid() bool {
 		return false
 	}
 	return r.PublicKey != "" && r.Name != ""
+}
+
+func decodeDeviceRegisterRequest(raw []byte) (deviceRegisterRequest, error) {
+	return decodeObject(raw, func(r reader) deviceRegisterRequest {
+		return deviceRegisterRequest{
+			PublicKey: r.str("publicKey"),
+			Kind:      r.str("kind"),
+			Name:      r.str("name"),
+		}
+	})
 }
 
 // zodEmail is zod 3's `z.string().email()`, transcribed rather than approximated.
@@ -376,7 +476,7 @@ type registerResponse struct {
 // commits between the read and the insert. The relay has that race and answers 500 for the
 // loser; accounts.CreateUser maps the unique violation onto ErrEmailTaken so both answer 409.
 func (h *accountWriteHandlers) register(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[registerRequest](r)
+	body, parseErr := decodeBody(r, decodeRegisterRequest)
 	verifying := h.routes.RequireEmailVerification
 
 	var userID string
@@ -527,7 +627,7 @@ type loginResponse struct {
 // account that does not exist -- i.e. paying for the enumeration defence with the amplification
 // the concurrency bound exists to prevent. Recorded, not closed.
 func (h *accountWriteHandlers) login(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[loginRequest](r)
+	body, parseErr := decodeBody(r, decodeLoginRequest)
 
 	var response loginResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
@@ -607,7 +707,7 @@ type refreshResponse struct {
 // The device binding is carried across (`existing.deviceId`), matching the relay: a rotated
 // token stays bound to the device the original was issued for.
 func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[refreshTokenRequest](r)
+	body, parseErr := decodeBody(r, decodeRefreshTokenRequest)
 
 	var response refreshResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
@@ -668,7 +768,7 @@ func (h *accountWriteHandlers) refresh(w http.ResponseWriter, r *http.Request) {
 // whether a token string is live. That is the opposite of refresh, where the same return value
 // is the whole authorization -- the difference is that logout grants nothing.
 func (h *accountWriteHandlers) logout(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[refreshTokenRequest](r)
+	body, parseErr := decodeBody(r, decodeRefreshTokenRequest)
 
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
 		if parseErr != nil || !body.valid() {
@@ -754,8 +854,155 @@ type devicePollResponse struct {
 // fails *permanently* -- a device key somebody else holds -- stays redeemable until it expires
 // rather than being spent by the first attempt, so a client retries into the same error until
 // the TTL ends it. The alternative is destroying grants on transient faults, which is worse.
+// deviceAuthTTL, deviceAuthInterval and deviceAuthAlphabet are `app.ts:161-163`.
+//
+// The alphabet is 32 symbols with no confusable pairs (no `0`, `1`, `I`, `O`), and 8 of them is
+// ~40 bits. That number is worth stating because it is the *whole* defence on the approval route
+// besides the rate limiter: nothing ties the approver to whoever started the flow, so a guessed
+// user code is an approved device. See deviceApprove.
+const (
+	deviceAuthTTL       = 10 * time.Minute
+	deviceAuthInterval  = 5
+	deviceAuthAlphabet  = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+	deviceAuthCodeLen   = 8
+	deviceAuthCodeTries = 5
+)
+
+// newDeviceAuthUserCode mints one user code.
+//
+// `byte % 32` over a 32-symbol alphabet is exactly uniform (256 = 8 x 32), so the modulo bias that
+// makes this pattern wrong in general does not apply. The relay's generator is the same
+// expression; if the alphabet ever changes length this stops being true, which is why the
+// arithmetic is stated rather than assumed.
+func newDeviceAuthUserCode() (string, error) {
+	raw := make([]byte, deviceAuthCodeLen)
+	if _, err := rand.Read(raw); err != nil {
+		return "", fmt.Errorf("server: cannot read a device auth user code: %w", err)
+	}
+	code := make([]byte, deviceAuthCodeLen)
+	for i, b := range raw {
+		code[i] = deviceAuthAlphabet[int(b)%len(deviceAuthAlphabet)]
+	}
+	return string(code), nil
+}
+
+type deviceStartResponse struct {
+	DeviceCode      string `json:"deviceCode"`
+	UserCode        string `json:"userCode"`
+	VerificationURL string `json:"verificationUrl"`
+	Interval        int    `json:"interval"`
+	ExpiresAt       string `json:"expiresAt"`
+}
+
+// deviceStart reproduces `POST /auth/device/start` (app.ts:592).
+//
+// **Anonymous, and an `Authorization` header is ignored rather than rejected** -- the opposite of
+// `POST /enroll/machine`'s rule, and deliberate: there is no credential being spent here, only a
+// pending row being created, so a caller with a stale token should not be blocked from starting a
+// login. There is no wrong-kind status because no principal is read.
+//
+// The one divergence from the relay is the collision retry, and §C-12 of the authorization matrix
+// asks for a decision on it: `createDeviceAuthRequest` has none, so a `userCode` collision is a
+// **500 on an unauthenticated route** over there. Here a taken code is re-minted up to five times,
+// which is what the invite path beside it already does.
+func (h *accountWriteHandlers) deviceStart(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody(r, decodeDeviceStartRequest)
+
+	var response deviceStartResponse
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		deviceCode, err := newBearerToken()
+		if err != nil {
+			return err
+		}
+		expiresAt := time.Now().Add(deviceAuthTTL)
+		publicKey := ""
+		if body.DevicePublicKey != nil {
+			publicKey = *body.DevicePublicKey
+		}
+		for attempt := 0; attempt < deviceAuthCodeTries; attempt++ {
+			userCode, err := newDeviceAuthUserCode()
+			if err != nil {
+				return err
+			}
+			_, err = session.CreateDeviceAuthRequest(ctx, accounts.NewDeviceAuthRequest{
+				DeviceCodeHash:  hashBearerToken(deviceCode),
+				UserCode:        userCode,
+				DeviceKind:      body.DeviceKind,
+				DevicePublicKey: publicKey,
+				ExpiresAt:       expiresAt,
+			})
+			if errors.Is(err, accounts.ErrUserCodeTaken) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			response = deviceStartResponse{
+				DeviceCode: deviceCode,
+				UserCode:   userCode,
+				// The relay builds this from `webBaseUrl`, which internal/config guarantees has
+				// no trailing slash, so appending directly is safe.
+				VerificationURL: h.routes.WebBaseURL + "/device?user_code=" + userCode,
+				Interval:        deviceAuthInterval,
+				ExpiresAt:       isoTimestamp(expiresAt),
+			}
+			return nil
+		}
+		return fmt.Errorf("server: could not mint a unique device auth user code in %d attempts",
+			deviceAuthCodeTries)
+	}, func() { writeJSON(w, http.StatusOK, response) })
+}
+
+// deviceApprove reproduces `POST /auth/device/approve` (app.ts:676).
+//
+// # Any authenticated user, and that is the design rather than a gap
+//
+// There is no capability and no scope: the approver's own id is bound to the request, so the device
+// receives a token for **the approver's account**. Nothing ties the approver to whoever called
+// `/auth/device/start` -- that is what the device flow is -- and the only defence against a phished
+// or guessed `userCode` is its ~40 bits plus the rate limiter this service puts in front of the
+// route (CredentialPaths names it for exactly this reason).
+//
+// # 400, never 404
+//
+// An unknown, expired or already-approved `userCode` all answer **400 `invalid request`**, so the
+// route is not an oracle for whether a code exists. The handler's pre-check is advisory and the
+// store's conditional UPDATE is authoritative; a `false` from it lands on the same 400.
+func (h *accountWriteHandlers) deviceApprove(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	body, parseErr := decodeBody(r, decodeDeviceApproveRequest)
+
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		now := time.Now()
+		request, err := session.DeviceAuthRequestByUserCode(ctx, body.UserCode)
+		if errors.Is(err, accounts.ErrNotFound) {
+			return errRouteInvalidRequest
+		}
+		if err != nil {
+			return err
+		}
+		if !request.ExpiresAt.After(now) || request.Status != accounts.DeviceAuthPending {
+			return errRouteInvalidRequest
+		}
+		approved, err := session.ApproveDeviceAuthRequest(ctx, request.ID, principal.ID, now)
+		if err != nil {
+			return err
+		}
+		if !approved {
+			return errRouteInvalidRequest
+		}
+		return nil
+	}, func() { writeOK(w) })
+}
+
 func (h *accountWriteHandlers) devicePoll(w http.ResponseWriter, r *http.Request) {
-	body, parseErr := decodeBody[devicePollRequest](r)
+	body, parseErr := decodeBody(r, decodeDevicePollRequest)
 
 	var response devicePollResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
@@ -924,7 +1171,7 @@ func (h *accountWriteHandlers) enrolPolledDevice(ctx context.Context, session *a
 // live-device collision already produces.
 func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
-	body, parseErr := decodeBody[deviceRegisterRequest](r)
+	body, parseErr := decodeBody(r, decodeDeviceRegisterRequest)
 
 	var response deviceInfoResponse
 	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
@@ -1049,6 +1296,8 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 		writeDeviceKeyInUse(w)
 	case errors.Is(err, errRouteInvalidToken):
 		writeInvalidOrExpiredToken(w)
+	case errors.Is(err, errRouteInvalidRequest):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid request"})
 	default:
 		// A driver error, a failed commit, a missing generation row, an entropy failure. Fixed
 		// string with no detail: a driver error quotes the statement and sometimes the

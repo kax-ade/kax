@@ -31,7 +31,9 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/redis/go-redis/v9"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 )
 
@@ -109,7 +111,58 @@ const (
 	EnvEmailFrom      = "EMAIL_FROM"
 	// EnvWebBaseURL is the origin a verification link points at. The relay reads the same name.
 	EnvWebBaseURL = "WEB_BASE_URL"
+
+	// The rate limiter (internal/ratelimit). Prefixed, unlike TRUST_PROXY below, because the
+	// *policy* is per service: during a cutover the two are serving different route sets, and a
+	// limit that fits one need not fit the other. The relay has no equivalent variables at all --
+	// its 100/minute is hard-coded at the plugin registration -- so there is no shared spelling to
+	// match, only a shared default.
+	EnvRateLimitMax    = "CADRE_API_RATE_LIMIT_MAX"
+	EnvRateLimitWindow = "CADRE_API_RATE_LIMIT_WINDOW"
+	// The tighter bucket in front of the credential routes. See ratelimit.DefaultCredentialMax
+	// for why it exists and how the number was chosen.
+	EnvCredentialRateLimitMax    = "CADRE_API_AUTH_RATE_LIMIT_MAX"
+	EnvCredentialRateLimitWindow = "CADRE_API_AUTH_RATE_LIMIT_WINDOW"
+
+	// EnvTrustProxy is the relay's own `TRUST_PROXY`, **unprefixed on purpose** where the two
+	// policy knobs above are prefixed.
+	//
+	// It states one fact about the deployment -- whether a proxy sits in front of this origin --
+	// and there is one answer, because §3.2 puts both services behind one Caddy. Two variables
+	// would let a deployment say "yes" to one service and "no" to the other, which is not a
+	// configuration anybody means: it produces one service keying its limiter on the real client
+	// and the other keying every request in the deployment on Caddy's container address.
+	// deploy/docker-compose.yml already sets it, so the Go services inherit the answer the
+	// TypeScript relay was given rather than needing a new line.
+	EnvTrustProxy = "TRUST_PROXY"
+
+	// The object store, **unprefixed and shared with the relay** for EnvTrustProxy's reason: there
+	// is one bucket, and two names for it is how the two binaries come to disagree about whether
+	// one exists. `cadre-api` neither connects to it nor reads a byte from it -- it reads these to
+	// answer one question, "is there storage behind this deployment", which
+	// `PUT /workspaces/{id}/archive-settings` needs before it may let a workspace turn archiving on.
+	//
+	// That is why item 3 of this change needs no bus at all: object storage is *deployment
+	// configuration*, not runtime state, so it is read rather than exchanged.
+	EnvS3AccessKey = "S3_ACCESS_KEY_ID"
+	EnvS3Secret    = "S3_SECRET_ACCESS_KEY"
+	EnvS3Bucket    = "S3_BUCKET"
+
+	// The org-event carrier (spec §7). Shared with the relay for the same reason again, and here
+	// the reason is sharper than a preference: the two binaries have to meet on **one channel in
+	// one Redis under one prefix**, and a separate variable per binary is precisely how a
+	// deployment ends up with a publisher nobody is subscribed to -- which looks, from every other
+	// angle, exactly like a working system.
+	//
+	// Unset is the supported development deployment: no Redis, no carrier, and `/health` reporting
+	// `checks.orgbus: "disabled"` so the degradation is stated rather than silent.
+	EnvRedisURL    = "CADRE_RELAY_REDIS_URL"
+	EnvRedisPrefix = "CADRE_RELAY_REDIS_PREFIX"
 )
+
+// MaxTrustProxyHops is the ceiling on TRUST_PROXY as a hop count. An alias of
+// internal/ratelimit's, which owns the grammar now that both services read the same variable.
+const MaxTrustProxyHops = ratelimit.MaxTrustProxyHops
 
 // The mail transports. The vocabulary is the relay's `EMAIL_TRANSPORT`.
 const (
@@ -244,6 +297,29 @@ type Config struct {
 	// The relay requires it unconditionally; matching that here would mean a service refusing to
 	// serve its JWKS over a link it never builds.
 	WebBaseURL string
+	// RateLimit is the global bucket every non-exempt path is counted against, defaulted to the
+	// relay's 100/minute. There is no way to express "no limit": see the parse below.
+	RateLimit ratelimit.Policy
+	// CredentialRateLimit is the tighter bucket in front of `POST /auth/login` and the other
+	// credential routes, checked before RateLimit. Defaults to 10/minute; the argument for that
+	// number is on ratelimit.DefaultCredentialMax.
+	CredentialRateLimit ratelimit.Policy
+	// TrustProxy decides whether `X-Forwarded-For` names the rate-limit bucket. **Defaults to
+	// trusting nothing**, which is the relay's default and the safe direction in both
+	// topologies -- see ratelimit.Trust.
+	TrustProxy ratelimit.Trust
+
+	// ArchiveConfigured mirrors the relay's `deps.archive !== undefined`: true when this
+	// deployment has an object store behind it. False makes
+	// `PUT /workspaces/{id}/archive-settings` answer 409 to a request that *enables* archiving,
+	// because a workspace with archiving on and no storage accepts sessions it cannot store.
+	// Disabling it, and every other archive setting, is unaffected.
+	ArchiveConfigured bool
+
+	// RedisURL and RedisPrefix are the org-event carrier. Empty is the supported development
+	// deployment with no Redis; see EnvRedisURL for what that costs and where it is reported.
+	RedisURL    string
+	RedisPrefix string
 }
 
 // Error is an invalid configuration, carrying every problem found rather than the first.
@@ -508,6 +584,86 @@ func Load(env Env) (*Config, error) {
 			`admin; deploy/README.md prints a keypair`, EnvBootstrapAdminPublicKey, bootstrapAdminPublicKey)
 	}
 
+	// --- the rate limiter ---------------------------------------------------------------
+	//
+	// Defaulted rather than required, and the defaults are the relay's: the protection has to
+	// survive the TypeScript relay's deletion without any deployment having to learn that it
+	// existed. Configurable because the two services serve different route sets during a cutover
+	// and one policy need not fit both.
+	//
+	// The grammar itself lives in internal/ratelimit rather than here, because `cadre-relay`
+	// reads the same two shapes: one parser is what keeps a value an operator wrote from being
+	// accepted by one service and refused by the other.
+	rateLimit, rateProblems := ratelimit.ParsePolicy(
+		EnvRateLimitMax, read(EnvRateLimitMax), EnvRateLimitWindow, read(EnvRateLimitWindow),
+		ratelimit.Policy{Max: ratelimit.DefaultMax, Window: ratelimit.DefaultWindow})
+	problems = append(problems, rateProblems...)
+	credentialRateLimit, credentialProblems := ratelimit.ParsePolicy(
+		EnvCredentialRateLimitMax, read(EnvCredentialRateLimitMax),
+		EnvCredentialRateLimitWindow, read(EnvCredentialRateLimitWindow),
+		ratelimit.Policy{Max: ratelimit.DefaultCredentialMax, Window: ratelimit.DefaultWindow})
+	problems = append(problems, credentialProblems...)
+	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
+	problems = append(problems, trustProblems...)
+
+	// --- object storage -----------------------------------------------------------------
+	//
+	// All three or none, which is the relay's rule (`loadArchiveConfig`) rather than a fresh
+	// opinion, transcribed for the reason every shared value here is: the two services read the
+	// *same variables*, so an environment one accepts and the other refuses is a deployment whose
+	// behaviour depends on which process booted. `config.ts` learned it the hard way -- a one-line
+	// typo in the access key turned archival off with no message anywhere, and an archive that
+	// never grows looks exactly like an idle session.
+	archiveConfigured := false
+	{
+		parts := []struct {
+			name  string
+			value string
+		}{
+			{EnvS3AccessKey, read(EnvS3AccessKey)},
+			{EnvS3Secret, read(EnvS3Secret)},
+			{EnvS3Bucket, read(EnvS3Bucket)},
+		}
+		var missing []string
+		present := 0
+		for _, part := range parts {
+			if part.value == "" {
+				missing = append(missing, part.name)
+				continue
+			}
+			present++
+		}
+		switch {
+		case present == 0:
+			// No object store. A supported deployment; archiving simply cannot be enabled.
+		case len(missing) > 0:
+			fail("archive storage is partly configured: %s missing. Set all of %s, %s, %s, or none "+
+				"of them (cadre-relay refuses the same environment, so a cadre-api that started "+
+				"anyway would let a workspace enable archiving in a deployment whose relay is down)",
+				strings.Join(missing, ", "), EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
+		default:
+			archiveConfigured = true
+		}
+	}
+
+	// --- the org-event carrier ------------------------------------------------------------
+	//
+	// Validated at load rather than at the first publish. The failure a bad DSN produces at
+	// runtime is an authorization decision that reaches nobody, and nothing else in the process
+	// looks wrong -- which is the exact silence spec §7 is about.
+	redisURL := read(EnvRedisURL)
+	if redisURL != "" {
+		if _, err := redis.ParseURL(redisURL); err != nil {
+			// The DSN carries a password and is never quoted, the same rule internal/db follows.
+			// go-redis quotes the URL it was given into its own error, so the message is replaced
+			// rather than wrapped.
+			fail("%s is not a usable Redis URL (the value is not shown); it must be a redis:// or "+
+				"rediss:// DSN, and it must name the same Redis as cadre-relay's %s",
+				EnvRedisURL, EnvRedisURL)
+		}
+	}
+	redisPrefix := read(EnvRedisPrefix)
+
 	// --- signing key ------------------------------------------------------------------
 	seed, keyProblems := loadSigningKey(read(EnvSigningKey), read(EnvSigningKeyFile))
 	problems = append(problems, keyProblems...)
@@ -533,6 +689,12 @@ func Load(env Env) (*Config, error) {
 		SMTPURL:                  smtpURL,
 		EmailFrom:                emailFrom,
 		WebBaseURL:               webBaseURL,
+		RateLimit:                rateLimit,
+		CredentialRateLimit:      credentialRateLimit,
+		TrustProxy:               trustProxy,
+		ArchiveConfigured:        archiveConfigured,
+		RedisURL:                 redisURL,
+		RedisPrefix:              redisPrefix,
 	}, nil
 }
 

@@ -200,7 +200,14 @@ func (s *FixtureRegistryStore) RecordMachineFenceConflict(_ context.Context, mac
 }
 
 // UpsertKeyGrant stores one grant under its whole primary key.
-func (s *FixtureRegistryStore) UpsertKeyGrant(_ context.Context, grant KeyGrant) error {
+//
+// The containment check is reproduced rather than left to the Postgres store: a fixture that
+// admitted a cross-machine grant would let a server test pass while the real store refused, which
+// is the direction of divergence that hides a bug rather than revealing one.
+func (s *FixtureRegistryStore) UpsertKeyGrant(_ context.Context, machineID string, grant KeyGrant) error {
+	if grant.MachineID != machineID {
+		return ErrScopeMismatch
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.grants[keyGrantKey{

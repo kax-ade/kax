@@ -14,6 +14,7 @@ import (
 	"github.com/coder/websocket"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 )
 
@@ -43,10 +44,36 @@ type Config struct {
 	// degraded one: with no cluster this server behaves exactly as it did before cluster.go
 	// existed, which is why no pre-existing test needed changing. See cluster.go.
 	Cluster *Cluster
+	// OrgBus is the cross-process carrier for `cadre-api`'s org decisions. Unlike Cluster, **nil
+	// is a degraded configuration rather than a supported one**: the api always serves the routes
+	// that raise these events, so a relay with no carrier is one that keeps a revoked role on a
+	// daemon until it reconnects. `/health` says so; see orgbus.go and OrgBusStatus.
+	OrgBus OrgBus
 	// HandshakeTimeout defaults to the protocol's HandshakeTimeout.
 	HandshakeTimeout time.Duration
 	// MaxMessageBytes defaults to the protocol's MaxMessageBytes.
 	MaxMessageBytes int64
+	// RateLimit is the per-client bound Handler puts in front of the REST surface. The **zero
+	// value is the TypeScript relay's policy** -- 100 requests a minute per client address -- not
+	// "no limiter". See Handler for what it covers and what it deliberately does not.
+	RateLimit RateLimit
+}
+
+// RateLimit is the policy this relay's limiter runs. See internal/ratelimit.
+type RateLimit struct {
+	// Global is the bucket every non-exempt path is counted against. Zero takes 100/minute.
+	//
+	// There is no second, tighter bucket here as there is on `cadre-api`, because this binary
+	// serves no credential route: `/auth/login` and the device flow are the identity service's,
+	// and this relay's REST surface is §6's archive control plane, every route of which is Bearer
+	// authenticated. A credential bucket over a path set this process does not serve would be a
+	// configuration knob with nothing behind it.
+	Global ratelimit.Policy
+	// Trust decides whether `X-Forwarded-For` may name the bucket. **Zero trusts nothing**, and
+	// that default is a security decision rather than an omission: see ratelimit.Trust.
+	Trust ratelimit.Trust
+	// Now is a seam for tests. Nil reads the wall clock.
+	Now func() time.Time
 }
 
 // Server is the `/relay/v1` ingress. Safe for concurrent use.
@@ -65,10 +92,26 @@ type Server struct {
 	// announceStripes serialise one subject's presence transitions against each other. See
 	// Server.announce for why the announcement needs a lock of its own and why it is striped.
 	announceStripes [announceStripeCount]sync.Mutex
+	// visibilityStripes serialise one *user's* re-derivation against itself, so the visibility
+	// sweep and an org message cannot interleave a stale read with a fresh apply. See
+	// Server.resyncVisibility for the room that would otherwise be rejoined after being revoked.
+	visibilityStripes [announceStripeCount]sync.Mutex
 	// revocations is installed by NewRevocationWatcher, before anything is served, and is nil
 	// when no watcher runs (a relay with no epoch database -- see cmd/cadre-relay). Read on every
 	// handshake; see dropIfRevoked.
 	revocations atomic.Pointer[RevocationWatcher]
+	// limiter is the per-client request bound Handler wraps the mux in. See ExemptPaths.
+	limiter *ratelimit.Middleware
+
+	// The org plane's inbound half. orgBus is nil when no carrier is configured, orgResync is the
+	// bounded queue behind DeliverOrg's re-derivations, and the counters are what `/health`
+	// reports. See orgbus.go.
+	orgBus           OrgBus
+	orgResync        chan string
+	orgSubscribed    atomic.Bool
+	orgReceived      atomic.Uint64
+	orgResynced      atomic.Uint64
+	orgResyncDropped atomic.Uint64
 }
 
 func NewServer(config Config) (*Server, error) {
@@ -96,6 +139,15 @@ func NewServer(config Config) (*Server, error) {
 	if presence == nil {
 		presence = NewPresenceTracker()
 	}
+	// Built here rather than in Handler so that a Server built once and handed to two Handler
+	// calls counts against one set of buckets rather than two -- two limiters over one process is
+	// twice the limit, arrived at by accident.
+	limiter := ratelimit.New(ratelimit.Config{
+		Global: config.RateLimit.Global,
+		Exempt: ExemptPaths,
+		Trust:  config.RateLimit.Trust,
+		Now:    config.RateLimit.Now,
+	})
 	// Attached before the server is returned and therefore before anything is served, so nothing
 	// reads `cluster` while it is being written.
 	presence.shareVia(config.Cluster)
@@ -110,8 +162,51 @@ func NewServer(config Config) (*Server, error) {
 		hub:              NewHub(),
 		handshakeTimeout: timeout,
 		maxMessageBytes:  limit,
+		limiter:          limiter,
+		orgBus:           config.OrgBus,
+		orgResync:        make(chan string, orgResyncQueueDepth),
 	}, nil
 }
+
+// ExemptPaths are the two paths no rate-limit bucket applies to.
+//
+// # `/health`
+//
+// A 429 is not "this process is alive". A monitor or an orchestrator reading only the status code
+// would declare a perfectly healthy relay dead and restart it, which is the exact failure the
+// route exists to prevent -- and it is why `packages/relay/src/app.ts` sets `rateLimit: false` on
+// the same route. The cost is an unmetered endpoint, which is why the probes behind it are cached
+// and single-flighted (health.go): the work an anonymous flood can induce is one round trip per
+// dependency per cache interval, not one per request.
+//
+// # `/relay/v1`, the WebSocket upgrade
+//
+// The decision, and the argument, because a rejected upgrade and a rejected request are not the
+// same thing to a client:
+//
+//  1. **Parity says no.** The TypeScript relay's limiter never applied here. `@fastify/rate-limit`
+//     runs on Fastify's `onRequest` hook, and neither WebSocket ingress goes through Fastify's
+//     request pipeline: socket.io is constructed on `app.server` and `attachRawWebSocketIngress`
+//     registers its own `server.on("upgrade", ...)` listener (live-ws.ts). Both take the socket
+//     off Node's `upgrade` event, which Fastify's hooks never see. So limiting it here would be a
+//     new restriction introduced under the banner of restoring one.
+//  2. **A 429 on an upgrade cannot be read.** The browser `WebSocket` API surfaces a failed
+//     handshake as an untyped error event with no status and no headers, so `Retry-After` -- the
+//     entire point of answering 429 rather than dropping the connection -- reaches nobody. The
+//     daemon and CLI go through a reconnect loop that observes a closed socket. A limit whose
+//     signal cannot be received is not a limit, it is an outage with extra steps.
+//  3. **The connection path has its own bounds, and they are tighter than a counter.** An
+//     unauthenticated socket is closed after HandshakeTimeout (10s) with close code 4408; every
+//     frame is capped at MaxMessageBytes; and the protocol admits nothing until a `hello` carries
+//     a verified bearer token. What a flood of upgrades costs is bounded by those, not by how many
+//     requests a minute an address may make.
+//
+// What that leaves unbounded is honest to state: an anonymous caller can open sockets and hold
+// each for ten seconds without authenticating. That is a connection-count problem, and the tool
+// for it is a connection limit (per-IP concurrent sockets, or the listener's own accept bound) --
+// not a request-rate limit that cannot deliver its own refusal. It is named here rather than
+// silently covered by a mechanism that does not fit.
+var ExemptPaths = []string{HealthPath, Path}
 
 // fanout delivers one already-serialized payload to the rooms it names, here and on every other
 // node.
@@ -205,7 +300,10 @@ func (s *Server) Handler(health *HealthReporter, archive *ArchiveRoutes) http.Ha
 	if archive != nil {
 		archive.register(mux)
 	}
-	return mux
+	// The per-client bound, in front of the mux rather than inside a route -- which is what makes
+	// it run before authentication, as `@fastify/rate-limit`'s `onRequest` hook does. Two of the
+	// three path groups above are exempt; ExemptPaths carries the argument for each.
+	return s.limiter.Wrap(mux)
 }
 
 // ServeHTTP upgrades one request.

@@ -1,4 +1,3 @@
-import { io, type Socket } from "socket.io-client";
 import {
   decodeClientCommand,
   PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION, describeProtocolMismatch, isProtocolCompatible,
@@ -8,7 +7,7 @@ import {
   MAX_RELAY_FRAME_BYTES,
   type MachineCapability, type MachineOwnerResponse, type PresenceMsg, type RegistrySession, type ShareRole, type SessionSummary, type Vendor,
 } from "@cadre/protocol";
-import { RelayFrame, Presence, MachineFencedEvent, MachineShareInfo, RelayViewerLeft, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
+import { RelayFrame, Presence, MachineFencedEvent, MachineShareInfo, MachineShareRevoked, RelayViewerLeft, SessionForkEvent, SessionRotateKeyEvent, SignalMessage } from "@cadre/protocol";
 import type { WriterLease } from "@cadre/protocol";
 import {
   boxSeal, convertPublicKey, convertSecretKey, generateSymmetricKey,
@@ -16,10 +15,12 @@ import {
 } from "@cadre/crypto";
 import {
   BinaryChunkReassembler, WebRTCDataPath, base64Decode, chunkBinaryFrame, chunkTextFrame,
-  exceedsMessageLimit, frameMayExceed, fromBinaryEnvelope, isTransportChunk, isTransportText,
-  textFromFrame, toBinaryEnvelope,
+  createRelayWsSocket, exceedsMessageLimit, frameMayExceed, fromBinaryEnvelope, isTransportChunk,
+  isTransportText, textFromFrame, toBinaryEnvelope,
 } from "@cadre/transport";
-import type { BinaryFrameMessage, CallerIdentity, PeerFactory, ReplyContext } from "@cadre/transport";
+import type {
+  BinaryFrameMessage, CallerIdentity, PeerFactory, RelaySocket, RelaySocketFactory, ReplyContext,
+} from "@cadre/transport";
 import type { AdapterAdvertisement } from "./registry.js";
 import { claimWriterLease, publishWriterLease, recordObservedEpoch, revokeWriterLease } from "./archive/fence.js";
 import { SessionKeyStore } from "./archive/key-store.js";
@@ -67,6 +68,15 @@ export interface RelayForwarderOptions {
   /** 3R: machine-level default role for shared users (manager.setDefaultRole). */
   setDefaultRole?: (userId: string, role: ShareRole) => void;
   /**
+   * Issue #103: this user holds no machine-level role here any more (manager.revokeDefaultRole).
+   *
+   * The counterpart of {@link setDefaultRole}, and deliberately not `setDefaultRole(userId, null)`:
+   * revocation and grant are different acts with different consequences downstream (per-session
+   * grants are dropped, terminals are revoked), and a nullable role would have made every caller
+   * of the grant path check for it.
+   */
+  revokeDefaultRole?: (userId: string) => void;
+  /**
    * A relay viewer stopped watching a session (manager.releaseRelayViewer).
    *
    * Takes the *connection id* rather than the userId because that is the handle the manager knows
@@ -78,10 +88,15 @@ export interface RelayForwarderOptions {
   /** T7: relay-pushed archive key rotation event for a local session. */
   handleSessionRotateKey?: (event: SessionRotateKeyEvent) => void;
   fetchImpl?: typeof fetch;
-  /** Injectable for tests. getToken runs a fresh challenge/verify per call. */
-  socketFactory?: (url: string, getToken: () => Promise<string>) => Socket;
+  /**
+   * Injectable for tests. getToken runs a fresh challenge/verify per call.
+   *
+   * Defaults to the relay's raw-WebSocket protocol (`docs/relay-ws-protocol.md`) via
+   * `createRelayWsSocket`.
+   */
+  socketFactory?: RelaySocketFactory;
   /** 4b: WebRTC answerer backend (the daemon composition root passes createNodePeer).
-   *  Omitted -> socket.io frames only. */
+   *  Omitted -> relay-socket frames only. */
   peerFactory?: PeerFactory;
   /** 4c: force iceTransportPolicy "relay" on every answerer peer regardless of the offer
    *  (machine-wide IP privacy; CADRE_RELAY_ONLY in the daemon composition root). */
@@ -131,7 +146,7 @@ function makeSignalBus(): SignalBus {
 }
 
 export class RelayForwarder {
-  private socket?: Socket;
+  private socket?: RelaySocket;
   private unsubscribe?: () => void;
   private machineKey = "";
   private owner?: MachineOwnerResponse;
@@ -204,12 +219,13 @@ export class RelayForwarder {
     this.machineKey = generateSymmetricKey();
     await this.syncShares();
 
-    const getToken = () => this.authenticate();
+    const getToken = (): Promise<string> => this.authenticate();
     const socket = this.options.socketFactory
       ? this.options.socketFactory(relayUrl, getToken)
-      : io(relayUrl, {
-          transports: ["websocket"],
-          auth: (cb) => { getToken().then((token) => cb({ token }), () => cb({ token: "" })); },
+      : createRelayWsSocket({
+          relayUrl,
+          getToken,
+          ...(this.options.log ? { log: this.options.log } : {}),
         });
     this.socket = socket;
 
@@ -259,7 +275,14 @@ export class RelayForwarder {
     socket.on("share", (raw: unknown) => {
       const parsed = MachineShareInfo.safeParse(raw);
       if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+      this.noteLiveShareChange(parsed.data.userId);
       this.admitSharee(parsed.data);
+    });
+    socket.on("share.revoked", (raw: unknown) => {
+      const parsed = MachineShareRevoked.safeParse(raw);
+      if (!parsed.success || parsed.data.machineId !== this.options.machineId) return;
+      this.noteLiveShareChange(parsed.data.userId);
+      this.revokeSharee(parsed.data.userId);
     });
     socket.on("session.fork", (raw: unknown) => {
       const parsed = SessionForkEvent.safeParse(raw);
@@ -386,24 +409,86 @@ export class RelayForwarder {
     return owns;
   }
 
-  /** 3R: fetch the share list and admit any new grantees (idempotent; live push may be missed while disconnected). */
+  /**
+   * 3R: reconcile this machine's grantee list against the relay's (idempotent; a live push may be
+   * missed while disconnected).
+   *
+   * **Subtractive as well as additive** (issue #103). The `share.revoked` event closes the gap
+   * while connected, but it cannot close two others: an event that fired during a disconnect, and
+   * a relay too old to send one. This list — `GET /machines/:id/shares`, which the relay derives
+   * from workspace membership *and* explicit shares — is the authority on both, so anyone absent
+   * from it holds nothing here. `fetchShares` returns `null` rather than `[]` when the request
+   * fails, so a relay that is down or too old to answer revokes nobody.
+   */
   private async syncShares(): Promise<void> {
-    const shares = await this.fetchShares();
+    const { shares, live } = await this.fetchSharesWatchingLiveChanges();
     if (shares === null) return;
-    for (const share of shares) this.admitSharee(share);
+    const listed = new Set(shares.map((share) => share.userId));
+    for (const userId of [...this.grantees.keys()]) {
+      if (listed.has(userId) || live.has(userId)) continue;
+      this.revokeSharee(userId); // no-ops for the owner, who is a grantee by ownership
+    }
+    for (const share of shares) {
+      if (live.has(share.userId)) continue;
+      this.admitSharee(share);
+    }
   }
 
   private async refreshGranteesFromRelay(): Promise<void> {
-    const shares = await this.fetchShares();
+    const { shares, live } = await this.fetchSharesWatchingLiveChanges();
     if (shares === null) return;
+    const listed = new Set(shares.map((share) => share.userId));
+    // Same subtraction as `syncShares`, for the same reason: this method already drops a departed
+    // grantee from the key-publication map, and leaving their *role* behind would be the half-fix
+    // issue #103 was filed about.
+    for (const userId of [...this.grantees.keys()]) {
+      if (!listed.has(userId) && !live.has(userId)) this.revokeSharee(userId);
+    }
     const next = new Map<string, string>();
     if (this.owner !== undefined) next.set(this.owner.userId, this.owner.publicKey);
+    // A user the snapshot predates keeps whatever the live event just established, including their
+    // absence from `grantees` if it was a revocation.
+    for (const userId of live) {
+      const publicKey = this.grantees.get(userId);
+      if (publicKey !== undefined) next.set(userId, publicKey);
+    }
     for (const share of shares) {
+      if (live.has(share.userId)) continue;
       this.options.setDefaultRole?.(share.userId, share.role);
       next.set(share.userId, share.publicKey);
     }
     this.grantees.clear();
     for (const [userId, publicKey] of next) this.grantees.set(userId, publicKey);
+  }
+
+  /**
+   * The set of users a live `share`/`share.revoked` named while a reconciliation was in flight.
+   *
+   * Present only for the duration of a {@link fetchSharesWatchingLiveChanges} call. Reconciliation
+   * reads an **unversioned** snapshot over HTTP, and once it became subtractive it could act on a
+   * stale one in both directions: re-admitting a user revoked mid-fetch, or revoking a user granted
+   * mid-fetch. There is no revision on the wire to compare, but there is an ordering fact that
+   * needs none — a live event delivered *after* the request was issued is strictly newer than the
+   * snapshot that request returns. So for the users it names, the event wins and the snapshot is
+   * ignored; every other user is reconciled normally.
+   */
+  private liveShareChanges: Set<string> | undefined;
+
+  private noteLiveShareChange(userId: string): void {
+    this.liveShareChanges?.add(userId);
+  }
+
+  private async fetchSharesWatchingLiveChanges(): Promise<{ shares: MachineShareInfo[] | null; live: ReadonlySet<string> }> {
+    const live = new Set<string>();
+    // Restored rather than cleared, so two overlapping reconciliations do not blind each other.
+    const outer = this.liveShareChanges;
+    this.liveShareChanges = live;
+    try {
+      return { shares: await this.fetchShares(), live };
+    } finally {
+      this.liveShareChanges = outer;
+      for (const userId of live) outer?.add(userId);
+    }
   }
 
   private async fetchShares(): Promise<MachineShareInfo[] | null> {
@@ -418,6 +503,24 @@ export class RelayForwarder {
       if (parsed.success && parsed.data.machineId === this.options.machineId) shares.push(parsed.data);
     }
     return shares;
+  }
+
+  /**
+   * Issue #103: drop a grantee and retract their machine-level role.
+   *
+   * Removing them from {@link grantees} is the durable half — every future `publishGrant` iterates
+   * that map, so no *further* key reaches them. Keys already published cannot be unpublished, which
+   * is why the relay stops routing their frames at the same moment (`resyncVisibility`); this is
+   * the second line, not the only one.
+   *
+   * The machine owner is never revocable here. Their access comes from ownership rather than from
+   * a share, they are seeded into `grantees` at start, and applying a revocation naming them would
+   * lock the machine's own user out of it on a relay bug or a spoofed event.
+   */
+  private revokeSharee(userId: string): void {
+    if (userId === this.owner?.userId) return;
+    this.grantees.delete(userId);
+    this.options.revokeDefaultRole?.(userId);
   }
 
   /** Register a sharee, push their role to the manager, and publish all current keys to them. */
@@ -521,8 +624,9 @@ export class RelayForwarder {
       const wire = JSON.stringify(frame);
       if (exceedsMessageLimit(wire)) {
         if (this.sendChunked(event, targetUserId)) return;
-        // Against the *frame* budget, not the server's ceiling: socket.io frames this as
-        // `42["frame",…]`, so a frame measured against the ceiling itself would still be refused.
+        // Against the *frame* budget, not the server's ceiling: the wire wraps this in
+        // `{"type":"frame","data":…}`, so a frame measured against the ceiling itself would still
+        // be refused. MAX_RELAY_FRAME_BYTES reserves 64 bytes for that framing.
         if (exceedsMessageLimit(wire, MAX_RELAY_FRAME_BYTES)) {
           const log = this.options.log ?? ((line: string) => console.error(line));
           // §7.14: only here, where the alternative is the drop below. A text frame merely over the

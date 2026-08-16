@@ -160,9 +160,12 @@ type client struct {
 	closed chan websocket.StatusCode
 }
 
-// pushedEventTypes are the envelope types the relay sends unbidden.
+// pushedEventTypes are the envelope types the relay sends unbidden. `org`, `share` and
+// `share.revoked` join the list with orgbus.go: they arrive from `cadre-api` by way of Redis and are
+// as unsolicited as a registry event.
 var pushedEventTypes = map[string]bool{
 	"registry": true, "presence": true, "viewer.left": true, "fenced": true,
+	"org": true, "share": true, "share.revoked": true,
 }
 
 func (h *harness) dial(t *testing.T) *client {

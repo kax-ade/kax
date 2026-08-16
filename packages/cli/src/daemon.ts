@@ -331,6 +331,12 @@ export async function startDaemon(
             // were a share the relay can issue, which it is not.
             shellManager?.revoke(userId);
           },
+          revokeDefaultRole: (userId) => {
+            relayManager.revokeDefaultRole(userId);
+            // Same reasoning as the share path above, and more sharply: a user who has lost every
+            // role here must not keep a live terminal or the output it retained.
+            shellManager?.revoke(userId);
+          },
           releaseRelayViewer: (connectionId, sessionId) => relayManager.releaseRelayViewer(connectionId, sessionId),
           handleSessionFork: (event) => {
             void relayManager.handleSessionFork(event, {

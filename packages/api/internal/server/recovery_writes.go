@@ -2,10 +2,8 @@ package server
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"math"
 	"net/http"
 	"strconv"
@@ -86,45 +84,25 @@ shares are sealed to, because a share is ciphertext only that device can open. `
 The two org routes are workspace-admin gated through the same one membership read the org read
 routes use (recovery.workspaceRoleQuery), so the four cannot drift apart.
 
-# 5. Where `encoding/json` is looser than zod, and why that is left alone
+# 5. Where `encoding/json` was looser than zod
 
 Four divergences were found in review, all of them this service **accepting** something Fastify
-plus zod refuses. Each is recorded rather than fixed, and the common reason is that closing them
-means writing a second JSON layer whose job is to imitate a first one -- which is a larger and
-more permanent drift risk than the thing it closes. None of them lets a caller reach a state
-they could not reach through the relay with a canonical request.
+plus zod refuses. Three were closed by reading bodies member by member instead of into struct
+tags -- see requestbody.go and internal/jsonx, and issue #105 for why a second answer to that
+question was not an option:
 
   - **`"deviceWraps": null`.** zod's `.default([])` applies to an absent field, not to an
-    explicit null, so the relay 400s. Go cannot tell the two apart for a slice, and treats both
-    as none. The resulting state -- provisioned, no device wraps -- is exactly what omitting the
-    field produces, and the wraps can still be added afterwards through `POST
-    /auth/recovery/wrap`, which is the route that exists for it.
-  - **Field names are matched case-insensitively.** `{"RecoveryPublicKey": ...}` is accepted here
-    and stripped-then-rejected by zod. Making it case-sensitive means decoding into a map first
-    and re-checking every key, i.e. a hand-rolled object validator.
-  - **A duplicated key whose last value is null** keeps the earlier value here (a JSON null does
-    not clear a Go `string`), where JavaScript keeps the null and zod rejects it.
-  - **Content-Type is not checked.** Fastify parses only its registered types and answers 415
-    otherwise. Reproducing that would mean reproducing Fastify's *error envelope*
-    (`{statusCode, code, error, message}`), which is framework default rather than anything
-    written in `packages/relay`, so an approximation would introduce a new divergence in the
-    response body to remove one in the request handling. These routes are Bearer-authenticated,
-    so nothing about content-type sniffing has a CSRF consequence here.
+    explicit null. A Go slice cannot tell the two apart; jsonx.OptionalArray can.
+  - **Field names were matched case-insensitively**, so `{"RecoveryPublicKey": ...}` was accepted
+    here and stripped-then-rejected by zod. Members are now found by exact name.
+  - **A duplicated key whose last value is null** kept the earlier value here, because a JSON
+    null does not clear a Go `string`. A map decode takes the last occurrence, as JavaScript
+    does, and a null is then refused.
 
-The oversized-body case belongs in the same bucket: Fastify answers 413 for a body over its 1
-MiB limit and this answers 400, for the same "cannot read the envelope from the relay's source"
-reason.
+The fourth is still open and is recorded in requestbody.go with the oversized-body case:
+Content-Type is not checked, because reproducing Fastify's 415 means reproducing its error
+envelope.
 */
-
-// maxWriteBody bounds a request body.
-//
-// The relay has no equivalent limit -- Fastify's default `bodyLimit` is 1 MiB and it is not
-// configured here -- so this matches that default rather than inventing a stricter one. It
-// exists because these payloads are opaque strings with no schema-level length: without a bound,
-// a single request could ask this process to buffer an unbounded body and then hand it to
-// Postgres inside a transaction holding the generation lock, which is a cutover-blocking DoS
-// rather than merely a memory one.
-const maxWriteBody = 1 << 20
 
 // The relay's error bodies, byte for byte, because §3.2 moves these routes with no client
 // change and clients already parse these strings.
@@ -166,6 +144,10 @@ type recoveryWriteHandlers struct {
 // `z.string().min(1)`, which is the *only* validation the relay performs on these payloads --
 // they are client-side ciphertext neither service can open, so a length or format check here
 // would refuse data the relay accepts. See internal/recovery's package doc.
+//
+// The `json:` tags are **descriptive, not load-bearing**: each decoder below names the members it
+// reads, because struct-tag matching is case-insensitive. The tags keep the wire name next to the
+// field it fills, and TestTheDecodedShapeIsStillTheProtocolShape holds the two together.
 
 type wrapEntryRequest struct {
 	DeviceID        string `json:"deviceId"`
@@ -177,6 +159,21 @@ type wrapEntryRequest struct {
 // valid is `RecoveryWrapEntry`: four non-empty strings.
 func (r wrapEntryRequest) valid() bool {
 	return r.DeviceID != "" && r.Boxed != "" && r.Nonce != "" && r.SenderPublicKey != ""
+}
+
+// readWrapEntry is `RecoveryWrapEntry`'s members. Shared by the body of `POST
+// /auth/recovery/wrap` and the elements of `deviceWraps`, which are the same schema.
+func readWrapEntry(r reader) wrapEntryRequest {
+	return wrapEntryRequest{
+		DeviceID:        r.str("deviceId"),
+		Boxed:           r.str("boxed"),
+		Nonce:           r.str("nonce"),
+		SenderPublicKey: r.str("senderPublicKey"),
+	}
+}
+
+func decodeWrapEntryRequest(raw []byte) (wrapEntryRequest, error) {
+	return decodeObject(raw, readWrapEntry)
 }
 
 type provisionRequest struct {
@@ -197,6 +194,21 @@ func (r provisionRequest) valid() bool {
 		}
 	}
 	return true
+}
+
+func decodeProvisionRequest(raw []byte) (provisionRequest, error) {
+	return decodeObject(raw, func(r reader) provisionRequest {
+		body := provisionRequest{
+			RecoveryPublicKey: r.str("recoveryPublicKey"),
+			RecoveryCodeWrap:  r.str("recoveryCodeWrap"),
+		}
+		// `.default([])`: absent is none, and an explicit null is a schema failure rather than
+		// another spelling of absent. See jsonx.OptionalArray.
+		for _, element := range r.optionalArray("deviceWraps") {
+			body.DeviceWraps = append(body.DeviceWraps, readWrapEntry(r.object(element)))
+		}
+		return body
+	})
 }
 
 // jsonInt is `z.number().int()`: any JSON number with no fractional part.
@@ -268,6 +280,28 @@ func (r shareProvisionRequest) valid() bool {
 	return true
 }
 
+func decodeShareProvisionRequest(raw []byte) (shareProvisionRequest, error) {
+	return decodeObject(raw, func(r reader) shareProvisionRequest {
+		body := shareProvisionRequest{
+			UserID:      r.str("userId"),
+			Threshold:   r.integer("threshold"),
+			TotalShares: r.integer("totalShares"),
+		}
+		// `.min(2)` is valid()'s, and the cross-field count checks are the handler's -- see
+		// provisionShares for why folding either in here would move a 400 in front of a 403.
+		for _, element := range r.array("shares") {
+			share := r.object(element)
+			body.Shares = append(body.Shares, shareEntryRequest{
+				GuardianDeviceID: share.str("guardianDeviceId"),
+				SealedShare:      share.str("sealedShare"),
+				Nonce:            share.str("nonce"),
+				SenderPublicKey:  share.str("senderPublicKey"),
+			})
+		}
+		return body
+	})
+}
+
 type orgShareEntryRequest struct {
 	AdminDeviceID   string `json:"adminDeviceId"`
 	SealedShare     string `json:"sealedShare"`
@@ -295,6 +329,26 @@ func (r orgProvisionRequest) valid() bool {
 		}
 	}
 	return true
+}
+
+func decodeOrgProvisionRequest(raw []byte) (orgProvisionRequest, error) {
+	return decodeObject(raw, func(r reader) orgProvisionRequest {
+		body := orgProvisionRequest{
+			OrgRecoveryPublicKey: r.str("orgRecoveryPublicKey"),
+			Threshold:            r.integer("threshold"),
+			TotalShares:          r.integer("totalShares"),
+		}
+		for _, element := range r.array("shares") {
+			share := r.object(element)
+			body.Shares = append(body.Shares, orgShareEntryRequest{
+				AdminDeviceID:   share.str("adminDeviceId"),
+				SealedShare:     share.str("sealedShare"),
+				Nonce:           share.str("nonce"),
+				SenderPublicKey: share.str("senderPublicKey"),
+			})
+		}
+		return body
+	})
 }
 
 // --- handlers ---------------------------------------------------------------------------------
@@ -328,7 +382,7 @@ func (r orgProvisionRequest) valid() bool {
 // Stricter than the relay, in the direction "provisions once" already promises.
 func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
-	body, parseErr := decodeBody[provisionRequest](r)
+	body, parseErr := decodeBody(r, decodeProvisionRequest)
 
 	h.write(w, r, func(ctx context.Context, session *recovery.Session) error {
 		if parseErr != nil || !body.valid() {
@@ -375,7 +429,7 @@ func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request
 // Session.OwnDeviceIDs.
 func (h *recoveryWriteHandlers) wrap(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
-	body, parseErr := decodeBody[wrapEntryRequest](r)
+	body, parseErr := decodeBody(r, decodeWrapEntryRequest)
 
 	h.write(w, r, func(ctx context.Context, session *recovery.Session) error {
 		if parseErr != nil || !body.valid() {
@@ -408,7 +462,7 @@ func (h *recoveryWriteHandlers) wrap(w http.ResponseWriter, r *http.Request) {
 // caller who should be told 403.
 func (h *recoveryWriteHandlers) provisionShares(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
-	body, parseErr := decodeBody[shareProvisionRequest](r)
+	body, parseErr := decodeBody(r, decodeShareProvisionRequest)
 
 	h.write(w, r, func(ctx context.Context, session *recovery.Session) error {
 		if parseErr != nil || !body.valid() {
@@ -458,7 +512,7 @@ func (h *recoveryWriteHandlers) deleteShares(w http.ResponseWriter, r *http.Requ
 func (h *recoveryWriteHandlers) provisionOrgRecovery(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	workspaceID := r.PathValue("id")
-	body, parseErr := decodeBody[orgProvisionRequest](r)
+	body, parseErr := decodeBody(r, decodeOrgProvisionRequest)
 
 	h.write(w, r, func(ctx context.Context, session *recovery.Session) error {
 		if err := requireWorkspaceAdmin(ctx, session, workspaceID, principal.ID); err != nil {
@@ -578,38 +632,4 @@ func (h *recoveryWriteHandlers) write(w http.ResponseWriter, r *http.Request, fn
 		// and sometimes the connection string.
 		writeInternalError(w)
 	}
-}
-
-// decodeBody reads and parses a request body, deferring the failure to the caller.
-//
-// The error is *returned rather than answered*, and every handler above reports it from inside
-// the write callback. That is what keeps a malformed body from producing a 400 while this
-// service is not the writer -- which would tell a caller that the route parses bodies here, and
-// therefore that it is a real write route waiting on a cutover.
-//
-// An absent body is not an error: `DELETE /auth/recovery/shares` sends none, and Fastify treats
-// an empty body as `undefined` which the schemas with no required fields accept. The handlers
-// that require fields reject it through their own `valid()`.
-func decodeBody[T any](r *http.Request) (T, error) {
-	var body T
-	if r.Body == nil {
-		return body, nil
-	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxWriteBody+1))
-	if err != nil {
-		return body, err
-	}
-	if len(raw) > maxWriteBody {
-		return body, errors.New("request body is too large")
-	}
-	if len(raw) == 0 {
-		return body, nil
-	}
-	// DisallowUnknownFields is deliberately **not** set: zod's default is to strip unknown keys,
-	// not to reject them, so refusing an extra field would refuse a request the relay accepts --
-	// including every request from a client one version ahead of this service.
-	if err := json.Unmarshal(raw, &body); err != nil {
-		return body, err
-	}
-	return body, nil
 }

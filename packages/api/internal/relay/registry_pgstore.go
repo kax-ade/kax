@@ -409,7 +409,14 @@ func scanFence(machineID string, row *sql.Row) (MachineFence, error) {
 // invented here would put the row somewhere no reader looks. Same for an absent `sessionId` and an
 // absent `keyId`, which are `”` and `0` -- the column defaults, spelled by KeyGrant.Session and
 // KeyGrant.Epoch so the INSERT and the ON CONFLICT cannot disagree about them.
-func (s *PostgresRegistryStore) UpsertKeyGrant(ctx context.Context, grant KeyGrant) error {
+func (s *PostgresRegistryStore) UpsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) error {
+	// The containment, before the statement rather than inside it. A `WHERE` could not express it:
+	// there is no row to filter, only two ids to compare, and doing it here means a mismatch costs
+	// no round trip and cannot be mistaken for "the machine does not exist".
+	if grant.MachineID != machineID {
+		return fmt.Errorf("%w: a key grant naming machine %q may not be written for machine %q",
+			ErrScopeMismatch, grant.MachineID, machineID)
+	}
 	_, err := s.writer.exec(ctx,
 		`INSERT INTO public."KeyGrant"
 		   ("machineId", "scope", "sessionId", "granteeUserId", "granteeDeviceId", "keyId",

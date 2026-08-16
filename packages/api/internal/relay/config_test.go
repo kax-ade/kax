@@ -7,6 +7,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 )
 
 // envMap turns a map into the reader LoadConfig takes, so a test never touches -- or depends
@@ -213,5 +215,73 @@ func TestLoadConfigValidatesTheVisibilityInterval(t *testing.T) {
 		if _, err := LoadConfig(envMap(broken)); err == nil {
 			t.Errorf("%s=%q was accepted", EnvVisibilityInterval, bad)
 		}
+	}
+}
+
+// --- the rate limiter -------------------------------------------------------------------
+
+func rateLimitEnv(t *testing.T) map[string]string {
+	t.Helper()
+	return map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSFile:    writeJWKS(t, oneKey),
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+	}
+}
+
+// A relay that configures nothing gets the TypeScript relay's policy rather than an unbounded
+// REST surface, and trusts no proxy. Both halves matter: the second is what stops a caller
+// naming its own bucket through X-Forwarded-For.
+func TestLoadConfigDefaultsTheRateLimitToTheTypeScriptRelaysPolicy(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(rateLimitEnv(t)))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.RateLimit.Max != ratelimit.DefaultMax || cfg.RateLimit.Window != ratelimit.DefaultWindow {
+		t.Errorf("rate limit %d/%s, want 100/1m", cfg.RateLimit.Max, cfg.RateLimit.Window)
+	}
+	if cfg.TrustProxy != ratelimit.TrustNoProxy {
+		t.Errorf("TrustProxy=%d by default, want TrustNoProxy", cfg.TrustProxy)
+	}
+}
+
+func TestLoadConfigReadsTheRateLimitPolicy(t *testing.T) {
+	t.Parallel()
+	env := rateLimitEnv(t)
+	env[EnvRateLimitMax] = "600"
+	env[EnvRateLimitWindow] = "10s"
+	env[EnvTrustProxy] = "true"
+	cfg, err := LoadConfig(envMap(env))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.RateLimit.Max != 600 || cfg.RateLimit.Window != 10*time.Second {
+		t.Errorf("rate limit %d/%s, want 600/10s", cfg.RateLimit.Max, cfg.RateLimit.Window)
+	}
+	if cfg.TrustProxy != ratelimit.TrustEveryProxy {
+		t.Errorf("TrustProxy=%d, want TrustEveryProxy", cfg.TrustProxy)
+	}
+}
+
+func TestLoadConfigRefusesAnUnusableRateLimit(t *testing.T) {
+	t.Parallel()
+	for name, pair := range map[string][2]string{
+		"a zero max":      {EnvRateLimitMax, "0"},
+		"a word":          {EnvRateLimitMax, "many"},
+		"a zero window":   {EnvRateLimitWindow, "0s"},
+		"a bad window":    {EnvRateLimitWindow, "1 minute"},
+		"a zero-hop":      {EnvTrustProxy, "0"},
+		"too many hops":   {EnvTrustProxy, "99"},
+		"an address":      {EnvTrustProxy, "10.0.0.0/8"},
+		"a bare nonsense": {EnvTrustProxy, "maybe"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := rateLimitEnv(t)
+			env[pair[0]] = pair[1]
+			if _, err := LoadConfig(envMap(env)); err == nil {
+				t.Errorf("%s=%q was accepted", pair[0], pair[1])
+			}
+		})
 	}
 }

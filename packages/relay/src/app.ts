@@ -35,6 +35,7 @@ import {
   type IceServersResponse,
   type AuthKeyInfo,
   type MachineShareInfo,
+  type MachineShareRevoked,
   type OrgEvent,
   type OrgProjectInfo,
   type OrgTree,
@@ -58,7 +59,7 @@ import { registerOrgRecoveryRoutes } from "./org-recovery.routes.js";
 import { registerRecoveryShareRoutes } from "./recovery.routes.js";
 import { isRedeemableRole } from "./store.js";
 import { isWriterGenerationRefusal } from "./writer-generation.js";
-import type { AuthKeyRow, DeviceKind, DeviceRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
+import type { AuthKeyRow, DeviceKind, DeviceRow, MachineRow, RelayStore, WorkspaceInviteRow, WorkspaceMemberRow, WorkspaceProjectCheckoutRow, WorkspaceProjectMemberRow, WorkspaceProjectRow, WorkspaceRole, WorkspaceRow } from "./store.js";
 import type { PresenceTracker } from "./presence.js";
 import { turnCredential } from "./turn.js";
 
@@ -156,6 +157,7 @@ const NOT_FOUND = { error: "not found" } as const;
 const USER_INVITES_REPLACED = { error: "user invites have been replaced by open signup" } as const;
 const MACHINE_INVITES_REPLACED = { error: "machine invites have been replaced by auth keys" } as const;
 const MACHINE_NOT_IN_WORKSPACE = { error: "machine not in this workspace" } as const;
+const USER_NOT_IN_WORKSPACE = { error: "user not in this workspace" } as const;
 const WORKSPACE_HAS_MACHINES = { error: "workspace has machines" } as const;
 const EMAIL_VERIFICATION_TTL_MS = 24 * 60 * 60 * 1000;
 const DEVICE_AUTH_TTL_MS = 600_000;
@@ -259,6 +261,24 @@ function toAuthKeyInfo(authKey: AuthKeyRow): AuthKeyInfo {
   };
 }
 
+/**
+ * Whether a user may hold a project-member row in this workspace at all (issue #102).
+ *
+ * A project member has to be a workspace member first. `POST /workspaces/:id/members` refuses a
+ * target that is not in the enclosing scope's directory; a project's enclosing scope is its
+ * workspace, and the rest of the system already reads it that way - `effectiveRole` treats a
+ * project row as an *override* of a workspace role, `GET /org` and `GET /workspaces` are built
+ * from workspace memberships alone, and `GET /workspaces/:id/members` never lists project-only
+ * rows. Without this, a manager could hand any user off `GET /users` read and write access to a
+ * project while that user stayed invisible in every workspace-level view of who holds it.
+ *
+ * The invariant is kept at the other end too: `removeWorkspaceMember` drops the leaving user's
+ * project rows in that workspace, so it cannot be reached by leaving rather than by joining.
+ */
+async function isWorkspaceMember(store: RelayStore, workspaceId: string, userId: string): Promise<boolean> {
+  return (await store.findWorkspaceMember(workspaceId, userId)) !== null;
+}
+
 async function canManageProject(store: RelayStore, userId: string, projectId: string, workspaceId: string): Promise<boolean> {
   const workspaceRole = await effectiveRole(store, userId, { workspaceId });
   if (canManage(workspaceRole)) {
@@ -275,6 +295,43 @@ async function workspaceMemberUserIds(store: RelayStore, workspaceId: string): P
 
 function emitOrg(deps: AppDeps, event: OrgEvent, userIds: string[]): void {
   deps.orgEvents?.emit("org", { event, userIds });
+}
+
+/**
+ * Tell one machine's daemon what a user's role there is **now**, after a change that can only take
+ * access away (issue #103).
+ *
+ * Not a bare revocation, because losing one grant is not losing all of them: leaving a workspace
+ * leaves an explicit `Share` row standing, and dropping a `Share` leaves workspace membership
+ * standing. `effectiveRole` is the same ladder `computeMachineShares` walks, so what the daemon is
+ * told here is exactly what its next reconnect would tell it — which is what keeps the live signal
+ * and the reconciliation from disagreeing.
+ *
+ * The machine's owner is skipped entirely. The daemon seeds its owner as a grantee from
+ * `GET /machines/:id/owner`, not from a share, so a revocation naming them would be a message the
+ * daemon must refuse anyway — and one it would be dangerous to honour.
+ *
+ * A grant needs a `publicKey` to seal keys to and is skipped without one, matching the add/patch
+ * fan-out; a **revocation needs nothing**, so it is unconditional. That asymmetry is deliberate: a
+ * user who cannot be granted anything can still be holding a role the daemon was told earlier.
+ */
+async function emitDerivedMachineRole(deps: AppDeps, machine: MachineRow, userId: string): Promise<void> {
+  if (machine.ownerUserId === userId) return;
+  const role = await effectiveRole(deps.store, userId, { machineId: machine.id });
+  if (role !== null) {
+    const user = await deps.store.findUserById(userId);
+    if (user?.publicKey) {
+      deps.shareEvents?.emit("share", {
+        machineId: machine.id,
+        userId,
+        role: toDaemonShareRole(role),
+        publicKey: user.publicKey,
+        displayName: user.displayName,
+      } satisfies MachineShareInfo);
+      return;
+    }
+  }
+  deps.shareEvents?.emit("share.revoked", { machineId: machine.id, userId } satisfies MachineShareRevoked);
 }
 
 export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
@@ -1093,7 +1150,16 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     await deps.store.removeWorkspaceMember(id, userId);
+    // Before the fan-out, unlike POST/PATCH, which emit it last. The row is already gone, so both
+    // halves of the revocation are owed; this one needs no further reads and must not be lost to a
+    // failure in the half that does. It is what re-derives the removed user's visibility rooms.
     emitOrg(deps, { type: "org", change: "member.changed", workspaceId: id }, [userId]);
+    // The mirror image of the `share` fan-out on POST/PATCH above (issue #103). Without it the
+    // relay stopped routing this user's traffic while every daemon in the workspace kept the role
+    // it was last told, with no mechanism that could ever retract it.
+    for (const machine of await deps.store.listMachinesInWorkspace(id)) {
+      await emitDerivedMachineRole(deps, machine, userId);
+    }
     return { ok: true };
   });
 
@@ -1176,6 +1242,22 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return { ok: true };
   });
 
+  /**
+   * Creating a checkout asks three questions; deleting one asks the first (issue #104 item 5,
+   * authorization matrix §C-5). Here: project `canWrite`, the machine in the project's workspace,
+   * and `canRead` on that machine. In `DELETE /checkouts/:id`: project `canWrite`, and nothing
+   * about the machine at all.
+   *
+   * **The asymmetry is intended.** A checkout is the project's own record of where its code sits,
+   * so deleting a stale row is a project act — the machine may be gone, may have moved to another
+   * workspace, or may never have been visible to the person tidying up, and none of that should
+   * strand the row. Creating one is the opposite: it points the project at a *host*, which is a
+   * claim about that host and needs the caller to be entitled to it.
+   *
+   * The consequence, pinned in `org.routes.test.ts`, is that one caller can be refused the
+   * creation and allowed the deletion. Do not "fix" it by copying the machine checks into DELETE
+   * or dropping them from POST; both directions lose something the other route needs.
+   */
   app.post("/projects/:id/checkouts", async (request, reply) => {
     const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) {
@@ -1218,6 +1300,13 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return toOrgCheckoutInfo(checkout);
   });
 
+  /**
+   * Project `canWrite` and nothing else — deliberately narrower than the create route's three
+   * checks (issue #104 item 5). The full argument is on `POST /projects/:id/checkouts` above; the
+   * short version is that a checkout is the project's record of where its code sits, and a row
+   * whose machine has moved, vanished, or was never visible to this caller must still be
+   * removable by the project it belongs to.
+   */
   app.delete("/checkouts/:id", async (request, reply) => {
     const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) {
@@ -1295,6 +1384,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       return reply.code(400).send(BAD_REQUEST);
     }
 
+    // Before the membership check below, not after: an `owner` row is the refusal that matters,
+    // and a row left over from before either guard existed can fail both. Answering 400 there
+    // would report the lesser problem and hide the greater one (issue #102).
+    const existing = await deps.store.findProjectMember(id, parsed.data.userId);
+    if (existing?.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
+    }
+
+    if (!(await isWorkspaceMember(deps.store, project.workspaceId, parsed.data.userId))) {
+      return reply.code(400).send(USER_NOT_IN_WORKSPACE);
+    }
+
     const member = await deps.store.upsertProjectMember({
       projectId: id,
       userId: parsed.data.userId,
@@ -1323,6 +1424,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const existing = await deps.store.findProjectMember(id, userId);
     if (existing === null) {
       return sendUnauthorized(reply);
+    }
+    // Mirrors the workspace-member routes: an owner row is not something a manager may rewrite,
+    // and rows predating the `RedeemableRole` bound on this route can still carry it (issue #102).
+    if (existing.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
+    }
+
+    // Same bound as POST, for the same reason and for one more: a row predating that bound must
+    // not be *promotable*. `DELETE` deliberately carries no such check, so such a row can always
+    // be cleared - refusing every verb would strand it.
+    if (!(await isWorkspaceMember(deps.store, project.workspaceId, userId))) {
+      return reply.code(400).send(USER_NOT_IN_WORKSPACE);
     }
 
     const targetUser = await deps.store.findUserById(userId);
@@ -1353,6 +1466,11 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     const existing = await deps.store.findProjectMember(id, userId);
     if (existing === null) {
       return sendUnauthorized(reply);
+    }
+    // As on `DELETE /workspaces/:id/members/:userId`: removing an owner is the same escalation as
+    // demoting one. The escape hatch for a legacy owner row is deleting the project (issue #102).
+    if (existing.role === "owner") {
+      return reply.code(409).send(FORBIDDEN);
     }
 
     await deps.store.removeProjectMember(id, userId);
@@ -1628,9 +1746,23 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     }
 
     const { id } = request.params as { id: string };
-    // Same ladder as `/machines/:id/keys`, and the same uniform 401 rather than a 403: a caller with
-    // no relationship to this machine must not be able to tell "exists but not yours" from "does not
-    // exist". Session ids and their live status are not public just because their payload is sealed.
+    // The same uniform 401 as `/machines/:id/keys`, and a **wider ladder** — the two are not the
+    // same admission check, whatever an earlier version of this comment claimed (issue #104 item 4;
+    // `app.test.ts` pins the difference).
+    //
+    // Here: `canRead(effectiveRole(..., { machineId }))`, which reaches workspace membership
+    // through the fall-through in `effective-role.ts`, plus this machine's own principal for
+    // itself. There: the machine's owner or an explicit sharee only, and no machine principal at
+    // all. So a workspace `admin` who is neither owner nor sharee gets 200 here and 401 there.
+    //
+    // That is deliberate rather than an oversight. A key grant is addressed to a *person* — it is
+    // that person's copy of a session key — so only their own relationship to the machine can
+    // produce it, and inheriting one from a role would hand out a credential nobody issued to
+    // them. A session id and its live status are neither addressed to anyone nor secret; they are
+    // what a workspace member needs to find the work, and the payload behind them stays sealed.
+    //
+    // The 401 rather than a 403 is the concealment rule both share: a caller with no relationship
+    // to this machine must not be able to tell "exists but not yours" from "does not exist".
     if (principal.kind !== "machine" || principal.id !== id) {
       const role = await effectiveRole(deps.store, principal.id, { machineId: id });
       if (!canRead(role)) return sendUnauthorized(reply);
@@ -1658,13 +1790,18 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     if (!parsed.success) return reply.code(400).send(BAD_REQUEST);
     const grant = parsed.data;
     if (grant.machineId !== id) return reply.code(400).send(BAD_REQUEST);
+    // Uniform 401 on all four refusals, like every sibling `/machines/:id/*` route (issue #104
+    // item 2). This route used to answer 404 for an unknown machine and 403 for the rest, which
+    // made it a machine-enumeration oracle: one valid user token was enough to probe ids, learn
+    // which exist, and learn which have a workspace attached. The 400s above stay 400 — they are
+    // about the *body*, which the caller already knows, and reveal nothing about this relay.
     const machine = await deps.store.findMachine(id);
-    if (machine === null) return reply.code(404).send(NOT_FOUND);
-    if (machine.workspaceId === undefined) return reply.code(403).send(FORBIDDEN);
+    if (machine === null) return sendUnauthorized(reply);
+    if (machine.workspaceId === undefined) return sendUnauthorized(reply);
     const role = await effectiveRole(deps.store, principal.id, { workspaceId: machine.workspaceId });
-    if (!canWrite(role)) return reply.code(403).send(FORBIDDEN);
+    if (!canWrite(role)) return sendUnauthorized(reply);
     const canPostForGrantee = principal.id === grant.granteeUserId || role === "owner" || role === "admin";
-    if (!canPostForGrantee) return reply.code(403).send(FORBIDDEN);
+    if (!canPostForGrantee) return sendUnauthorized(reply);
     await deps.store.upsertKeyGrant(grant);
     return { ok: true };
   });
@@ -1705,12 +1842,39 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
     return fence;
   });
 
+  /**
+   * The people the caller shares a workspace with, and the caller.
+   *
+   * # Why this is not the whole directory
+   *
+   * It used to be: every user on the relay, with display name and live online status, to **any**
+   * principal — a machine uplink token included. `GET /machines` was narrowed for exactly this
+   * reason, and the comment there argues the case for this route word for word: on a shared
+   * deployment it leaks the names and liveness of other tenants to anybody who can log in.
+   *
+   * The directory is also an enumeration surface. The project-member escalation (#102) needed a
+   * list of user ids to pick a target from, and this route was it.
+   *
+   * # Why the consumers survive it
+   *
+   * Both are *machine-share* pickers, not workspace-member pickers — `SharePanel.tsx` via
+   * `relay/shares.ts`, and the CLI's share command. Sharing a machine with someone you have no
+   * workspace in common with was never a supported flow: `POST /machines/:id/shares` is
+   * owner-only and refuses a sharee with no public key. Bringing an outsider in is what
+   * `POST /workspaces/:id/invites` is for.
+   *
+   * Machine principals are refused outright. No daemon path reads this route; the daemon's
+   * directory needs are served by `GET /machines/:id/shares`, which is scoped to one machine.
+   */
   app.get("/users", async (request, reply) => {
-    const principal = await readBearerPrincipal(request, deps.auth);
+    const principal = await readUserPrincipal(request, deps.auth);
     if (principal === null) {
       return sendUnauthorized(reply);
     }
-    const [users, online] = await Promise.all([deps.store.listUsers(), deps.presence.listOnline()]);
+    const [users, online] = await Promise.all([
+      deps.store.listUsersVisibleTo(principal.id),
+      deps.presence.listOnline(),
+    ]);
     const onlineSet = new Set(online);
     return users.map((user) => ({ userId: user.id, displayName: user.displayName, online: onlineSet.has(user.id) }));
   });
@@ -1747,6 +1911,36 @@ export async function buildApp(deps: AppDeps): Promise<FastifyInstance> {
       publicKey: sharee.publicKey, displayName: sharee.displayName,
     } satisfies MachineShareInfo);
     return { machineId: share.machineId, userId: share.userId, role: share.role };
+  });
+
+  /**
+   * Withdraw an explicit share (issue #104 item 6; authorization matrix §C-8).
+   *
+   * There was no revocation path at all before this: `POST /machines/:id/shares` writes a `Share`
+   * row and nothing removed one, so a share — including the `observer` share that downgrades a
+   * workspace `admin` to `viewer`, which `effective-role.test.ts` pins as intended — was permanent
+   * short of a database edit. The signal issue #103 needed for workspace-member removal is exactly
+   * the one this route needs, which is why they land together.
+   *
+   * Owner-only and a uniform 401 on every refusal, matching `POST` above: an unknown machine, one
+   * that belongs to somebody else, one with no such share, and a machine principal are one answer,
+   * so this route cannot be used to enumerate machines or their sharees.
+   *
+   * The user id is a path parameter rather than a body: DELETE with a body is poorly supported
+   * across proxies and clients, and `(machineId, userId)` is the share's identity — the same
+   * compound key the store is indexed by.
+   */
+  app.delete("/machines/:id/shares/:userId", async (request, reply) => {
+    const principal = await readBearerPrincipal(request, deps.auth);
+    if (!principal || principal.kind !== "user") return sendUnauthorized(reply);
+    const { id, userId } = request.params as { id: string; userId: string };
+    const machine = await deps.store.findMachine(id);
+    if (!machine || machine.ownerUserId !== principal.id) return sendUnauthorized(reply); // uniform deny
+    if (!(await deps.store.deleteShare(machine.id, userId))) return sendUnauthorized(reply);
+    // Not necessarily a revocation: the sharee may be a member of this machine's workspace, whose
+    // role the share was overriding. `emitDerivedMachineRole` re-derives instead of assuming.
+    await emitDerivedMachineRole(deps, machine, userId);
+    return { ok: true };
   });
 
   app.get("/machines/:id/shares", async (request, reply) => {

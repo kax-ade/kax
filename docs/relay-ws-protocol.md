@@ -27,6 +27,13 @@ Both are driven by the same authorization core, so a client's rooms, verdicts an
 do not depend on which path it chose. Nothing about socket.io changes; it is retired only after
 adoption, on a dated deadline (§8.3).
 
+**Adoption is done.** Every first-party client — the desktop registry (`packages/client`), the
+daemon's uplink (`packages/daemon`) and `RelayTransportClient` (`packages/transport`) — speaks this
+path and nothing else as of the raw-client migration; `socket.io-client` is no longer a dependency of
+any of the three. What a client has to do that the server does not is §11, and it is worth reading
+before writing one: three of those obligations were socket.io's, are not this protocol's, and are
+invisible until the day a connection quietly stops coming back.
+
 ---
 
 ## 1. Connecting
@@ -159,7 +166,7 @@ are identical to the socket.io event of the same name:
 | `presence` | the session room and the owning uplink |
 | `viewer.left` | the owning uplink |
 | `key.grant` | the grantee |
-| `share`, `session.fork`, `session.rotate-key` | the target machine's uplink |
+| `share`, `share.revoked`, `session.fork`, `session.rotate-key` | the target machine's uplink |
 | `org` | the affected users |
 | `fenced` | an uplink superseded under the writer lease; terminal, the relay closes next |
 | `revoked` | a principal whose authorization epoch fell below the floor; terminal |
@@ -272,3 +279,51 @@ talks to onto one node, or run one node, until that gap is closed.
 | Payload schemas | `packages/protocol/src/relay.ts` (`RelayFrame`, `RoomRequest`, `SignalMessage`, `UplinkMessage`, `RegistryEvent`) |
 | Size constants | `packages/protocol/src/relay.ts` (`MAX_RELAY_SOCKET_MESSAGE_BYTES`, `MAX_RELAY_FRAME_BYTES`) |
 | Proof the two ingresses agree | `packages/relay/src/live-parity.test.ts` |
+
+
+## 11. Writing a client: five things this protocol does not do for you
+
+Everything above describes what the relay does. socket.io additionally did a great deal *in the
+client library*, and none of it survived the move to a bare WebSocket. Each of the following was
+found by porting the first-party clients across; the reference implementation is
+`packages/transport/src/relay-ws-socket.ts`.
+
+**1. Correlate replies by `id`, and by nothing else.** socket.io bound an ack callback to its own
+emit. Here the only link is the correlation id, and `room` is answered *asynchronously* — the relay
+reads its store — so two joins issued together can be answered in either order. A client that
+resolves "the oldest outstanding request" on whichever `ack` arrives first is correct under every
+in-order test and hands one join's verdict to another the moment the store is slower for one of
+them. An `ack` whose `id` matches nothing must be dropped, not applied to the nearest waiter.
+
+**2. Reconnect, forever, and re-join.** Nothing in the protocol reconnects. Rooms are per
+*connection* (§8), so a redial that does not re-issue its `machine.join` / `session.join` produces a
+live socket that receives nothing — the hardest failure here to see, because everything looks
+connected. Backoff should be jittered: every client of a relay that has just restarted redials at
+the same instant otherwise.
+
+**3. Tell an eviction from an outage.** A close frame does not say which it was. The signal is
+§4.3's terminal events: a close *preceded* by `revoked` or `fenced` is the relay refusing this
+principal and will not heal, and a client that redials through it loops until its token expires.
+Every other close — including `1009`, `4400` and `4401` — is worth retrying, because a refused token
+may be re-mintable and the alternative is a client that gives up silently.
+
+**4. Keep the connection alive, and notice when it is not.** *The protocol defines no heartbeat, and
+neither implementation applies a read deadline*, so an idle connection is never timed out by the
+server and a half-open one (the peer vanished without a FIN) is invisible to a client that only
+reads. socket.io's engine.io pinged every 25 s and declared `ping timeout` after 20 s more; that was
+load-bearing for an idle machine uplink, which would otherwise stay advertised online with nothing
+able to reach it. Until a `ping`/`pong` exists here, the round trip available to *both* principal
+kinds on *both* implementations is a `room` request: `session.leave` on a session never joined
+always succeeds (§4.1), and a machine's `room` is answered `{"ok":false}` (§5). Neither mutates
+anything.
+
+**5. Bound the attempt, and bound the queue.** An HTTP server whose upgrade nobody claims neither
+answers nor closes: the socket stays in CONNECTING and no `close` event ever arrives to drive a
+redial. A relay mid-restart, a proxy holding the connection and a mistyped path all look like that,
+so an attempt needs its own deadline (socket.io's was 20 s). Likewise, emits made while the
+connection is down have to go somewhere; socket.io's buffer was unbounded, which for a client that
+stays down while a session streams is an unbounded allocation.
+
+And one thing the *sender* owes §6: measure a message against the ceiling **before** sending it.
+The answer to an oversized message is close `1009`, which takes down every session on that
+connection for what was one message's problem.
