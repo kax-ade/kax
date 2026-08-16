@@ -245,12 +245,31 @@ func (c *client) next(timeout time.Duration) Envelope {
 	select {
 	case envelope, ok := <-c.messages:
 		if !ok {
-			c.t.Fatalf("expected a message, the relay closed instead")
+			// The close *code* rather than the bare fact, because the two ways this connection
+			// can die want opposite fixes and read identically without it. `closeWith` sends a
+			// coded close and means the relay refused something; `abort` sends nothing, is
+			// reported as StatusAbnormalClosure, and means the outbound queue filled — the peer
+			// was evicted for not reading, which on a *test* client usually means the test was
+			// not draining rather than that the relay misbehaved.
+			c.t.Fatalf("expected a message, the relay closed instead (close status %v)", c.closeStatus())
 		}
 		return envelope
 	case <-time.After(timeout):
 		c.t.Fatalf("expected a message, waited %s and got none", timeout)
 		return Envelope{}
+	}
+}
+
+// closeStatus reports the code the relay closed with, or -1 if the pump has not recorded one yet.
+//
+// Non-blocking on purpose: it is only ever called from a failure path, and a helper that could
+// itself hang would turn a clear assertion failure into a suite timeout.
+func (c *client) closeStatus() websocket.StatusCode {
+	select {
+	case status := <-c.closed:
+		return status
+	default:
+		return -1
 	}
 }
 
@@ -967,6 +986,26 @@ func TestAPeerThatStopsReadingDoesNotStallTheSender(t *testing.T) {
 	case <-done:
 	case <-time.After(10 * time.Second):
 		t.Fatalf("the uplink's sends blocked behind a peer that stopped reading")
+	}
+
+	// `done` says this client finished *writing*, which is not the same as the relay having
+	// finished *dispatching* — the frames may still be queued in the socket. The barrier below
+	// closes that gap: `dispatch` is called inline from the connection's read loop, so one
+	// connection's messages are handled strictly in order, and an ack for a request sent after
+	// the flood proves every flood frame has already been fanned out to whoever was in the room
+	// at the time (nobody, since `stalled` is gone).
+	//
+	// Without it the watcher can join while frames are still being dispatched and be handed a
+	// backlog it cannot drain: the relay queues OutboundQueueDepth (64) per connection and this
+	// client buffers 32, against a flood of 256. Overflowing that is an `abort()` — the very
+	// slow-consumer eviction this test asserts is correct, arriving at the one connection the
+	// test needs alive.
+	//
+	// `room` from a machine principal is the cheapest correlated round trip available: §5 has it
+	// answer `{"ok":false}` deliberately rather than ignoring it, so the ack is guaranteed and
+	// the false is the documented behaviour rather than a failure.
+	if ok := machine.room(map[string]string{"type": "session.join", "sessionId": testSession}, "drain"); ok {
+		t.Fatalf("a machine principal must not be able to join a room")
 	}
 
 	// The uplink is still a working connection afterwards.
