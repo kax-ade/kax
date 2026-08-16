@@ -167,8 +167,8 @@ This is the important section. Everything below is measured, and every item is a
 a second implementation that passes the artifact and is still wrong.
 
 1. **`z.preprocess` (2 sites) is not expressible, and the codegen artifact actively
-   contradicts it.** `stateFromLegacyClass` (`../src/events.ts:209`, used by `SessionSummary`
-   at `events.ts:233` and `RegistrySession` at `relay.ts:69`) maps a pre-`state` peer's legacy
+   contradicts it.** `stateFromLegacyClass` (`../src/events.ts:210`, used by `SessionSummary`
+   at `events.ts:234` and `RegistrySession` at `relay.ts:77`) maps a pre-`state` peer's legacy
    `class` field onto `state` and drops `class`. It must run **before** validation. The two
    artifacts fail to express it in *opposite* directions, which is the trap: the codegen
    artifact **rejects** every legacy row (`additionalProperties: false`), while the permissive
@@ -176,14 +176,23 @@ a second implementation that passes the artifact and is still wrong.
    `{…, class: "human-started", status: "running"}` validates green, and an implementer who
    concludes no transform is needed then reports `dead` for a live human-started session.
    Covered by `vectors/session-state.json`, whose 15 vectors assert the derived `state` and
-   the dropped `class`; `vectors.test.ts` asserts the divergence itself, so if either artifact
+   the absent `class`; `vectors.test.ts` asserts the divergence itself, so if either artifact
    ever agrees with zod here the corpus's reason to exist is gone and the test says so. Note
    that these are exactly the 15 vectors the Go runner **skips**, so today no Go code checks
    this — the vectors describe the obligation, they do not yet verify a Go implementation of it.
 
+   **"Drops `class`" is two mechanisms, not one, and only one of them is the preprocess.**
+   The pipeline is preprocess **then** zod's ordinary object strip. For 3 of the 15 vectors —
+   the ones carrying an explicit `state` *and* a legacy `class` ("explicit state wins over any
+   default" and its two siblings) — the transform bails out at its first line and drops
+   nothing; `class` disappears because strip removes an unknown key, which it would have done
+   with no transform in the file at all. An implementer who reads "the preprocess drops
+   `class`" and builds only that gets the other 12 right and these 3 wrong in the direction
+   that matters: keeping a stale `class` next to an authoritative `state`.
+
    **The order is preprocess → validate → apply defaults, and getting it wrong reproduces the
    bug the transform exists to prevent.** The preprocess bails out if `state` is already
-   present (`events.ts:209`, `relay.ts:69`: `if (row.state !== undefined || row.class ===
+   present (`events.ts:223`, `relay.ts:83`: `if (row.state !== undefined || row.class ===
    undefined) return value`). So a consumer that applies the `state: "dead"` default *first*
    makes the field present, the migration declines to run, and a live human-started session is
    reported `dead` — with every validator still green.
