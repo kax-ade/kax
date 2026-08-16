@@ -86,28 +86,27 @@ const (
 	// BootstrapAlreadyPresent — an account already existed, so nothing was written. The steady
 	// state of every deployment after its first boot.
 	BootstrapAlreadyPresent BootstrapOutcome = "already present"
-	// BootstrapNotWriter — this process does not hold the identity generation. Nothing was
-	// written and nothing is wrong: before the cutover this is the *expected* answer, and the
-	// relay is the service that seeds.
+	// BootstrapNotWriter — this process has no write path, so nothing was written and nothing
+	// is wrong. It used to be the *expected* answer before the identity cutover, when a writer
+	// generation could refuse the seed; the only way to reach it now is a caller that passed a
+	// nil Writer, which is every test that builds the routes without a database.
 	BootstrapNotWriter BootstrapOutcome = "not the writer"
 	// BootstrapRaced — another process seeded it first. See ErrBootstrapRaced.
 	BootstrapRaced BootstrapOutcome = "raced"
 )
 
-// BootstrapFirstAdmin runs one bootstrap attempt through the generation gate.
+// BootstrapFirstAdmin runs one bootstrap attempt.
 //
 // Returns the outcome and, when it seeded, the new user's id. An error means the attempt failed
 // for a reason that is **not** one of the four outcomes — a dead connection, a failed commit, a
 // constraint nobody expected — and a caller on a boot path should treat that as a reason not to
 // start, exactly as the relay does.
 //
-// Note what is deliberately *not* an error: BootstrapNotWriter. A refused bootstrap is the
-// designed state on one side of a cutover; see this file's preamble and `app.ts`.
+// Note what is deliberately *not* an error: BootstrapNotWriter. A deployment with no write path
+// configured has not failed to seed; it was never going to.
 func BootstrapFirstAdmin(ctx context.Context, writer *Writer, publicKey, displayName string) (BootstrapOutcome, string, error) {
 	if writer == nil {
-		// The caller has no write path configured at all, which is every deployment before the
-		// cutover. Same outcome as being refused by the row, because it is the same fact: this
-		// process is not the writer of these tables.
+		// The caller has no write path configured at all.
 		return BootstrapNotWriter, "", nil
 	}
 
@@ -122,8 +121,6 @@ func BootstrapFirstAdmin(ctx context.Context, writer *Writer, publicKey, display
 		return BootstrapAlreadyPresent, "", nil
 	case err == nil:
 		return BootstrapSeeded, userID, nil
-	case errors.Is(err, ErrNotWriter):
-		return BootstrapNotWriter, "", nil
 	case errors.Is(err, ErrBootstrapRaced):
 		return BootstrapRaced, "", nil
 	default:

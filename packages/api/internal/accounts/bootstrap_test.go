@@ -82,7 +82,7 @@ func countUsers(t *testing.T, dsn string) int {
 // The case the capability exists for: after the bump, `cadre-api` is the service that may create
 // the first admin, and it does -- with the relay's own row shape.
 func TestBootstrapSeedsTheFirstAdminWhenThisServiceHoldsTheGeneration(t *testing.T) {
-	writer, _, dsn, ctx := afterTheCutover(t, "boot_seed")
+	writer, _, dsn, ctx := newWriter(t, "boot_seed")
 
 	outcome, userID, err := BootstrapFirstAdmin(ctx, writer, bootstrapKey, "admin")
 	if err != nil {
@@ -120,28 +120,8 @@ func TestBootstrapSeedsTheFirstAdminWhenThisServiceHoldsTheGeneration(t *testing
 	}
 }
 
-// The pre-cutover state, and the one every deployment is in today: the relay holds the
-// generation, so this service writes nothing -- and says so rather than failing.
-func TestBootstrapWritesNothingWhileTheRelayHoldsTheGeneration(t *testing.T) {
-	writer, _, _, dsn, ctx := newWriter(t, "boot_refused", 2)
-
-	outcome, userID, err := BootstrapFirstAdmin(ctx, writer, bootstrapKey, "admin")
-	if err != nil {
-		t.Fatalf("a refused bootstrap must not be an error, and it is: %v", err)
-	}
-	if outcome != BootstrapNotWriter {
-		t.Fatalf("outcome %q, want %q", outcome, BootstrapNotWriter)
-	}
-	if userID != "" {
-		t.Errorf("a refused bootstrap reported user %q; it wrote nothing and must claim nothing", userID)
-	}
-	if users := countUsers(t, dsn); users != 0 {
-		t.Errorf("%d users exist after a refused bootstrap, want 0", users)
-	}
-}
-
-// No `CADRE_API_IDENTITY_WRITER_GENERATION` at all, which is what a deployment that has not been
-// configured for the cutover looks like. Same answer, and no transaction is opened.
+// No write path at all, which is what the routes look like in a test that builds them without a
+// database. No transaction is opened and the outcome says so rather than failing.
 func TestBootstrapIsANoOpWithNoWriterConfigured(t *testing.T) {
 	outcome, userID, err := BootstrapFirstAdmin(context.Background(), nil, bootstrapKey, "admin")
 	if err != nil {
@@ -155,7 +135,7 @@ func TestBootstrapIsANoOpWithNoWriterConfigured(t *testing.T) {
 // The steady state: an account exists, so the seed is skipped. This is what makes it safe for
 // both services to hold the variable and for either to boot first.
 func TestBootstrapDoesNothingOnceAnAccountExists(t *testing.T) {
-	writer, _, dsn, ctx := afterTheCutover(t, "boot_present")
+	writer, _, dsn, ctx := newWriter(t, "boot_present")
 	dbtest.SeedUser(t, dsn, "existing-user", "Somebody", "somebody@e.co")
 
 	outcome, userID, err := BootstrapFirstAdmin(ctx, writer, bootstrapKey, "admin")
@@ -195,7 +175,7 @@ func TestBootstrapDoesNothingOnceAnAccountExists(t *testing.T) {
 // here -- would leave an orphan admin with no device: an account nobody can authenticate as,
 // occupying the slot the real admin needed.
 func TestConcurrentBootstrapsLeaveExactlyOneAdmin(t *testing.T) {
-	writer, database, dsn, ctx := afterTheCutover(t, "boot_race")
+	writer, database, dsn, ctx := newWriter(t, "boot_race")
 
 	written := make(chan struct{}) // the winner has inserted both rows and has not committed
 	release := make(chan struct{}) // ... and may now commit

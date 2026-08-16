@@ -34,7 +34,7 @@ import (
 // generation of their own (§10.1), because a sweep running in both binaries is two destructive
 // writers on a table group nothing fences. That argument is answered here by a deployment switch
 // rather than by a generation, and the switch is weaker in one specific way that is worth stating:
-// `internal/writergen` would *refuse* a second writer, while CADRE_RELAY_ARCHIVE_GC only records
+// The writer-generation fence *refused* a second writer, while CADRE_RELAY_ARCHIVE_GC only records
 // that an operator promised there is not one.
 //
 // What makes the weaker mechanism sufficient for this particular sweep is that every step of it is

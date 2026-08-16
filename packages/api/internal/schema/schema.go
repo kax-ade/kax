@@ -10,9 +10,8 @@
 // It was previously written out three times (internal/config, internal/db, and by convention in
 // the two store constructors, which checked only for the empty string). Three copies of a
 // security boundary is three chances for one of them to drift, and the two constructors had
-// already drifted: `lifecycle.NewStore("information_schema")` or
-// `writergen.NewStore("public")` were accepted, and every statement those stores build would
-// then name a schema Postgres or Prisma owns. The main path validated first, so this was
+// already drifted: `lifecycle.NewStore("information_schema")` was accepted, and every statement
+// such a store builds would then name a schema Postgres owns. The main path validated first, so this was
 // defence in depth -- but a defence that rests on the caller having come through the right door
 // is the one that fails when somebody adds a second door. Found in review.
 //

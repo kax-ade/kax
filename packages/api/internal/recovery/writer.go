@@ -7,11 +7,10 @@ import (
 	"fmt"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/cuid"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 /*
-The write half of the recovery tables, and the gate in front of it.
+The write half of the recovery tables.
 
 # Why this is a separate type from Repository and not six more methods on it
 
@@ -20,135 +19,63 @@ set (TestRepositoryExposesNoWriteMethods), because it is built over `db.DB.Reade
 whose sessions run `default_transaction_read_only=on`. A write method there would either fail
 at runtime or force that pool to be relaxed, and relaxing it would remove the server-side layer
 from the *read* routes as collateral. So the split is: Repository holds the reader and cannot
-write; Writer holds `db.DB.Writer` and cannot be used without asserting the generation first.
+write; Writer holds `db.DB.Writer`.
 
 This mirrors internal/relay's IdentityReader / RegistryWriter split, and for the same reason
 stated there: the difference between the two handles is the whole of the safety argument, and a
 comment saying so is worth nothing the first time somebody adds a method to the wrong one.
 
-# The gate is structural, not a convention
+# One request, one transaction, structurally
 
-There is exactly one way to obtain a *Session -- Writer.Do -- and Do asserts the writer
-generation on the transaction *before* it calls back. Session wraps an unexported `*sql.Tx` and
-hands it to nobody. So "every write asserts the generation inside its own transaction" is not a
-rule this package documents and hopes callers follow; it is the only shape the types permit.
+There is exactly one way to obtain a *Session -- Writer.Do -- and Session wraps an unexported
+`*sql.Tx` and hands it to nobody. So "every write runs inside the transaction opened for its
+request" is not a rule this package documents and hopes callers follow; it is the only shape the
+types permit. The reads below depend on it: each of them is a rule read on the write
+transaction, because a rule read on another connection can be stale by the time the write lands.
 
-That matters more than it looks. §10.1's requirement is not "check who the writer is" -- it is
-that **a stale writer's commit fails rather than races**. A check performed before a transaction,
-or on a different connection, satisfies the first and not the second: a cutover could commit in
-the gap and the stale write would follow it. writergen.AssertWriter takes the caller's `*sql.Tx`
-precisely so that cannot be expressed, and Do is the one place in this service that calls it.
+# What Do used to assert first
 
-# Until the flip, this refuses
+A writer generation. A row in `writer_generation` named which service owned the identity tables,
+Do asserted this process's claim against it on the transaction before calling back, and a stale
+writer's commit failed rather than racing -- which is a stronger property than "check who the
+writer is", and the reason the assertion took the caller's `*sql.Tx` rather than a pool.
 
-The relay holds generation 1 of the `identity` group (migration 00001 seeds it), so a Writer
-configured for `cadre-api` is refused on every call. That is the designed state, not a fault:
-§10.1's sequence is deploy read-only -> verify equivalence -> transfer the generation, and the
-transfer is an operational `Bump`, not a deploy. The refusal surfaces as ErrNotWriter and the
-routes answer it exactly as they answer "this service does not serve writes".
+It was there because the TypeScript relay wrote the same tables during the cutover, and it is
+gone with that relay. internal/accounts/writer.go carries the fuller note, including why the
+fence outlived the routes it guarded by exactly one step.
 */
 
-// ErrNotWriter reports that `cadre-api` does not hold the writer generation for the identity
-// table group, so the write was refused before anything was written.
-//
-// A sentinel rather than a bare `*writergen.Refusal` so the HTTP layer can map it without
-// reaching into writergen's verdict vocabulary; the refusal itself is still wrapped, because
-// *which* verdict fired is the difference between "the cutover has not happened yet" (ahead),
-// "this pod lost a handoff" (stale) and "two services believe they hold one generation"
-// (foreign), and an operator needs that distinction from one error string.
-var ErrNotWriter = errors.New("recovery: cadre-api does not hold the writer generation for the identity tables")
-
-// Writer is the write path for the recovery tables, gated by the writer generation.
+// Writer is the write path for the recovery tables.
 //
 // The pool is unexported, no method returns it, and no method returns a transaction: the only
-// way to write through this type is inside a callback Do has already asserted for.
+// way to write through this type is inside a callback Do opened a transaction for.
 type Writer struct {
 	pool *sql.DB
-	gen  *writergen.Store
-	// claim is what this process presents to the generation row. Fixed at construction, which
-	// is the point -- see NewWriter.
-	claim writergen.Claim
 }
 
 // NewWriter builds the write path.
 //
-// # Why the generation is configuration and the holder is not
-//
-// `holder` is pinned to `cadre-api` here and is not a parameter: this binary cannot honestly
-// claim to be the relay, and a constructor that let it would turn the `foreign` verdict -- the
-// duplicate-writer alarm -- into something a config typo could silence.
-//
-// `generation` *is* a parameter, and deliberately not read from the database. Deriving it from
-// the row this assertion is about to compare against would make the comparison a tautology on
-// everything but the holder, and would make writergen's `ahead` verdict unreachable -- yet
-// `ahead` is documented as exactly this situation: "a service was configured for a cutover that
-// has not been performed, so it is retryable once the bump lands". The cutover is therefore:
-// deploy `cadre-api` configured for the generation it will hold, watch it refuse with `ahead`,
-// then bump. The bump is the flip; nothing is redeployed to perform it.
-//
-// It also preserves the one property a derived generation would lose. `Store.Bump` documents
-// bumping to the *same* holder as a legitimate way to fence every in-flight writer of that
-// service. A process that re-read the generation per request would simply adopt the new number
-// and carry on writing, which would make that fence decorative.
-//
 // Panics rather than returning an error: this is built once at startup from configuration that
 // internal/config has already validated, so a bad value here is a programming error with no
 // degraded mode worth offering.
-func NewWriter(pool *sql.DB, gen *writergen.Store, generation int64) *Writer {
+func NewWriter(pool *sql.DB) *Writer {
 	if pool == nil {
 		panic("recovery.NewWriter: a read-write *sql.DB is required (db.DB.Writer)")
 	}
-	if gen == nil {
-		panic("recovery.NewWriter: a *writergen.Store is required; there is no ungated write path")
-	}
-	if generation <= 0 {
-		panic("recovery.NewWriter: the claimed generation must be positive; generation 0 is not a " +
-			"valid holder state (see the CHECK in migration 00001)")
-	}
-	return &Writer{
-		pool:  pool,
-		gen:   gen,
-		claim: writergen.Claim{Generation: generation, Holder: writergen.ServiceAPI},
-	}
+	return &Writer{pool: pool}
 }
 
-// Claim is what this writer presents, for a startup log line. Carries no secret: both fields
-// are already in the migration and in the database.
-func (w *Writer) Claim() writergen.Claim { return w.claim }
-
-// Do runs one write transaction: begin, assert the generation, call back, commit.
-//
-// The order is the mechanism and is asserted by a test that races a cutover against an
-// in-flight write (TestARecoveryWriteHoldsTheGenerationForItsWholeTransaction). Moving the
-// assertion after the callback, or onto the pool instead of the transaction, turns it into a
-// check-then-act and that test goes red.
+// Do runs one write transaction: begin, call back, commit.
 //
 // A callback error rolls the transaction back and is returned unchanged, so the routes can use
-// their own sentinels for the relay's 400/403/404/409 answers and still be sure nothing
-// committed. A refusal is returned as ErrNotWriter *before the callback runs at all*, which is
-// why a request that this service will not serve never reaches a validation rule, an
-// authorization read, or a row.
+// their own sentinels for the 400/403/404/409 answers and still be sure nothing committed.
 func (w *Writer) Do(ctx context.Context, fn func(context.Context, *Session) error) error {
 	tx, err := w.pool.BeginTx(ctx, nil)
 	if err != nil {
 		return fmt.Errorf("recovery: opening a write transaction: %w", err)
 	}
-	// Unconditional, and harmless after a successful Commit (`sql.ErrTxDone`). It is also what
-	// releases the generation row's share lock when the callback fails, so a refused or
-	// rejected request does not leave a cutover blocked.
+	// Unconditional, and harmless after a successful Commit (`sql.ErrTxDone`).
 	defer func() { _ = tx.Rollback() }()
-
-	if err := w.gen.AssertWriter(ctx, tx, writergen.GroupIdentity, w.claim); err != nil {
-		var refusal *writergen.Refusal
-		if errors.As(err, &refusal) {
-			return fmt.Errorf("%w: %w", ErrNotWriter, refusal)
-		}
-		// Not a refusal: a missing generation row, a dead connection, a cancelled context.
-		// Deliberately *not* ErrNotWriter -- those are broken infrastructure rather than the
-		// designed pre-flip state, and collapsing them would hide an unmigrated database
-		// behind the same answer a correctly configured one gives every day.
-		return fmt.Errorf("recovery: asserting the identity writer generation: %w", err)
-	}
 
 	if err := fn(ctx, &Session{tx: tx}); err != nil {
 		return err
@@ -156,12 +83,10 @@ func (w *Writer) Do(ctx context.Context, fn func(context.Context, *Session) erro
 	return tx.Commit()
 }
 
-// Session is a transaction on which the writer generation has already been asserted.
+// Session is one write transaction.
 //
 // Constructed only by Do. The transaction is unexported and no method returns it, so a caller
-// cannot smuggle it somewhere the assertion is not in force -- and cannot start a savepoint,
-// which writergen.AssertWriter documents as the one thing that would silently release its
-// fence while leaving the assertion looking successful.
+// cannot smuggle it out of the request that opened it.
 type Session struct {
 	tx *sql.Tx
 }

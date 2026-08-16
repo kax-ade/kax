@@ -470,7 +470,7 @@ func TestAnEpochBeyondTheConsumersRangeIsRefused(t *testing.T) {
 	}
 }
 
-// The constructor validates the schema for the same reason internal/writergen's does: it is
+// The constructor validates the schema because it is
 // interpolated into every statement, and an empty-string check is not that validation.
 func TestNewStoreRefusesASchemaItCannotSafelyInterpolate(t *testing.T) {
 	for _, name := range []string{

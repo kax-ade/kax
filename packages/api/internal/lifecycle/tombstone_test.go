@@ -656,7 +656,7 @@ func TestTombstoningANonPrincipalAnnouncesWithoutAnEpochBump(t *testing.T) {
 //
 // A Postgres error aborts only the current transaction level, so a caller that takes a savepoint
 // before the refused Reap can roll back to it, clear the error, and commit the DELETE. That is a
-// real limit of the mechanism -- internal/writergen carries the same one -- and a test that
+// real limit of the mechanism -- the writer-generation fence carried the same one -- and a test that
 // demonstrates it is what keeps the doc comment from over-promising. If a future change makes
 // the gate survive a savepoint, this test goes red and the comment should be corrected upward.
 func TestASavepointDefeatsThePoisoning(t *testing.T) {

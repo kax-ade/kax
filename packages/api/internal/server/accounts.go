@@ -72,8 +72,6 @@ The relay's boot-time `bootstrapAdmin` is not a route and is not here, but the *
 `accounts.BootstrapFirstAdmin` performs the same seed from `CADRE_BOOTSTRAP_ADMIN_PUBKEY` on this
 service's startup path, so the flip does not take it away. See internal/accounts/bootstrap.go.
 
-`deploy/sql/cadre-api-writer-role.sql` carries the list an operator has to read before performing
-the bump; it is not repeated here in full because that file is the one that gets read at 3am.
 */
 
 // AccountRoutes is what the account surface needs. Nil in Config leaves the group unmounted.

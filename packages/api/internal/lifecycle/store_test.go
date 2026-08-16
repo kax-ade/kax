@@ -73,7 +73,7 @@ func appendCommitted(t *testing.T, ctx context.Context, database *db.DB, store *
 // Generous, because what it is waiting for is not this package: the watermark is cluster-wide
 // (measured -- see Store.Read), so a transaction opened by *any* other test running in parallel
 // against the same Postgres instance withholds this test's committed events until it ends.
-// internal/writergen's concurrency test deliberately holds one open for ~750ms, and `go test
+// a concurrency test can deliberately hold one open for ~750ms, and `go test
 // ./...` runs packages in parallel, so this is routine rather than exotic.
 const settleTimeout = 20 * time.Second
 

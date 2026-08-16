@@ -32,8 +32,7 @@ The status vocabulary is the other half: an unknown, expired or non-pending code
 
 func deviceAuthHarness(t *testing.T, name string) *accountHarness {
 	t.Helper()
-	h := newAccountHarness(t, name, harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, name, harnessOptions{})
 	return h
 }
 
@@ -183,33 +182,6 @@ func TestDeviceApproveAnswersOneStatusForEveryBadCode(t *testing.T) {
 		if got.Body.String() != first {
 			t.Fatalf("%q answered %s where an unknown code answered %s -- the states are "+
 				"distinguishable", code, got.Body.String(), first)
-		}
-	}
-}
-
-// TestTheDeviceRoutesAreGatedByTheWriterGeneration keeps them under the one rule this service has
-// about writes, and asserts the property that makes the rule safe: a refusal is byte-identical to
-// an unserved route, so it discloses nothing about the request.
-func TestTheDeviceRoutesAreGatedByTheWriterGeneration(t *testing.T) {
-	refused := newAccountHarness(t, "device_gate_refused", harnessOptions{generation: 2})
-	unserved := newAccountHarness(t, "device_gate_unserved", harnessOptions{})
-
-	for _, path := range []string{"/auth/device/start", "/auth/device/approve"} {
-		a := refused.post(t, path, "", map[string]string{"deviceKind": "cli", "userCode": "ABCDEFGH"})
-		b := unserved.post(t, path, "", map[string]string{"deviceKind": "cli", "userCode": "ABCDEFGH"})
-		if path == "/auth/device/approve" {
-			// Behind RequireUser on both branches, so an anonymous caller is 401 before the gate.
-			if a.Code != http.StatusUnauthorized || b.Code != http.StatusUnauthorized {
-				t.Fatalf("%s answered %d/%d to an anonymous caller, want 401 on both", path, a.Code, b.Code)
-			}
-			continue
-		}
-		if a.Code != http.StatusNotImplemented {
-			t.Fatalf("a refused %s answered %d, want 501: %s", path, a.Code, a.Body.String())
-		}
-		if a.Code != b.Code || a.Body.String() != b.Body.String() {
-			t.Fatalf("a refused %s and an unserved one differ: %d %s vs %d %s",
-				path, a.Code, a.Body.String(), b.Code, b.Body.String())
 		}
 	}
 }

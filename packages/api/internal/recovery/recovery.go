@@ -5,14 +5,16 @@
 //
 // Repository (this file) is **read-only and stays that way**. It is built over `db.DB.Reader`,
 // whose sessions run `default_transaction_read_only=on`; it has no write path at all, asserted
-// by reflection over its method set; and no method hands out its pool. The capability boundary
-// behind all of that is the SELECT-only role in deploy/sql/cadre-api-reader-role.sql. §10.1's
-// transfer is "`cadre-api` deploys read-only against it -> verify equivalence -> transfer the
-// writer generation", and the read routes are step one of it.
+// by reflection over its method set; and no method hands out its pool.
 //
-// Writer (writer.go) is step three, built and refusing. It is a separate type over
+// A deployment that wants a capability boundary under that -- a Postgres role holding SELECT and
+// nothing else -- can still have one; there is no longer a committed script for it, because the
+// pair that existed (`deploy/sql/cadre-api-{reader,writer}-role.sql`) were shaped around the
+// writer-generation cutover and went with it.
+//
+// Writer (writer.go) is the other half. It is a separate type over
 // `db.DB.Writer`, and the only way to write through it is inside a callback that
-// writergen.AssertWriter has already vetted **on that same transaction**. The relay holds
+// Writer.Do has opened a transaction for **on that same transaction**. The relay holds
 // generation 1 of the `identity` group, so today every call is refused; the flip is an
 // operational `Bump`, not a deploy of this package.
 //

@@ -120,8 +120,9 @@ func TestGooseBaselineMatchesThePrismaReference(t *testing.T) {
 // with `CASCADE` it would instead silently take a foreign key from a table it was not dropping --
 // which is why the migration does not use it.
 //
-// The assertion is that `public` comes back empty *and* that the `api` schema is untouched: Down
-// reverts migration 00003 only, so `writer_generation` and the outbox tables must survive it.
+// The assertion is that `public` comes back empty *and* that the `api` schema still holds tables:
+// the revert stops at version 2, so 00001 and 00002 -- a different schema and a different
+// migration -- must be untouched by it.
 func TestGooseBaselineDownDropsEverythingItCreated(t *testing.T) {
 	dsn := gooseBaselineDatabase(t, "baseline_down")
 	migrateDSN := withSearchPath(t, dsn, ownedSchema)
@@ -146,8 +147,15 @@ func TestGooseBaselineDownDropsEverythingItCreated(t *testing.T) {
 	}
 	goose.SetTableName(GooseVersionTable)
 	goose.SetLogger(goose.NopLogger())
-	// One step: the most recent migration, which is the baseline.
-	if err := goose.DownContext(ctx, conn, "."); err != nil {
+	// Down **to version 2**, not one step. 00003 stopped being the newest migration when 00004
+	// dropped the writer-generation table, so a single step now reverts 00004 -- recreating a
+	// table in `api` and leaving all 23 of `public` standing, which is what this test was
+	// measured failing with. DownTo names the boundary instead of counting from the end, so a
+	// migration added after 00004 cannot silently change what is being reverted here.
+	//
+	// It also keeps the second half of the assertion honest: the `api` schema must survive, and
+	// at version 2 both 00001 and 00002 are still applied.
+	if err := goose.DownToContext(ctx, conn, ".", 2); err != nil {
 		t.Fatalf("reverting the baseline: %v\nA 2BP01 here is the drop order: a table was dropped "+
 			"while something still referenced it.", redact(err, migrateDSN))
 	}
@@ -185,8 +193,8 @@ func TestGooseBaselineDownDropsEverythingItCreated(t *testing.T) {
 		t.Fatalf("counting tables in %q: %v", ownedSchema, redact(err, migrateDSN))
 	}
 	if survivors == 0 {
-		t.Errorf("the %q schema is empty after reverting the baseline. Down reverts migration "+
-			"00003 alone; it must not reach the schema cadre-api owns.", ownedSchema)
+		t.Errorf("the %q schema is empty after reverting the baseline. The revert stops at "+
+			"version 2; it must not reach what 00001 and 00002 created.", ownedSchema)
 	}
 }
 

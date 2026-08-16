@@ -25,7 +25,7 @@ func seedCheckoutScope(t *testing.T, f *fixture) {
 }
 
 func TestCreateCheckoutStoresTheRow(t *testing.T) {
-	f := afterTheCutover(t, "co_create")
+	f := newFixture(t, "co_create")
 	seedCheckoutScope(t, f)
 
 	var created Checkout
@@ -67,7 +67,7 @@ func TestCreateCheckoutStoresTheRow(t *testing.T) {
 // Go with two nullable strings would make `null == null` a match and attach a loose machine to any
 // project that asked.
 func TestCreateCheckoutRefusesAMachineFromAnotherWorkspace(t *testing.T) {
-	f := afterTheCutover(t, "co_containment")
+	f := newFixture(t, "co_containment")
 	seedCheckoutScope(t, f)
 
 	for _, wrong := range []struct {
@@ -107,7 +107,7 @@ func TestCreateCheckoutRefusesAMachineFromAnotherWorkspace(t *testing.T) {
 }
 
 func TestListCheckoutsForProjectIsScopedToTheProject(t *testing.T) {
-	f := afterTheCutover(t, "co_list_project")
+	f := newFixture(t, "co_list_project")
 	seedCheckoutScope(t, f)
 	dbtest.SeedCheckout(t, f.dsn, "c1", "p1", "m1", "/one", "")
 	dbtest.SeedCheckout(t, f.dsn, "c2", "p1", "m1", "/two", "dp2")
@@ -128,7 +128,7 @@ func TestListCheckoutsForProjectIsScopedToTheProject(t *testing.T) {
 // `GET /checkouts` is "every checkout in every workspace I belong to", and the membership test is
 // the authorization: a checkout in a workspace the caller has left must not appear.
 func TestListCheckoutsForUserFollowsWorkspaceMembership(t *testing.T) {
-	f := afterTheCutover(t, "co_list_user")
+	f := newFixture(t, "co_list_user")
 	seedCheckoutScope(t, f)
 	dbtest.SeedCheckout(t, f.dsn, "c1", "p1", "m1", "/mine", "")
 	dbtest.SeedCheckout(t, f.dsn, "c2", "p2", "m2", "/theirs", "")
@@ -156,7 +156,7 @@ func TestListCheckoutsForUserFollowsWorkspaceMembership(t *testing.T) {
 }
 
 func TestDeleteCheckoutReturnsTheRowItDeleted(t *testing.T) {
-	f := afterTheCutover(t, "co_delete")
+	f := newFixture(t, "co_delete")
 	seedCheckoutScope(t, f)
 	dbtest.SeedCheckout(t, f.dsn, "c1", "p1", "m1", "/mine", "")
 
@@ -187,7 +187,7 @@ func TestDeleteCheckoutReturnsTheRowItDeleted(t *testing.T) {
 }
 
 func TestSetCheckoutDaemonProjectID(t *testing.T) {
-	f := afterTheCutover(t, "co_daemon_id")
+	f := newFixture(t, "co_daemon_id")
 	seedCheckoutScope(t, f)
 	dbtest.SeedCheckout(t, f.dsn, "c1", "p1", "m1", "/mine", "")
 

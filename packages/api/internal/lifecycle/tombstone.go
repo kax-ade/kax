@@ -11,7 +11,7 @@ import (
 )
 
 // poisonTimeout bounds the abort statement, which runs detached from the caller's cancellation.
-// Same value and same reasoning as internal/writergen's.
+// Same value and same reasoning as the writer-generation fence used, before it was deleted.
 const poisonTimeout = 5 * time.Second
 
 // Tombstoned is what marking a resource deleted returns.
@@ -197,7 +197,7 @@ func (s *Store) ConfirmDependents(ctx context.Context, tx *sql.Tx, subject Subje
 //	if _, err := store.Reap(ctx, tx, subject, []string{"cadre-relay"}, deleted); err != nil { return err }
 //	tx.Commit()
 //
-// A refusal **aborts the transaction**, the same way internal/writergen poisons a refused
+// A refusal **aborts the transaction**, poisoning a refused
 // write, so a caller that logs the error and carries on cannot commit the DELETE anyway. That
 // is what makes this a gate rather than advice: §10.1.2's hazard is a hard delete succeeding
 // silently, so a refusal that only returns an error would leave the dangerous path one ignored
@@ -238,7 +238,7 @@ func (s *Store) ConfirmDependents(ctx context.Context, tx *sql.Tx, subject Subje
 // `ROLLBACK TO SAVEPOINT s` clears the error and a subsequent `DELETE` commits normally. So a
 // caller that wraps this call in a savepoint and rolls back to it *can* commit the delete.
 //
-// internal/writergen carries the same limitation for the same reason, and states it the same
+// The writer-generation fence carried the same limitation for the same reason, and stated it the same
 // way: nothing in `database/sql` creates a savepoint implicitly, so this is a rule for callers
 // rather than a live defect -- **do not take a savepoint around this call** -- and it is written
 // down because the guarantee above is otherwise easy to over-read. TestASavepointDefeatsThe...
@@ -376,7 +376,7 @@ func (s *Store) TombstoneOf(ctx context.Context, q Querier, subject Subject) (To
 
 // lockTombstone reads the registry row under a row-level write lock, or reports its absence.
 //
-// `FOR UPDATE`, not a plain SELECT, and for the reason internal/writergen.AssertWriter gives at
+// `FOR UPDATE`, not a plain SELECT, and for the reason the writer-generation fence gave at
 // length: it is what makes a decision taken here hold until the caller's transaction ends. A
 // confirmation arriving after this read blocks rather than slipping between the decision and the
 // `DELETE`, so a reap cannot be authorised against a set of confirmations that changed
@@ -451,7 +451,7 @@ func (s *Store) confirmationsFor(ctx context.Context, tx *sql.Tx, subject Subjec
 // poison aborts the caller's transaction so a refused hard delete cannot be committed by a
 // caller who ignores the returned error.
 //
-// Copied deliberately from internal/writergen.Store.poison, including the choice of a
+// Copied deliberately from the writer-generation fence's own poison, including the choice of a
 // guaranteed-to-fail statement over `tx.Rollback()`: this function does not own the transaction,
 // and rolling back another component's transaction silently would make the caller's own
 // `defer tx.Rollback()` and its Commit error handling behave inconsistently. An aborted
@@ -464,7 +464,7 @@ func (s *Store) confirmationsFor(ctx context.Context, tx *sql.Tx, subject Subjec
 // transaction untouched and the refused DELETE committable. If the statement cannot be shown to
 // have reached the server (a `*pgconn.PgError` proves it did, and any server-side error aborts
 // the transaction), the transaction is rolled back instead, which fails closed less
-// informatively but does fail closed. See internal/writergen.Store.poison for the full argument.
+// informatively but does fail closed.
 func (s *Store) poison(ctx context.Context, tx *sql.Tx, cause error) error {
 	poisonCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), poisonTimeout)
 	defer cancel()
