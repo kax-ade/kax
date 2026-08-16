@@ -170,7 +170,10 @@ func TestRepositoryExposesNoWriteMethods(t *testing.T) {
 		"ListMachines":                       true,
 		"ListMachinesInWorkspace":            true,
 		"ListMachinesForUser":                true,
-		"ListUsers":                          true,
+		// No unscoped `ListUsers`: `GET /users` reads ListUsersVisibleTo, and #104 item 1 decided
+		// the whole-relay directory read should not exist here. Its absence from this list does
+		// not *prove* no unscoped read can return -- this test cannot see scope -- but it makes
+		// one impossible to add without a diff a reviewer sees. See machines.go.
 		// The lattice's own reads (lattice.go). Each is a role or a row the resolver needs, and
 		// each has a Session twin that takes `FOR UPDATE`; these are the non-locking halves.
 		"FindShare":           true,
