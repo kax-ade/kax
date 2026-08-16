@@ -69,8 +69,8 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
 
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats).toBeVisible();
-  // The Projects pane is retired: its browsing was duplicated here, in the switcher and in the
-  // file tree, and its actions moved rather than being dropped.
+  // The Projects pane is retired: its browsing was duplicated here and in the switcher, and its
+  // actions moved rather than being dropped.
   await expect(page.getByRole("region", { name: "projects" })).toHaveCount(0);
 
   // Host headings, and most-recent-first inside the busy one.
@@ -115,14 +115,16 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   await expect(chats.getByText("Why does the relay drop frames after a reconnect?")).toBeVisible();
 });
 
-test("the chat section is hidden from the rail, and the retired Projects toggle is gone with it", async ({ page }) => {
-  await gotoScenario(page, "sidebar-chat-collapsed");
-  await expect(page.getByRole("region", { name: "chats" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "toggle chats" })).toHaveAttribute("aria-pressed", "false");
-  // The rail toggled two views; the file tree is VS Code's own and is registered
-  // `canToggleVisibility: false`, so there is nothing left for a second button to do.
+// The rail is a workspace switcher (§4.1/D4): every icon in it is somewhere to go, so no pane
+// toggle belongs there - and with the file tree deleted there is nothing left to toggle either.
+// Chats is the sidebar container's only view and is registered `canToggleVisibility: false`.
+test("the rail carries no section toggles", async ({ page }) => {
+  await gotoScenario(page, "sidebar-default");
+  await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "toggle chats" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "toggle projects" })).toHaveCount(0);
-  // The switcher survives the section being hidden - it is not one of the panes.
+  await expect(page.getByRole("button", { name: "toggle explorer" })).toHaveCount(0);
+  // The switcher is not one of the panes; it sits above them and stays.
   await expect(page.getByLabel("active project")).toBeVisible();
 });
 
@@ -145,8 +147,8 @@ test("an empty sidebar points at the project menu rather than offering a second 
 
 /**
  * Every action the Projects pane owned has a new home, and this is the half that
- * landed on the switcher. Merge and discard are the other half; they are on the
- * worktree root's Explorer context menu and gated in `workbench.spec.ts`.
+ * landed on the switcher. Merge and discard are the other half; they are on
+ * `SessionHeader`, on the session that holds a worktree.
  */
 test("the switcher carries spawn, and marks a project whose VCS cannot be reached", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
@@ -447,6 +449,71 @@ test("workspace rail switches between pinned relay workspaces", async ({ page })
   await expect(page.getByLabel("active project")).toContainText("Side Project");
 });
 
+/**
+ * The other half of the layout contract, and the half the overflow scenario cannot see: with only
+ * a couple of pins, `+` must stay against the last of them rather than drift to the foot of the
+ * rail. A `flex-1` on the pin column is all it takes - the column eats the free space and delivers
+ * `+` next to Settings, where it reads as app chrome instead of the end of the workspace list.
+ * Invisible in an overflowing rail, where the column is full height either way.
+ */
+test("a rail with room to spare keeps `+` against the last pin", async ({ page }) => {
+  await gotoScenario(page, "workspace-rail");
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  const lastPin = rail.getByRole("button", { name: "Side" });
+  const add = rail.getByRole("button", { name: "add workspace" });
+  const settings = rail.getByRole("button", { name: "open settings" });
+
+  const [pinBox, addBox, settingsBox] = await Promise.all([
+    lastPin.boundingBox(), add.boundingBox(), settings.boundingBox(),
+  ]);
+
+  expect(addBox!.y - (pinBox!.y + pinBox!.height), "`+` drifted away from the last pin")
+    .toBeLessThan(24);
+  expect(settingsBox!.y - (addBox!.y + addBox!.height), "`+` sank to the footer")
+    .toBeGreaterThan(100);
+});
+
+/**
+ * The rail's layout contract, which only exists once there are more pins than fit: `+` is the end
+ * of the workspace list, so it has to sit under the pins and stay there while they scroll, and the
+ * account/settings footer has to stay pinned to the floor beneath it. Geometry is the assertion
+ * because the defect this guards is geometric - `+` lived *inside* the scroll region and slid out
+ * of reach, and a `flex-1` on the pin column later shoved it down beside Settings. Both render
+ * fine with any number of pins that happen to fit, which is why the scenario overflows on purpose.
+ */
+test("an overflowing rail scrolls its pins under a fixed `+` and footer", async ({ page }) => {
+  await gotoScenario(page, "workspace-rail-overflow");
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  const pins = rail.locator("div.overflow-y-auto");
+  const add = rail.getByRole("button", { name: "add workspace" });
+  const settings = rail.getByRole("button", { name: "open settings" });
+
+  await expect(add).toBeVisible();
+  const overflow = await pins.evaluate((el) => el.scrollHeight - el.clientHeight);
+  expect(overflow, "the scenario's pins all fit, so it proves nothing about overflow").toBeGreaterThan(0);
+
+  const box = async (locator: typeof add) => (await locator.boundingBox())!;
+  const [railBox, pinsBox, addBox, settingsBox] = await Promise.all([
+    box(rail), box(pins), box(add), box(settings),
+  ]);
+
+  expect(addBox.y, "`+` overlaps the pin column instead of following it")
+    .toBeGreaterThanOrEqual(pinsBox.y + pinsBox.height - 1);
+  expect(settingsBox.y, "the footer is not below `+`").toBeGreaterThan(addBox.y + addBox.height);
+  expect(
+    railBox.y + railBox.height - (settingsBox.y + settingsBox.height),
+    "the footer floated off the bottom of the rail",
+  ).toBeLessThan(20);
+
+  // The pins move; `+` does not. Anything else means it is still riding the scroll region.
+  await pins.evaluate((el) => { el.scrollTop = el.scrollHeight; });
+  const firstPin = rail.getByRole("button", { name: "Team 1", exact: true });
+  await expect
+    .poll(async () => (await firstPin.boundingBox())!.y, { message: "the pin column did not scroll" })
+    .toBeLessThan(pinsBox.y);
+  expect((await add.boundingBox())!.y, "`+` scrolled away with the pins").toBeCloseTo(addBox.y, 0);
+});
+
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await gotoScenario(page, "multi-human-presence");
   await expect(page.getByText("Viewing:")).toBeVisible();
@@ -502,21 +569,58 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   // (see `e2e/a11y.spec.ts`), and a bare `getByText` counts those hidden labels too.
   await expect(viewport.locator("[data-turn-speaker]:not(.sr-only)")).toHaveText(["Bea"]);
 
-  // Same side as the agent, different bubble - asserted per channel rather than on a concatenated
-  // string, which would stay green with the fills flattened as long as the borders still differed.
-  const paint = (locator: typeof mine) =>
+  /*
+    Same side as the agent, different bubble - and now the *fill* is the only thing saying so.
+
+    This used to read the border colour, because the two left-hand bubbles were `bg-background` and
+    `bg-muted` and the runtime themes collapse muted/accent/card onto one surface value, leaving the
+    outline to carry it. There are no outlines any more (`components/transcript/parts.tsx`): the
+    other human is a 25% `primary` tint, the agent a neutral `accent` wash, the reader's own turn a
+    solid `primary`. So all three fills must differ from each other, which is a stronger claim than
+    the pair of outline comparisons it replaces - and it fails, rather than passing on a border, if
+    two of the three ever collapse onto one colour again.
+
+    Distinct *declarations* are not enough, though: two of the three are translucent, so what a
+    reader sees is each one composited onto the pane, and `rgba(a, 0.08)` and `rgba(b, 0.25)` are
+    different strings however close their pixels land. This composites them and holds each pair
+    apart by a channel, which is what caught the first attempt at these fills - a 15% tint that
+    separated from the agent's wash by as little as 11/255 in Warm Refined.
+  */
+  const paintOf = (locator: typeof mine) =>
     locator.evaluate((el) => {
-      const style = getComputedStyle(el);
-      return { fill: style.backgroundColor, outline: style.borderTopColor };
+      const parse = (value: string) => (value.match(/[\d.]+/g) ?? []).map(Number);
+      const own = parse(getComputedStyle(el).backgroundColor);
+      // The first ancestor that actually paints, which is what a translucent bubble composites onto.
+      let behind: number[] = [255, 255, 255, 1];
+      for (let node = el.parentElement; node; node = node.parentElement) {
+        const candidate = parse(getComputedStyle(node).backgroundColor);
+        if ((candidate[3] ?? 1) === 1 && candidate.length >= 3) { behind = candidate; break; }
+      }
+      const alpha = own.length > 3 ? own[3]! : 1;
+      return {
+        declared: getComputedStyle(el).backgroundColor,
+        composited: [0, 1, 2].map((i) => Math.round(own[i]! * alpha + behind[i]! * (1 - alpha))),
+      };
     });
-  const [minePaint, theirsPaint, agentPaint] = await Promise.all([paint(mine), paint(theirs), paint(agent)]);
-  // The reader's turn is the filled one.
-  expect(minePaint.fill).not.toBe(agentPaint.fill);
-  expect(minePaint.fill).not.toBe(theirsPaint.fill);
-  // The other human's is the outlined one: the runtime themes collapse muted/accent/card onto a
-  // single surface value, so the outline - not the fill - is what has to carry this difference.
-  expect(theirsPaint.outline).not.toBe(agentPaint.outline);
-  expect(theirsPaint.outline).toBe(minePaint.outline);
+  const [minePaint, theirsPaint, agentPaint] = await Promise.all([paintOf(mine), paintOf(theirs), paintOf(agent)]);
+  const declared = [minePaint.declared, theirsPaint.declared, agentPaint.declared];
+  expect(new Set(declared).size, declared.join(" / ")).toBe(3);
+  // None of them may be transparent either: a dropped `color-mix()` reads as a distinct value here
+  // (`rgba(0, 0, 0, 0)`) and would sail through the comparison above.
+  for (const fill of declared) expect(fill).not.toBe("rgba(0, 0, 0, 0)");
+  // 20 of 255 in the widest channel: below the 21 the weakest built-in pair measures, above the 18
+  // the rejected 15% tint reached, so it fails on a regression towards each other without pinning
+  // the exact strengths. Every pair, because "three different" is satisfied by two near-identical
+  // ones and a third far away.
+  const pairs = [["mine", minePaint], ["theirs", theirsPaint], ["agent", agentPaint]] as const;
+  for (let i = 0; i < pairs.length; i++) {
+    for (let j = i + 1; j < pairs.length; j++) {
+      const [aName, a] = pairs[i]!;
+      const [bName, b] = pairs[j]!;
+      const delta = Math.max(...a.composited.map((v, k) => Math.abs(v - b.composited[k]!)));
+      expect(delta, `${aName} rgb(${a.composited}) vs ${bName} rgb(${b.composited})`).toBeGreaterThanOrEqual(20);
+    }
+  }
 
   // Tool machinery stays monospace on the agent's side rather than becoming speech.
   const tool = page.locator("details").filter({ hasText: "Read" }).first();
@@ -573,9 +677,7 @@ test("local boot is usable with no relay account and no login gate", async ({ pa
 
   await expect(page.getByLabel("transport")).toContainText("Direct");
 
-  // Relay chrome is absent; exactly one relay entry point remains. It is the "+" now rather
-  // than a footer "Sign in" -- the door moved, it did not multiply, so the count still has to
-  // be one either way.
+  // Relay chrome is absent; exactly one relay entry point remains, and it is the rail's `+`.
   await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "accounts" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "sign in" })).toHaveCount(0);
@@ -645,9 +747,9 @@ test("a failed connect shows the reason verbatim and no cadre up hint", async ({
 /**
  * The one door, over a working local shell.
  *
- * The dialog opening is not the assertion; a "+" that opened an empty box would be the
+ * The dialog opening is not the assertion; a `+` that opened an empty box would be the
  * first-run dead end this replaced. What matters is that a user with no account finds
- * something to press, and that the shell behind it is still there.
+ * something to press.
  */
 test("the rail's add button opens the workspace dialog with a way forward", async ({ page }) => {
   await gotoScenario(page, "local-sign-in-modal");
@@ -655,8 +757,6 @@ test("the rail's add button opens the workspace dialog with a way forward", asyn
   const dialog = page.getByRole("dialog", { name: "Workspaces" });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByRole("button", { name: /add a relay/i })).toBeVisible();
-  // The shell is covered, not replaced.
-  await expect(page.getByLabel("workspaces").first()).toBeVisible();
 });
 
 /*

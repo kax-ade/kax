@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { recoverWithCode } from "../../relay/enrolment.js";
@@ -91,6 +91,13 @@ export function RecoverWithCode({
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
+  // The same guard `SignInDialog` holds, one level down and for the same reason: recovery is a
+  // network round trip, and a user who closes the dialog while it is in flight must not be
+  // signed in by its completion. Guarding only the parent does not cover this -- `onRecovered`
+  // is called from here, after an await.
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+
   async function submit(): Promise<void> {
     const trimmed = code.trim();
     if (!trimmed) return;
@@ -98,6 +105,7 @@ export function RecoverWithCode({
     setProblem("");
     try {
       const unlocked = await recoverWithCode(account, token, trimmed, status, undefined, fetchImpl);
+      if (!live.current) return;
       // Null is a wrong code, which is an ordinary thing for a person to do rather than an
       // error to render as a stack of relay wording.
       if (unlocked === null) {
