@@ -73,7 +73,10 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
               else pinWorkspace({ relayUrl, workspaceId });
             }}
             onOpenWorkspace={(relayUrl, workspaceId) => {
-              void controller.switchContext({ contextId: relayUrl });
+              // Both, not just the relay. Dropping the workspace id here switched the context
+              // and then left the user on whatever workspace happened to be active, which looks
+              // exactly like the click not working.
+              void controller.switchContext({ contextId: relayUrl, workspaceId });
               onClose();
             }}
           />

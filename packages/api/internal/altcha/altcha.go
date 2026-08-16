@@ -210,17 +210,26 @@ func Verify(encoded string, key []byte, now time.Time) (Solution, error) {
 		return Solution{}, err
 	}
 
-	// The signature covers the digest, and the digest covers the salt, so this one comparison
-	// is what makes the salt -- and therefore the expiry read just above -- ours rather than
-	// the client's. It is checked before the expiry is acted on for that reason.
+	// Signature, then digest, then expiry -- and that order is the argument, not a preference.
+	//
+	// The expiry is not signed. It lives in the salt, and what makes it *ours* is a chain: the
+	// signature proves this server issued `challenge`, and the digest proves `salt` is the salt
+	// that produces `challenge`. Only once both hold is the expiry read from that salt a fact
+	// about a challenge we issued rather than a number the client chose.
+	//
+	// So expiry has to be checked last. Acting on it earlier would be reading an unauthenticated
+	// field -- harmless here, because the digest check would still refuse the payload a moment
+	// later, but it would make the comment above true only by accident. An attacker who edits
+	// `expires` to the far future changes the salt, changes the digest, and fails the second
+	// comparison.
 	if subtle.ConstantTimeCompare([]byte(sign(key, p.Challenge)), []byte(p.Signature)) != 1 {
+		return Solution{}, ErrInvalid
+	}
+	if subtle.ConstantTimeCompare([]byte(digestOf(p.Salt, p.Number)), []byte(p.Challenge)) != 1 {
 		return Solution{}, ErrInvalid
 	}
 	if !now.Before(expiresAt) {
 		return Solution{}, ErrExpired
-	}
-	if subtle.ConstantTimeCompare([]byte(digestOf(p.Salt, p.Number)), []byte(p.Challenge)) != 1 {
-		return Solution{}, ErrInvalid
 	}
 
 	return Solution{Salt: p.Salt, ExpiresAt: expiresAt}, nil

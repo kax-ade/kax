@@ -242,3 +242,40 @@ func keysOf(m map[string]any) []string {
 	sort.Strings(out)
 	return out
 }
+
+// The expiry is not signed, so the only thing keeping a client from granting itself an extra
+// week is the chain through the digest: move `expires`, and the salt no longer produces the
+// challenge the signature covers.
+func TestTheExpiryCannotBeExtended(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	challenge, err := NewChallenge(testKey, 1000, now.Add(time.Minute), bytes.NewReader(bytes.Repeat([]byte{7}, 64)))
+	if err != nil {
+		t.Fatalf("creating the challenge: %v", err)
+	}
+
+	raw, err := base64.StdEncoding.DecodeString(solve(t, challenge))
+	if err != nil {
+		t.Fatalf("decoding: %v", err)
+	}
+	var fields map[string]any
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatalf("unmarshalling: %v", err)
+	}
+	// A year, in the salt the client controls, with the signed challenge left untouched.
+	fields["salt"] = strings.Replace(
+		challenge.Salt,
+		fmt.Sprintf("expires=%d", now.Add(time.Minute).Unix()),
+		fmt.Sprintf("expires=%d", now.Add(365*24*time.Hour).Unix()),
+		1,
+	)
+	extended, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatalf("re-marshalling: %v", err)
+	}
+
+	// Well past the real expiry, well inside the forged one.
+	_, err = Verify(base64.StdEncoding.EncodeToString(extended), testKey, now.Add(time.Hour))
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("verifying an extended salt: %v, want ErrInvalid -- the digest binds the salt", err)
+	}
+}
