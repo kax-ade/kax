@@ -1272,9 +1272,18 @@ function WorkbenchBoot({
         if (markdownSideBySide) {
           // Through the pane's own button, so the screenshot is of the affordance a user would
           // press rather than of a command only a test can reach.
-          markdownPaneBody()
-            ?.querySelector<HTMLElement>('[data-markdown-mode-button="sideBySide"]')
-            ?.click();
+          //
+          // The button is **absent in buddy mode**, and that is the subject of the
+          // `buddy-markdown-no-side-by-side` shot rather than a failure to set it up: buddy allows
+          // at most two groups, so a third column for the preview could not survive, and the pane
+          // withholds the control instead of offering one that flashes and vanishes. Optional
+          // chaining alone made that case *hang* rather than fail — the click was a silent no-op
+          // and the wait below then blocked for 25s on a source half that must never mount, which
+          // is how the scenario reported "still waiting for the source half to mount" while the
+          // product was doing exactly what the scenario is named for.
+          const sideBySide = markdownPaneBody()
+            ?.querySelector<HTMLElement>('[data-markdown-mode-button="sideBySide"]');
+          sideBySide?.click();
           // Both halves, and the source half tokenized: a shot of a side-by-side view whose left
           // pane is still uncoloured is a shot of the wrong moment.
           //
@@ -1283,8 +1292,13 @@ function WorkbenchBoot({
           // so a condition made only of it and a document-wide token count would hold before the
           // button was even pressed. Measured, the mode switch is the transition
           // `.monaco-editor` 0 -> 1; the pane body is kept as the other half's liveness.
+          //
+          // Guarded on the button rather than skipped with an early return: the boot has steps
+          // after this one that settle the page, so bailing out here would leave the marker
+          // uncleared and hang the shot a second way.
           if (
-            !(await settleWhen(
+            sideBySide
+            && !(await settleWhen(
               marker,
               () => [
                 ...unless(markdownPaneBody() !== null, "the preview half to stay on screen"),
