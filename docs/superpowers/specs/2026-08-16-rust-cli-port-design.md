@@ -158,12 +158,35 @@ Seven PRs. Each leaves `main` green **and a working CLI on disk**.
 | PR | Contents | Notes |
 |---|---|---|
 | 1 | `crates/cadre-cli`; `up`; top-level `stop`/`restart`; `daemon start\|stop\|restart\|status\|logs`; **the executable-path decision**; **`dev:daemon` switched to the binary in this PR** | root `package.json` script moves here, not later |
-| 2 | `ps`, `status`, `logs`, `--json` parity | read-only verbs |
-| 3 | `spawn`, `attach`, `run`; `session-client` + `fanout` | PTY / terminal takeover; highest technical risk |
+| 2 | `status`, `logs`, `--json` parity; the relay REST reads and the session-event formatter | read-only, daemon-local |
+| 2b | **The client-side relay transport** — a Rust `RelayTransportClient` | **discovered dependency, see below** |
+| 2c | `ps` | needs 2b |
+| 3 | `spawn`, `attach`, `run`; `session-client` + `fanout` | needs 2b; PTY / terminal takeover; highest technical risk |
 | 4 | `login`, `pair`, `invite`, `workspaces` | auth flows |
 | 5 | `daemon enable\|disable` — `autostart.ts` + `autostart-artifacts.ts` (826 lines), per-OS login registration | previously missing from the plan entirely |
 | 6 | Tauri `exec.rs` → sidecar binary; `externalBin` wiring | desktop stops needing Node |
 | 7 | delete `packages/cli`, `packages/daemon`, `engine.ts`, `build:engine`, `tsup.bundle.config.ts`, `pack-engine.mjs` — **together** | the engine tooling may not be deleted before this |
+
+### The dependency this plan missed
+
+`ps` was scheduled in PR 2 as a "read-only verb". It is not daemon-local: it reads its sessions
+from `session.list.result` frames arriving over a **relay** transport (`cli.ts:1187-1203`), through
+`MultiMachineTransport`. That type is ported — and its own module docs, written before this plan
+existed, record the gap:
+
+> The TypeScript defaults `clientFactory` to `new RelayTransportClient(...)` — the client-side
+> relay transport, `packages/transport/src/relay-client.ts`. **That file is not ported anywhere in
+> this workspace**… So `client_factory` is **required** here. A default that built something
+> plausible would be the guess this workspace's manifests keep refusing to commit.
+
+So `ps` cannot be finished without a Rust client-side relay transport, and neither can `attach`,
+`spawn` or `run`. It is one dependency under four verbs, and this plan put the dependency *after*
+two of them — the same ordering error the first review caught elsewhere.
+
+**A `ps` wired to the roster alone would not be degraded, it would be wrong**: it would print
+`(no sessions)` under every online machine, including machines running other people's work, with
+nothing on screen to say the transport was missing. The verb is therefore left unregistered and
+`verbs/mod.rs` says why, rather than shipping a confident wrong answer.
 
 Two ordering rules, both from review:
 
