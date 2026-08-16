@@ -81,12 +81,19 @@ export function shellChildEnv(
   const fold = platform === "win32";
   const allowed = new Map(SHELL_ENV_ALLOWLIST.map((name) => [fold ? name.toLowerCase() : name, name]));
   const out: Record<string, string> = {};
+  const written = new Set<string>();
   for (const [name, value] of Object.entries(source)) {
     if (value === undefined) continue;
-    const canonical = allowed.get(fold ? name.toLowerCase() : name);
+    const key = fold ? name.toLowerCase() : name;
+    const canonical = allowed.get(key);
     if (canonical === undefined) continue;
-    // Keep the spelling the OS gave us on win32, where the two are one variable and writing both
-    // would put two entries in the child's block.
+    // One entry per *variable*, not per spelling. A source carrying both `Path` and `PATH` used to
+    // forward both, and a child's block with the same variable twice is resolved by whichever entry
+    // `CreateProcess` reaches first — so the shell could start with a `PATH` its parent never had,
+    // silently. First spelling wins, so the result does not depend on key order.
+    if (written.has(key)) continue;
+    written.add(key);
+    // Keep the spelling the OS gave us on win32, where the two are one variable.
     out[fold ? name : canonical] = value;
   }
   out.TERM = term;
