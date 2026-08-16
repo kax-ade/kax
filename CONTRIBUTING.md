@@ -57,6 +57,17 @@ makes the result mean something. Full detail is in
 CI runs the same three commands on every pull request and on pushes to `main`,
 plus `cargo test` for the Tauri shell and the Playwright client suite.
 
+**Rebase before you merge.** A separate workflow,
+[`.github/workflows/base-freshness.yml`](./.github/workflows/base-freshness.yml),
+fails a PR whose branch does not contain the tip of its base. A green tick only
+covers the base as it stood when the run happened, and this repo has twice merged
+two independently green PRs into a broken `main` (#76/#78, #106/#107). The fix it
+asks for is `git rebase origin/main && git push --force-with-lease`; if a PR
+genuinely does not need it, the `ci:stale-base-ok` label says so on the record.
+Neither that job nor the other five are *required* checks — GitHub gates those
+behind a paid plan for private repos — so all of them are signals for whoever
+presses merge rather than locks.
+
 The desktop GUI renders in a Tauri webview, so you cannot eyeball it directly.
 To see a change, run `pnpm --filter @cadre/client screenshots` and open the PNGs
 in `packages/client/screenshots/`; to test it, `pnpm --filter @cadre/client
