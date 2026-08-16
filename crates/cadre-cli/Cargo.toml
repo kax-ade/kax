@@ -35,6 +35,13 @@ description = "CADRE's command-line interface: the `cadre` binary, containing th
 name = "cadre"
 path = "src/main.rs"
 
+[features]
+# A pass-through to `cadred/fake-adapter`, so a harness that needs a **release** `cadre` able to
+# honour `CADRE_FAKE_ADAPTER` writes `--features fake-adapter` rather than having to know which
+# crate the gate lives in. Off by default; a debug build needs neither. See
+# `cadred::adapters::FAKE_ADAPTER_PERMITTED` for why the gate is compile-time at all.
+fake-adapter = ["cadred/fake-adapter"]
+
 [dependencies]
 cadred = { path = "../cadred" }
 cadre-adapter = { path = "../cadre-adapter" }
