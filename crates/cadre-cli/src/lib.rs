@@ -16,6 +16,7 @@
 //! | this crate | `packages/cli/src/…` |
 //! |---|---|
 //! | [`approve`] | the `--approve-hook` dispatch `cadred`'s `main.rs` carried, made exact |
+//! | [`autostart`] | `daemon-control/autostart.ts` + `autostart-artifacts.ts` |
 //! | [`cli`] | `cli.ts`'s verb dispatch, daemon half |
 //! | [`up`] | `cli.ts`'s `runUp` |
 //! | [`control`] | `daemon-control/control.ts` |
@@ -32,10 +33,9 @@
 //!
 //! # What is not ported yet
 //!
-//! `ps`, `attach`, `spawn`, `run`, `login`, `pair`, `invite`, `workspaces`, `users`, `share` and
-//! `daemon enable|disable`. Named rather than stubbed. Until they land the TypeScript CLI still
-//! ships and still answers them, which is also what makes every verb here differentially
-//! checkable against its original.
+//! `ps`, `attach`, `spawn`, `run`, `login`, `pair`, `invite`, `workspaces`, `users` and `share`.
+//! Named rather than stubbed. Until they land the TypeScript CLI still ships and still answers
+//! them, which is also what makes every verb here differentially checkable against its original.
 
 // `deny` rather than `forbid`, for **one** call site: `control::without_inheritable_stdio` needs
 // `SetHandleInformation`, which `std` does not expose on stable, to stop a detached daemon
@@ -52,6 +52,7 @@
 #![allow(clippy::result_large_err)]
 
 pub mod approve;
+pub mod autostart;
 pub mod cli;
 pub mod control;
 pub mod error_file;
@@ -61,3 +62,4 @@ pub mod format;
 pub mod log_sink;
 pub mod probe;
 pub mod up;
+pub mod verbs;

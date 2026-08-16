@@ -118,6 +118,10 @@ pub enum DaemonVerb {
     Status(StatusArgs),
     /// Print the daemon's log.
     Logs(LogsArgs),
+    /// Register the daemon to start when you log in to this machine.
+    Enable(crate::autostart::EnableArgs),
+    /// Remove the OS-login registration. A daemon already running keeps running.
+    Disable(crate::autostart::DisableArgs),
 }
 
 #[derive(Debug, Args)]
@@ -207,6 +211,8 @@ impl Command {
                 DaemonVerb::Restart(args) => args.state_dir.as_ref(),
                 DaemonVerb::Status(args) => args.state_dir.as_ref(),
                 DaemonVerb::Logs(args) => args.state_dir.as_ref(),
+                DaemonVerb::Enable(args) => args.state_dir.as_ref(),
+                DaemonVerb::Disable(args) => args.state_dir.as_ref(),
             },
         }
     }
@@ -233,6 +239,8 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Restart(args) => run_restart(&args).await,
             DaemonVerb::Status(args) => run_status(&args).await,
             DaemonVerb::Logs(args) => run_logs(&args).await,
+            DaemonVerb::Enable(args) => crate::autostart::run_enable(&args).await,
+            DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
         Command::Stop(args) => run_stop(&args).await,
         Command::Restart(args) => run_restart(&args).await,
@@ -258,7 +266,35 @@ async fn run_status(args: &StatusArgs) -> u8 {
     if let Some(failure) = status.as_failure() {
         return report_failure(&failure, args.json);
     }
-    emit_status(&status, args.json);
+    // Whether the OS starts a daemon at logon is reported on every status, because it is a fact
+    // about the *machine* rather than about the running process — worth reporting even when nothing
+    // is listening, which is exactly the case a user enabled auto-start to fix. The TypeScript reads
+    // it one line earlier, before the `failed` check, and then discards it on that path; reading it
+    // here instead removes a shell-out nothing looks at and changes no output.
+    let autostart = crate::autostart::autostart_state(
+        &crate::autostart::RealHost::detect(),
+        &crate::autostart::AutostartOptions {
+            state_dir: args.state_dir.as_ref().map(|dir| dir.to_string_lossy().into_owned()),
+            port: args.port,
+            ..Default::default()
+        },
+    )
+    .await;
+    if args.json {
+        // `{ ...status, autostart }`, which is the shape `packages/client` parses.
+        let mut payload = serde_json::to_value(&status).unwrap_or_default();
+        if let Some(object) = payload.as_object_mut() {
+            object.insert("autostart".into(), serde_json::to_value(&autostart).unwrap_or_default());
+        }
+        println!("{}", pretty(&payload));
+    } else {
+        for line in format_daemon_status(&status) {
+            println!("{line}");
+        }
+        for line in crate::autostart::format_autostart_line(&autostart) {
+            println!("{line}");
+        }
+    }
     EXIT_OK
 }
 
