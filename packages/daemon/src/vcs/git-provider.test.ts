@@ -59,4 +59,51 @@ describe("GitProvider", () => {
     const res = await p.merge({ projectPath: repo, worktreePath: dest, ref: "feat/y", into: "main" });
     expect(res.ok).toBe(true);
   });
+
+  // Regression, issue #149 C13: `git status --porcelain=v1` without `-z` quotes any path git
+  // considers unusual — a space is enough — and octal-escapes non-ASCII. Reading the path with
+  // `line.slice(3)` then hands every consumer a name with the quotes still in it, and one that
+  // does not exist on disk for anything outside ASCII.
+  it("reports paths containing spaces and non-ASCII verbatim", async () => {
+    await writeFile(join(repo, "d e.txt"), "x\n");
+    await writeFile(join(repo, "naïve.txt"), "y\n");
+    const files = await p.fileStatuses(repo);
+    const paths = files.map((f) => f.path);
+    expect(paths).toContain("d e.txt");
+    expect(paths).toContain("naïve.txt");
+    expect(paths.some((path) => path.startsWith("\""))).toBe(false);
+  });
+
+  // Regression, issue #149 C13: in a rename the destination is what a viewer needs, and the
+  // quoted `a.txt -> "b c.txt"` form makes `split(" -> ")` a guess about a filename that may
+  // itself contain ` -> `. The `-z` form carries the two paths as separate NUL-terminated
+  // fields, so neither the count nor the destination is a parse of a human-readable line.
+  it("reports the destination of a rename whose path contains a space", async () => {
+    await git(repo, "mv", "a.txt", "b c.txt");
+    const files = await p.fileStatuses(repo);
+    expect(files).toEqual([{ path: "b c.txt", status: "renamed" }]);
+    expect((await p.status(repo)).changedFiles).toBe(1);
+  });
+
+  // Regression, issue #149 C15: conflict detection matched the word `CONFLICT` in git's own
+  // prose. `merge.verbosity=0` is an ordinary user setting that suppresses exactly that line
+  // while still failing the merge, and a translated git never prints the English word at all.
+  // Either way the branch is not taken, `git merge --abort` never runs, and the worktree is
+  // left mid-merge with an unmerged index.
+  it("detects a conflict, and aborts, when git does not print the word CONFLICT", async () => {
+    await git(repo, "config", "merge.verbosity", "0");
+    await git(repo, "checkout", "-q", "-b", "feat/c");
+    await writeFile(join(repo, "c.txt"), "feat\n");
+    await git(repo, "add", "."); await git(repo, "commit", "-m", "feat c");
+    await git(repo, "checkout", "-q", "main");
+    await writeFile(join(repo, "c.txt"), "main\n");
+    await git(repo, "add", "."); await git(repo, "commit", "-m", "main c");
+
+    const res = await p.merge({ projectPath: repo, worktreePath: repo, ref: "feat/c", into: "main" });
+    expect(res.ok).toBe(false);
+    expect(res.conflict).toBe(true);
+    // Aborted: nothing is left half-merged for the next command to trip over.
+    const { stdout } = await exec("git", ["ls-files", "-u"], { cwd: repo });
+    expect(stdout.trim()).toBe("");
+  });
 });

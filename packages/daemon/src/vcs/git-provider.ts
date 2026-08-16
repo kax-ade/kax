@@ -69,34 +69,34 @@ export class GitProvider implements VcsProvider {
   }
 
   async status(worktreePath: string, base?: string, _config?: unknown): Promise<WorktreeStatus> {
-    const result = await runGit(worktreePath, ["status", "--porcelain=v1"]);
-    assertGitOk(result, "git status");
-    const lines = statusLines(result.stdout);
+    const entries = await this.statusEntries(worktreePath);
     const status: WorktreeStatus = {
-      state: statusState(lines),
-      changedFiles: lines.length,
+      state: statusState(entries),
+      changedFiles: entries.length,
     };
     const divergence = await divergenceCounts(worktreePath, base);
     return divergence ? { ...status, ...divergence } : status;
   }
 
   async fileStatuses(worktreePath: string, _config?: unknown): Promise<FileStatusEntry[]> {
-    const result = await runGit(worktreePath, ["status", "--porcelain=v1"]);
-    assertGitOk(result, "git status");
-    return statusLines(result.stdout).map((line) => ({
-      path: statusPath(line),
-      status: fileEntryStatus(line),
+    return (await this.statusEntries(worktreePath)).map((entry) => ({
+      path: entry.path,
+      status: fileEntryStatus(entry.code),
     }));
   }
 
   async merge(p: MergeParams): Promise<MergeResult> {
-    const intoPath = await this.worktreePathForRef(p.projectPath, p.into);
-    const result = await runGit(intoPath ?? p.projectPath, ["merge", p.ref]);
+    const intoPath = await this.worktreePathForRef(p.projectPath, p.into) ?? p.projectPath;
+    const result = await runGit(intoPath, ["merge", p.ref]);
     if (result.code === 0) return { ok: true };
 
     const message = gitMessage(result);
-    if (message.includes("CONFLICT")) {
-      await runGit(intoPath ?? p.projectPath, ["merge", "--abort"]);
+    // Asked of the index, not of git's prose. Matching the English word `CONFLICT` in the output
+    // made this branch depend on the user's locale *and* on `merge.verbosity`, which suppresses
+    // exactly that line at level 0 — and when the branch is missed the merge is never aborted, so
+    // the worktree is left with an unmerged index for the next command to trip over.
+    if (await hasUnmergedPaths(intoPath)) {
+      await runGit(intoPath, ["merge", "--abort"]);
       return { ok: false, conflict: true, message };
     }
     return { ok: false, message };
@@ -112,6 +112,45 @@ export class GitProvider implements VcsProvider {
     const worktrees = await this.listWorktrees(projectPath);
     return worktrees.find((worktree) => worktree.ref === ref)?.path ?? null;
   }
+
+  private async statusEntries(worktreePath: string): Promise<StatusEntry[]> {
+    const result = await runGit(worktreePath, ["status", "--porcelain=v1", "-z"]);
+    assertGitOk(result, "git status");
+    return parseStatusZ(result.stdout);
+  }
+}
+
+interface StatusEntry {
+  /** The two-character `XY` status field. */
+  code: string;
+  /** The path exactly as it is on disk. */
+  path: string;
+}
+
+/**
+ * Parse `git status --porcelain=v1 -z`.
+ *
+ * `-z` is not an optimisation, it is the only form that carries a filename. Without it git quotes
+ * any path it considers unusual — a space is enough — and octal-escapes every non-ASCII byte, so
+ * `line.slice(3)` returned `"b c.txt"` with the quotes still in it and `naïve.txt` as
+ * `na\303\257ve.txt`: names that match nothing on disk. `core.quotePath=false` fixes only the
+ * second of those.
+ *
+ * The `-z` form also drops the ` -> ` in a rename and reverses the two paths, so the destination is
+ * the record's own field and the source is a separate NUL-terminated field after it — which is why
+ * that field has to be stepped over rather than counted as another changed file.
+ */
+function parseStatusZ(output: string): StatusEntry[] {
+  const fields = output.split("\0");
+  const entries: StatusEntry[] = [];
+  for (let i = 0; i < fields.length; i += 1) {
+    const field = fields[i];
+    if (field === undefined || field.length === 0) continue; // the trailing terminator
+    const code = field.slice(0, 2);
+    entries.push({ code, path: field.slice(3) });
+    if (code.includes("R") || code.includes("C")) i += 1; // the source path, not a record
+  }
+  return entries;
 }
 
 function parseWorktreeList(output: string): ProviderWorktree[] {
@@ -142,23 +181,12 @@ function shortBranchName(ref: string): string {
   return ref.startsWith("refs/heads/") ? ref.slice("refs/heads/".length) : ref;
 }
 
-function statusLines(output: string): string[] {
-  return output.split(/\r?\n/).filter((line) => line.length > 0);
+function statusState(entries: StatusEntry[]): WorktreeStatus["state"] {
+  if (entries.some((entry) => ["UU", "AA", "DD"].includes(entry.code))) return "conflict";
+  return entries.length > 0 ? "dirty" : "clean";
 }
 
-function statusState(lines: string[]): WorktreeStatus["state"] {
-  if (lines.some((line) => ["UU", "AA", "DD"].includes(line.slice(0, 2)))) return "conflict";
-  return lines.length > 0 ? "dirty" : "clean";
-}
-
-function statusPath(line: string): string {
-  const path = line.slice(3);
-  const renamedPath = path.split(" -> ").at(-1);
-  return renamedPath ?? path;
-}
-
-function fileEntryStatus(line: string): FileEntryStatus {
-  const code = line.slice(0, 2);
+function fileEntryStatus(code: string): FileEntryStatus {
   if (code === "??") return "untracked";
   if (["UU", "AA", "DD"].includes(code) || code.includes("U")) return "conflicted";
   if (code.includes("R")) return "renamed";
@@ -179,6 +207,17 @@ async function divergenceCounts(worktreePath: string, base?: string): Promise<Pi
   const behind = Number.parseInt(behindRaw ?? "", 10);
   const ahead = Number.parseInt(aheadRaw ?? "", 10);
   return Number.isInteger(behind) && Number.isInteger(ahead) ? { ahead, behind } : null;
+}
+
+/**
+ * Does the index hold unmerged entries — the definition of "this worktree is mid-conflict".
+ *
+ * Structural where the old check was linguistic, so it holds under a translated git and under a
+ * `merge.verbosity` that prints no per-file lines at all.
+ */
+async function hasUnmergedPaths(worktreePath: string): Promise<boolean> {
+  const result = await runGit(worktreePath, ["ls-files", "--unmerged"]);
+  return result.code === 0 && result.stdout.trim().length > 0;
 }
 
 function assertGitOk(result: RunResult, command: string): void {
