@@ -83,6 +83,35 @@ export function canOfferStop(status: DaemonStatus | null): boolean {
 }
 
 /**
+ * Restore the stop rights the app earned but the engine cannot remember (D3/7.5).
+ *
+ * `canStop` answers "did *this session* start the daemon", and the engine decides it from a
+ * `startedHere` set held in module state. Every engine call the app makes is a **new one-shot
+ * process**, so that set is empty in all of them but the one that did the starting: `daemon start`
+ * returns `canStop: true`, and the 10 s poll that follows returns `false` for the very same daemon.
+ * Left alone, Stop and Restart appear when the user starts a daemon and vanish one poll later —
+ * while `cadre daemon stop` would have worked throughout, being deliberately unrestricted (7.5).
+ *
+ * The app session is the thing with the right lifetime, so it keeps the nonces it started and
+ * re-asserts them here. This grants nothing new: it re-states an authorisation the engine already
+ * issued, for the same daemon boot, and only ever *adds* rights the engine granted once.
+ *
+ * `startedBy` is checked against an allowlist rather than excluding `foreground`. A daemon under an
+ * OS supervisor reports a value this union does not name, and an unknown origin must not inherit
+ * stop rights merely because the app once saw the nonce.
+ */
+export function adoptStopRights(
+  status: DaemonStatus,
+  startedHere: ReadonlySet<string>,
+): DaemonStatus {
+  if (status.state !== "running" || status.canStop === true) return status;
+  const { nonce, startedBy } = status.info ?? {};
+  if (nonce === undefined || !startedHere.has(nonce)) return status;
+  if (startedBy !== "app" && startedBy !== "cli") return status;
+  return { ...status, canStop: true };
+}
+
+/**
  * 7.5: where to stop a daemon the app may not stop. `null` when this session owns it, so the
  * running-and-ours case stays quiet.
  */

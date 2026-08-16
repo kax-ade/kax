@@ -3,6 +3,7 @@ import { PROTOCOL_VERSION } from "@cadre/protocol";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 import {
   DAEMON_POLL_INTERVAL_MS,
+  adoptStopRights,
   canOfferStart,
   canOfferStop,
   daemonOriginNote,
@@ -163,6 +164,51 @@ describe("daemon status helpers", () => {
       expect(canOfferStop({ state: "running", url: URL })).toBe(false);
       expect(canOfferStop({ state: "stopped", url: URL, canStart: true })).toBe(false);
       expect(canOfferStop(null)).toBe(false);
+    });
+  });
+
+  describe("stop rights the engine forgets between processes", () => {
+    const OURS = "49eb288d80e6422d90b7e47b6e6402dc";
+
+    /**
+     * The measured behaviour this exists for: `daemon start` answers `canStop: true`, and a status
+     * poll moments later answers `false` for the very same daemon, because the engine's
+     * `startedHere` set lives in a one-shot process. Without re-assertion the Stop and Restart
+     * buttons appear on start and vanish at the next poll.
+     */
+    it("restores Stop for a daemon this session started but the poll reports as not ours", () => {
+      const polled = running({ startedBy: "cli", nonce: OURS }, false);
+      expect(canOfferStop(polled)).toBe(false);
+      expect(canOfferStop(adoptStopRights(polled, new Set([OURS])))).toBe(true);
+    });
+
+    it("leaves a daemon this session never started alone", () => {
+      const theirs = running({ startedBy: "cli", nonce: "somebody-else" }, false);
+      expect(adoptStopRights(theirs, new Set([OURS]))).toBe(theirs);
+      // And an empty set is the state of a session that has started nothing.
+      expect(adoptStopRights(running({ nonce: OURS }, false), new Set())).toHaveProperty(
+        "canStop",
+        false,
+      );
+    });
+
+    /**
+     * A supervised daemon reports an origin this union does not name (`login`). Matching the nonce
+     * must not be enough: an OS supervisor puts that daemon straight back, so offering Stop would
+     * promise something that does not hold.
+     */
+    it("never grants rights over a foreground or supervised daemon", () => {
+      for (const startedBy of ["foreground", "login"] as const) {
+        const supervised = running({ startedBy, nonce: OURS } as never, false);
+        expect(adoptStopRights(supervised, new Set([OURS])), startedBy).toBe(supervised);
+      }
+    });
+
+    it("does not invent rights for a daemon that is not running, or one with no nonce", () => {
+      const stopped: DaemonStatus = { state: "stopped", url: URL, canStart: true };
+      expect(adoptStopRights(stopped, new Set([OURS]))).toBe(stopped);
+      const anonymous = running({ startedBy: "cli" }, false);
+      expect(adoptStopRights(anonymous, new Set([OURS]))).toBe(anonymous);
     });
   });
 

@@ -24,7 +24,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
-import { DAEMON_POLL_INTERVAL_MS, canOfferStop, daemonPortFromUrl, daemonStatusFromError } from "./status.js";
+import {
+  DAEMON_POLL_INTERVAL_MS,
+  adoptStopRights,
+  canOfferStop,
+  daemonPortFromUrl,
+  daemonStatusFromError,
+} from "./status.js";
 
 export type DaemonBusy = "start" | "stop" | "restart" | null;
 
@@ -97,6 +103,13 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const busyRef = useRef<DaemonBusy>(null);
   const probing = useRef(false);
   const statusRef = useRef<DaemonStatus | null>(null);
+  /**
+   * Nonces of daemons *this app session* started, and the engine's `startedHere` set is why it is
+   * needed: that set lives in a one-shot process and dies with it (see `adoptStopRights`). Held in
+   * a ref rather than state — it feeds the next status rather than rendering, and a re-render on
+   * every start would be one nobody watches.
+   */
+  const startedHere = useRef<Set<string>>(new Set());
   const pathsRef = useRef<DaemonPaths | null>(null);
   const onRunningRef = useRef(onRunning);
   onRunningRef.current = onRunning;
@@ -107,10 +120,13 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   }, []);
 
   const applyStatus = useCallback((next: DaemonStatus) => {
-    statusRef.current = next;
-    setStatus(next);
+    // Every status passes through here — poll, action result and error alike — so the re-assertion
+    // sits here rather than at the poll, and no path can forget it.
+    const adopted = adoptStopRights(next, startedHere.current);
+    statusRef.current = adopted;
+    setStatus(adopted);
     // A fresh state invalidates a tail loaded for the previous one.
-    if (next.state !== "failed") setLogLines(null);
+    if (adopted.state !== "failed") setLogLines(null);
   }, []);
 
   const probe = useCallback(async (daemonRef: LocalDaemon): Promise<void> => {
@@ -170,6 +186,12 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     try {
       const next = await action(daemon);
       if (!alive.current) return;
+      // Recorded only when the engine itself granted the right, in the process that earned it. A
+      // start that merely *found* a daemon already running comes back `canStop: false`, and must
+      // not hand this session authority over somebody else's `cadre up`.
+      if (next.canStop === true && next.info?.nonce !== undefined) {
+        startedHere.current.add(next.info.nonce);
+      }
       applyStatus(next);
       // Only a start *we* performed reconnects; a poll that finds a daemon does not (7.8).
       if (next.state === "running" && (kind === "start" || kind === "restart")) onRunningRef.current?.();

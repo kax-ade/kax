@@ -28,6 +28,12 @@ export interface DaemonStatus {
     stateDir: string;
     logFile: string;
     startedBy: "app" | "cli" | "foreground";
+    /**
+     * Identifies one daemon *boot*, and survives a restart on the same port and pid. The engine
+     * emits it on every probe; the app keeps the ones it started so stop rights outlive the
+     * one-shot engine process that earned them (see `adoptStopRights`).
+     */
+    nonce?: string;
     cadreVersion: string;
     protocolVersion: string;
     nodeVersion: string;
