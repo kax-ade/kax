@@ -197,3 +197,70 @@ func (h *accountHarness) machineTokenFor(t *testing.T, machineID string) string 
 	}
 	return token
 }
+
+// The deny route, and the reason it exists: issue #96.
+//
+// `denied` was wired through the store, the protocol (`DeviceAuthPollDenied`), the poll response
+// and the desktop client, and no route could ever set it. A user shown "is this you?" could
+// approve or walk away; saying *no* left the request pending until it expired, which is the one
+// answer a device-authorization prompt most needs to give.
+//
+// Asserted end to end rather than at the store, because the store half already worked -- the whole
+// defect was the missing hop between the button and it.
+func TestDeviceDenyRefusesTheRequestAndThePollSaysSo(t *testing.T) {
+	h := deviceAuthHarness(t, "device_deny")
+	dbtest.SeedUser(t, h.dsn, "u_denier", "Denier", "denier@example.test")
+
+	started := decodeJSON[deviceStartResponse](t,
+		h.post(t, "/auth/device/start", "", map[string]string{
+			"deviceKind": "cli", "devicePublicKey": "cli-device-key",
+		}))
+
+	denied := h.post(t, "/auth/device/deny", h.userToken(t, "u_denier"),
+		map[string]string{"userCode": started.UserCode})
+	if denied.Code != http.StatusOK {
+		t.Fatalf("the denial answered %d: %s", denied.Code, denied.Body.String())
+	}
+
+	polled := h.post(t, "/auth/device/poll", "", map[string]string{"deviceCode": started.DeviceCode})
+	if polled.Code != http.StatusOK {
+		t.Fatalf("the poll answered %d: %s", polled.Code, polled.Body.String())
+	}
+	body := decodeJSON[pollBody](t, polled)
+	if body.Status != "denied" {
+		t.Fatalf("the poll reports %q, want denied: %s", body.Status, polled.Body.String())
+	}
+
+	// A denial is final: the same code cannot then be approved, and a second denial does not
+	// re-decide it. Both refusals go through the `status = pending` predicate in the UPDATE.
+	if again := h.post(t, "/auth/device/approve", h.userToken(t, "u_denier"),
+		map[string]string{"userCode": started.UserCode}); again.Code != http.StatusBadRequest {
+		t.Fatalf("approving a denied code answered %d, want 400: %s", again.Code, again.Body.String())
+	}
+	if again := h.post(t, "/auth/device/deny", h.userToken(t, "u_denier"),
+		map[string]string{"userCode": started.UserCode}); again.Code != http.StatusBadRequest {
+		t.Fatalf("denying twice answered %d, want 400: %s", again.Code, again.Body.String())
+	}
+}
+
+// The wrong-kind column for deny, matching its twin above: deciding a device request is an account
+// action, so an anonymous caller and a machine token are both 401 and indistinguishable.
+func TestDeviceDenyRefusesTheWrongPrincipalKind(t *testing.T) {
+	h := deviceAuthHarness(t, "device_deny_kind")
+	started := decodeJSON[deviceStartResponse](t,
+		h.post(t, "/auth/device/start", "", map[string]string{"deviceKind": "cli"}))
+	body := map[string]string{"userCode": started.UserCode}
+
+	anonymous := h.post(t, "/auth/device/deny", "", body)
+	machine := h.post(t, "/auth/device/deny", h.machineTokenFor(t, "m-1"), body)
+	for name, recorder := range map[string]*httptest.ResponseRecorder{
+		"an anonymous denial": anonymous, "a machine token": machine,
+	} {
+		if recorder.Code != http.StatusUnauthorized {
+			t.Fatalf("%s answered %d, want 401: %s", name, recorder.Code, recorder.Body.String())
+		}
+	}
+	if anonymous.Body.String() != machine.Body.String() {
+		t.Fatalf("the two refusals differ: %s vs %s", anonymous.Body.String(), machine.Body.String())
+	}
+}
