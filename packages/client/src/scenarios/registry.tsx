@@ -2314,7 +2314,7 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
   };
   return {
     async paths() {
-      return { engineEntry: "C:/Program Files/CADRE/engine/cadre.js", stateDir: DAEMON_STATE_DIR, isDev: false };
+      return { nativeCli: "C:/Program Files/CADRE/cadre.exe", stateDir: DAEMON_STATE_DIR, isDev: false };
     },
     status: () => answer("status"),
     start: () => answer("start"),

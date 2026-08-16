@@ -35,7 +35,7 @@ function controls(overrides: Partial<LocalDaemonControls> = {}): LocalDaemonCont
   return {
     available: true,
     status: null,
-    paths: { engineEntry: "C:/app/engine/cadre.js", stateDir: "C:/Users/dev/.cadre", isDev: false },
+    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false },
     busy: null,
     actionError: null,
     logLines: null,

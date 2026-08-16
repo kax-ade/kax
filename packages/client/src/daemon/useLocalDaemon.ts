@@ -35,7 +35,8 @@ import {
 export type DaemonBusy = "start" | "stop" | "restart" | null;
 
 export interface DaemonPaths {
-  engineEntry: string | null;
+  /** The `cadre` binary the host runs. `null` means it found none, and every call will fail. */
+  nativeCli: string | null;
   stateDir: string;
   isDev: boolean;
 }

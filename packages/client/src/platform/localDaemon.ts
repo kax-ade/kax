@@ -52,8 +52,8 @@ export interface DaemonStatus {
 }
 
 export interface LocalDaemon {
-  /** Where the engine was found, and the state dir both app and CLI agree on. */
-  paths(): Promise<{ engineEntry: string | null; stateDir: string; isDev: boolean }>;
+  /** Where the `cadre` binary was found, and the state dir both app and CLI agree on. */
+  paths(): Promise<{ nativeCli: string | null; stateDir: string; isDev: boolean }>;
   status(port?: number): Promise<DaemonStatus>;
   start(port?: number): Promise<DaemonStatus>;
   stop(port?: number): Promise<DaemonStatus>;

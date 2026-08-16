@@ -41,7 +41,7 @@ function deferred<T>(): Deferred<T> {
 
 function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
   return {
-    paths: vi.fn(async () => ({ engineEntry: "C:/app/engine/cadre.js", stateDir: "C:/Users/dev/.cadre", isDev: false })),
+    paths: vi.fn(async () => ({ nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false })),
     status: vi.fn(async () => STOPPED),
     start: vi.fn(async () => runningStatus()),
     stop: vi.fn(async () => STOPPED),

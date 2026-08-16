@@ -69,7 +69,7 @@ const DAEMON_URL = "ws://127.0.0.1:7878";
 function stoppedDaemon(): LocalDaemon {
   const stopped: DaemonStatus = { state: "stopped", url: DAEMON_URL, canStart: true };
   return {
-    paths: async () => ({ engineEntry: "C:/app/engine/cadre.js", stateDir: "C:/Users/dev/.cadre", isDev: false }),
+    paths: async () => ({ nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false }),
     status: async () => stopped,
     start: async () => stopped,
     stop: async () => stopped,
