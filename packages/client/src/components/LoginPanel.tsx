@@ -392,7 +392,7 @@ export function LoginPanel({
 
   return (
     <section aria-label="relay login" className="mx-auto flex h-full max-w-xl flex-col justify-center px-6 py-10">
-      <div className="rounded-md border border-border bg-card p-6 shadow-lg">
+      <div className="rounded-md bg-card p-6 shadow-lg">
         <div>
           <h1 className="font-display text-2xl font-semibold tracking-tight">Sign in to CADRE</h1>
           <p className="mt-2 text-sm text-muted-foreground">Connect this desktop to a relay account.</p>
@@ -483,14 +483,14 @@ export function LoginPanel({
             <p className="text-sm text-ok">logged in as {loggedInUserId}</p>
 
             {recoveryMode === "new-code" && recoveryCode ? (
-              <div className="grid gap-3 rounded-md border border-border bg-background p-4" role="status" aria-live="polite">
+              <div className="grid gap-3 rounded-md bg-background p-4" role="status" aria-live="polite">
                 <div>
                   <h2 className="text-sm font-semibold">Save this recovery code</h2>
                   <p className="mt-1 text-sm text-muted-foreground">
                     Save this recovery code. It&apos;s the only way to recover your sessions if you lose all devices.
                   </p>
                 </div>
-                <p className="select-all rounded-md border border-border bg-card px-3 py-2 font-mono text-lg font-semibold tracking-widest">
+                <p className="select-all rounded-md bg-card px-3 py-2 font-mono text-lg font-semibold tracking-widest">
                   {recoveryCode}
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -507,7 +507,7 @@ export function LoginPanel({
             ) : null}
 
             {recoveryMode === "recover" ? (
-              <div className="grid gap-3 rounded-md border border-border bg-background p-4">
+              <div className="grid gap-3 rounded-md bg-background p-4">
                 <div>
                   <h2 className="text-sm font-semibold">Recover this device</h2>
                   <p className="mt-1 text-sm text-muted-foreground">

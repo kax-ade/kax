@@ -49,3 +49,9 @@ spike/p2p/package-lock.json
 # Transient output of `cargo run -p cadre-crypto --bin emit-vectors`, consumed by
 # `crates/cadre-crypto/vectors/verify-rust-vectors.mjs` and regenerated on demand.
 crates/rust-vectors.json
+
+# Scratch output of the Playwright MCP server: a page snapshot and console log per
+# navigation, written into whatever directory the agent driving it happened to be in.
+# Two of these were committed by accident; they are a transcript of one debugging session
+# and nothing reads them.
+.playwright-mcp/

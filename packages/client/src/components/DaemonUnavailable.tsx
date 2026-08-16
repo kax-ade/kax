@@ -43,7 +43,7 @@ export function DaemonUnavailable({
       aria-label="daemon unavailable"
       className="mx-auto flex h-full max-w-xl flex-col justify-center px-6 py-10"
     >
-      <div className="rounded-md border border-border bg-card p-6 shadow-lg">
+      <div className="rounded-md bg-card p-6 shadow-lg">
         <h1 className="font-display text-xl font-semibold tracking-tight">
           {noDaemon ? "No daemon reachable" : "Couldn't connect to the daemon"}
         </h1>
@@ -57,14 +57,14 @@ export function DaemonUnavailable({
           <p className="mt-2 text-sm text-muted-foreground">Tried to connect to:</p>
         )}
 
-        <p className="mt-2 select-all rounded-md border border-border bg-background px-3 py-2 font-mono text-sm">
+        <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">
           {url}
         </p>
 
         {noDaemon ? (
           <div className="mt-4">
             <p className="text-sm text-muted-foreground">Start one in a terminal:</p>
-            <p className="mt-2 select-all rounded-md border border-border bg-background px-3 py-2 font-mono text-sm">
+            <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">
               cadre up
             </p>
           </div>

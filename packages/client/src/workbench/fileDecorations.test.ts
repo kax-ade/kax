@@ -90,7 +90,7 @@ describe("worktreeFileDecorations", () => {
   });
 
   it("keeps the first answer when two projects claim the same worktree", () => {
-    // Same rule as `explorerRoots` and `worktreeRootEntries`: two projects registered at one
+    // Same rule as `explorerRoots`: two projects registered at one
     // directory enumerate the same worktrees, and a decoration is not a thing to resolve by
     // iteration order.
     const entries = worktreeFileDecorations({

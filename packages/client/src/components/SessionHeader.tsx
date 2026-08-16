@@ -4,6 +4,16 @@ import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { FOCUS_RING } from "./ui/focus.js";
 
+/**
+ * The header's worktree actions. They used to be outlined, and this row is otherwise nothing but
+ * 10px muted metadata - the ref, the vendor - so dropping the outline and leaving them bare would
+ * have made three controls look like two more labels. They take a resting fill instead, the same
+ * one `ui/button.tsx`'s outline variant now takes, and the foreground colour that separates a thing
+ * you can press from a thing that merely says something.
+ */
+const HEADER_ACTION =
+  "rounded bg-accent px-2 py-0.5 text-[10px] text-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)]";
+
 export function SessionHeader({ session }: { session: SessionSummary }) {
   const controller = useController();
   const project = useSessionState((s) => (session.projectId ? s.projects.get(session.projectId) : undefined));
@@ -26,7 +36,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
   const isVcs = !!project && project.vcs.capabilities.isolation !== "none" && !!worktree;
 
   return (
-    <div className="flex items-center gap-2 border-b border-border px-3 py-1">
+    <div className="flex items-center gap-2 px-3 py-1">
       <input
         aria-label="session name"
         className={`min-w-0 flex-1 bg-transparent text-sm font-medium focus:underline ${FOCUS_RING}`}
@@ -45,7 +55,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       <span className="shrink-0 text-[10px] text-muted-foreground">{session.vendor}</span>
       {isVcs && worktree && project.vcs.capabilities.merge ? (
         <button
-          className="rounded border border-border px-2 py-0.5 text-[10px] hover:bg-accent"
+          className={HEADER_ACTION}
           onClick={() => controller.mergeWorktree(worktree.worktreeId)}
         >
           Merge
@@ -53,7 +63,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       ) : null}
       {isVcs && worktree && !worktree.isPrimary ? (
         <button
-          className="rounded border border-border px-2 py-0.5 text-[10px] hover:bg-accent"
+          className={HEADER_ACTION}
           onClick={() => controller.removeWorktree(worktree.worktreeId)}
         >
           Discard
@@ -61,7 +71,7 @@ export function SessionHeader({ session }: { session: SessionSummary }) {
       ) : null}
       {isVcs && worktree ? (
         <button
-          className="rounded border border-border px-2 py-0.5 text-[10px] hover:bg-accent"
+          className={HEADER_ACTION}
           onClick={() => controller.openReview(worktree.worktreeId)}
         >
           Open Review

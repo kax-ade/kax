@@ -59,15 +59,52 @@ const COLOR_MAP: ReadonlyArray<readonly [string, string]> = [
   ["--popover", "dropdown.background"],
   ["--popover-foreground", "menu.foreground"],
   ["--popover-foreground", "quickInput.foreground"],
-  ["--border", "editorWidget.border"],
-  ["--border", "sideBar.border"],
-  ["--border", "sideBarSectionHeader.border"],
-  ["--border", "editorGroupHeader.tabsBorder"],
-  ["--border", "editorGroup.border"],
-  ["--border", "tab.border"],
-  ["--border", "menu.border"],
-  ["--border", "widget.border"],
-  ["--border", "panel.border"],
+  /*
+    **No `--border` id below draws a line any more, and the two ways of getting there are not
+    interchangeable.** The shell stopped separating by rules - panels are `bg-card` against
+    `bg-background`, fields are filled, dividers are gone - and chrome that still drew `--border`
+    (#8f8f94 in the light palettes) left the embedded editor ruled while everything around it was
+    not. So each id is either *dropped*, when `registerColor`'s own default is `null` and dropping
+    therefore paints nothing, or *pointed at the fill behind it*, when the default is a real colour
+    and dropping would only trade CADRE's hairline for VS Code's. Which case an id is in was read
+    off the registry, not guessed:
+
+    - `sideBarSectionHeader.border` -> `contrastBorder`, `editorGroupHeader.tabsBorder` -> `null`,
+      `menu.border` -> `null`, `widget.border` -> `null`: all null outside high contrast, where a
+      border is the point. Dropped.
+    - `tab.border` -> `#252526` / `#F3F3F3`, `editorGroup.border` -> `#444444` / `#E7E7E7`,
+      `editorWidget.border` -> a 20% wash of the widget foreground: opaque or near enough, and
+      fixed rather than themed. Mapped to the surface each one sits on so it composites away.
+
+    `--primary -> tab.activeBorderTop` stays: it is a selected-state marker, not a divider, and
+    marking state by colour is the treatment the rest of the sweep moved *towards*.
+  */
+  // The floating chrome - find/replace, the peek view - carries its edge the way `ui/dialog.tsx`
+  // and `ui/popover.tsx` now do: `widget.shadow` alone. Same value as `editorWidget.background`.
+  ["--popover", "editorWidget.border"],
+  // The seam between editor groups, which `styles.css` already repaints as the 6px gap between the
+  // two buddy columns. Naming `--background` here makes the theme agree with the stylesheet
+  // instead of being overridden by it.
+  ["--background", "editorGroup.border"],
+  // The rule between tabs, on a tab strip that is `--card`. VS Code writes it as a `border-right`
+  // on every tab, so the active tab - which is `--background` - paints a `--card` line inside its
+  // own right edge; that edge is against the strip or the next inactive tab, both `--card`, so it
+  // composites away there too. Measured on `workbench-mode-tabs`: white to strip in one step.
+  ["--card", "tab.border"],
+  // `sideBar.border` is deliberately absent, and absent rather than overridden in CSS because VS
+  // Code writes it **inline** (`border-right: 1px solid ...` on `.part.sidebar`) whenever the id
+  // resolves, so a stylesheet could only win it back with `!important`. Undefined, it paints no
+  // edge at all - which is what the shell wants: `AppShell` gives the sidebar a `bg-card` panel
+  // with a radius and a 6px gap, and this border landed *inside* that rounded corner as a
+  // hairline. One other part reads this id - `auxiliaryBarPart.js:99,157` takes it for the
+  // secondary side bar's edge - but CADRE never mounts that part, so today it costs no other
+  // surface. Restoring the id if the auxiliary bar is ever contributed would put the sidebar
+  // hairline straight back, so give it its own token instead.
+  //
+  // `sideBarSectionHeader.border`, `editorGroupHeader.tabsBorder`, `menu.border`, `widget.border`
+  // and `panel.border` are absent for the reasons in the block above - the first four default to
+  // nothing outside high contrast, and the panel part is not mounted at all, which is the same
+  // rule that keeps the status bar and activity bar out of this map.
 ];
 
 /**

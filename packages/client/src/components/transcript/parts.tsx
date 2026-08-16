@@ -34,13 +34,18 @@ import {
  * The look is a chat: speech in bubbles, machinery underneath it, everything else a quiet aside.
  *
  * - **Speech is a bubble.** Human turns fill with `primary` on the right when they are the
- *   reader's own, and sit on the left outlined in `primary` under a name when they belong to
- *   another person in the session. The agent gets a third, filled-`muted` bubble on the left. The
- *   three have to be told apart at a glance in *both* themes, which is why the difference is
- *   filled-accent vs. outlined-accent vs. plain surface rather than three shades of one colour -
- *   the runtime themes collapse `--muted`, `--accent`, `--card` and `--secondary` onto a single
- *   `surface` value (`theme/resolve.ts`), so only `background`, `surface`, `border` and `primary`
- *   are actually distinct colours to build with.
+ *   reader's own, sit on the left in a 25% `primary` tint under a name when they belong to another
+ *   person in the session, and the agent gets a neutral `accent` wash on the left. Three fills,
+ *   no outlines: humans are the brand colour at two strengths, the agent is not a human colour at
+ *   all, and the reader's own turn is the only solid one.
+ *
+ *   Both of the quiet two are **translucent**, and that is the constraint that picks them. A
+ *   transcript is rendered onto `--card` in the buddy layout and onto `--background` in the
+ *   workbench one, so no opaque token is one step in from both: `bg-muted` *is* `--card`
+ *   (`theme/resolve.ts` collapses `--muted`, `--accent`, `--card` and `--secondary` onto one
+ *   `surface` value) and `bg-background` *is* the other. The outlines used to cover that - the
+ *   fills were already invisible on one of the two surfaces and the ring was doing the work. With
+ *   the rings gone the fills have to composite instead.
  * - **Tool calls and results are not speech.** They stay on the agent's side, directly under its
  *   bubble, monospace and collapsible - output to be read, not something anyone said.
  * - **`data-*` parts are asides.** Status, errors, permission notices and the rest are centred,
@@ -52,13 +57,17 @@ import {
  * tool calls and status - so a bubble drawn once around the whole message would have to swallow
  * all three.
  *
- * Colour note, superseded: an opacity modifier on these tokens used to emit *no rule at all* -
- * they are bare `var(--x)` and Tailwind 3 could not inject an alpha into a var - so every colour
- * here is a solid token, and `bg-muted/30` would have been silently invisible. That is fixed
- * (`tailwind.config.js` emits `color-mix()` for the modifier now), so a wash is available here if
- * one is ever wanted. The solid tokens stay because of the *other* constraint above: the runtime
- * themes collapse four of them onto one surface value, and a 30% wash of the surface over the
- * background is a distinction that survives a theme switch far less reliably than a solid one.
+ * Colour note: an opacity modifier on these tokens used to emit *no rule at all* - they are bare
+ * `var(--x)` and Tailwind 3 could not inject an alpha into a var - so `bg-primary/25` would once
+ * have been silently invisible here. `tailwind.config.js` emits `color-mix()` for the modifier
+ * now, which is what makes the two washes above expressible; a wash *of the surface token* is
+ * still the wrong tool, because 25% of a colour that already equals the pane is nothing.
+ *
+ * The strength is measured, not chosen: at 15% the other human and the agent separated by 11-18
+ * of 255 in their widest channel and 1.02-1.05 in contrast across the six built-in theme/mode
+ * pairs - a difference carried almost entirely by hue, and thinnest in Warm Refined where both
+ * washes are warm. 25% doubles it to 21-41 and 1.08-1.20 while still reading as a tint rather than
+ * a fill. `e2e/scenarios.spec.ts` holds the composited pair apart, not just the declarations.
  */
 
 /** `fromThreadMessageLike` strips the `data-` prefix; `by_name` matches the remainder. */
@@ -107,7 +116,7 @@ const MEASURE = "max-w-[min(36.75rem,80%)]";
  */
 const INDENTED_MEASURE = "max-w-[calc(min(36.75rem,80%)-0.5rem)]";
 
-const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg border px-3 py-2 text-sm leading-relaxed`;
+const BUBBLE = `${MEASURE} whitespace-pre-wrap break-words rounded-lg px-3 py-2 text-sm leading-relaxed`;
 
 function isEmptyValue(value: unknown): boolean {
   if (value == null) return true;
@@ -142,7 +151,7 @@ function Disclosure({ summary, body, open }: { summary: string; body: string; op
   return (
     <details open={open} className="min-w-0">
       <summary className="cursor-pointer break-words">{summary}</summary>
-      <pre className="mt-1 whitespace-pre-wrap break-words rounded border border-border bg-muted p-2 text-left font-mono text-xs leading-relaxed text-foreground">
+      <pre className="mt-1 whitespace-pre-wrap break-words rounded bg-muted p-2 text-left font-mono text-xs leading-relaxed text-foreground">
         {body}
       </pre>
     </details>
@@ -161,7 +170,7 @@ function Disclosure({ summary, body, open }: { summary: string; body: string; op
  * paint as blank lines.
  */
 export const TranscriptText: TextMessagePartComponent = ({ text }) => (
-  <div data-turn="assistant" className={cn(BUBBLE, "rounded-tl-sm border-border bg-muted text-foreground")}>
+  <div data-turn="assistant" className={cn(BUBBLE, "rounded-tl-sm bg-accent text-foreground")}>
     <MarkdownContent text={text} />
   </div>
 );
@@ -340,8 +349,8 @@ export const TranscriptUserText: TextMessagePartComponent = ({ text }) => {
       className={cn(
         BUBBLE,
         mine
-          ? "rounded-tr-sm border-primary bg-primary text-primary-foreground"
-          : "rounded-tl-sm border-primary bg-background text-foreground",
+          ? "rounded-tr-sm bg-primary text-primary-foreground"
+          : "rounded-tl-sm bg-primary/25 text-foreground",
       )}
     >
       {/*
@@ -422,7 +431,12 @@ export function TranscriptToolCall({
         // `whitespace-pre-wrap break-words` is not decoration: tool output is frequently
         // multi-line, and the viewport used to supply both. Dropping them here would silently
         // reflow every short result onto one line.
-        "ml-2 space-y-1 overflow-hidden whitespace-pre-wrap break-words rounded-md border border-border bg-background px-2 py-1.5 font-mono text-xs leading-relaxed",
+        // The same wash as the agent's bubble, for the reason in this file's header: `bg-background`
+        // was one step in from the buddy pane and invisible on the workbench one, and the ring that
+        // used to cover that is gone. Sharing the agent's fill is right rather than merely
+        // convenient - this is the agent's column - and the indent, the monospace and the gap are
+        // what say "machinery, not speech".
+        "ml-2 space-y-1 overflow-hidden whitespace-pre-wrap break-words rounded-md bg-accent px-2 py-1.5 font-mono text-xs leading-relaxed",
       )}
     >
       {orphan ? null : <div className="text-muted-foreground">{callBody(toolName, argsText)}</div>}

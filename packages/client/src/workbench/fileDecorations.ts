@@ -1,34 +1,33 @@
 /**
- * Worktree dirt, in the file tree.
+ * Worktree dirt, on the files themselves.
  *
  * ## What was missing
  *
  * The daemon has reported per-file VCS status all along - `worktree.status` carries `files`, the
- * store keeps it in `worktreeFiles`, and `DiffSummary` renders it as a list. The Explorer showed
- * **nothing**: a tree of worktrees whose whole reason for existing is that an agent is editing them,
- * with no indication of which files it had touched. So this is wiring plus a provider; no daemon and
- * no protocol work.
+ * store keeps it in `worktreeFiles`, and `DiffSummary` renders it as a list. The workbench showed
+ * **nothing**: worktrees whose whole reason for existing is that an agent is editing them, with no
+ * indication on an open file of whether it had been touched. So this is wiring plus a provider; no
+ * daemon and no protocol work.
  *
  * ## Why `IDecorationsService` and not our own badges
  *
  * It is the mechanism VS Code marks its own files with (SCM, problems, unsaved), so a modified file
- * reads the way a user already expects: a letter badge on the right of the row and a coloured label,
- * with the colour bubbling up to the enclosing folders so a change deep in a tree is visible without
- * expanding it. Painting our own would mean re-implementing the tree's label rendering.
+ * reads the way a user already expects: a letter badge and a coloured label wherever the workbench
+ * names that file. With the sidebar's file tree deleted (`views.tsx`), the surface that reaches the
+ * eye is the **editor tab** - `workbench.editor.decorations.badges` and `.colors` both default to
+ * `true` - plus Open Editors and quick open. Painting our own would mean re-implementing each of
+ * those label renderers.
  *
  * The service really is there, which is worth stating because it nearly is not: `missing-services.js`
  * registers a **no-op** `DecorationsService` (`registerDecorationsProvider` returns
  * `Disposable.None`), and the real one comes from `@codingame/monaco-vscode-base-service-override`,
- * which `initialize()` spreads for us before our own overrides. `explorer.decorations.badges` and
- * `.colors` default to `true` and are registered by `explorer-service-override`, which we do spread.
- * Checked in the package, not assumed - a provider registered against the stub would be silently
- * inert.
+ * which `initialize()` spreads for us before our own overrides. Checked in the package, not assumed
+ * - a provider registered against the stub would be silently inert.
  *
  * ## The pure half is the tested half
  *
  * {@link worktreeFileDecorations} turns store shapes into `(uri, status)` pairs and knows nothing
- * about VS Code; the registration below only publishes what it returns. Same split as `roots.ts` and
- * `explorerActions.ts`.
+ * about VS Code; the registration below only publishes what it returns. Same split as `roots.ts`.
  */
 
 // Static, like `services.ts` and for the same reason: both modules are already reachable from
@@ -53,7 +52,7 @@ export interface FileDecorationEntry {
 }
 
 export interface FileDecorationInput {
-  /** The projects in scope - the same set `explorerRoots` is given, so the tree and this agree. */
+  /** The projects in scope - the same set `explorerRoots` is given, so the roots and this agree. */
   projects: Iterable<ProjectInfo>;
   /** Keyed by `projectId`, exactly as the store holds it. */
   worktrees: ReadonlyMap<string, readonly WorktreeInfo[]>;
@@ -86,9 +85,9 @@ export interface FileDecorationInput {
  * `clean` entries are dropped rather than decorated: a provider that answers for every file makes
  * every row a decorated row, and "unchanged" is what an undecorated row already says.
  *
- * First wins on a duplicate URI, matching `explorerRoots` and `worktreeRootEntries` - two projects
- * registered at the same directory enumerate the same worktrees, and a decoration is not a thing to
- * resolve by iteration order.
+ * First wins on a duplicate URI, matching `explorerRoots` - two projects registered at the same
+ * directory enumerate the same worktrees, and a decoration is not a thing to resolve by iteration
+ * order.
  */
 export function worktreeFileDecorations(input: FileDecorationInput): FileDecorationEntry[] {
   const styleFor = input.pathStyles ?? (() => undefined);

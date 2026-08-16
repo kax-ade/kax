@@ -90,7 +90,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
         <div className="flex items-center gap-2">
           <button
             type="button"
-            className="h-control rounded-md border border-border px-3 text-sm hover:bg-accent"
+            className="h-control rounded-md px-3 text-sm hover:bg-accent"
             onClick={this.retry}
           >
             Try again

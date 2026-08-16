@@ -160,7 +160,7 @@ function SessionRow({
         <input
           autoFocus
           aria-label="session name"
-          className={`w-full rounded border border-border bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
+          className={`w-full rounded bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
           onBlur={commit}

@@ -433,13 +433,14 @@ describe("paletteContrastFailures", () => {
   });
 
   it("names the pairing, the ratio and the floor for a colour that misses", () => {
-    // The shipped Technical Precision border before this calibration: 1.23 against the window, on a
-    // composer whose border is the only thing marking where the field is.
+    // The shipped Technical Precision border before this calibration: 1.23 against the window. It
+    // no longer outlines a text field - nothing in the app draws a border - but `--input` is still
+    // this value, and it is the whole of an unchecked switch's track.
     const failures = paletteContrastFailures({ ...PASSING, border: "#e7e7ec" });
     expect(failures.map((f) => `${f.source}/${f.behind}`)).toEqual(["border/bg", "border/surface"]);
     expect(failures[0]!.ratio).toBeCloseTo(1.23, 2);
     expect(failures[0]!.floor).toBe(MIN_UI_COMPONENT_CONTRAST);
-    expect(failures[0]!.why).toContain("text field");
+    expect(failures[0]!.why).toContain("switch track");
   });
 
   it("holds text to 4.5 and a boundary to 3, rather than one number for both", () => {

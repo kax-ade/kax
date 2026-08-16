@@ -17,6 +17,9 @@ export function PresenceAvatars({ sessionId }: { sessionId: string }) {
           title={`${viewer.name}${viewer.role ? ` - ${viewer.role}` : ""}`}
           className={cn(
             "inline-flex h-3.5 min-w-3.5 items-center justify-center rounded-full bg-muted px-0.5 text-[8px] font-medium text-foreground",
+            // Kept, and the only ring the sweep left: on a 14px avatar this is the whole of the
+            // owner marker, not a decoration on top of one - there is no room for a second fill or
+            // a label. State markers stay (the focus ring, `tab.activeBorderTop`); dividers went.
             viewer.role === "owner" && "ring-1 ring-amber-500",
             viewer.role === "observer" && "opacity-60",
           )}

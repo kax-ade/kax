@@ -24,7 +24,6 @@ import {
 } from "../workbench/panes.js";
 import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
 import { BUDDY_DEGRADED, BUDDY_REFERENCE_CAP, type BuddyLayoutHandle } from "../workbench/buddyLayout.js";
-import { onViewVisibilityChange, TOGGLEABLE_VIEWS } from "../workbench/sidebarViews.js";
 import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
@@ -66,7 +65,6 @@ export function AppShell() {
   const daemonUrl = useSessionState((s) => s.daemonUrl);
   const activeContextId = useSessionState((s) => s.active.contextId);
   const activeContextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
-  const sidebarSections = useSessionState((s) => s.sidebarSections);
   const layoutMode = useSessionState((s) => s.layoutMode);
   // Where a new terminal starts. `activeProjectKey` is the *registered daemon* project's id for the
   // ordinary case; anything else (an org project, a checkout, a cwd group) has no daemon project to
@@ -74,7 +72,6 @@ export function AppShell() {
   const shellProjectId = useSessionState((s) => (s.activeProjectKey !== undefined && s.projects.has(s.activeProjectKey)
     ? s.activeProjectKey
     : undefined));
-  const setSidebarSection = useSessionState((s) => s.setSidebarSection);
   // D1: gate on "does this context need a login", never on "is there an active relay account" -
   // the latter is undefined by construction in a local context and pinned the overlay open.
   const requiresRelayAuth = useSessionState((s) => selectRequiresRelayAuth(s, { hasLocalDaemon: platform.hasLocalDaemon }));
@@ -87,10 +84,9 @@ export function AppShell() {
    * `isWorkbenchStarted()` instead.
    *
    * The entry starts the workbench off the first-paint path, so at first mount the answer is no for
-   * all of them - and an effect that returned early then never ran again. Four surfaces went quietly
-   * missing that way: the workbench palette, the rail's view-visibility mirror, the editor-to-session
-   * mirror, and (in `WorkbenchPart`) the sidebar and editor parts themselves. See
-   * `useWorkbenchStarted`.
+   * all of them - and an effect that returned early then never ran again. Several surfaces went
+   * quietly missing that way: the workbench palette, the editor-to-session mirror, and (in
+   * `WorkbenchPart`) the sidebar and editor parts themselves. See `useWorkbenchStarted`.
    */
   const workbenchStarted = useWorkbenchStarted();
   useKeybindings(keybindings);
@@ -109,38 +105,6 @@ export function AppShell() {
     publish();
     return store.subscribe(publish);
   }, [store]);
-
-  /**
-   * Opening a session **reveals** its directory in the Explorer; it does not add
-   * a root for it.
-   *
-   * That is the whole point of taking roots from projects instead of sessions: a
-   * session lives inside a checkout the tree already shows, so the tree should
-   * move to it rather than grow for it. A session in a directory no project
-   * claims does have a root of its own (see `workbench/roots.ts`), and this
-   * reveals it there just the same.
-   *
-   * Fire-and-forget, and silent on failure: `IExplorerService.select` returns
-   * quietly when no root contains the resource, and a reveal that did not happen
-   * must not stop the session from opening. The import is dynamic and gated on
-   * `workbenchStarted`, so a shell rendered in jsdom never reaches the service
-   * graph.
-   */
-  useEffect(() => {
-    if (!activeId || !workbenchStarted) return;
-    const session = store.getState().sessions.get(activeId);
-    if (!session?.cwd) return;
-    void import("../workbench/services.js")
-      .then(({ revealInExplorer }) => revealInExplorer(session.machineId, session.cwd))
-      // `revealInExplorer` swallows its own failures (a reveal is an affordance, not an operation),
-      // so what is left here is the *import* failing - a chunk that did not load, which is not a
-      // missing affordance but a missing half of the window. Logged rather than shown: this
-      // particular effect's own consequence is only that the tree did not move, and the surfaces
-      // that fail visibly from the same chunk report it themselves.
-      .catch((error: unknown) => {
-        console.error("[cadre] could not load the workbench to reveal the session directory", error);
-      });
-  }, [activeId, store, workbenchStarted]);
 
   // Open or focus the active session's editor tab whenever the active session
   // changes, and mirror the other direction: clicking a session tab makes that
@@ -277,17 +241,6 @@ export function AppShell() {
     return watchWorkbenchTheme();
   }, [workbenchStarted]);
 
-  // A pane collapsed or reopened from VS Code's own view menu writes back into
-  // the persisted section preference, so the rail's pressed state cannot drift
-  // from what is on screen.
-  useEffect(() => {
-    if (!workbenchStarted) return;
-    return onViewVisibilityChange(({ id, visible }) => {
-      const section = TOGGLEABLE_VIEWS.find((view) => view.viewId === id);
-      if (section) setSidebarSection(section.id, visible);
-    });
-  }, [setSidebarSection, workbenchStarted]);
-
   useEffect(() => {
     if (!account) return;
     const registry = createRelayRegistry({
@@ -300,10 +253,12 @@ export function AppShell() {
     return () => registry.stop();
   }, [account, setMachines, applyRegistryEvent]);
 
-  const everySectionHidden = TOGGLEABLE_VIEWS.every((view) => !sidebarSections[view.id]);
-
   return (
-    <div className="flex h-full min-h-0 flex-col bg-background text-foreground">
+    // `data-layout-mode` is what the buddy column colours in `styles.css` hang off. An attribute
+    // rather than a class because it is a mode, not a modifier: exactly one value is true at a
+    // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
+    // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
+    <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
       <ConnectionBar />
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
@@ -320,28 +275,31 @@ export function AppShell() {
         first paint.
       */}
       <div className="flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
-        {/*
-          The rail as a card. Its own right border would draw a hairline *inside* the
-          rounded panel now that nothing is butted against it, so it is dropped here
-          rather than in `WorkspaceRail`, which is also used where that border is right.
-        */}
-        <div className="flex shrink-0 overflow-hidden rounded-lg [&>nav]:border-r-0">
+        {/* The rail as a card - fill and radius, like the two panels beside it. */}
+        <div className="flex shrink-0 overflow-hidden rounded-lg">
           <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
         </div>
         {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
-        <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg border border-border bg-card text-sm">
+        {/*
+          No ring, and by now nothing in the app has one. `--border` is held to a 3:1 floor by
+          `theme/contrast.ts`, which in the light palettes makes it #8f8f94: readable as a 1px
+          hairline, far too heavy drawn all the way round a full-height panel, where it read as a
+          black box. Lightening the token would have traded one component's problem for every
+          other component's affordance, so the components stop using it instead and separate the
+          way the reference does, by fill: `bg-card` against the shell's `bg-background`, with the
+          6px gap and the radius doing the rest.
+        */}
+        <div className="flex w-72 shrink-0 flex-col overflow-hidden rounded-lg bg-card text-sm">
           <ProjectSwitcher />
           <SpawnFailureNotice />
-          <div className="relative min-h-0 flex-1">
+          {/* One view, permanently visible (`workbench/views.tsx`), so there is no
+              hidden-section state left for this column to explain. */}
+          <div className="min-h-0 flex-1">
             <WorkbenchPart name="sidebar" ariaLabel="sidebar" className="h-full w-full" />
-            {everySectionHidden ? (
-              <p className="pointer-events-none absolute inset-x-0 top-0 p-3 text-xs text-muted-foreground">
-                Every section is hidden. Use the icons at the top of the rail to bring one back.
-              </p>
-            ) : null}
           </div>
         </div>
-        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg border border-border">
+        {/* Same, and for the same reason - see the sidebar above. */}
+        <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {showLoginPanel ? (
             <div className="absolute inset-0 z-10 bg-background/95">
