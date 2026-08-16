@@ -84,7 +84,7 @@ anything. Validating real traffic against it rejects legitimate messages — see
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
 | `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
 
-**What the 279 `$defs` are, and which ones you dispatch on.** 270 are the barrel's exported
+**What the 282 `$defs` are, and which ones you dispatch on.** 273 are the barrel's exported
 zod schemas, one `$def` per export name. The other 9 are synthetic: `Shared_*` (`Shared_cols`,
 `Shared_nonce`, `Shared_fenceEpoch`, …) are shared property leaves hoisted out of whichever
 `$def` the emitter happened to see first — they are not protocol types and no message is ever
@@ -106,11 +106,11 @@ from `refinements.json`.
 
 ## The fences
 
-Eleven test files, each guarding one class of silent loss.
+Thirteen test files, each guarding one class of silent loss.
 `pnpm --filter @cadre/protocol test` runs all of them.
 
-- **`emit.test.ts`** — census: 270 exported zod schemas found, 270 `$defs` emitted pre-hoist
-  (the committed artifact has 279 — see above), 0 conversion failures. Catches a schema that
+- **`emit.test.ts`** — census: 273 exported zod schemas found, 273 `$defs` emitted pre-hoist
+  (the committed artifact has 282 — see above), 0 conversion failures. Catches a schema that
   stopped converting, or stopped being exported.
 - **`compile.test.ts`** — the whole artifact loads under `ajv/dist/2020` with `strict: true`
   and every `$def` resolves individually. Catches an emitter-target regression and a broken
@@ -145,16 +145,23 @@ Eleven test files, each guarding one class of silent loss.
   `absent` is the own-property claim, `degraded` the fallback's; the two agree only on the wire,
   where Rust's `None` produces the same bytes.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 279 `$defs` and reproduces 23 of the 44 verdicts from
+  never seen the zod source compiles all 282 `$defs` and reproduces 23 of the 44 verdicts from
   the artifact alone. The other 21 are transform-dependent (gap 1, 15 of them) or
   `.catch()`-dependent (gap 7, 6 of them) and are skipped, counted, and logged. The `.catch()`
   skip is keyed by *vector*, not by schema: three of the nine `path-style.json` cases — a known
   style, and an unknown `startedBy` in the same struct — are decided by the artifact alone and
   are executed here, because skipping a whole file because part of it diverges overstates what
-  a validator cannot do. The floors are only `ran > 0` and `skipped > 0`: they catch a runner
-  that has stopped validating anything
-  and a skip list that has gone stale, but **not** a drift from 23/21 to 1/43 — the Go side's
-  count is not pinned the way `vectors.test.ts` pins the corpus's.
+  a validator cannot do. `ran > 0` and `skipped > 0` are floors, but they are not the fence:
+  `wantRan` and `wantSkipped` pin the split **by label**, which is stronger than the per-file
+  counts `vectors.test.ts` pins, because a compensating swap — one intended-executed vector
+  becoming skipped while a skipped one starts executing — leaves every count unchanged and
+  still names all four movements here.
+- **`divergence.test.ts`** — the boundary cases gap 3 states as measured, executed: all 5
+  `format` sites, the `datetime({offset: true})` grammar, and the UTF-16-vs-code-point length
+  count. Each asserts the *pair* of verdicts (zod's and the artifact's), so the direction of a
+  gap is pinned rather than only its existence. Catches a documented divergence that has
+  silently closed, widened or inverted — the last of which would be a second counterexample to
+  the one-directional invariant.
 - **`portability.test.ts`** — the unportable-construct guard, plus the cross-language half of
   gap 7: the exported schemas that are `z.ZodCatch` (enumerated from the barrel at run time)
   and the `$defs` the generator emitted into `generated.rs`'s `OPEN_ENUM_DEFS` must be the same
@@ -217,14 +224,23 @@ a second implementation that passes the artifact and is still wrong.
    separator) and `"2026-01-01T00:00:00"` (no offset) are **rejected by zod** and accepted by
    the artifact. A `date-time` checker fixes the first class of divergence and says nothing
    about the second, and the same applies to `email` and `uri` versus zod's `.email()`/`.url()`
-   lexical rules. There are no boundary vectors for any of this yet.
+   lexical rules.
 
    **`minLength`/`maxLength` count differently in the two engines.** JavaScript — so zod —
    measures `String.prototype.length`, in UTF-16 code units; JSON Schema measures Unicode code
    points. Measured: a `TerminalId` (`z.string().min(1).max(128)`) of 100 astral characters is
    200 code units and 100 code points, so **zod rejects it and the artifact accepts it**. This
    affects every string bound where astral input is possible — the 7 `maxLength` sites most
-   sharply — and no fence covers it.
+   sharply.
+
+   **Every "measured" above is `divergence.test.ts`, not prose.** All 5 format sites, the four
+   datetime grammar cases and the astral length case run on each suite, asserting the *pair* of
+   verdicts, so a divergence that closes, widens or inverts fails a test instead of waiting for
+   a reader to disbelieve this paragraph. They are not conformance vectors, and the corpus is
+   still the wrong place for them: a vector carries one verdict every runner must reproduce,
+   and the content of these cases is that the two engines disagree. What remains genuinely
+   unfenced is the Go half — `santhosh-tekuri/jsonschema/v6` is assumed to behave like ajv here
+   rather than measured, since the Go runner has no zod to compare against.
 
 4. **Strip is unstateable.** The permissive artifact says `additionalProperties: true`, which
    is the closest JSON Schema gets to zod's behaviour — but zod *removes* unknown keys, and
@@ -293,10 +309,10 @@ one place where it is, it is enumerated, and it is fenced in the two languages t
 generated types.
 
 Be precise about how strongly the rest is established, because it is weaker than "proven". What
-is actually measured is: the strip fence covers unknown-key semantics across all 270 schemas;
+is actually measured is: the strip fence covers unknown-key semantics across all 273 schemas;
 the differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus covers 8
-schemas; and `compile.test.ts` plus the Go and Rust runners cover loadability of all 279
-`$defs`. Nothing compares all 270 zod parsers against all 279 definitions over arbitrary input,
+schemas; and `compile.test.ts` plus the Go and Rust runners cover loadability of all 282
+`$defs`. Nothing compares all 273 zod parsers against all 282 definitions over arbitrary input,
 so the invariant is a well-fenced expectation rather than an exhaustive result — and gap 7 is
 the reminder that "no counterexample found" was, in fact, a counterexample nobody had run.
 

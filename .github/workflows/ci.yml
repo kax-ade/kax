@@ -56,11 +56,13 @@ jobs:
       # whatever Go the runner image preinstalls: that runner exists to show the
       # emitted JSON Schema artifact travels to a second language, and a claim
       # about portability should not be measured on a version that changes under
-      # us. go.mod declares 1.21 as a floor; this is what development uses.
+      # us. The two modules declare *floors*, not pins, and they no longer agree:
+      # `packages/protocol/go` is stdlib plus one validator and still floors at 1.21,
+      # while `packages/api` floors at 1.25.7 because `pressly/goose/v3` demands it.
+      # This pin satisfies both and is what development uses.
       # A glob, not a single path: there are two Go modules now (`packages/protocol/go`
-      # and `packages/api`), and `packages/api` has no `go.sum` at all because it depends
-      # on nothing but the standard library. Naming one file would silently stop keying
-      # the cache on a module that later grows a dependency.
+      # and `packages/api`), and either may grow a dependency. Naming one file would
+      # silently stop keying the cache on the other.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
