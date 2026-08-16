@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -368,6 +369,19 @@ func (h *archiveHarness) setFence(t *testing.T, fence archiveFence) {
 // call issues one authenticated request and decodes the JSON body.
 func (h *archiveHarness) call(t *testing.T, method, path, token string, body any) (int, map[string]any) {
 	t.Helper()
+	status, _, raw := h.callRaw(t, method, path, token, body)
+	decoded := map[string]any{}
+	_ = json.Unmarshal(raw, &decoded)
+	return status, decoded
+}
+
+// callRaw is call without the decode: the status, the content type, and the exact bytes.
+//
+// One case needs those rather than a decoded map. "These two refusals are the same answer" is a
+// claim about what went over the wire, and comparing decoded maps would normalise away key order
+// and framing -- so a body that had grown a distinguishing field could still compare equal.
+func (h *archiveHarness) callRaw(t *testing.T, method, path, token string, body any) (int, string, []byte) {
+	t.Helper()
 	var reader *bytes.Reader
 	if body != nil {
 		encoded, err := json.Marshal(body)
@@ -388,9 +402,11 @@ func (h *archiveHarness) call(t *testing.T, method, path, token string, body any
 		t.Fatalf("%s %s: %v", method, path, err)
 	}
 	defer func() { _ = response.Body.Close() }()
-	decoded := map[string]any{}
-	_ = json.NewDecoder(response.Body).Decode(&decoded)
-	return response.StatusCode, decoded
+	raw, err := io.ReadAll(response.Body)
+	if err != nil {
+		t.Fatalf("reading the response to %s %s: %v", method, path, err)
+	}
+	return response.StatusCode, response.Header.Get("Content-Type"), raw
 }
 
 // createArchive is the state every write case starts from.
@@ -933,6 +949,104 @@ func TestCreatingAnArchiveInAMissingWorkspaceIs404(t *testing.T) {
 	if status != http.StatusPreconditionFailed || body["error"] != "session owner has no recovery key" {
 		t.Fatalf("an owner with no recovery key = %d %v, want 412", status, body)
 	}
+}
+
+// `POST /archives` authorizes on the body's `workspaceId` and the store keys on its `sessionId`, so
+// the row that comes back need not be the one the caller proved anything about.
+//
+// # What used to happen
+//
+// `CreateSessionArchive` inserts `ON CONFLICT ("sessionId") DO NOTHING` and re-reads the row that
+// won, and that re-read has no workspace predicate. So a caller who may write in workspace A named
+// a `sessionId` archived in workspace B and was handed B's row: its `id`, `ownerUserId`,
+// `machineId`, `chunkCount` and `currentKeyId`. The *write* was always safe -- `DO NOTHING` -- but
+// the response was metadata disclosure plus a confirmation oracle, and session ids travel in
+// routing metadata rather than being secrets.
+//
+// # What this asserts
+//
+// The refusal is the **same answer** the route already gives when there is nothing to be found:
+// the same status, the same response bytes, the same content type, and not one field of the other
+// workspace's row. Compared against a live 404 from the same handler rather than against a literal,
+// so a change to either answer that separates them fails here.
+//
+// # What this deliberately does not assert
+//
+// That a caller cannot tell an *occupied* session id from a free one. They can: a free id is 200
+// and this is 404, which is what a create-if-absent on a globally unique column costs. The route's
+// comment says so, and closing it needs a schema or a §9.1 change rather than a response tweak.
+//
+// # Mutation check
+//
+// Drop the `row.WorkspaceID != input.WorkspaceID` guard from createArchive and the subtest goes red
+// on the status line with 200 and B's archive id in the body.
+func TestCreatingAnArchiveCannotReadAnotherWorkspacesRow(t *testing.T) {
+	// The victim: an archive in a workspace the caller is a member of nothing in, with every field
+	// that would be worth stealing set to something recognisable.
+	victim := SessionArchive{
+		ID: "a-victim", SessionID: "s-victim", WorkspaceID: "ws-other",
+		OwnerUserID: "u-victim", MachineID: pointer("m-victim"), Vendor: VendorCodex,
+		Status: ArchiveActive, CurrentKeyID: 7, ChunkCount: 12, TotalBytes: 4096,
+		CreatedAt: 1, UpdatedAt: 2,
+	}
+
+	t.Run("a foreign session id is answered as though nothing were there", func(t *testing.T) {
+		harness := newArchiveHarness(t, true)
+		harness.archives.archives[victim.SessionID] = victim
+
+		status, contentType, raw := harness.callRaw(t, http.MethodPost, "/archives", testOwner, map[string]any{
+			"sessionId": victim.SessionID, "workspaceId": testWorkspace,
+			"ownerUserId": testOwner, "vendor": "claude",
+		})
+		if status != http.StatusNotFound {
+			t.Fatalf("naming another workspace's session id = %d %s, want 404", status, raw)
+		}
+		// Nothing of B's row survives into the answer. Asserted against the *whole* body rather than
+		// as a field-by-field denial list, so a field added to archiveInfo later cannot slip through
+		// this test.
+		if string(raw) != `{"error":"not found"}` {
+			t.Fatalf("the refusal carried %s, want only the not-found error", raw)
+		}
+
+		// And it is the route's other not-found, byte for byte and header for header.
+		refStatus, refContentType, refRaw := harness.callRaw(t, http.MethodPost, "/archives", testOwner, map[string]any{
+			"sessionId": "s-untouched", "workspaceId": "ws-gone",
+			"ownerUserId": testOwner, "vendor": "claude",
+		})
+		if refStatus != status {
+			t.Errorf("a foreign session id = %d and a missing workspace = %d", status, refStatus)
+		}
+		if !bytes.Equal(raw, refRaw) {
+			t.Errorf("a foreign session id answered %s and a missing workspace %s", raw, refRaw)
+		}
+		if contentType != refContentType {
+			t.Errorf("a foreign session id answered %q and a missing workspace %q", contentType, refContentType)
+		}
+
+		// The write was safe before this fix and stays safe: the victim's row is untouched.
+		if stored := harness.archives.archives[victim.SessionID]; stored != victim {
+			t.Errorf("the refused create modified the other workspace's row: %+v", stored)
+		}
+	})
+
+	// The reason the re-read exists at all. A daemon whose response was lost retries, and a retry in
+	// the caller's *own* workspace must still be handed its archive rather than the refusal above --
+	// fixing the leak by refusing every conflict would 404 every legitimate retry.
+	t.Run("a retry in the caller's own workspace still gets its archive", func(t *testing.T) {
+		harness := newArchiveHarness(t, true)
+		first := harness.createArchive(t, pointer(testMachine))
+
+		status, second := harness.call(t, http.MethodPost, "/archives", testOwner, map[string]any{
+			"sessionId": testSession, "workspaceId": testWorkspace,
+			"ownerUserId": testOwner, "vendor": "claude", "machineId": testMachine,
+		})
+		if status != http.StatusOK {
+			t.Fatalf("re-posting the same create = %d %v, want the archive back", status, second)
+		}
+		if second["id"] != first["id"] || second["id"] == nil {
+			t.Fatalf("the retry got archive %v, want the first one %v", second["id"], first["id"])
+		}
+	})
 }
 
 // The two URL-minting routes answer "no object store" **before** authenticating, which is the order

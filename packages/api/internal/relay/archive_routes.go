@@ -344,6 +344,40 @@ func (a *ArchiveRoutes) createArchive(w http.ResponseWriter, r *http.Request, pr
 		a.storeFailure(w, err, "create an archive")
 		return
 	}
+	// The two identifiers in this request are checked against different things, and this is where
+	// they are reconciled. Everything above was authorized against `input.WorkspaceID`; the create
+	// is idempotent on `sessionId` alone (`ON CONFLICT ("sessionId") DO NOTHING`, then a re-read),
+	// so an id already archived *elsewhere* comes back as that archive's row -- one this caller
+	// proved nothing about. Returning it disclosed its `id`, `ownerUserId`, `machineId`,
+	// `chunkCount` and `currentKeyId`, and confirmed the session is archived at all.
+	//
+	// Folded into the **same** 404 the missing-workspace branch above answers, on the same reasoning
+	// as the fork route's `target.WorkspaceID != archive.WorkspaceID`: a cross-workspace hit gets no
+	// status, code or message of its own, because a refusal a caller can tell apart from the
+	// route's ordinary not-found is the same oracle in a quieter voice.
+	//
+	// # What this does not close, stated rather than left to be discovered
+	//
+	// A create-if-absent keyed on a *globally* unique column cannot hide occupancy: an unclaimed
+	// session id is 200 and a claimed-elsewhere one is this 404, so a caller who is willing to probe
+	// still learns the bit "some workspace has archived this session". What is gone is everything
+	// that bit was worth -- which workspace, which owner, which machine, how many chunks, which key
+	// epoch -- and the probe is not free: every miss *creates* an archive row in the prober's own
+	// workspace, durable, attributable and swept by the GC rather than silent.
+	//
+	// Removing the bit itself needs one of two changes this fix deliberately does not make: keying
+	// `SessionArchive` per workspace (a migration, and every read here keys on `sessionId` alone),
+	// or requiring the session id to resolve to a `Session` in `input.WorkspaceID` before the insert
+	// -- which §9.1 rules out, since an archive must not depend on a live `Session` row.
+	//
+	// Idempotency survives untouched. A daemon retrying its own create names the workspace it named
+	// the first time, so the row it gets back satisfies this and is returned as before; only a
+	// caller naming a workspace the archive is not in is refused, and that caller was never
+	// retrying anything.
+	if row.WorkspaceID != input.WorkspaceID {
+		writeArchiveJSON(w, http.StatusNotFound, archiveNotFound)
+		return
+	}
 	writeArchiveJSON(w, http.StatusOK, toArchiveInfo(row, &ownerKey, settings.OrgRecoveryPublicKey))
 }
 
