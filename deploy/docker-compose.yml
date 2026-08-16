@@ -73,6 +73,7 @@ services:
       # the desktop app opens are built from it, so an unset value is fatal whenever
       # email verification is on.
       WEB_BASE_URL: ${WEB_BASE_URL}
+      ALTCHA_HMAC_KEY: ${ALTCHA_HMAC_KEY:-}
       CADRE_API_REQUIRE_EMAIL_VERIFICATION: ${CADRE_API_REQUIRE_EMAIL_VERIFICATION}
       EMAIL_TRANSPORT: ${EMAIL_TRANSPORT}
       SMTP_URL: ${SMTP_URL}

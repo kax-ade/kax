@@ -57,6 +57,10 @@ type harnessOptions struct {
 	// routes are registered and answer 501 -- a service with no write pool at all.
 	writesUnconfigured       bool
 	requireEmailVerification bool
+	// altchaKey turns the proof-of-work gate on. Empty is the opt-out deployment, which is
+	// what every other test in this file runs as -- so a test that forgets to set this is
+	// asserting the ungated route, not silently passing a gated one.
+	altchaKey string
 }
 
 // recordingMailer is the mail transport the verifying harness sends through.
@@ -194,6 +198,7 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 			RequireEmailVerification: options.requireEmailVerification,
 			Email:                    mailer,
 			WebBaseURL:               testWebBaseURL,
+			AltchaHMACKey:            []byte(options.altchaKey),
 		},
 	})
 	return &accountHarness{
