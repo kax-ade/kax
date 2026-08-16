@@ -187,6 +187,151 @@ func (s *PostgresStore) FindUserDisplayName(ctx context.Context, userID string) 
 	return displayName, nil
 }
 
+// directoryUserColumns joins a user to their first live device's public key.
+//
+// The `ORDER BY "createdAt" ASC LIMIT 1` over unrevoked devices is `toUser`'s Prisma `include`
+// (`store-prisma.ts:739`), and each clause of it is load-bearing: dropping `revokedAt IS NULL` hands
+// a daemon a retired credential, and dropping the ordering makes which key a grantee is boxed
+// against depend on the plan.
+//
+// COALESCE to `”` rather than scanning a `sql.NullString`, because "no live device" and "a device
+// with an empty key" are the same state to every caller here -- both mean this person cannot be
+// encrypted for -- and one spelling of that is easier to keep right than two.
+const directoryUserColumns = `u."id", u."displayName", COALESCE((
+	SELECT d."publicKey" FROM public."Device" d
+	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL
+	 ORDER BY d."createdAt" ASC LIMIT 1), '')`
+
+// FindUser reads the directory row a derived share carries.
+//
+// # This SQL exists twice in the module, and that is a decision
+//
+// `org.Repository` (internal/org/lattice.go) carries the same join under the same name for
+// `cadre-api`'s member routes, and reusing it here was considered first. It is not reused, for two
+// reasons that are both about this package's own guarantees rather than about effort:
+//
+//  1. **The handle.** dbhandles.go's second enforcement layer is that this store holds an
+//     IdentityReader -- a type with `queryRow` and `query` and no way back to the `*sql.DB`, so a
+//     write from the lattice path is a compile error. `org.Repository` holds the pool. Delegating to
+//     it would put a `*sql.DB` back inside PostgresStore and reduce that guarantee to code review.
+//  2. **The seam.** Every method here is on the Store interface, which FixtureStore implements so a
+//     relay can be started against a document (see fixture_store.go for why the conformance oracle
+//     needs that). A method that reached into another package's repository could not be answered by
+//     a fixture without that fixture growing a database.
+//
+// What is duplicated is a *query*. What is deliberately not duplicated is any *policy*: the
+// precedence rules live in EffectiveRole and computeMachineShares, once each. A drifting SELECT
+// shows up as a wrong key; a drifting lattice shows up as a privilege hole, and only the second is
+// worth paying an architectural cost to prevent.
+func (s *PostgresStore) FindUser(ctx context.Context, userID string) (User, error) {
+	var user User
+	err := s.reader.queryRow(ctx,
+		`SELECT `+directoryUserColumns+` FROM public."User" u WHERE u."id" = $1`,
+		userID,
+	).Scan(&user.ID, &user.DisplayName, &user.PublicKey)
+	if errors.Is(err, sql.ErrNoRows) {
+		return User{}, fmt.Errorf("%w: user %q", ErrNotFound, userID)
+	}
+	if err != nil {
+		return User{}, fmt.Errorf("relay: reading user %q: %w", userID, err)
+	}
+	return user, nil
+}
+
+// ListShares reads a machine's explicit share rows.
+//
+// The role is scanned as free text and converted without validation, matching FindShare: the column
+// has no check constraint, and normalising here would put the mapping in a second place.
+func (s *PostgresStore) ListShares(ctx context.Context, machineID string) ([]Share, error) {
+	rows, err := s.reader.query(ctx,
+		`SELECT "userId", "role" FROM public."Share" WHERE "machineId" = $1 ORDER BY "userId" ASC`,
+		machineID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing the shares on machine %q: %w", machineID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	shares := []Share{}
+	for rows.Next() {
+		var share Share
+		var role string
+		if err := rows.Scan(&share.UserID, &role); err != nil {
+			return nil, fmt.Errorf("relay: reading a share on machine %q: %w", machineID, err)
+		}
+		share.Role = ShareRole(role)
+		shares = append(shares, share)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing the shares on machine %q: %w", machineID, err)
+	}
+	return shares, nil
+}
+
+// ListWorkspaceMembers reads a workspace's membership rows.
+//
+// Ordered by `createdAt` to match `listWorkspaceMembers` (`store-prisma.ts:1802`) and org's own
+// listing, so the derived share set has a stable order and a diff of two sweeps compares like with
+// like.
+func (s *PostgresStore) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]WorkspaceMember, error) {
+	rows, err := s.reader.query(ctx,
+		`SELECT "userId", "role" FROM public."WorkspaceMember" WHERE "workspaceId" = $1
+		  ORDER BY "createdAt" ASC`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing the members of workspace %q: %w", workspaceID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	members := []WorkspaceMember{}
+	for rows.Next() {
+		var member WorkspaceMember
+		var role string
+		if err := rows.Scan(&member.UserID, &role); err != nil {
+			return nil, fmt.Errorf("relay: reading a member of workspace %q: %w", workspaceID, err)
+		}
+		member.Role = Role(role)
+		members = append(members, member)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing the members of workspace %q: %w", workspaceID, err)
+	}
+	return members, nil
+}
+
+// ListMachinesForUser is `GET /machines`' whole authorization, expressed as a predicate.
+//
+// See the Store interface for why the disjunction is the filter rather than a prelude to one.
+func (s *PostgresStore) ListMachinesForUser(ctx context.Context, userID string) ([]Machine, error) {
+	rows, err := s.reader.query(ctx,
+		`SELECT m."id", m."ownerUserId", m."workspaceId", m."name", m."lastSeenAt"
+		   FROM public."Machine" m
+		   LEFT JOIN public."Share" s
+		     ON s."machineId" = m."id" AND s."userId" = $1
+		   LEFT JOIN public."WorkspaceMember" w
+		     ON w."workspaceId" = m."workspaceId" AND w."userId" = $1
+		  WHERE m."ownerUserId" = $1 OR s."userId" IS NOT NULL OR w."userId" IS NOT NULL
+		  ORDER BY m."createdAt" ASC`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing the machines of user %q: %w", userID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	machines := []Machine{}
+	for rows.Next() {
+		var machine Machine
+		var workspaceID sql.NullString
+		if err := rows.Scan(&machine.ID, &machine.OwnerUserID, &workspaceID,
+			&machine.Name, &machine.LastSeenAt); err != nil {
+			return nil, fmt.Errorf("relay: reading a machine of user %q: %w", userID, err)
+		}
+		machine.WorkspaceID = workspaceID.String
+		machines = append(machines, machine)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing the machines of user %q: %w", userID, err)
+	}
+	return machines, nil
+}
+
 // ListWorkspacesForUser and ListSharedMachinesForUser are the two reads behind a socket's
 // visibility rooms.
 //

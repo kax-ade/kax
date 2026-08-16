@@ -62,11 +62,16 @@ type FixtureMachine struct {
 	LastSeenAt string `json:"lastSeenAt,omitempty"`
 }
 
-// FixtureUser exists for one field: the display name a presence list shows. A user absent from the
-// document is reported by id, which is what `live-core.ts` falls back to.
+// FixtureUser is a user as the machine routes and a derived share see them.
+//
+// `DisplayName` is what a presence list shows; a user absent from the document is reported by id,
+// which is what `live-core.ts` falls back to. `PublicKey` stands in for the first live device's key
+// -- the fixture has no `Device` table, and the only thing anything here asks of that join is
+// whether the answer is empty, so the document carries the answer rather than the join.
 type FixtureUser struct {
 	ID          string `json:"id"`
 	DisplayName string `json:"displayName"`
+	PublicKey   string `json:"publicKey,omitempty"`
 }
 
 type FixtureSession struct {
@@ -172,23 +177,74 @@ func (s *FixtureStore) ListWorkspacesForUser(_ context.Context, userID string) (
 	return ids, nil
 }
 
+// FindUser answers from the document, reporting no key rather than refusing for a user it has no
+// entry for -- the same fallback FindUserDisplayName makes, and the state a derived share drops.
+func (s *FixtureStore) FindUser(_ context.Context, userID string) (User, error) {
+	for _, user := range s.fixture.Users {
+		if user.ID == userID {
+			return User{ID: user.ID, DisplayName: user.DisplayName, PublicKey: user.PublicKey}, nil
+		}
+	}
+	return User{}, fmt.Errorf("%w: user %q", ErrNotFound, userID)
+}
+
+// The three share reads go through the registry, not the document, for FindSession's reason: a share
+// written by `POST /machines/{id}/shares` must be visible to the very next `GET`, and a store
+// answering from a frozen copy of the fixture would report the old role while every route test
+// passed. See FixtureStore.Registry.
 func (s *FixtureStore) ListSharedMachinesForUser(_ context.Context, userID string) ([]string, error) {
 	ids := []string{}
-	for _, share := range s.fixture.Shares {
-		if share.UserID == userID {
-			ids = append(ids, share.MachineID)
-		}
+	for _, share := range s.registry.sharesForUser(userID) {
+		ids = append(ids, share)
 	}
 	return ids, nil
 }
 
 func (s *FixtureStore) FindShare(_ context.Context, machineID, userID string) (ShareRole, error) {
-	for _, share := range s.fixture.Shares {
-		if share.MachineID == machineID && share.UserID == userID {
-			return share.Role, nil
+	role, ok := s.registry.findShare(machineID, userID)
+	if !ok {
+		return "", fmt.Errorf("%w: share %q/%q", ErrNotFound, machineID, userID)
+	}
+	return role, nil
+}
+
+func (s *FixtureStore) ListShares(_ context.Context, machineID string) ([]Share, error) {
+	return s.registry.listShares(machineID), nil
+}
+
+func (s *FixtureStore) ListWorkspaceMembers(_ context.Context, workspaceID string) ([]WorkspaceMember, error) {
+	members := []WorkspaceMember{}
+	for _, member := range s.fixture.WorkspaceMembers {
+		if member.WorkspaceID == workspaceID {
+			members = append(members, WorkspaceMember{UserID: member.UserID, Role: member.Role})
 		}
 	}
-	return "", fmt.Errorf("%w: share %q/%q", ErrNotFound, machineID, userID)
+	return members, nil
+}
+
+// ListMachinesForUser reproduces the disjunction the SQL expresses, in the order the document
+// declares machines -- which stands in for `ORDER BY "createdAt"`, the fixture having no such
+// column.
+func (s *FixtureStore) ListMachinesForUser(ctx context.Context, userID string) ([]Machine, error) {
+	machines := []Machine{}
+	for _, declared := range s.fixture.Machines {
+		machine, err := s.FindMachine(ctx, declared.ID)
+		if err != nil {
+			return nil, err
+		}
+		owned := machine.OwnerUserID == userID
+		_, shared := s.registry.findShare(machine.ID, userID)
+		member := false
+		if machine.WorkspaceID != "" {
+			if _, err := s.FindWorkspaceMember(ctx, machine.WorkspaceID, userID); err == nil {
+				member = true
+			}
+		}
+		if owned || shared || member {
+			machines = append(machines, machine)
+		}
+	}
+	return machines, nil
 }
 
 func (s *FixtureStore) FindWorkspaceMember(_ context.Context, workspaceID, userID string) (Role, error) {
