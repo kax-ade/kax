@@ -165,6 +165,10 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
 /// code is the same 2; what a user does not get is the usage block underneath it.
 pub(crate) fn usage_refusal(message: &str) -> u8 {
     eprintln!("{message}");
+    // Two writes, in this order, because `cli.ts:1072-1073` is two `io.stderr` calls in this order.
+    // Every parse refusal in this CLI funnels through here, so this is the one place that has to
+    // remember it — and the one place that would have to forget it for the two to drift apart.
+    eprintln!("{}", crate::usage::USAGE);
     EXIT_USAGE
 }
 

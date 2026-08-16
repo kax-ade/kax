@@ -68,4 +68,5 @@ pub mod format;
 pub mod log_sink;
 pub mod probe;
 pub mod up;
+pub mod usage;
 pub mod verbs;
