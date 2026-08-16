@@ -77,7 +77,27 @@ struct ProcessSink {
     /// actually there rather than what this code assumes a terminal starts in. Empty until
     /// `set_raw(true)` has run, so a `set_raw(false)` that arrives first (a connect that failed
     /// before raw mode) restores nothing and breaks nothing.
-    saved: std::sync::Mutex<Option<SavedMode>>,
+    /// Behind an `Arc` so the state outlives the sink that owns it. That is not for sharing — one
+    /// sink holds it — but so a test can still read it after the sink has been dropped, which is
+    /// the only moment the `Drop` guard below can be observed from.
+    saved: Arc<std::sync::Mutex<Option<SavedMode>>>,
+}
+
+/// Restore the console on the way out, **however** this process leaves the scope.
+///
+/// The wrapper calls `set_raw(false)` on its own normal and error paths, and `run.ts` does the
+/// same in a `finally`. The difference is what happens on the path neither of them writes: a
+/// `finally` runs when a JavaScript exception unwinds, and a plain call does **not** run when a
+/// Rust panic unwinds. Without this the port answers a panic by returning the user to a shell that
+/// is still in raw mode — no echo, no line editing, Ctrl-C inert — which is a `reset` away from
+/// usable and gives no clue why.
+///
+/// It restores through the same `set_raw` the wrapper uses rather than a second path, so a
+/// terminal that was never made raw is still left alone.
+impl Drop for ProcessSink {
+    fn drop(&mut self) {
+        self.set_raw(false);
+    }
 }
 
 impl TerminalSink for ProcessSink {
@@ -371,5 +391,47 @@ mod tests {
     fn a_terminal_that_reports_no_size_still_gets_the_vt100_default() {
         let (cols, rows) = window_size().unwrap_or((DEFAULT_COLS, DEFAULT_ROWS));
         assert!(cols > 0 && rows > 0, "{cols}x{rows}");
+    }
+}
+
+#[cfg(test)]
+mod restore_tests {
+    use super::*;
+
+    /// A panic must not hand the shell back in raw mode.
+    ///
+    /// `run.ts` restores in a `finally`, which runs while a JavaScript exception unwinds. A plain
+    /// `set_raw(false)` call does not run while a Rust panic unwinds, so without the `Drop` guard
+    /// this port diverges from the original exactly when it matters most — the user is returned to
+    /// a shell with no echo and no line editing, and nothing on screen says why.
+    ///
+    /// Asserted through `saved`, which is the state restoration actually clears: `None` after the
+    /// unwind means the console was put back, and it is `Some` for as long as raw mode is held.
+    /// Windows only, because `SavedMode` is the platform's own saved state and the Unix variant
+    /// wraps a `termios` this test cannot fabricate without `unsafe`. The guard itself is not
+    /// cfg'd -- only this test is -- and the Unix restore path is unexercised here for the same
+    /// reason the rest of this module's Unix half is: the machine it was written on is Windows.
+    #[cfg(windows)]
+    #[test]
+    fn a_panic_still_restores_the_console() {
+        let sink = ProcessSink::default();
+        // Stand in for a real `enter_raw_mode`, which needs a console this test does not have.
+        *sink.saved.lock().expect("saved") = Some(SavedMode { input: 0, output: 0 });
+        // The handle the assertion reads *after* the sink is gone. An earlier version of this test
+        // kept an `Arc<ProcessSink>` clone instead and passed a second one into the closure, so the
+        // outer clone held the last strong reference, `Drop` never ran, and the test failed for a
+        // reason that had nothing to do with the guard.
+        let observed = Arc::clone(&sink.saved);
+
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            let _owned = sink;
+            panic!("the wrapper fell over mid-session");
+        }));
+
+        assert!(unwound.is_err(), "the panic must have unwound for this test to mean anything");
+        assert!(
+            observed.lock().expect("saved").is_none(),
+            "the console was left raw after a panic — the Drop guard is missing or not running"
+        );
     }
 }
