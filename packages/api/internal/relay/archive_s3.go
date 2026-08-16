@@ -1,10 +1,14 @@
 package relay
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
+	"net/http"
 	"net/url"
 	"sort"
 	"strconv"
@@ -190,6 +194,84 @@ func (s *S3ArchiveStorage) PresignPut(objectKey string) (string, error) {
 
 func (s *S3ArchiveStorage) PresignGet(objectKey string) (string, error) {
 	return s.presign("GET", objectKey)
+}
+
+// archiveDeleteTimeout bounds one object deletion.
+//
+// The sweep already carries a per-item budget, so this is the inner bound that keeps a single hung
+// TCP connection from consuming the whole of it; a DELETE against a healthy object store is one
+// round trip.
+const archiveDeleteTimeout = 15 * time.Second
+
+// deleteClient is the one HTTP client every deletion uses.
+//
+// A package-level client rather than one per call, because `http.Client`'s value is its connection
+// pool: a fresh client per object would open and discard a TCP (and TLS) connection per chunk,
+// which on an archive with a thousand chunks is a thousand handshakes. Safe for concurrent use.
+var deleteClient = &http.Client{Timeout: archiveDeleteTimeout}
+
+// DeleteObject destroys one object, and is the only method on this type that destroys anything.
+//
+// # It is not on ArchiveStorage, and that is the point
+//
+// ArchiveStorage is the seam the nine archive routes hold, and it mints URLs and nothing else --
+// TestTheObjectStoreSeamCannotDeleteObjects fails if it ever grows a deleter. The capability lives
+// here, on the concrete type, and is reached only through relay.ArchiveObjectDeleter, which only
+// the GC sweep is handed. A route that wanted to delete an object would have to be given a
+// different value than the one it has.
+//
+// # Presign-and-send, rather than a second signer
+//
+// The request is a DELETE against a URL this file's own SigV4 presigner produced. That is not a
+// shortcut: it means the deletion path exercises exactly the signer that
+// TestPresignedURLsRoundTripThroughRealObjectStorage proves against a live MinIO, instead of a
+// second signing code path whose only oracle would be the first one.
+//
+// # A missing key is a success
+//
+// S3 answers 204 to a DELETE of a key that is not there and some gateways answer 404; both are
+// reported as success, and so is any other 2xx. This is load-bearing rather than lenient: the
+// sweep's recovery story is that a second pass re-deletes objects a first pass already removed --
+// after a crash, or after the other relay's sweep got there first -- so "already gone" has to be
+// indistinguishable from "deleted" or every retry would report a failure and hold the row hostage
+// forever. `s3.ts`'s caller reaches the same place by swallowing every error; this distinguishes
+// "gone" from "the object store is refusing", which is the difference between a sweep that has
+// finished and one that must be retried.
+func (s *S3ArchiveStorage) DeleteObject(ctx context.Context, objectKey string) error {
+	target, err := s.presign(http.MethodDelete, objectKey)
+	if err != nil {
+		return err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodDelete, target, nil)
+	if err != nil {
+		// The URL came out of presign, so this is unreachable short of a signer bug. The object
+		// key is in the message and the signed URL is not: the query carries a credential id.
+		return fmt.Errorf("relay: building the deletion of archive object %q: %w", objectKey, err)
+	}
+	response, err := deleteClient.Do(request)
+	if err != nil {
+		// url.Error embeds the request URL, which is the *signed* one. Replaced rather than
+		// wrapped, the same rule DatabaseURL follows everywhere else in this service.
+		return fmt.Errorf("relay: deleting archive object %q: the object store could not be reached", objectKey)
+	}
+	defer func() { _ = response.Body.Close() }()
+	// Drained before closing so the connection returns to the pool rather than being torn down;
+	// a DELETE's body is an error document at most. Bounded, because an unbounded read of an
+	// error page is an unbounded allocation driven by the peer.
+	body, _ := io.ReadAll(io.LimitReader(response.Body, 4096))
+
+	switch {
+	case response.StatusCode >= 200 && response.StatusCode < 300:
+		return nil
+	case response.StatusCode == http.StatusNotFound:
+		return nil
+	default:
+		// The status and a bounded excerpt: an operator debugging a stuck sweep needs to tell
+		// "403, the credentials cannot delete" from "503, try later", and neither is derivable
+		// from the code alone.
+		return fmt.Errorf("relay: deleting archive object %q: the object store answered %d: %s",
+			objectKey, response.StatusCode, strings.TrimSpace(string(body)))
+	}
 }
 
 // presign builds a SigV4 query-authenticated URL for one object.

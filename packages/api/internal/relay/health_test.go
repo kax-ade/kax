@@ -320,3 +320,121 @@ func TestVisibilitySweepBudgetTracksTheInterval(t *testing.T) {
 		t.Errorf("a 4-minute-old sweep on the default interval reported %+v", body)
 	}
 }
+
+// ---- the archive sweep (archive_gc.go) ----
+
+// A relay with no sweeper wired omits the key, the way `outbox` and `orgbus` are omitted.
+func TestHealthOmitsTheArchiveSweepWhenNoneIsWired(t *testing.T) {
+	t.Parallel()
+	body := report(t, NewHealthReporter(HealthConfig{
+		Postgres: func(context.Context) error { return nil }, CacheTTL: time.Nanosecond,
+	}))
+	if body.Checks.ArchiveGC != "" {
+		t.Errorf("archivegc = %q with no sweeper wired, want the key omitted", body.Checks.ArchiveGC)
+	}
+}
+
+// A disabled sweep is reported, and **degrades**.
+//
+// This is the whole reason the key exists. The sweep ships off so that two relays cannot both
+// delete from one bucket during the cutover, and the cost of that default is that a deployment
+// which never turns it on keeps every transcript forever -- with no route to call, no error to log
+// and no counter that moves. `disabled` degrading is what makes "somebody forgot" distinguishable
+// from "everything is fine", exactly as it is for `orgbus`.
+func TestHealthDegradesWhileTheArchiveSweepIsDisabled(t *testing.T) {
+	t.Parallel()
+	body := report(t, NewHealthReporter(HealthConfig{
+		Postgres:  func(context.Context) error { return nil },
+		ArchiveGC: func() (ArchiveGCStatus, bool) { return ArchiveGCStatus{Enabled: false}, true },
+		CacheTTL:  time.Nanosecond,
+	}))
+	if body.Checks.ArchiveGC != DependencyDisabled {
+		t.Errorf("archivegc = %q, want disabled", body.Checks.ArchiveGC)
+	}
+	if body.Status != "degraded" {
+		t.Errorf("status = %q with the sweep disabled, want degraded: retention is not being "+
+			"enforced and nothing else says so", body.Status)
+	}
+}
+
+func TestHealthReportsARunningArchiveSweep(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	body := report(t, NewHealthReporter(HealthConfig{
+		Postgres: func(context.Context) error { return nil },
+		Now:      func() time.Time { return now },
+		ArchiveGC: func() (ArchiveGCStatus, bool) {
+			return ArchiveGCStatus{
+				Enabled: true, Interval: time.Hour, StartedAt: now.Add(-3 * time.Hour),
+				LastSweepAt: now.Add(-time.Minute),
+			}, true
+		},
+		CacheTTL: time.Nanosecond,
+	}))
+	if body.Checks.ArchiveGC != DependencyUp || body.Status != "ok" {
+		t.Errorf("a sweeping relay reported %+v", body)
+	}
+}
+
+// A sweep whose last pass failed, and one that has stopped passing at all, are both `down`.
+//
+// They mean the same thing to an operator -- reclamation has stopped -- and neither is visible
+// from anywhere else: an object store refusing one key in ten looks, by row counts alone, exactly
+// like a deployment where nothing has expired.
+func TestHealthReportsAStalledArchiveSweep(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	cases := map[string]ArchiveGCStatus{
+		"the last pass could not complete every item": {
+			Enabled: true, Interval: time.Hour, StartedAt: now.Add(-2 * time.Hour),
+			LastSweepAt: now.Add(-time.Minute), LastError: errors.New("the object store said 500"),
+		},
+		"no pass has completed inside the budget": {
+			Enabled: true, Interval: time.Minute, StartedAt: now.Add(-time.Hour),
+			LastSweepAt: now.Add(-30 * time.Minute),
+		},
+		"it has never swept and its first budget has elapsed": {
+			Enabled: true, Interval: time.Minute, StartedAt: now.Add(-time.Hour),
+		},
+	}
+	for name, status := range cases {
+		body := report(t, NewHealthReporter(HealthConfig{
+			Postgres:  func(context.Context) error { return nil },
+			Now:       func() time.Time { return now },
+			ArchiveGC: func() (ArchiveGCStatus, bool) { return status, true },
+			CacheTTL:  time.Nanosecond,
+		}))
+		if body.Checks.ArchiveGC != DependencyDown || body.Status != "degraded" {
+			t.Errorf("%s: reported %+v, want archivegc down and a degraded status", name, body)
+		}
+	}
+}
+
+// A sweeper that has just started is healthy: it has not missed anything yet, and reporting `down`
+// for the first interval of every relay's life is how a key gets ignored.
+func TestHealthTreatsAFreshArchiveSweeperAsHealthy(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	body := report(t, NewHealthReporter(HealthConfig{
+		Postgres: func(context.Context) error { return nil },
+		Now:      func() time.Time { return now },
+		ArchiveGC: func() (ArchiveGCStatus, bool) {
+			return ArchiveGCStatus{Enabled: true, Interval: time.Hour, StartedAt: now.Add(-time.Second)}, true
+		},
+		CacheTTL: time.Nanosecond,
+	}))
+	if body.Checks.ArchiveGC != DependencyUp {
+		t.Errorf("archivegc = %q on a sweeper one second old, want up", body.Checks.ArchiveGC)
+	}
+}
+
+// The staleness budget tracks the configured interval rather than a constant.
+func TestTheArchiveSweepBudgetTracksTheInterval(t *testing.T) {
+	t.Parallel()
+	if got, want := ArchiveGCBudget(10*time.Minute), 30*time.Minute; got != want {
+		t.Errorf("ArchiveGCBudget(10m) = %v, want %v", got, want)
+	}
+	if got, want := ArchiveGCBudget(0), ArchiveGCStaleFactor*DefaultArchiveGCInterval; got != want {
+		t.Errorf("ArchiveGCBudget(0) = %v, want %v", got, want)
+	}
+}

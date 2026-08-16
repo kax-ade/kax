@@ -36,25 +36,28 @@ import (
 //     This service reads them (`Workspace.archiveEnabled` gates four routes below) and does not
 //     write them, which is the same read-only posture it takes toward every other identity table.
 //     A caller that PUTs it here gets 404 and must go to `cadre-api`.
-//  2. **The GC sweep (`packages/relay/src/archive/gc.ts`).** Neither the unconfirmed-chunk sweep
-//     nor the retention sweep runs in this binary. Both are background timers that *delete*
-//     objects and rows, neither is reachable from any route here, and porting a deleter whose
-//     only test would be its own fixture is how an archive gets swept out from under a live
-//     session. The TypeScript relay still runs them against the same tables, so nothing is left
-//     unswept while both are deployed; a deployment that retires the TypeScript relay must move
-//     the sweep before it retires it. `ArchiveStorage` therefore has no `deleteObject`, so the
-//     absence is a compile error rather than an omission
-//     (TestTheObjectStoreSeamCannotDeleteObjects makes it a test failure too).
+//  2. **The GC sweep (`packages/relay/src/archive/gc.ts`) is not a route, and is now here.** It
+//     lives in archive_gc.go, off the HTTP surface entirely: two background sweeps, neither
+//     reachable from any path above, deleting unconfirmed chunk slots and archives past their
+//     workspace's retention.
 //
-//     Re-examined when the writer generation was completed on the relay's side, and the answer
-//     got firmer rather than softer. §10.1's rule is that no table group has two writers, and the
-//     mechanism enforcing it -- `internal/writergen` -- has exactly one group, `identity`. The
-//     archive tables are in none: `SessionArchive`, `ArchiveChunk` and `ArchiveKeyWrap` have no
-//     generation row, so nothing would refuse a second writer on them. Running the sweep here
-//     while the TypeScript relay still runs it would therefore put **two destructive writers** on
-//     an unfenced table group, during exactly the overlap §10.1 exists to make safe -- and the
-//     thing they concurrently delete is ciphertext no one can regenerate. Porting the sweep is
-//     not blocked on effort; it is blocked on the archive plane having a generation of its own.
+//     This entry used to say the sweep was deliberately *not* ported, on a §10.1 argument: no
+//     table group may have two writers, `internal/writergen` has exactly one group (`identity`),
+//     and `SessionArchive`, `ArchiveChunk` and `ArchiveKeyWrap` are in none -- so nothing would
+//     refuse a second sweeper while the TypeScript relay still ran its own. That argument is
+//     answered by a deployment switch (`CADRE_RELAY_ARCHIVE_GC`, off by default) rather than by a
+//     generation, and the difference is stated rather than glossed: writergen would *refuse* a
+//     second writer, while the flag only records that an operator promised there is not one. What
+//     makes the weaker mechanism sufficient here is that every step of the sweep is idempotent and
+//     tolerant of having already happened, so two sweepers duplicate work rather than corrupt --
+//     archive_gc.go's header has the argument in full, and the reasons the flag is still worth
+//     having.
+//
+//     The routes are unaffected. `ArchiveStorage`, which is what every handler in this file holds,
+//     still has no `deleteObject`: the sweep's deleter is a separate seam
+//     (`relay.ArchiveObjectDeleter`) handed to exactly one value in the process, and
+//     TestTheObjectStoreSeamCannotDeleteObjects still fails if a deleter appears on the
+//     route-facing interface.
 //
 // # The relay never handles payload bytes
 //
