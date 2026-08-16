@@ -16,8 +16,8 @@
 //
 // With DATABASE_URL unset, `go test ./...` must still pass: a machine without Postgres should
 // be able to run the unit suite. RequireDSN skips with a message naming the variable and what
-// it needs, rather than failing -- and the pure-logic tests (writergen's decision table) do
-// not come through here at all, so they run everywhere.
+// it needs, rather than failing -- and the pure-logic tests (the lifecycle decision tables, the
+// role lattice) do not come through here at all, so they run everywhere.
 package dbtest
 
 import (

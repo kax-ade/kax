@@ -40,7 +40,6 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/relay"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 // How long an in-flight request gets to finish once a shutdown signal arrives. Both routes
@@ -185,42 +184,23 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
-	// The generation the relay holds, logged so a cutover is auditable from the boot line of
-	// whichever service was running when it happened. Reading it at startup also proves the
-	// migration actually seeded it, rather than discovering that on a later write.
-	writerGenerations := writergen.NewStore(cfg.DatabaseSchema)
-	generation, err := writerGenerations.Current(startupCtx, database.Writer, writergen.GroupIdentity)
-	if err != nil {
-		return err
-	}
-
-	// The recovery write path, or nothing.
+	// The three write paths, over the read-write pool.
 	//
-	// Nil unless CADRE_API_IDENTITY_WRITER_GENERATION is set, and unset is the correct state
-	// until the cutover: the six mutating recovery routes are then registered and answer 501,
-	// exactly as they did before this service had a write path at all.
-	//
-	// Set does **not** mean this process writes. It means it will present that generation to
-	// the `writer_generation` row, inside every write's own transaction, and write only if the
-	// row agrees -- so a deployment configured ahead of the cutover keeps answering 501 (with
-	// an `ahead` verdict) until an operator runs the bump. That is the point: the flip is a
-	// bump, not a deploy.
-	var recoveryWrites *recovery.Writer
-	var accountWrites *accounts.Writer
-	var orgWrites *org.Writer
-	if cfg.IdentityWriterGeneration > 0 {
-		recoveryWrites = recovery.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
-		// The same generation and the same claim, through a second gated writer -- see
-		// internal/accounts for why the account tables get their own type rather than six more
-		// methods on the recovery one. They flip together, because the generation is one row.
-		accountWrites = accounts.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
-		// And a third, for the org tables. Same row, same flip: `Workspace`, `WorkspaceMember`,
-		// `WorkspaceProject`, `ProjectCheckout`, `AuthKey`, `WorkspaceInvite` and `Machine` are
-		// all in `public` and are all written by the relay today, so they transfer together or
-		// the group is not the unit that flips -- transferring `Workspace` without
-		// `WorkspaceMember` would leave a foreign key with a writer on each side.
-		orgWrites = org.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
-	}
+	// Unconditional now, and the conditional they replace is worth a sentence because its
+	// absence is the visible half of a deletion. Until the TypeScript relay was removed these
+	// were nil unless CADRE_API_IDENTITY_WRITER_GENERATION named a generation, and each write
+	// asserted that claim against a `writer_generation` row inside its own transaction, so a
+	// deployment configured ahead of the cutover answered 501 to every mutating route until an
+	// operator ran the bump. There is one writer now, so there is nothing to claim against; the
+	// three types remain separate for the reason internal/accounts/writer.go gives, which was
+	// never about the generation.
+	recoveryWrites := recovery.NewWriter(database.Writer)
+	// A second writer over the same pool -- see internal/accounts for why the account tables get
+	// their own type rather than six more methods on the recovery one.
+	accountWrites := accounts.NewWriter(database.Writer)
+	// And a third, for the org tables: `Workspace`, `WorkspaceMember`, `WorkspaceProject`,
+	// `ProjectCheckout`, `AuthKey`, `WorkspaceInvite` and `Machine`.
+	orgWrites := org.NewWriter(database.Writer)
 	// The first admin (§10.1), on the boot path, and non-fatal by construction.
 	//
 	// This is the same seed the relay performs from `CADRE_BOOTSTRAP_ADMIN_PUBKEY` -- the same
@@ -423,33 +403,24 @@ func run(logger *log.Logger) error {
 	// DSN: the schema name and the migration version describe the database without naming a
 	// host, a user or a password.
 	//
-	// `identity-writes` is the claim this process presents, or "none". Both halves of a cutover
-	// are then legible from one line: what the database says the writer is, and what this
-	// process believes it is. A deployment whose claim does not match the row is refusing every
-	// identity write, and this is where that shows up without reading a request log.
+	// `identity-writer` and `identity-writes` used to be here: what the `writer_generation` row
+	// said, and what this process claimed. Both went with the fence -- there is one writer, so
+	// a line reporting who it is would only ever print this binary's own name.
 	//
-	// One claim rather than two, because there is one: the recovery writer and the account
-	// writer present the same generation for the same table group, and printing them separately
-	// would suggest they could differ.
-	identityClaim := "none"
-	if recoveryWrites != nil {
-		claim := recoveryWrites.Claim()
-		identityClaim = fmt.Sprintf("%s@%d", claim.Holder, claim.Generation)
-	}
-	// `register` is on the line because its *behaviour* is decided by configuration rather than
-	// by the generation row. It used to read `withdrawn` in a verifying deployment, which was the
-	// single most confusing thing about that mode; now it says which of the two shapes a
-	// registration takes, and through what.
+	// `register` is on the line because its *behaviour* is decided by configuration. It used to
+	// read `withdrawn` in a verifying deployment, which was the single most confusing thing
+	// about that mode; now it says which of the two shapes a registration takes, and through
+	// what.
 	registerRoute := "served"
 	if cfg.RequireEmailVerification {
 		registerRoute = fmt.Sprintf("served, unverified + %s mail", cfg.EmailTransport)
 	}
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
-		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s bootstrap-admin=%s "+
+		"migration=%d register=%s bootstrap-admin=%s "+
 		"rate-limit=%d/%s auth-rate-limit=%d/%s trust-proxy=%s org-bus=%s archive=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
-		generation.Holder, generation.Generation, identityClaim, registerRoute, bootstrap,
+		registerRoute, bootstrap,
 		cfg.RateLimit.Max, cfg.RateLimit.Window, cfg.CredentialRateLimit.Max,
 		cfg.CredentialRateLimit.Window, describeTrust(cfg.TrustProxy),
 		// On the line for describeCluster's reason on the relay side: a deployment silently

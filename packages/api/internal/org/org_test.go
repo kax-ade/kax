@@ -3,7 +3,6 @@ package org
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"reflect"
 	"strings"
 	"testing"
@@ -11,17 +10,17 @@ import (
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 /*
-Shared scaffolding for the org suite, and the gate tests.
+Shared scaffolding for the org suite.
 
-The gate half is internal/accounts' and internal/recovery's, and the one that matters most is the
-same one: the generation is asserted *inside the write's own transaction*, proven by racing a
-cutover against an in-flight write rather than by reading the code. A pre-check -- read the
-generation, then open a transaction and write -- passes every behavioural test in this package.
-TestAnOrgWriteHoldsTheGenerationForItsWholeTransaction is the one it fails.
+Three gate tests used to live here, and what they proved is recorded in
+internal/accounts/writer_test.go rather than repeated: until the TypeScript relay was deleted,
+every write asserted a writer generation inside its own transaction, and the sharpest of the
+three raced a cutover against an in-flight write to prove the assertion held the row's lock for
+the whole transaction rather than merely running before it. There is one writer now, so there is
+nothing for a generation to fence and nothing left for those tests to assert.
 */
 
 const orgTestSchema = "api"
@@ -38,15 +37,13 @@ type fixture struct {
 	dsn      string
 	ctx      context.Context
 	database *db.DB
-	gen      *writergen.Store
 	writer   *Writer
 	repo     *Repository
 }
 
 // newFixture builds a database at migration head, a Repository over the reader, and a Writer
-// claiming `generation`. The generation is **not** bumped: a caller that wants writes to succeed
-// calls afterTheCutover.
-func newFixture(t *testing.T, name string, generation int64) *fixture {
+// over the writer.
+func newFixture(t *testing.T, name string) *fixture {
 	t.Helper()
 	dsn := dbtest.FreshDatabase(t, name)
 	dbtest.CreateRelayTables(t, dsn)
@@ -57,36 +54,17 @@ func newFixture(t *testing.T, name string, generation int64) *fixture {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	// Migration 00001 seeds `identity` at generation 1, held by `cadre-relay`.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
 
-	gen := writergen.NewStore(orgTestSchema)
 	return &fixture{
 		dsn:      dsn,
 		ctx:      ctx,
 		database: database,
-		gen:      gen,
-		writer:   NewWriter(database.Writer, gen, generation),
+		writer:   NewWriter(database.Writer),
 		repo:     NewRepository(database.Reader),
 	}
-}
-
-// afterTheCutover is the state spec §5 step 8 leaves behind: the group bumped to `cadre-api`,
-// with a Writer that was configured for it beforehand and never rebuilt.
-func afterTheCutover(t *testing.T, name string) *fixture {
-	t.Helper()
-	f := newFixture(t, name, 2)
-	state, err := f.gen.Bump(f.ctx, f.database.Writer, writergen.GroupIdentity, writergen.ServiceAPI)
-	if err != nil {
-		t.Fatalf("Bump: %v", err)
-	}
-	if state.Generation != 2 || state.Holder != writergen.ServiceAPI {
-		t.Fatalf("the cutover left generation %d held by %q, want 2 held by %q",
-			state.Generation, state.Holder, writergen.ServiceAPI)
-	}
-	return f
 }
 
 // write runs one write transaction and fails the test if it does not commit.
@@ -167,106 +145,6 @@ func refuseDeletesOn(t *testing.T, dsn, table string) {
 		`CREATE TRIGGER refuse_delete_trigger BEFORE DELETE ON public."`+table+
 			`" FOR EACH ROW EXECUTE FUNCTION public.refuse_delete()`); err != nil {
 		t.Fatalf("creating the refusing trigger on %q: %v", table, err)
-	}
-}
-
-// --- the gate ------------------------------------------------------------------------------
-
-// The default state of the world: the relay holds the generation, so every org write is refused
-// -- and refused *before the callback runs at all*, which is what keeps a request this service
-// will not serve from reaching a containment check or a row.
-func TestEveryOrgWriteIsRefusedWhileTheRelayHoldsTheGeneration(t *testing.T) {
-	f := newFixture(t, "org_refused", 2)
-
-	called := false
-	err := f.writer.Do(f.ctx, func(context.Context, *Session) error {
-		called = true
-		return nil
-	})
-	if !errors.Is(err, ErrNotWriter) {
-		t.Fatalf("error is %v, want one wrapping ErrNotWriter", err)
-	}
-	if called {
-		t.Error("the callback ran before the generation was asserted; a refused request must " +
-			"not reach a rule, a read or a row")
-	}
-
-	var refusal *writergen.Refusal
-	if !errors.As(err, &refusal) {
-		t.Fatalf("the refusal itself is not reachable from the error: %v", err)
-	}
-	if refusal.Verdict != writergen.VerdictAhead {
-		t.Errorf("verdict %q, want %q", refusal.Verdict, writergen.VerdictAhead)
-	}
-}
-
-func TestAStaleOrgWriterIsRefused(t *testing.T) {
-	f := newFixture(t, "org_stale", 2)
-	if _, err := f.gen.Bump(f.ctx, f.database.Writer, writergen.GroupIdentity, writergen.ServiceAPI); err != nil {
-		t.Fatalf("Bump to cadre-api: %v", err)
-	}
-	// A second bump to the same holder, which §10.1 documents as the way to fence every in-flight
-	// writer of a service. A process still claiming 2 is now stale.
-	if _, err := f.gen.Bump(f.ctx, f.database.Writer, writergen.GroupIdentity, writergen.ServiceAPI); err != nil {
-		t.Fatalf("second Bump: %v", err)
-	}
-
-	err := f.writer.Do(f.ctx, func(context.Context, *Session) error { return nil })
-	var refusal *writergen.Refusal
-	if !errors.As(err, &refusal) || refusal.Verdict != writergen.VerdictStale {
-		t.Fatalf("error is %v, want a `stale` refusal", err)
-	}
-	if refusal.Retryable() {
-		t.Error("a stale writer must not retry; retrying is how it becomes a hot loop")
-	}
-}
-
-// The whole mechanism, measured: a cutover that lands while a write is in flight must make that
-// write fail rather than race it.
-//
-// The write holds the generation row's share lock from its first statement, so the bump's
-// exclusive lock waits for the transaction to finish. That is the property; a check performed
-// before the transaction, or on the pool, satisfies "the generation was checked" and not this.
-func TestAnOrgWriteHoldsTheGenerationForItsWholeTransaction(t *testing.T) {
-	f := afterTheCutover(t, "org_race")
-	owner := dbtest.SeedUser(t, f.dsn, "u_race", "Race", "race@example.com")
-
-	inside := make(chan struct{})
-	release := make(chan struct{})
-	writeErr := make(chan error, 1)
-	go func() {
-		writeErr <- f.writer.Do(f.ctx, func(ctx context.Context, session *Session) error {
-			if _, err := session.CreateWorkspace(ctx, "Racing", owner); err != nil {
-				return err
-			}
-			close(inside)
-			<-release
-			return nil
-		})
-	}()
-
-	<-inside
-	bumped := make(chan error, 1)
-	go func() {
-		_, err := f.gen.Bump(f.ctx, f.database.Writer, writergen.GroupIdentity, writergen.ServiceAPI)
-		bumped <- err
-	}()
-	// The bump must not have completed while the write is open. Nothing here can prove a negative
-	// in bounded time, so this asserts the observable consequence instead: the write commits, and
-	// the bump lands after it.
-	select {
-	case err := <-bumped:
-		t.Fatalf("the cutover completed while a write was in flight (err=%v); the write does not "+
-			"hold the generation row for its whole transaction", err)
-	case <-time.After(250 * time.Millisecond):
-	}
-
-	close(release)
-	if err := <-writeErr; err != nil {
-		t.Fatalf("the in-flight write failed: %v", err)
-	}
-	if err := <-bumped; err != nil {
-		t.Fatalf("the cutover failed once the write finished: %v", err)
 	}
 }
 

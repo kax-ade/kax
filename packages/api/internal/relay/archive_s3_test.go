@@ -2,6 +2,7 @@ package relay
 
 import (
 	"bytes"
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"io"
@@ -302,6 +303,7 @@ func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
 		t.Fatalf("NewS3ArchiveStorage: %v", err)
 	}
 
+	ctx := context.Background()
 	payload := []byte("ciphertext the relay never sees")
 	putURL, err := storage.PresignPut(objectKey)
 	if err != nil {
@@ -335,6 +337,29 @@ func TestPresignedURLsRoundTripThroughRealObjectStorage(t *testing.T) {
 	}
 	if status, _ := do(http.MethodGet, otherEpoch, nil); status != http.StatusNotFound {
 		t.Fatalf("epoch 2's address answered %d; the two epochs share an object", status)
+	}
+
+	// The GC sweep's half, proved against the same live store rather than against a fake.
+	//
+	// Two properties, and the second is the one that cannot be reasoned out: deleting a key that
+	// is there removes it, and deleting a key that is **not** there is a *success*. The sweep's
+	// whole recovery story rests on the second -- a second pass re-deletes objects a first pass
+	// already removed, so "already gone" has to be indistinguishable from "deleted" or every retry
+	// would report a failure and hold the row hostage forever. Which status an object store
+	// actually answers for a missing key (S3 says 204, some gateways say 404) is a fact about the
+	// store, not about this code, which is why it is asserted here.
+	if err := storage.DeleteObject(ctx, objectKey); err != nil {
+		t.Fatalf("DeleteObject: %v", err)
+	}
+	if status, _ := do(http.MethodGet, getURL, nil); status != http.StatusNotFound {
+		t.Fatalf("the object survived DeleteObject: a GET answered %d", status)
+	}
+	if err := storage.DeleteObject(ctx, objectKey); err != nil {
+		t.Fatalf("re-deleting an object that is already gone reported %v; a retry must be a "+
+			"success or the sweep can never finish", err)
+	}
+	if err := storage.DeleteObject(ctx, "ws-1/never/existed.bin"); err != nil {
+		t.Fatalf("deleting a key that never existed reported %v", err)
 	}
 }
 
@@ -378,17 +403,24 @@ func presignRaw(t *testing.T, method, endpoint, region, accessKey, secret, path 
 	return parsed.Scheme + "://" + parsed.Host + canonicalURI + "?" + query + "&X-Amz-Signature=" + signature
 }
 
-// The object-store seam cannot destroy an object, and that is a property rather than an accident.
+// The seam the *routes* hold cannot destroy an object, and that is a property rather than an
+// accident.
 //
-// `packages/relay/src/archive/gc.ts` is the only caller of `deleteObject` in the TypeScript relay,
-// and it is deliberately not ported here -- see the note in archive_routes.go for why, which is
-// now a §10.1 argument rather than a scoping one: the archive tables are in no writer-generation
-// table group, so a sweep running in both binaries would be two destructive writers on something
-// nothing fences.
+// # What changed when the GC sweep landed, and what did not
 //
-// The comment saying so is worth nothing the first time somebody adds the method to make a port
-// compile. This is the check that fails instead. Removing it is a decision about the archive
-// plane's ownership, not a refactor.
+// This test used to fence the whole service: `deleteObject` had no port at all, so no code path in
+// this binary could destroy ciphertext. That is no longer true -- `S3ArchiveStorage.DeleteObject`
+// exists, because archive_gc.go needs it -- and the fence has been narrowed rather than deleted,
+// to the thing it was actually protecting.
+//
+// The capability now lives on the concrete type and is reachable only through
+// `relay.ArchiveObjectDeleter`, which exactly one value in the process is handed: the sweeper. What
+// this test still guarantees is that **no route can reach it**. `ArchiveStorage` is what
+// archiveDeps carries and what all nine handlers see, and a handler that wanted to delete an object
+// would have to be given a different value than the one it has -- which is a change to the wiring,
+// not a one-line call.
+//
+// Removing this is a decision about the archive plane's ownership, not a refactor.
 func TestTheObjectStoreSeamCannotDeleteObjects(t *testing.T) {
 	storageType := reflect.TypeOf((*ArchiveStorage)(nil)).Elem()
 
@@ -398,11 +430,12 @@ func TestTheObjectStoreSeamCannotDeleteObjects(t *testing.T) {
 	for i := 0; i < storageType.NumMethod(); i++ {
 		name := storageType.Method(i).Name
 		if !allowed[name] {
-			t.Errorf("ArchiveStorage grew the method %q. This interface mints URLs and nothing "+
-				"else: the relay never handles payload bytes, and it holds no way to destroy "+
-				"ciphertext. If %q deletes, porting the GC sweep needs the archive tables to have "+
-				"a writer generation first -- see archive_routes.go. If it does not, add it here "+
-				"with a reason.", name, name)
+			t.Errorf("ArchiveStorage grew the method %q. This interface is what the nine archive "+
+				"routes hold: it mints URLs and nothing else, the relay never handles payload "+
+				"bytes, and no handler has ever had a reason to destroy ciphertext. The GC "+
+				"sweep's deleter is relay.ArchiveObjectDeleter and is deliberately a separate "+
+				"seam -- put %q there if it destroys anything, or add it here with a reason.",
+				name, name)
 		}
 		for _, forbidden := range []string{"Delete", "Remove", "Purge", "Destroy", "Expire"} {
 			if strings.HasPrefix(name, forbidden) {

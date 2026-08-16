@@ -437,3 +437,44 @@ func (s *PostgresRegistryStore) UpsertKeyGrant(ctx context.Context, machineID st
 	}
 	return nil
 }
+
+// UpsertShare writes one explicit machine share.
+//
+// `ON CONFLICT DO UPDATE SET "role"` is `upsertShare`'s `update: { role }`: the composite primary
+// key is `(machineId, userId)`, so re-sharing moves the role of the row that is already there rather
+// than adding a second. `createdAt` is deliberately left alone by the update -- the column records
+// when the person was first given access, and refreshing it on a demotion would erase that.
+func (s *PostgresRegistryStore) UpsertShare(ctx context.Context, machineID, userID string, role ShareRole) error {
+	_, err := s.writer.exec(ctx,
+		`INSERT INTO public."Share" ("machineId", "userId", "role")
+		 VALUES ($1, $2, $3)
+		 ON CONFLICT ("machineId", "userId") DO UPDATE SET "role" = EXCLUDED."role"`,
+		machineID, userID, string(role),
+	)
+	if err != nil {
+		// The machine id is named and the user id is not, for UpsertKeyGrant's reason: a person's id
+		// in an error string ends up in a log that a machine id does not make any less useful.
+		return fmt.Errorf("relay: writing a share on machine %q: %w", machineID, err)
+	}
+	return nil
+}
+
+// DeleteShare removes one explicit machine share and reports whether a row was there.
+//
+// Deleting nothing is not an error -- two owners revoking the same share is one end state -- but it
+// is distinguishable, because the route decides whether anything is announced from exactly this
+// answer. See the DeleteShare contract on RegistryStore.
+func (s *PostgresRegistryStore) DeleteShare(ctx context.Context, machineID, userID string) (bool, error) {
+	result, err := s.writer.exec(ctx,
+		`DELETE FROM public."Share" WHERE "machineId" = $1 AND "userId" = $2`,
+		machineID, userID,
+	)
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting a share on machine %q: %w", machineID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting a share on machine %q: %w", machineID, err)
+	}
+	return affected > 0, nil
+}

@@ -276,22 +276,23 @@ func (s *Server) runHeartbeat(ctx context.Context) {
 	}
 }
 
-// Handler mounts the ingress on Path, the health route on HealthPath, the archive control plane
-// when one is supplied, and nothing else.
+// Handler mounts the ingress on Path, the health route on HealthPath, the archive control plane and
+// the machine plane when they are supplied, and nothing else.
 //
 // Every other path is 404. `/health` is not a REST route -- it is what a container healthcheck
 // asks, it carries no principal's data, and a relay that could not be probed could not be deployed.
-// The archive plane *is* REST, and it is the one group of §9's routes this binary serves: §6 keeps
-// the archive control plane relay-side because every chunk operation is authorised against
-// `public."MachineFence"`, which is this service's own table. archive_routes.go lists the nine
-// paths and says what a caller asking for anything else under `/archives` gets.
+// The other two *are* REST, and they are the two groups of §9's routes this binary serves, both by
+// the prefix partition of spec §3: §6 keeps the archive control plane relay-side because every chunk
+// operation is authorised against `public."MachineFence"`, which is this service's own table, and
+// `/machines/*` plus `/ice-servers` are connection state. archive_routes.go and machines.go each list
+// their paths and say what a caller asking for anything else under them gets.
 //
-// A nil reporter mounts no health route at all, and nil archive routes mount no `/archives` at all,
-// which is the honest answer for a Server built by a test or a deployment that configured neither:
-// a route reporting `disabled` for everything would look like a deployment decision rather than an
-// absence, and an `/archives` that 500s on every call would look like an outage rather than a relay
-// that was never given an archive store.
-func (s *Server) Handler(health *HealthReporter, archive *ArchiveRoutes) http.Handler {
+// A nil reporter mounts no health route at all, nil archive routes mount no `/archives` at all, and
+// nil machine routes mount no `/machines` at all -- which is the honest answer for a Server built by
+// a test or a deployment that configured neither: a route reporting `disabled` for everything would
+// look like a deployment decision rather than an absence, and an `/archives` that 500s on every call
+// would look like an outage rather than a relay that was never given an archive store.
+func (s *Server) Handler(health *HealthReporter, archive *ArchiveRoutes, machines *MachineRoutes) http.Handler {
 	mux := http.NewServeMux()
 	mux.Handle(Path, s)
 	if health != nil {
@@ -299,6 +300,9 @@ func (s *Server) Handler(health *HealthReporter, archive *ArchiveRoutes) http.Ha
 	}
 	if archive != nil {
 		archive.register(mux)
+	}
+	if machines != nil {
+		machines.register(mux)
 	}
 	// The per-client bound, in front of the mux rather than inside a route -- which is what makes
 	// it run before authentication, as `@fastify/rate-limit`'s `onRequest` hook does. Two of the

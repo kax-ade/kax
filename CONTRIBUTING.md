@@ -10,17 +10,44 @@ repo. Everything below is the human-facing subset.
 
 ## Getting set up
 
-Requires **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`).
+Requires **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`), plus **Go
+1.26** for `packages/api` — the two server binaries are Go, and `pnpm build`,
+`pnpm test` and `pnpm typecheck` all run into that package.
 
 ```sh
-pnpm install      # also generates the Prisma client the relay build needs
-pnpm build        # pnpm -r build
+pnpm install
+pnpm build        # pnpm -r build (go build ./... for packages/api)
 pnpm test         # pnpm -r --workspace-concurrency=1 test
-pnpm typecheck
+pnpm typecheck    # tsc --noEmit, and go vet ./... for packages/api
 ```
 
+The Go suites skip the database-backed cases when `DATABASE_URL` is unset, so
+`pnpm test` passes on a machine with no Postgres. To run them:
+
+```sh
+cd packages/api
+# The password lives in deploy/.env, and that is its only home: nothing on the Go
+# side reads a .env file, so this is an environment variable you export rather than
+# a file you create. A `packages/api/.env` would be a file that looks configured
+# and is never read.
+export DATABASE_URL="postgresql://cadre:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
+go test -p 1 -count=1 ./...
+```
+
+Two rules, both learned the hard way:
+
+- **Point it at a throwaway database, never `cadre`.** That is the live dev
+  environment and it holds your account, workspace and machine auth keys. The
+  suites do not use the database you name for anything but `CREATE DATABASE`
+  — each one makes and drops its own `cadre_api_test_*` — which is why the
+  DSN above ends in `postgres`.
+- **Pass `-p 1`.** Parallel packages exhaust Windows' ephemeral ports and the
+  suite fails with a misleading `connectex: Only one usage of each socket address`
+  that looks like Postgres refusing connections. If it happens anyway, the ports
+  are still in `TIME_WAIT` from the last run; wait a couple of minutes.
+
 `pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
-starts all eight suites at once and each spawns a Vitest worker thread per
+starts every suite at once and each spawns a Vitest worker thread per
 core; on Node 26 that reliably crashes Node's own ESM/CJS module loader
 (`FATAL ERROR: v8::ToLocalChecked Empty MaybeLocal`, or an access violation)
 part-way through a run whose tests all passed. Serialising costs ~15s and
@@ -51,7 +78,8 @@ entries do not match their directory name:
 | `packages/adapter/` | `adapter` | Claude + Codex normalization (§4.2) |
 | `packages/transport/` | `transport` | Local WS, relay, WebRTC data path (§5) |
 | `packages/crypto/` | `crypto` | E2E primitives |
-| `packages/relay/` | `relay` | Signaling, registry, presence (§4.3) |
+| `packages/api/` | `api`, `relay` | **Go.** `cadre-api` (identity, accounts, org) and `cadre-relay` (signaling, registry, presence, archives) — §4.3. Use the scope of the binary you touched |
+| `packages/web/` | `web` | Browser sign-in pages: `/login`, `/register`, `/verify`, `/device` |
 | `packages/cli/` | `cli` | `cadre` CLI (§4.5) |
 | `packages/client/` | **`desktop`** | Tauri GUI (§4.4) |
 | — | `security` | Auth, keys, roles, audit (§10) |

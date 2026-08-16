@@ -51,13 +51,72 @@ type Session struct {
 	MachineID string
 }
 
-// ShareRole is `public."Share".role`: the daemon's three-tier vocabulary.
+// ShareRole is `public."Share".role`: the daemon's two-tier vocabulary.
+//
+// # `owner` is not a value here, and that bound is re-stated rather than inherited
+//
+// `ShareRole` is `z.enum(["collaborator", "observer"])` (`packages/protocol/src/relay.ts:351`), and
+// the authorization matrix §B.3 "Thirteenth" classes that as a *schema-level privilege bound*: the
+// four-tier `WorkspaceRole` includes `owner` and this deliberately does not, so a share can never
+// mint machine ownership. A Go binding written by hand loses the bound, because nothing in the
+// language stops `ShareRole("owner")` -- so the vocabulary is closed by ParseShareRole, which is
+// the only way a value from a request body becomes one of these.
+//
+// The read path is deliberately *not* closed the same way: `Share.role` is free text in the schema,
+// so FindShare returns whatever the column holds and shareToRole maps everything that is not
+// `collaborator` onto `viewer`. Closing the vocabulary on the way in and reading it open on the way
+// out is the same asymmetry TypeScript has, and it is the safe direction: an unrecognised stored
+// role grants the *less* of the two.
 type ShareRole string
 
 const (
 	ShareCollaborator ShareRole = "collaborator"
 	ShareObserver     ShareRole = "observer"
 )
+
+// ParseShareRole admits exactly the two values the schema admits.
+//
+// `owner` fails here, and so does every other `WorkspaceRole`. This is the whole of the mint-time
+// bound: `POST /machines/{id}/shares` is the only route that writes the column, and it writes what
+// this returns.
+func ParseShareRole(value string) (ShareRole, bool) {
+	switch ShareRole(value) {
+	case ShareCollaborator:
+		return ShareCollaborator, true
+	case ShareObserver:
+		return ShareObserver, true
+	default:
+		return "", false
+	}
+}
+
+// Share is one explicit `public."Share"` row: a grant that exists independently of any workspace.
+type Share struct {
+	UserID string
+	Role   ShareRole
+}
+
+// WorkspaceMember is one `public."WorkspaceMember"` row, carrying the role verbatim -- an
+// unrecognised role is a real state of the column and is what the derivation maps rather than
+// refuses.
+type WorkspaceMember struct {
+	UserID string
+	Role   Role
+}
+
+// User is the directory row a share carries to a daemon.
+//
+// `PublicKey` is the user's **first live device's** key -- `devices where revokedAt is null, oldest
+// first, take 1`, which is `toUser` (`store-prisma.ts:739`) and org.DirectoryUser. It is the key a
+// daemon boxes a session key against, and it is empty for a user who has never enrolled a device.
+// Empty is not an error and is not substituted: computeMachineShares drops such a user, because
+// `MachineShareInfo.publicKey` is `z.string().min(1)` and a daemon told about somebody it cannot
+// encrypt for has been told nothing usable.
+type User struct {
+	ID          string
+	DisplayName string
+	PublicKey   string
+}
 
 // Store is everything the room lattice reads. Read-only by construction: there is no method
 // here that could write, so an implementation that wanted to could not be reached through this
@@ -82,11 +141,39 @@ type Store interface {
 	FindProjectWorkspace(ctx context.Context, projectID string) (string, error)
 	// FindUserDisplayName reads the name a presence list shows for a user.
 	FindUserDisplayName(ctx context.Context, userID string) (string, error)
+	// FindUser reads the directory row a derived share carries: display name and the first live
+	// device's public key. ErrNotFound for a user id nothing matches.
+	FindUser(ctx context.Context, userID string) (User, error)
 	// ListWorkspacesForUser lists the workspaces a user belongs to, in any role.
 	ListWorkspacesForUser(ctx context.Context, userID string) ([]string, error)
 	// ListSharedMachinesForUser lists the machines explicitly shared with a user, independent of
 	// any workspace.
 	ListSharedMachinesForUser(ctx context.Context, userID string) ([]string, error)
+	// ListShares lists a machine's explicit `Share` rows.
+	//
+	// A machine with none is an empty slice and not ErrNotFound: "who is this machine shared with"
+	// has the answer "nobody", unlike "what role does this user hold", which is a presence question.
+	ListShares(ctx context.Context, machineID string) ([]Share, error)
+	// ListWorkspaceMembers lists a workspace's members with their roles.
+	ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]WorkspaceMember, error)
+	// ListMachinesForUser lists every machine a user has *any* relationship with -- owned,
+	// explicitly shared, or in a workspace they belong to.
+	//
+	// # The query is the authorization, and that is the point
+	//
+	// `GET /machines` in TypeScript lists every machine on the relay and then asks `effectiveRole`
+	// about each one (`app.ts:1608-1611`), which the migration spec §8 names as an N+1 the port must
+	// not inherit -- up to three store reads per machine in the fleet, per request. The three
+	// relationships are exactly the three layers the machine scope of EffectiveRole resolves, and
+	// every one of them yields a non-nil role, so `canRead` is true for each row by construction and
+	// the disjunction *is* the filter. A machine the caller has no relationship with never leaves
+	// the database.
+	//
+	// What this deliberately does not do is collapse the roles: the precedence (a share shadows
+	// ownership, an unrecognised share role reads as `viewer`) is authorization policy and stays in
+	// EffectiveRole. Nothing in this slice needs the collapsed value, because the answer to "may
+	// they see it" is "the row came back".
+	ListMachinesForUser(ctx context.Context, userID string) ([]Machine, error)
 }
 
 // RegistryStore is the **write** side, and it is a second interface rather than five more methods
@@ -96,9 +183,24 @@ type Store interface {
 //
 // # Exactly which tables this may touch
 //
-// `public."Session"`, `public."MachineFence"` and `public."KeyGrant"`. That is the registry half of
-// §10.1's split -- the half that stays with the relay -- and nothing else in this service writes
-// anything.
+// `public."Session"`, `public."MachineFence"`, `public."KeyGrant"` and `public."Share"`. That is the
+// registry half of §10.1's split -- the half that stays with the relay -- and nothing else in this
+// service writes anything.
+//
+// `Share` is the newest and the one that has to answer to internal/org/writer.go, which puts the org
+// tables in the `identity` writer generation and lists the eight it covers. `Share` is not among
+// them, and that is not an oversight in either place: `upsertShare` (`store-prisma.ts:694`) is one of
+// the store methods that does **not** go through `identityWrite`, so the column has never been part
+// of the fenced group, and `cadre-api` serves no route that writes it. Its only writers are
+// `POST`/`DELETE /machines/{id}/shares`, which live behind `/machines/*` and therefore on this
+// binary -- the prefix partition of spec §3 is what decides that, and splitting `/machines/*` across
+// two services to put one write elsewhere would cost the gateway the ability to route by prefix.
+//
+// The consequence, stated rather than left to be discovered: a share write is **not** fenced by the
+// writer generation, so the cutover ordering that protects the org tables does not protect this one.
+// What protects it is that only one service has the route at all. Moving `Share` into a fenced group
+// means giving the machine-sharing tables a generation of their own, which is the same conclusion
+// archive_routes.go reached about the archive tables and the GC sweep.
 //
 // `KeyGrant` is the newest of the three and the one worth justifying, because it was previously
 // refused here. It is relay-owned by every test §10.1 applies: `cadre-api` has no route that reads
@@ -182,4 +284,20 @@ type RegistryStore interface {
 	// Nothing here checks the *grantee*: a machine boxing its own scope key for whoever it likes is
 	// the machine's prerogative, and it is what the TypeScript relay does.
 	UpsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) error
+	// UpsertShare writes one explicit machine share, overwriting the role of an existing row.
+	//
+	// Silently overwriting is `upsertShare`'s `update: { role }` (`store-prisma.ts:694-700`) and is
+	// reproduced rather than turned into a conflict: re-sharing at a *lower* role is how an owner
+	// demotes a collaborator, and a 409 would leave them no route to it at all.
+	//
+	// The role is a ShareRole rather than a string, so `owner` cannot reach the column through this
+	// method. See ShareRole for why that bound is re-stated in Go.
+	UpsertShare(ctx context.Context, machineID, userID string, role ShareRole) error
+	// DeleteShare removes one explicit machine share and reports whether a row was there.
+	//
+	// The boolean is not bookkeeping: `DELETE /machines/{id}/shares/{userId}` must not emit a
+	// `share.revoked` for a share that never existed, because the frame is what a daemon applies and
+	// a revocation for a user who instead holds a *workspace*-derived role would be applied as a
+	// removal of that role. The route re-derives instead; see machines.go.
+	DeleteShare(ctx context.Context, machineID, userID string) (bool, error)
 }

@@ -203,16 +203,14 @@ stale binding with `cadre logout --relay <old-url>` and `cadre login` against th
 `cadre login <relay-url>` opens `<relay>/device`. Two ways that page is missing, both
 observed:
 
-- **The relay has no browser bundle.** Everything except the browser pages keeps working;
-  `GET /` and `GET /device` return 404 (both reproduced against the dev stack here).
-  Confirm from the relay's boot log, which either says
-  `no web bundle at <path>; serving API only (/, /login, /device will 404)` or — if
-  `WEB_ROOT` points at a directory that exists but is empty, which is what the dev stack
-  does — `serving web bundle from <path>` while the pages 404 anyway.
-  `deploy/docker-compose.dev.yml` is deliberately like this; the production image builds
-  the bundle. **Fix (operator):** deploy the image that builds `@cadre/relay-web`, and
-  leave `WEB_ROOT` at its default.
-- **`WEB_BASE_URL` is unset on the relay,** so the device URL is built as
+- **The deployment has no `web` container.** The browser pages are their own service
+  (`deploy/web.Dockerfile`); neither Go binary serves static files, so without it every
+  other path works and `GET /` and `GET /device` return 404. Confirm with
+  `docker compose ps web`. The dev overlay puts it behind the `proxy` profile, so a dev
+  stack brought up without `--profile proxy` is deliberately in this state.
+  **Fix (operator):** `docker compose up -d web`, or bring the dev stack up with
+  `--profile proxy`.
+- **`WEB_BASE_URL` is unset on `cadre-api`,** so the device URL is built as
   `http://localhost:<port>/device` and your browser opens *your own* machine.
   **Fix (operator):** set `WEB_BASE_URL` to the relay's public URL.
 
@@ -237,7 +235,7 @@ workspace auth key: `cadre login <relay-url> --key <auth-key>`.
 ## WebRTC is blocked, and everything is on the relay floor
 
 This is a slowdown, not an outage. CADRE prefers **direct WebRTC → TURN WebRTC →
-socket.io through the relay**, and the floor is a supported mode: sessions keep working,
+the relay's WebSocket**, and the floor is a supported mode: sessions keep working,
 frames just take the long way.
 
 **Diagnostic:** the transport chip in the desktop app's top bar, beside the daemon URL. It
@@ -407,38 +405,40 @@ Two more things that look like regressions and are not:
 
 - **`src/vcs/git-provider.conformance.test.ts` fails with `EBADF: bad file descriptor,
   close`** and passes when re-run on its own. Observed here; a Windows filesystem flake.
-- **`packages/relay` and `DATABASE_URL`.** With it *unset*, 46 of the relay's 333 tests are
-  **skipped** and the suite is green — that is fine. With it set to the *wrong* password,
-  those same 46 **fail**, which looks like a regression and is not. Measured both ways
-  here. The compose Postgres is `postgresql://cadre:<pw>@127.0.0.1:15433/cadre`; the
-  password lives in `deploy/`.
+- **`packages/api` and `DATABASE_URL`.** With it *unset*, the database-backed Go tests
+  **skip** and the suite is green — that is fine. With it set to the wrong password, those
+  same tests **fail**, which looks like a regression and is not. Point it at a
+  **disposable** database, never the live `cadre` one, and pass `-p 1`: parallel packages
+  exhaust Windows' ephemeral ports and fail with a misleading `connectex` error. The
+  compose Postgres is on `127.0.0.1:15433`; the password lives in `deploy/.env`.
 
 And **build before you trust a test** — see the stale-build section above.
 
 ---
 
-## The relay itself
+## The server itself
 
-For an operator with shell access to the relay host. Reference: `deploy/README.md`.
+For an operator with shell access to the host. Reference: `deploy/README.md`.
 
 ```sh
-docker compose logs -f relay
-# --no-log-prefix, or the "relay  | " prefix makes every line invalid JSON
-docker compose logs --no-log-prefix relay | jq 'select(.reqId=="<id from the user>")'
+docker compose logs -f cadre-api cadre-relay
 ```
 
-One JSON record per line, two per request (`incoming request`, `request completed`).
-`RELAY_LOG_LEVEL` sets the level (`fatal`…`trace`, `silent`; default `info` — request
-lines are `info`, so `warn` keeps only problems). Every response carries an
-`x-request-id` header holding the same value as the `reqId` in the log, so a bug report
-can quote one string that finds the request. **`[unverified]`** — the relay reachable from
-here predates that change and sends no such header.
+**There is no request log.** The TypeScript relay emitted two pino records per request
+with an `x-request-id` a bug report could quote; the Go services that replaced it have no
+successor for it, so there is nothing to grep by request and nothing to correlate a user's
+report against. That is a known regression, not a configuration you are missing.
 
-Secrets are never logged: bodies and headers are not serialised, query values are redacted
-unless allowlisted, and `packages/relay/src/logging.test.ts` fails if a password, token,
-auth key or ciphertext appears anywhere in the output. The one gap is free text an
-exception already built — `err.message` and `err.stack` are logged verbatim, so relay code
-must never interpolate a credential into an `Error`.
+What each service does write is one startup line carrying its whole resolved configuration
+— every switch, every default it took, and every degraded mode it is in — plus warnings
+for the degraded modes worth noticing (`the archive sweep is disabled…`,
+`org and share decisions are not reaching the relay…`). Read the startup line first; it
+answers most "is this deployment configured the way I think" questions on its own.
+
+`GET /health` on each service is the other diagnostic, and the two differ: `cadre-api`
+reports `postgres` and `orgbus`, `cadre-relay` adds `redis`, `outbox`, `visibility`,
+`archivegc` and `shares`. Caddy routes `/health` to neither — reach them at
+`cadre-api:8788/health` and `cadre-relay:8790/health` from the compose network.
 
 ---
 
@@ -449,4 +449,5 @@ Open an issue with:
 - `cadre --version` output,
 - `cadre daemon status` output,
 - the last 50 lines of `cadre daemon logs`,
-- and the relay's `x-request-id` if a relay request was involved.
+- and the startup line from `docker compose logs cadre-api cadre-relay` if a server
+  request was involved.

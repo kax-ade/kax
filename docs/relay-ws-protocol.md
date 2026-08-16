@@ -1,7 +1,12 @@
 # The relay's raw-WebSocket protocol (`/relay/v1`)
 
-**Status:** normative for `packages/relay`'s raw ingress as of the dual-stack slice of
-[architecture §8.3](./superpowers/specs/2026-08-14-go-services-migration-architecture.md).
+**Status:** normative, and the only relay wire there is. It was written for
+`packages/relay`'s raw ingress as of the dual-stack slice of
+[architecture §8.3](./superpowers/specs/2026-08-14-go-services-migration-architecture.md);
+that relay was deleted on 2026-08-16 and the sole implementation is now
+`packages/api/internal/relay` (Go). Every mention of socket.io below is a comparison with
+something that no longer exists, kept because it is the reason several of these rules are
+shaped the way they are.
 **Audience:** anyone writing a client or a server for this seam in another language — the Go relay
 of §9 in particular. Everything needed to write a working client is here; nothing in it requires
 reading TypeScript.
@@ -16,23 +21,21 @@ reading TypeScript.
 > invalid rather than absent). The edits are ranked at the end of that note and are **not yet
 > applied here**.
 
-The relay serves **two** ingresses concurrently, on distinct paths, carrying the same semantics:
+The relay serves **one** ingress:
 
 | | path | framing |
 |---|---|---|
-| socket.io (existing) | `/socket.io/` | socket.io v4 / engine.io |
 | raw WebSocket (this document) | `/relay/v1` | one JSON object per text message |
 
-Both are driven by the same authorization core, so a client's rooms, verdicts and delivered events
-do not depend on which path it chose. Nothing about socket.io changes; it is retired only after
-adoption, on a dated deadline (§8.3).
+There were two until 2026-08-16 — this one and socket.io on `/socket.io/`, driven by the same
+authorization core so a client's rooms, verdicts and delivered events did not depend on which it
+chose. Every first-party client (the desktop registry, the daemon's uplink, and
+`RelayTransportClient`) moved to this path, `socket.io-client` stopped being a dependency of any of
+them, and the relay that served the other ingress was then deleted.
 
-**Adoption is done.** Every first-party client — the desktop registry (`packages/client`), the
-daemon's uplink (`packages/daemon`) and `RelayTransportClient` (`packages/transport`) — speaks this
-path and nothing else as of the raw-client migration; `socket.io-client` is no longer a dependency of
-any of the three. What a client has to do that the server does not is §11, and it is worth reading
-before writing one: three of those obligations were socket.io's, are not this protocol's, and are
-invisible until the day a connection quietly stops coming back.
+What a client has to do that the server does not is §11, and it is worth reading before writing
+one: three of those obligations were socket.io's, are not this protocol's, and are invisible until
+the day a connection quietly stops coming back.
 
 ---
 
@@ -239,10 +242,12 @@ live:
 | `session:<sessionId>` | connections that made an authorized `session.join` |
 | `uplink:<machineId>` | that machine's own uplink connections |
 
-**Cross-node fan-out is not implemented for this ingress.** socket.io's rooms span relay nodes
-through `@socket.io/redis-adapter`; the raw ingress keeps its rooms in the node's memory. On a
-single-node relay there is no difference. On a multi-node one, until a Redis-backed room adapter
-exists here:
+**Cross-node fan-out.** The Go relay carries rooms across nodes over its own Redis bus
+(`internal/relay/cluster.go`, `redisbus.go`), which is what `CADRE_RELAY_REDIS_URL` configures.
+The paragraph that follows described the state of the *TypeScript* raw ingress, which kept its
+rooms in one node's memory while socket.io's spanned nodes through `@socket.io/redis-adapter`; it
+is left because the failure modes it names are exactly what a deployment with no Redis configured
+still gets. **Without `CADRE_RELAY_REDIS_URL`, on more than one node:**
 
 - a raw-path client receives only events emitted by the node holding its connection, so a frame from
   a machine whose uplink landed on another node never arrives;
@@ -250,8 +255,8 @@ exists here:
   that processed it, so a revocation can be applied late or not at all elsewhere;
 - the writer-lease fence cannot see a duplicate raw uplink held by another node.
 
-A deployment serving this path across several nodes must therefore pin a client and the machines it
-talks to onto one node, or run one node, until that gap is closed.
+A deployment serving this path across several nodes must therefore configure Redis, or pin a
+client and the machines it talks to onto one node, or run one node.
 
 ## 9. Worked example
 
@@ -273,12 +278,13 @@ talks to onto one node, or run one node, until that gap is closed.
 
 | | |
 |---|---|
-| Envelope, close codes, path, limits | `packages/relay/src/ws-envelope.ts` |
-| The ingress | `packages/relay/src/live-ws.ts` |
-| Everything it decides | `packages/relay/src/live-core.ts` (transport-free) |
+| Envelope, close codes, path, limits | `packages/api/internal/relay/envelope.go` |
+| The ingress | `packages/api/internal/relay/server.go` |
+| The role lattice every verdict comes from | `packages/api/internal/relay/role.go` |
+| Cross-node fan-out | `packages/api/internal/relay/cluster.go`, `redisbus.go` |
 | Payload schemas | `packages/protocol/src/relay.ts` (`RelayFrame`, `RoomRequest`, `SignalMessage`, `UplinkMessage`, `RegistryEvent`) |
 | Size constants | `packages/protocol/src/relay.ts` (`MAX_RELAY_SOCKET_MESSAGE_BYTES`, `MAX_RELAY_FRAME_BYTES`) |
-| Proof the two ingresses agree | `packages/relay/src/live-parity.test.ts` |
+| A client driven against the real binary | `packages/transport/src/relay-ws-socket.go.test.ts` |
 
 
 ## 11. Writing a client: five things this protocol does not do for you

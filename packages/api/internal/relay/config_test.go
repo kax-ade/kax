@@ -285,3 +285,127 @@ func TestLoadConfigRefusesAnUnusableRateLimit(t *testing.T) {
 		})
 	}
 }
+
+// ---- the archive sweep's switch (archive_gc.go) ----
+
+// baseEnvWithStorage is a valid configuration that has an object store, which is the precondition
+// for enabling the sweep at all.
+func baseEnvWithStorage(t *testing.T, extra map[string]string) map[string]string {
+	t.Helper()
+	values := map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSFile:    writeJWKS(t, oneKey),
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvS3AccessKey: "key",
+		EnvS3Secret:    "secret",
+		EnvS3Bucket:    "cadre-archives",
+	}
+	for name, value := range extra {
+		values[name] = value
+	}
+	return values
+}
+
+// The sweep is off unless a deployment says otherwise, and that is the whole of this slice.
+//
+// Both relays run against one database and one bucket until the cutover. A default that swept
+// would put a second destructive writer on rows nothing fences, on every deployment, the moment
+// this binary was upgraded -- without anybody choosing it.
+func TestTheArchiveSweepDefaultsToOff(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(baseEnvWithStorage(t, nil)))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.ArchiveGC {
+		t.Error("ArchiveGC is on with " + EnvArchiveGC + " unset; the sweep must default to off")
+	}
+	if cfg.ArchiveGCInterval != DefaultArchiveGCInterval {
+		t.Errorf("ArchiveGCInterval = %v, want %v", cfg.ArchiveGCInterval, DefaultArchiveGCInterval)
+	}
+	if cfg.ArchiveUnconfirmedTTL != DefaultArchiveUnconfirmedTTL {
+		t.Errorf("ArchiveUnconfirmedTTL = %v, want %v", cfg.ArchiveUnconfirmedTTL, DefaultArchiveUnconfirmedTTL)
+	}
+}
+
+func TestTheArchiveSweepReadsTheSpellingsAComposeFileInvites(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{"true", "TRUE", "1", "yes", "on"} {
+		cfg, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{EnvArchiveGC: value})))
+		if err != nil {
+			t.Fatalf("LoadConfig with %s=%q: %v", EnvArchiveGC, value, err)
+		}
+		if !cfg.ArchiveGC {
+			t.Errorf("%s=%q did not enable the sweep", EnvArchiveGC, value)
+		}
+	}
+	for _, value := range []string{"false", "0", "no", "off"} {
+		cfg, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{EnvArchiveGC: value})))
+		if err != nil {
+			t.Fatalf("LoadConfig with %s=%q: %v", EnvArchiveGC, value, err)
+		}
+		if cfg.ArchiveGC {
+			t.Errorf("%s=%q enabled the sweep", EnvArchiveGC, value)
+		}
+	}
+	if _, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{EnvArchiveGC: "maybe"}))); err == nil {
+		t.Errorf("%s=maybe was accepted; a value nobody can be sure of must be an error", EnvArchiveGC)
+	}
+}
+
+// Enabling the sweep with no bucket is refused at boot, where it can still be fixed.
+//
+// The sweep deletes an archive's objects and then its row, because the row is the only record of
+// where those objects live. With no object store it would delete only the rows, and every object
+// they named would become unaddressable -- permanently, and invisibly. `gc.ts` tolerates exactly
+// this configuration.
+func TestEnablingTheArchiveSweepWithNoObjectStoreIsRefused(t *testing.T) {
+	t.Parallel()
+	_, err := LoadConfig(envMap(map[string]string{
+		EnvIssuer:      "cadre-api",
+		EnvJWKSFile:    writeJWKS(t, oneKey),
+		EnvDatabaseURL: "postgresql://user:pw@127.0.0.1:5432/cadre",
+		EnvArchiveGC:   "true",
+	}))
+	var configError *ConfigError
+	if !errors.As(err, &configError) {
+		t.Fatalf("LoadConfig error = %v, want a *ConfigError", err)
+	}
+	if !strings.Contains(strings.Join(configError.Problems, "\n"), EnvArchiveGC) {
+		t.Errorf("problems = %v, want one naming %s", configError.Problems, EnvArchiveGC)
+	}
+}
+
+// The two durations are the TypeScript relay's variables and units, and both have a floor.
+func TestTheArchiveSweepDurationsAreValidatedEvenWhileItIsOff(t *testing.T) {
+	t.Parallel()
+	cfg, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{
+		EnvArchiveGCInterval:     "600000",
+		EnvArchiveUnconfirmedTTL: "3600000",
+	})))
+	if err != nil {
+		t.Fatalf("LoadConfig: %v", err)
+	}
+	if cfg.ArchiveGCInterval != 10*time.Minute {
+		t.Errorf("ArchiveGCInterval = %v, want 10m", cfg.ArchiveGCInterval)
+	}
+	if cfg.ArchiveUnconfirmedTTL != time.Hour {
+		t.Errorf("ArchiveUnconfirmedTTL = %v, want 1h", cfg.ArchiveUnconfirmedTTL)
+	}
+
+	// A mistyped interval of one millisecond is a sweep that never stops running, and a mistyped
+	// TTL short enough to catch a live upload deletes an object a writer is still PUTting. Both
+	// are refused *while the sweep is off*, so the day it is turned on is a day nothing else
+	// changes.
+	for name, value := range map[string]string{
+		EnvArchiveGCInterval:     "1",
+		EnvArchiveUnconfirmedTTL: "1000",
+	} {
+		if _, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{name: value}))); err == nil {
+			t.Errorf("%s=%s was accepted", name, value)
+		}
+		if _, err := LoadConfig(envMap(baseEnvWithStorage(t, map[string]string{name: "half"}))); err == nil {
+			t.Errorf("%s=half was accepted", name)
+		}
+	}
+}

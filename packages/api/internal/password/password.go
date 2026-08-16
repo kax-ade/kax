@@ -20,11 +20,11 @@
 // # The compatibility is measured, not asserted
 //
 // "Both implement RFC 9106" is the reason to expect agreement, not evidence of it.
-// contract_test.go verifies hashes `@node-rs/argon2` actually produced, and
-// `packages/relay/src/password-contract.test.ts` verifies hashes this package actually
-// produced, through a corpus checked into `packages/api/testdata/password-contract.json` that
-// neither side can edit into agreement. See that file's header for why one direction is not
-// enough.
+// contract_test.go verifies hashes `@node-rs/argon2` actually produced, from a corpus checked
+// into `packages/api/testdata/password-contract.json`. The reverse direction --
+// `@node-rs/argon2` verifying hashes this package produced -- lived in
+// `packages/relay/src/password-contract.test.ts` and went with the TypeScript relay. See that
+// file's header for what remains of it and why.
 //
 // # What is deliberately stricter than the relay
 //

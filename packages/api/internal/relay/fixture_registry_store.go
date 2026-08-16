@@ -35,7 +35,15 @@ type FixtureRegistryStore struct {
 	// keyed on anything narrower would let a store bug that silently drops an epoch pass the
 	// conformance suite.
 	grants map[keyGrantKey]KeyGrant
+	// shares is `public."Share"` keyed by its composite primary key. It lives on the *write* side
+	// even though FixtureStore does the reading, for the reason `sessions` does: the share routes
+	// write it and the lattice reads it, and two copies would let a route test pass while a client
+	// kept seeing the pre-write role.
+	shares map[shareKey]ShareRole
 }
+
+// shareKey is `Share`'s primary key.
+type shareKey struct{ machineID, userID string }
 
 // keyGrantKey is `KeyGrant`'s primary key. `granteeDeviceId` is absent because this relay only ever
 // writes `”` for it; see PostgresRegistryStore.UpsertKeyGrant.
@@ -53,9 +61,13 @@ func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
 		fences:   make(map[string]MachineFence),
 		machines: make(map[string]struct{}, len(fixture.Machines)),
 		grants:   make(map[keyGrantKey]KeyGrant),
+		shares:   make(map[shareKey]ShareRole, len(fixture.Shares)),
 	}
 	for _, machine := range fixture.Machines {
 		store.machines[machine.ID] = struct{}{}
+	}
+	for _, share := range fixture.Shares {
+		store.shares[shareKey{machineID: share.MachineID, userID: share.UserID}] = share.Role
 	}
 	for _, session := range fixture.Sessions {
 		status := session.Status
@@ -234,4 +246,71 @@ func (s *FixtureRegistryStore) listKeyGrants(machineID, granteeUserID string) []
 	}
 	sort.Slice(grants, func(i, j int) bool { return grants[i].Epoch() < grants[j].Epoch() })
 	return grants
+}
+
+// UpsertShare and DeleteShare are the write half of `public."Share"`.
+func (s *FixtureRegistryStore) UpsertShare(_ context.Context, machineID, userID string, role ShareRole) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.shares[shareKey{machineID: machineID, userID: userID}] = role
+	return nil
+}
+
+func (s *FixtureRegistryStore) DeleteShare(_ context.Context, machineID, userID string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	key := shareKey{machineID: machineID, userID: userID}
+	if _, ok := s.shares[key]; !ok {
+		return false, nil
+	}
+	delete(s.shares, key)
+	return true, nil
+}
+
+// findShare, listShares and sharesForUser are the reads FixtureStore delegates here, so one map
+// answers both sides.
+func (s *FixtureRegistryStore) findShare(machineID, userID string) (ShareRole, bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	role, ok := s.shares[shareKey{machineID: machineID, userID: userID}]
+	return role, ok
+}
+
+// listShares is ordered by user id, matching the Postgres store: the derived share set is diffed
+// between sweeps, and an unstable order would make every sweep look like a change.
+func (s *FixtureRegistryStore) listShares(machineID string) []Share {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	shares := []Share{}
+	for key, role := range s.shares {
+		if key.machineID == machineID {
+			shares = append(shares, Share{UserID: key.userID, Role: role})
+		}
+	}
+	sort.Slice(shares, func(i, j int) bool { return shares[i].UserID < shares[j].UserID })
+	return shares
+}
+
+func (s *FixtureRegistryStore) sharesForUser(userID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ids := []string{}
+	for key := range s.shares {
+		if key.userID == userID {
+			ids = append(ids, key.machineID)
+		}
+	}
+	sort.Strings(ids)
+	return ids
+}
+
+// ListKeyGrants is the read behind `GET /machines/{id}/keys` on a fixture relay.
+//
+// A read on the write side, and the exception to the note on `listKeyGrants` above: that note said
+// nothing in this relay reads a grant back, which stopped being true when the machine plane arrived.
+// It is not on RegistryStore -- it satisfies KeyGrantReader, which the Postgres deployment answers
+// from `PostgresArchiveStore` instead, so a fixture relay serves all ten machine routes rather than
+// nine.
+func (s *FixtureRegistryStore) ListKeyGrants(_ context.Context, machineID, granteeUserID string) ([]KeyGrant, error) {
+	return s.listKeyGrants(machineID, granteeUserID), nil
 }

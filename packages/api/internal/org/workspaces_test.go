@@ -12,7 +12,7 @@ import (
 // workspace with no owner is unreachable through every management route at once, since
 // `canManage` is the guard on rename, delete, members, invites and auth keys.
 func TestCreateWorkspaceMakesTheCreatorItsOwner(t *testing.T) {
-	f := afterTheCutover(t, "ws_create")
+	f := newFixture(t, "ws_create")
 	owner := dbtest.SeedUser(t, f.dsn, "u_owner", "Owner", "owner@example.com")
 
 	var created Workspace
@@ -56,7 +56,7 @@ func TestCreateWorkspaceMakesTheCreatorItsOwner(t *testing.T) {
 // creator id with no `User` row), and a workspace surviving it would be the unmanageable
 // workspace above.
 func TestCreateWorkspaceIsAllOrNothing(t *testing.T) {
-	f := afterTheCutover(t, "ws_create_atomic")
+	f := newFixture(t, "ws_create_atomic")
 
 	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
 		_, err := s.CreateWorkspace(ctx, "Orphan", "u_does_not_exist")
@@ -72,7 +72,7 @@ func TestCreateWorkspaceIsAllOrNothing(t *testing.T) {
 }
 
 func TestFindWorkspaceReportsAMissingWorkspaceAsNotFound(t *testing.T) {
-	f := afterTheCutover(t, "ws_find")
+	f := newFixture(t, "ws_find")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 
 	found, err := f.repo.FindWorkspace(f.ctx, "w1")
@@ -92,7 +92,7 @@ func TestFindWorkspaceReportsAMissingWorkspaceAsNotFound(t *testing.T) {
 // A blind UPDATE that reported success either way would turn that into a 200 for a workspace the
 // caller cannot see.
 func TestRenameWorkspaceRefusesAMissingWorkspace(t *testing.T) {
-	f := afterTheCutover(t, "ws_rename")
+	f := newFixture(t, "ws_rename")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 
 	f.write(t, func(ctx context.Context, s *Session) error {
@@ -149,7 +149,7 @@ func seedWorkspaceWithEverything(t *testing.T, f *fixture) {
 // missing step is silent: a `WorkspaceProjectMember` row left behind by a deleted workspace is an
 // access grant nothing lists and nothing can revoke.
 func TestDeleteWorkspaceClearsEveryTableItTouches(t *testing.T) {
-	f := afterTheCutover(t, "ws_delete")
+	f := newFixture(t, "ws_delete")
 	seedWorkspaceWithEverything(t, f)
 
 	f.write(t, func(ctx context.Context, s *Session) error { return s.DeleteWorkspace(ctx, "w1") })
@@ -204,7 +204,7 @@ func TestDeleteWorkspaceClearsEveryTableItTouches(t *testing.T) {
 }
 
 func TestDeleteWorkspaceReportsAMissingWorkspaceAsNotFound(t *testing.T) {
-	f := afterTheCutover(t, "ws_delete_missing")
+	f := newFixture(t, "ws_delete_missing")
 
 	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
 		return s.DeleteWorkspace(ctx, "nope")
@@ -221,7 +221,7 @@ func TestDeleteWorkspaceReportsAMissingWorkspaceAsNotFound(t *testing.T) {
 // deleted the checkouts and project members. If those eight statements were eight transactions,
 // the workspace would still exist and its machines would already have been evicted from it.
 func TestAFailedWorkspaceDeleteLeavesNothingBehind(t *testing.T) {
-	f := afterTheCutover(t, "ws_delete_fails")
+	f := newFixture(t, "ws_delete_fails")
 	seedWorkspaceWithEverything(t, f)
 	refuseDeletesOn(t, f.dsn, "WorkspaceProject")
 
@@ -259,7 +259,7 @@ func TestAFailedWorkspaceDeleteLeavesNothingBehind(t *testing.T) {
 // COALESCE for all four would make clearing impossible and would silently keep an org recovery
 // key alive after the mode that used it was turned off.
 func TestUpdateWorkspaceArchiveSettingsIsPartialAndCanClearTheOrgKey(t *testing.T) {
-	f := afterTheCutover(t, "ws_archive")
+	f := newFixture(t, "ws_archive")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 
 	enabled := true
@@ -319,7 +319,7 @@ func TestUpdateWorkspaceArchiveSettingsIsPartialAndCanClearTheOrgKey(t *testing.
 }
 
 func TestUpdateWorkspaceArchiveSettingsReportsAMissingWorkspaceAsNotFound(t *testing.T) {
-	f := afterTheCutover(t, "ws_archive_missing")
+	f := newFixture(t, "ws_archive_missing")
 	enabled := true
 
 	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
@@ -335,7 +335,7 @@ func TestUpdateWorkspaceArchiveSettingsReportsAMissingWorkspaceAsNotFound(t *tes
 // that read it as "delete everything older than now" would be the most destructive possible
 // off-by-one.
 func TestListWorkspacesWithArchiveRetentionSkipsTheUnboundedOnes(t *testing.T) {
-	f := afterTheCutover(t, "ws_retention")
+	f := newFixture(t, "ws_retention")
 	dbtest.SeedWorkspace(t, f.dsn, "w_none", "Keeps forever")
 	dbtest.SeedWorkspace(t, f.dsn, "w_30", "Thirty days")
 	days := 30
@@ -361,7 +361,7 @@ func TestListWorkspacesWithArchiveRetentionSkipsTheUnboundedOnes(t *testing.T) {
 // Deleting them to satisfy a DELETE would be silent data loss, so the delete is refused instead,
 // as ErrWorkspaceInUse, which is the 409 the route already answers for a workspace with machines.
 func TestDeleteWorkspaceRefusesWhileRowsWorthKeepingReferenceIt(t *testing.T) {
-	f := afterTheCutover(t, "ws_delete_in_use")
+	f := newFixture(t, "ws_delete_in_use")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedDevice(t, f.dsn, "d1", "u1", "devpk1", "desktop", "Admin device", false)
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Holds a recovery share")

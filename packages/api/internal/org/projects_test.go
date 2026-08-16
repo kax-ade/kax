@@ -12,7 +12,7 @@ import (
 // enough for the room lattice and not for `GET /projects/:id`. Spec §2.2 names it one of the two
 // partial ports that must be widened before the routes move, so the whole row comes back here.
 func TestFindWorkspaceProjectReturnsTheWholeRow(t *testing.T) {
-	f := afterTheCutover(t, "proj_find")
+	f := newFixture(t, "proj_find")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Website")
 
@@ -33,7 +33,7 @@ func TestFindWorkspaceProjectReturnsTheWholeRow(t *testing.T) {
 }
 
 func TestCreateAndListWorkspaceProjects(t *testing.T) {
-	f := afterTheCutover(t, "proj_create")
+	f := newFixture(t, "proj_create")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspace(t, f.dsn, "w2", "Other")
 	dbtest.SeedWorkspaceProject(t, f.dsn, "p_other", "w2", "Not mine")
@@ -72,7 +72,7 @@ func TestCreateAndListWorkspaceProjects(t *testing.T) {
 // the workspace cascade and the same reason: a `WorkspaceProjectMember` row surviving its project
 // is an access grant nothing lists.
 func TestDeleteWorkspaceProjectClearsEveryTableItTouches(t *testing.T) {
-	f := afterTheCutover(t, "proj_delete")
+	f := newFixture(t, "proj_delete")
 	seedProjectWithEverything(t, f)
 
 	f.write(t, func(ctx context.Context, s *Session) error {
@@ -102,7 +102,7 @@ func TestDeleteWorkspaceProjectClearsEveryTableItTouches(t *testing.T) {
 }
 
 func TestDeleteWorkspaceProjectReportsAMissingProjectAsNotFound(t *testing.T) {
-	f := afterTheCutover(t, "proj_delete_missing")
+	f := newFixture(t, "proj_delete_missing")
 
 	err := f.writer.Do(f.ctx, func(ctx context.Context, s *Session) error {
 		return s.DeleteWorkspaceProject(ctx, "nope")
@@ -115,7 +115,7 @@ func TestDeleteWorkspaceProjectReportsAMissingProjectAsNotFound(t *testing.T) {
 // The project cascade is one transaction too. The trigger fails the project delete, which runs
 // last, so every earlier step has already committed if they are not one unit.
 func TestAFailedProjectDeleteLeavesNothingBehind(t *testing.T) {
-	f := afterTheCutover(t, "proj_delete_fails")
+	f := newFixture(t, "proj_delete_fails")
 	seedProjectWithEverything(t, f)
 	refuseDeletesOn(t, f.dsn, "WorkspaceProject")
 
@@ -160,7 +160,7 @@ func seedProjectWithEverything(t *testing.T, f *fixture) {
 // --- project members --------------------------------------------------------------------
 
 func TestUpsertAndRemoveProjectMember(t *testing.T) {
-	f := afterTheCutover(t, "pm_upsert")
+	f := newFixture(t, "pm_upsert")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u1", "member")
@@ -210,7 +210,7 @@ func TestUpsertAndRemoveProjectMember(t *testing.T) {
 // of the same invariant -- a cascade that sweeps these rows up is undone by an insert side that
 // can put back a row which never had a membership.
 func TestUpsertProjectMemberRefusesAUserOutsideTheProjectsWorkspace(t *testing.T) {
-	f := afterTheCutover(t, "pm_containment")
+	f := newFixture(t, "pm_containment")
 	dbtest.SeedUser(t, f.dsn, "u_member", "Member", "m@example.com")
 	dbtest.SeedUser(t, f.dsn, "u_outsider", "Outsider", "o@example.com")
 	dbtest.SeedUser(t, f.dsn, "u_elsewhere", "Elsewhere", "e@example.com")
@@ -260,7 +260,7 @@ func TestUpsertProjectMemberRefusesAUserOutsideTheProjectsWorkspace(t *testing.T
 
 // The second of the two N+1 reads spec §8 names (`app.ts:1321-1326`).
 func TestListProjectMembersIsOneQuery(t *testing.T) {
-	f := afterTheCutover(t, "pm_n_plus_one")
+	f := newFixture(t, "pm_n_plus_one")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Website")
 	for _, id := range []string{"u1", "u2", "u3"} {
