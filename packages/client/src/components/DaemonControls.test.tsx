@@ -197,6 +197,17 @@ describe("DaemonActions (the DaemonUnavailable actions seam)", () => {
     expect(stop).toHaveBeenCalledTimes(1);
   });
 
+  // Restart used to require a *version skew* on top of the stop rule, which left a matching daemon
+  // with no way to be restarted at all. It is a stop plus a start: the stop rule is the whole gate.
+  it("offers Restart wherever Stop is, with no version skew to unlock it", () => {
+    const restart = vi.fn();
+    mount(<DaemonActions />, controls({ status: runningStatus("app", true), restart }));
+
+    expect(screen.queryByLabelText("daemon protocol skew")).toBeNull();
+    fireEvent.click(screen.getByLabelText("restart daemon"));
+    expect(restart).toHaveBeenCalledTimes(1);
+  });
+
   it("reports a refused action", () => {
     mount(<DaemonActions />, controls({
       status: runningStatus("foreground", false),
@@ -247,6 +258,18 @@ describe("LocalDaemonSettings", () => {
     mount(<LocalDaemonSettings />, controls({ status: runningStatus("foreground", false, "0.0.9") }));
     expect(screen.getByLabelText("daemon protocol skew").textContent).toContain("restart it where you started it");
     expect(screen.queryByLabelText("restart daemon")).toBeNull();
+  });
+
+  // The settings block is where a user goes to manage the daemon, so the everyday restart - no
+  // mismatch, nothing wrong, just start it again - has to be reachable here without one.
+  it("offers Restart for a matching daemon this session started", () => {
+    const restart = vi.fn();
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true), restart }));
+
+    expect(screen.queryByLabelText("daemon protocol skew")).toBeNull();
+    expect(screen.getByLabelText("stop daemon")).toBeDefined();
+    fireEvent.click(screen.getByLabelText("restart daemon"));
+    expect(restart).toHaveBeenCalledTimes(1);
   });
 
   it("offers Start when nothing is listening", () => {

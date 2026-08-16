@@ -10,7 +10,8 @@
  *
  * Neither writes copy for a failure. `message` and `hint` come from the engine and are rendered
  * verbatim (10.1: this app never parses them). What is decided here is only what may be *offered*:
- * Start only for "nothing is listening" (7.7), Stop only for a daemon this session started (D3).
+ * Start only for "nothing is listening" (7.7), Stop only for a daemon this session started (D3),
+ * and Restart under that same stop rule - it is a stop plus a start, so it inherits its gate.
  */
 
 import type { ReactElement, ReactNode } from "react";
@@ -140,7 +141,11 @@ export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void 
     <>
       {canOfferStart(status) || isStarting(daemon) ? <StartButton daemon={daemon} /> : null}
       {canOfferStop(status) ? <StopButton daemon={daemon} /> : null}
-      {skew !== undefined && canOfferStop(status) ? <RestartButton daemon={daemon} /> : null}
+      {/* Wherever Stop is, and under the same D3 rule: a restart is a stop the app is allowed to
+          make followed by a start. It used to need a version skew as well, which made the button
+          reachable only from a mismatched daemon - skew is *one* reason to restart, not the only
+          one (a wedged daemon, a changed setting), so the ordinary case had no control at all. */}
+      {canOfferStop(status) ? <RestartButton daemon={daemon} /> : null}
       {failure?.kind === "port-in-use" && onOpenSettings !== undefined ? (
         <Button type="button" variant="outline" aria-label="change daemon port" onClick={onOpenSettings}>
           Change port
@@ -231,7 +236,10 @@ export function LocalDaemonSettings(): ReactElement | null {
       <div className="flex flex-wrap gap-2">
         {canOfferStart(status) || isStarting(daemon) ? <StartButton daemon={daemon} size="sm" /> : null}
         {stoppable ? <StopButton daemon={daemon} size="sm" /> : null}
-        {stoppable && skew !== undefined ? <RestartButton daemon={daemon} size="sm" /> : null}
+        {/* See `DaemonActions`: gated by the stop rule alone. This is the surface a user opens to
+            manage the daemon, so it is the one where a restart has to be reachable without a
+            version mismatch to unlock it. */}
+        {stoppable ? <RestartButton daemon={daemon} size="sm" /> : null}
         {info !== undefined || daemon.paths !== null ? (
           <Button type="button" variant="outline" size="sm" aria-label="open daemon log folder" onClick={daemon.revealLog}>
             Open log folder
