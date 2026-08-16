@@ -202,6 +202,63 @@ jobs:
       - name: Test
         run: cargo test --locked
 
+  # The `crates/` workspace — cadred and its supporting crates — is a separate
+  # cargo workspace from the Tauri shell above, and until this job it ran in no
+  # CI at all. #106 merged ~1543 tests here and every one of them was green only
+  # on a developer's machine.
+  #
+  # That was not merely untested surface, it was a *silent* one. The workspace
+  # carries `generated_fresh`, which byte-compares the committed
+  # `cadre-protocol/src/generated.rs` against a fresh generation from the
+  # committed JSON Schema artifacts. When #107 added a schema and #106 committed
+  # the derivative of it, the merged tree failed that gate — and CI stayed green,
+  # because nothing ran it. See issue #89.
+  crates:
+    name: rust (daemon crates)
+    runs-on: windows-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: crates
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates
+
+      # windows-latest to match where these tests are known to pass, and because
+      # the daemon's `#[cfg(windows)]` surface — ConPTY, the archive's path
+      # handling, the reveal guards — is the part least covered elsewhere. On
+      # ubuntu those would silently not run.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: packages/**/go.sum
+
+      # `cadre-forwarder`'s live_relay suite talks to a real Go relay. It does
+      # not skip when the binary is absent — it fails, deliberately, so that a
+      # missing dependency cannot read as coverage. Building it here is what
+      # makes this job exercise the Rust/Go seam that neither language's own
+      # suite covers.
+      - name: Build the Go relay for the live interop suite
+        working-directory: packages/api
+        run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
+
+      - name: Test
+        env:
+          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay.exe
+        run: cargo test --workspace --locked --no-fail-fast
+
   # ubuntu, and that is now a statement about the product rather than about the
   # runner.
   #
