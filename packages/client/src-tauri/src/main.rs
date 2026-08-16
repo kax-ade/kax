@@ -42,13 +42,20 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     // `cargo build` has a `cadre` binary in their checkout, and silently routing the app's daemon
     // control through it would change which implementation they are debugging without telling them.
     // Switching engines is a thing to *ask* for; it becomes the default when the port is packaged.
-    let native_cli = std::env::var_os("CADRE_NATIVE_CLI")
-        .filter(|value| !value.is_empty() && value != "0")
-        .and_then(|_| {
+    // An allowlist rather than "anything but 0": this gate decides whether a *different executable*
+    // runs, so `CADRE_NATIVE_CLI=false` must not turn it on. Unset is the normal state.
+    let opted_in = std::env::var("CADRE_NATIVE_CLI").is_ok_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
+    });
+    let native_cli = opted_in
+        .then(|| {
+            // `is_file`, not `exists`: a *directory* named `cadre.exe` would otherwise resolve and
+            // then fail at spawn, reporting a launch error for something that was never a program.
             paths::resolve_native_cli(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
-                path.exists()
+                path.is_file()
             })
-        });
+        })
+        .flatten();
 
     Ok(paths::Paths {
         engine_dir: entry

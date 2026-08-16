@@ -104,12 +104,13 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const probing = useRef(false);
   const statusRef = useRef<DaemonStatus | null>(null);
   /**
-   * Nonces of daemons *this app session* started, and the engine's `startedHere` set is why it is
-   * needed: that set lives in a one-shot process and dies with it (see `adoptStopRights`). Held in
-   * a ref rather than state — it feeds the next status rather than rendering, and a re-render on
-   * every start would be one nobody watches.
+   * The daemon boot *this app session* started, and the engine's `startedHere` set is why it is
+   * needed: that set lives in a one-shot process and dies with it (see `adoptStopRights`). One
+   * nonce rather than a set — this hook manages one daemon, and the newest start is the only one
+   * that can still be running. Held in a ref rather than state: it feeds the next status rather
+   * than rendering, and a re-render on every start would be one nobody watches.
    */
-  const startedHere = useRef<Set<string>>(new Set());
+  const startedHere = useRef<string | null>(null);
   const pathsRef = useRef<DaemonPaths | null>(null);
   const onRunningRef = useRef(onRunning);
   onRunningRef.current = onRunning;
@@ -190,7 +191,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
       // start that merely *found* a daemon already running comes back `canStop: false`, and must
       // not hand this session authority over somebody else's `cadre up`.
       if (next.canStop === true && next.info?.nonce !== undefined) {
-        startedHere.current.add(next.info.nonce);
+        startedHere.current = next.info.nonce;
       }
       applyStatus(next);
       // Only a start *we* performed reconnects; a poll that finds a daemon does not (7.8).

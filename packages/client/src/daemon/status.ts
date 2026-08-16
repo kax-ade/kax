@@ -100,13 +100,13 @@ export function canOfferStop(status: DaemonStatus | null): boolean {
  * OS supervisor reports a value this union does not name, and an unknown origin must not inherit
  * stop rights merely because the app once saw the nonce.
  */
-export function adoptStopRights(
-  status: DaemonStatus,
-  startedHere: ReadonlySet<string>,
-): DaemonStatus {
+export function adoptStopRights(status: DaemonStatus, owned: string | null): DaemonStatus {
   if (status.state !== "running" || status.canStop === true) return status;
+  // One nonce, not a growing set: this hook manages a single daemon, so remembering every boot it
+  // ever started only widens the window in which a stale identifier still matches.
+  if (owned === null || owned === "") return status;
   const { nonce, startedBy } = status.info ?? {};
-  if (nonce === undefined || !startedHere.has(nonce)) return status;
+  if (nonce === undefined || nonce !== owned) return status;
   if (startedBy !== "app" && startedBy !== "cli") return status;
   return { ...status, canStop: true };
 }

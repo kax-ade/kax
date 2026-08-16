@@ -179,14 +179,14 @@ describe("daemon status helpers", () => {
     it("restores Stop for a daemon this session started but the poll reports as not ours", () => {
       const polled = running({ startedBy: "cli", nonce: OURS }, false);
       expect(canOfferStop(polled)).toBe(false);
-      expect(canOfferStop(adoptStopRights(polled, new Set([OURS])))).toBe(true);
+      expect(canOfferStop(adoptStopRights(polled, OURS))).toBe(true);
     });
 
     it("leaves a daemon this session never started alone", () => {
       const theirs = running({ startedBy: "cli", nonce: "somebody-else" }, false);
-      expect(adoptStopRights(theirs, new Set([OURS]))).toBe(theirs);
+      expect(adoptStopRights(theirs, OURS)).toBe(theirs);
       // And an empty set is the state of a session that has started nothing.
-      expect(adoptStopRights(running({ nonce: OURS }, false), new Set())).toHaveProperty(
+      expect(adoptStopRights(running({ nonce: OURS }, false), null)).toHaveProperty(
         "canStop",
         false,
       );
@@ -200,15 +200,26 @@ describe("daemon status helpers", () => {
     it("never grants rights over a foreground or supervised daemon", () => {
       for (const startedBy of ["foreground", "login"] as const) {
         const supervised = running({ startedBy, nonce: OURS } as never, false);
-        expect(adoptStopRights(supervised, new Set([OURS])), startedBy).toBe(supervised);
+        expect(adoptStopRights(supervised, OURS), startedBy).toBe(supervised);
       }
     });
 
     it("does not invent rights for a daemon that is not running, or one with no nonce", () => {
       const stopped: DaemonStatus = { state: "stopped", url: URL, canStart: true };
-      expect(adoptStopRights(stopped, new Set([OURS]))).toBe(stopped);
+      expect(adoptStopRights(stopped, OURS)).toBe(stopped);
       const anonymous = running({ startedBy: "cli" }, false);
-      expect(adoptStopRights(anonymous, new Set([OURS]))).toBe(anonymous);
+      expect(adoptStopRights(anonymous, OURS)).toBe(anonymous);
+    });
+
+    /** An empty nonce is not an identity, and must not match an equally empty owned one. */
+    it("treats an empty nonce as no identity on either side", () => {
+      const blank = running({ startedBy: "cli", nonce: "" }, false);
+      expect(adoptStopRights(blank, "")).toBe(blank);
+      expect(adoptStopRights(blank, OURS)).toBe(blank);
+      expect(adoptStopRights(running({ startedBy: "cli", nonce: OURS }, false), "")).toHaveProperty(
+        "canStop",
+        false,
+      );
     });
   });
 

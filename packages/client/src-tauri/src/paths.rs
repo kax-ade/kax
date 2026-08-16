@@ -79,9 +79,20 @@ const NATIVE_CLI_STEM: &str = "cadre";
 ///
 /// `debug` is tried first for the same reason `dist/bin.js` beats `dist-engine/cadre.js`: it is what
 /// an ordinary build produces (`cargo build`, and the `cargo test` CI runs), whereas `release` is a
-/// packaging step nobody need run. A contributor holding both gets the one they just rebuilt.
+/// packaging step nobody need run. The order is **unconditional** — a contributor holding both gets
+/// `debug` even if `release` is newer. Freshness is deliberately not consulted: this resolver is
+/// pure over an `exists` predicate so it stays testable without a filesystem, and a modification
+/// time is exactly the kind of ambient state that would cost that.
 const DEV_NATIVE_CLI_DIRS: [[&str; 3]; 2] =
     [["crates", "target", "debug"], ["crates", "target", "release"]];
+
+/// Proves an ancestor really is the repository root before anything under it is run.
+///
+/// Without it the walk tests `<ancestor>/crates/target/debug/cadre` at *every* level up to the
+/// drive root, so a `C:\crates\target\debug\cadre.exe` planted above the checkout would be executed
+/// as though it were the project's own build. The workspace manifest has to sit beside the target
+/// directory for that to be a real Cargo layout, which a decoy would have to reproduce wholesale.
+const CRATES_MANIFEST: [&str; 2] = ["crates", "Cargo.toml"];
 
 /// The native CLI, if this installation has one — `None` is the normal answer today.
 ///
@@ -106,6 +117,14 @@ pub fn resolve_native_cli(
         // Walked upward rather than counted, for the reason `resolve_engine_entry` documents: the
         // app's own exe sits under `target/debug` or `target/debug/deps` depending on the build.
         for ancestor in exe_dir.ancestors() {
+            let manifest = CRATES_MANIFEST
+                .iter()
+                .fold(ancestor.to_path_buf(), |path, part| path.join(part));
+            // Checked before the binaries, so an ancestor that is not the repository root is
+            // skipped rather than searched.
+            if !exists(&manifest) {
+                continue;
+            }
             for dir in DEV_NATIVE_CLI_DIRS {
                 let candidate = dir
                     .iter()
@@ -712,12 +731,15 @@ mod tests {
         format!("{dir}/cadre{}", std::env::consts::EXE_SUFFIX)
     }
 
+    /// What marks `/repo` as the repository root, and therefore the only level the walk will search.
+    const MANIFEST: &str = "/repo/crates/Cargo.toml";
+
     #[test]
     fn dev_finds_the_native_cli_by_walking_up_to_the_crates_target_dir() {
         let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
         let built = native_at("/repo/crates/target/debug");
         assert_eq!(
-            resolve_native_cli(exe_dir, true, None, &only(&[&built])),
+            resolve_native_cli(exe_dir, true, None, &only(&[MANIFEST, &built])),
             Some(PathBuf::from(&built)),
         );
     }
@@ -728,7 +750,7 @@ mod tests {
         let debug = native_at("/repo/crates/target/debug");
         let release = native_at("/repo/crates/target/release");
         assert_eq!(
-            resolve_native_cli(exe_dir, true, None, &only(&[&debug, &release])),
+            resolve_native_cli(exe_dir, true, None, &only(&[MANIFEST, &debug, &release])),
             Some(PathBuf::from(&debug)),
         );
     }
@@ -738,8 +760,30 @@ mod tests {
         let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
         let release = native_at("/repo/crates/target/release");
         assert_eq!(
-            resolve_native_cli(exe_dir, true, None, &only(&[&release])),
+            resolve_native_cli(exe_dir, true, None, &only(&[MANIFEST, &release])),
             Some(PathBuf::from(&release)),
+        );
+    }
+
+    /// `ancestors()` runs to the drive root, so without the manifest check a binary planted in any
+    /// directory *above* the checkout would be executed as though the project had built it. Here
+    /// `/crates/target/debug/cadre` exists and `/repo`'s real build does not; the decoy must lose.
+    #[test]
+    fn a_binary_planted_above_the_checkout_is_not_run() {
+        let exe_dir = Path::new("/repo/packages/client/src-tauri/target/debug");
+        let decoy = native_at("/crates/target/debug");
+        assert_eq!(resolve_native_cli(exe_dir, true, None, &only(&[&decoy])), None);
+        // Even with a manifest of its own at that level, the walk stops at the nearer root, so the
+        // repository's own build is what runs.
+        let ours = native_at("/repo/crates/target/debug");
+        assert_eq!(
+            resolve_native_cli(
+                exe_dir,
+                true,
+                None,
+                &only(&[MANIFEST, &ours, "/crates/Cargo.toml", &decoy]),
+            ),
+            Some(PathBuf::from(&ours)),
         );
     }
 
