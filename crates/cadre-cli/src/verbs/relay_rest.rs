@@ -1,0 +1,594 @@
+//! The relay's two read-only REST calls — a port of `packages/cli/src/fanout.ts`.
+//!
+//! `GET /machines` is `cadre ps`'s roster; `GET /machines/:id/sessions` is how `cadre attach`
+//! finds which machine owns a session id. Forty-nine lines of TypeScript, and every one of the
+//! interesting decisions is in the two `z.array(...).parse(...)` calls.
+//!
+//! # Injected transport rather than an ambient one
+//!
+//! `fanout.ts` takes `fetchImpl: typeof fetch = fetch` and its tests pass a fake. Rust has no
+//! ambient `fetch`, so the parameter becomes a requirement — and rather than inventing a second
+//! injection point, this reuses [`cadre_archive::HttpTransport`], which the daemon's own HTTP
+//! client already implements ([`cadred::http::DaemonHttpTransport`]). One HTTP stack per process:
+//! two would mean two proxy configurations, two TLS trust stores and two sets of timeouts, and the
+//! one that silently disagrees is whichever nobody is watching.
+//!
+//! # Schema parity, per the measured inventory
+//!
+//! `docs/superpowers/notes/2026-08-16-cli-zod-serde-parity.md` §1 is the specification for
+//! everything below. Four behaviours are preserved on purpose and each has a test asserting the
+//! odd value **survives**:
+//!
+//! 1. **`pathStyle` is `.catch(undefined)`** — the one forward-compatible enum field in the whole
+//!    protocol, and the one that already shipped as a bug. See [`tolerate_path_style`].
+//! 2. **A legacy `class` key is migrated to `state` before validation**, including the surprising
+//!    branch where an *unrecognised* class is treated as `app-managed` rather than as absent. See
+//!    [`decode_registry_sessions`].
+//! 3. **Unknown keys are stripped, never rejected** — no `.strict()` appears anywhere in
+//!    `packages/cli` or `packages/protocol`, and the additive-compatibility policy is built on it.
+//! 4. **One bad row aborts the whole call.** `fetchMachines` uses `.parse`, not `.safeParse`, so a
+//!    single unparseable machine takes the command down rather than being skipped. Reproduced.
+//!
+//! And three where this port is knowingly *not* identical, listed so they are decisions rather
+//! than discoveries:
+//!
+//! - **The error text for a decode failure.** `ZodError.message` is a multi-line JSON dump of the
+//!   issue array and `cli.ts:1210` prints it raw after `error: `. This produces serde's one-line
+//!   message instead. Strictly better for a reader, but it is a change, and a test that pinned the
+//!   dump would have been pinning zod's formatter rather than CADRE's behaviour.
+//! - **`z.string().min(1)` is not enforced.** `MachineId`, `SessionId` and `Timestamp` are all
+//!   `String` in `cadre-protocol`, which accepts `""` where zod refuses it — the crate leaves
+//!   `minLength` to a validator by design. So this port is *looser* than the TypeScript for a relay
+//!   that sends an empty `machineId`. Not corrected here: doing it in one call site would leave the
+//!   other forty schemas in the crate disagreeing with it.
+//! - **`SessionOccupant`'s `.refine()`** — `(kind === "process") === (pid !== undefined)` — is not
+//!   enforced by the generated type either, so `{kind:"process"}` with no pid decodes here and is
+//!   refused there. It is not reachable from this module (`RegistrySession` has no occupant), but
+//!   `cadre ps`'s `[occupied by pid N]` badge reads it, so it is recorded rather than left for PR 3
+//!   to rediscover.
+
+use cadre_archive::{HttpRequest, HttpTransport};
+use cadre_protocol::generated::{MachineInfo, PathStyle, RegistrySession};
+use serde_json::Value;
+
+/// `${relayUrl.replace(/\/$/, "")}${path}`.
+///
+/// `.replace(/\/$/, "")` strips **one** trailing slash, not every one — `trim_end_matches('/')`
+/// would turn `http://relay.test//` into `http://relay.test` where the TypeScript leaves
+/// `http://relay.test/`. A relay behind a path-rewriting proxy is exactly where that difference
+/// stops being theoretical.
+fn relay_path(relay_url: &str, path: &str) -> String {
+    let base = relay_url.strip_suffix('/').unwrap_or(relay_url);
+    format!("{base}{path}")
+}
+
+/// `encodeURIComponent`, which is what `fanout.ts:40` wraps the machine id in.
+///
+/// The unreserved set is JavaScript's, not RFC 3986's: `encodeURIComponent` additionally leaves
+/// `!`, `'`, `(`, `)` and `*` alone. A percent-encoder that escaped those would still produce a
+/// URL the relay resolves the same way, but it would produce a *different string*, and the
+/// relay's route matching is on the raw segment.
+fn encode_uri_component(value: &str) -> String {
+    const UNRESERVED: &[u8] = b"-_.!~*'()";
+    let mut out = String::with_capacity(value.len());
+    for byte in value.as_bytes() {
+        if byte.is_ascii_alphanumeric() || UNRESERVED.contains(byte) {
+            out.push(*byte as char);
+        } else {
+            out.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    out
+}
+
+/// One authenticated `GET`, returning the parsed body.
+///
+/// `route_label` is the phrasing the TypeScript's `throw` uses, so the message a user sees is the
+/// same string. Everything that is not a 2xx is that message; a transport failure keeps the
+/// transport's own words, as `fetch` rejecting does.
+async fn get_json(
+    http: &dyn HttpTransport,
+    url: &str,
+    token: &str,
+    route_label: &str,
+) -> Result<Value, String> {
+    let response = http
+        .send(HttpRequest {
+            method: "GET",
+            url: url.to_string(),
+            headers: vec![("authorization".to_string(), format!("Bearer {token}"))],
+            body: None,
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    if !response.ok() {
+        return Err(format!("{route_label}: {}", response.status));
+    }
+    serde_json::from_slice(&response.body).map_err(|err| err.to_string())
+}
+
+/// `pathStyle: PathStyle.optional().catch(undefined)` — the `.catch()` reproduced by hand.
+///
+/// # Why this exists at all
+///
+/// `cadre-protocol`'s generated `MachineInfo.path_style` is `Option<PathStyleField>` where
+/// `PathStyleField = PathStyle`, a closed two-member enum, with `optional_non_null` on it. That is
+/// **stricter than the original in five distinct ways**, and this is the exact defect that already
+/// shipped once: the Go relay's `pathStyle` decode was written stricter than its TypeScript
+/// original and had to be fixed in #112.
+///
+/// `.catch()` cannot be expressed in JSON Schema, so it is absent from the artifact the Rust types
+/// are generated from and no amount of regeneration will produce it. Measured against the built
+/// `@cadre/protocol`, one row at a time:
+///
+/// | input `pathStyle` | zod | generated Rust, unshimmed |
+/// |---|---|---|
+/// | absent | parses, absent | parses, absent |
+/// | `"windows"` / `"posix"` | parses, set | parses, set |
+/// | `"plan9"` | **parses, absent** | **whole row fails** |
+/// | `123`, `null`, `{}`, `[]`, `true` | **parses, absent** | **whole row fails** |
+///
+/// And a failed row is not a lost field — `fetchMachines` parses an *array* with `.parse`, so one
+/// machine advertising a `pathStyle` this build has never heard of would take the entire
+/// `/machines` response down and leave `cadre ps` printing an error instead of a roster.
+///
+/// The comment the protocol package attaches to the field (`paths.ts:53-58`) states the rule this
+/// restores: "an enum is a closed set on the wire, so a value added later — by a newer peer talking
+/// to this one — would otherwise fail the *whole* message's parse and take a machine's whole row
+/// with it."
+///
+/// **Note the asymmetry, because it is the finding rather than an oversight:** `pathStyle` is the
+/// *only* `.catch()` in `packages/protocol/src` or `packages/cli/src`. `Vendor`, `SessionState`,
+/// `RegistrySessionStatus` and `DaemonInfoResult.startedBy` are all closed and all refuse. This
+/// function is therefore deliberately narrow — it tolerates one field, not a class of them.
+fn tolerate_path_style(row: &mut Value) {
+    let Some(object) = row.as_object_mut() else { return };
+    let Some(value) = object.get("pathStyle") else { return };
+    // `.catch()` swallows *every* failure of the wrapped schema, not merely an unknown enum
+    // member — so the test is "does it deserialize as a PathStyle", not "is it a string".
+    if serde_json::from_value::<PathStyle>(value.clone()).is_err() {
+        object.remove("pathStyle");
+    }
+}
+
+/// `MachineInfoList.parse(...)`: every row, or nothing.
+fn decode_machines(body: Value) -> Result<Vec<MachineInfo>, String> {
+    let Value::Array(rows) = body else {
+        return Err("relay /machines did not return an array".to_string());
+    };
+    rows.into_iter()
+        .map(|mut row| {
+            tolerate_path_style(&mut row);
+            serde_json::from_value::<MachineInfo>(row).map_err(|err| err.to_string())
+        })
+        .collect()
+}
+
+/// `RegistrySessionList.parse(...)`, with the `z.preprocess` that runs before it.
+///
+/// The migration is [`cadre_protocol::legacy::migrate_registry_session`] — a hand-port of
+/// `relay.ts:69`'s preprocess, which serde has no equivalent for at any level. Forgetting to call
+/// it is not a decode error; it is a *wrong answer*: a pre-`state` peer's row has no `state` key,
+/// so it would take `.default("dead")` and every live human-started session on an older machine
+/// would read as dead and writable.
+fn decode_registry_sessions(body: Value) -> Result<Vec<RegistrySession>, String> {
+    let Value::Array(rows) = body else {
+        return Err("relay /machines/:id/sessions did not return an array".to_string());
+    };
+    rows.into_iter()
+        .map(|row| {
+            let migrated = cadre_protocol::legacy::migrate_registry_session(&row);
+            serde_json::from_value::<RegistrySession>(migrated.into_owned())
+                .map_err(|err| err.to_string())
+        })
+        .collect()
+}
+
+/// `GET /machines` — every machine this token can see.
+///
+/// # Errors
+///
+/// The relay was unreachable, answered non-2xx (`relay machines failed: <status>`, the
+/// TypeScript's own wording), or sent a row that does not decode. The message is what
+/// `cli.ts:1210` prints after `error: `.
+pub async fn fetch_machines(
+    http: &dyn HttpTransport,
+    relay_url: &str,
+    token: &str,
+) -> Result<Vec<MachineInfo>, String> {
+    let body =
+        get_json(http, &relay_path(relay_url, "/machines"), token, "relay machines failed").await?;
+    decode_machines(body)
+}
+
+/// Which machine owns `session_id`, or `None` if no machine this token can see does.
+///
+/// Online machines are asked first. The TypeScript sorts by `Number(b.online) - Number(a.online)`,
+/// which is a **stable** descending sort on one boolean — so within each group the relay's own
+/// ordering survives, and `sort_by_key` here is stable for the same reason. An unstable sort would
+/// reorder the offline tail and change which machine a duplicated session id resolves to.
+///
+/// # Errors
+///
+/// As [`fetch_machines`], plus `relay sessions failed for <machineId>: <status>` for a per-machine
+/// listing the relay refused. Note that this **aborts** rather than skipping the machine: a relay
+/// that 403s one machine's session list makes the whole lookup fail, which is what the TypeScript
+/// does and is why an unreachable machine is not silently treated as "does not own it".
+pub async fn resolve_session_machine(
+    http: &dyn HttpTransport,
+    relay_url: &str,
+    token: &str,
+    session_id: &str,
+) -> Result<Option<String>, String> {
+    let machines = fetch_machines(http, relay_url, token).await?;
+    let mut ordered = machines;
+    ordered.sort_by_key(|machine| !machine.online);
+
+    for machine in &ordered {
+        let url = relay_path(
+            relay_url,
+            &format!("/machines/{}/sessions", encode_uri_component(&machine.machine_id)),
+        );
+        let body = get_json(
+            http,
+            &url,
+            token,
+            &format!("relay sessions failed for {}", machine.machine_id),
+        )
+        .await?;
+        let sessions = decode_registry_sessions(body)?;
+        if sessions.iter().any(|session| session.session_id == session_id) {
+            return Ok(Some(machine.machine_id.clone()));
+        }
+    }
+    Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use cadre_archive::HttpResponse;
+    use cadre_protocol::generated::{SessionState, Vendor};
+    use std::sync::Mutex;
+
+    const TIMESTAMP: &str = "2026-06-14T00:00:00.000Z";
+
+    /// `fanout.test.ts`'s `fetchImpl`: a recorded call log and a canned body per URL suffix.
+    struct StubRelay {
+        routes: Vec<(&'static str, u16, Value)>,
+        calls: Mutex<Vec<(String, Option<String>)>>,
+    }
+
+    impl StubRelay {
+        fn new(routes: Vec<(&'static str, u16, Value)>) -> Self {
+            Self { routes, calls: Mutex::new(Vec::new()) }
+        }
+
+        fn urls(&self) -> Vec<String> {
+            self.calls.lock().expect("calls").iter().map(|(url, _)| url.clone()).collect()
+        }
+    }
+
+    #[async_trait]
+    impl HttpTransport for StubRelay {
+        async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
+            let auth = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.clone());
+            self.calls.lock().expect("calls").push((request.url.clone(), auth));
+            let (_, status, body) = self
+                .routes
+                .iter()
+                .find(|(suffix, _, _)| request.url.ends_with(suffix))
+                .unwrap_or(&("", 200, Value::Null));
+            let body = if body.is_null() { serde_json::json!([]) } else { body.clone() };
+            Ok(HttpResponse { status: *status, body: serde_json::to_vec(&body).expect("body") })
+        }
+    }
+
+    fn machine(id: &str, name: &str, online: bool) -> Value {
+        serde_json::json!({ "machineId": id, "name": name, "online": online, "lastSeenAt": TIMESTAMP })
+    }
+
+    /// `fanout.test.ts`: "fetches machines with bearer auth and defaults missing capabilities".
+    #[tokio::test]
+    async fn fetches_machines_with_bearer_auth_and_defaults_missing_capabilities() {
+        let stub = StubRelay::new(vec![(
+            "/machines",
+            200,
+            serde_json::json!([
+                machine("m-1", "alpha", true),
+                { "machineId": "m-2", "name": "beta", "online": false, "lastSeenAt": TIMESTAMP, "capabilities": ["codex"] },
+            ]),
+        )]);
+        // The trailing slash is the test's, and it is load-bearing: `relayPath` strips exactly one.
+        let machines = fetch_machines(&stub, "http://relay.test/", "tok").await.expect("machines");
+
+        assert_eq!(machines.len(), 2);
+        assert_eq!(machines[0].machine_id, "m-1");
+        assert_eq!(machines[0].name, "alpha");
+        assert!(machines[0].online);
+        assert_eq!(machines[0].last_seen_at, TIMESTAMP);
+        assert_eq!(machines[0].capabilities, Vec::<Vendor>::new(), "absent capabilities default to []");
+        assert_eq!(machines[1].capabilities, vec![Vendor::Codex]);
+
+        assert_eq!(
+            stub.calls.lock().expect("calls").clone(),
+            vec![("http://relay.test/machines".to_string(), Some("Bearer tok".to_string()))]
+        );
+    }
+
+    /// `fanout.test.ts`: "resolves a session owner by checking online machines before offline".
+    #[tokio::test]
+    async fn resolves_a_session_owner_by_checking_online_machines_before_offline_machines() {
+        let stub = StubRelay::new(vec![
+            (
+                "/machines",
+                200,
+                serde_json::json!([machine("m-off", "offline", false), machine("m-on", "online", true)]),
+            ),
+            (
+                "/machines/m-on/sessions",
+                200,
+                serde_json::json!([{
+                    "sessionId": "s-target", "machineId": "m-on", "state": "alive",
+                    "status": "running", "encryptedMeta": "opaque", "updatedAt": TIMESTAMP,
+                }]),
+            ),
+        ]);
+        let owner = resolve_session_machine(&stub, "http://relay.test", "tok", "s-target")
+            .await
+            .expect("lookup");
+        assert_eq!(owner.as_deref(), Some("m-on"));
+        // The offline machine is never asked, because the online one answered first.
+        assert_eq!(
+            stub.urls(),
+            vec!["http://relay.test/machines", "http://relay.test/machines/m-on/sessions"]
+        );
+    }
+
+    /// `fanout.test.ts`: "returns null when no accessible machine owns the session" — and the
+    /// call order, which is the assertion that pins the stable sort.
+    #[tokio::test]
+    async fn returns_none_when_no_accessible_machine_owns_the_session() {
+        let stub = StubRelay::new(vec![(
+            "/machines",
+            200,
+            serde_json::json!([machine("m-a", "alpha", true), machine("m-b", "beta", false)]),
+        )]);
+        let owner =
+            resolve_session_machine(&stub, "http://relay.test", "tok", "missing").await.expect("lookup");
+        assert_eq!(owner, None);
+        assert_eq!(
+            stub.urls(),
+            vec![
+                "http://relay.test/machines",
+                "http://relay.test/machines/m-a/sessions",
+                "http://relay.test/machines/m-b/sessions",
+            ]
+        );
+    }
+
+    /// `fanout.test.ts`: "throws on relay errors" — the message, verbatim.
+    #[tokio::test]
+    async fn a_relay_error_is_reported_with_the_status_the_typescript_names() {
+        let stub = StubRelay::new(vec![("/machines", 500, serde_json::json!({ "error": "nope" }))]);
+        let err = fetch_machines(&stub, "http://relay.test", "tok").await.expect_err("500");
+        assert_eq!(err, "relay machines failed: 500");
+    }
+
+    /// A per-machine listing the relay refuses names the machine, and aborts rather than skipping.
+    #[tokio::test]
+    async fn a_refused_session_listing_names_the_machine_and_aborts_the_lookup() {
+        let stub = StubRelay::new(vec![
+            ("/machines", 200, serde_json::json!([machine("m-a", "alpha", true)])),
+            ("/machines/m-a/sessions", 403, serde_json::json!({})),
+        ]);
+        let err = resolve_session_machine(&stub, "http://relay.test", "tok", "s-1")
+            .await
+            .expect_err("403");
+        assert_eq!(err, "relay sessions failed for m-a: 403");
+    }
+
+    /// **The looseness this module exists for.** Every one of these must SURVIVE — the row parses
+    /// and `pathStyle` comes back absent — because the alternative is that one machine running a
+    /// newer build takes the whole roster down.
+    ///
+    /// Measured against the built `@cadre/protocol` before it was written:
+    /// `"plan9"`, `123`, `null`, `{}`, `[]` and `true` all parse and all yield `undefined`.
+    #[tokio::test]
+    async fn an_unreadable_path_style_is_dropped_and_the_machine_survives() {
+        for odd in [
+            serde_json::json!("plan9"),
+            serde_json::json!(123),
+            serde_json::json!(null),
+            serde_json::json!({}),
+            serde_json::json!([]),
+            serde_json::json!(true),
+        ] {
+            let mut row = machine("m-1", "alpha", true);
+            row.as_object_mut().expect("object").insert("pathStyle".into(), odd.clone());
+            let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
+            let machines = fetch_machines(&stub, "http://relay.test", "tok")
+                .await
+                .unwrap_or_else(|err| panic!("pathStyle {odd} must not sink the row: {err}"));
+            assert_eq!(machines.len(), 1, "{odd}");
+            assert_eq!(machines[0].path_style, None, "{odd}");
+        }
+    }
+
+    /// The other half of the same field: a value this build *does* understand still arrives.
+    /// Without this, "tolerate everything" would be indistinguishable from "discard everything".
+    #[tokio::test]
+    async fn a_path_style_this_build_understands_is_kept() {
+        for (wire, want) in [("windows", PathStyle::Windows), ("posix", PathStyle::Posix)] {
+            let mut row = machine("m-1", "alpha", true);
+            row.as_object_mut().expect("object").insert("pathStyle".into(), Value::String(wire.into()));
+            let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
+            let machines = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+            assert_eq!(machines[0].path_style, Some(want));
+        }
+    }
+
+    /// The measurement that makes the shim a decision rather than a habit: without it, the
+    /// generated type refuses. If a future artifact ever gains `.catch()` semantics this goes red
+    /// and the shim can be deleted deliberately.
+    #[test]
+    fn the_generated_type_alone_would_have_refused_every_one_of_those() {
+        let row = |style: Value| {
+            serde_json::json!({
+                "machineId": "m-1", "name": "alpha", "online": true,
+                "lastSeenAt": TIMESTAMP, "pathStyle": style,
+            })
+        };
+        for odd in [serde_json::json!("plan9"), serde_json::json!(123), serde_json::json!(null)] {
+            assert!(
+                serde_json::from_value::<MachineInfo>(row(odd.clone())).is_err(),
+                "the unshimmed generated type is expected to refuse {odd}"
+            );
+        }
+    }
+
+    /// Unknown keys are stripped, never rejected — the additive-compatibility policy in one test.
+    #[tokio::test]
+    async fn an_unknown_key_is_dropped_rather_than_refused() {
+        let mut row = machine("m-1", "alpha", true);
+        row.as_object_mut().expect("object").insert("somethingNew".into(), serde_json::json!(1));
+        let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
+        let machines = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+        assert_eq!(machines.len(), 1);
+    }
+
+    /// Where zod is genuinely strict, this is strict too. Each of these takes the **whole**
+    /// response down, and that is parity rather than a defect: `Vendor` has no `.catch()`, so one
+    /// machine advertising a vendor this build has never heard of is a hard refusal on both sides.
+    #[tokio::test]
+    async fn the_closed_enums_and_the_null_rules_refuse_exactly_where_zod_refuses() {
+        let cases: [(&str, Value); 4] = [
+            // `capabilities: z.array(Vendor).default([])` — a `null` is not a default trigger.
+            ("capabilities", serde_json::json!(null)),
+            // ...and `Vendor` is closed.
+            ("capabilities", serde_json::json!(["claude", "gemini"])),
+            // `adapters: z.array(MachineCapability).optional()` — `.optional()` rejects a `null`.
+            ("adapters", serde_json::json!(null)),
+            // `MachineCapability` needs both `vendor` and `mode`.
+            ("adapters", serde_json::json!([{ "vendor": "claude" }])),
+        ];
+        for (key, value) in cases {
+            let mut row = machine("m-1", "alpha", true);
+            row.as_object_mut().expect("object").insert(key.into(), value.clone());
+            let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
+            assert!(
+                fetch_machines(&stub, "http://relay.test", "tok").await.is_err(),
+                "{key}={value} must refuse, as zod does"
+            );
+        }
+    }
+
+    /// `adapters: []` is a real statement and is distinct from an absent `adapters`
+    /// (`binding.ts:53`). A `#[serde(default)] Vec<_>` would have collapsed the two.
+    #[tokio::test]
+    async fn a_present_but_empty_adapters_is_kept_apart_from_an_absent_one() {
+        let mut row = machine("m-1", "alpha", true);
+        row.as_object_mut().expect("object").insert("adapters".into(), serde_json::json!([]));
+        let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![row]))]);
+        let present = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+        assert_eq!(present[0].adapters, Some(Vec::new()));
+
+        let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![machine("m-1", "a", true)]))]);
+        let absent = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+        assert_eq!(absent[0].adapters, None);
+    }
+
+    /// One bad row aborts the whole call. `.parse`, not `.safeParse` — so a roster with one
+    /// undecodable machine is an error, not a shorter roster.
+    #[tokio::test]
+    async fn one_undecodable_row_takes_the_whole_response_down() {
+        let stub = StubRelay::new(vec![(
+            "/machines",
+            200,
+            serde_json::json!([machine("m-1", "alpha", true), { "machineId": "m-2" }]),
+        )]);
+        assert!(fetch_machines(&stub, "http://relay.test", "tok").await.is_err());
+    }
+
+    /// **The second looseness**, and the one a pattern-match would get backwards.
+    ///
+    /// `RegistrySession` runs a `z.preprocess` that maps a pre-`state` peer's legacy `class` onto
+    /// `state`. The surprising row is the third: an **unrecognised** class falls to the
+    /// *app-managed* branch and becomes `alive`, not to the `dead` default. A port that wrote
+    /// `"human-started" | "app-managed" | _ => dead` would mark other people's live sessions dead
+    /// and writable.
+    #[tokio::test]
+    async fn a_legacy_class_is_migrated_to_a_state_including_the_unrecognised_case() {
+        let cases: [(Value, &str, SessionState); 5] = [
+            (serde_json::json!("human-started"), "running", SessionState::Occupied),
+            (serde_json::json!("human-started"), "ended", SessionState::Dead),
+            (serde_json::json!("app-managed"), "running", SessionState::Alive),
+            (serde_json::json!("whatever"), "running", SessionState::Alive),
+            (serde_json::json!("app-managed"), "ended", SessionState::Dead),
+        ];
+        for (class, status, want) in cases {
+            let row = serde_json::json!({
+                "sessionId": "s-1", "machineId": "m-1", "class": class, "status": status,
+                "encryptedMeta": "opaque", "updatedAt": TIMESTAMP,
+            });
+            let decoded = decode_registry_sessions(Value::Array(vec![row])).expect("legacy row");
+            assert_eq!(decoded[0].state, want, "class={class} status={status}");
+        }
+    }
+
+    /// The asymmetry that goes with it: an unknown *legacy* class degrades, an unknown *new*
+    /// `state` refuses. And a row with neither takes the `.default("dead")`.
+    #[test]
+    fn an_unknown_new_state_refuses_where_an_unknown_legacy_class_degraded() {
+        let row = |extra: Value| {
+            let mut base = serde_json::json!({
+                "sessionId": "s-1", "machineId": "m-1", "status": "running",
+                "encryptedMeta": "opaque", "updatedAt": TIMESTAMP,
+            });
+            if let (Some(object), Some(extra)) = (base.as_object_mut(), extra.as_object()) {
+                for (key, value) in extra {
+                    object.insert(key.clone(), value.clone());
+                }
+            }
+            Value::Array(vec![base])
+        };
+        assert!(decode_registry_sessions(row(serde_json::json!({ "state": "zombie" }))).is_err());
+        assert_eq!(
+            decode_registry_sessions(row(serde_json::json!({})))
+                .expect("neither state nor class")[0]
+                .state,
+            SessionState::Dead,
+            "the .default(\"dead\") applies only when there is no class to migrate"
+        );
+        // `class` *and* `state` both present: `state` wins and `class` is ignored.
+        assert_eq!(
+            decode_registry_sessions(row(
+                serde_json::json!({ "state": "alive", "class": "human-started" })
+            ))
+            .expect("both")[0]
+                .state,
+            SessionState::Alive
+        );
+    }
+
+    #[test]
+    fn one_trailing_slash_is_stripped_and_only_one() {
+        assert_eq!(relay_path("http://relay.test", "/machines"), "http://relay.test/machines");
+        assert_eq!(relay_path("http://relay.test/", "/machines"), "http://relay.test/machines");
+        assert_eq!(relay_path("http://relay.test//", "/machines"), "http://relay.test//machines");
+    }
+
+    #[test]
+    fn a_machine_id_is_escaped_the_way_encode_uri_component_escapes_it() {
+        assert_eq!(encode_uri_component("m-1"), "m-1");
+        assert_eq!(encode_uri_component("a/b c"), "a%2Fb%20c");
+        // The five characters RFC 3986 escapes and `encodeURIComponent` does not.
+        assert_eq!(encode_uri_component("!'()*"), "!'()*");
+        assert_eq!(encode_uri_component("é"), "%C3%A9");
+    }
+}
