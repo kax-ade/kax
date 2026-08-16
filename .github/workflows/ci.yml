@@ -23,15 +23,20 @@ jobs:
     name: node (build, typecheck, test)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Postgres exists for exactly one check: that `cadre-api`'s goose baseline
-    # (`migrations/00003_public_baseline.sql`) still builds the schema the deleted relay's 22
-    # Prisma migrations produced, as frozen in `migrations/testdata/prisma-reference.sql`.
-    # Everything else in this job runs without a database, and deliberately so.
+    # Postgres exists for two checks, and for nothing else: everything else in this job runs
+    # without a database, deliberately.
     #
-    # Without it that comparison can only run on a developer's machine, which means the
-    # answer to "has the baseline drifted?" is whatever the last person to look happened to
-    # see. A `NOT NULL` that became nullable passes every Go test and raises 23502/42703 in
-    # production — a failure mode that stays invisible right up to the moment it is not.
+    # 1. That `cadre-api`'s goose baseline (`migrations/00003_public_baseline.sql`) still builds
+    #    the schema the deleted relay's 22 Prisma migrations produced, as frozen in
+    #    `migrations/testdata/prisma-reference.sql`. Without it that comparison can only run on a
+    #    developer's machine, which means the answer to "has the baseline drifted?" is whatever
+    #    the last person to look happened to see. A `NOT NULL` that became nullable passes every
+    #    Go test and raises 23502/42703 in production — a failure mode that stays invisible right
+    #    up to the moment it is not.
+    # 2. That a machine still cannot take over another machine's session id. Same argument, and
+    #    the stakes are higher: that guard is a single SQL predicate, its tests skip without a
+    #    database, and it is the reason issue #101 was accepted as a live risk in the retired
+    #    TypeScript relay rather than fixed there.
     services:
       postgres:
         image: postgres:17-alpine
@@ -128,6 +133,35 @@ jobs:
       - name: Go race detector
         run: go test -race -count=1 ./...
         working-directory: packages/api
+
+      # The session-ownership guard, and only it — the reason to trust CI over a local run
+      # that the step above says is missing.
+      #
+      # `PostgresRegistryStore.UpsertSession` refuses to reparent a session id onto a second
+      # machine, and the refusal is one `WHERE` on the conflict arm. Every test of it is
+      # database-backed, so on the step above they *skip*: deleting the predicate is a change
+      # that turns a security guarantee into an authenticated session takeover (#101) and
+      # leaves CI entirely green. That is precisely the shape of regression this repo has
+      # been bitten by before, and it is the guarantee the retired TypeScript relay's hole was
+      # accepted against.
+      #
+      # Two named tests rather than the package: the rest of `internal/relay` already runs
+      # twice above, and #109 records two of its wire tests flaking on loaded runners — no
+      # reason to buy a third exposure to those for a guard neither of them touches. A `-run`
+      # regex that matches nothing exits 0, so the run is grepped for both tests having
+      # actually passed; that is what stops a rename from turning this step into a green
+      # no-op.
+      - name: Session ownership guard
+        shell: bash
+        working-directory: packages/api
+        env:
+          DATABASE_URL: postgresql://cadre:cadre@localhost:5432/cadre_api_test_ci
+        run: |
+          go test -count=1 -v \
+            -run 'TestTheRegistryStoreRefusesToReparentASession|TestOnlyOneMachineWinsARaceForASessionID' \
+            ./internal/relay/ | tee "$RUNNER_TEMP/ownership.log"
+          grep -q '^--- PASS: TestTheRegistryStoreRefusesToReparentASession' "$RUNNER_TEMP/ownership.log"
+          grep -q '^--- PASS: TestOnlyOneMachineWinsARaceForASessionID' "$RUNNER_TEMP/ownership.log"
 
       # Builds two throwaway databases — one from the frozen Prisma dump
       # (`migrations/testdata/prisma-reference.sql`), one from the goose migrations — and

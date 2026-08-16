@@ -100,6 +100,12 @@ func (s *FixtureRegistryStore) find(sessionID string) (RegistrySession, bool) {
 // UpsertSession refuses to move a session that belongs to another machine, exactly as the SQL
 // store's conflict arm does. Reproduced here rather than left to the database, because the
 // conformance suite runs against this store and the rule it enforces is an authorization rule.
+//
+// A session id's owner is fixed when the row is created; a reparent is refused rather than applied
+// (#101). Deleting the check below makes `TestAnUplinkCannotTakeOverAnotherMachinesSessionID` fail
+// -- that is the wire-level half of the rule, the half that says the *relay* refuses rather than
+// merely the statement. The SQL half is pinned separately, and by tests that skip without
+// DATABASE_URL; CI runs them in a dedicated step for that reason.
 func (s *FixtureRegistryStore) UpsertSession(_ context.Context, session RegistrySession) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

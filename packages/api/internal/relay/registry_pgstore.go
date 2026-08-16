@@ -32,6 +32,34 @@ func newPostgresRegistryStore(writer RegistryWriter) *PostgresRegistryStore {
 
 // UpsertSession writes one session row, refusing to move one that belongs to another machine.
 //
+// # The rule, for whoever refactors this next
+//
+// **A session id's owner is fixed for as long as the row exists. A reparent is refused, never
+// applied.** This is not an upsert with an extra condition that could be simplified away; the
+// condition is the only thing standing between an enrolled machine and another machine's audience.
+// Issue #101 is the same defect in the retired TypeScript relay, where it was accepted as a live
+// risk *because* this line exists -- so the guarantee is this statement's, not the handler's. Two
+// ways to lose it:
+//
+//   - dropping the WHERE, so the DO UPDATE reparents. The sequential
+//     `TestTheRegistryStoreRefusesToReparentASession` catches this one.
+//   - lifting the check into Go as "read the owner, then upsert", which is a read-then-write race:
+//     two machines both read "no such session" and both write. That **passes** the sequential test,
+//     and is caught only by `TestOnlyOneMachineWinsARaceForASessionID` -- which is the reason that
+//     test exists, measured rather than assumed (10 runs of each, red on the refactor and green on
+//     this statement).
+//
+// **Both need DATABASE_URL**; run them before believing a change here, because `go test ./...`
+// skips them in silence.
+//
+// # "For as long as the row exists" is the whole claim, and it is not weaker than it sounds
+//
+// A deleted session id is claimable again -- including by a different machine, and including by an
+// INSERT that was already waiting on the row when the DELETE committed, which Postgres retries as a
+// plain insert. That is not a hole, because RemoveSession is scoped by machine id too: only the
+// owner can free its own id. Once it has, the id names nothing, and a machine creating a session
+// under it is doing what any machine may do with any unused id.
+//
 // # The WHERE on the conflict arm is an authorization check
 //
 // `sessionId` comes from the daemon, so any enrolled machine can name any session id it likes. The
