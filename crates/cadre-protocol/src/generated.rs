@@ -2218,6 +2218,17 @@ pub struct MachineShareInfo {
     pub user_id: UserId,
 }
 
+/// `#/$defs/MachineShareRevoked`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineShareRevoked {
+    #[serde(rename = "machineId")]
+    pub machine_id: MachineId,
+    #[serde(rename = "userId")]
+    pub user_id: UserId,
+}
+
 /// `#/$defs/McpServerConfig`
 ///
 /// Dispatched on `type`. `#[serde(untagged)]` would be the obvious
@@ -2383,7 +2394,7 @@ pub struct OrgProjectInfo {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct OrgProjectMemberRequest {
-    pub role: WorkspaceRole,
+    pub role: AuthKeyRole,
     #[serde(rename = "userId")]
     pub user_id: UserId,
 }
