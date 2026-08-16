@@ -17,7 +17,9 @@
  * - `loading` — fetching a challenge.
  * - `solving` — searching, with a fraction to show.
  * - `ready` — solved, unexpired, and `payload` is what register should send.
- * - `stale` — solved but past its expiry, or refused as replayed. Recoverable: fetch another.
+ * - `stale` — solved, and past the expiry its own salt carries. Recoverable: fetch another.
+ *   Note this is only what the *hook* can see. A proof the relay refuses as replayed is a
+ *   register response, which never reaches here; `CredentialsStep` calls `refresh` on it.
  * - `failed` — the challenge could not be fetched or could not be solved at all.
  */
 

@@ -45,8 +45,25 @@ func (s *Session) ConsumeAltchaSolution(ctx context.Context, salt string, expire
 	// Expired rows first: see above for why this cannot move below the insert. It is also
 	// why this method takes `now` rather than reading the clock -- one instant decides both
 	// what is stale and what the new row's lifetime is.
+	//
+	// `FOR UPDATE SKIP LOCKED`, and bounded, because the naive `DELETE ... WHERE expiresAt <=
+	// $1` makes every concurrent registration try to delete the same rows: the second one
+	// blocks on the first's locks and waits for a transaction that is still running argon2 and
+	// creating a user. That turns a burst of expiries into a queue on the register endpoint --
+	// a lock convoy in front of the route this table exists to protect. Skipping locked rows
+	// means a transaction cleans whatever nobody else is already cleaning and never waits.
+	//
+	// The limit is a second bound on the same idea: cleanup is a side errand, and no single
+	// registration should pay for an unbounded backlog. Whatever is left is collected by the
+	// next one.
 	if _, err := s.tx.ExecContext(ctx,
-		`DELETE FROM public."AltchaSolution" WHERE "expiresAt" <= $1`, now.UTC()); err != nil {
+		`DELETE FROM public."AltchaSolution"
+		  WHERE "saltHash" IN (
+		    SELECT "saltHash" FROM public."AltchaSolution"
+		     WHERE "expiresAt" <= $1
+		     LIMIT 200
+		     FOR UPDATE SKIP LOCKED
+		  )`, now.UTC()); err != nil {
 		return fmt.Errorf("accounts: clearing expired altcha solutions: %w", err)
 	}
 

@@ -120,6 +120,13 @@ var CredentialPaths = []string{
 	"/auth/register",
 	"/auth/device/approve",
 	"/enroll/machine",
+	// The proof-of-work challenge. Not a credential path in the sense the four above are --
+	// nothing here is guessable and nothing expensive runs -- but it is the *doorway* to
+	// `/auth/register`, and leaving it on the global bucket lets a caller mint challenges an
+	// order of magnitude faster than it can spend them. That is free entropy and free HMAC
+	// work on an anonymous route, and it is the natural place to start if you are looking for
+	// solved challenges to farm. It costs a legitimate user one request per registration.
+	"/auth/altcha/challenge",
 }
 
 // ExemptPaths are the paths no bucket applies to, and there is exactly one.

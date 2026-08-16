@@ -130,6 +130,12 @@ function RelayList({
         // A relay whose context is not connected is not a relay with no workspaces. Falling
         // back to the pins keeps a disconnected account looking like an account rather than an
         // empty one, which is how the old dialog lost people.
+        //
+        // `connected` is its own value rather than inferred from the list being empty: the
+        // fallback makes the list non-empty for any relay that has a pin, so an emptiness
+        // check showed "Not connected" to exactly the relays that did not need it and hid it
+        // from the ones that did.
+        const connected = org !== undefined;
         const workspaces =
           org?.workspaces ??
           pinnedHere.map((pin) => ({ workspaceId: pin.workspaceId, name: pin.workspaceId }));
@@ -174,10 +180,11 @@ function RelayList({
                   </li>
                 );
               })}
-              {workspaces.length === 0 ? (
-                <li className="px-6 py-1.5 text-xs text-muted-foreground">
-                  {org ? "No workspaces yet" : "Not connected"}
-                </li>
+              {!connected ? (
+                <li className="px-6 py-1.5 text-xs text-muted-foreground">Not connected</li>
+              ) : null}
+              {connected && workspaces.length === 0 ? (
+                <li className="px-6 py-1.5 text-xs text-muted-foreground">No workspaces yet</li>
               ) : null}
             </ul>
           </section>

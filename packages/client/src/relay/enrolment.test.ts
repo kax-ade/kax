@@ -50,6 +50,12 @@ describe("enrolDevice", () => {
     const result = await enrolDevice(BASE, d);
 
     expect(d.registerDevice).toHaveBeenCalledWith("https://relay.example.com", "tok", "dev-pub", expect.anything());
+    // "before anything else", asserted rather than implied: called-at-all passes just as well
+    // when the recovery calls run first, and the order is the point -- recovery status for a
+    // device the relay has not been told about yet reports the wrong thing.
+    const registerOrder = (d.registerDevice as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    const statusOrder = (d.getRecoveryStatus as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0];
+    expect(registerOrder).toBeLessThan(statusOrder);
     expect(result.account.deviceId).toBe("d1");
     expect(result.account.publicKey).toBe("dev-pub");
     expect(result.account.secretKey).toBe("dev-sec");

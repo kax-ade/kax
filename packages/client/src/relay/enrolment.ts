@@ -200,7 +200,22 @@ export async function enrolDevice(
     : account;
 
   if (withPublicKey.usk && withPublicKey.recoverySecretKey) {
-    await fulfilMissingWraps(withPublicKey, input.token, status, deps, false, fetchImpl);
+    /*
+     * `true`, and this is a correction rather than a transcription.
+     *
+     * `LoginPanel` passed `false` here, excluding the current device. That was invisible while
+     * the branch was unreachable -- nothing supplied `existing`, so an already-provisioned
+     * account always fell through to the recovery-code prompt below. Supplying it made this
+     * path live and made the exclusion matter.
+     *
+     * Every enrolment mints a *fresh* keypair, so the "current device" on this path is one the
+     * relay learned about seconds ago and which has no wrap. Skipping it leaves a registered
+     * device that recovery can never open -- `getRecoveryStatus` would keep reporting it as
+     * missing a wrap, and each subsequent sign-in would skip it again for the same reason.
+     * `false` is right only where the current device's wrap was just written by
+     * `buildProvisioning`, which is the branch above.
+     */
+    await fulfilMissingWraps(withPublicKey, input.token, status, deps, true, fetchImpl);
     return { kind: "complete", account: withPublicKey };
   }
 

@@ -160,7 +160,11 @@ export function RecoverWithCode({
             <Button type="submit" disabled={busy || !code.trim()}>
               {busy ? "Recovering..." : "Recover"}
             </Button>
-            <Button type="button" variant="outline" onClick={onSkipped}>
+            {/* Disabled while a recovery is in flight. Skipping mid-request completes the
+                sign-in without the material, and then the request lands and completes it
+                again with it: two completions, and which one wins is a matter of timing. The
+                button before the form is not gated, because nothing is in flight there. */}
+            <Button type="button" variant="outline" disabled={busy} onClick={onSkipped}>
               Continue without recovery
             </Button>
           </div>

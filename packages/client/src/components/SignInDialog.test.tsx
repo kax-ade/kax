@@ -5,6 +5,7 @@ import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import type { EnrolmentDeps } from "../relay/enrolment.js";
 import { SignInDialog } from "./SignInDialog.js";
+import type { Credentials } from "./signin/CredentialsStep.js";
 
 /**
  * These cover the two orderings that are the difference between a working account and a
@@ -146,11 +147,18 @@ describe("SignInDialog", () => {
     expect(onSignedIn.mock.calls[0][0]).toMatchObject({ usk: "USK", recoverySecretKey: "RSK" });
   });
 
-  it("ignores a completion that lands after the dialog is dismissed", async () => {
+  it("saves the material but does not sign in when the dialog is dismissed mid-enrolment", async () => {
     /*
-     * The guard LoginDialog held, then AddWorkspaceDialog, and now this. Enrolment is four
-     * awaits deep; any of them can resolve after the user has closed the window, and without
-     * the check that still adds the account and switches context under someone who cancelled.
+     * Both halves matter, and an earlier version of this test asserted the wrong one.
+     *
+     * It checked that *nothing* happened after dismissal, which enforced the very lockout the
+     * persist-ordering fix was for: by the time enrolDevice returns, the relay has registered
+     * the device and committed recovery provisioning, so discarding the result locally leaves
+     * the server holding material this machine no longer has.
+     *
+     * So the rule is split. Writing it down is unconditional -- it only records what the
+     * server already did. Selecting the relay and completing the sign-in is what the user
+     * cancelled, and that is what the guard suppresses.
      */
     let release: (() => void) | undefined;
     const deps = enrolmentDeps({
@@ -181,9 +189,60 @@ describe("SignInDialog", () => {
     // The user gives up and closes it, while device registration is still in flight.
     view.unmount();
     release?.();
+    await waitFor(() => expect(onPersist).toHaveBeenCalledTimes(1));
+
+    expect(onPersist.mock.calls[0][0]).toMatchObject({ usk: "USK", recoverySecretKey: "RSK" });
+    // Saved, not signed in.
+    expect(onSignedIn).not.toHaveBeenCalled();
+  });
+
+  it("does not start enrolment at all once the dialog is gone", async () => {
+    // Suppressing the *result* is not enough on its own: enrolment registers a device and
+    // provisions recovery on the server, and doing that for a sign-in the user cancelled is
+    // how the server ends up holding material no client has. So the login response landing
+    // late must not start the chain either.
+    let releaseLogin: (() => void) | undefined;
+    const hangingLogin = (async (input: RequestInfo | URL) => {
+      const path = new URL(String(input)).pathname;
+      if (path === "/auth/login") {
+        await new Promise<void>((resolve) => { releaseLogin = resolve; });
+      }
+      const bodies: Record<string, unknown> = {
+        "/version": { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" },
+        "/auth/login": { token: "tok", refreshToken: "rt", userId: "u1", displayName: "Ada" },
+      };
+      return {
+        ok: path in bodies,
+        status: path in bodies ? 200 : 404,
+        url: String(input),
+        json: async () => bodies[path],
+        text: async () => "{}",
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+
+    const deps = enrolmentDeps();
+    const store = createSessionStore();
+    const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
+    const view = render(
+      <AppProvider value={{ store, controller }}>
+        <SignInDialog
+          onClose={() => {}}
+          onSignedIn={vi.fn()}
+          onPersist={vi.fn()}
+          fetchImpl={hangingLogin}
+          enrolmentDeps={deps}
+        />
+      </AppProvider>,
+    );
+
+    await signIn();
+    await waitFor(() => expect(releaseLogin).toBeDefined());
+
+    // Closed while the password is still in flight; the relay answers afterwards.
+    view.unmount();
+    releaseLogin?.();
     await new Promise((resolve) => setTimeout(resolve, 0));
 
-    expect(onPersist).not.toHaveBeenCalled();
-    expect(onSignedIn).not.toHaveBeenCalled();
+    expect(deps.registerDevice).not.toHaveBeenCalled();
   });
 });

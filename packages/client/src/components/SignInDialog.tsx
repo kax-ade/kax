@@ -54,8 +54,22 @@ export function SignInDialog({
   initialRelayUrl?: string;
 }) {
   const [step, setStep] = useState<Step>({ kind: "relay" });
-  const persist = onPersist ?? onSignedIn;
   const knownAccounts = useSessionState((s) => s.relayAccounts);
+  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
+  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
+
+  /*
+   * Saving is not completing, and the default must not conflate them.
+   *
+   * `persist` runs unconditionally, including after the dialog is dismissed (see `enrol`), so
+   * defaulting it to `onSignedIn` would make a cancelled sign-in select the relay and close
+   * the dialog anyway -- exactly what the `live` guard exists to prevent. The default writes
+   * the account to the store and nothing else.
+   */
+  const persist = onPersist ?? ((account: PersistedRelayAccount) => {
+    addRelayAccount(account);
+    ensureContextForAccount(account);
+  });
 
   /**
    * Completion is ignored once this dialog is gone.
@@ -75,6 +89,11 @@ export function SignInDialog({
   useEffect(() => () => { live.current = false; }, []);
 
   async function enrol(relayUrl: string, credentials: Credentials): Promise<void> {
+    // The credential request that got us here is itself async, so it can resolve after the
+    // user dismissed the dialog. Starting enrolment then would register a device and provision
+    // recovery on the server for a sign-in that was cancelled -- server-side state with no
+    // local counterpart, which is the shape of the lockout below.
+    if (!live.current) return;
     setStep({ kind: "enrolling" });
     try {
       // A fresh keypair per enrolment. The relay identifies the *device* by this key, and the
@@ -109,24 +128,29 @@ export function SignInDialog({
         fetchImpl,
       );
 
+      /*
+       * Write the account down **unconditionally**, before the guard, and this ordering has
+       * been wrong twice in opposite directions.
+       *
+       * By the time `enrolDevice` returns, the relay has committed everything: the device is
+       * registered and, on a first sign-in, recovery is provisioned. Those are facts about the
+       * server. Not recording them locally does not undo them -- it produces a device the
+       * server believes is enrolled and a recovery setup whose one-time code exists nowhere,
+       * so the next sign-in asks for a code that was never written down.
+       *
+       * The first version persisted only after "I saved it", which lost the material if the
+       * user closed the code screen. The fix for *that* was `live`, which then lost the same
+       * material whenever the dialog closed during the final await -- a narrower window with
+       * an identical outcome. So the guard cannot cover this line. It covers what follows:
+       * selecting the relay and completing the sign-in are the parts the user cancelled, and
+       * they are the parts that are safe to skip. An account persisted and not selected is a
+       * row in settings they can sign out of; material the server has and the client does not
+       * is unrecoverable.
+       */
+      persist(result.account);
+
       if (result.kind === "show-recovery-code") {
-        /*
-         * Persist **before** showing the code, not after acknowledgement.
-         *
-         * By the time this branch runs the relay has already committed the provisioning, so
-         * the account exists on the server with recovery enabled. If the user closes the
-         * dialog on the code screen and nothing was saved locally, this device has lost its
-         * key material and the next sign-in finds recovery provisioned and asks for the code
-         * that was never written down -- a lockout produced by dismissing a dialog.
-         *
-         * `LoginPanel` did this (it called `addRelayAccount(accountWithRecovery)` before
-         * setting the code), and the first version of this file dropped it in the move. That
-         * is precisely the class of loss relay/enrolment.ts exists to make hard, and it went
-         * through anyway because the dropped step was in the *component* half rather than the
-         * extracted one. Found by review, not by a test; the test is below it now.
-         */
         if (!live.current) return;
-        persist(result.account);
         setStep({ kind: "show-code", account: result.account, recoveryCode: result.recoveryCode });
         return;
       }

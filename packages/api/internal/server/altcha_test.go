@@ -110,6 +110,14 @@ func TestAFailedRegistrationDoesNotBurnTheAltcha(t *testing.T) {
 	if code := h.post(t, "/auth/register", "", registerWithProof("free@example.com", solved)).Code; code != http.StatusOK {
 		t.Fatalf("reusing the proof after a rolled-back attempt: status %d, want 200", code)
 	}
+
+	// ...and the run that *succeeded* did spend it. Without this the test passes with
+	// consumption removed altogether: a taken address 409s and a free one succeeds whether or
+	// not anything is being recorded, so the assertions above are about the 409 rather than
+	// about the rollback.
+	if code := h.post(t, "/auth/register", "", registerWithProof("third@example.com", solved)).Code; code != http.StatusBadRequest {
+		t.Fatalf("a third use of the proof: status %d, want 400 -- the successful run must consume it", code)
+	}
 }
 
 func TestRegisterRefusesAMissingOrWrongAltcha(t *testing.T) {
