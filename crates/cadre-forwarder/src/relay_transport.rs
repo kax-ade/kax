@@ -177,6 +177,13 @@ pub struct RelayTransportClientOptions {
     pub relay_only: bool,
     /// Structured telemetry sink. Defaults to `eprintln!`, as `relay-client.ts` defaults to
     /// `console.error`.
+    ///
+    /// **It must not re-enter this transport.** One caller of it — the chunk reassembler's drop
+    /// reporter — runs with an internal lock held, and a sink that answered a dropped chunk by
+    /// calling [`SessionTransport::close`] would deadlock on it, because a `std::sync::Mutex` is not
+    /// reentrant. `console.error` cannot do this and so the TypeScript needs no such rule; it is
+    /// stated here rather than engineered around because a sink that logs is the only sink there is
+    /// a reason to write. (Found by an independent review.)
     pub log: Option<LogSink>,
     /// Relay client tuning. Defaults are the client's own, except that `retry_unauthorized` is
     /// turned **on** — this token source mints a fresh credential per attempt, which is the
@@ -401,11 +408,30 @@ impl RelayTransportClient {
             self.refetch_once();
             return true;
         };
+        self.emit_sealed(&client, value, &key)
+    }
+
+    /// Seal and send one frame under a key the caller has already resolved.
+    ///
+    /// **The key is a parameter, and that is the fix for a race the TypeScript cannot have.** Every
+    /// carrier of a split group is emitted through here, and in JavaScript that loop is
+    /// uninterruptible — no grant can land between two `emitFrame` calls, because there is one
+    /// thread and no await inside it. In Rust the event loop runs on another task, so
+    /// [`Self::accept_grant`] can replace a session key *between* two chunks of the same group. The
+    /// group would then be sealed under two keys, the receiver holds only the newer one, and the
+    /// transfer never completes — silently, since a group that never completes looks exactly like a
+    /// peer that stopped sending. Resolving the key once per group and passing it down closes it.
+    ///
+    /// (Raised by an independent review, which read it as a general concurrency hazard. The general
+    /// form is not one — a key read that loses a race merely seals under the previous key, which is
+    /// what the TypeScript does too. What is specific here is the *group*, whose pieces must agree.)
+    fn emit_sealed(&self, client: &RelayClient, value: &Value, key: &str) -> bool {
+        let (scope, session_id) = Self::scope_of(value);
         // Serialized once and kept, because §7.14's split needs the same bytes: a second render of
         // a multi-MB command would be a second full-size string on a path that is already holding
         // the sealed copy of it.
         let body = value.to_string();
-        let Ok(sealed) = secretbox_seal(&body, &key) else { return false };
+        let Ok(sealed) = secretbox_seal(&body, key) else { return false };
         let frame = RelayFrame {
             ciphertext: sealed.ciphertext,
             machine_id: self.inner.machine_id.clone(),
@@ -431,7 +457,7 @@ impl RelayTransportClient {
         if frame_may_exceed(&shape, MAX_DATACHANNEL_MESSAGE_BYTES) {
             let wire = serde_json::to_string(&frame).unwrap_or_default();
             if exceeds_message_limit(&wire, MAX_DATACHANNEL_MESSAGE_BYTES) {
-                if self.send_chunked(value) {
+                if self.send_chunked(client, value, key) {
                     return true;
                 }
                 // Against the *frame* budget, not the socket's ceiling: the wire wraps this in an
@@ -439,7 +465,7 @@ impl RelayTransportClient {
                 if exceeds_message_limit(&wire, MAX_FRAME_BYTES) {
                     // §7.14: only here, where the alternative is the drop below. A text frame
                     // merely over 256 KiB still takes the floor whole, as it does today.
-                    if self.send_chunked_text(value, &body, session_id.as_deref()) {
+                    if self.send_chunked_text(client, value, &body, session_id.as_deref(), key) {
                         return true;
                     }
                     self.refuse_oversized(
@@ -464,14 +490,15 @@ impl RelayTransportClient {
     ///
     /// Only a binary frame can be split — a text command has no reassembly defined for it — and only
     /// once: a chunk is itself a `binary.frame`, so re-entering here would recurse. Each piece goes
-    /// back through [`Self::emit_frame`] so it keeps the whole send policy.
+    /// back through [`Self::emit_sealed`] — under the *caller's* key, see there — so it keeps the
+    /// whole send policy.
     ///
     /// The base64 is decoded with the codec's own lenient decoder and the header is **not**
     /// re-validated against the schema, because `relay-client.ts` does neither: it reads
     /// `base64Decode(command.payloadB64)` and hands `command.header` straight to the chunker. Using
     /// `from_binary_envelope` here — which this workspace's inbound path does use — would refuse to
     /// split a frame this client's own caller built and would send it whole instead.
-    fn send_chunked(&self, value: &Value) -> bool {
+    fn send_chunked(&self, client: &RelayClient, value: &Value, key: &str) -> bool {
         let Ok(envelope) = serde_json::from_value::<BinaryEnvelope>(value.clone()) else {
             return false;
         };
@@ -483,9 +510,29 @@ impl RelayTransportClient {
         else {
             return false;
         };
-        for chunk in chunks {
-            let Ok(chunk_value) = serde_json::to_value(&chunk) else { continue };
-            self.emit_frame(&chunk_value);
+        self.emit_group(client, &chunks, key)
+    }
+
+    /// Emit every carrier of one split group. Always `true` — the group was attempted — and a piece
+    /// that did not leave is **logged** rather than folded into the return value.
+    ///
+    /// `relay-client.ts` ignores `emitFrame`'s result here too, and changing that is not the small
+    /// improvement it looks like: a `false` from this would send `emit_sealed` on to the
+    /// text-splitting and then the refusal branch, so a group that was 90% sent would additionally
+    /// be reported as "refused to send" — a second, wrong story about the same frame. What the
+    /// caller genuinely needs is evidence, and evidence is what the log line is. The only way a
+    /// carrier fails is a driver that closed mid-group, which is not a size problem and has nothing
+    /// the caller could usefully do differently.
+    fn emit_group(&self, client: &RelayClient, chunks: &[BinaryEnvelope], key: &str) -> bool {
+        for (index, chunk) in chunks.iter().enumerate() {
+            let Ok(chunk_value) = serde_json::to_value(chunk) else { continue };
+            if !self.emit_sealed(client, &chunk_value, key) {
+                self.log(&format!(
+                    "[cadre:relay] chunk {index} of {} did not leave; the group this transfer was \
+                     split into is incomplete and the far side will never rebuild it",
+                    chunks.len()
+                ));
+            }
         }
         true
     }
@@ -499,7 +546,14 @@ impl RelayTransportClient {
     ///
     /// The routing scope goes on the carriers, not just the outer frame, because each chunk is
     /// sealed and routed on its own: [`Self::scope_of`] decides both from the header it finds there.
-    fn send_chunked_text(&self, value: &Value, body: &str, session_id: Option<&str>) -> bool {
+    fn send_chunked_text(
+        &self,
+        client: &RelayClient,
+        value: &Value,
+        body: &str,
+        session_id: Option<&str>,
+        key: &str,
+    ) -> bool {
         if value.get("type").and_then(Value::as_str) == Some(BinaryEnvelope::TYPE) {
             return false;
         }
@@ -511,11 +565,7 @@ impl RelayTransportClient {
         ) else {
             return false;
         };
-        for chunk in chunks {
-            let Ok(chunk_value) = serde_json::to_value(&chunk) else { continue };
-            self.emit_frame(&chunk_value);
-        }
-        true
+        self.emit_group(client, &chunks, key)
     }
 
     /// Drop a frame that is over the relay's own ceiling and cannot be split (§7.13).

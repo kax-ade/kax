@@ -562,6 +562,21 @@ pub fn chunk_text_frame(
 /// group that rebuilds into invalid UTF-8 is refused rather than silently repaired into a string
 /// that then fails to parse for a reason nobody can trace back to the bytes". `String::from_utf8`
 /// is that same refusal; `String::from_utf8_lossy` would be the defect.
+///
+/// # One measured divergence from `TextDecoder`, stated rather than engineered around
+///
+/// A WHATWG `TextDecoder("utf-8")` defaults to `ignoreBOM: false`, which means it **strips** a
+/// leading `EF BB BF` — `fatal: true` does not change that. `String::from_utf8` keeps it, so a
+/// group whose bytes begin with a BOM decodes to a string starting `U+FEFF`, which the caller's
+/// `serde_json` then refuses. The TypeScript would have parsed it.
+///
+/// Unreachable for anything this workspace sends: the payload is `JSON.stringify` /
+/// `serde_json::to_string` output, which never begins with a BOM. It is reachable only from a peer
+/// that deliberately prepends one, and for that peer this port is **stricter** — the direction this
+/// codebase has been bitten by twice, which is why it is written down rather than left to be
+/// rediscovered. Stripping it here was rejected: it would make the decoder accept a byte sequence
+/// no sender in this system produces, to match a browser quirk, at the cost of a decoder that does
+/// something other than decode.
 #[must_use]
 pub fn text_from_frame(frame: &BinaryFrame) -> Option<String> {
     if !is_transport_text(&frame.header) {
