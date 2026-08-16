@@ -145,17 +145,36 @@ type payload struct {
 //
 // # Why derivation rather than mixing the name into the signed message
 //
-// The obvious fix is to sign `issuer || digest`. This achieves the same separation and is
-// preferable for two reasons: `sign` stays a function of (key, digest), which is the shape the
-// wire format describes and the shape the interoperability argument rests on; and the change
-// is confined to wire-up, so no verification path grows a parameter that a future call site
-// can forget to pass. A caller that forgets *this* gets a key that verifies nothing, which
-// fails loudly on the first request rather than quietly reintroducing the sharing.
+// The obvious fix is to sign `issuer || digest`. Deriving instead keeps `sign` a function of
+// (key, digest) -- the shape the wire format describes and the shape the interoperability
+// argument rests on -- and keeps the binding in one place instead of on every verification
+// path, where a later call site could forget the argument.
+//
+// It does **not** make forgetting it loud, and an earlier draft of this comment claimed it
+// did: a caller that passed the configured key straight to `NewChallenge` and `Verify` would
+// work perfectly and silently restore the sharing. What actually prevents that is that
+// internal/config exposes no raw key to pass -- `Config.AltchaHMACKey` is the derived bytes,
+// so there is nothing else a wire-up could reach for.
+//
+// # An empty key stays empty
+//
+// An unset key means the gate is off. Derived, it would become a well-formed 32-byte key
+// computed from nothing but the issuer -- a public string -- so the challenge route would
+// come up signing challenges anyone could forge, while looking configured. That is worse than
+// either state, so the check is here rather than in a caller: a guard in the caller protects
+// the caller that has it.
 //
 // The output is HMAC-SHA-256, so it is always 32 bytes and always clears minKeyBytes. That
 // does not weaken the length rule the configured key is held to: internal/config checks the
 // value an operator actually sets, which is the one that can be a placeholder.
+//
+// Not pair-injective, for completeness: HMAC hashes keys longer than its 64-byte block, so
+// `K` and `SHA-256(K)` derive the same key for a long `K`. Reaching that needs the secret
+// already, so it costs nothing here.
 func DeriveKey(key []byte, issuer string) []byte {
+	if len(key) == 0 {
+		return nil
+	}
 	mac := hmac.New(sha256.New, key)
 	// A length prefix rather than a separator byte: the issuer is operator-controlled, and
 	// prefixing the length is what makes `("ab", "c")` and `("a", "bc")` different inputs

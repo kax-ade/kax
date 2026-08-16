@@ -26,7 +26,6 @@ import (
 	"time"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/accounts"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/altcha"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/auth"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/challenge"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/config"
@@ -350,11 +349,9 @@ func run(logger *log.Logger) error {
 				RequireEmailVerification: cfg.RequireEmailVerification,
 				Email:                    mailer,
 				WebBaseURL:               cfg.WebBaseURL,
-				// Bound to this deployment rather than used raw, so that a key copied into a
-				// second origin does not let one solved proof be spent in both. See
-				// altcha.DeriveKey. Empty stays empty: an unset key means the gate is off, and
-				// deriving from nothing would turn that into a gate signed with a known key.
-				AltchaHMACKey: deriveAltchaKey(cfg.AltchaHMACKey, cfg.Issuer),
+				// Already bound to cfg.Issuer by internal/config, and typed as bytes there so
+				// that there is no raw key here to pass by mistake. See altcha.DeriveKey.
+				AltchaHMACKey: cfg.AltchaHMACKey,
 			},
 			// The org surface (spec §3): workspaces, projects, members, checkouts, invites,
 			// auth keys, enrolment and the user directory. Same shape again -- reads through the
@@ -469,17 +466,4 @@ func run(logger *log.Logger) error {
 		}
 		return nil
 	}
-}
-
-// deriveAltchaKey binds the configured proof-of-work key to this deployment's issuer.
-//
-// The empty case is the load-bearing one. An unset ALTCHA_HMAC_KEY means the gate is off and
-// the challenge route is withdrawn; deriving from an empty key would produce a perfectly
-// valid-looking 32-byte key from public inputs, quietly turning "no gate" into "a gate anyone
-// can forge challenges for" -- which is worse than either.
-func deriveAltchaKey(configured, issuer string) []byte {
-	if configured == "" {
-		return nil
-	}
-	return altcha.DeriveKey([]byte(configured), issuer)
 }

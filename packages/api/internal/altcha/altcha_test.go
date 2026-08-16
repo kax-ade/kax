@@ -320,6 +320,26 @@ func TestDeriveKeyIsStableAndSeparating(t *testing.T) {
 	if a, b := DeriveKey(shared, ""), DeriveKey(shared, "x"); bytes.Equal(a, b) {
 		t.Error("an empty issuer derived the same key as a named one")
 	}
+
+	// **The secret has to matter**, and every other assertion here passes without it.
+	//
+	// Vary only the issuer and `DeriveKey` could be `SHA-256(issuer)` -- no key involved at
+	// all -- while the cross-deployment test, the wire-up test and everything above stay
+	// green. The result would be a signing key computable by anyone who knows the deployment
+	// name, which is the whole protection gone with the tests still passing. Review caught
+	// this; it is the same decorative-test failure the empty-issuer line above guards against
+	// from the other side.
+	if a, b := DeriveKey(shared, "x"), DeriveKey([]byte("a-completely-different-configured-key"), "x"); bytes.Equal(a, b) {
+		t.Error("two different configured keys derived the same key; the secret is not an input")
+	}
+
+	// And an unset key stays unset rather than becoming a key derived from public inputs.
+	if got := DeriveKey(nil, "x"); got != nil {
+		t.Errorf("derived %d bytes from no key; the gate must stay off", len(got))
+	}
+	if got := DeriveKey([]byte(""), "x"); got != nil {
+		t.Errorf("derived %d bytes from an empty key; the gate must stay off", len(got))
+	}
 	if got := len(DeriveKey(shared, "x")); got != minKeyBytes {
 		t.Errorf("derived key is %d bytes, want %d -- Verify's own floor", got, minKeyBytes)
 	}
