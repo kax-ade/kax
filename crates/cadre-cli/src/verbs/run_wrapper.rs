@@ -367,16 +367,22 @@ impl Wrapper {
     /// transport tasks would otherwise both pass `sessionId === undefined` and send two
     /// `pty.attach`es for different sessions.
     fn adopt(&self, session_id: &str) {
+        // The lock spans the sends, not just the assignment, and that is the whole point. The input
+        // task publishes keystrokes as `pty.input` the moment `session_id()` answers `Some` — and it
+        // reads through this same mutex. Releasing here and sending afterwards leaves a window in
+        // which a keystroke becomes `pty.input` for a session this client has not attached to yet.
+        //
+        // Node cannot produce that ordering: the assignment and both sends are one callback, and
+        // the input handler cannot run inside it. Holding the guard is how that indivisibility is
+        // reproduced. Safe because `send` only touches `self.client` — it never re-enters `state`.
+        let mut state = self.state.lock().expect("wrapper state");
+        if state.session_id.is_some()
+            || state.outcome.is_some()
+            || !state.candidates.iter().any(|id| id == session_id)
         {
-            let mut state = self.state.lock().expect("wrapper state");
-            if state.session_id.is_some()
-                || state.outcome.is_some()
-                || !state.candidates.iter().any(|id| id == session_id)
-            {
-                return;
-            }
-            state.session_id = Some(session_id.to_string());
+            return;
         }
+        state.session_id = Some(session_id.to_string());
         // Acquired before the first keystroke, not on it. `pty.input` would arm the lease anyway,
         // but only for whoever types first — and the person sitting at the wrapped terminal is the
         // writer this session was created for, so a remote viewer must not be able to take the
