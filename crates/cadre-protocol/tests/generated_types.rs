@@ -13,8 +13,9 @@
 //! asserted on one type each, which is what this file does.
 
 use cadre_protocol::generated::{
-    AgentPtyTarget, ArchiveContentsResponse, ArchiveUnwrapMaterial, ClientCommand, McpServerConfig,
-    SessionAttach, SessionEventEvent, SessionSummary, SpawnArgs, Turn, WorkspaceArchiveSettingsRequest,
+    AgentPtyTarget, ArchiveContentsResponse, ArchiveUnwrapMaterial, ClientCommand, DaemonInfoResult,
+    McpServerConfig, PathStyle, SessionAttach, SessionEventEvent, SessionSummary, SpawnArgs, Turn,
+    UplinkHello, WorkspaceArchiveSettingsRequest,
 };
 use serde_json::json;
 
@@ -267,4 +268,73 @@ fn an_array_of_unions_dispatches_every_element() {
     ])))
     .expect_err("`guardian` is not an arm");
     assert!(error.to_string().contains("guardian"), "{error}");
+}
+
+/// A `DaemonInfoResult` with every required field, so a test can vary `pathStyle` alone.
+fn daemon_info(path_style: Option<serde_json::Value>) -> serde_json::Value {
+    let mut base = json!({
+        "type": "daemon.info.result", "pid": 1, "port": 2, "url": "http://127.0.0.1:2",
+        "stateDir": "/s", "logFile": "/s/log", "nonce": "n", "cadreVersion": "0.1.0",
+        "protocolVersion": "1", "nodeVersion": "24.0.0", "startedBy": "cli",
+        "startedAt": "2026-01-01T00:00:00Z", "capabilities": ["claude"],
+        "bindings": [{"bindingId": "b1", "relayUrl": "https://relay", "machineId": "m1"}],
+    });
+    if let Some(value) = path_style {
+        base.as_object_mut().expect("object").insert("pathStyle".to_owned(), value);
+    }
+    base
+}
+
+/// #108: a path style this build has never heard of must not take the whole message down.
+///
+/// The asymmetry the issue reports, measured from the Rust side. zod's `PathStyleField` is
+/// `PathStyle.optional().catch(undefined)`, so `DaemonInfoResult.parse({… pathStyle: "vms"})`
+/// succeeds with `pathStyle` undefined (`packages/protocol/src/daemon-control.test.ts`), while a
+/// closed `Option<PathStyle>` answered serde's `unknown variant` and failed the message entire —
+/// the same wire bytes leaving a TypeScript client working and a Rust peer reporting a broken
+/// daemon.
+///
+/// The assertions are deliberately about the *rest* of the message: what makes the rejection
+/// costly is not the lost `pathStyle`, it is the lost capabilities, URL, bindings and session
+/// list that travel with it.
+#[test]
+fn an_unknown_path_style_degrades_instead_of_failing_the_message() {
+    for style in [json!("plan9"), json!(null), json!(7), json!({})] {
+        let parsed: DaemonInfoResult = serde_json::from_value(daemon_info(Some(style.clone())))
+            .unwrap_or_else(|e| panic!("pathStyle {style} must not fail the message: {e}"));
+        assert_eq!(parsed.path_style, None, "pathStyle {style} should degrade to `did not say`");
+        assert_eq!(parsed.url, "http://127.0.0.1:2", "the rest of the message must survive");
+        assert_eq!(parsed.capabilities.len(), 1);
+        assert_eq!(parsed.bindings.len(), 1);
+        // Dropped on the way back out, as zod's strip leaves it — not echoed as a value this
+        // build invented.
+        assert!(
+            serde_json::to_value(&parsed).expect("serialises").get("pathStyle").is_none(),
+            "a degraded pathStyle must not materialise on the wire"
+        );
+    }
+
+    // The same for the relay's side of the handshake, which is the direct daemon-to-peer path
+    // #108 names as the exposed one.
+    let hello: UplinkHello = serde_json::from_value(json!({
+        "type": "uplink.hello", "sessions": [], "capabilities": ["claude"], "pathStyle": "plan9",
+    }))
+    .expect("an unknown style must not cost the session list");
+    assert_eq!(hello.path_style, None);
+    assert_eq!(hello.capabilities, vec![cadre_protocol::generated::Vendor::Claude]);
+
+    // Degrading is not "accept anything": a style this build knows still arrives whole, and
+    // absence is still absence.
+    let known: DaemonInfoResult =
+        serde_json::from_value(daemon_info(Some(json!("windows")))).expect("a known style");
+    assert_eq!(known.path_style, Some(PathStyle::Windows));
+    let absent: DaemonInfoResult = serde_json::from_value(daemon_info(None)).expect("optional");
+    assert_eq!(absent.path_style, None);
+
+    // And the enum itself stays closed, so nothing else in the crate acquired a tolerance it was
+    // not given: only the *field* degrades.
+    assert!(
+        serde_json::from_value::<PathStyle>(json!("plan9")).is_err(),
+        "PathStyle must still refuse a value it does not know"
+    );
 }

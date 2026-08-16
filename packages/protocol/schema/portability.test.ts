@@ -1,5 +1,7 @@
 import { readdir, readFile } from "node:fs/promises";
 import { describe, expect, it } from "vitest";
+import { z } from "zod";
+import * as protocol from "../src/index.js";
 import { buildArtifact } from "./build.js";
 
 const sources = async (): Promise<{ file: string; text: string }[]> => {
@@ -47,16 +49,18 @@ const UNPORTABLE = [
  * artifact describes the strict two-value enum instead — meaning a Go or Rust peer generated from
  * it *rejects* exactly the value the TypeScript peer degrades.
  *
- * That divergence is the documented gap. It is dormant only because the enum is closed at
- * "windows" | "posix" today — and dormant is not the same as safe: it fires precisely when a third
- * style is introduced, which is the moment the fallback exists to survive. A generated peer reading
- * a daemon's `uplink.hello` directly rejects the whole message on a style it does not know, where
- * this package degrades the field and carries on. (Through the relay the field is erased before it
- * travels, so the exposure is the direct daemon-to-peer path, not the relayed one.)
+ * The artifact still cannot say this — #108 settled it the other way, by making the *generated
+ * peers* degrade instead of teaching the artifact a fallback it has no keyword for. Rust does
+ * (`crates/cadre-protocol/src/codegen.rs`, `OPEN_ENUMS`, and `serde_support::optional_degrading`);
+ * Go's runner is a validator with no generated types and skips the degrade vectors, counted and
+ * logged. So the exemption stands, and what changed is that the divergence is now *measured*:
+ * `vectors/path-style.json` runs the same inputs through zod and through the Rust types, and
+ * "openness lives in the zod source alone" is fenced by the cross-language test below rather
+ * than left to a doc comment.
  *
- * Closing it is a decision between modelling the fallback in the artifact and dropping `.catch()`
- * from the wire — not something to settle silently inside a test exemption, and it wants settling
- * before a generated Go or Rust peer is relied on in production.
+ * The remaining gap is Go's, and the recommendation the implementation came back with is on the
+ * issue: mark open-vs-closed in the artifact, so a third peer derives the list instead of
+ * transcribing it.
  *
  * The first entry is the doc comment that explains the second; the guard matches source text and
  * does not know a comment from code.
@@ -96,6 +100,46 @@ describe("portability guards", () => {
       });
     }
     expect(flagged).toEqual([]);
+  });
+
+  /**
+   * The `.catch()` sites and the Rust generator's `OPEN_ENUMS` name the same schemas — #108.
+   *
+   * This is the fence the artifact cannot be. `.catch()` leaves no trace in either committed
+   * artifact (`PathStyleField` emits exactly what a bare `.optional()` would), so the Rust
+   * generator carries a hand-written list of which `$defs` a peer may extend, and a
+   * hand-written list beside a `.catch()` in another language is a drift waiting to happen.
+   * Comparing the two from here is the only place they meet at all.
+   *
+   * Enumerated from the *barrel at runtime* rather than from source text, because that is what
+   * makes it an enumeration rather than a grep: `instanceof z.ZodCatch` is the schema saying so.
+   * The textual guard above is what extends this to nested sites — it fails on any `.catch(`
+   * that is not the one exempted line, so a `.catch()` buried inside an object's shape (which
+   * this scan would miss) cannot land unnoticed either. The two together are the claim.
+   *
+   * Read from `generated.rs`, not from the generator's own source: `codegen.rs`'s `OPEN_ENUMS`
+   * is Rust the compiler reads and this is a regex, so a *commented-out* entry would count here
+   * and not there, and the fence would go green on a list Rust never built. `generated.rs` is
+   * byte-compared against a fresh generator run (`tests/generated_fresh.rs`), so what this reads
+   * is what the generator emitted.
+   */
+  it("the Rust generator opens exactly the schemas zod catches", async () => {
+    const caught = Object.entries(protocol as Record<string, unknown>)
+      .filter(([, value]) => value instanceof z.ZodCatch)
+      .map(([name]) => name)
+      .sort();
+    // Not a `> 0` floor: the list is the assertion, and an empty one would make the comparison
+    // below pass vacuously against an empty Rust list.
+    expect(caught).toEqual(["PathStyleField"]);
+
+    const rust = await readFile(
+      new URL("../../../crates/cadre-protocol/src/generated.rs", import.meta.url),
+      "utf8",
+    );
+    const list = /\npub const OPEN_ENUM_DEFS: &\[&str\] = &\[(.*)\];\n/.exec(rust);
+    expect(list, "OPEN_ENUM_DEFS is not where this test expects it in generated.rs").not.toBeNull();
+    const open = [...(list?.[1] ?? "").matchAll(/"([^"]+)"/g)].map((m) => m[1]!).sort();
+    expect(open).toEqual(caught);
   });
 
   it("no property name needs JSON Pointer escaping", async () => {
