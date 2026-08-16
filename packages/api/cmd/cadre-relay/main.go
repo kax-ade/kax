@@ -180,6 +180,19 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
+	// §9's machine plane: the last ten routes the TypeScript relay served alone. Built over the
+	// Server so that its liveness view and its path to a daemon's uplink are the same ones the
+	// registry events use -- see MachinePlane for why those two are not parameters.
+	machines, err := server.MachinePlane(relay.MachineConfig{
+		Store:  databases.store,
+		Grants: databases.grants,
+		Ice:    cfg.Ice,
+		Logger: logging(),
+	})
+	if err != nil {
+		return err
+	}
+
 	// Listen before serving, so the *bound* address can be logged. With `CADRE_RELAY_ADDR`
 	// naming port 0 -- which a test harness does, to avoid racing another process for a fixed
 	// port -- the configured address says nothing and the bound one says everything.
@@ -189,7 +202,7 @@ func run(logger *log.Logger) error {
 	}
 
 	httpServer := &http.Server{
-		Handler: server.Handler(reporter, archive),
+		Handler: server.Handler(reporter, archive, machines),
 		// ReadHeaderTimeout only. The other three would apply to the hijacked WebSocket
 		// connection and kill every long-lived socket at the deadline: `WriteTimeout` in
 		// particular is an absolute deadline from the start of the connection, not an idle
@@ -447,6 +460,11 @@ type databases struct {
 	// tables and there is no JSON fixture for them, so a fixture deployment serves no `/archives`
 	// rather than serving one that fails on every call.
 	archives relay.ArchiveStore
+	// grants is the `public."KeyGrant"` read behind `GET /machines/{id}/keys`. Never nil: on
+	// Postgres it is the archive store, which already reads those rows for
+	// `GET /archives/{id}/contents`, and on a fixture relay it is the in-memory registry -- so the
+	// machine plane serves ten routes in both deployments rather than nine in one of them.
+	grants relay.KeyGrantReader
 	// ping is the health route's probe, nil when there is no database to probe.
 	ping func(ctx context.Context) error
 	// floor is nil when there is no database to read `authorization_epoch` from, which means no
@@ -490,6 +508,7 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		}
 		resolved.store = fixture
 		resolved.registry = fixture.Registry()
+		resolved.grants = fixture.Registry()
 		resolved.describeStore = "FIXTURE (" + cfg.FixturePath + ") - not for production"
 		resolved.describeRegistry = "FIXTURE (in memory) - not for production"
 	} else {

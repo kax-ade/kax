@@ -214,6 +214,11 @@ type ServiceConfig struct {
 	// trusting nothing**, which is the TypeScript relay's default and the safe direction in both
 	// topologies -- see ratelimit.Trust.
 	TrustProxy ratelimit.Trust
+	// Ice is what `GET /ice-servers` publishes. The zero value is a supported deployment -- an
+	// empty server list, which a client reads as "host candidates only" -- so nothing here is
+	// required. `TurnSecret` is a credential: never logged, never quoted into an error, the same
+	// rule DatabaseURL follows. See ice.go.
+	Ice IceConfig
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -361,6 +366,8 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
 	problems = append(problems, trustProblems...)
 
+	ice := loadIceConfig(read, fail)
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
@@ -373,6 +380,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		RedisURL:           redisURL, RedisPrefix: redisPrefix, NodeID: nodeID,
 		Archive:   archive,
 		RateLimit: rateLimit, TrustProxy: trustProxy,
+		Ice:       ice,
 	}, nil
 }
 

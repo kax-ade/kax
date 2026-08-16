@@ -188,6 +188,23 @@ func (m *machineRegistry) advertisement(machineID string) MachineAdvertisement {
 	return m.advertised[machineID]
 }
 
+// online reports whether this node holds an uplink for the machine -- `deps.online.has(id)`, which
+// is what a `MachineInfo` carries.
+//
+// **Node-local**, from the same counter the online/offline transitions are decided from, and
+// deliberately not a shared-hash read: answering it from Redis would be one round trip per machine in
+// a `GET /machines` response. See machineLiveness for what that costs a clustered deployment and why
+// it is parity with the TypeScript relay rather than a regression.
+func (m *machineRegistry) online(machineID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.uplinks[machineID] > 0
+}
+
+// The machine plane reads liveness through this type. Asserted at compile time so a change to either
+// side is a build failure rather than a nil `Liveness` discovered at wire-up.
+var _ machineLiveness = (*machineRegistry)(nil)
+
 // broadcast is the single choke point for every registry event, and it has an address.
 //
 // An empty room list emits nothing. Callers get their rooms from machineRooms / userPresenceRooms /
