@@ -252,6 +252,11 @@ type ServiceConfig struct {
 	// trusting nothing**, which is the TypeScript relay's default and the safe direction in both
 	// topologies -- see ratelimit.Trust.
 	TrustProxy ratelimit.Trust
+	// Ice is what `GET /ice-servers` publishes. The zero value is a supported deployment -- an
+	// empty server list, which a client reads as "host candidates only" -- so nothing here is
+	// required. `TurnSecret` is a credential: never logged, never quoted into an error, the same
+	// rule DatabaseURL follows. See ice.go.
+	Ice IceConfig
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -400,6 +405,8 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
 	problems = append(problems, trustProblems...)
 
+	ice := loadIceConfig(read, fail)
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
@@ -415,73 +422,8 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		ArchiveGCInterval:     gcInterval,
 		ArchiveUnconfirmedTTL: unconfirmedTTL,
 		RateLimit:             rateLimit, TrustProxy: trustProxy,
+		Ice: ice,
 	}, nil
-}
-
-// loadArchiveConfig resolves the object store, or reports nil for a relay that has none.
-//
-// # Partly configured is a failure, not a silent skip
-//
-// `config.ts` learned this the hard way and the reasoning is transplanted rather than re-derived:
-// the relay used to skip archive storage whenever any part of it was missing, so a one-line typo
-// in the access key turned transcript archival off with no message anywhere -- and the symptom, an
-// archive that never grows, looks identical to an idle session. Either all three of key id, secret
-// and bucket are set, or none of them are.
-func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *ArchiveS3Config {
-	endpoint := read(EnvS3Endpoint)
-	accessKey := read(EnvS3AccessKey)
-	secret := read(EnvS3Secret)
-	bucket := read(EnvS3Bucket)
-
-	present := 0
-	missing := []string{}
-	for _, part := range []struct {
-		name  string
-		value string
-	}{{EnvS3AccessKey, accessKey}, {EnvS3Secret, secret}, {EnvS3Bucket, bucket}} {
-		if part.value == "" {
-			missing = append(missing, part.name)
-			continue
-		}
-		present++
-	}
-	if present == 0 {
-		return nil
-	}
-	if len(missing) > 0 {
-		fail("archive storage is partly configured: %s missing. Set all of %s, %s, %s, or none of them",
-			strings.Join(missing, ", "), EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
-		return nil
-	}
-	if endpoint != "" && !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
-		fail("%s=%q must be an http:// or https:// URL", EnvS3Endpoint, endpoint)
-		return nil
-	}
-
-	region := read(EnvS3Region)
-	if region == "" {
-		region = DefaultS3Region
-	}
-	ttl := DefaultArchiveURLTTL
-	if raw := read(EnvArchiveURLTTL); raw != "" {
-		parsed, err := strconv.Atoi(raw)
-		switch {
-		case err != nil:
-			fail("%s=%q is not a number of seconds", EnvArchiveURLTTL, raw)
-			return nil
-		case parsed <= 0 || parsed > maxPresignTTLSeconds:
-			// The ceiling is SigV4's own. A URL past it is refused by the object store, which is
-			// worse than a configuration error: it is minted, handed to a daemon, and fails there.
-			fail("%s=%d must be between 1 and %d seconds", EnvArchiveURLTTL, parsed, maxPresignTTLSeconds)
-			return nil
-		default:
-			ttl = parsed
-		}
-	}
-	return &ArchiveS3Config{
-		Endpoint: endpoint, Region: region, AccessKeyID: accessKey,
-		SecretAccessKey: secret, Bucket: bucket, URLTTLSeconds: ttl,
-	}
 }
 
 // loadArchiveGCConfig resolves the sweep's switch and its two durations.
@@ -565,6 +507,72 @@ func parseBool(raw string) (bool, error) {
 		return false, nil
 	default:
 		return false, fmt.Errorf("%q is not a boolean", raw)
+	}
+}
+
+// loadArchiveConfig resolves the object store, or reports nil for a relay that has none.
+//
+// # Partly configured is a failure, not a silent skip
+//
+// `config.ts` learned this the hard way and the reasoning is transplanted rather than re-derived:
+// the relay used to skip archive storage whenever any part of it was missing, so a one-line typo
+// in the access key turned transcript archival off with no message anywhere -- and the symptom, an
+// archive that never grows, looks identical to an idle session. Either all three of key id, secret
+// and bucket are set, or none of them are.
+func loadArchiveConfig(read func(string) string, fail func(string, ...any)) *ArchiveS3Config {
+	endpoint := read(EnvS3Endpoint)
+	accessKey := read(EnvS3AccessKey)
+	secret := read(EnvS3Secret)
+	bucket := read(EnvS3Bucket)
+
+	present := 0
+	missing := []string{}
+	for _, part := range []struct {
+		name  string
+		value string
+	}{{EnvS3AccessKey, accessKey}, {EnvS3Secret, secret}, {EnvS3Bucket, bucket}} {
+		if part.value == "" {
+			missing = append(missing, part.name)
+			continue
+		}
+		present++
+	}
+	if present == 0 {
+		return nil
+	}
+	if len(missing) > 0 {
+		fail("archive storage is partly configured: %s missing. Set all of %s, %s, %s, or none of them",
+			strings.Join(missing, ", "), EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
+		return nil
+	}
+	if endpoint != "" && !strings.HasPrefix(endpoint, "http://") && !strings.HasPrefix(endpoint, "https://") {
+		fail("%s=%q must be an http:// or https:// URL", EnvS3Endpoint, endpoint)
+		return nil
+	}
+
+	region := read(EnvS3Region)
+	if region == "" {
+		region = DefaultS3Region
+	}
+	ttl := DefaultArchiveURLTTL
+	if raw := read(EnvArchiveURLTTL); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		switch {
+		case err != nil:
+			fail("%s=%q is not a number of seconds", EnvArchiveURLTTL, raw)
+			return nil
+		case parsed <= 0 || parsed > maxPresignTTLSeconds:
+			// The ceiling is SigV4's own. A URL past it is refused by the object store, which is
+			// worse than a configuration error: it is minted, handed to a daemon, and fails there.
+			fail("%s=%d must be between 1 and %d seconds", EnvArchiveURLTTL, parsed, maxPresignTTLSeconds)
+			return nil
+		default:
+			ttl = parsed
+		}
+	}
+	return &ArchiveS3Config{
+		Endpoint: endpoint, Region: region, AccessKeyID: accessKey,
+		SecretAccessKey: secret, Bucket: bucket, URLTTLSeconds: ttl,
 	}
 }
 
