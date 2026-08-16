@@ -680,9 +680,11 @@ export function VendorUnavailableNote({
  */
 function optionClass(selected: boolean, disabled = false): string {
   if (selected) {
-    return "h-control rounded-md border border-primary bg-primary/10 px-2 text-xs font-medium text-foreground";
+    return "h-control rounded-md bg-primary/10 px-2 text-xs font-medium text-foreground";
   }
   return disabled
-    ? "h-control cursor-not-allowed rounded-md border border-border px-2 text-xs text-muted-foreground opacity-50"
-    : "h-control rounded-md border border-border px-2 text-xs text-muted-foreground hover:bg-accent hover:text-accent-foreground";
+    ? "h-control cursor-not-allowed rounded-md bg-accent px-2 text-xs text-muted-foreground opacity-50"
+    // The hover has to step past the resting fill now that the idle option *has* one - `bg-accent`
+    // hovering to `bg-accent` is the same colour twice.
+    : "h-control rounded-md bg-accent px-2 text-xs text-muted-foreground hover:bg-[color-mix(in_srgb,var(--foreground)_14%,transparent)] hover:text-accent-foreground";
 }

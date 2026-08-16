@@ -40,7 +40,7 @@ export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
         aria-label="new session"
         title={entry ? `${entry.name} is not a registered project` : "No project selected"}
         disabled
-        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground opacity-50"
+        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-50"
       >
         <Plus className="h-4 w-4" aria-hidden />
       </button>
@@ -56,7 +56,7 @@ export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
           type="button"
           aria-label={`new session in ${entry!.name}`}
           title={`New session in ${entry!.name}`}
-          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           onClick={() => setSpawnIn(only)}
         >
           <Plus className="h-4 w-4" aria-hidden />
@@ -65,7 +65,7 @@ export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
         <DropdownMenu>
           <DropdownMenuTrigger
             aria-label={`new session in ${entry!.name}`}
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-border text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <Plus className="h-4 w-4" aria-hidden />
           </DropdownMenuTrigger>

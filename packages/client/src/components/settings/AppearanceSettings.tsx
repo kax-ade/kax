@@ -1,7 +1,6 @@
 import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../../react/context.js";
 import { usePlatform } from "../../platform/context.js";
-import type { LayoutMode } from "../../store/store.js";
 import type { ThemeMode } from "../../theme/schema.js";
 import { AVAILABLE_FONTS } from "../../theme/fonts.js";
 import { Button } from "../ui/button.js";
@@ -10,29 +9,15 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from ".
 const MODES: ThemeMode[] = ["light", "dark", "system"];
 
 /**
- * The two layouts, and copy that promises only what §2.2 actually delivers.
+ * No Layout section: buddy is the only arrangement the app offers.
  *
- * "The same tabs, in the same order, with the same one active" is the guarantee.
- * Scroll position, cursor, selection and undo are **not** promised: reopening an
- * editor carries them only as far as VS Code's own editor-state memory does across
- * a close, which is not something this feature implements or can commit to. Copy
- * that said "picks up where you left off" would be claiming that, so it does not.
+ * There used to be a pair of buttons here choosing between buddy and workbench
+ * mode. Workbench mode is not deleted - it is still in `store.ts` as a
+ * `LayoutMode`, still enforced-by-absence in `AppShell`, and still driven by the
+ * scenarios - but it is no longer something a user can select, and this was the
+ * only place they could. `store.ts` declines to load a saved one for the same
+ * reason; see `DEFAULT_LAYOUT_MODE`.
  */
-const LAYOUTS: { id: LayoutMode; label: string; blurb: string }[] = [
-  {
-    id: "buddy",
-    label: "Buddy",
-    blurb:
-      "The chat fills the window; files you open sit beside it. Each chat remembers the files it "
-      + "had open - the same tabs, in the same order, with the same one showing.",
-  },
-  {
-    id: "workbench",
-    label: "Workbench",
-    blurb: "An editor: tabs and split groups arranged however you like, with nothing rearranging them.",
-  },
-];
-
 export function AppearanceSettings() {
   const platform = usePlatform();
   const themes = useSessionState(useShallow((s) => s.availableThemes.map((t) => [t.id, t.name] as const)));
@@ -43,29 +28,9 @@ export function AppearanceSettings() {
   const fonts = useSessionState((s) => s.fonts);
   const setFonts = useSessionState((s) => s.setFonts);
   const active = useSessionState((s) => s.availableThemes.find((t) => t.id === s.themeId));
-  const layoutMode = useSessionState((s) => s.layoutMode);
-  const setLayoutMode = useSessionState((s) => s.setLayoutMode);
-  const layout = LAYOUTS.find((entry) => entry.id === layoutMode) ?? LAYOUTS[0]!;
 
   return (
     <div className="flex flex-col gap-4 text-sm">
-      <div>
-        <div className="mb-1 text-xs font-medium text-muted-foreground">Layout</div>
-        <div className="flex w-fit gap-1">
-          {LAYOUTS.map((entry) => (
-            <Button
-              key={entry.id}
-              size="sm"
-              variant={layoutMode === entry.id ? "default" : "outline"}
-              onClick={() => setLayoutMode(entry.id)}
-            >
-              {entry.label}
-            </Button>
-          ))}
-        </div>
-        <p className="mt-1 text-xs text-muted-foreground">{layout.blurb}</p>
-      </div>
-
       <div>
         <div className="mb-1 text-xs font-medium text-muted-foreground">Theme</div>
         <Select value={themeId} onValueChange={setThemeId}>

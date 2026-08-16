@@ -92,17 +92,13 @@ export interface SpawnFailure {
 
 export const DEFAULT_KEYBINDINGS: KeyBindings = { navBack: "Alt+ArrowLeft", navForward: "Alt+ArrowRight" };
 
-/**
- * The stacked sections of the sidebar, in render order. Adding a third is a new member here plus
- * one entry in `SIDEBAR_SECTIONS` (components/sidebar-sections.tsx) - the rail renders one toggle
- * per registry entry and the sidebar renders one body per visible entry, so neither has a list to
- * grow by hand.
+/*
+ * There is no sidebar-section state here any more. The sidebar held two stacked, independently
+ * hideable sections - chats and files - and the file tree has been deleted (`workbench/views.tsx`).
+ * What is left is one permanently visible view, so there is nothing to record: the `sidebarSections`
+ * key that older installs wrote to `cadre.settings` is simply not read, and drops out of the file on
+ * the next save.
  */
-export type SidebarSectionId = "chat" | "explorer";
-export type SidebarSections = Record<SidebarSectionId, boolean>;
-
-/** Both sections visible: a first run should show the whole sidebar, not an empty column. */
-export const DEFAULT_SIDEBAR_SECTIONS: SidebarSections = { chat: true, explorer: true };
 
 /**
  * Which arrangement the editor part is held to. See
@@ -111,12 +107,22 @@ export const DEFAULT_SIDEBAR_SECTIONS: SidebarSections = { chat: true, explorer:
  * - `buddy` - the session takes the left group and everything else sits beside it,
  *   enforced (`workbench/buddyLayout.ts`).
  * - `workbench` - VS Code's own behaviour, unmodified. Nothing enforces anything.
+ *
+ * **Workbench is withdrawn, not deleted.** The GUI offered it in exactly one place,
+ * Settings → Appearance, and that section is gone; nothing a user can reach sets
+ * this to `"workbench"` any more. Everything that *implements* the mode is still
+ * here and still exercised - the scenarios pin it (`scenarios/registry.tsx`), the
+ * e2e suite drives it, and `AppShell` still reads this to decide whether buddy's
+ * arrangement is enforced - so bringing the choice back is a matter of restoring
+ * the settings section, not of rebuilding the mode.
  */
 export type LayoutMode = "buddy" | "workbench";
 
 /**
  * Buddy, per §1: a user who wants an IDE can have one, but a user who wants a chat
- * with files next to it should not have to build that arrangement by hand.
+ * with files next to it should not have to build that arrangement by hand. Since
+ * the choice was withdrawn it is not merely the default but the only mode any
+ * install arrives in - see the load path, which declines to honour a stored one.
  *
  * Applies to an existing install too - `layoutMode` is absent from settings written
  * before this shipped, so those load the default like a fresh one.
@@ -160,8 +166,6 @@ export interface SessionState {
   active: ActiveScope;
   /** Context id restored at boot (§4.5). Only the id is persisted; the workspace comes from pins. */
   lastContextId?: string;
-  /** Which sidebar sections are shown. Persisted alongside `lastContextId`. */
-  sidebarSections: SidebarSections;
   /**
    * The project the window is scoped to - a `ProjectEntry.key`, so either a registered project id
    * or a `cwd:` key for a directory inferred from session cwds. Persisted like `lastContextId`;
@@ -357,7 +361,6 @@ export interface SessionState {
   applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
 
   setKeybindings(bindings: KeyBindings): void;
-  setSidebarSection(id: SidebarSectionId, visible: boolean): void;
   setActiveProjectKey(key: string | undefined): void;
   setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
@@ -378,7 +381,6 @@ interface PersistedSettings {
   fonts: FontSelection;
   dockLayout?: unknown;
   keybindings: KeyBindings;
-  sidebarSections: SidebarSections;
   activeProjectKey?: string;
 }
 
@@ -406,7 +408,6 @@ function loadSettings(): PersistedSettings {
     relayAccounts: [],
     pinnedWorkspaces: [],
     keybindings: DEFAULT_KEYBINDINGS,
-    sidebarSections: DEFAULT_SIDEBAR_SECTIONS,
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -447,14 +448,20 @@ function loadSettings(): PersistedSettings {
       ...persistedFields,
       relayAccounts,
       pinnedWorkspaces,
-      // Merged, not replaced: settings written before a section existed carry no flag for it, and
-      // spreading a partial record straight in would leave that section `undefined` (hidden).
-      sidebarSections: { ...DEFAULT_SIDEBAR_SECTIONS, ...(persistedFields.sidebarSections ?? {}) },
-      // Checked rather than spread: an unknown value here is not a cosmetic default but a window
-      // that enforces nothing and explains nothing, because every reader tests for `"buddy"`.
-      layoutMode: persistedFields.layoutMode === "workbench" || persistedFields.layoutMode === "buddy"
-        ? persistedFields.layoutMode
-        : DEFAULT_LAYOUT_MODE,
+      // Fixed rather than spread, and no longer merely validated: the stored value is not
+      // read at all. An unknown one never was - it would leave a window that enforces
+      // nothing and explains nothing, because every reader tests for `"buddy"` - and
+      // `"workbench"` now joins it, because the settings section that chose it is gone.
+      // Honouring it would open an install in a mode with no way out of it, which is worse
+      // than overriding a preference the user can no longer express. In-memory
+      // `setLayoutMode` is untouched; this is only about what a *saved* setting can do.
+      //
+      // Ignored rather than erased: nothing rewrites storage here, so an old `"workbench"`
+      // sits there until the next settings write flattens it to whatever is in memory. That
+      // is deliberately unspecified, because nothing reads it - a revival restores the
+      // section *and* this line together, and decides then whether a preference chosen
+      // before the withdrawal is one it wants to honour.
+      layoutMode: DEFAULT_LAYOUT_MODE,
     };
     if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
       saveSettings(settings);
@@ -489,7 +496,6 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     fonts: s.fonts,
     dockLayout: s.dockLayout,
     keybindings: s.keybindings,
-    sidebarSections: s.sidebarSections,
     activeProjectKey: s.activeProjectKey,
   };
 }
@@ -611,7 +617,6 @@ export function createSessionStore(): StoreApi<SessionState> {
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
     keybindings: initial.keybindings,
-    sidebarSections: initial.sidebarSections,
     activeProjectKey: initial.activeProjectKey,
     ...activeProjection,
     availableThemes: [],
@@ -914,10 +919,6 @@ export function createSessionStore(): StoreApi<SessionState> {
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
-    setSidebarSection: (id, visible) => {
-      set((s) => ({ sidebarSections: { ...s.sidebarSections, [id]: visible } }));
-      saveSettings(currentSettings(get));
-    },
     setActiveProjectKey: (key) => { set({ activeProjectKey: key }); saveSettings(currentSettings(get)); },
     setOrgTree: (org, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {

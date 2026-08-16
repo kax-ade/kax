@@ -24,10 +24,9 @@ import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
 import { buildChatListModel } from "../components/session-list.js";
-import { pathStylesOf } from "../workbench/hostPlatform.js";
-import { setWorktreeActionHost, setWorktreeRoots, worktreeRootEntries } from "../workbench/explorerActions.js";
-import { WorktreeDiscardConfirm } from "../workbench/WorktreeDiscardConfirm.js";
+import { detectWindows } from "../workbench/fsProvider.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
+import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
@@ -47,7 +46,7 @@ import { ChatList } from "../components/ChatList.js";
 import { DiffSummary } from "../components/DiffSummary.js";
 import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
-import { AppProvider, useSessionState } from "../react/context.js";
+import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
 import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
@@ -139,6 +138,16 @@ declare global {
       }): Promise<void>;
       openFile(path: string): Promise<void>;
       /**
+       * Switch the layout mode, which nothing in the GUI does any more.
+       *
+       * Settings → Appearance used to, and was the only place; withdrawing
+       * workbench mode took that section with it. The mode itself is retained,
+       * so a test that leaves buddy needs a route in, and this is it - see the
+       * note on the handle above for why this one may be unreachable from the UI
+       * when nothing else here is.
+       */
+      setLayoutMode(mode: "buddy" | "workbench"): void;
+      /**
        * Execute a registered command by id.
        *
        * The markdown toggle lives on the editor title bar, which is VS Code's own toolbar: its
@@ -156,6 +165,16 @@ declare global {
       flush(): Promise<void>;
       /** The editor part's persisted memento, or undefined if it has not written one. */
       editorMemento(): Promise<string | undefined>;
+      /**
+       * Write the memento an **older build** could leave behind: Chats hidden.
+       *
+       * There is no route to this state on the current build - the view is
+       * `canToggleVisibility: false`, so nothing in the UI or in
+       * `IViewsService` can produce it - which is exactly why the repair in
+       * `views.tsx` needs a way to be exercised. Writing the storage key
+       * directly is writing what the old view menu wrote.
+       */
+      hideChatsInMemento(): Promise<void>;
       activeEditor(): Promise<{ typeId?: string; dirty: boolean; resource?: string } | undefined>;
       /**
        * Read or set the `.md` **text editor**'s scroll position.
@@ -387,26 +406,9 @@ let activeScenarioStore: StoreApi<SessionState> | undefined;
 let workspacePinned = false;
 
 /**
- * The actionable worktree set, scoped exactly like the tree is.
- *
- * Same pairing `src/main.tsx` maintains: what the Explorer shows and what its
- * context menu offers are computed from one scope, so a menu can never offer to
- * merge a worktree belonging to a project the window is not on.
- */
-function publishWorktreeRoots(store: StoreApi<SessionState>): void {
-  setWorktreeRoots(
-    worktreeRootEntries({
-      projects: scenarioScope(store.getState()).projects,
-      worktrees: store.getState().worktrees,
-      pathStyles: pathStylesOf(store.getState().machines),
-    }),
-  );
-}
-
-/**
- * The dirty-file badges, scoped exactly like the tree is - the same pairing as the worktree actions
- * above, and computed by the same function `src/main.tsx` calls, so a screenshot of a decorated tree
- * is evidence about the app rather than about the fixture.
+ * The dirty-file badges, scoped exactly like the workspace roots are, and computed by the same
+ * function `src/main.tsx` calls, so a screenshot of a decorated tab is evidence about the app
+ * rather than about the fixture.
  */
 function publishScenarioFileDecorations(store: StoreApi<SessionState>): void {
   const state = store.getState();
@@ -544,11 +546,9 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   state.setActiveScope({ contextId: "local" });
   state.setDockLayout(undefined);
   state.setKeybindings(DEFAULT_KEYBINDINGS);
-  // Sidebar layout and project scope are persisted to the same origin every scenario shares, so a
-  // scenario that hides a section would otherwise leak into the next one navigated to in the same
-  // test. Reset to the documented defaults; a scenario that wants otherwise says so after seeding.
-  state.setSidebarSection("chat", true);
-  state.setSidebarSection("explorer", true);
+  // Project scope is persisted to the same origin every scenario shares, so a scenario that picks
+  // one would otherwise leak into the next one navigated to in the same test. Reset to the
+  // documented default; a scenario that wants otherwise says so after seeding.
   state.setActiveProjectKey(undefined);
   state.setAvailableThemes(BUILTIN_THEMES);
   state.setThemeId(options.themeId ?? "technical-precision");
@@ -1181,6 +1181,7 @@ function WorkbenchBoot({
   markdownSource = false,
   markdownSideBySide = false,
   markdownScrollLine,
+  pressSplitEditor = false,
 }: {
   machineId: string;
   openPath?: string;
@@ -1196,10 +1197,23 @@ function WorkbenchBoot({
   markdownSideBySide?: boolean;
   /** Scroll the source editor to this 0-based line and let sync carry the preview with it. */
   markdownScrollLine?: number;
+  /** Press VS Code's Split Editor button once everything else has settled. */
+  pressSplitEditor?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
   const marker = useRef<HTMLDivElement>(null);
+  // The scenario's own store, not a module singleton: `setLayoutMode` on the
+  // handle has to move the store this shell is rendering from, which is the one
+  // the provider above holds.
+  //
+  // Left out of the effect's dependencies because the identity cannot change:
+  // `workbenchScenario` calls `createSessionStore()` once while building the
+  // element it returns, and hands that one store to the provider - so there is no
+  // second store for the captured one to go stale against. A scenario that ever
+  // swapped stores mid-page would have to put this back in the array, and would
+  // re-boot the whole workbench doing it.
+  const store = useStoreApi();
 
   useEffect(() => {
     let cancelled = false;
@@ -1258,9 +1272,18 @@ function WorkbenchBoot({
         if (markdownSideBySide) {
           // Through the pane's own button, so the screenshot is of the affordance a user would
           // press rather than of a command only a test can reach.
-          markdownPaneBody()
-            ?.querySelector<HTMLElement>('[data-markdown-mode-button="sideBySide"]')
-            ?.click();
+          //
+          // The button is **absent in buddy mode**, and that is the subject of the
+          // `buddy-markdown-no-side-by-side` shot rather than a failure to set it up: buddy allows
+          // at most two groups, so a third column for the preview could not survive, and the pane
+          // withholds the control instead of offering one that flashes and vanishes. Optional
+          // chaining alone made that case *hang* rather than fail — the click was a silent no-op
+          // and the wait below then blocked for 25s on a source half that must never mount, which
+          // is how the scenario reported "still waiting for the source half to mount" while the
+          // product was doing exactly what the scenario is named for.
+          const sideBySide = markdownPaneBody()
+            ?.querySelector<HTMLElement>('[data-markdown-mode-button="sideBySide"]');
+          sideBySide?.click();
           // Both halves, and the source half tokenized: a shot of a side-by-side view whose left
           // pane is still uncoloured is a shot of the wrong moment.
           //
@@ -1269,14 +1292,25 @@ function WorkbenchBoot({
           // so a condition made only of it and a document-wide token count would hold before the
           // button was even pressed. Measured, the mode switch is the transition
           // `.monaco-editor` 0 -> 1; the pane body is kept as the other half's liveness.
+          //
+          // Gated on **buddy**, not on whether the button happened to be there. Those are the same
+          // thing today and would stop being the same thing the moment the selector was renamed:
+          // a guard that reads "no control, nothing to wait for" turns a real regression into a
+          // preview-only screenshot that passes. Only buddy is allowed to have no control, so
+          // everywhere else its absence is a settle condition that never holds and the shot fails
+          // naming it. Skipped rather than returned early in buddy, because the boot has steps
+          // after this one that settle the page.
           if (
             !(await settleWhen(
               marker,
-              () => [
-                ...unless(markdownPaneBody() !== null, "the preview half to stay on screen"),
-                ...unless(document.querySelector(".monaco-editor") !== null, "the source half to mount"),
-                ...unless(editorTokenized(), "the source half to tokenize"),
-              ],
+              () => (buddy
+                ? []
+                : [
+                    ...unless(sideBySide != null, "the side by side control to exist"),
+                    ...unless(markdownPaneBody() !== null, "the preview half to stay on screen"),
+                    ...unless(document.querySelector(".monaco-editor") !== null, "the source half to mount"),
+                    ...unless(editorTokenized(), "the source half to tokenize"),
+                  ]),
               alive,
             ))
           ) {
@@ -1339,11 +1373,48 @@ function WorkbenchBoot({
         await nextFrame();
         await nextFrame();
       }
+      if (pressSplitEditor) {
+        // VS Code's own button, found by its label rather than by a `data-` hook: it is not our
+        // markup, and pressing what the user presses is the whole point of shooting this one.
+        const button = document.querySelector<HTMLElement>(
+          '[aria-label="Editor actions"] a[aria-label^="Split Editor"]',
+        );
+        // Thrown rather than skipped with `?.`, so a selector that stops matching - relabelled
+        // action, changed markup, wrong editor active - leaves a console error and an unfinished
+        // boot instead of quietly shooting a window with no banner in it.
+        //
+        // It does **not** fail the run: `markReady` in `main.tsx` gates on the loading wrapper and
+        // the workbench parts, not on this effect, so the page is marked ready either way and the
+        // rejection is unhandled. That is the harness's contract for every boot step here, not
+        // something this one changes. The gate for the behaviour is the e2e test
+        // ("Split Editor says why instead of flashing a third column"), which asserts the banner
+        // and does fail without it; this scenario is the picture.
+        if (!button) throw new Error("pressSplitEditor: no Split Editor action in the editor title bar");
+        button.click();
+        // The refusal is synchronous; the banner it renders is React's next commit. Waited on
+        // rather than assumed, for the same reason.
+        for (let attempts = 0; attempts < 200 && !document.querySelector("[data-workbench-problem]"); attempts += 1) {
+          await sleep(25);
+        }
+        if (!document.querySelector("[data-workbench-problem]")) {
+          throw new Error("pressSplitEditor: Split Editor was pressed and nothing was reported");
+        }
+        await nextFrame();
+        await nextFrame();
+      }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
       // only, exactly like `window.__cadreScenario`: the behaviours it exposes
       // (open, close, dirty, history) are all reachable from the UI, but driving
       // them through the DOM would make the test about the chrome rather than
       // about the service it is meant to gate.
+      //
+      // `setLayoutMode` is the exception to "reachable from the UI", and the
+      // reason the exception is worth making. Workbench mode is withdrawn from the
+      // GUI but not deleted, so the mode switch it used to be reached by has no
+      // DOM route left - and the test that switches away from buddy is precisely
+      // the one that proves buddy's `openEditor` decoration comes back off, which
+      // is the seam a revival would break first. A retained mode with no way to
+      // exercise it is a retained mode that stops working quietly.
       const panes = await import("../workbench/panes.js");
       const history = await import("../workbench/history.js");
       let pinned = scenarioWorkspaceSource();
@@ -1370,6 +1441,7 @@ function WorkbenchBoot({
           await workbench.syncWorkspaceRoots();
         },
         openFile: (path: string) => workbench.openFileEditor(machineId, path),
+        setLayoutMode: (mode) => store.getState().setLayoutMode(mode),
         async runCommand(id: string, ...args: unknown[]) {
           const api = await import("@codingame/monaco-vscode-api");
           const commands = (await api.getService(api.ICommandService)) as unknown as {
@@ -1389,6 +1461,21 @@ function WorkbenchBoot({
           // 1 === StorageScope.WORKSPACE, the scope the editor part's memento
           // lives in and the one keyed on the workspace identity.
           return storage.get("memento/workbench.parts.editor", 1);
+        },
+        async hideChatsInMemento() {
+          const api = await import("@codingame/monaco-vscode-api");
+          const storage = (await api.getService(api.IStorageService)) as unknown as {
+            store(key: string, value: string, scope: number, target: number): void;
+          };
+          // `${container.storageId}.hidden` in PROFILE scope (0), written back as
+          // StorageTarget.USER (0) - `ViewDescriptorsState`'s own key, format and
+          // scope for "which views has this user hidden".
+          storage.store(
+            "workbench.explorer.views.state.hidden",
+            JSON.stringify([{ id: "cadre.chats", isHidden: true }]),
+            0,
+            0,
+          );
         },
         async closeActiveEditor() {
           const api = await import("@codingame/monaco-vscode-api");
@@ -1604,8 +1691,8 @@ const WORKBENCH_WORKTREES: WorktreeInfo[] = [
 
 /**
  * A workbench scenario: the real `AppShell` over a seeded store, with the
- * in-memory fixture filesystem installed as the machine's seam so the Explorer
- * and the editor have something to read.
+ * in-memory fixture filesystem installed as the machine's seam so the editor and
+ * the `cadre://` provider have something to read.
  */
 function workbenchScenario(
   options: ScenarioOptions & {
@@ -1619,6 +1706,8 @@ function workbenchScenario(
     markdownSideBySide?: boolean;
     /** With `markdownSideBySide`, scroll the source to this 0-based line before settling. */
     markdownScrollLine?: number;
+    /** Press VS Code's own Split Editor button after settling, and shoot what it answers. */
+    pressSplitEditor?: boolean;
     secondRoot?: boolean;
     /**
      * Seed and open a second session, so "what does this mode do with two of them"
@@ -1626,13 +1715,21 @@ function workbenchScenario(
      * mode holds the left group to one (I1).
      */
     secondSession?: boolean;
-    openWorktreeMenu?: boolean;
     /**
      * Seed the per-file VCS status the daemon reports (`worktree.status` -> `files`), so the
-     * Explorer decorates the changed files. Opt-in rather than always on, so the existing workbench
-     * screenshots keep showing an undecorated tree.
+     * changed files carry their badge. Opt-in rather than always on, so the existing workbench
+     * screenshots keep showing undecorated tabs.
      */
     dirtyFiles?: boolean;
+    /**
+     * Open the *worktree's* modified file rather than the primary checkout's clean one.
+     *
+     * With `dirtyFiles`, this is what puts a decoration somewhere a person can see it: the
+     * sidebar's file tree is gone, so the editor tab is the surface the badge lands on and a
+     * scenario that opens no dirty file seeds a status nothing draws. It needs `secondRoot`,
+     * which is what puts the worktree's copy of the file in the fixture filesystem.
+     */
+    openDirtyFile?: boolean;
     /** Which switcher entry the window is scoped to; the model's own default when absent. */
     activeProjectKey?: string;
   },
@@ -1640,9 +1737,9 @@ function workbenchScenario(
   const { store, controller } = createScenarioContext(options);
   workspacePinned = false;
   seedMachines(store, [MACHINES[0]]);
-  // The project is what the Explorer's roots come from now, so every workbench
-  // scenario seeds one - a shell with sessions and no project would have an empty
-  // file tree, which is the state this redesign exists to stop being normal.
+  // The project is what the workspace roots come from now, so every workbench
+  // scenario seeds one - and the roots are what the `cadre://` provider is allowed
+  // to read, so a shell with sessions and no project can open no file at all.
   store.getState().applyEvent({ type: "project.list.result", projects: [WORKBENCH_PROJECT] });
   seedSession(
     store,
@@ -1692,12 +1789,15 @@ function workbenchScenario(
   }
   if (options.dirtyFiles) {
     // Exactly the event the daemon sends: `worktree.status` carries the per-file list, and the store
-    // keeps it under the worktree id (`worktreeFiles`). Two worktrees, so the screenshot shows both
-    // a badge on a visible file and a colour bubbled up onto a collapsed folder.
+    // keeps it under the worktree id (`worktreeFiles`). Two worktrees, because the whole risk this
+    // guards is a status resolved against the project rather than against its own checkout - the
+    // two worktrees hold the same relative path, and only one of them is dirty.
     store.getState().applyEvent({
       type: "worktree.status",
       worktreeId: "wt-sidebar",
       status: { state: "dirty", changedFiles: 3 },
+      // `sample.ts` is the one `openDirtyFile` opens, so it is the badge the screenshot shows;
+      // the other two are here because a status set of one file is not a realistic one.
       files: [
         { path: "packages/client/src/sample.ts", status: "modified" },
         { path: "packages/client/src/new-pane.tsx", status: "added" },
@@ -1713,17 +1813,16 @@ function workbenchScenario(
   }
   if (options.activeProjectKey !== undefined) store.getState().setActiveProjectKey(options.activeProjectKey);
   /**
-   * Re-scope the tree when the store changes, the way `src/main.tsx` does.
+   * Re-scope the workspace roots when the store changes, the way `src/main.tsx` does.
    *
-   * Without it a project switch would move the chat list and leave the file tree
-   * on the previous project - which is the defect this scoping exists to fix, so
-   * the scenario page has to exercise the same reconciliation the app runs.
-   * It stands down once a test pins the workspace through `setWorkspace`, whose
-   * whole purpose is to drive the folder list independently of the store.
+   * Without it a project switch would move the chat list and leave the roots on
+   * the previous project - which is the defect this scoping exists to fix, so the
+   * scenario page has to exercise the same reconciliation the app runs. It stands
+   * down once a test pins the workspace through `setWorkspace`, whose whole
+   * purpose is to drive the folder list independently of the store.
    */
   store.subscribe(() => {
     if (workspacePinned) return;
-    publishWorktreeRoots(store);
     publishScenarioFileDecorations(store);
     // Guarded, because a store update can land before `scenarios/main.tsx` has called
     // `initWorkbench`: `syncWorkspaceRoots` would then log a rejected `workbenchReady()` as a
@@ -1731,22 +1830,14 @@ function workbenchScenario(
     if (isWorkbenchStarted()) void syncWorkspaceRoots();
   });
   const platform = scenarioPlatform();
-  // The same two calls `src/main.tsx` makes, so the Explorer's context menu on a
-  // worktree root offers what the app would offer and dispatches through the real
-  // controller (the mock transport records what it sends).
-  setWorktreeActionHost({
-    merge: (worktreeId) => controller.mergeWorktree(worktreeId),
-    discard: (worktreeId) => controller.removeWorktree(worktreeId),
-  });
-  publishWorktreeRoots(store);
   publishScenarioFileDecorations(store);
   // Before initWorkbench runs (scenarios/main.tsx calls scenario.render() first),
   // so the initial workspace root resolves to the fixture rather than to nothing.
   installMemoryFileSystem(
     {
       [EDITOR_FILE_PATH]: EDITOR_FILE_SOURCE,
-      // Always present, not only for the markdown scenarios: the Explorer tree is a screenshot
-      // subject in its own right, and a project whose only file is `sample.ts` is not one.
+      // Always present, not only for the markdown scenarios: a root the `cadre://` provider can
+      // list is part of what these scenarios exercise, and one file does not make a project.
       [EDITOR_MARKDOWN_PATH]: EDITOR_MARKDOWN_SOURCE,
       ...(options.secondRoot
         ? { [WORKTREE_FILE_PATH]: EDITOR_FILE_SOURCE, [SIDECAR_FILE_PATH]: SIDECAR_FILE_SOURCE }
@@ -1764,7 +1855,15 @@ function workbenchScenario(
         <>
           <WorkbenchBoot
             machineId="machine-studio"
-            openPath={options.openFile ? EDITOR_FILE_PATH : options.openMarkdown ? EDITOR_MARKDOWN_PATH : undefined}
+            openPath={
+              options.openDirtyFile
+                ? WORKTREE_FILE_PATH
+                : options.openFile
+                  ? EDITOR_FILE_PATH
+                  : options.openMarkdown
+                    ? EDITOR_MARKDOWN_PATH
+                    : undefined
+            }
             dirty={options.dirty}
             buddy={options.layoutMode === "buddy"}
             {...(options.secondSession ? { openSecondSession: "session-second" } : {})}
@@ -1775,93 +1874,15 @@ function workbenchScenario(
             markdownSource={options.markdownSource}
             markdownSideBySide={options.markdownSideBySide}
             markdownScrollLine={options.markdownScrollLine}
+            pressSplitEditor={options.pressSplitEditor}
           />
-          {options.openWorktreeMenu ? <AutoContextMenu rowText="cadre (feat/sidebar)" /> : null}
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
           </Suspense>
-          {/*
-            The third call `src/main.tsx` makes: "Discard worktree" publishes a confirmation rather
-            than dispatching, so without this surface the scenario page would offer a menu item that
-            silently does nothing where the app asks first.
-          */}
-          <WorktreeDiscardConfirm />
         </>,
       )}
     </PlatformProvider>
   );
-}
-
-/**
- * Right-click an Explorer row and hold the scenario loading until the menu is up.
- *
- * The worktree actions live on a VS Code context menu, so the only way to shoot
- * them is to open one - there is no React surface to render directly. Two things
- * this has to respect, both of them undocumented and both of them silent when got
- * wrong: the row does not exist until the tree has resolved its roots (hence the
- * poll), and `MenuActionViewItem` arms its mouse-up handler on a 100 ms
- * `RunOnceScheduler` so that the click which *opened* the menu cannot activate an
- * item - so the shot waits past that too, or a screenshot run that happens to
- * click would find the menu inert.
- */
-function AutoContextMenu({ rowText }: { rowText: string }) {
-  const [done, setDone] = useState(false);
-  const marker = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-    const alive = (): boolean => !cancelled;
-    const explorerRow = (): HTMLElement | undefined =>
-      [...document.querySelectorAll<HTMLElement>(".explorer-folders-view .monaco-list-row")].find((candidate) =>
-        candidate.textContent?.includes(rowText),
-      );
-    void (async () => {
-      // After the boot handle exists, not merely after the row does. `WorkbenchBoot`
-      // opens the active session's editor on its way up, and the focus change that
-      // costs would dismiss a context view opened before it - leaving a screenshot
-      // with no menu and no error to say why.
-      if (
-        !(await settleWhen(
-          marker,
-          () => unless(window.__cadreWorkbench !== undefined, "the workbench boot to publish its handle"),
-          alive,
-        ))
-      ) {
-        return;
-      }
-      await sleep(100);
-      // The one scenario that renders this passes `secondRoot`, which is what seeds the worktree
-      // the row names - so the row is coming, and a wait that never expires is the honest way to
-      // say "and if it is not, this scenario is broken".
-      if (!(await settleWhen(marker, () => unless(explorerRow() !== undefined, `the Explorer row "${rowText}" to appear`), alive))) {
-        return;
-      }
-      const row = explorerRow()!;
-      const box = row.getBoundingClientRect();
-      row.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: Math.round(box.x + box.width / 2),
-          clientY: Math.round(box.y + box.height / 2),
-        }),
-      );
-      if (
-        !(await settleWhen(
-          marker,
-          () => unless(document.querySelector(".monaco-menu") !== null, "the Explorer context menu to open"),
-          alive,
-        ))
-      ) {
-        return;
-      }
-      await sleep(150);
-      if (!cancelled) setDone(true);
-    })();
-    return () => { cancelled = true; };
-  }, [rowText]);
-
-  return done ? null : <div ref={marker} data-scenario-loading className="sr-only" />;
 }
 
 function AutoLoginPanel({
@@ -2163,14 +2184,12 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
  * The rail beside the sidebar's *contents*.
  *
  * After the views cutover the real sidebar is VS Code's sidebar part, and its
- * pane is the same `ChatList` rendered through a portal. These scenarios exist to
- * shoot that component and the switcher above it, so they compose them directly
- * rather than booting the whole workbench - which keeps them fast and
- * deterministic. The *composition* (chat and file panes visible at once,
- * resizable, in one container) is covered by `workbench-shell` and by the layout
- * assertions in `e2e/workbench.spec.ts`, which is where a claim about the sidebar
- * part belongs. The file tree itself is not composable this way at all, which is
- * the other reason it is only ever shot through `workbench-*`.
+ * only pane is the same `ChatList` rendered through a portal. These scenarios
+ * exist to shoot that component and the switcher above it, so they compose them
+ * directly rather than booting the whole workbench - which keeps them fast and
+ * deterministic. The *composition* (the pane in its container, titled, filling
+ * the column) is covered by `workbench-shell` and by the layout assertions in
+ * `e2e/workbench.spec.ts`, which is where a claim about the sidebar part belongs.
  */
 function sidebarFrame(): ReactNode {
   return (
@@ -2182,12 +2201,14 @@ function sidebarFrame(): ReactNode {
 }
 
 function SidebarPanes() {
-  const sections = useSessionState((s) => s.sidebarSections);
   return (
-    <div className="flex w-72 shrink-0 flex-col border-r border-border bg-card text-sm">
+    <div className="flex w-72 shrink-0 flex-col bg-card text-sm">
       <ProjectSwitcher />
-      <div className="flex min-h-0 flex-1 flex-col divide-y divide-border">
-        {sections.chat ? <ChatList onOpenSession={() => {}} /> : null}
+      {/* Unconditional, like the real thing: Chats is the sidebar container's only view and is
+          registered `canToggleVisibility: false` (`workbench/views.tsx`), so there is no hidden
+          state for this frame to reproduce. */}
+      <div className="flex min-h-0 flex-1 flex-col">
+        <ChatList onOpenSession={() => {}} />
       </div>
     </div>
   );
@@ -2677,20 +2698,20 @@ function unknownStatesScenario(mode: "light" | "dark"): ReactElement {
     store,
     controller,
     <div className="grid h-full grid-cols-2 gap-4 p-4 text-sm">
-      <section className="rounded-md border border-border">
-        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+      <section className="rounded-md bg-card">
+        <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
           Diff tab, no status received
         </h3>
         <DiffSummary worktreeId="worktree-nobody-reported" />
       </section>
-      <section className="rounded-md border border-border">
-        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+      <section className="rounded-md bg-card">
+        <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
           Share panel, listing failed
         </h3>
         <SharePanel machineId="machine-studio" fetchImpl={failingShares} />
       </section>
-      <section className="col-span-2 flex max-h-64 flex-col rounded-md border border-border">
-        <h3 className="border-b border-border px-3 py-1.5 text-xs font-medium text-muted-foreground">
+      <section className="col-span-2 flex max-h-64 flex-col rounded-md bg-card">
+        <h3 className="px-3 py-1.5 text-xs font-medium text-muted-foreground">
           Chat list, no connection
         </h3>
         <ChatList onOpenSession={() => undefined} heading={false} />
@@ -3985,16 +4006,6 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "worktree-actions",
-    title: "Worktree Actions",
-    description:
-      "The worktree root's Explorer context menu: Merge and Discard, the two actions the retired "
-      + "Projects pane owned and the only ones that act on a worktree rather than a project.",
-    render() {
-      return workbenchScenario({ themeMode: "light", secondRoot: true, openWorktreeMenu: true });
-    },
-  },
-  {
     id: "org-sidebar",
     title: "Org Sidebar",
     description: "Org tree with workspaces, projects, checkouts, and ungrouped sessions.",
@@ -4188,6 +4199,35 @@ export const SCENARIOS: Scenario[] = [
         },
       };
       return renderApp(store, scenarioController);
+    },
+  },
+  {
+    /**
+     * More pins than the rail is tall. The interesting part of the rail's layout is what happens
+     * here: the pin column scrolls, and `+` has to stay out of it - anchored under the viewport's
+     * last visible pin and above the account/settings footer - or "always last in the stack"
+     * becomes "somewhere in the middle of a scroll region", which is what it used to be.
+     */
+    id: "workspace-rail-overflow",
+    title: "Workspace Rail (overflowing)",
+    description: "Twenty pinned workspaces, so the pin column scrolls under a fixed `+` and footer.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0]]);
+      activateRelayAccount(store, RELAY_USER);
+      const workspaces = Array.from({ length: 20 }, (_, index) => ({
+        workspaceId: `workspace-many-${index}`,
+        name: `Team ${index + 1}`,
+        role: "owner" as const,
+        createdAt: "2026-06-25T00:00:00.000Z",
+        projects: [],
+      }));
+      store.getState().setOrgTree({ workspaces }, RELAY_USER.relayUrl);
+      for (const workspace of workspaces) {
+        store.getState().pinWorkspace({ relayUrl: RELAY_USER.relayUrl, workspaceId: workspace.workspaceId });
+      }
+      store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: workspaces[0].workspaceId });
+      return renderApp(store, controller);
     },
   },
   {
@@ -4506,6 +4546,42 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "buddy-split-editor-refused",
+    title: "Buddy - Split Editor answers instead of flashing",
+    description:
+      "VS Code's own Split Editor Right pressed while buddy mode is enforcing. The button belongs "
+      + "to the view-common override and carries a `when` we cannot flip, so unlike Open Preview to "
+      + "the Side it stays on screen - what changes is that pressing it now says why a third column "
+      + "cannot exist, where before it added one and had it taken away a frame later.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openFile: true,
+        secondSession: true,
+        pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-markdown-no-side-by-side",
+    title: "Buddy - markdown offers no side by side",
+    description:
+      "Side by side asked for while buddy mode is enforcing. Buddy mode allows at most two groups "
+      + "and puts every non-session editor in the right one (I2), so a third column for the preview "
+      + "cannot survive - it would flash into existence and vanish. So the pane withholds the "
+      + "control: the switch shows Source and Preview only, and the title bar drops its "
+      + "Open Preview to the Side action.",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        openMarkdown: true,
+        markdownSideBySide: true,
+      });
+    },
+  },
+  {
     id: "workbench-mode-tabs",
     title: "Workbench - two sessions and a file, one group",
     description:
@@ -4677,12 +4753,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "local-sign-in-modal",
-    title: "Local Sign-In Modal",
-    description: "The rail's single relay entry point, opened over a working local shell.",
+    title: "Local Add-Workspace Modal",
+    description:
+      "The rail's single relay entry point - `+` with no account signed in, which opens the "
+      + "add-workspace dialog straight onto the shared login panel.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
-      return <AutoClickByLabel label="sign in">{renderApp(store, controller)}</AutoClickByLabel>;
+      return <AutoClickByLabel label="add workspace">{renderApp(store, controller)}</AutoClickByLabel>;
     },
   },
   {
@@ -4850,7 +4928,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "sidebar-default",
     title: "Sidebar Default",
-    description: "Rail toggles plus both stacked sections: project switcher, chat list by host, projects tree.",
+    description: "The workspace rail beside the sidebar's contents: project switcher and chat list by host.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
@@ -4871,17 +4949,6 @@ export const SCENARIOS: Scenario[] = [
         change: "health",
         project: { ...SIDEBAR_PROJECT, health: "unreachable" },
       });
-      return renderComponent(store, controller, sidebarFrame());
-    },
-  },
-  {
-    id: "sidebar-chat-collapsed",
-    title: "Sidebar Chat Collapsed",
-    description: "Chat list hidden from the rail; only the project switcher and the projects tree remain.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "dark" });
-      seedSidebar(store);
-      store.getState().setSidebarSection("chat", false);
       return renderComponent(store, controller, sidebarFrame());
     },
   },
@@ -4940,19 +5007,19 @@ export const SCENARIOS: Scenario[] = [
     id: "workbench-dirty-files",
     title: "Workbench - dirty worktree files",
     description:
-      "The per-file VCS status the daemon already reports, in the Explorer: a modified file badged "
-      + "M in cadre (feat/sidebar), and the colour bubbling onto the folders that contain the "
-      + "changes - including a collapsed one, which is most of the point.",
+      "The per-file VCS status the daemon already reports, on the editor tab: the worktree's own "
+      + "sample.ts open and badged M, with the label coloured. The tab is the surface now that the "
+      + "sidebar's file tree is gone - the primary checkout's copy of the same path is clean.",
     render() {
-      return workbenchScenario({ themeMode: "light", secondRoot: true, dirtyFiles: true });
+      return workbenchScenario({ themeMode: "light", secondRoot: true, dirtyFiles: true, openDirtyFile: true });
     },
   },
   {
     id: "workbench-dirty-files-dark",
     title: "Workbench - dirty worktree files (dark)",
-    description: "The same badges under the dark theme, where a colour id that does not resolve is obvious.",
+    description: "The same badge under the dark theme, where a colour id that does not resolve is obvious.",
     render() {
-      return workbenchScenario({ themeMode: "dark", secondRoot: true, dirtyFiles: true });
+      return workbenchScenario({ themeMode: "dark", secondRoot: true, dirtyFiles: true, openDirtyFile: true });
     },
   },
   {

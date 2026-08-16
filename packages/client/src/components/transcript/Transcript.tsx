@@ -833,7 +833,10 @@ export function TranscriptComposer({ readOnly = false, reason }: { readOnly?: bo
           submitMode="enter"
           {...{ [COMPOSER_FOCUS_ATTR]: "" }}
           className={cn(
-            "h-control min-w-0 flex-1 resize-none rounded-md border border-border bg-background px-3 py-1.5 text-sm disabled:opacity-50",
+            // `bg-accent`, not `bg-background`: the composer is a field, and `ui/input.tsx` explains
+            // why only the translucent token works for one - the pane behind this is `--card` in the
+            // buddy layout and `--background` in the workbench one.
+            "h-control min-w-0 flex-1 resize-none rounded-md bg-accent px-3 py-1.5 text-sm disabled:opacity-50",
             FOCUS_RING_ALWAYS,
           )}
         />

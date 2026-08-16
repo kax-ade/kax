@@ -1008,8 +1008,38 @@ describe("createBuddyLayout", () => {
     expect(onDegrade).toHaveBeenCalledTimes(1);
   });
 
-  it("stops reacting once disposed, leaving the groups as they are", async () => {
+  /**
+   * The reason the markdown pane does not offer Side by side while buddy mode enforces.
+   *
+   * A preview opened into `SIDE_GROUP` is a third column holding a non-session editor, and I2 puts
+   * *every* non-session editor in the reference group - so the plan moves the preview back and the
+   * loop then removes the group it was left in. Nothing here is a bug: it is I2 and "at most two
+   * editor groups" (§2) doing exactly what they say. What the reader saw was a column flash into
+   * existence and vanish, which is why the control that asks for one is withheld instead
+   * (`canOpenMarkdownToTheSide`, gated on `layoutPolicy`) rather than the invariant being loosened.
+   */
+  it("collapses a third column back into the reference group (I2, §2)", async () => {
     const workbench = new FakeWorkbench();
+    workbench.open(session("s-1"));
+    workbench.open(file("/notes.md"));
+    const { handle } = start(workbench, { activeSessionId: "s-1" });
+    await handle.settled();
+    expect(workbench.layout()).toEqual([["session:s-1"], ["file:/notes.md"]]);
+
+    // What `SIDE_GROUP` does: a column of its own, with the rendered view of the same resource in
+    // it. `directBuddyOpens` deliberately lets a caller-named group through, so the split really
+    // does happen - it just cannot survive the next pass.
+    workbench.addReferenceGroup();
+    workbench.open({ key: "preview:/notes.md", resource: "cadre://machine/notes.md" }, 2);
+    await handle.settled();
+
+    // Two groups, and the pair stacked as tabs in the right-hand one: not a split.
+    expect(workbench.layout()).toEqual([["session:s-1"], ["file:/notes.md", "preview:/notes.md"]]);
+    expect(handle.enforcing()).toBe(true);
+    handle.dispose();
+  });
+
+  it("stops reacting once disposed, leaving the groups as they are", async () => {    const workbench = new FakeWorkbench();
     workbench.open(session("s-1"));
     const { handle } = start(workbench, { activeSessionId: "s-1" });
     await handle.settled();

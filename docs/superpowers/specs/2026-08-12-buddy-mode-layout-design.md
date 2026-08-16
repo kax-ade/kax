@@ -5,6 +5,14 @@ Date: 2026-08-12
 Scope: `packages/client`
 Related: `2026-08-12-session-liveness-model-design.md` (one tab per session is assumed here)
 
+> **Amended 2026-08-15 — the mode switch is withdrawn.** The Settings → Appearance
+> section described in §1 and §4 is deleted, and a saved `"workbench"` no longer loads,
+> so buddy is the only arrangement the GUI produces. Workbench mode itself is *retained,
+> not removed*: the `LayoutMode` type, `setLayoutMode`, every reader of `layoutMode` and
+> all of the scenarios that pin the mode are still here, so restoring the choice is a
+> matter of restoring that settings section. The body below is left as it was written -
+> it is the record of a design decision, and the decision it records was made.
+
 ## 1. What this is
 
 Two layout modes, chosen in Settings → Appearance and remembered:

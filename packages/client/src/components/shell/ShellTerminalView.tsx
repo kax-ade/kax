@@ -209,12 +209,12 @@ export function ShellTerminalView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {truncated ? (
-        <p role="status" aria-label="shell truncated" className="border-b border-border px-3 py-1 text-xs text-muted-foreground">
+        <p role="status" aria-label="shell truncated" className="px-3 py-1 text-xs text-muted-foreground">
           Earlier output was dropped - this screen starts from what the daemon still held.
         </p>
       ) : null}
       {!controlling ? (
-        <p className="flex items-center gap-2 border-b border-border px-3 py-1 text-xs text-muted-foreground">
+        <p className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
           <span aria-label="shell read only">Another view holds this terminal&apos;s keyboard.</span>
           <button
             type="button"

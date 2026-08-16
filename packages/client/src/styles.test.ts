@@ -250,7 +250,12 @@ describe("palette alpha modifiers compile to real declarations", () => {
   const CANARIES = [
     "hover:bg-primary/90",
     "bg-destructive/10",
-    "border-destructive/50",
+    // Was `border-destructive/50`, which no longer exists: the app draws no borders, so the failure
+    // notices carry their alarm as a fill. `bg-primary/25` replaces it as the canary because it is
+    // the same *kind* of site - a translucent token that is the only thing marking a state - and it
+    // is now load-bearing in the way the border was: it is the whole difference between another
+    // person's turn in a transcript and the agent's.
+    "bg-primary/25",
     // The arbitrary-modifier path, which Tailwind resolves through different code. `ChatList`'s two
     // list washes are the only users, and they are the app's *most* load-bearing alpha values - the
     // only feedback a chat row has that the pointer is on it or that it is the open session.

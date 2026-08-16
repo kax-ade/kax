@@ -28,7 +28,7 @@ export function AccountMenu() {
         <button
           type="button"
           aria-label="accounts"
-          className="flex h-9 w-9 items-center justify-center rounded-full border border-border bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="flex h-9 w-9 items-center justify-center rounded-full bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           @
         </button>

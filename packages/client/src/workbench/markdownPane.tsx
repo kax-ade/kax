@@ -63,6 +63,7 @@ import {
 } from "../components/markdown/syncDriver.js";
 import { lineAtScrollTop, scrollTopForLine, type LineTops } from "./editorLines.js";
 import { isWorkbenchStarted } from "./host.js";
+import { isEditorLayoutEnforced, onEditorLayoutEnforcedChange } from "./layoutPolicy.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import { reportWorkbenchProblem } from "./problems.js";
 
@@ -89,6 +90,15 @@ export const MARKDOWN_SHOW_PREVIEW_COMMAND = "cadre.markdown.showPreview";
 export const MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND = "cadre.markdown.showPreviewToSide";
 /** Takes a {@link MarkdownViewMode}. The parameterised form the three above are written on. */
 export const MARKDOWN_SET_MODE_COMMAND = "cadre.markdown.setViewMode";
+
+/**
+ * Context key mirroring {@link canOpenMarkdownToTheSide} so the title-bar action can be gated on it.
+ *
+ * A `when` clause can only read context keys, and the answer lives in a module (`layoutPolicy.ts`),
+ * so the flag has to be published into the context service. Named for what it *permits*, not for
+ * the mode that withholds it - the pane has no business knowing buddy mode by name.
+ */
+export const MARKDOWN_SIDE_AVAILABLE_KEY = "cadreMarkdownSideBySideAvailable";
 
 /** `SIDE_GROUP` from `vs/workbench/services/editor/common/editorService`: open beside the active group. */
 const SIDE_GROUP = -2;
@@ -133,6 +143,36 @@ export const MARKDOWN_MODE_LABELS: Readonly<Record<MarkdownViewMode, string>> = 
   sideBySide: "Side by side",
 };
 
+/**
+ * Why Side by side can be missing, said in the words the reader needs.
+ *
+ * Not a failure - the mode is unreachable *by design* while a layout mode owns the groups (see
+ * `layoutPolicy.ts`) - but it is reported through the same surface as one, because the Command
+ * Palette entries deliberately carry no `when` clause and a command a user has just chosen must
+ * answer for itself. The alternative is what this replaced: a column that appeared, was moved
+ * back by the enforcement loop and left the pair as two stacked tabs, with the pane still
+ * claiming `sideBySide`.
+ */
+export const MARKDOWN_SIDE_BY_SIDE_UNAVAILABLE = "Side by side needs a column the buddy layout does not have";
+
+/**
+ * The detail line under it.
+ *
+ * It used to name the setting, because that used to be the whole of the fix; the setting
+ * is gone - workbench mode is withdrawn from the GUI - so there is no fix to name and
+ * pretending otherwise would send the reader looking for a section that is not there.
+ * What is left is the reason, plus the thing that does still work: the preview opens as
+ * a tab of its own.
+ */
+export const MARKDOWN_SIDE_BY_SIDE_HINT =
+  "The buddy layout keeps a chat and its files in two columns and moves anything else back, "
+  + "so a preview cannot sit beside its source. Use Open Preview to render it in place.";
+
+/** The one condition Side by side is offered under, and the one it acts under. */
+export function canOpenMarkdownToTheSide(): boolean {
+  return !isEditorLayoutEnforced();
+}
+
 // ---------------------------------------------------------------------------
 // Settings
 // ---------------------------------------------------------------------------
@@ -175,12 +215,16 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
       onClick={() => onSelect(mode)}
       className={
         active
-          ? "rounded border border-border bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
+          // A segmented control by fill: the selected mode takes the opaque `bg-muted` step and the
+          // rest sit on the translucent `bg-accent` wash, which is a wider gap than the ring plus
+          // `bg-background` gave (that pair was the same colour as the pane behind it, so the ring
+          // was the only thing saying "button").
+          ? "rounded bg-muted px-2 py-0.5 text-xs font-medium text-foreground"
           // `FOCUS_RING_ALWAYS`, not `focus:ring-2 focus:ring-ring`: Tailwind's ring is a
           // box-shadow, so it does not survive forced-colors mode, and `--ring` unmeasured is the
           // defect `theme/contrast.ts` exists to prevent. Plain `:focus` because the palette
           // switch is clicked, and a click on a `<button>` does not always set `:focus-visible`.
-          : `rounded border border-border bg-background px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
+          : `rounded bg-accent px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
       }
     >
       {MARKDOWN_MODE_LABELS[mode]}
@@ -200,6 +244,12 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
  * mode, so a switch that lives only here leaves Source with no way out. The title-bar actions and
  * the Command Palette entries registered below are what make every mode reachable from every mode;
  * see {@link MARKDOWN_SHOW_SOURCE_COMMAND}.
+ *
+ * `sideBySideAvailable` is the exception to "every mode reachable from every mode", and the reason
+ * is not this pane's: a layout mode that arranges the groups itself has no column to give (see
+ * {@link MARKDOWN_SIDE_BY_SIDE_UNAVAILABLE}). Two buttons then, not three greyed ones - a disabled
+ * control invites the reader to work out how to enable it, and since the layout mode was withdrawn
+ * from the GUI there is no longer any answer to find.
  */
 export function MarkdownDocument({
   name,
@@ -208,6 +258,7 @@ export function MarkdownDocument({
   onSetMode,
   baseUri,
   loadImage,
+  sideBySideAvailable = true,
 }: {
   name: string;
   text: string;
@@ -215,6 +266,8 @@ export function MarkdownDocument({
   onSetMode: (mode: MarkdownViewMode) => void;
   baseUri?: string;
   loadImage?: MarkdownImageLoader;
+  /** False while a layout mode owns the groups. Defaults to true - the workbench layout. */
+  sideBySideAvailable?: boolean;
 }) {
   return (
     <div
@@ -222,12 +275,17 @@ export function MarkdownDocument({
       data-markdown-pane=""
       data-markdown-mode={mode}
     >
-      <div className="flex shrink-0 items-center justify-between gap-3 border-b border-border px-3 py-1.5">
+      <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-1.5">
         <span className="truncate font-mono text-xs text-muted-foreground">{name}</span>
         <div className="flex items-center gap-1" role="group" aria-label="Markdown view">
           <ModeButton mode="source" current={mode} onSelect={onSetMode} />
           <ModeButton mode="preview" current={mode} onSelect={onSetMode} />
-          <ModeButton mode="sideBySide" current={mode} onSelect={onSetMode} />
+          {/* Still rendered when the pair is *already* side by side, whatever the layout says: the
+              mode is derived from the tabs, so a pair that got there before the user switched
+              layout mode would otherwise lose the only labelled control that says where it is. */}
+          {sideBySideAvailable || mode === "sideBySide" ? (
+            <ModeButton mode="sideBySide" current={mode} onSelect={onSetMode} />
+          ) : null}
         </div>
       </div>
       {/* The scroll container the sync drives, named so the pane can find it without a ref
@@ -395,18 +453,29 @@ const loadDocumentImage: MarkdownImageLoader = async (uri) => {
  * would drag VS Code's CSS into every jsdom test that reaches this module.
  */
 async function resolveServices() {
-  const { getService, IEditorService, IEditorGroupsService, ITextModelService, IConfigurationService } =
-    await import("@codingame/monaco-vscode-api");
-  const [editorService, groupsService, textModelService, configurationService] = await Promise.all([
-    getService(IEditorService),
-    getService(IEditorGroupsService),
-    getService(ITextModelService),
-    getService(IConfigurationService),
-  ]);
+  const {
+    getService,
+    IEditorService,
+    IEditorGroupsService,
+    ITextModelService,
+    IConfigurationService,
+    IContextKeyService,
+  } = await import("@codingame/monaco-vscode-api");
+  const [editorService, groupsService, textModelService, configurationService, contextKeyService] =
+    await Promise.all([
+      getService(IEditorService),
+      getService(IEditorGroupsService),
+      getService(ITextModelService),
+      getService(IConfigurationService),
+      getService(IContextKeyService),
+    ]);
   return {
     editorService,
     groupsService,
     configurationService,
+    contextKeyService: contextKeyService as unknown as {
+      createKey(key: string, value: boolean): { set(value: boolean): void; reset(): void };
+    },
     textModelService: textModelService as unknown as {
       createModelReference(resource: URI): Promise<TextModelReference>;
     },
@@ -794,6 +863,16 @@ export function registerMarkdownEditor(): Promise<Disposable> {
      * tab into the source: doing it the other way round would leave the preview on the left.
      */
     async function applyViewMode(resource: URI, target: MarkdownViewMode, from?: Half): Promise<void> {
+      /**
+       * The one refusal, and it is checked here rather than at each call site because there are
+       * four of them: the pane's button, the title-bar action, the palette entry and
+       * `MARKDOWN_SET_MODE_COMMAND`. Two are gated on the same condition already - this is what
+       * answers for the two that cannot be (the palette carries no `when`; see `paletteAction`).
+       */
+      if (target === "sideBySide" && !canOpenMarkdownToTheSide()) {
+        reportWorkbenchProblem(MARKDOWN_SIDE_BY_SIDE_UNAVAILABLE, MARKDOWN_SIDE_BY_SIDE_HINT);
+        return;
+      }
       const { editorService, groupsService } = await services;
       const key = resource.toString();
       const asked = from && stillOpen(from) ? from : undefined;
@@ -956,6 +1035,7 @@ export function registerMarkdownEditor(): Promise<Disposable> {
             onSetMode={(next) => void setViewMode(resource, next, ownHalf(entry))}
             baseUri={resource.toString()}
             loadImage={loadDocumentImage}
+            sideBySideAvailable={canOpenMarkdownToTheSide()}
           />
         );
         entry.repaint = () => entry.portal.update(body());
@@ -1186,7 +1266,7 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         import("@codingame/monaco-vscode-api/vscode/vs/platform/configuration/common/configurationRegistry"),
         services,
       ]);
-      const { editorService, groupsService, configurationService } = ready;
+      const { editorService, groupsService, configurationService, contextKeyService } = ready;
       // Before anything is registered, not after. `dispose()` may have run while those imports
       // were in flight, and registering into a torn-down workbench only to unregister a tick
       // later fires registry events and can collide with the next registration's command id.
@@ -1262,6 +1342,21 @@ export function registerMarkdownEditor(): Promise<Disposable> {
         ContextKeyExpr.notEquals("activeEditor", MARKDOWN_EDITOR_TYPE_ID),
       );
 
+      /**
+       * …and whether there is a column to open into at all.
+       *
+       * A context key of our own rather than a `when` reading the store, because the title toolbar
+       * evaluates its clauses itself and re-evaluates them when a key it depends on changes - which
+       * is what makes the button appear and disappear with the layout setting instead of only at
+       * the moment a `.md` is opened. Global scope (the service resolved here is the root one), so
+       * every group's scoped service inherits it.
+       */
+      const sideKey = contextKeyService.createKey(MARKDOWN_SIDE_AVAILABLE_KEY, canOpenMarkdownToTheSide());
+      const whenSideAvailable = ContextKeyExpr.and(
+        whenMarkdown,
+        ContextKeyExpr.has(MARKDOWN_SIDE_AVAILABLE_KEY),
+      );
+
       type WhenClause = ReturnType<typeof ContextKeyExpr.and>;
       const titleAction = (id: string, title: string, icon: string, when: WhenClause, order: number) =>
         MenuRegistry.appendMenuItem(MenuId.EditorTitle, {
@@ -1302,13 +1397,32 @@ export function registerMarkdownEditor(): Promise<Disposable> {
           MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND,
           "Open Preview to the Side",
           "open-preview",
-          whenMarkdown,
+          whenSideAvailable,
           101,
         ),
 
         paletteAction(MARKDOWN_SHOW_SOURCE_COMMAND, "Markdown: Open Source"),
         paletteAction(MARKDOWN_SHOW_PREVIEW_COMMAND, "Markdown: Open Preview"),
         paletteAction(MARKDOWN_SHOW_PREVIEW_TO_SIDE_COMMAND, "Markdown: Open Preview to the Side"),
+
+        /**
+         * The layout setting is live, so both surfaces gated on it have to be.
+         *
+         * The context key drives the title-bar button; the repaint drives the labelled switch
+         * inside every open pane, which reads the flag at paint time and would otherwise keep
+         * whichever answer it was last painted with. `repaint` and not `refreshPairs`: no pair has
+         * changed composition, so `refreshPairs` would compare modes, find them equal and paint
+         * nothing.
+         */
+        {
+          dispose: onEditorLayoutEnforcedChange(() => {
+            sideKey.set(canOpenMarkdownToTheSide());
+            for (const entry of panes.values()) entry.repaint();
+          }),
+        },
+        // Leaving the key set after teardown would leave the clause above true for whoever
+        // registers next; `reset` puts it back to undefined, which `has` reads as false.
+        { dispose: () => sideKey.reset() },
       ];
 
       /**

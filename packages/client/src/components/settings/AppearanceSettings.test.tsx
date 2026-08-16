@@ -38,17 +38,18 @@ describe("AppearanceSettings", () => {
   });
 
   /**
-   * The layout switch, and the copy that goes with it.
+   * The layout switch is gone, and so is the copy that came with it.
    *
-   * The blurb is asserted because it is the one place this feature makes a promise
-   * to a user, and the promise §2.2 actually supports is "the same tabs, in the same
-   * order, with the same one showing" - not scroll position, not cursor, not undo,
-   * which survive only as far as VS Code's own editor-state memory carries them
-   * across a close. Copy that implied otherwise would be claiming something this
-   * design does not implement, so the words are under test rather than under review.
+   * The deleted test guarded a promise - "the same tabs, in the same order, with
+   * the same one showing", and *not* scroll, cursor or undo, which survive only as
+   * far as VS Code's own editor-state memory carries them across a close. That
+   * promise had exactly one place to be made and this panel was it, so the guard
+   * goes with the words rather than being re-homed onto copy that no longer exists.
+   *
+   * What is asserted instead is the absence: buddy is not a *choice* any more, so
+   * offering one here would be the defect.
    */
-  it("switches the layout mode and describes only what buddy mode guarantees", async () => {
-    const user = userEvent.setup();
+  it("offers no layout choice", () => {
     const store = createSessionStore();
     render(
       <AppProvider value={{ store, controller: noop() }}>
@@ -57,14 +58,7 @@ describe("AppearanceSettings", () => {
     );
 
     expect(store.getState().layoutMode).toBe("buddy");
-    const blurb = screen.getByText(/the same tabs, in the same order/i);
-    expect(blurb.textContent).not.toMatch(/scroll|cursor|where you left off|undo/i);
-
-    await user.click(screen.getByRole("button", { name: "Workbench" }));
-    expect(store.getState().layoutMode).toBe("workbench");
-    expect(screen.getByText(/nothing rearranging them/i)).toBeDefined();
-
-    await user.click(screen.getByRole("button", { name: "Buddy" }));
-    expect(store.getState().layoutMode).toBe("buddy");
+    expect(screen.queryByRole("button", { name: /workbench|buddy/i })).toBeNull();
+    expect(screen.queryByText(/^layout$/i)).toBeNull();
   });
 });

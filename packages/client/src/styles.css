@@ -394,3 +394,85 @@
   > .split-view-view:not(:last-child)::after {
   bottom: 0;
 }
+
+/* ---------------------------------------------------------------------------
+   Buddy mode's two columns: the chat is a surface, the files are the page.
+
+   Buddy mode is one conversation on the left and everything else on the right
+   (§2, and invariants I1-I2). Painting both columns `editor.background` said
+   nothing about that split - the two halves of the window looked like one
+   editor that happened to have a line down it. Giving the chat the same light
+   grey the rail and the sidebar already wear makes the column read as chrome
+   around the conversation, and leaves white to mean "this is a file".
+
+   **Tokens, not the sampled greys.** The reference this was matched against is a
+   flat #f2f2f2 / #ffffff pair, but hard-coding those would paint a light-mode
+   window in dark mode. `--card` and `--background` are the same two roles the
+   theme already fills (`--card` is `sideBar.background`, `--background` is
+   `editor.background`), so the pair inverts correctly for free: in dark mode the
+   chat is #16161c against the editor's #0e0e12, still one step of separation,
+   still in the direction the palette intends.
+
+   Scoped to buddy mode on purpose. Workbench mode gives a session an ordinary
+   tab that can sit in any group, so colouring by role there would tint whichever
+   column a chat happened to be dragged into - a layout that moves under you.
+   Buddy mode is the one that guarantees where a session lives.
+
+   `:has()` rather than `:first-child`: the group holding the chat is the one to
+   tint, and buddy mode can *degrade* (`BUDDY_DEGRADED`) into an arrangement
+   where the chat is no longer leftmost. Selecting on content keeps the colour on
+   the conversation instead of on a position that may no longer hold it.
+
+   **`.monaco-workbench` comes first and `[data-layout-mode]` second, and that
+   order is not interchangeable.** The host wraps React rather than the other way
+   round (`workbench/host.ts`: `#workbench.monaco-workbench > #root`, so that VS
+   Code's overlays are not children React would reconcile away), which puts the
+   shell root *inside* `.monaco-workbench`. Written the intuitive way round -
+   `[data-layout-mode] .monaco-workbench` - every rule below matches nothing and
+   fails exactly like a colour that was never set.
+   --------------------------------------------------------------------------- */
+.monaco-workbench
+  [data-layout-mode="buddy"]
+  .part.editor
+  > .content
+  .editor-group-container:has(.cadre-session-pane)
+  > .title,
+/* Every tab state, not just the active one. VS Code paints an active tab in
+   `editor.background` so it joins the editor beneath it; here the thing beneath
+   it is the chat surface, so the join has to be made in the other colour. Buddy
+   mode puts exactly one editor in this group (I1), so flattening the states
+   costs no affordance - there is never a second tab here to tell apart. The
+   right-hand group is deliberately left alone for the opposite reason: it holds
+   *every* non-session editor, so its active/inactive contrast is load-bearing. */
+.monaco-workbench
+  [data-layout-mode="buddy"]
+  .part.editor
+  > .content
+  .editor-group-container:has(.cadre-session-pane)
+  > .title
+  .tabs-container
+  > .tab,
+.monaco-workbench
+  [data-layout-mode="buddy"]
+  .part.editor
+  > .content
+  .editor-group-container:has(.cadre-session-pane)
+  .cadre-session-pane,
+/* The pane host *and* the panel React portals into it. `SessionPanel` paints its own
+   `bg-background` on the root of all four of its branches (loading, error, empty, live), which is
+   correct when it is an ordinary editor in workbench mode and is what covered the host's colour
+   here - the host went grey and nothing looked any different. Tinting `SessionPanel` itself was
+   the alternative and was rejected: it is the same component in both layouts, so the colour
+   belongs to the layout that wants it, not to the panel. Only the direct child is reached, so the
+   composer keeps whatever fill it sets for itself - `bg-accent` now that fields are filled rather
+   than outlined, which composites one step in from this `--card` and one step in from the
+   `--background` the same composer sits on in workbench mode. */
+.monaco-workbench
+  [data-layout-mode="buddy"]
+  .part.editor
+  > .content
+  .editor-group-container:has(.cadre-session-pane)
+  .cadre-session-pane
+  > * {
+  background: var(--card);
+}

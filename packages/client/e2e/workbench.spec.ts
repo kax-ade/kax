@@ -3,10 +3,11 @@
  *
  * This phase's failures are **silent**. Forget `.monaco-workbench` on the host and
  * every part renders unstyled with no error; give a part slot no definite box and
- * it lays out at zero and stays there; register the chat view in its own view
- * container and opening it merely *switches away from* the file explorer. None of
- * that throws, none of it fails a unit test, and a screenshot only catches it if
- * a human looks. So the contracts are asserted here, as measurements.
+ * it lays out at zero and stays there; deregister the file view without giving the
+ * chat view a `singleViewPaneContainerTitle` and the sidebar is headed
+ * "EXPLORER: CHATS". None of that throws, none of it fails a unit test, and a
+ * screenshot only catches it if a human looks. So the contracts are asserted
+ * here, as measurements.
  *
  * The second half is behaviour parity. `DockController`, `DockTab` and
  * `labels.ts` were deleted with their tests; the behaviours they owned - dirty
@@ -21,23 +22,20 @@ import { gotoScenario, reloadWorkbench, reloadWorkbenchForRestore } from "./_rea
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
 
 /**
- * Panes are identified by their header title, not by an id.
+ * What the sidebar is called, which is the only handle the DOM offers.
  *
  * Worth stating, because the obvious guess is wrong: `registerCustomView` takes
  * an `id`, but the rendered `.pane` element carries no id attribute at all -
- * only a `data-keybinding-context` number. The title is the only stable handle
- * the DOM offers, and it is also what a user reads.
+ * only a `data-keybinding-context` number. The title is the only stable handle,
+ * and it is also what a user reads.
+ *
+ * It is read off the **container's** title bar rather than a pane header. Chats
+ * is the container's only view now that the file tree is gone, and VS Code
+ * merges a lone view into its container: the pane header keeps its element but
+ * is given `display: none` (`paneview.css`, `.pane-header.hidden`), so it has no
+ * box to measure and the title the user sees is the container's.
  */
 const CHAT_PANE = "Chats";
-/**
- * The file explorer pane is titled `ILabelService.getWorkspaceLabel()`, which for
- * the multi-root workspace this app always boots is the config file's basename
- * plus " (Workspace)" - see `WORKSPACE_CONFIG_URI`. It is deliberately *not* a
- * checkout name: the tree holds the selected project's *several* worktrees, and
- * naming the pane after one of them would say the tree is that checkout.
- */
-const FILE_PANE = "Files (Workspace)";
-const PANES = [CHAT_PANE, FILE_PANE];
 
 /**
  * A session tab that **only the persisted layout** can bring back.
@@ -52,8 +50,8 @@ const PANES = [CHAT_PANE, FILE_PANE];
  * This id is nobody's active session and no scenario seeds it, so nothing on the
  * boot path can recreate it. After a reload it is on screen if and only if the
  * serializer wrote it and `deserializeSessionEditor` read it back. It does not
- * exist in the store either, which is deliberate: an unknown session cannot move
- * the file tree, so it can be opened in the middle of a roots assertion without
+ * exist in the store either, which is deliberate: an unknown session contributes
+ * no root, so it can be opened in the middle of a roots assertion without
  * changing what that assertion measures.
  */
 const RESTORE_ONLY_SESSION = "session-restore-only";
@@ -112,13 +110,17 @@ test.describe("layout contracts", () => {
 
     const resolved = await page.evaluate(() => {
       const part = document.querySelector<HTMLElement>("[data-workbench-part='sidebar'] .part");
-      const header = document.querySelector<HTMLElement>(".pane-header");
-      if (!part || !header) return null;
+      // The sidebar's own title bar, not a pane header: the lone Chats view is merged into
+      // its container, and a merged view's header is `display: none` with a zero box.
+      const title = document.querySelector<HTMLElement>(".part.sidebar > .composite.title");
+      if (!part || !title) return null;
       return {
         // `.monaco-workbench .part { ... position: relative }` - unset without the scope.
         partPosition: getComputedStyle(part).position,
-        // Pane headers get an explicit height from paneCompositePart.css.
-        headerHeight: header.getBoundingClientRect().height,
+        // `.monaco-workbench .part > .title { height: 35px; display: flex }` (part.css). An
+        // unscoped title area is a bare `<div>`: `block`, and as tall as its text.
+        titleHeight: title.getBoundingClientRect().height,
+        titleDisplay: getComputedStyle(title).display,
         insideWorkbench: Boolean(part.closest(".monaco-workbench")),
       };
     });
@@ -126,68 +128,116 @@ test.describe("layout contracts", () => {
     expect(resolved).not.toBeNull();
     expect(resolved!.insideWorkbench).toBe(true);
     expect(resolved!.partPosition).not.toBe("static");
-    expect(resolved!.headerHeight).toBeGreaterThan(10);
+    expect(resolved!.titleDisplay).toBe("flex");
+    expect(resolved!.titleHeight).toBeGreaterThan(10);
   });
 
   /**
-   * The reason both views are registered into `workbench.view.explorer`: a
-   * sidebar part shows one *container* at a time, so separate containers would
-   * make opening one hide the other - and the requirement that chat and files be
-   * simultaneously visible and resizable would fail with no error.
+   * The sidebar is one section, and the title bar says which.
+   *
+   * Both halves are silent failures. `views.tsx` deregisters
+   * `workbench.explorer.fileView` on **every** re-registration - the explorer
+   * contribution puts it back whenever the workspace folders change - so a guard
+   * that only ran once would leave a file tree that reappears the first time a
+   * root arrives, which no unit test can see.
+   *
+   * And a lone view is *merged* into its container: the container's title is what
+   * the user reads, `alwaysUseContainerInfo: true` pins that to "Explorer"
+   * (`explorerViewlet.js`), and `getTitle()` would render **"EXPLORER: CHATS"**
+   * over a sidebar with no files in it. What prevents that is one field on the
+   * registered descriptor, `singleViewPaneContainerTitle`, which nothing else
+   * reads and nothing would report losing.
    */
-  test("chat and the file explorer are visible at the same time", async ({ page }) => {
+  test("the sidebar is a single Chats section", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
 
-    const heights = await paneHeights(page);
-    for (const title of PANES) {
-      expect(heights[title], `${title} should be on screen with a real height`).toBeGreaterThan(20);
-    }
-    // The retired Projects pane is not merely hidden - it is not registered.
-    await expect(page.locator(".pane-header .title", { hasText: "Projects" })).toHaveCount(0);
+    const pane = page.locator(".part.sidebar .pane");
+    await expect(pane, "the sidebar should hold exactly one pane").toHaveCount(1);
+    const box = await pane.boundingBox();
+    expect(box!.height, "the chat pane should fill the sidebar").toBeGreaterThan(100);
 
-    // Both in **one** composite, i.e. one view container - which is the
-    // whole reason they can be on screen together.
-    const composites = await page.evaluate(
-      (titles) =>
-        titles
-          .map((title) => {
-            const header = [...document.querySelectorAll(".pane-header .title")].find(
-              (node) => node.textContent === title,
-            );
-            return header?.closest(".composite")?.parentElement?.className ?? "?";
-          })
-          .filter((value, index, all) => all.indexOf(value) === index),
-      PANES,
-    );
-    expect(composites).toHaveLength(1);
-    expect(composites[0]).not.toBe("?");
+    // The file tree is not merely hidden - it is not registered. Same for the
+    // retired Projects pane, and for the "Open Folder" button the empty explorer
+    // view offers, which this app cannot honour.
+    await expect(page.locator(".explorer-folders-view")).toHaveCount(0);
+    await expect(page.locator(".pane-header .title", { hasText: "Projects" })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: /open folder|add folder/i })).toHaveCount(0);
+
+    // Read off the h2 rather than the container, so the composite bar's own
+    // labels cannot satisfy it, and matched exactly so "EXPLORER: CHATS" fails.
+    await expect(page.locator(".part.sidebar .composite.title .title-label h2")).toHaveText(CHAT_PANE);
+    // The chat list itself is on screen - a title with no body is the same dead
+    // end as no sidebar at all.
+    await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
   });
 
-  test("dragging the sash between two panes resizes both", async ({ page }) => {
+  /**
+   * The pane that is invisible until a user finds it.
+   *
+   * `ExplorerViewletViewsContribution` registers Open Editors into this container
+   * unconditionally, `hideByDefault: true` - so it renders nothing, and every
+   * assertion above passes with it sitting there. But it is
+   * `canToggleVisibility: true`, which means the title bar's own menu can bring
+   * it back, and a profile that ever switched it on has it on already. Then the
+   * sidebar has two panes: headers return, the merged title reverts to
+   * "EXPLORER", and a list duplicating the editor tabs sits under the chats.
+   *
+   * The menu is the surface, so the menu is where this looks. Asserting the menu
+   * is open first - an assertion about entries in a menu that never opened is
+   * one that cannot fail.
+   */
+  test("the sidebar's view menu offers no VS Code panes", async ({ page }) => {
     await gotoScenario(page, "workbench-shell");
+    await page.locator(".part.sidebar .composite.title").click({ button: "right" });
+    await expect(page.locator(".monaco-menu")).toBeVisible();
 
-    const heightsBefore = await paneHeights(page);
-    // The topmost sash is the one between Chats and the file tree; DOM order is
-    // not visual order here, so pick by position rather than by index.
-    const boxes = await page.locator(".monaco-sash.horizontal").evaluateAll((nodes) =>
-      nodes.map((node) => node.getBoundingClientRect().toJSON() as { x: number; y: number; width: number; height: number }),
-    );
-    expect(boxes.length, "the sidebar panes should be separated by sashes").toBeGreaterThan(0);
-    const sash = boxes.reduce((top, box) => (box.y < top.y ? box : top));
+    await expect(
+      page.getByRole("menuitemcheckbox", { name: /open editors/i }),
+      "Open Editors can be switched on from the sidebar's view menu",
+    ).toHaveCount(0);
+    // By count as well as by name: an entry this does not know to look for is
+    // still a pane the menu can add to the sidebar.
+    const views = page.getByRole("menuitemcheckbox");
+    await expect(views, "the view menu lists something other than Chats").toHaveCount(1);
+    // And the one entry cannot be used to hide Chats - `canToggleVisibility:
+    // false` reaching the menu as a disabled item is what stops a user emptying
+    // a `hideIfEmpty` container and losing the menu along with it.
+    await expect(views).toHaveAttribute("aria-disabled", "true");
+    await expect(views).toHaveAttribute("aria-checked", "true");
+    await page.keyboard.press("Escape");
+  });
 
-    await page.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2);
-    await page.mouse.down();
-    await page.mouse.move(sash.x + sash.width / 2, sash.y + sash.height / 2 + 120, { steps: 8 });
-    await page.mouse.up();
+  /**
+   * The one upgrade that could arrive at a dead end.
+   *
+   * A user who hid Chats from the view menu on a build where it was toggleable
+   * has that written into a profile memento, and it outlives the build that
+   * allowed it. On this build the state is unreachable *and* unrecoverable:
+   * `canToggleVisibility: false` makes `setVisible` a no-op, but the memento is
+   * read back as `visibleGlobal = !isHidden` **without** consulting that flag,
+   * and registration keeps an existing `visibleGlobal` rather than reapplying
+   * `hideByDefault`. So the view registers hidden, the container is
+   * `hideIfEmpty`, and the sidebar comes up empty - with its title bar, and
+   * therefore the menu that is the only way back, gone with it.
+   *
+   * `views.tsx` repairs the memento in storage before registering. This is the
+   * only assertion that can tell a working repair from a call that silently did
+   * nothing, and it has to cross a reload: the fault is in what a *previous*
+   * session left behind, so a single boot cannot express it.
+   */
+  test("a sidebar hidden by an older build comes back", async ({ page }) => {
+    await gotoScenario(page, "workbench-shell");
+    await page.evaluate(() => window.__cadreWorkbench!.hideChatsInMemento());
 
-    const heightsAfter = await paneHeights(page);
-    expect(heightsAfter[CHAT_PANE], "the pane above the sash should have grown").toBeGreaterThan(
-      heightsBefore[CHAT_PANE]!,
-    );
-    // Something below gave up the space - the panes share one split view, which
-    // is exactly what "independently resizable, both visible" requires.
-    const shrank = [FILE_PANE].some((title) => heightsAfter[title]! < heightsBefore[title]!);
-    expect(shrank, "a neighbouring pane should have shrunk").toBe(true);
+    // `reloadWorkbench` flushes storage first, so the write is on disk before the
+    // navigation - otherwise this tests nothing and passes.
+    await reloadWorkbench(page);
+
+    await expect(page.locator(".part.sidebar .composite.title .title-label h2")).toHaveText(CHAT_PANE);
+    await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+    const pane = page.locator(".part.sidebar .pane");
+    await expect(pane).toHaveCount(1);
+    expect((await pane.boundingBox())!.height).toBeGreaterThan(100);
   });
 
   test("the session pane fills the editor part", async ({ page }) => {
@@ -244,8 +294,14 @@ test.describe("layout contracts", () => {
 });
 
 /**
- * Where the Explorer's roots come from, and the constraint that makes multi-root
+ * Where the workspace's roots come from, and the constraint that makes multi-root
  * possible at all.
+ *
+ * There is no file tree to look at any more - `views.tsx` deregisters it - so
+ * these are measured through `window.__cadreWorkbench.roots()` / `.folders()`,
+ * which read `IWorkspaceContextService` itself. That is the state the tree only
+ * ever rendered, and it is still the state that decides which files the
+ * `cadre://` provider will open and which the decorations land on.
  *
  * VS Code has one workspace per page and only a `WorkbenchState.WORKSPACE` one
  * accepts folders afterwards: on a single-folder workspace `addFolders` routes
@@ -266,7 +322,7 @@ test.describe("layout contracts", () => {
  * did not stop being reachable; it became a switcher entry of its own, which is
  * what `workbench-loose-session` selects.
  */
-test.describe("project roots in the explorer", () => {
+test.describe("project roots in the workspace", () => {
   const CADRE_ROOT = "cadre://machine-studio/c%3A/work/cadre";
   const WORKTREE_ROOT = "cadre://machine-studio/c%3A/work/cadre-sidebar";
   const SIDECAR_ROOT = "cadre://machine-studio/c%3A/work/sidecar";
@@ -277,33 +333,27 @@ test.describe("project roots in the explorer", () => {
     // The primary checkout leads, whether or not anything is running in it, and
     // the sibling worktree is beside it rather than nested: VS Code roots are
     // flat, and `~/.cadre/worktrees` is outside the project directory anyway.
+    // The names are asserted, not just the URIs: two folders whose basenames differ only
+    // by a suffix are indistinguishable without them, and `name` is what any surface that
+    // labels a folder - quick open, the editor's breadcrumb - reads.
     expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
       { uri: CADRE_ROOT, name: "cadre (main)" },
       { uri: WORKTREE_ROOT, name: "cadre (feat/sidebar)" },
     ]);
-
-    // And the labels really reach the tree - two folders whose basenames differ
-    // by a suffix are indistinguishable without them.
-    const roots = page.locator(".explorer-folders-view .monaco-list-row .label-name");
-    await expect(roots.filter({ hasText: "cadre (main)" }).first()).toBeVisible();
-    await expect(roots.filter({ hasText: "cadre (feat/sidebar)" }).first()).toBeVisible();
   });
 
   /**
    * The defect: a session is running in `C:/work/sidecar`, which belongs to no
    * project and is its own switcher entry - so while `cadre` is selected, the
-   * tree must not carry it.
+   * workspace must not carry it.
    */
   test("a directory belonging to another entry is not a root of the selected project", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
 
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).not.toContain(SIDECAR_ROOT);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "sidecar" }),
-    ).toHaveCount(0);
-    // ...and its files are still *readable*, because a chat in it can open one. Showing
+    // ...and its files are still *readable*, because a chat in it can open one. Scoping
     // fewer folders than we can read is the deliberate asymmetry; reading fewer than we
-    // show would be the bug.
+    // scope would be the bug.
     await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/sidecar/notes.md"));
     await expect
       .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
@@ -311,26 +361,27 @@ test.describe("project roots in the explorer", () => {
   });
 
   /**
-   * What opening a session does to the tree now: it **reveals** the session's
-   * directory inside the root that already contains it, instead of adding a root
-   * for it. Without this the tree would be correct and useless - it would hold
-   * every checkout and never move to the one being worked in.
+   * What opening a session does to the roots: **nothing**. The session's directory
+   * is already inside a root of the selected project, and the rule is that roots
+   * follow the project rather than the session - otherwise every chat opened would
+   * edit the folder list.
+   *
+   * This used to also assert that the directory was *revealed* in the tree. There
+   * is no tree, and `revealInExplorer` went with it; what is left is the half that
+   * was always the design.
    */
-  test("opening a session reveals its directory inside an existing root", async ({ page }) => {
+  test("opening a session does not add a root", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    const selected = page.locator(".explorer-folders-view .monaco-list-row.selected");
-    // The shell opens the active session on boot, and that session lives in the
-    // primary checkout.
-    await expect(selected).toContainText("cadre (main)");
+    const before = await page.evaluate(() => window.__cadreWorkbench!.roots());
+    expect(before).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
 
     // Opened through the pane API rather than the chat row: driving the row would
-    // test the chat list on the way to testing the reveal. The session runs in the
-    // project's *other* worktree, which is a root already on screen.
+    // test the chat list on the way here. The session runs in the project's *other*
+    // worktree, which is a root already in the workspace.
     await page.evaluate(() => window.__cadreWorkbench!.panes.openSession("session-worktree"));
+    await expect(page.locator("[data-cadre-session-pane][data-session-id='session-worktree']")).toHaveCount(1);
 
-    await expect(selected).toContainText("cadre (feat/sidebar)");
-    // Revealing did not grow the folder list - that is the whole distinction.
-    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual(before);
   });
 
   /**
@@ -357,12 +408,12 @@ test.describe("project roots in the explorer", () => {
 
   /**
    * The decision this design had to make explicitly: a session whose cwd is under
-   * no project **shows as its own root**. Silently hiding its files would leave
-   * the tree unable to show the checkout the user is looking at, with nothing on
-   * screen saying why - and that is the normal state of a machine whose sessions
-   * were all discovered on disk rather than registered.
+   * no project **becomes its own root**. Dropping it would leave the workspace
+   * with no root covering the checkout the user is looking at - and that is the
+   * normal state of a machine whose sessions were all discovered on disk rather
+   * than registered.
    */
-  test("a session outside every project root becomes a browsable root of its own", async ({ page }) => {
+  test("a session outside every project root becomes a root of its own", async ({ page }) => {
     // The same store as `workbench-multi-root`, with the unregistered directory
     // selected in the switcher instead of the project. The root is derived by the
     // same `explorerScope`/`explorerRoots` the app runs, from a store the scenario
@@ -373,10 +424,11 @@ test.describe("project roots in the explorer", () => {
     ]);
 
     // And its files are actually reachable, which is the whole reason it is a root:
-    // a session whose directory the tree cannot browse is the outcome this rejected.
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "notes.md" }).first(),
-    ).toBeVisible();
+    // a session whose files the workbench refuses to open is the outcome this rejected.
+    await page.evaluate(() => window.__cadreWorkbench!.openFile("C:/work/sidecar/notes.md"));
+    await expect
+      .poll(async () => (await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.resource)
+      .toContain("notes.md");
   });
 
   /**
@@ -384,19 +436,16 @@ test.describe("project roots in the explorer", () => {
    * control a user actually has: the project switcher.
    *
    * Both directions matter. Selecting the unregistered directory has to take the
-   * project's worktrees away, and coming back has to bring them back - a tree that
-   * only ever accumulates would look correct on the first switch and wrong from
-   * the second onwards.
+   * project's worktrees away, and coming back has to bring them back - a workspace
+   * that only ever accumulates would look correct on the first switch and wrong
+   * from the second onwards.
    */
-  test("switching project re-scopes the tree in both directions", async ({ page }) => {
+  test("switching project re-scopes the roots in both directions", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
 
     await selectProject(page, "sidecar");
     await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([SIDECAR_ROOT]);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "sidecar" }).first(),
-    ).toBeVisible();
 
     await selectProject(page, "cadre");
     await expect
@@ -530,14 +579,11 @@ test.describe("project roots in the explorer", () => {
       }),
     );
     // Renamed, and still first: the relabel is an in-place replacement, not a
-    // remove-and-append that would shuffle the tree under the user.
+    // remove-and-append that would shuffle the folder list under the user.
     expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
       { uri: CADRE_ROOT, name: "cadre (main)" },
       { uri: SIDECAR_ROOT, name: "sidecar" },
     ]);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre (main)" }).first(),
-    ).toBeVisible();
   });
 
   /**
@@ -545,36 +591,49 @@ test.describe("project roots in the explorer", () => {
    *
    * `initialize()` runs before `bootConnect`, so the workspace is created with
    * **zero** folders and gains its first one later. A workbench that could only
-   * show roots it was born with would show an empty Explorer for the whole
-   * session - and would look completely fine in every fixture that seeds the
-   * store first, which is all of them.
+   * hold roots it was born with would address no files for the whole session -
+   * and would look completely fine in every fixture that seeds the store first,
+   * which is all of them.
+   *
+   * Zero is the state worth driving through rather than merely starting from:
+   * `updateFolders` removing the last folder is the call that can take a
+   * multi-root workspace somewhere it cannot come back from.
    */
-  test("the file tree appears when the first root arrives, and goes when the last leaves", async ({ page }) => {
+  test("roots survive the workspace emptying and refilling", async ({ page }) => {
     await gotoScenario(page, "workbench-multi-root");
-    const fileTree = page.locator(".explorer-folders-view");
-    await expect(fileTree).toHaveCount(1);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
+
+    /**
+     * Both transitions are also what re-arms VS Code's own views, so the sidebar
+     * is checked on either side of them.
+     *
+     * `ExplorerViewletViewsContribution.registerViews()` runs on every
+     * `onDidChangeWorkspaceFolders`, registering the placeholder when the folder
+     * count reaches zero and the file tree when it rises above it - the two
+     * moments a one-shot deregistration would let a pane back in. Nothing else in
+     * this file drives that transition, so without these the guard could be a
+     * single call at startup and every test would still be green.
+     */
+    const sidebar = page.locator(".part.sidebar .pane");
+    await expect(sidebar, "the sidebar should start as one pane").toHaveCount(1);
 
     await page.evaluate(() => window.__cadreWorkbench!.setWorkspace({ roots: [], sessions: [] }));
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([]);
-    // No roots, no file tree - and no "Open Folder" button either, which is the
-    // affordance `views.tsx` deregistered because this app cannot honour it.
-    await expect(fileTree).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /open folder|add folder/i })).toHaveCount(0);
-    // The chat list is untouched by the workspace being empty. Its *pane header*
-    // is not asserted: with the file tree gone Chats is the container's only
-    // view, and VS Code merges a lone view's header into the container title -
-    // so the header is hidden while the content is very much on screen.
+    // The sidebar is untouched by the workspace being empty - which is the whole
+    // point of the chat view being the container's permanent, only view.
     await expect(page.getByRole("region", { name: "chats" })).toBeVisible();
+    await expect(sidebar, "the empty-explorer placeholder came back").toHaveCount(1);
 
     await page.evaluate(() =>
       window.__cadreWorkbench!.setWorkspace({
         roots: [{ machineId: "machine-studio", path: "C:/work/cadre", label: "cadre (main)" }],
       }),
     );
-    await expect(fileTree).toHaveCount(1);
-    await expect(
-      page.locator(".explorer-folders-view .monaco-list-row .label-name").filter({ hasText: "cadre (main)" }).first(),
-    ).toBeVisible();
+    expect(await page.evaluate(() => window.__cadreWorkbench!.folders())).toEqual([
+      { uri: CADRE_ROOT, name: "cadre (main)" },
+    ]);
+    await expect(sidebar, "the file tree came back with the first root").toHaveCount(1);
+    await expect(page.locator(".explorer-folders-view")).toHaveCount(0);
   });
 
   /**
@@ -612,65 +671,14 @@ test.describe("project roots in the explorer", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.roots())).toEqual([CADRE_ROOT, WORKTREE_ROOT]);
   });
 
-  /**
-   * Merge and discard, on the root that *is* the worktree - the two actions the
-   * retired Projects pane owned and the only ones that did not fit on the
-   * switcher.
-   *
-   * The menu items are gated by `resource in cadre.mergeableWorktrees`, the only
-   * per-resource predicate a VS Code menu contribution can express, so this is
-   * also the test that the published URI strings match the ones the Explorer puts
-   * in `ResourceContextKey`. A mismatch there shows up as an empty context menu
-   * and nothing else.
-   */
-  test("a worktree root's context menu merges and discards it", async ({ page }) => {
-    await gotoScenario(page, "workbench-multi-root");
-
-    await page
-      .locator(".explorer-folders-view .monaco-list-row")
-      .filter({ hasText: "cadre (feat/sidebar)" })
-      .first()
-      .click({ button: "right" });
-
-    const merge = page.getByRole("menuitem", { name: "Merge worktree" });
-    await expect(merge).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toBeVisible();
-    // A VS Code menu arms its mouse-up handler on a 100 ms `RunOnceScheduler`, so
-    // that the click which *opened* the menu cannot immediately activate an item.
-    // Clicking sooner than that is silently ignored - no error, no dispatch.
-    await page.waitForTimeout(250);
-    await merge.click();
-
-    await expect
-      .poll(async () =>
-        page.evaluate(() =>
-          (window.__cadreScenario?.sent ?? []).map((message: { type?: string }) => message.type ?? ""),
-        ),
-      )
-      .toContain("worktree.merge");
-  });
-
-  /** The primary checkout is not discardable - `WorktreeManager.remove` rejects it outright. */
-  test("the primary worktree root offers no discard", async ({ page }) => {
-    await gotoScenario(page, "workbench-multi-root");
-
-    await page
-      .locator(".explorer-folders-view .monaco-list-row")
-      .filter({ hasText: "cadre (main)" })
-      .first()
-      .click({ button: "right" });
-
-    await expect(page.getByRole("menuitem", { name: "Merge worktree" })).toBeVisible();
-    await expect(page.getByRole("menuitem", { name: "Discard worktree" })).toHaveCount(0);
-  });
 });
 
 /**
  * Change the window's project through the switcher, the way a user does.
  *
  * Driven through the real control rather than `setActiveProjectKey`, because the
- * claim under test is that the *user gesture* re-scopes the tree - and the
- * switcher, the chat list and the Explorer reading one selection is the whole
+ * claim under test is that the *user gesture* re-scopes the roots - and the
+ * switcher, the chat list and the workspace reading one selection is the whole
  * design. Radix opens its menu on `pointerdown`, which Playwright's `click`
  * dispatches.
  */
@@ -682,19 +690,6 @@ async function selectProject(page: Page, name: string): Promise<void> {
   await expect(page.locator("[role='menu']")).toHaveCount(0);
   await page.getByLabel("active project").click();
   await page.getByLabel(`select project ${name}`).click();
-}
-
-async function paneHeights(page: Page): Promise<Record<string, number>> {
-  return page.evaluate((titles) => {
-    const out: Record<string, number> = {};
-    for (const title of titles) {
-      const header = [...document.querySelectorAll(".pane-header .title")].find(
-        (node) => node.textContent === title,
-      );
-      out[title] = header?.closest(".pane")?.getBoundingClientRect().height ?? 0;
-    }
-    return out;
-  }, PANES);
 }
 
 test.describe("behaviour parity with the deleted dock", () => {
@@ -1249,6 +1244,64 @@ test.describe("markdown view modes", () => {
   });
 
   /**
+   * And what the same three modes look like when the layout is not the pane's to arrange.
+   *
+   * Buddy mode allows **at most two editor groups** and moves every non-session editor into the
+   * right-hand one, so a preview opened into `SIDE_GROUP` is dragged straight back out of the column
+   * it asked for and the surplus group is removed. What a reader saw was a third column flash into
+   * existence and vanish - the reported glitch - after which the pair sat as two stacked tabs while
+   * the pane still called itself `sideBySide`.
+   *
+   * The fix is to stop offering the control rather than to loosen the invariant, so this asserts the
+   * *absence* of both affordances plus the two groups buddy mode promises. It is deliberately not a
+   * screenshot: "the button is gone" is a claim about the DOM, and a shot of a pane that happens to
+   * look right would pass with the action still one click away in the title bar.
+   */
+  test("side by side is not offered while buddy mode owns the layout", async ({ page }) => {
+    await gotoScenario(page, "buddy-markdown-no-side-by-side");
+    await expect(pane(page)).toHaveCount(1);
+
+    // The switch inside the pane keeps the two modes a single group can hold, and drops the third.
+    await expect(page.locator('[data-markdown-mode-button="source"]')).toHaveCount(1);
+    await expect(page.locator('[data-markdown-mode-button="preview"]')).toHaveCount(1);
+    await expect(page.locator('[data-markdown-mode-button="sideBySide"]')).toHaveCount(0);
+
+    // …and so does the title bar, which is the affordance the pane's own switch cannot speak for:
+    // it is offered in Source mode too, where there is no pane at all.
+    const title = page.locator('[aria-label="Editor actions"]');
+    await expect(title.getByLabel("Open Source", { exact: true })).toHaveCount(1);
+    await expect(title.getByLabel(/preview to the side/i)).toHaveCount(0);
+
+    // Two groups, and the markdown tab alone in the right one: no stranded preview, and nothing
+    // flashed. Polled, because buddy mode arranges reactively.
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout().then((l) => l.map((g) => g.typeIds)))).toEqual(
+      [["cadre.sessionEditor"], [PREVIEW_TYPE]],
+    );
+  });
+
+  /**
+   * The palette is the one surface that cannot be gated, so it has to explain itself.
+   *
+   * These three entries carry **no `when`** on purpose - `resourceExtname` reads whichever
+   * resource the global context service last had focus on, so gating them would hide them in
+   * exactly the mode they are the escape hatch for. That makes "Open Preview to the Side" reachable in buddy mode no
+   * matter what the title bar shows, and a command that silently did nothing would be the same bug
+   * wearing a different hat.
+   */
+  test("the palette route says why side by side is unavailable instead of glitching", async ({ page }) => {
+    await gotoScenario(page, "buddy-markdown-no-side-by-side");
+    await expect(pane(page)).toHaveCount(1);
+
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("cadre.markdown.showPreviewToSide"));
+
+    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
+    // Said, not done: still two groups, still one markdown tab, still Preview.
+    await expect(pane(page)).toHaveAttribute("data-markdown-mode", "preview");
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+  });
+
+  /**
    * Every mode is reachable from every mode, which Source is where it fails.
    *
    * The labelled switch lives *inside the preview pane*, so in Source mode it does not exist -
@@ -1605,6 +1658,146 @@ test.describe("markdown view modes", () => {
  * an open, so "the file is open" is a turn earlier than "the file is where it belongs".
  */
 test.describe("buddy mode", () => {
+  /**
+   * The reported bug, at the control the user actually pressed.
+   *
+   * Split Editor Right is VS Code's own title-bar button, registered by
+   * `@codingame/monaco-vscode-view-common-service-override` with a `when` we do not own - so
+   * unlike Open Preview to the Side it cannot be hidden, and the command is what we take over
+   * instead (`src/workbench/splitGuard.ts`). Left alone it called `addGroup` + `copyEditor`,
+   * enforcement moved the copy back and removed the surplus group, and sampling
+   * `.editor-group-container` every animation frame through the click traced `2 -> 3 -> 2`.
+   *
+   * So the assertion is on mutations, not on before-and-after: the whole bug lived *between* two
+   * observations, and a test that only compared the ends would have passed against the broken
+   * build. It is deliberately not frame sampling either, which was how the bug was first traced -
+   * `requestAnimationFrame` only looks near a paint, so an add and a remove that both landed
+   * inside one frame would read as a steady 2. A `MutationObserver` keeps a record per mutation,
+   * so a group that existed for a microtask is still a record it cannot have missed.
+   */
+  test("Split Editor says why instead of flashing a third column", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
+    expect(before).toHaveLength(2);
+
+    const split = page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/);
+    await expect(split).toHaveCount(1);
+
+    // Start observing first, then click: the records have to cover the click itself.
+    const peak = page.evaluate(async () => {
+      const SELECTOR = ".editor-group-container";
+      /**
+       * Counted **out of the records**, never by re-querying the DOM.
+       *
+       * The callback is a microtask, so by the time it runs an add and the removal that undid it
+       * have both landed and a live `querySelectorAll` reads the count they started from. The
+       * records still hold both, in order, so replaying them is what makes a group that existed
+       * for a microtask visible at all.
+       */
+      const groupsIn = (nodes: NodeList): number => {
+        let found = 0;
+        for (const node of Array.from(nodes)) {
+          if (!(node instanceof Element)) continue;
+          // The container itself, or an ancestor that arrived with it already inside.
+          found += (node.matches(SELECTOR) ? 1 : 0) + node.querySelectorAll(SELECTOR).length;
+        }
+        return found;
+      };
+
+      let live = document.querySelectorAll(SELECTOR).length;
+      let highest = live;
+      const observer = new MutationObserver((records) => {
+        for (const record of records) {
+          live += groupsIn(record.addedNodes);
+          highest = Math.max(highest, live);
+          live -= groupsIn(record.removedNodes);
+        }
+      });
+      observer.observe(document.body, { childList: true, subtree: true });
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      observer.disconnect();
+      return highest;
+    });
+    await split.click();
+    expect(await peak).toBe(2);
+
+    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(before);
+  });
+
+  /**
+   * …and the keyboard, which a hidden button would never have covered.
+   *
+   * `Ctrl+\` and the palette reach `workbench.action.splitEditor` directly, and the Alt variant on
+   * the same button reaches `workbench.action.splitEditorDown`. Guarding the command rather than
+   * the control is what makes all three answer the same way, so all three are asserted.
+   */
+  test("every split that would add a column is refused, whichever route asks", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    for (const command of [
+      "workbench.action.splitEditor",
+      "workbench.action.splitEditorDown",
+      "workbench.action.splitEditorRight",
+      "workbench.action.splitEditorOrthogonal",
+    ]) {
+      await page.evaluate((id) => window.__cadreWorkbench!.runCommand(id), command);
+      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toHaveLength(2);
+    }
+    await expect(page.locator("[data-workbench-problem]")).toHaveCount(1);
+  });
+
+  /**
+   * The other half of the contract: workbench mode still splits.
+   *
+   * The guard is installed and removed on the same edges as `setEditorLayoutEnforced`, so a leak
+   * would break splitting for users who never asked for buddy mode - a worse bug than the one
+   * being fixed, and an invisible one, since the button would still be there.
+   */
+  test("workbench mode still splits into a real second group", async ({ page }) => {
+    await gotoScenario(page, "workbench-mode-tabs");
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(1);
+
+    await page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/).click();
+
+    await expect.poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
+    await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
+  });
+
+  /**
+   * …and the half a fresh page cannot show: the guard is *given back*, not merely absent.
+   *
+   * The test above loads a document where buddy mode never ran, so a guard that installs correctly
+   * and then never uninstalls would pass it. This one turns buddy mode off in the window it is
+   * running in - through the scenario handle, since withdrawing workbench mode from the GUI took
+   * the Settings control with it - and then splits. Worth the extra steps because the disposal is
+   * wired to `onStopped`, which fires on **degrade** as well as on teardown - so a mistake here
+   * strands the user with a button that has stopped working and no mode change to blame it on,
+   * and a degrade is something buddy mode can still do to a user who cannot switch modes at all.
+   */
+  test("switching to workbench mode gives Split Editor back in the same window", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight"));
+    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
+
+    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
+
+    // Polled: `AppShell` tears the enforcer down from an effect, and `onStopped` is what hands the
+    // commands back - so the split is refused for as long as that has not run.
+    await expect
+      .poll(() => page.evaluate(async () => {
+        await window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight");
+        return (await window.__cadreWorkbench!.editorLayout()).length;
+      }))
+      .toBeGreaterThan(2);
+  });
+
   test("a file opened while working splits the window, and closing it gives the width back", async ({ page }) => {
     await gotoScenario(page, "buddy-session-only");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
@@ -1790,7 +1983,7 @@ test.describe("buddy mode", () => {
      * so focus stayed on the session it had just been taken from. Now the open is
      * directed into the reference group (see the flash test above) and the file takes
      * focus there - which is what opening a file into a side group does in VS Code, and
-     * what a user clicking a file in the Explorer means. Which session the left group
+     * what a user opening a file from a diff or a link means. Which session the left group
      * kept is `mounted()`'s answer, and it is the claim this test is about; the focused
      * editor is asserted below so the change is written down rather than absorbed.
      */
@@ -1806,8 +1999,11 @@ test.describe("buddy mode", () => {
    * that decoration coming off again. The unit tests cover the restore itself; this
    * covers the wiring from a mode switch to it, which is the link they cannot see.
    *
-   * The mode is switched the way a user switches it - Settings → Appearance - and the
-   * discriminating step is activating the *session's* group first: in workbench mode a
+   * The mode is switched through the scenario handle, because there is no longer a way
+   * a user switches it: Settings → Appearance was the only one, and withdrawing
+   * workbench mode from the GUI deleted that section. What is left of the mode is what
+   * this test drives, and the reason it is still worth driving. The discriminating step
+   * is activating the *session's* group first: in workbench mode a
    * file opens in the active group and stays there, so a decoration still installed
    * would show up here as the file landing on the right anyway.
    */
@@ -1817,10 +2013,7 @@ test.describe("buddy mode", () => {
     expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
     expect(await page.evaluate(() => window.__cadreWorkbench!.openEditorDirected())).toBe(true);
 
-    await page.getByRole("button", { name: "open settings" }).click();
-    await page.getByRole("button", { name: "Workbench", exact: true }).click();
-    await page.keyboard.press("Escape");
-    await expect(page.getByRole("dialog", { name: "Settings" })).toBeHidden();
+    await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
     // The wrapper is *gone*, not merely quiet: an inert one left on the service would
     // behave identically today and be indistinguishable from a bug tomorrow.
     await expect
@@ -1869,5 +2062,178 @@ test.describe("buddy mode", () => {
     const after = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
     expect(after).toHaveLength(1);
     expect(after[0]!.typeIds).toHaveLength(4);
+  });
+
+  /**
+   * The two columns are told apart by **fill**, not by a ring: the conversation is a surface
+   * (`--card`) sitting on the page, the files are the page (`--background`). Three things have
+   * to hold at once for that to render, and each of them failed silently at least once while it
+   * was being built - which is the whole reason this is a test and not a screenshot review:
+   *
+   *  1. The tint rule in `styles.css` has to *match*. It hangs off `.monaco-workbench
+   *     [data-layout-mode="buddy"] ... :has(.cadre-session-pane)`, and a selector that matches
+   *     nothing looks exactly like a selector that matches everything it should - the column
+   *     just stays the colour it already was. Written the other way round (`[data-layout-mode]
+   *     .monaco-workbench`) it matched nothing at all, because `host.ts` mounts React *inside*
+   *     `.monaco-workbench`, not beside it.
+   *  2. It has to reach the pane's **children**. `SessionPanel` paints its own `bg-background`
+   *     root, so tinting only the host left an opaque white sheet over the top of it.
+   *  3. Nothing may paint the ring back. `--border` is held to 3:1 by `theme/contrast.ts`, and a
+   *     colour picked to be readable as a hairline reads as a black box drawn round a full-height
+   *     panel.
+   *
+   * Resolved against the tokens rather than against literal greys: the palette is a user
+   * setting, and `--card`/`--background` invert in dark mode (#16161c on #0e0e12), so an
+   * assertion on `rgb(247, 247, 248)` would only ever have described the default light theme.
+   *
+   * What it does *not* measure is pixels. `getComputedStyle` reports what an element declares,
+   * not what the user ends up seeing, so a descendant or overlay painting over the top of a
+   * correct background would still read as correct here - which is precisely how failure (2)
+   * hid. `portal` is checked for that reason: it is the element that did the covering. A general
+   * guarantee needs the screenshots, and this is the part of it a test can hold.
+   */
+  const columnPaint = async (page: Page) =>
+    page.evaluate(() => {
+      /**
+       * A token's *computed* value, so the assertions can be written in tokens: `--card` may be
+       * authored in any colour syntax while `backgroundColor` always reads back as rgb.
+       *
+       * Mounted inside the shell root rather than on `<body>` deliberately - custom properties
+       * inherit, and the theme switch sets them on an element below `<body>`. A probe parked on
+       * the body would resolve the light palette while the columns underneath it were painted in
+       * the dark one, and the dark run below would then be comparing two different themes.
+       */
+      const token = (name: string): string => {
+        const probe = document.createElement("div");
+        probe.style.background = `var(${name})`;
+        (document.querySelector("[data-layout-mode]") ?? document.body).append(probe);
+        const painted = getComputedStyle(probe).backgroundColor;
+        probe.remove();
+        return painted;
+      };
+      // "missing" rather than a throw or a null: an element that stopped existing is a different
+      // failure from one that is the wrong colour, and the diff should say which.
+      const fill = (element: Element | null | undefined): string =>
+        element ? getComputedStyle(element).backgroundColor : "missing";
+
+      const groups = Array.from(document.querySelectorAll(".part.editor > .content .editor-group-container"));
+      // By role, not by position - the same way the stylesheet picks it. Buddy can degrade, and
+      // when it does the session is still the session wherever it ended up.
+      const session = groups.find((group) => group.querySelector(".cadre-session-pane"));
+      const files = groups.find((group) => !group.querySelector(".cadre-session-pane"));
+      const pane = session?.querySelector(".cadre-session-pane");
+
+      return {
+        card: token("--card"),
+        background: token("--background"),
+        groups: groups.length,
+        session: {
+          title: fill(session?.querySelector(":scope > .title")),
+          tab: fill(session?.querySelector(":scope > .title .tabs-container > .tab")),
+          pane: fill(pane),
+          // The panel React portals in, which is what actually covers the host.
+          portal: fill(pane?.firstElementChild),
+        },
+        files: {
+          title: fill(files?.querySelector(":scope > .title")),
+          tab: fill(files?.querySelector(":scope > .title .tabs-container > .tab.active")),
+        },
+      };
+    });
+
+  // Both themes, because the whole point of asserting in tokens is that the columns are not two
+  // fixed greys: `--card` is lighter than `--background` in the light palette and *darker* in the
+  // dark one (#16161c on #0e0e12). A rule that hard-coded the sampled light values, or a dark-only
+  // override further down the cascade, passes the light run and inverts the columns in the dark one.
+  for (const scenario of ["buddy-split", "buddy-split-dark"] as const) {
+    test(`buddy columns separate by fill: the chat is a surface, the files are the page (${scenario})`, async ({
+      page,
+    }) => {
+      await gotoScenario(page, scenario);
+      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+      const paint = await columnPaint(page);
+      expect(paint.groups).toBe(2);
+      expect(paint.card).not.toBe(paint.background);
+
+      // Every surface of the left column, not just the pane: the tab strip is part of the column,
+      // and a title bar left on `editorGroupHeader.tabsBackground` cuts a band across the top of it.
+      expect(paint.session).toEqual({
+        title: paint.card,
+        tab: paint.card,
+        pane: paint.card,
+        portal: paint.card,
+      });
+      expect(paint.files.tab).toBe(paint.background);
+    });
+  }
+
+  test("buddy panels draw no ring, including the one VS Code paints inline", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    const edges = await page.evaluate(() => {
+      const widths = (element: Element | null) =>
+        element
+          ? (["Top", "Right", "Bottom", "Left"] as const).map(
+              (side) => getComputedStyle(element)[`border${side}Width` as "borderTopWidth"],
+            )
+          : ["missing"];
+      return {
+        // The shell's own panels, found through the part they wrap rather than by their classes.
+        sidebarPanel: widths(document.querySelector('div:has(> div > [data-workbench-part="sidebar"])')),
+        editorPanel: widths(document.querySelector('div:has(> [data-workbench-part="editor"])')),
+        // And the one that survived removing those: VS Code writes `sideBar.border` as an inline
+        // `border-right` on the part itself, so the only fix that holds is leaving the colour id
+        // undefined in `workbench/theme.ts`. A stylesheet could only have won this with
+        // `!important`, and the mapping coming back would put the hairline straight back.
+        sidebarPart: widths(document.querySelector(".part.sidebar")),
+      };
+    });
+
+    expect(edges).toEqual({
+      sidebarPanel: ["0px", "0px", "0px", "0px"],
+      editorPanel: ["0px", "0px", "0px", "0px"],
+      sidebarPart: ["0px", "0px", "0px", "0px"],
+    });
+
+    // The fourth ring, which is neither a border nor ours: VS Code spends `editorGroup.border` on
+    // `--separator-border`, painted as a `::before` down the left edge of every split view after
+    // the first. Between buddy's two columns that lands in exactly the place the panel rings used
+    // to be. Two things now say it must be the gap colour - the seam rules in `styles.css` repaint
+    // the pseudo-element `--background`, and `workbench/theme.ts` maps the colour id itself to
+    // `--background` rather than to `--border` - and this asserts the result, which is what neither
+    // of them does. Either one narrowing on its own would still leave the line drawn.
+    const seam = await page.evaluate(() => {
+      const view = document.querySelector(
+        ".part.editor > .content .monaco-grid-branch-node > .monaco-split-view2.horizontal"
+          + " > .monaco-scrollable-element > .split-view-container > .split-view-view:not(:first-child)",
+      );
+      const probe = document.createElement("div");
+      probe.style.background = "var(--background)";
+      (document.querySelector("[data-layout-mode]") ?? document.body).append(probe);
+      const background = getComputedStyle(probe).backgroundColor;
+      probe.remove();
+      return { separator: view ? getComputedStyle(view, "::before").backgroundColor : "missing", background };
+    });
+    expect(seam.separator).toBe(seam.background);
+  });
+
+  test("workbench mode keeps its own colours: the tint is buddy's, not the session's", async ({ page }) => {
+    await gotoScenario(page, "workbench-mode-tabs");
+    // The fixture opens the file last, so the file is the visible editor and the session panes are
+    // not in the DOM at all. Bring one to the front first - a colour assertion against an editor
+    // that was never rendered passes for the wrong reason.
+    await page.locator(".tabs-container > .tab").first().click();
+    await expect(page.locator(".cadre-session-pane")).toHaveCount(1);
+
+    // Same session editors, one group, no `data-layout-mode="buddy"` above them - so the rule must
+    // not reach them. Transparent, not "some colour that isn't card": untinted is what the host
+    // looks like when nothing has painted it, and `SessionPanel`'s own root is what fills it.
+    // Pinning both is what distinguishes the rule being scoped from the rule being broken.
+    const paint = await columnPaint(page);
+    expect(paint.groups).toBe(1);
+    expect(paint.session.pane).toBe("rgba(0, 0, 0, 0)");
+    expect(paint.session.portal).toBe(paint.background);
   });
 });

@@ -193,20 +193,37 @@ describe("settings persistence", () => {
   });
 
   /**
-   * The layout preference, and the three answers that matter: a fresh install is
-   * buddy (§1), a chosen mode survives a restart, and a value nothing wrote - an
-   * install that predates the setting, or a hand-edited one - is *checked* rather
-   * than trusted, because every reader tests for `"buddy"` and an unknown value
-   * would silently mean "workbench" without ever having been chosen.
+   * The layout mode, now that only one of the two can be arrived at.
+   *
+   * `setLayoutMode` still works, and that is deliberate rather than an oversight:
+   * workbench mode is withdrawn from the GUI, not deleted, and the scenarios drive
+   * it through exactly this call to keep the retained code exercised.
+   *
+   * What a *saved* setting can do is the part that changed. An install whose last
+   * choice was workbench has no way to leave it once the settings section is gone,
+   * so the stored value is not honoured - the same answer an unknown value has
+   * always got, for the same reason: a window that enforces nothing, chosen by
+   * nobody. This is the assertion that fails if the load path starts trusting
+   * storage again.
+   *
+   * The theme rides along because the override is a fixed key written *after* the
+   * spread of everything else: a mistake that reached past its own field would
+   * leave the mode right and the rest of the settings gone, which is the failure
+   * an assertion about `layoutMode` alone would sit and watch.
    */
-  it("defaults the layout mode to buddy, persists a choice and rejects a value it does not know", () => {
+  it("defaults the layout mode to buddy and loads no other, whatever was saved", () => {
     expect(createSessionStore().getState().layoutMode).toBe("buddy");
 
-    createSessionStore().getState().setLayoutMode("workbench");
-    expect(createSessionStore().getState().layoutMode).toBe("workbench");
+    const store = createSessionStore();
+    store.getState().setLayoutMode("workbench");
+    expect(store.getState().layoutMode).toBe("workbench");
 
-    localStorage.setItem("cadre.settings", JSON.stringify({ layoutMode: "ide" }));
-    expect(createSessionStore().getState().layoutMode).toBe("buddy");
+    for (const saved of ["workbench", "ide"]) {
+      localStorage.setItem("cadre.settings", JSON.stringify({ layoutMode: saved, themeId: "warm-refined" }));
+      const loaded = createSessionStore().getState();
+      expect(loaded.layoutMode).toBe("buddy");
+      expect(loaded.themeId).toBe("warm-refined");
+    }
   });
 
   /**

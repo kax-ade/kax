@@ -119,7 +119,7 @@ export function RecoveryConfigPanel({
         <h2 className="text-base font-semibold">Workspace recovery</h2>
         <select
           aria-label="recovery mode"
-          className="h-9 rounded-md border border-input bg-background px-3 text-sm"
+          className="h-9 rounded-md bg-accent px-3 text-sm"
           value={mode}
           onChange={(event) => setMode(event.target.value as RecoveryMode)}
         >
@@ -187,7 +187,7 @@ function DeviceChooser({
     <div className="flex flex-col gap-3">
       <div className="grid gap-2 sm:grid-cols-2">
         {devices.map((device) => (
-          <label key={device.deviceId} className="flex min-h-12 items-center gap-2 rounded-md border border-border px-3 py-2">
+          <label key={device.deviceId} className="flex min-h-12 items-center gap-2 rounded-md bg-accent px-3 py-2">
             <input
               aria-label={`${label} ${device.name}`}
               type="checkbox"

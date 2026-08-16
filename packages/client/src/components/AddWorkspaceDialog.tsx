@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { OrgWorkspaceNode } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
@@ -58,12 +58,30 @@ export function AddWorkspaceDialog({ onClose }: { onClose: () => void }) {
     }
   }
 
+  /**
+   * `LoginPanel` drives a device flow it cannot be told to abandon: unmounting this dialog does
+   * not stop its poll, so an approval granted after the user dismissed it would still arrive here
+   * and sign them in against their wishes. Completion is therefore ignored once the host is gone.
+   *
+   * Inherited from `LoginDialog`, which this dialog replaced as the rail's sign-in host: the `+`
+   * is now the only relay entry point, so this is the only place left holding that guard.
+   */
+  const live = useRef(true);
+  useEffect(() => () => { live.current = false; }, []);
+  const relayTrigger = useRef<HTMLButtonElement>(null);
+
   function completeLogin(account: PersistedRelayAccount) {
+    if (!live.current) return;
     addRelayAccount(account);
     ensureContextForAccount(account);
     setAddingRelay(false);
     setSelectedRelayUrl(account.relayUrl);
     void controller.switchContext({ contextId: account.relayUrl });
+    // Signing in swaps the panel the user was standing on for the pin/create/join sections,
+    // and whatever had focus inside it is unmounted with it - which strands a keyboard user on
+    // `<body>` in an open modal, the same defect `ui/dialog.tsx` fixes for closing. The relay
+    // select is rendered in both states and is the control the new account now names.
+    relayTrigger.current?.focus();
   }
 
   function toggleWorkspace(workspaceId: string, checked: boolean) {
@@ -108,7 +126,7 @@ export function AddWorkspaceDialog({ onClose }: { onClose: () => void }) {
         <section className="grid gap-2">
           <Label htmlFor="add-workspace-relay">Relay</Label>
           <Select value={selectValue} onValueChange={selectRelay}>
-            <SelectTrigger id="add-workspace-relay" aria-label="relay">
+            <SelectTrigger id="add-workspace-relay" aria-label="relay" ref={relayTrigger}>
               <SelectValue placeholder="Select relay" />
             </SelectTrigger>
             <SelectContent>
@@ -193,7 +211,7 @@ function WorkspaceCheckbox({
   onCheckedChange: (checked: boolean) => void;
 }) {
   return (
-    <label className="flex items-center gap-2 rounded-md border border-border px-3 py-2 text-sm">
+    <label className="flex items-center gap-2 rounded-md bg-accent px-3 py-2 text-sm">
       <input
         type="checkbox"
         aria-label={workspace.name}
