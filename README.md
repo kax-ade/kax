@@ -41,44 +41,91 @@ Three tiers. The relay handles auth, discovery and signaling. Session data prefe
 | **cadre-relay** | Deliberately "dumb" control plane: registry, presence, handshake brokering, TURN coordination, archive control. Stores only ciphertext + routing metadata. Go. |
 | **cadre** (CLI) | Thin first front-end and permanent control surface — daemon lifecycle, relay enrolment, spawn/attach/run, sharing. [Full surface below](#the-cli). |
 | **Desktop client** | React + TypeScript in Tauri 2: machine/session lists, live transcripts, send, approve. |
-| **@cadre/protocol** | Shared TypeScript types — one source of truth across daemon, relay, and client. |
+| **@cadre/protocol** | The wire schema, authored in Zod — one source of truth across daemon, relay, and client, with the Go and Rust types generated from it. |
 
 See [DESIGN.md](./DESIGN.md) for the full architecture, prior-art analysis, transport options, security model, and phased build plan.
 
 ## Tech stack
 
-TypeScript for everything a user runs: Node for the daemon and CLI, React + Tauri 2 for the desktop client, Rust only in the Tauri shell and an optional P2P sidecar. tweetnacl for E2E crypto.
+Three languages, each with a clear job:
 
-**Go for the two server binaries** (`packages/api`), on Postgres and Redis, with goose for migrations. See [DESIGN.md §12](./DESIGN.md).
+- **Rust for the machine side** — the daemon (`crates/`) and, later, the CLI. The Tauri 2 shell is Rust too, in `packages/client/src-tauri`, outside that workspace.
+- **Go for the server side** — the two service binaries in `packages/api`, on Postgres and Redis, with goose for migrations.
+- **TypeScript for the front end** — React in the Tauri webview and the browser sign-in surface.
+
+**Zod is the schema source of truth.** `packages/protocol` authors the wire schema in Zod;
+the Go and Rust types are generated from the JSON Schema it emits, so all three languages
+agree by construction rather than by review. See [DESIGN.md §12](./DESIGN.md).
+
+> **Migration status.** The Go server side is done — the TypeScript relay was deleted on
+> 2026-08-16. The Rust side is **in progress**: `crates/` is a fifteen-crate workspace
+> (~113k lines, tested in CI) that is not yet packaged, so the daemon and CLI you install
+> today are still the TypeScript ones in `packages/`. Everything under "Getting started"
+> describes what actually ships. Tracking: the Rust daemon port is explicitly out of scope
+> for Preview.
+
+Three TypeScript packages outlive the port by design, because the client also runs in a
+plain browser where no Rust process exists in the page: `@cadre/protocol` (the Zod schema),
+`@cadre/transport` (the client half of the wire) and `@cadre/crypto` (E2E crypto in the
+webview). They are frontend support libraries, not daemon leftovers — deleting them would
+break browser mode.
 
 ## Packages
 
-A pnpm monorepo (`packages/*`). Eight TypeScript packages and one Go module, all built and in
-use today; none is published to a registry — see [install](./docs/install.md).
+Two workspaces. A pnpm monorepo in `packages/*` — eight TypeScript packages and one Go
+module, all built and in use today — and a Cargo workspace in `crates/*` holding the
+in-progress Rust port. Nothing is published to a registry; see [install](./docs/install.md).
 
-The server side is Go. `packages/api` holds both service binaries and is the only Go module here;
-everything a client runs is TypeScript. A `cadre-relay` written in TypeScript existed until
-2026-08-16 and is gone -- the [migration spec](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md)
-is the record of what moved and what was lost with it.
+The server side is Go: `packages/api` holds both service binaries and is the only Go module
+here. A `cadre-relay` written in TypeScript existed until 2026-08-16 and is gone — the
+[migration spec](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md) is the
+record of what moved and what was lost with it.
+
+The machine side is mid-port. `packages/daemon`, `packages/cli` and `packages/adapter` are
+what runs today; `crates/` is their Rust successor and is compiled and tested in CI, but no
+installer bundles it yet.
 
 | Package | Purpose |
 | --- | --- |
-| `@cadre/protocol` | Vendor-agnostic wire schema — Zod schemas + inferred types for commands (spawn, input, permission decision, session list/attach) and events (session event, list result, lifecycle) (DESIGN.md §8). |
-| `@cadre/adapter` | Three agent adapters behind one interface: Claude (Agent SDK), Codex (codex-sdk), Codex (app-server) — each normalizing into protocol events. |
-| `cadred` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. |
+| `@cadre/protocol` | **The schema source of truth.** Vendor-agnostic wire schema authored as Zod schemas + inferred types, for commands (spawn, input, permission decision, session list/attach) and events (session event, list result, lifecycle) (DESIGN.md §8). Emits a JSON Schema artifact from which the Go and Rust types are generated. Survives the Rust port. |
+| `@cadre/adapter` | Three agent adapters behind one interface: Claude (Agent SDK), Codex (codex-sdk), Codex (app-server) — each normalizing into protocol events. Ported to `cadre-adapter`. |
+| `cadred` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. Note the name: this package is `packages/daemon`, the **TypeScript** daemon. Being ported to `crates/cadred`. |
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, `RelayTransportClient` (E2E-encrypted relay mode with a WebRTC data path, Phase 4), and `MultiMachineTransport` (Phase 5 — pools one relay client per machine for cross-machine fan-out). |
-| `cadre` | The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. [Full surface below](#the-cli). |
+| `cadre` | The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. This is `packages/cli`, and it also builds the engine the desktop app bundles. [Full surface below](#the-cli). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker with cross-machine fan-out + capability-filtered spawn, over the same protocol/transport. |
 | `@cadre/api` | **Go, not TypeScript.** Two binaries and the whole server side: `cadre-api` (identity, accounts, tokens, devices, recovery, workspaces, projects, members, invites, auth keys, enrolment) and `cadre-relay` (the `/relay/v1` raw-WebSocket ingress, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, presence, and the archive control plane). Self-host stack in `deploy/`. |
 | `@cadre/web` | The browser sign-in surface the gateway serves: `/login`, `/register`, `/verify`, and the `cadre login` device-approval page at `/device`. Seven files of React; it imports nothing and talks to `cadre-api` over same-origin fetch. |
-| `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the daemon, transport, CLI, and GUI. |
+| `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the daemon, transport, CLI, and GUI. Survives the Rust port for the webview's sake. |
+
+### `crates/` — the Rust port
+
+A fifteen-crate Cargo workspace, deliberately not at the repo root (`packages/client/src-tauri`
+is a standalone crate outside it). Built and tested in CI — `cargo test --workspace --locked
+--no-fail-fast`, run from `crates/` — but **not yet packaged into anything a user installs**.
+`pnpm -r build` does not touch it.
+
+| Crate | Replaces |
+| --- | --- |
+| `cadred` | The composition root — `packages/cli`'s daemon half. The only crate with a `main.rs`. |
+| `cadre-daemon` | `packages/daemon`'s session core. |
+| `cadre-adapter`, `cadre-claude-sdk` | `packages/adapter`. |
+| `cadre-protocol` | Generated types + binding logic. Never reads the Zod source; consumes the emitted JSON Schema. |
+| `cadre-transport`, `cadre-relay-client`, `cadre-webrtc`, `cadre-forwarder` | `packages/transport`'s daemon half. |
+| `cadre-crypto` | `packages/crypto`'s daemon half. |
+| `cadre-shell`, `cadre-fs`, `cadre-vcs`, `cadre-archive`, `cadre-daemon-support` | The corresponding subsystems in `packages/daemon`. |
+
+There is no `cadre-cli` crate yet, so `packages/cli` remains the sole CLI implementation.
 
 ## Getting started
 
-**Node.js 22 or newer is a requirement, not just a build dependency.** No runtime is bundled: the
-desktop app runs its engine on the Node it finds on your machine (`CADRE_NODE`, then `PATH`, then
-the usual version-manager locations), and refuses with a named version and an override rather than
-starting on anything older. Set `CADRE_NODE` to an absolute path to a `node` executable to pin one.
+**Node.js 22 or newer is a requirement today, not just a build dependency.** No runtime is
+bundled: the desktop app runs its engine on the Node it finds on your machine (`CADRE_NODE`,
+then `PATH`, then the usual version-manager locations), and refuses with a named version and
+an override rather than starting on anything older. Set `CADRE_NODE` to an absolute path to a
+`node` executable to pin one.
+
+> Retiring this requirement is the point of the Rust port: a self-contained `cadred` binary
+> needs no Node on the user's machine. Until `crates/` is packaged, the requirement stands.
 
 Full walkthrough — prerequisites, relay enrolment, the desktop app, and what is known
 broken — is in **[docs/install.md](./docs/install.md)**. The short version:
