@@ -39,8 +39,8 @@ fn cli_missing(is_dev: bool) -> String {
         (
             "CADRE could not find the `cadre` binary this app runs. A checkout has to build it \
              first.",
-            "Run `cargo build -p cadre-cli --manifest-path crates/Cargo.toml`, or set CADRE_CONFIG_DIR \
-             aside and reinstall.",
+            "Run `cargo build -p cadre-cli --manifest-path crates/Cargo.toml`. The app looks in \
+             `crates/target/debug` and then `crates/target/release`.",
         )
     } else {
         (
