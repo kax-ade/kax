@@ -1,11 +1,12 @@
 {
-  "name": "@cadre/relay-web",
+  "name": "@cadre/web",
   "version": "0.0.0",
   "private": true,
+  "description": "The browser sign-in surface: /login, /register, /verify, and the `cadre login` device-approval page at /device. Static files served by the gateway; it imports nothing from either Go service and talks to them over same-origin fetch.",
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build --outDir ../dist/web --emptyOutDir"
+    "build": "vite build"
   },
   "devDependencies": {
     "@types/react": "^18",
