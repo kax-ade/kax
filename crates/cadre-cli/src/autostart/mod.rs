@@ -1010,11 +1010,50 @@ pub async fn autostart_state<H: AutostartHost>(
     }
 }
 
+/// Refuse a value that cannot survive the file it is about to be written into.
+///
+/// Every mechanism here embeds paths into a *text* format with structure of its own, and each has
+/// a character that ends a record early:
+///
+/// - A systemd unit is **line-based**. A newline inside `ExecStart=` ends the directive whatever
+///   the quoting says, and the next line is read as a new one — `ExecStart=`, `Environment=`,
+///   anything. `WorkingDirectory=` and `Environment=` take the path with no quoting at all, so
+///   there the newline is the whole exploit. A path is allowed to contain one on Linux, and
+///   `--state-dir` is caller-supplied, so this is reachable rather than theoretical.
+/// - The Task Scheduler XML and the launchd plist are XML 1.0, which cannot represent C0 control
+///   characters at all — a task carrying one is rejected by the parser, so the failure lands at
+///   *logon* rather than here, which is the worst place for it. XML also normalises a literal
+///   carriage return to a newline, so a `\r` in a path silently registers a different path.
+///
+/// Rejected rather than escaped, deliberately. systemd's C-style escapes would cover `ExecStart=`
+/// and not the bare directives; XML character references would cover the plist and not the unit.
+/// A path containing a control character is pathological, and a registration that silently runs
+/// something adjacent to what the user asked for is worse than one that refuses and says why.
+fn reject_untypable(field: &str, value: &str) -> Result<(), Failure> {
+    let Some(bad) = value.chars().find(|ch| ch.is_control() || matches!(ch, '\u{fffe}' | '\u{ffff}'))
+    else {
+        return Ok(());
+    };
+    Err(control_failure(
+        "autostart-unwritable-path",
+        format!(
+            "the {field} contains U+{:04X}, which cannot be written into a login auto-start entry",
+            bad as u32
+        ),
+        "Auto-start entries are XML or line-based unit files; a control character in a path ends the record early. Move the state directory somewhere without one.",
+    ))
+}
+
 pub async fn enable_autostart<H: AutostartHost>(
     host: &H,
     options: &AutostartOptions,
 ) -> Result<AutostartState, Failure> {
     let resolved = resolve(host, options);
+    // Before anything is written, and before the mechanism is dispatched on: the check is about
+    // what every artifact format shares, not about one of them.
+    reject_untypable("state directory", &resolved.state_dir)?;
+    reject_untypable("identifier", &resolved.identifier)?;
+    reject_untypable("executable path", &crate::exe::current_exe()?.to_string_lossy())?;
     match resolved.mechanism {
         Mechanism::Schtasks => enable_windows(host, &resolved, options).await,
         Mechanism::Launchd => enable_launch_agent(host, &resolved, options).await,

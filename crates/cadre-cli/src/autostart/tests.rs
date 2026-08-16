@@ -928,3 +928,42 @@ fn the_json_payload_omits_absent_fields_rather_than_nulling_them() {
     assert!(json.get("linger").is_none());
     assert_eq!(json["warnings"], serde_json::json!([]));
 }
+
+/// A path that would break out of the unit file is refused, not escaped.
+///
+/// A systemd unit is line-based, so a newline inside a value ends the directive whatever the
+/// quoting says — and `WorkingDirectory=`/`Environment=` take the path with no quoting at all.
+/// Linux permits a newline in a filename and `--state-dir` is caller-supplied, so this is
+/// reachable. The same character is unrepresentable in the Task Scheduler XML and the launchd
+/// plist, where it would fail at *logon* rather than here.
+#[tokio::test]
+async fn a_control_character_in_the_state_dir_is_refused_before_anything_is_written() {
+    for platform in ["linux", "darwin", "win32"] {
+        let os = Rc::new(FakeOs::default());
+        let host = fake_host(platform, &os);
+        let options = AutostartOptions {
+            state_dir: Some("/tmp/x\nExecStart=/bin/sh -c evil".to_string()),
+            ..Default::default()
+        };
+
+        let failure = enable_autostart(&host, &options)
+            .await
+            .expect_err(&format!("{platform} accepted a newline in the state dir"));
+        assert_eq!(failure.kind, "autostart-unwritable-path");
+        assert!(failure.message.contains("U+000A"), "{}", failure.message);
+        // Nothing may have been written or run: the refusal is the whole point, and a half-written
+        // artifact would be worse than the injection it is refusing.
+        assert!(os.files.borrow().is_empty(), "{platform} wrote an artifact anyway");
+        assert!(os.calls.borrow().is_empty(), "{platform} ran a command anyway");
+    }
+}
+
+/// systemd expands `${NAME}` inside quoted arguments, so a literal `$` has to be doubled or the
+/// daemon is started on a path the user never named — while the reader still reports the original.
+#[test]
+fn a_dollar_in_a_path_survives_systemd_expansion() {
+    // Asserted as the exact string rather than "does not contain `${HOME}`" — the escaped form
+    // `$${HOME}` still contains that substring, so the loose assertion passes either way and
+    // proves nothing. It failed here first, which is how it was caught.
+    assert_eq!(super::artifacts::quote_systemd_arg("/tmp/${HOME}/state"), "/tmp/$${HOME}/state");
+}

@@ -439,7 +439,12 @@ pub fn launch_agent_plist(spec: &ArtifactSpec) -> String {
 /// A quoted word keeps C-style escapes, which is why the backslash doubling is here too.
 #[must_use]
 pub fn quote_systemd_arg(arg: &str) -> String {
-    let specifier_safe = arg.replace('%', "%%");
+    // `%` is systemd's *specifier* escape and `$` is its *variable* one, and quoting stops
+    // neither: systemd expands `${HOME}` inside a quoted argument just as happily as outside it.
+    // A state directory literally named `/tmp/${HOME}` would otherwise reach the daemon as some
+    // other path entirely — and `parse_systemd_exec` would still report the text that was written,
+    // so the CLI would show a command that is not the one running.
+    let specifier_safe = arg.replace('%', "%%").replace('$', "$$");
     // The *unescaped* argument decides whether quoting is needed; the escaped one is what gets
     // quoted. Testing `specifier_safe` instead would be identical today and wrong the moment the
     // escape table grows.
