@@ -10,17 +10,24 @@ repo. Everything below is the human-facing subset.
 
 ## Getting set up
 
-Requires **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`).
+Requires **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`), plus **Go
+1.26** for `packages/api` — the two server binaries are Go, and `pnpm build`,
+`pnpm test` and `pnpm typecheck` all run into that package.
 
 ```sh
-pnpm install      # also generates the Prisma client the relay build needs
-pnpm build        # pnpm -r build
+pnpm install
+pnpm build        # pnpm -r build (go build ./... for packages/api)
 pnpm test         # pnpm -r --workspace-concurrency=1 test
-pnpm typecheck
+pnpm typecheck    # tsc --noEmit, and go vet ./... for packages/api
 ```
 
+The Go suites skip the database-backed cases when `DATABASE_URL` is unset, so
+`pnpm test` passes on a machine with no Postgres. Set it — to a **disposable**
+database, never a live one — to run them, and pass `-p 1`: parallel packages
+exhaust Windows' ephemeral ports and fail with a misleading `connectex` error.
+
 `pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
-starts all eight suites at once and each spawns a Vitest worker thread per
+starts every suite at once and each spawns a Vitest worker thread per
 core; on Node 26 that reliably crashes Node's own ESM/CJS module loader
 (`FATAL ERROR: v8::ToLocalChecked Empty MaybeLocal`, or an access violation)
 part-way through a run whose tests all passed. Serialising costs ~15s and
@@ -51,7 +58,8 @@ entries do not match their directory name:
 | `packages/adapter/` | `adapter` | Claude + Codex normalization (§4.2) |
 | `packages/transport/` | `transport` | Local WS, relay, WebRTC data path (§5) |
 | `packages/crypto/` | `crypto` | E2E primitives |
-| `packages/relay/` | `relay` | Signaling, registry, presence (§4.3) |
+| `packages/api/` | `api`, `relay` | **Go.** `cadre-api` (identity, accounts, org) and `cadre-relay` (signaling, registry, presence, archives) — §4.3. Use the scope of the binary you touched |
+| `packages/web/` | `web` | Browser sign-in pages: `/login`, `/register`, `/verify`, `/device` |
 | `packages/cli/` | `cli` | `cadre` CLI (§4.5) |
 | `packages/client/` | **`desktop`** | Tauri GUI (§4.4) |
 | — | `security` | Auth, keys, roles, audit (§10) |

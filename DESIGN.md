@@ -7,6 +7,16 @@ A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.
 > Status: Draft v1 · Date: 2026-06-04 · (naming & trademark notes in Appendix B)
 >
 > **Build status (2026-06-14):** Phases 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), 1b (the `@cadre/client` Tauri 2 + React desktop GUI), **2** (read-only mirror of human-started Claude **and** Codex sessions, plus take-over into a writable session), **0** (relay core, E2E forwarding, relay-wide presence), **3R** (machine sharing — multi-human over relay), **4** (P2P transport — WebRTC data channels with relay signaling + ephemeral TURN, socket.io floor retained), and **5** (multi-machine fan-out — capability advertisement, one client driving sessions across many machines, `cadre ps`/`attach`) are implemented and tested end-to-end. See §11.
+>
+> **Server side, 2026-08-16: the relay is Go.** The TypeScript `cadre-relay` — Fastify, socket.io,
+> Prisma — is deleted. Two Go binaries in `packages/api` replace it: `cadre-api` (identity,
+> accounts, tokens, devices, recovery, and the whole org model) and `cadre-relay` (the `/relay/v1`
+> raw-WebSocket ingress, the machine plane, presence, and the archive control plane), behind a
+> path-splitting Caddy. socket.io is gone from every client and from the wire; the reliability
+> floor named below is now that raw ingress. §4.3, §4.6 and §12 are updated; the phase records in
+> §11 are left as they were written, because they are a record of what was true then. The
+> migration spec is
+> [2026-08-16-delete-the-typescript-relay](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md).
 
 ## 1. Vision & Scope
 
@@ -154,13 +164,21 @@ Deliberately "dumb" (Happy philosophy — ~1.3k LOC reference exists). Responsib
 
 Stores only ciphertext metadata + routing info. Never session payloads.
 
-Stack: Node + Fastify + socket.io + Redis (pub/sub) + Postgres (registry) — mirrors Happy so we can lift code. Self-host via Docker now; same service multi-tenants later for SaaS.
+Stack (2026-08-16): **Go** (`net/http` + `coder/websocket`) + Redis (pub/sub, cross-node fan-out, and the org projection bus) + Postgres (registry, goose migrations). It was Node + Fastify + socket.io + Prisma until the Go migration, which mirrored Happy so code could be lifted; nothing is lifted from Happy any more and the wire is this repository's own (`docs/relay-ws-protocol.md`). Self-host via Docker now; same service multi-tenants later for SaaS.
 
 **Scope boundary:** the relay contains only what must sit on the connection path (auth issuance, registry, presence, signaling, forwarding). Product-level REST features live in sibling services instead — see §4.6.
 
 ### 4.6 Application API services (cadre-api) — future, boundary decided
 
-**Decision (2026-06-11):** product-level features served over REST — issue/task tracking (Multica-style task board), and later things like audit dashboards or billing — do **not** go into cadre-relay. They live in sibling services (working name `cadre-api`, a separate package, e.g. `packages/api`). Not built yet; the boundary is recorded now so the relay doesn't accrete application logic.
+**Decision (2026-06-11):** product-level features served over REST — issue/task tracking (Multica-style task board), and later things like audit dashboards or billing — do **not** go into cadre-relay. They live in sibling services (working name `cadre-api`, a separate package, e.g. `packages/api`).
+
+**Built, 2026-08-16, and not in the shape below.** `cadre-api` exists at `packages/api` and holds identity, accounts, tokens, devices, recovery and the org model — the boundary this section drew, in the direction it drew it, with the relay left holding only what sits on the connection path. Three of the four bullets that follow were overtaken by the Go migration and are kept because the reasoning that produced the boundary is still the reasoning that holds it:
+
+- **The stack is Go, not "TypeScript + Fastify".** The polyglot rewrite this section warned about happened deliberately and schema drift is fenced instead of avoided: `packages/api/migrations` owns the schema outright, and the drift check runs against a committed reference dump.
+- **Identity is not shared by extracting a package — `cadre-api` *is* the issuer.** It signs Ed25519 tokens and publishes the key set at `/.well-known/jwks.json`; `cadre-relay` verifies against that document and mints nothing. One issuer, many verifiers, as intended, by a different mechanism.
+- **The two do not mount in one process.** They are separate containers behind a Caddy that routes by path prefix (`deploy/caddy/Caddyfile`), which is what makes the ownership boundary observable rather than a convention.
+
+The original shape, as recorded on 2026-06-11:
 
 The rule of thumb: **the relay only contains what must sit on the connection path** (auth issuance, machine/session registry, presence, handshake brokering, ciphertext forwarding). Its Phase 4 trajectory is to *shrink* into a thin signaling plane; an issue tracker is the opposite kind of component — a product application with its own data model and growth curve. Split along domain boundaries, not infrastructure layers: user management + connection handling stay together in the relay (they share the auth/presence hot path), while a task board is a genuinely separate bounded context.
 
@@ -359,14 +377,18 @@ Phase **5 is done** — multi-machine fan-out, in three sub-phases (specs under 
 
 ## 12. Tech Stack Summary
 
-**Language posture (decided): TS-first.** Everything is TypeScript except where unavoidable. The §8 message schema ships as a shared @cadre/protocol package consumed by daemon, relay, and client. Rust appears in only two places: the Tauri client shell (minimal, mostly config) and an optional P2P sidecar (Phase 4). The relay may later "graduate" to Elixir/Phoenix only if presence-at-scale becomes a bottleneck — not now.
+**Language posture (revised 2026-08-16): TS on the client side, Go on the server side.** Everything a user runs is TypeScript — daemon, CLI, desktop — and the §8 message schema still ships as a shared @cadre/protocol package consumed by all of them. The two server binaries are Go. Rust appears in only two places: the Tauri client shell (minimal, mostly config) and an optional P2P sidecar (Phase 4).
+
+The original posture was TS-first everywhere, with a note that the relay might "graduate" to Elixir/Phoenix if presence-at-scale became a bottleneck. It did not graduate for that reason: the move was a rewrite for its own sake — one binary to deploy, no Prisma, no node_modules on the connection path — and presence was never the pressure.
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
 | Daemon (cadred) | TypeScript / Node | First-class Claude Agent SDK; matches clay/Happy |
 | Adapter | Claude Agent SDK + Codex app-server, normalized | clay's YOKE pattern; cleaner than CLI-wrapping |
 | Read-only mirror | Node — chokidar (tail JSONL) + node-pty (PTY) | Lives in the daemon |
-| Relay (cadre-relay) | Node + Fastify + socket.io + Redis + Postgres | Lift from Happy; self-host now, SaaS later |
+| API (cadre-api) | **Go** + Postgres (goose) + Redis | Identity, accounts, org model. Owns the schema and the signing key |
+| Relay (cadre-relay) | **Go** + `coder/websocket` + Postgres + Redis | Connection plane only. Was Node + Fastify + socket.io + Prisma until 2026-08-16 |
+| Browser sign-in pages | React + vite, served as static files | `/login`, `/register`, `/verify`, `/device`. Imports nothing; same-origin fetch |
 | Multi-human logic | TS (presence in relay, ordering in daemon, UI in client) | Daemon = single source of truth; no CRDT needed |
 | P2P | WebRTC (node-datachannel in-process on daemon; webview RTCPeerConnection on client) + STUN/TURN | Decided by P2P spike (2026-06-10): browser interop proven on both node-datachannel and webrtc-rs; node-datachannel wins on integration cost (in-process, no IPC). Rust `webrtc-rs` sidecar = validated fallback; mycelium dropped (no browser mesh join) |
 | Client | React + TypeScript in Tauri 2 (desktop v1 → web PWA + mobile later) | TS-first; lighter than Electron; mobile path; free WebRTC in webview |
@@ -374,7 +396,7 @@ Phase **5 is done** — multi-machine fan-out, in three sub-phases (specs under 
 | Approvals | In-app + optional HumanLayer ContactChannels | Sync + async human-in-the-loop |
 | Shared | @cadre/protocol (TS types for §8 schema) | One source of truth across daemon/relay/client |
 
-Prior-art stack note: the comparable products are overwhelmingly TS (Orca 97%, Happy 95%, clay, Multica frontend) — validating TS-first. Client frameworks diverge though: Orca→Electron, Happy→React Native/Expo, clay→PWA, VibeTunnel/Omnara→native Swift. CADRE's Tauri choice is a deliberate divergence (lighter + unified mobile). Go appears only in infra-flavored backends (Multica, ACP); Rust only in transport (mycelium).
+Prior-art stack note: the comparable products are overwhelmingly TS (Orca 97%, Happy 95%, clay, Multica frontend) — which validated TS-first for the client side, and did not survive contact with the server side. Client frameworks diverge though: Orca→Electron, Happy→React Native/Expo, clay→PWA, VibeTunnel/Omnara→native Swift. CADRE's Tauri choice is a deliberate divergence (lighter + unified mobile). Go appears only in infra-flavored backends (Multica, ACP) — which, in hindsight, is the category CADRE's server side turned out to be; Rust only in transport (mycelium).
 
 ## 13. Open Questions / Risks
 

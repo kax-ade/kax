@@ -22,9 +22,9 @@ Three tiers. The relay handles auth, discovery and signaling. Session data prefe
 ```
   Remote Engineers (CLI + desktop clients)
         │  auth · presence · discovery · signaling (ciphertext only)
-   ┌────▼─────┐
-   │ cadre-relay │  control plane — never sees session payloads
-   └────┬─────┘
+   ┌────▼──────────────────────┐
+   │ cadre-api  +  cadre-relay │  control plane — never sees session payloads
+   └────┬──────────────────────┘
         │  P2P data path (WebRTC or encrypted overlay, E2E)
    ┌────▼──────────────────────────┐
    │ cadred (per machine)            │  daemons
@@ -37,7 +37,8 @@ Three tiers. The relay handles auth, discovery and signaling. Session data prefe
 | --- | --- |
 | **cadred** | Per-machine daemon: registers the machine, spawns/supervises agent sessions, mirrors human-started ones, enforces permission prompts. |
 | **Adapter** | Speaks the Claude Agent SDK and Codex app-server protocols natively (no CLI wrapping), normalizing both into one vendor-agnostic event schema. |
-| **cadre-relay** | Deliberately "dumb" control plane: auth, registry, presence, handshake brokering, TURN coordination. Stores only ciphertext + routing metadata. |
+| **cadre-api** | Identity and the org model: accounts, tokens, devices, recovery, workspaces, projects, members, auth keys, machine enrolment. Go. |
+| **cadre-relay** | Deliberately "dumb" control plane: registry, presence, handshake brokering, TURN coordination, archive control. Stores only ciphertext + routing metadata. Go. |
 | **cadre** (CLI) | Thin first front-end and permanent control surface — daemon lifecycle, relay enrolment, spawn/attach/run, sharing. [Full surface below](#the-cli). |
 | **Desktop client** | React + TypeScript in Tauri 2: machine/session lists, live transcripts, send, approve. |
 | **@cadre/protocol** | Shared TypeScript types — one source of truth across daemon, relay, and client. |
@@ -46,12 +47,19 @@ See [DESIGN.md](./DESIGN.md) for the full architecture, prior-art analysis, tran
 
 ## Tech stack
 
-TypeScript-first throughout. Node for the daemon and relay; React + Tauri 2 for the desktop client; Rust only in the Tauri shell and an optional P2P sidecar. tweetnacl for E2E crypto. See [DESIGN.md §12](./DESIGN.md).
+TypeScript for everything a user runs: Node for the daemon and CLI, React + Tauri 2 for the desktop client, Rust only in the Tauri shell and an optional P2P sidecar. tweetnacl for E2E crypto.
+
+**Go for the two server binaries** (`packages/api`), on Postgres and Redis, with goose for migrations. See [DESIGN.md §12](./DESIGN.md).
 
 ## Packages
 
-A pnpm + TypeScript monorepo (`packages/*`). All eight are built and in use today (none is
-published to a registry — see [install](./docs/install.md)):
+A pnpm monorepo (`packages/*`). Eight TypeScript packages and one Go module, all built and in
+use today; none is published to a registry — see [install](./docs/install.md).
+
+The server side is Go. `packages/api` holds both service binaries and is the only Go module here;
+everything a client runs is TypeScript. A `cadre-relay` written in TypeScript existed until
+2026-08-16 and is gone -- the [migration spec](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md)
+is the record of what moved and what was lost with it.
 
 | Package | Purpose |
 | --- | --- |
@@ -61,8 +69,9 @@ published to a registry — see [install](./docs/install.md)):
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, `RelayTransportClient` (E2E-encrypted relay mode with a WebRTC data path, Phase 4), and `MultiMachineTransport` (Phase 5 — pools one relay client per machine for cross-machine fan-out). |
 | `cadre` | The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. [Full surface below](#the-cli). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker with cross-machine fan-out + capability-filtered spawn, over the same protocol/transport. |
-| `cadre-relay` | The relay (Phases 0a + 0b + 0c + 3R): keypair challenge/response auth, auth-key machine enrollment, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, and relay-authenticated presence (Redis-backed behind `REDIS_URL`) over Fastify + socket.io + Postgres; self-host stack in `deploy/`. |
-| `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the relay, daemon, transport, CLI, and GUI. |
+| `@cadre/api` | **Go, not TypeScript.** Two binaries and the whole server side: `cadre-api` (identity, accounts, tokens, devices, recovery, workspaces, projects, members, invites, auth keys, enrolment) and `cadre-relay` (the `/relay/v1` raw-WebSocket ingress, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, presence, and the archive control plane). Self-host stack in `deploy/`. |
+| `@cadre/web` | The browser sign-in surface the gateway serves: `/login`, `/register`, `/verify`, and the `cadre login` device-approval page at `/device`. Seven files of React; it imports nothing and talks to `cadre-api` over same-origin fetch. |
+| `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the daemon, transport, CLI, and GUI. |
 
 ## Getting started
 
@@ -79,9 +88,6 @@ pnpm install                                # Node 22+, pnpm 11.5.2
 pnpm -r build                               # every package: they consume each other's built dist
 pnpm -r --workspace-concurrency=1 test      # serialise it, see below
 ```
-
-If the build stops on `cadre-relay` with `'@prisma/client' has no exported member
-'PrismaClient'`, run `pnpm --filter cadre-relay prisma:generate` and build again.
 
 > Run `pnpm -r build` before anything else. Downstream packages — transport, cli, client —
 > import their siblings from `dist`, so a stale build makes the app behave like old code
