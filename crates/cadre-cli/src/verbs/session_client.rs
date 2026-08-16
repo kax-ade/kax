@@ -216,25 +216,38 @@ impl Session {
                     self.respond(&state, &request_id, PermissionDecisionDecision::Deny);
                 }
                 PermissionPolicy::Prompt => {
-                    (self.stderr)(&format!("{} — approve? [y/N]", format_event(session_event)));
+                    // Parked **before** the prompt is printed, and the order is the whole point.
+                    //
+                    // Node cannot get this wrong: its event callback runs to completion before the
+                    // input loop resumes, so "print" and "record" are one step whatever their
+                    // order. Here the reader is a concurrent task, and printing first opens a
+                    // window in which the user can already see `approve? [y/N]`, type `y`, and have
+                    // the input loop find nothing awaiting an answer -- sending it to the agent as
+                    // ordinary input while the permission stays parked forever.
                     self.state.lock().expect("session state").awaiting = Some(request_id);
+                    (self.stderr)(&format!("{} — approve? [y/N]", format_event(session_event)));
                 }
             }
             return;
         }
         if kind == EventKind::PermissionWithdrawn {
+            let request_id = or_empty(field(d, "requestId"));
+            // Cleared before it is announced, for the reason the prompt above is recorded before it
+            // is printed: between the two, a concurrently typed `y` would be answered against a
+            // request the daemon has already withdrawn.
+            {
+                let mut state = self.state.lock().expect("session state");
+                if state.awaiting.as_deref() == Some(request_id.as_str()) {
+                    state.awaiting = None;
+                }
+            }
             // Said out loud, because the alternative is a prompt that silently stops meaning
             // anything: a user who has been staring at `? Bash — approve? [y/N]` for ten minutes
             // needs to be told the question was taken away, not left to discover it by answering.
-            let request_id = or_empty(field(d, "requestId"));
             (self.stderr)(&format!(
                 "↩ {request_id} withdrawn: {}",
                 or_else(field(d, "reason"), "it can no longer be answered")
             ));
-            let mut state = self.state.lock().expect("session state");
-            if state.awaiting.as_deref() == Some(request_id.as_str()) {
-                state.awaiting = None;
-            }
             return;
         }
         if kind == EventKind::ApprovalResolved {
