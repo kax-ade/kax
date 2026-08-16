@@ -1,0 +1,212 @@
+/**
+ * Scenarios for the sign-in and workspace dialogs.
+ *
+ * `AddWorkspaceDialog` had no scenario at all, which is why this redesign started with no
+ * visual baseline to diff against. These cover the states that are hard to reach by hand and
+ * easy to get wrong: an empty first run, each probe failure, the proof of work mid-solve, and
+ * the two dead ends registration can legitimately produce.
+ *
+ * Kept in their own module rather than inlined into registry.tsx, which is already ~5000 lines.
+ */
+
+import type { ReactNode } from "react";
+import { SignInDialog } from "../components/SignInDialog.js";
+import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
+import { RelayAuthRequired } from "../components/RelayAuthRequired.js";
+import { CredentialsStep } from "../components/signin/CredentialsStep.js";
+import { RelayStep } from "../components/signin/RelayStep.js";
+import { ShowRecoveryCode, RecoverWithCode } from "../components/signin/RecoveryStep.js";
+import type { AltchaDeps } from "../altcha/useAltcha.js";
+import type { AltchaChallenge } from "../altcha/solve.js";
+import type { PersistedRelayAccount } from "../store/context.js";
+
+/** A `fetch` that answers the sign-in routes from a table of paths. */
+export function routedFetch(routes: Record<string, { status?: number; body?: unknown }>): typeof fetch {
+  return (async (input: RequestInfo | URL) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+    const answer = routes[url.pathname] ?? { status: 404, body: { error: "not found" } };
+    const status = answer.status ?? 200;
+    return {
+      ok: status >= 200 && status < 300,
+      status,
+      url: url.toString(),
+      json: async () => answer.body,
+      text: async () => JSON.stringify(answer.body ?? {}),
+    } as unknown as Response;
+  }) as unknown as typeof fetch;
+}
+
+const CADRE_VERSION = { product: "cadre", apiVersion: "0.1.0", minClientVersion: "0.1.0" };
+
+const CHALLENGE: AltchaChallenge = {
+  algorithm: "SHA-256",
+  challenge: "aa",
+  maxnumber: 1000,
+  // Far in the future so a screenshot is never a picture of an expired challenge.
+  salt: "deadbeefdeadbeefdeadbeef?expires=4102444800&",
+  signature: "bb",
+};
+
+/** Altcha deps frozen at a chosen state, so each screenshot is of one thing. */
+export function altchaAt(state: "solving" | "ready" | "disabled" | "stale"): AltchaDeps {
+  if (state === "disabled") {
+    return { fetchChallenge: async () => null, solve: async () => ({ ok: true, payload: "P", number: 1 }) };
+  }
+  if (state === "solving") {
+    return {
+      fetchChallenge: async () => CHALLENGE,
+      solve: (_challenge, onProgress) => {
+        onProgress(0.42);
+        // Never settles: holds the dialog mid-solve for the camera.
+        return new Promise(() => {});
+      },
+    };
+  }
+  if (state === "stale") {
+    return {
+      fetchChallenge: async () => ({ ...CHALLENGE, salt: "deadbeef?expires=1&" }),
+      solve: async () => ({ ok: true, payload: "PROOF", number: 7 }),
+    };
+  }
+  return {
+    fetchChallenge: async () => CHALLENGE,
+    solve: async () => ({ ok: true, payload: "PROOF", number: 7 }),
+  };
+}
+
+const ACCOUNT: PersistedRelayAccount = {
+  relayUrl: "https://relay.test",
+  userId: "u-scenario",
+  publicKey: "pub",
+  secretKey: "sec",
+  displayName: "Ada Lovelace",
+  deviceId: "d1",
+};
+
+export const signInScenarioNodes: Record<string, ReactNode> = {
+  "signin-relay-step": (
+    <RelayStep
+      fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })}
+      officialRelayUrl="https://relay.cadre.dev"
+      onResolved={() => {}}
+    />
+  ),
+  "signin-relay-step-self-hosted": (
+    <RelayStep fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })} officialRelayUrl="" onResolved={() => {}} />
+  ),
+
+  "signin-relay-not-cadre": (
+    <PreFailedRelayStep detail={{ "/version": { body: { hello: "world" } } }} url="https://example.com" />
+  ),
+  "signin-relay-unreachable": <PreFailedRelayStep detail={{}} url="https://nowhere.test" />,
+
+  "signin-credentials": (
+    <CredentialsStep relayUrl="https://relay.test" onAuthenticated={() => {}} fetchImpl={routedFetch({})} />
+  ),
+  "signin-register-solving": (
+    <CredentialsStep
+      relayUrl="https://relay.test"
+      initialMode="register"
+      altchaDeps={altchaAt("solving")}
+      onAuthenticated={() => {}}
+      fetchImpl={routedFetch({})}
+    />
+  ),
+  "signin-register-verified": (
+    <CredentialsStep
+      relayUrl="https://relay.test"
+      initialMode="register"
+      altchaDeps={altchaAt("ready")}
+      onAuthenticated={() => {}}
+      fetchImpl={routedFetch({})}
+    />
+  ),
+  "signin-register-no-proof": (
+    <CredentialsStep
+      relayUrl="https://relay.test"
+      initialMode="register"
+      altchaDeps={altchaAt("disabled")}
+      onAuthenticated={() => {}}
+      fetchImpl={routedFetch({})}
+    />
+  ),
+  "signin-register-stale-proof": (
+    <CredentialsStep
+      relayUrl="https://relay.test"
+      initialMode="register"
+      altchaDeps={altchaAt("stale")}
+      onAuthenticated={() => {}}
+      fetchImpl={routedFetch({})}
+    />
+  ),
+
+  "signin-recovery-code": <ShowRecoveryCode recoveryCode="ABCD-EFGH-JKLM-NPQR" onAcknowledged={() => {}} />,
+  "signin-recover-device": (
+    <RecoverWithCode
+      account={ACCOUNT}
+      token="tok"
+      onRecovered={() => {}}
+      onSkipped={() => {}}
+      fetchImpl={routedFetch({})}
+    />
+  ),
+
+  "relay-auth-required": <RelayAuthRequired relayUrl="https://relay.test" />,
+};
+
+/** Renders the relay step with its error already on screen, by driving it through one probe. */
+function PreFailedRelayStep({ detail, url }: { detail: Record<string, { status?: number; body?: unknown }>; url: string }) {
+  return (
+    <AutoSubmit>
+      <RelayStep fetchImpl={routedFetch(detail)} initialUrl={url} onResolved={() => {}} />
+    </AutoSubmit>
+  );
+}
+
+/** Clicks the one submit button after mount, so the screenshot is of the result. */
+function AutoSubmit({ children }: { children: ReactNode }) {
+  return (
+    <div
+      ref={(node) => {
+        if (!node) return;
+        setTimeout(() => node.querySelector<HTMLButtonElement>("button[type='submit']")?.click(), 0);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
+export { SignInDialog, WorkspaceDialog };
+/** Titles and blurbs for the sign-in scenarios, kept beside the registry that renders them. */
+export const signInScenarioTitles: Record<string, string> = {
+  "signin-relay-step": "Sign in 1 - which relay",
+  "signin-relay-step-self-hosted": "Sign in 1 - no official relay in this build",
+  "signin-relay-not-cadre": "Sign in 1 - not a CADRE relay",
+  "signin-relay-unreachable": "Sign in 1 - unreachable",
+  "signin-credentials": "Sign in 2 - email and password",
+  "signin-register-solving": "Register - proof of work running",
+  "signin-register-verified": "Register - proof of work done",
+  "signin-register-no-proof": "Register - relay asks for no proof",
+  "signin-register-stale-proof": "Register - proof expired",
+  "signin-recovery-code": "Recovery code (shown once)",
+  "signin-recover-device": "Recover this device",
+  "relay-auth-required": "Relay sign-in required (the editor gate)",
+};
+
+export const signInScenarioDescriptions: Record<string, string> = {
+  "signin-relay-step": "Official relay or a typed URL; the probe runs before any password is asked for.",
+  "signin-relay-step-self-hosted": "CADRE_OFFICIAL_RELAY_URL unset: the option is hidden, not shown pointing at nothing.",
+  "signin-relay-not-cadre": "Something answered and it was not a relay - a different sentence from 'unreachable'.",
+  "signin-relay-unreachable": "Nothing answered. The remedy is the address or the network, not the app.",
+  "signin-credentials": "Email and password, with the create-account tab alongside.",
+  "signin-register-solving": "The proof of work mid-search. There is nothing for a human to solve.",
+  "signin-register-verified": "Solved, and the button is live.",
+  "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
+  "signin-register-stale-proof": "The challenge expired while the form was being filled in; retry is offered.",
+  "signin-recovery-code": "The one-time code, before anything continues.",
+  "signin-recover-device": "An existing account on a new machine: the code, or continue without recovery.",
+  "relay-auth-required": "A persisted account whose credentials stopped working - the state that needs a way back.",
+};
+
+/** Two relays, one connected with workspaces and one not, for the workspace dialog. */

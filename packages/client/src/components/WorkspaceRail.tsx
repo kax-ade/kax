@@ -5,7 +5,7 @@ import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext } from "../store/context.js";
 import { AccountMenu } from "./AccountMenu.js";
-import { AddWorkspaceDialog } from "./AddWorkspaceDialog.js";
+import { WorkspaceDialog } from "./WorkspaceDialog.js";
 
 /**
  * Required, not optional: the settings button is rendered unconditionally, so a rail mounted
@@ -79,10 +79,9 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         permanently reachable was the first to leave.
 
         Ungated, and that is the whole relay entry point - there is no footer "Sign in" any
-        more. `AddWorkspaceDialog` opens straight onto the shared `LoginPanel` when there is
-        no account (it seeds `addingRelay` from `relayAccounts.length === 0`), so the same
-        button reads as "add a workspace" whether or not you have signed in yet, which is the
-        promise a `+` at the foot of a workspace list makes.
+        more. `WorkspaceDialog` opens with "Add a relay..." as the only available action when
+        there is no account, so the same button reads as "add a workspace" whether or not you
+        have signed in yet, which is the promise a `+` at the foot of a workspace list makes.
       */}
       <div className="flex w-full shrink-0 flex-col items-center pt-3">
         <button
@@ -98,7 +97,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           <Plus className="h-4 w-4" aria-hidden />
         </button>
       </div>
-      {addOpen ? <AddWorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
+      {addOpen ? <WorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
 
       {/* Pinned to the foot of the rail, separated from the workspaces above it: settings is a
           global app action, not a workspace or an account. It replaced a full-width labeled

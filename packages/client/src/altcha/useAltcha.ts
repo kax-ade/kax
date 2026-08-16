@@ -54,7 +54,12 @@ export function workerSolve(
     return solveChallenge(challenge, { onProgress, signal });
   }
   return new Promise<SolveResult>((resolve) => {
-    const worker = new Worker(new URL("../workers/altcha.worker.js", import.meta.url), { type: "module" });
+    // `.ts`, not `.js`, and this is the one import specifier in the codebase that must be.
+    // Vite resolves `new URL(..., import.meta.url)` worker entries against the *source* tree at
+    // build time, so the `.js` spelling every other import here uses fails the production build
+    // with "could not resolve entry module" -- and passes every unit test, because jsdom has no
+    // `Worker` and never reaches this line.
+    const worker = new Worker(new URL("../workers/altcha.worker.ts", import.meta.url), { type: "module" });
     const finish = (result: SolveResult) => {
       worker.terminate();
       resolve(result);

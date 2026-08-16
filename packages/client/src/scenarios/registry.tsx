@@ -31,7 +31,8 @@ import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";
-import { LoginPanel } from "../components/LoginPanel.js";
+import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
+import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
@@ -1885,85 +1886,6 @@ function workbenchScenario(
   );
 }
 
-function AutoLoginPanel({
-  fetchImpl,
-  revealRecoveryForm,
-  readyText,
-  openBrowser,
-  delayMs,
-}: {
-  fetchImpl: typeof fetch;
-  revealRecoveryForm?: boolean;
-  readyText: string;
-  /**
-   * How the panel's browser hop behaves. Defaults to a no-op that succeeds; the "browser refused"
-   * scenario passes one that rejects, which is the state a packaged app was permanently stuck in
-   * before #47 - with no URL on screen to fall back to.
-   */
-  openBrowser?: (url: string) => void | Promise<void>;
-  /** Supply a promise that never settles to hold the panel on the "waiting for approval" screen. */
-  delayMs?: (ms: number) => Promise<void>;
-}) {
-  const host = useRef<HTMLDivElement>(null);
-  const marker = useRef<HTMLDivElement>(null);
-  const [ready, setReady] = useState(false);
-
-  useLayoutEffect(() => {
-    let cancelled = false;
-    const alive = (): boolean => !cancelled;
-    host.current?.querySelector<HTMLButtonElement>("button[type='submit']")?.click();
-
-    async function waitForReadyUi(): Promise<void> {
-      // `readyText` is the scenario's own declaration of the screen it is a picture of, so this
-      // condition is reachable by construction: a scenario that named text its mock flow never
-      // produces is misconfigured, and the page should say so rather than shoot the wrong screen.
-      if (
-        !(await settleWhen(
-          marker,
-          () => unless(host.current?.textContent?.includes(readyText) === true, `the panel to show "${readyText}"`),
-          alive,
-        ))
-      ) {
-        return;
-      }
-      if (revealRecoveryForm) {
-        const button = [...(host.current?.querySelectorAll<HTMLButtonElement>("button") ?? [])]
-          .find((candidate) => candidate.textContent?.trim() === "Recover with code");
-        button?.click();
-        if (
-          !(await settleWhen(
-            marker,
-            () =>
-              unless(
-                host.current?.querySelector("#login-panel-recovery-code") != null,
-                "the recovery-code form to open",
-              ),
-            alive,
-          ))
-        ) {
-          return;
-        }
-      }
-      if (!cancelled) setReady(true);
-    }
-
-    void waitForReadyUi();
-    return () => { cancelled = true; };
-  }, [readyText, revealRecoveryForm]);
-
-  return (
-    <div ref={host} className="h-full">
-      {!ready ? <div ref={marker} data-scenario-loading className="sr-only" /> : null}
-      <LoginPanel
-        defaultRelayUrl="http://relay.test"
-        fetchImpl={fetchImpl}
-        openBrowser={openBrowser ?? (() => {})}
-        delayMs={delayMs ?? (() => Promise.resolve())}
-        pollLimit={1}
-      />
-    </div>
-  );
-}
 
 /**
  * Clicks a button in the rendered app by aria-label as soon as it mounts, and keeps the
@@ -4230,240 +4152,39 @@ export const SCENARIOS: Scenario[] = [
       return renderApp(store, controller);
     },
   },
-  {
-    id: "login-panel",
-    title: "Login Panel",
-    description: "Desktop browser device-flow login with a fake relay responder.",
+  // --- sign-in and workspaces ---------------------------------------------------------------
+  //
+  // `AddWorkspaceDialog` had no scenario, which is why the redesign that replaced it had no
+  // visual baseline to diff against. These cover the states that are awkward to reach by hand:
+  // an empty first run, each way a relay probe can fail, the proof of work mid-solve, and the
+  // two dead ends registration can legitimately produce. The nodes live in
+  // ./signin-scenarios.tsx so this file does not grow another 300 lines.
+  ...Object.entries(signInScenarioNodes).map(([id, node]) => ({
+    id,
+    title: signInScenarioTitles[id] ?? id,
+    description: signInScenarioDescriptions[id] ?? "",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      let pollCount = 0;
-      const mockFetch: typeof fetch = async (input, init) => {
-        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
-        const url = new URL(rawUrl);
-        if (url.pathname === "/auth/challenge") {
-          return jsonResponse({ challengeId: "challenge-scenario", nonce: "Y2hhbGxlbmdl" });
-        }
-        if (url.pathname === "/auth/verify") {
-          return jsonResponse({ token: "scenario-auth-token" });
-        }
-        if (url.pathname === "/auth/device/start") {
-          return jsonResponse({
-            deviceCode: "device-code-scenario",
-            userCode: "ABCDEFGH",
-            verificationUrl: "http://relay.test/device?user_code=ABCDEFGH",
-            interval: 1,
-            expiresAt: new Date(Date.now() + 600_000).toISOString(),
-          });
-        }
-        if (url.pathname === "/auth/device/poll") {
-          pollCount += 1;
-          return jsonResponse(
-            pollCount === 1
-              ? { status: "authorization_pending" }
-              : { status: "ok", token: "scenario-token", refreshToken: "scenario-refresh", userId: "scenario-user" },
-          );
-        }
-        if (url.pathname === "/auth/devices") {
-          const body = JSON.parse(init?.body as string) as { publicKey: string; kind: string; name: string };
-          return jsonResponse({
-            deviceId: "scenario-device",
-            publicKey: body.publicKey,
-            kind: body.kind,
-            name: body.name,
-            createdAt: new Date().toISOString(),
-            lastSeenAt: new Date().toISOString(),
-            revokedAt: null,
-          });
-        }
-        if (url.pathname === "/auth/recovery/status") {
-          return jsonResponse({ provisioned: false, recoveryPublicKey: null, devicesMissingWrap: [] });
-        }
-        if (url.pathname === "/auth/recovery/provision") {
-          return jsonResponse({ ok: true });
-        }
-        return jsonResponse({ error: "not found" }, 404);
-      };
-      return renderComponent(
-        store,
-        controller,
-        <LoginPanel
-          defaultRelayUrl="http://relay.test"
-          fetchImpl={mockFetch}
-          // Recorded rather than swallowed. A no-op here is what hid #47: the one gate that renders
-          // this component replaced the browser hop with nothing, so the expression that does not
-          // work in a packaged window was never executed by any test.
-          openBrowser={(url) => { (window.__cadreOpenExternal ??= []).push(url); }}
-          delayMs={() => Promise.resolve()}
-          pollLimit={3}
-        />,
-      );
+      return renderComponent(store, controller, <div className="mx-auto max-w-xl p-6">{node}</div>);
+    },
+  })),
+  {
+    id: "workspace-dialog-empty",
+    title: "Workspace Dialog - first run",
+    description: "Signed out: the left pane offers a relay and the right explains why it is waiting.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      return renderComponent(store, controller, <WorkspaceDialog onClose={() => {}} />);
     },
   },
   {
-    id: "login-browser-refused",
-    title: "Login: Browser Refused",
-    description:
-      "Waiting for approval when the browser hop failed - the verification URL, copyable, and why.",
+    id: "workspace-dialog",
+    title: "Workspace Dialog",
+    description: "Two relays with their workspaces, pins as row toggles, create/join on the right.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      const mockFetch: typeof fetch = async (input) => {
-        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
-        const url = new URL(rawUrl);
-        if (url.pathname === "/auth/device/start") {
-          return jsonResponse({
-            deviceCode: "device-code-refused",
-            userCode: "ABCDEFGH",
-            verificationUrl: "http://relay.test/device?user_code=ABCDEFGH",
-            interval: 1,
-            expiresAt: new Date(Date.now() + 600_000).toISOString(),
-          });
-        }
-        if (url.pathname === "/auth/device/poll") return jsonResponse({ status: "authorization_pending" });
-        return jsonResponse({ error: "not found" }, 404);
-      };
-      return renderComponent(
-        store,
-        controller,
-        <AutoLoginPanel
-          fetchImpl={mockFetch}
-          readyText="Or open this address yourself"
-          openBrowser={() => Promise.reject(new Error("no default browser is registered"))}
-          // Never settles, so the panel holds the screen a user would be looking at rather than
-          // racing on to a poll result.
-          delayMs={() => new Promise<void>(() => {})}
-        />,
-      );
-    },
-  },
-  {
-    id: "recovery",
-    title: "Recovery Provisioning",
-    description: "First login provisions account recovery and shows the one-time recovery code.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      const mockFetch: typeof fetch = async (input, init) => {
-        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
-        const url = new URL(rawUrl);
-        const method = init?.method?.toUpperCase() ?? "GET";
-        if (url.pathname === "/auth/challenge") {
-          return jsonResponse({ challengeId: "challenge-recovery", nonce: "Y2hhbGxlbmdl" });
-        }
-        if (url.pathname === "/auth/verify") {
-          return jsonResponse({ token: "scenario-auth-token" });
-        }
-        if (url.pathname === "/auth/device/start") {
-          return jsonResponse({
-            deviceCode: "device-code-recovery",
-            userCode: "RCVRYKEY",
-            verificationUrl: "http://relay.test/device?user_code=RCVRYKEY",
-            interval: 1,
-            expiresAt: new Date(Date.now() + 600_000).toISOString(),
-          });
-        }
-        if (url.pathname === "/auth/device/poll") {
-          return jsonResponse({ status: "ok", token: "scenario-token", refreshToken: "scenario-refresh", userId: "scenario-user" });
-        }
-        if (url.pathname === "/auth/devices" && method === "POST") {
-          const body = JSON.parse(init?.body as string) as { publicKey: string; kind: string; name: string };
-          return jsonResponse({
-            deviceId: "scenario-device",
-            publicKey: body.publicKey,
-            kind: body.kind,
-            name: body.name,
-            createdAt: new Date().toISOString(),
-            lastSeenAt: new Date().toISOString(),
-            revokedAt: null,
-          });
-        }
-        if (url.pathname === "/auth/recovery/status") {
-          return jsonResponse({ provisioned: false, recoveryPublicKey: null, devicesMissingWrap: [] });
-        }
-        if (url.pathname === "/auth/recovery/provision") {
-          return jsonResponse({ ok: true });
-        }
-        return jsonResponse({ error: "not found" }, 404);
-      };
-      return renderComponent(
-        store,
-        controller,
-        <AutoLoginPanel fetchImpl={mockFetch} readyText="Save this recovery code" />,
-      );
-    },
-  },
-  {
-    id: "recovery-code",
-    title: "Recovery Code",
-    description: "Login to a provisioned account with the recover-with-code affordance open.",
-    render() {
-      const { store, controller } = createScenarioContext({ themeMode: "light" });
-      let devicePublicKey = "";
-      const mockFetch: typeof fetch = async (input, init) => {
-        const rawUrl = typeof input === "string" || input instanceof URL ? input.toString() : input.url;
-        const url = new URL(rawUrl);
-        const method = init?.method?.toUpperCase() ?? "GET";
-        if (url.pathname === "/auth/challenge") {
-          return jsonResponse({ challengeId: "challenge-recovery-code", nonce: "Y2hhbGxlbmdl" });
-        }
-        if (url.pathname === "/auth/verify") {
-          return jsonResponse({ token: "scenario-auth-token" });
-        }
-        if (url.pathname === "/auth/device/start") {
-          return jsonResponse({
-            deviceCode: "device-code-recovery-code",
-            userCode: "CODEHELP",
-            verificationUrl: "http://relay.test/device?user_code=CODEHELP",
-            interval: 1,
-            expiresAt: new Date(Date.now() + 600_000).toISOString(),
-          });
-        }
-        if (url.pathname === "/auth/device/poll") {
-          return jsonResponse({ status: "ok", token: "scenario-token", refreshToken: "scenario-refresh", userId: "scenario-user" });
-        }
-        if (url.pathname === "/auth/devices" && method === "POST") {
-          const body = JSON.parse(init?.body as string) as { publicKey: string; kind: string; name: string };
-          devicePublicKey = body.publicKey;
-          return jsonResponse({
-            deviceId: "scenario-device",
-            publicKey: body.publicKey,
-            kind: body.kind,
-            name: body.name,
-            createdAt: new Date().toISOString(),
-            lastSeenAt: new Date().toISOString(),
-            revokedAt: null,
-          });
-        }
-        if (url.pathname === "/auth/recovery/status") {
-          return jsonResponse({ provisioned: true, recoveryPublicKey: "scenario-recovery-public-key", devicesMissingWrap: ["scenario-device"] });
-        }
-        if (url.pathname === "/auth/recovery/code-wrap") {
-          return jsonResponse({
-            recoveryPublicKey: "scenario-recovery-public-key",
-            recoveryCodeWrap: "{\"salt\":\"AAAAAAAAAAAAAAAAAAAAAA==\",\"nonce\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\",\"ciphertext\":\"AAAA\"}",
-          });
-        }
-        if (url.pathname === "/auth/devices" && method === "GET") {
-          return jsonResponse([
-            {
-              deviceId: "scenario-device",
-              publicKey: devicePublicKey,
-              kind: "desktop",
-              name: "desktop",
-              createdAt: new Date().toISOString(),
-              lastSeenAt: new Date().toISOString(),
-              revokedAt: null,
-            },
-          ]);
-        }
-        if (url.pathname === "/auth/recovery/wrap") {
-          return jsonResponse({ ok: true });
-        }
-        return jsonResponse({ error: "not found" }, 404);
-      };
-      return renderComponent(
-        store,
-        controller,
-        <AutoLoginPanel fetchImpl={mockFetch} readyText="Recover with code" revealRecoveryForm />,
-      );
+      seedWorkspaceDialog(store);
+      return renderComponent(store, controller, <WorkspaceDialog onClose={() => {}} />);
     },
   },
   {
@@ -4753,10 +4474,10 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "local-sign-in-modal",
-    title: "Local Add-Workspace Modal",
+    title: "Local Workspace Dialog",
     description:
       "The rail's single relay entry point - `+` with no account signed in, which opens the "
-      + "add-workspace dialog straight onto the shared login panel.",
+      + "workspace dialog with \"Add a relay...\" as the only thing to press.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -5044,3 +4765,25 @@ export const SCENARIOS: Scenario[] = [
 ];
 
 export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);
+
+/** Two relays, one with a pin and neither connected, for the workspace dialog. */
+function seedWorkspaceDialog(store: StoreApi<SessionState>): void {
+  const state = store.getState();
+  state.addRelayAccount({
+    relayUrl: "https://relay.test",
+    userId: "u-1",
+    publicKey: "pub-1",
+    secretKey: "sec-1",
+    displayName: "Ada Lovelace",
+    deviceId: "d1",
+  });
+  state.addRelayAccount({
+    relayUrl: "https://other.test",
+    userId: "u-2",
+    publicKey: "pub-2",
+    secretKey: "sec-2",
+    displayName: "Second relay",
+    deviceId: "d2",
+  });
+  state.pinWorkspace({ relayUrl: "https://relay.test", workspaceId: "ws-alpha" });
+}
