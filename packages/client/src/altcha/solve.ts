@@ -58,6 +58,14 @@ export interface SolveOptions {
  */
 const BATCH = 1000;
 
+/**
+ * The largest search this will attempt, ten times upstream's default.
+ *
+ * Not a security bound -- the proof is voluntary work -- but a liveness one: past roughly this
+ * many digests the dialog stops looking busy and starts looking broken.
+ */
+const MAX_SEARCH = 10_000_000;
+
 const encoder = new TextEncoder();
 
 async function sha256Hex(input: string): Promise<string> {
@@ -78,6 +86,17 @@ export async function solveChallenge(
   if (challenge.algorithm !== "SHA-256") return { ok: false, reason: "unsupported" };
   if (options.signal?.aborted) return { ok: false, reason: "aborted" };
 
+  /*
+   * The bound is the relay's, and the relay is not yet trusted with an unbounded loop.
+   *
+   * `maxnumber` arrives in a JSON body that is type-cast, not validated, so `Infinity`, `1e18`
+   * or a string all reach here. Any of them is a worker hashing until the window closes, which
+   * looks to the user like the app hanging rather than like a bad response. Upstream's default
+   * is 1e6; MAX_SEARCH leaves generous headroom above that and still terminates.
+   */
+  if (!Number.isFinite(challenge.maxnumber) || challenge.maxnumber > MAX_SEARCH) {
+    return { ok: false, reason: "unsupported" };
+  }
   const max = Math.max(0, Math.floor(challenge.maxnumber));
   for (let number = 0; number <= max; number += 1) {
     // The digest is over the final salt -- trailing delimiter included -- concatenated with the

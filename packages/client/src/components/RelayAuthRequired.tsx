@@ -50,7 +50,15 @@ export function RelayAuthRequired({ relayUrl }: { relayUrl?: string }) {
         </Button>
       </div>
       {open ? (
-        <SignInDialog initialRelayUrl={relayUrl} onClose={() => setOpen(false)} onSignedIn={signedIn} />
+        <SignInDialog
+          initialRelayUrl={relayUrl}
+          onClose={() => setOpen(false)}
+          onSignedIn={signedIn}
+          onPersist={(account) => {
+            addRelayAccount(account);
+            ensureContextForAccount(account);
+          }}
+        />
       ) : null}
     </section>
   );

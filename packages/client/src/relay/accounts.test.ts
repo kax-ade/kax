@@ -127,3 +127,34 @@ describe("fetchAltchaChallenge", () => {
     await expect(fetchAltchaChallenge(RELAY, fetch)).rejects.toThrow();
   });
 });
+
+// `fetch` follows 307 and 308 by re-sending the body, so a relay that passed the /version
+// probe could still bounce these two routes to another origin and be handed the password.
+// Vetting where /version landed says nothing about where /auth/login lands.
+describe("credentials never chase a redirect", () => {
+  function capturingFetch(): { fetch: typeof fetch; inits: RequestInit[] } {
+    const inits: RequestInit[] = [];
+    const impl = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      inits.push(init ?? {});
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ token: "t", refreshToken: "r", userId: "u", displayName: "D", emailVerificationRequired: false }),
+        text: async () => "{}",
+      } as unknown as Response;
+    }) as unknown as typeof fetch;
+    return { fetch: impl, inits };
+  }
+
+  it("refuses a redirect on login", async () => {
+    const { fetch, inits } = capturingFetch();
+    await login(RELAY, "a@example.com", "pw", fetch);
+    expect(inits[0].redirect).toBe("error");
+  });
+
+  it("refuses a redirect on register", async () => {
+    const { fetch, inits } = capturingFetch();
+    await register(RELAY, { email: "a@example.com", password: "pw12345678", displayName: "A" }, fetch);
+    expect(inits[0].redirect).toBe("error");
+  });
+});

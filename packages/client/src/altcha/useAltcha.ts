@@ -131,13 +131,24 @@ export function useAltcha(
       }
 
       setState({ status: "solving", progress: 0 });
-      const result = await depsRef.current.solve(
-        challenge,
-        (fraction) => {
-          if (live) setState({ status: "solving", progress: fraction });
-        },
-        controller.signal,
-      );
+      // Wrapped, because a rejection here has nowhere else to go: this runs in a detached
+      // async function, so an escaping error becomes an unhandled rejection and the state
+      // stays "solving" for good -- a register button disabled forever, with a progress bar
+      // that never moves. Worker construction failing and SubtleCrypto refusing are both real
+      // ways to reach it.
+      let result: SolveResult;
+      try {
+        result = await depsRef.current.solve(
+          challenge,
+          (fraction) => {
+            if (live) setState({ status: "solving", progress: fraction });
+          },
+          controller.signal,
+        );
+      } catch (err) {
+        if (live) setState({ status: "failed", detail: err instanceof Error ? err.message : String(err) });
+        return;
+      }
       if (!live || controller.signal.aborted) return;
 
       if (!result.ok) {

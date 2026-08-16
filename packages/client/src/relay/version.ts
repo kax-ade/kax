@@ -120,6 +120,12 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
   if ("error" in parsed) return { kind: "malformed", detail: parsed.error };
   const { url } = parsed;
 
+  // Cleartext to anything but loopback is refused outright, and `allowUpgrade` does not
+  // soften that -- it only decides whether a typed `http://` may be *tried* and followed to
+  // `https://`. The distinction was wrong here until review caught it: gating the refusal on
+  // `!allowUpgrade` meant the production default accepted an origin that answered `/version`
+  // over http without redirecting, and the password went out in cleartext to a host this
+  // function had just called ok. The final-origin check below is what actually enforces it.
   if (url.protocol === "http:" && !isLoopback(url.hostname) && !allowUpgrade) {
     return { kind: "insecure" };
   }
@@ -152,6 +158,15 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
   const upgraded = origin.replace(/^http:/, "https:");
   if (landed !== origin && !(allowUpgrade && landed === upgraded)) {
     return { kind: "not-cadre" };
+  }
+
+  // Whatever route it took, the origin this function is about to bless has to be one a
+  // password can be sent to. A remote host that answers `/version` over http without ever
+  // redirecting reaches here with `landed === origin`, so the check above passes it -- this is
+  // the one that stops it.
+  const landedUrl = new URL(landed);
+  if (landedUrl.protocol !== "https:" && !isLoopback(landedUrl.hostname)) {
+    return { kind: "insecure" };
   }
 
   let body: VersionBody;

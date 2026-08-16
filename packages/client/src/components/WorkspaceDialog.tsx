@@ -50,7 +50,19 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
   }
 
   if (signingIn) {
-    return <SignInDialog onClose={() => setSigningIn(false)} onSignedIn={signedIn} />;
+    return (
+      <SignInDialog
+        onClose={() => setSigningIn(false)}
+        onSignedIn={signedIn}
+        // Written down as soon as it exists, before the recovery code is acknowledged. See
+        // SignInDialog for why that ordering is the difference between a saved account and a
+        // locked-out one.
+        onPersist={(account) => {
+          addRelayAccount(account);
+          ensureContextForAccount(account);
+        }}
+      />
+    );
   }
 
   return (
@@ -209,10 +221,25 @@ function CreateJoinTabs({
     );
   }
 
+  // Narrowed once, past the guard above, so the closures below cannot lose it.
+  const target = account;
+
   async function run(work: () => Promise<void>): Promise<void> {
     setBusy(true);
     setProblem("");
     try {
+      /*
+       * Switch first, and **await** it.
+       *
+       * `controller.createWorkspace` and `joinWorkspace` act on the *active* context, not on
+       * anything this dialog passes them. Selecting a relay in the left pane fires a switch and
+       * does not wait for it, and the initial selection does not fire one at all -- so pressing
+       * Create immediately after opening could create the workspace on whichever relay (or the
+       * local daemon) happened to be active, and then pin it under the relay on screen. The
+       * store makes a repeat switch cheap, so doing it unconditionally here is simpler than
+       * tracking whether the earlier one landed.
+       */
+      await controller.switchContext({ contextId: target.relayUrl });
       await work();
       onDone();
     } catch (err) {
@@ -240,7 +267,7 @@ function CreateJoinTabs({
             event.preventDefault();
             void run(async () => {
               const workspace = await controller.createWorkspace(name.trim());
-              pinWorkspace({ relayUrl: account.relayUrl, workspaceId: workspace.workspaceId });
+              pinWorkspace({ relayUrl: target.relayUrl, workspaceId: workspace.workspaceId });
             });
           }}
         >

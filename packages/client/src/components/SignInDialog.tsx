@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
+import { useSessionState } from "../react/context.js";
 import { enrolDevice, type EnrolmentDeps } from "../relay/enrolment.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { PersistedRelayAccount } from "../store/context.js";
@@ -30,6 +31,7 @@ type Step =
 export function SignInDialog({
   onClose,
   onSignedIn,
+  onPersist,
   fetchImpl,
   altchaDeps,
   enrolmentDeps,
@@ -37,6 +39,14 @@ export function SignInDialog({
 }: {
   onClose: () => void;
   onSignedIn: (account: PersistedRelayAccount) => void;
+  /**
+   * Save an account that is not finished being set up yet.
+   *
+   * Distinct from `onSignedIn`, which also selects the relay and closes the dialog. This one
+   * only writes it down, so that key material minted on the server is never live there and
+   * absent here. Defaults to `onSignedIn` for callers that do not care.
+   */
+  onPersist?: (account: PersistedRelayAccount) => void;
   fetchImpl?: typeof fetch;
   altchaDeps?: AltchaDeps;
   enrolmentDeps?: EnrolmentDeps;
@@ -44,6 +54,8 @@ export function SignInDialog({
   initialRelayUrl?: string;
 }) {
   const [step, setStep] = useState<Step>({ kind: "relay" });
+  const persist = onPersist ?? onSignedIn;
+  const knownAccounts = useSessionState((s) => s.relayAccounts);
 
   async function enrol(relayUrl: string, credentials: Credentials): Promise<void> {
     setStep({ kind: "enrolling" });
@@ -51,6 +63,19 @@ export function SignInDialog({
       // A fresh keypair per enrolment. The relay identifies the *device* by this key, and the
       // secret half never leaves this machine.
       const keys = generateSigningKeyPair();
+      /*
+       * Key material this machine already holds for the same account on the same relay.
+       *
+       * Without it `enrolDevice` always takes the "this device holds nothing" branch, so
+       * re-authenticating a relay whose token merely expired would demand the recovery code
+       * from someone who has never lost anything -- and "Continue without recovery" would then
+       * write an account with the USK dropped, turning an ordinary re-login into the loss it
+       * was trying to avoid. Matched on relay *and* user, because signing in as somebody else
+       * on the same relay must not inherit their keys.
+       */
+      const existing = knownAccounts.find(
+        (account) => account.relayUrl === relayUrl && account.userId === credentials.userId,
+      );
       const result = await enrolDevice(
         {
           relayUrl,
@@ -59,12 +84,31 @@ export function SignInDialog({
           displayName: credentials.displayName,
           refreshToken: credentials.refreshToken,
           keys: { publicKey: keys.publicKey, secretKey: keys.secretKey },
+          existing: existing
+            ? { usk: existing.usk, recoverySecretKey: existing.recoverySecretKey }
+            : undefined,
         },
         enrolmentDeps,
         fetchImpl,
       );
 
       if (result.kind === "show-recovery-code") {
+        /*
+         * Persist **before** showing the code, not after acknowledgement.
+         *
+         * By the time this branch runs the relay has already committed the provisioning, so
+         * the account exists on the server with recovery enabled. If the user closes the
+         * dialog on the code screen and nothing was saved locally, this device has lost its
+         * key material and the next sign-in finds recovery provisioned and asks for the code
+         * that was never written down -- a lockout produced by dismissing a dialog.
+         *
+         * `LoginPanel` did this (it called `addRelayAccount(accountWithRecovery)` before
+         * setting the code), and the first version of this file dropped it in the move. That
+         * is precisely the class of loss relay/enrolment.ts exists to make hard, and it went
+         * through anyway because the dropped step was in the *component* half rather than the
+         * extracted one. Found by review, not by a test; the test is below it now.
+         */
+        persist(result.account);
         setStep({ kind: "show-code", account: result.account, recoveryCode: result.recoveryCode });
         return;
       }

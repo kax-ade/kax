@@ -82,3 +82,22 @@ describe("solveChallenge", () => {
     expect(result).toEqual({ ok: false, reason: "aborted" });
   });
 });
+
+describe("what solveChallenge refuses to attempt", () => {
+  it("refuses an infinite search rather than hashing until the window closes", async () => {
+    // `maxnumber` arrives in a type-cast JSON body, so a broken or hostile relay can send this.
+    const result = await solveChallenge({ ...GO_VECTOR, maxnumber: Number.POSITIVE_INFINITY });
+    expect(result).toEqual({ ok: false, reason: "unsupported" });
+  });
+
+  it("refuses a search far past any real challenge", async () => {
+    const result = await solveChallenge({ ...GO_VECTOR, maxnumber: 1e18 });
+    expect(result).toEqual({ ok: false, reason: "unsupported" });
+  });
+
+  it("still accepts upstream's default bound", async () => {
+    // The guard must not refuse the number a real relay actually sends.
+    const result = await solveChallenge({ ...GO_VECTOR, maxnumber: 1_000_000 });
+    expect(result.ok).toBe(true);
+  });
+});

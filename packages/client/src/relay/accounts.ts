@@ -64,6 +64,8 @@ export async function login(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ email, password }),
+    // See the note on `register`. A redirect here re-sends the password to wherever it points.
+    redirect: "error",
   });
   if (!res.ok) {
     // Two statuses get their own sentence because the remedies differ and the relay's own
@@ -99,6 +101,16 @@ export async function register(
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
+    /*
+     * A redirect is refused rather than followed, and this is the other half of the origin
+     * check in version.ts.
+     *
+     * `fetch` follows 307 and 308 by **re-sending the body**, so a relay that passes the
+     * probe can still bounce `/auth/register` or `/auth/login` to another origin and be handed
+     * the password. Vetting where `/version` landed does not constrain where these two land.
+     * A real relay never redirects these routes, so refusing costs nothing.
+     */
+    redirect: "error",
   });
   if (!res.ok) {
     if (res.status === 409) {

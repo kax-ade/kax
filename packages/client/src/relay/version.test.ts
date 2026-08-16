@@ -116,6 +116,22 @@ describe("probeRelay", () => {
       expect(result).toMatchObject({ kind: "ok", url: "https://relay.example.com" });
     });
 
+    // The version of this test that only passed `allowUpgrade: false` is what let a real
+    // defect through: the production default is `true`, and under it a remote http origin that
+    // answered /version directly was blessed and then handed the password in cleartext. This
+    // one exercises the default.
+    it("refuses a remote http relay under the production default", async () => {
+      const { fetch } = stubFetch(() => ({ body: cadreBody }));
+      const result = await probeRelay("http://relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
+      expect(result.kind).toBe("insecure");
+    });
+
+    it("refuses a relay that redirects http to more http", async () => {
+      const { fetch } = stubFetch(() => ({ body: cadreBody, finalUrl: "http://elsewhere.example.com/version" }));
+      const result = await probeRelay("http://relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
+      expect(result.kind).not.toBe("ok");
+    });
+
     it("refuses cleartext to a remote host", async () => {
       const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
       const result = await probeRelay("http://relay.example.com", {
