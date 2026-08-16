@@ -68,7 +68,7 @@ fn relay_path(relay_url: &str, path: &str) -> String {
 /// `!`, `'`, `(`, `)` and `*` alone. A percent-encoder that escaped those would still produce a
 /// URL the relay resolves the same way, but it would produce a *different string*, and the
 /// relay's route matching is on the raw segment.
-fn encode_uri_component(value: &str) -> String {
+pub(crate) fn encode_uri_component(value: &str) -> String {
     const UNRESERVED: &[u8] = b"-_.!~*'()";
     let mut out = String::with_capacity(value.len());
     for byte in value.as_bytes() {
