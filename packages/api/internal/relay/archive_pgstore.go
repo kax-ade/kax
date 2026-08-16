@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math/rand/v2"
 	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/cuid"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
@@ -191,24 +194,53 @@ func (s *PostgresArchiveStore) UpdateSessionArchiveStatus(ctx context.Context, a
 // # SERIALIZABLE here is defence in depth, and the measurement says so
 //
 // The isolation matches the TypeScript, and the honest account of what it buys is smaller than it
-// looks. `TestARetriedRotationDoesNotBurnAnEpoch` races eight retries of one operation id, and
-// **that test stays green with the isolation dropped to the default**: under READ COMMITTED
-// Postgres re-evaluates an UPDATE's WHERE against the row version a concurrent write left behind,
-// so the losers re-check `lastRotationId`, see their own operation id, and update nothing. The
-// conditional predicate is what makes the rotation idempotent; the isolation is not.
+// looks. `TestARetriedRotationDoesNotBurnAnEpoch` races eight retries of one operation id and
+// `TestConcurrentRotationsAreRetriedRatherThanRefused` races eight distinct ones, and **both stay
+// green with the isolation dropped to the default** (re-measured after both were gated): under
+// READ COMMITTED Postgres re-evaluates an UPDATE's WHERE against the row version a concurrent
+// write left behind, so the losers re-check `lastRotationId`, see their own operation id, and
+// update nothing -- and a racer that *does* update holds the row lock across its own read-back.
+// The conditional predicate is what makes the rotation idempotent; the isolation is not.
 //
 // It is kept for the part the measurement does not cover: the UPDATE and the read-back below are
 // two statements, and only the transaction makes the epoch a caller is told about the epoch its own
 // UPDATE decided against. Under READ COMMITTED a *different* operation committing in between would
-// be reported as this one's result.
+// be reported as this one's result -- and being told a *later* epoch is not a cosmetic error. The
+// caller wraps its session key at the epoch it is handed, and UpsertArchiveKeyWrap replaces the
+// wrap at `(archive, epoch, recipient)`: a rotation told someone else's epoch would overwrite that
+// rotation's wrap with a key that seals none of the chunks stamped with it.
+//
+// # And SERIALIZABLE is only ever safe with a retry, which is what the loop is
+//
+// Postgres does not queue conflicting serializable transactions, it aborts one of them with
+// SQLSTATE 40001. Two rotations of one archive that overlap therefore leave one caller holding
+// `could not serialize access due to concurrent update` -- which `rotateKey` answers 500 to, so
+// the idempotency this method exists for breaks in exactly the concurrent-retry case it is for.
+// See retryArchiveRotation for the bound and the backoff.
+//
+// The retry re-runs the *whole* transaction, which is the part that has to be got right: a fresh
+// snapshot, the guard re-evaluated against the winner's committed row, and the epoch read back
+// inside the attempt that committed it. Nothing is carried across attempts -- re-applying an
+// increment computed before the conflict is the bug this looks like a fix for.
+//
+// # What the retry does not fix, because it cannot
+//
+// `lastRotationId` is one column, so it remembers the **most recent** operation and not every
+// operation. A retry of `A` that is separated from `A`'s first attempt by a *different* rotation
+// `B` therefore finds `B` in the column, decides it has not been applied, and burns a second epoch.
+// That is a property of the schema rather than of the loop: the *same* sequence reaches the *same*
+// state on a caller-side retry, so it is neither introduced nor closed here, and closing it needs
+// a durable `(archive, operationId) -> epoch` map with a uniqueness constraint rather than one
+// column. What the loop changes is the size of the window -- the backoff holds a retry for tens of
+// milliseconds where a caller-side retry held it for a round trip, so it is narrower than what was
+// there before.
 func (s *PostgresArchiveStore) IncrementArchiveKeyID(ctx context.Context, archiveID string, operationID *string) (int, error) {
-	now := time.Now().UTC()
 	if operationID == nil {
 		var newKeyID int
 		err := s.writer.queryRow(ctx,
 			`UPDATE public."SessionArchive"
 			    SET "currentKeyId" = "currentKeyId" + 1, "updatedAt" = $2
-			  WHERE "id" = $1 RETURNING "currentKeyId"`, archiveID, now).Scan(&newKeyID)
+			  WHERE "id" = $1 RETURNING "currentKeyId"`, archiveID, time.Now().UTC()).Scan(&newKeyID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return 0, fmt.Errorf("%w: archive %q", ErrNotFound, archiveID)
 		}
@@ -217,7 +249,20 @@ func (s *PostgresArchiveStore) IncrementArchiveKeyID(ctx context.Context, archiv
 		}
 		return newKeyID, nil
 	}
+	return retryArchiveRotation(ctx, archiveID, func() (int, error) {
+		return s.rotateArchiveKeyOnce(ctx, archiveID, *operationID)
+	})
+}
 
+// rotateArchiveKeyOnce is one attempt at the conditional rotation: one transaction, opened and
+// either committed or rolled back before it returns.
+//
+// Split out so the retry has something to re-run that holds no state of its own. `now` is minted
+// here rather than passed in for the same reason -- a second attempt's `updatedAt` is the time
+// that attempt issued its write, not the time the first attempt started. (Issued, not landed: the
+// statement may then wait on the row lock. Close enough for a timestamp nothing branches on, and
+// `now()` in the statement would be the transaction's start time rather than the write's anyway.)
+func (s *PostgresArchiveStore) rotateArchiveKeyOnce(ctx context.Context, archiveID, operationID string) (int, error) {
 	tx, err := s.writer.begin(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable})
 	if err != nil {
 		return 0, fmt.Errorf("relay: rotating the key of archive %q: %w", archiveID, err)
@@ -228,7 +273,7 @@ func (s *PostgresArchiveStore) IncrementArchiveKeyID(ctx context.Context, archiv
 		`UPDATE public."SessionArchive"
 		    SET "currentKeyId" = "currentKeyId" + 1, "lastRotationId" = $2, "updatedAt" = $3
 		  WHERE "id" = $1 AND ("lastRotationId" IS NULL OR "lastRotationId" <> $2)`,
-		archiveID, *operationID, now); err != nil {
+		archiveID, operationID, time.Now().UTC()); err != nil {
 		return 0, fmt.Errorf("relay: rotating the key of archive %q: %w", archiveID, err)
 	}
 	var newKeyID int
@@ -244,6 +289,106 @@ func (s *PostgresArchiveStore) IncrementArchiveKeyID(ctx context.Context, archiv
 		return 0, fmt.Errorf("relay: rotating the key of archive %q: %w", archiveID, err)
 	}
 	return newKeyID, nil
+}
+
+// How the rotation retry is bounded, and why these numbers.
+const (
+	// archiveRotationAttempts is the ceiling on attempts, not a target: the ordinary rotation makes
+	// one and the loop never runs.
+	//
+	// The floor it has to clear is the **contention depth**, because a serialization failure here is
+	// a lock queue wearing an error's clothing. N rotations of one archive that overlap resolve one
+	// per round -- the holder commits, every waiter aborts with 40001, one of the survivors takes
+	// the row next -- so the unluckiest caller needs about N attempts.
+	//
+	// Measured rather than assumed, on PostgreSQL 17 with archive_pgstore_test.go's eight-way race
+	// run fifteen times (1200 rotations): the attempt counts were 2 (90), 3 (65), 4 (82), 5 (98),
+	// 6 (48), 7 (7), 8 (2), and nothing above 8. So the ceiling is twice the worst depth an eight-
+	// way race produced, and a production depth -- a revoking device, a daemon retrying a lost
+	// response, a second uplink -- is an order of magnitude below that.
+	//
+	// It is a ceiling rather than "loop until it works" because the failure it must not become is
+	// an unbounded one: a caller that never returns holds an HTTP handler, a connection, and a
+	// daemon waiting on a rotation it will never be told the result of.
+	archiveRotationAttempts = 16
+	// archiveRotationBackoff is the first pause, and archiveRotationBackoffCap the largest.
+	//
+	// Small on purpose. The waiting that matters is done *inside* Postgres -- a retried attempt
+	// blocks on the row lock rather than spinning -- so the pause is not there to relieve load, it
+	// is there to keep sixteen attempts from being sixteen collisions in the same microsecond. Full
+	// jitter over the window (rather than the window itself) is what actually breaks up the herd
+	// that a synchronised abort produces; a fixed pause would wake every loser together again.
+	//
+	// Worst case is a bounded ~0.2s of sleeping, against a rotation that already costs a round trip.
+	archiveRotationBackoff    = time.Millisecond
+	archiveRotationBackoffCap = 20 * time.Millisecond
+)
+
+// retryArchiveRotation runs `attempt` until it settles, it fails for a reason that is not a
+// serialization conflict, the context ends, or the attempt ceiling is reached.
+//
+// Only SQLSTATE 40001 is retried. 40P01 (deadlock detected) is not, deliberately: this transaction
+// touches one row of one table, so a deadlock would mean the statements had changed shape and the
+// right response to that is a visible failure rather than a loop that hides it.
+//
+// The give-up error does not re-name the archive, because the error it wraps already does; the
+// context error does, because `context.Canceled` names nothing.
+func retryArchiveRotation(ctx context.Context, archiveID string, attempt func() (int, error)) (int, error) {
+	var lastErr error
+	for attempts := 1; attempts <= archiveRotationAttempts; attempts++ {
+		newKeyID, err := attempt()
+		if err == nil {
+			return newKeyID, nil
+		}
+		if !isSerializationFailure(err) {
+			return 0, err
+		}
+		lastErr = err
+		if attempts == archiveRotationAttempts {
+			break
+		}
+		if err := pauseBeforeRotationRetry(ctx, attempts); err != nil {
+			return 0, fmt.Errorf("relay: rotating the key of archive %q: %w", archiveID, err)
+		}
+	}
+	return 0, fmt.Errorf("gave up after %d serialization failures: %w", archiveRotationAttempts, lastErr)
+}
+
+// pauseBeforeRotationRetry sleeps a jittered, exponentially growing, capped interval, and gives up
+// the moment the caller's context ends -- a client that has hung up must not keep a connection
+// asleep on its behalf.
+//
+// The `ctx.Err()` check is not redundant with the select below it: when a timer and a done channel
+// are both ready, `select` picks between them at random, so without it a cancelled caller could
+// still be sent into one more attempt.
+func pauseBeforeRotationRetry(ctx context.Context, attempts int) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	window := archiveRotationBackoffCap
+	if shift := attempts - 1; shift < 32 {
+		if grown := archiveRotationBackoff << shift; grown > 0 && grown < window {
+			window = grown
+		}
+	}
+	timer := time.NewTimer(time.Duration(rand.Int64N(int64(window)) + 1))
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-timer.C:
+		return nil
+	}
+}
+
+// isSerializationFailure reports whether an error is SQLSTATE 40001, which is how Postgres refuses
+// the loser of a conflict between serializable transactions.
+//
+// The SQLSTATE alone, with no constraint name to narrow it by (which is what isUniqueViolation in
+// internal/accounts has): 40001 has exactly one meaning and it is always the caller's to retry.
+func isSerializationFailure(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "40001"
 }
 
 // chunkColumns is the row shape every ArchiveChunk read scans.
@@ -265,6 +410,15 @@ const chunkColumns = `"archiveId", "index", "keyId", "objectKey", "nonce", "size
 // rotation committing between them is refused with SQLSTATE 40001 and surfaces as an error, which
 // the route answers 500 to and the daemon retries -- rather than a chunk that looks written and is
 // not readable.
+//
+// # No retry here, unlike IncrementArchiveKeyID
+//
+// The difference is who the caller is. A rotation's caller is a route with nothing above it that
+// retries, so the store has to. A chunk registration's caller is the daemon's uploader, which
+// already retries every failure this route can produce and must re-check the epoch before it does
+// -- a serialization failure means the epoch may have moved, and re-running the transaction in
+// here would answer the daemon's *stale* `expectedKeyId` a round trip later rather than sending it
+// back to re-seal. See ErrArchiveKeyEpochChanged.
 //
 // With no `expectedKeyId` there is nothing to compare and the slot claim runs on its own, which is
 // what `store-prisma.ts` does: a caller that did not say which epoch it sealed under has not given
