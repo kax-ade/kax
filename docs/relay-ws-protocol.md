@@ -225,8 +225,8 @@ Nothing on this seam is a binary WebSocket message, and one sent to the relay is
 Bulk payloads do cross the relay, but as base64 inside `RelayFrame.ciphertext`: the client seals
 them before sending and the relay only ever sees text. The `CDR1` binary framing in
 `@cadre/transport`'s `binary-frame.ts` belongs to the *local* daemon↔client WebSocket, where the
-bytes are genuinely bytes, and stops there. A Go implementation of this protocol needs no CDR1
-decoder.
+bytes are genuinely bytes, and stops there. A Go or Rust implementation of this protocol needs no
+CDR1 decoder — `crates/cadre-relay-client` has none.
 
 ## 8. Rooms, and what a second relay node does not do yet
 
@@ -282,9 +282,10 @@ client and the machines it talks to onto one node, or run one node.
 | The ingress | `packages/api/internal/relay/server.go` |
 | The role lattice every verdict comes from | `packages/api/internal/relay/role.go` |
 | Cross-node fan-out | `packages/api/internal/relay/cluster.go`, `redisbus.go` |
-| Payload schemas | `packages/protocol/src/relay.ts` (`RelayFrame`, `RoomRequest`, `SignalMessage`, `UplinkMessage`, `RegistryEvent`) |
+| Payload schemas | `packages/protocol/src/relay.ts` (`RelayFrame`, `RoomRequest`, `SignalMessage`, `UplinkMessage`, `RegistryEvent`) — authored in Zod; the Go and Rust types are generated from the JSON Schema it emits |
 | Size constants | `packages/protocol/src/relay.ts` (`MAX_RELAY_SOCKET_MESSAGE_BYTES`, `MAX_RELAY_FRAME_BYTES`) |
-| A client driven against the real binary | `packages/transport/src/relay-ws-socket.go.test.ts` |
+| A client driven against the real binary | `packages/transport/src/relay-ws-socket.go.test.ts` (TypeScript), `crates/cadre-forwarder/tests/live_relay.rs` (Rust) |
+| A second implementation of §2, in another language | `crates/cadre-relay-client/src/envelope.rs` — a Rust transcription of the envelope rules, with the decoder disagreements it had to resolve written down |
 
 
 ## 11. Writing a client: five things this protocol does not do for you

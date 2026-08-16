@@ -13,7 +13,8 @@ tree you are in before assuming:
   CI (`cd crates && cargo test --workspace --locked --no-fail-fast`) but **not packaged** —
   no installer ships it, and the port is out of scope for Preview.
 - **`packages/daemon/`, `packages/cli/`, `packages/adapter/`** — TypeScript. What users
-  actually run today. `packages/cli` has no Rust counterpart at all yet.
+  actually run today. A Rust CLI is underway on a branch but has not landed, so confirm
+  against `main` before assuming a `cadre-cli` crate is there.
 - **`packages/client/`, `packages/web/`** — TypeScript. The front end; stays.
 - **`packages/protocol/`** — TypeScript, and **permanent**. Zod is the authoring format; the
   Go and Rust types are generated from the JSON Schema it emits. Never hand-edit
