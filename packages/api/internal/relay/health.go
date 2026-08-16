@@ -145,6 +145,11 @@ const DefaultOutboxStaleAfter = 30 * time.Second
 // constant is the value for a deployment that moved neither.
 const DefaultVisibilitySweepStaleAfter = VisibilitySweepBudgetFactor * DefaultVisibilityInterval
 
+// DefaultShareSweepStaleAfter is the same multiple of the share sweep's own interval, for the
+// reason archiveGCHealth gives: a budget that is a constant rather than a multiple of the interval
+// reports `stale` forever for a slow sweep and misses many passes of a fast one.
+const DefaultShareSweepStaleAfter = VisibilitySweepBudgetFactor * DefaultShareInterval
+
 // VisibilitySweepBudgetFactor is how many intervals a sweep may miss before `/health` says so.
 const VisibilitySweepBudgetFactor = 3
 
@@ -177,6 +182,15 @@ type HealthChecks struct {
 	OrgBus DependencyStatus `json:"orgbus,omitempty"`
 	// ArchiveGC is present only when the sweeper is wired in -- see HealthConfig.ArchiveGC.
 	ArchiveGC DependencyStatus `json:"archivegc,omitempty"`
+	// Shares is present only when a share watcher is running -- see HealthConfig.Shares.
+	//
+	// It reports the *daemon* half of the org plane, where `visibility` reports the socket half.
+	// The two are separate keys because they fail separately and one cannot be inferred from the
+	// other: the visibility sweep re-derives a user's rooms from Postgres, and the share sweep
+	// re-derives a machine's roster and announces the difference to its uplink. A relay whose
+	// share sweep has stopped still routes frames correctly and still evicts removed members from
+	// rooms, while every connected daemon quietly keeps whatever role it was last told.
+	Shares VisibilityHealth `json:"shares,omitempty"`
 }
 
 // HealthConfig is what the reporter probes.
@@ -197,6 +211,10 @@ type HealthConfig struct {
 	// Revocation reports the watcher's status. Nil when no watcher runs, and then the `outbox` key
 	// is omitted from the body entirely.
 	Revocation func() (RevocationStatus, bool)
+	// Shares reports the share watcher's status, on the same terms as Visibility: nil, or a false
+	// second return, omits the key. Wired from ShareWatcher.Status.
+	Shares func() (ShareStatus, bool)
+
 	// Visibility reports the visibility watcher's status, on the same terms: nil, or a false
 	// second return, omits the `visibility` key entirely.
 	Visibility func() (VisibilityStatus, bool)
@@ -239,6 +257,9 @@ type HealthConfig struct {
 	OutboxStaleAfter time.Duration
 	// VisibilitySweepStaleAfter defaults to DefaultVisibilitySweepStaleAfter.
 	VisibilitySweepStaleAfter time.Duration
+
+	// ShareSweepStaleAfter defaults to DefaultShareSweepStaleAfter.
+	ShareSweepStaleAfter time.Duration
 }
 
 // HealthReporter produces the body, behind a short TTL and a single-flight guard so concurrent
@@ -266,6 +287,9 @@ func NewHealthReporter(config HealthConfig) *HealthReporter {
 	}
 	if config.OutboxStaleAfter <= 0 {
 		config.OutboxStaleAfter = DefaultOutboxStaleAfter
+	}
+	if config.ShareSweepStaleAfter <= 0 {
+		config.ShareSweepStaleAfter = DefaultShareSweepStaleAfter
 	}
 	if config.VisibilitySweepStaleAfter <= 0 {
 		config.VisibilitySweepStaleAfter = DefaultVisibilitySweepStaleAfter
@@ -335,6 +359,13 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 		if status, running := h.config.Visibility(); running {
 			checks.Visibility = h.visibilityHealth(status)
 			degraded = degraded || checks.Visibility != VisibilityOK
+		}
+	}
+
+	if h.config.Shares != nil {
+		if status, running := h.config.Shares(); running {
+			checks.Shares = h.shareHealth(status)
+			degraded = degraded || checks.Shares != VisibilityOK
 		}
 	}
 
@@ -423,6 +454,30 @@ func (h *HealthReporter) visibilityHealth(status VisibilityStatus) VisibilityHea
 		since = status.StartedAt
 	}
 	if since.IsZero() || h.config.Now().Sub(since) > h.config.VisibilitySweepStaleAfter {
+		return VisibilityStale
+	}
+	return VisibilityOK
+}
+
+// shareHealth turns the share sweep's diagnostics into the same two words visibilityHealth uses.
+//
+// Deliberately the same rule and the same type, because it answers the same question about the
+// other half of the plane: has a *complete* pass happened recently enough. `record` advances
+// `LastSweepAt` only when every machine was re-derived, so a partial sweep leaves this stale --
+// which is right, since the machines it could not read are exactly the ones whose daemons may now
+// hold a role that was taken away.
+//
+// Stale here is more serious than stale visibility, and that is worth knowing when reading the
+// two side by side. A stale visibility sweep means a user may still be in a room; the next
+// message on the bus corrects it, and every HTTP request is authorized fresh regardless. A stale
+// share sweep means a daemon may still be *enforcing* a revoked role against the filesystem, and
+// this sweep is the only thing that corrects a bus message that was dropped.
+func (h *HealthReporter) shareHealth(status ShareStatus) VisibilityHealth {
+	since := status.LastSweepAt
+	if since.IsZero() {
+		since = status.StartedAt
+	}
+	if since.IsZero() || h.config.Now().Sub(since) > h.config.ShareSweepStaleAfter {
 		return VisibilityStale
 	}
 	return VisibilityOK
