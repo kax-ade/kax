@@ -66,7 +66,7 @@ pub fn process_terminal() -> Option<WrapperTerminal> {
         cols,
         rows,
         sink: Arc::new(ProcessSink::default()) as Arc<dyn TerminalSink>,
-        bytes: Box::new(spawn_reader()),
+        bytes: Box::new(ProcessBytes::default()),
     })
 }
 
@@ -112,13 +112,31 @@ impl TerminalSink for ProcessSink {
 }
 
 /// The keyboard half: a detached thread doing the blocking read, and a queue in front of it.
+///
+/// # The thread starts on the first read, and that is load-bearing
+///
+/// **Measured, and it was a real bug in this port.** Starting the reader in
+/// [`process_terminal`] races [`ProcessSink::set_raw`], which `run_wrapped` calls afterwards, and
+/// on Windows the loser is the user: `ReadConsoleW` entered while the console is still in line
+/// mode blocks until Enter, and a mode change does **not** affect a read already in flight. So
+/// roughly half the runs of `cadre run claude` swallowed every keystroke — including Ctrl-`]` —
+/// until the user pressed Return. Two runs against a live daemon showed both outcomes from the
+/// same binary.
+///
+/// The TypeScript cannot have this bug and the reason is worth stating, because it is why the
+/// eager version looked correct: `process.stdin` on a TTY is **paused** until something resumes
+/// it, and the only thing that does is `setRaw(true)` itself (`run.ts:104-107`). Node's read
+/// therefore begins after raw mode by construction. Deferring to the first `next()` reproduces
+/// that ordering — the pump is started after `connect()`, which is after `set_raw(true)`.
+#[derive(Default)]
 struct ProcessBytes {
-    rx: tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>,
+    rx: Option<tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>>,
 }
 
 impl TerminalBytes for ProcessBytes {
     fn next(&mut self) -> BoxFuture<'_, Option<Vec<u8>>> {
-        Box::pin(self.rx.recv())
+        let rx = self.rx.get_or_insert_with(spawn_reader);
+        Box::pin(rx.recv())
     }
 
     /// Dropping the receiver is the whole implementation: the next `send` from the reader thread
@@ -126,7 +144,9 @@ impl TerminalBytes for ProcessBytes {
     /// the point, because the thread may be blocked in a `read` that will not return until
     /// somebody presses a key.
     fn close(&mut self) {
-        self.rx.close();
+        if let Some(rx) = self.rx.as_mut() {
+            rx.close();
+        }
     }
 }
 
@@ -137,7 +157,7 @@ impl TerminalBytes for ProcessBytes {
 /// reader would make `cadre run` hang after the wrapped CLI exited until the user pressed a key —
 /// which is, exactly, the Node bug `unref()` was added for. A detached OS thread is owed nothing
 /// by anyone and is reaped by process exit.
-fn spawn_reader() -> ProcessBytes {
+fn spawn_reader() -> tokio::sync::mpsc::UnboundedReceiver<Vec<u8>> {
     let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
     std::thread::spawn(move || {
         let mut stdin = std::io::stdin().lock();
@@ -154,7 +174,7 @@ fn spawn_reader() -> ProcessBytes {
             }
         }
     });
-    ProcessBytes { rx }
+    rx
 }
 
 #[cfg(windows)]
@@ -324,6 +344,16 @@ mod tests {
             return;
         }
         assert!(process_terminal().is_none());
+    }
+
+    /// The reader thread must not exist before the first read, because starting it in
+    /// [`process_terminal`] races the raw-mode switch that follows — see [`ProcessBytes`] for the
+    /// measurement. This is the structural half of that fix: a terminal that has been built but
+    /// not yet read from is holding no console read.
+    #[test]
+    fn a_terminal_that_has_not_been_read_from_yet_has_not_started_its_reader() {
+        let bytes = ProcessBytes::default();
+        assert!(bytes.rx.is_none(), "no console read may be in flight before `set_raw(true)`");
     }
 
     /// Leaving raw mode without having entered it must be a no-op rather than restoring a mode
