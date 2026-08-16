@@ -172,6 +172,14 @@ func run(logger *log.Logger) error {
 	}
 	health.installVisibility(visibility)
 
+	// The share sweep, built beside the visibility watcher and started with it. Both are correcting
+	// loops over the same authority for the same reason; what differs is who they correct -- rooms
+	// on a socket, and a role on a daemon.
+	shares, err := server.ShareWatcher(logging(), 0)
+	if err != nil {
+		return err
+	}
+
 	// §6's archive control plane. Nil when this deployment has no archive store to serve it from,
 	// which mounts no `/archives` route at all rather than mounting nine that 500 -- see
 	// openArchive for why a fixture relay is one of those deployments.
@@ -224,6 +232,12 @@ func run(logger *log.Logger) error {
 	defer stop()
 
 	go visibility.Run(ctx)
+	// The daemon half of §7's reconciling backstop, and it runs on every deployment for the reason
+	// the visibility watcher does: the gap it closes is a property of the *carrier*, not of the
+	// store. Without it a dropped `share.revoked` leaves a daemon enforcing a role nobody holds
+	// until it happens to reconnect, which orgbus.go records as the one requirement the bus could
+	// not meet on its own. See internal/relay/sharesweep.go.
+	go shares.Run(ctx)
 	// The publisher, the subscriber and the shared-state heartbeat. A no-op on a single-node relay.
 	go server.RunCluster(ctx)
 	// The inbound org channel. Started *after* the visibility watcher, so a decision that arrives
