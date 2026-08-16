@@ -350,6 +350,11 @@ func (h *accountHandlers) mintAndWrite(w http.ResponseWriter, r *http.Request, k
 // revoking a laptop needs to see that it is revoked -- and filtering would make the revocation
 // they just performed look like the device disappearing.
 //
+// **The deliberate exception to issue #97.** Every place that asks "is this one of your
+// devices" as an authorization question excludes revoked devices; this route asks a different
+// question, reports `revokedAt` per device, and is the surface that keeps revocation history
+// visible now that the ownership gates hide it. Do not add a filter here.
+//
 // Ungated: one SELECT. It is served before the cutover as well as after, which is the same
 // posture the recovery read routes already have.
 func (h *accountHandlers) listDevices(w http.ResponseWriter, r *http.Request) {

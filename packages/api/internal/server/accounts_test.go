@@ -1030,10 +1030,14 @@ func TestRevokingADeviceRefusesAnythingNotTheCallersWith401(t *testing.T) {
 	if recorder := h.request(t, http.MethodDelete, "/auth/devices/d-1", token, nil); recorder.Code != http.StatusOK {
 		t.Fatalf("revoking the caller's own device answered %d: %s", recorder.Code, recorder.Body.String())
 	}
-	// Idempotent: re-revoking answers 200, matching the relay's unfiltered listDevices.
-	if recorder := h.request(t, http.MethodDelete, "/auth/devices/d-1", token, nil); recorder.Code != http.StatusOK {
-		t.Errorf("re-revoking answered %d, want 200", recorder.Code)
+	// **Not** idempotent, by decision (#97): a revoked device is no longer one of the caller's,
+	// so re-revoking is refused exactly as revoking a stranger's device is. Keeping the two
+	// answers identical is what stops the 401 from leaking which of the two happened.
+	if recorder := h.request(t, http.MethodDelete, "/auth/devices/d-1", token, nil); recorder.Code != http.StatusUnauthorized {
+		t.Errorf("re-revoking answered %d, want 401 (#97: a revoked device is not one of yours)", recorder.Code)
 	}
+	// The revocation is still *visible*: GET /auth/devices stays unfiltered, so excluding
+	// revoked devices from the ownership checks costs the user no history.
 	listed := decode[[]deviceBody](t, h.request(t, http.MethodGet, "/auth/devices", token, nil), http.StatusOK)
 	if len(listed) != 1 || listed[0].RevokedAt == nil {
 		t.Errorf("the revocation is not visible in the list: %+v", listed)

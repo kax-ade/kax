@@ -405,7 +405,10 @@ func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request
 		}
 		for _, wrap := range body.DeviceWraps {
 			if !ownDevices[wrap.DeviceID] {
-				continue // only wrap own devices -- the relay's own comment
+				// Only wrap own devices -- the relay's own comment. "Own" excludes revoked ones
+				// (#97), so a wrap for the caller's revoked device is skipped here too, rather
+				// than stored where `/auth/recovery/status` would never report it.
+				continue
 			}
 			if err := session.UpsertUserRecoveryWrap(ctx, principal.ID,
 				wrap.DeviceID, wrap.Boxed, wrap.Nonce, wrap.SenderPublicKey); err != nil {
@@ -425,8 +428,9 @@ func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request
 // reproduced: it does not distinguish "no such device" from "somebody else's device", so a
 // probe cannot enumerate device ids.
 //
-// The ownership set includes revoked devices, matching `store.listDevices` -- see
-// Session.OwnDeviceIDs.
+// The ownership set **excludes** revoked devices (issue #97), so the caller's own revoked
+// device takes the same 400 a stranger's does -- see Session.OwnDeviceIDs for the decision and
+// for the unreconcilable wrap the old behaviour stored.
 func (h *recoveryWriteHandlers) wrap(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	body, parseErr := decodeBody(r, decodeWrapEntryRequest)

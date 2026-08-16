@@ -244,6 +244,11 @@ func (r *Repository) DeviceByPublicKey(ctx context.Context, publicKey string) (D
 // Revoked devices are returned rather than filtered out because the caller's question differs
 // by route -- an audit view wants them, an auth check does not -- and a repository that
 // silently drops rows makes the second caller's bug invisible. Use Device.Revoked to filter.
+//
+// **Every caller that is asking an authorization question must filter** (issue #97): a revoked
+// device is not one of the user's devices for the purpose of any ownership gate. The one caller
+// that keeps the whole list is `GET /auth/devices`, which reports revocation rather than acting
+// on it.
 func (r *Repository) DevicesByUser(ctx context.Context, userID string) ([]Device, error) {
 	rows, err := r.reader.QueryContext(ctx,
 		`SELECT `+deviceColumns+` FROM public."Device" WHERE "userId" = $1 ORDER BY "createdAt" DESC, "id"`,

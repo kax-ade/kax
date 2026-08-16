@@ -40,6 +40,11 @@ Worth stating up front, because it is the thing a reader is most likely to assum
   - The two org-recovery routes are **workspace-admin gated**, and `/shares/me` is *both*
     admin-gated and device-filtered.
 
+Wherever one of these routes asks "is this one of your devices", a **revoked device is not**.
+That is uniform across the accounts and recovery routes and it was *decided* rather than
+inherited -- see callerDeviceIDs and issue #97. `GET /auth/devices` is the one deliberate
+exception, because reporting revocation is what that route is for.
+
 # 404 versus 403, deliberately
 
 The guardian route answers 404 when the caller holds no matching share, and the org routes
@@ -281,8 +286,9 @@ func toOrgShareResponse(share recovery.OrgShare) orgShareResponse {
 //	recoveryPublicKey:  that key, or null
 //	devicesMissingWrap: [] when unprovisioned, else the *live* devices with no wrap
 //
-// The revocation filter is the relay's and is load-bearing: without it a user who revoked a
-// laptop is told forever that it needs a wrap it can never receive.
+// The revocation filter is load-bearing: without it a user who revoked a laptop is told forever
+// that it needs a wrap it can never receive. This is the site issue #97 made the rule for the
+// other five -- see callerDeviceIDs for the decision.
 func (h *recoveryHandlers) status(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 
@@ -414,11 +420,9 @@ func (h *recoveryHandlers) ownShares(w http.ResponseWriter, r *http.Request) {
 // of the *caller's* device ids, and 404 if none remain. No relationship to the target user is
 // required -- holding a device a share was sealed to is the authorization.
 //
-// The caller's devices are taken **unfiltered**, revoked ones included. That is the relay's
-// behaviour (`store.listDevices` with no filter, unlike `/status` twenty lines earlier) and
-// reproducing it is the requirement: being stricter would mean a guardian who can complete a
-// recovery through the relay cannot through `cadre-api`, discovered mid-recovery. Tightening it
-// belongs with the write flip, when both services can change together.
+// The caller's devices are taken **filtered**: a revoked device does not match, so a guardian
+// holding only a revoked device gets the stranger's 404. Decided in issue #97 -- see
+// callerDeviceIDs for why, and for why this route is where the looser reading cost the most.
 func (h *recoveryHandlers) guardianShares(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	targetUserID := r.PathValue("userId")
@@ -526,11 +530,25 @@ func (h *recoveryHandlers) adminOrgShares(w http.ResponseWriter, r *http.Request
 	return shares, true
 }
 
-// callerDeviceIDs is the caller's device id set, revoked devices included.
+// callerDeviceIDs is the caller's **live** device id set, revoked devices excluded.
 //
-// The inclusion is deliberate and is documented at both call sites; it is factored here so the
-// two guardian filters cannot drift apart, which is the failure mode where one of them quietly
-// starts filtering revocations and the other does not.
+// # Excluded by decision (issue #97)
+//
+// Six places asked "is this one of your devices" and they disagreed: five ownership gates
+// ignored revocation and `/auth/recovery/status` filtered on it. Nothing in the source
+// established which was intended, so this was decided rather than discovered -- revocation
+// means one thing, and the safer reading is the one where revoking actually removes. Do not
+// restore the unfiltered form from the observation that some other gate is looser; there is no
+// looser one left.
+//
+// It matters most on these two routes, because holding a device a share was sealed to *is* the
+// authorization: an unfiltered set would leave a revoked device able to unlock a guardian share
+// or an org share, which is a credential revocation did not withdraw.
+//
+// Factored here so the two filters cannot drift apart, which is the failure mode where one of
+// them quietly stops filtering revocations and the other does not -- the divergence this issue
+// was filed about. Both call sites are pinned by tests; see TestGuardianFetchIgnoresRevokedDevices
+// and TestOrgSharesForMeIgnoresRevokedDevices.
 func (h *recoveryHandlers) callerDeviceIDs(r *http.Request, userID string) (map[string]bool, error) {
 	devices, err := h.routes.Identity.DevicesByUser(r.Context(), userID)
 	if err != nil {
@@ -538,6 +556,9 @@ func (h *recoveryHandlers) callerDeviceIDs(r *http.Request, userID string) (map[
 	}
 	ids := make(map[string]bool, len(devices))
 	for _, device := range devices {
+		if device.Revoked() {
+			continue
+		}
 		ids[device.ID] = true
 	}
 	return ids, nil

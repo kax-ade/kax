@@ -248,23 +248,35 @@ func (s *Session) CreateDevice(ctx context.Context, device NewDevice) (identity.
 // here rather than fixed on the TypeScript side, which this slice does not touch.
 var ErrPublicKeyInUse = errors.New("accounts: that device public key is already registered")
 
-// OwnDevice locks one of the caller's devices, reporting whether it exists at all.
+// OwnDevice locks one of the caller's **live** devices, reporting whether it exists at all.
 //
 // This is `listDevices(userId).find(d => d.id === id)` reduced to the query it is: the relay
-// lists every device the user has and looks for the id, which cannot distinguish "no such
-// device" from "somebody else's device" -- and answers **401** for both, so a probe cannot
-// enumerate device ids. The reduction keeps that property exactly, because the predicate is
-// `id AND userId` and the single answer is "not yours".
+// listed the user's devices and looked for the id, which cannot distinguish "no such device"
+// from "somebody else's device" -- and answers **401** for both, so a probe cannot enumerate
+// device ids. The reduction keeps that property exactly, because the predicate is a conjunction
+// and the single answer is "not yours".
 //
-// Revoked devices match, matching the relay's unfiltered `listDevices`: revoking an
-// already-revoked device answers `{ok:true}` there and must here.
+// # Revoked devices are excluded, by decision (issue #97)
 //
-// `FOR UPDATE`, which the relay's read does not take: without it, a device deleted between the
+// "Own devices" is asked in six places across the accounts and recovery routes, and they used
+// to disagree about whether a revoked device still counts as yours -- five said yes, the
+// `/auth/recovery/status` filter said no. Nothing in the source established which was intended,
+// so it was **decided** rather than discovered: revocation means one thing, and the safer
+// reading is the one where revoking actually removes. Do not restore the unfiltered form from
+// the observation that some other check is looser; there is no looser one left.
+//
+// The consequence here is that `DELETE /auth/devices/:id` is **not idempotent**: re-revoking
+// answers 401, the same answer a stranger's device gets, so the two stay indistinguishable and
+// a caller still cannot enumerate device ids. The revocation remains visible in
+// `GET /auth/devices`, which is unfiltered on purpose -- that is the management view.
+//
+// `FOR UPDATE`, which the relay's read did not take: without it, a device deleted between the
 // existence check and the update turns a 200 into a 500.
 func (s *Session) OwnDevice(ctx context.Context, deviceID, userID string) error {
 	var id string
 	err := s.tx.QueryRowContext(ctx,
-		`SELECT "id" FROM public."Device" WHERE "id" = $1 AND "userId" = $2 FOR UPDATE`,
+		`SELECT "id" FROM public."Device"
+		  WHERE "id" = $1 AND "userId" = $2 AND "revokedAt" IS NULL FOR UPDATE`,
 		deviceID, userID).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return fmt.Errorf("%w: no such device for this user", ErrNotFound)
@@ -277,9 +289,11 @@ func (s *Session) OwnDevice(ctx context.Context, deviceID, userID string) error 
 
 // RevokeDevice stamps `revokedAt`.
 //
-// Unconditional on the current value, matching the relay's `update`: re-revoking a device moves
-// the timestamp forward and still answers `{ok:true}`. Callers must have taken OwnDevice first
-// -- that is the authorization check, and this method performs none.
+// Unconditional on the current value, matching the relay's `update`. Callers must have taken
+// OwnDevice first -- that is the authorization check, and this method performs none. Since
+// OwnDevice now excludes revoked devices (#97), the route can no longer reach this method with
+// an already-revoked id; the unconditional form is kept so that a future caller with a
+// different gate cannot be surprised by a silent no-op.
 func (s *Session) RevokeDevice(ctx context.Context, deviceID string, at time.Time) error {
 	if _, err := s.tx.ExecContext(ctx,
 		`UPDATE public."Device" SET "revokedAt" = $2 WHERE "id" = $1`,
