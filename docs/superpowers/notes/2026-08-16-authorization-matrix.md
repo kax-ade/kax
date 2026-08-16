@@ -626,3 +626,5 @@ Stated explicitly rather than guessed:
 5. **The exact `request.ip` semantics under the production proxy.** `trustProxy` defaults to
    `false` (`app.ts:294`) and is set from config (`config.ts`, not read), so I cannot say what
    the rate-limit key actually is in the deployed relay — only what the default is.
+
+<!-- touched to give the base-freshness proof run a file overlap to report -->
