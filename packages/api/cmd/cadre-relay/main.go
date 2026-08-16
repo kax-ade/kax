@@ -171,6 +171,12 @@ func run(logger *log.Logger) error {
 		// watcher could miss eighteen sweeps and still look healthy. Found by an independent
 		// review.
 		VisibilitySweepStaleAfter: relay.VisibilitySweepBudget(cfg.VisibilityInterval),
+		// The daemon half. `visibility` going stale means a user may still be in a room, which the
+		// next bus message corrects and which no HTTP request trusts anyway. `shares` going stale
+		// means a daemon may still be *enforcing* a role that was taken away, and this sweep is the
+		// only thing that corrects a bus message that was dropped -- so it needs its own key rather
+		// than being folded into the one beside it.
+		Shares: health.shareSweep,
 	})
 
 	// The visibility watcher runs on every deployment, fixture or Postgres, because the gap it
@@ -188,10 +194,32 @@ func run(logger *log.Logger) error {
 	}
 	health.installVisibility(visibility)
 
+	// The share sweep, built beside the visibility watcher and started with it. Both are correcting
+	// loops over the same authority for the same reason; what differs is who they correct -- rooms
+	// on a socket, and a role on a daemon.
+	shares, err := server.ShareWatcher(logging(), 0)
+	if err != nil {
+		return err
+	}
+	health.installShares(shares)
+
 	// §6's archive control plane. Nil when this deployment has no archive store to serve it from,
 	// which mounts no `/archives` route at all rather than mounting nine that 500 -- see
 	// openArchive for why a fixture relay is one of those deployments.
 	archive, describeArchive, err := openArchive(cfg, databases, server, verifier)
+	if err != nil {
+		return err
+	}
+
+	// §9's machine plane: the last ten routes the TypeScript relay served alone. Built over the
+	// Server so that its liveness view and its path to a daemon's uplink are the same ones the
+	// registry events use -- see MachinePlane for why those two are not parameters.
+	machines, err := server.MachinePlane(relay.MachineConfig{
+		Store:  databases.store,
+		Grants: databases.grants,
+		Ice:    cfg.Ice,
+		Logger: logging(),
+	})
 	if err != nil {
 		return err
 	}
@@ -205,7 +233,7 @@ func run(logger *log.Logger) error {
 	}
 
 	httpServer := &http.Server{
-		Handler: server.Handler(reporter, archive),
+		Handler: server.Handler(reporter, archive, machines),
 		// ReadHeaderTimeout only. The other three would apply to the hijacked WebSocket
 		// connection and kill every long-lived socket at the deadline: `WriteTimeout` in
 		// particular is an absolute deadline from the start of the connection, not an idle
@@ -227,6 +255,12 @@ func run(logger *log.Logger) error {
 	defer stop()
 
 	go visibility.Run(ctx)
+	// The daemon half of §7's reconciling backstop, and it runs on every deployment for the reason
+	// the visibility watcher does: the gap it closes is a property of the *carrier*, not of the
+	// store. Without it a dropped `share.revoked` leaves a daemon enforcing a role nobody holds
+	// until it happens to reconnect, which orgbus.go records as the one requirement the bus could
+	// not meet on its own. See internal/relay/sharesweep.go.
+	go shares.Run(ctx)
 	// The publisher, the subscriber and the shared-state heartbeat. A no-op on a single-node relay.
 	go server.RunCluster(ctx)
 	// The inbound org channel. Started *after* the visibility watcher, so a decision that arrives
@@ -480,6 +514,11 @@ type databases struct {
 	// rather than by a query written here, so the `archiveRetentionDays > 0` rule -- and the test
 	// that fences it -- lives in exactly one place. Nil for a fixture relay.
 	retention relay.ArchiveRetentionSource
+	// grants is the `public."KeyGrant"` read behind `GET /machines/{id}/keys`. Never nil: on
+	// Postgres it is the archive store, which already reads those rows for
+	// `GET /archives/{id}/contents`, and on a fixture relay it is the in-memory registry -- so the
+	// machine plane serves ten routes in both deployments rather than nine in one of them.
+	grants relay.KeyGrantReader
 	// ping is the health route's probe, nil when there is no database to probe.
 	ping func(ctx context.Context) error
 	// floor is nil when there is no database to read `authorization_epoch` from, which means no
@@ -523,6 +562,7 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		}
 		resolved.store = fixture
 		resolved.registry = fixture.Registry()
+		resolved.grants = fixture.Registry()
 		resolved.describeStore = "FIXTURE (" + cfg.FixturePath + ") - not for production"
 		resolved.describeRegistry = "FIXTURE (in memory) - not for production"
 	} else {
@@ -593,6 +633,7 @@ type healthWiring struct {
 	mu      sync.Mutex
 	watcher *relay.RevocationWatcher
 	sweeper *relay.VisibilityWatcher
+	shares  *relay.ShareWatcher
 }
 
 func (h *healthWiring) install(watcher *relay.RevocationWatcher) {
@@ -605,6 +646,12 @@ func (h *healthWiring) installVisibility(watcher *relay.VisibilityWatcher) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.sweeper = watcher
+}
+
+func (h *healthWiring) installShares(watcher *relay.ShareWatcher) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.shares = watcher
 }
 
 func (h *healthWiring) status() (relay.RevocationStatus, bool) {
@@ -623,6 +670,16 @@ func (h *healthWiring) visibility() (relay.VisibilityStatus, bool) {
 	h.mu.Unlock()
 	if watcher == nil {
 		return relay.VisibilityStatus{}, false
+	}
+	return watcher.Status(), true
+}
+
+func (h *healthWiring) shareSweep() (relay.ShareStatus, bool) {
+	h.mu.Lock()
+	watcher := h.shares
+	h.mu.Unlock()
+	if watcher == nil {
+		return relay.ShareStatus{}, false
 	}
 	return watcher.Status(), true
 }

@@ -438,3 +438,56 @@ func TestTheArchiveSweepBudgetTracksTheInterval(t *testing.T) {
 		t.Errorf("ArchiveGCBudget(0) = %v, want %v", got, want)
 	}
 }
+
+// The daemon half of the org plane has to be visible separately from the socket half.
+//
+// `visibility` going stale means a user may still be in a room, which the next bus message
+// corrects and which no HTTP request trusts anyway. `shares` going stale means a daemon may still
+// be enforcing a role that was taken away, and the sweep is the only thing that corrects a bus
+// message that was dropped. One key cannot say both.
+func TestAStalledShareSweepIsReportedSeparatelyFromVisibility(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	reporter := NewHealthReporter(HealthConfig{
+		// The socket half is healthy, so a single fused key would read `ok` here.
+		Visibility: func() (VisibilityStatus, bool) {
+			return VisibilityStatus{StartedAt: now.Add(-time.Hour), LastSweepAt: now.Add(-time.Second)}, true
+		},
+		Shares: func() (ShareStatus, bool) {
+			return ShareStatus{StartedAt: now.Add(-time.Hour), LastSweepAt: now.Add(-time.Hour)}, true
+		},
+		Now:      func() time.Time { return now },
+		CacheTTL: time.Nanosecond,
+	})
+
+	body := report(t, reporter)
+	if body.Checks.Visibility != VisibilityOK {
+		t.Errorf("visibility is %q, want ok: the socket half is sweeping normally", body.Checks.Visibility)
+	}
+	if body.Checks.Shares != VisibilityStale {
+		t.Errorf("shares is %q, want stale: no complete sweep for an hour", body.Checks.Shares)
+	}
+	if body.Status != "degraded" {
+		t.Errorf("status is %q, want degraded: a daemon may be enforcing a revoked role", body.Status)
+	}
+}
+
+// A relay with no share watcher omits the key rather than reporting a healthy one, matching how
+// every other optional check behaves. A `shares: ok` from a relay that runs no sweep would be the
+// worst of the three possible answers.
+func TestAnAbsentShareWatcherOmitsTheKey(t *testing.T) {
+	t.Parallel()
+	now := time.Now()
+	reporter := NewHealthReporter(HealthConfig{
+		Shares:   func() (ShareStatus, bool) { return ShareStatus{}, false },
+		Now:      func() time.Time { return now },
+		CacheTTL: time.Nanosecond,
+	})
+	body := report(t, reporter)
+	if body.Checks.Shares != "" {
+		t.Errorf("shares is %q, want it omitted", body.Checks.Shares)
+	}
+	if body.Status != "ok" {
+		t.Errorf("status is %q, want ok", body.Status)
+	}
+}
