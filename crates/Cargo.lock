@@ -357,6 +357,7 @@ dependencies = [
  "cadre-adapter",
  "cadre-archive",
  "cadre-daemon-support",
+ "cadre-forwarder",
  "cadre-protocol",
  "cadre-transport",
  "cadred",

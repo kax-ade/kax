@@ -22,5 +22,6 @@
 //! "named rather than stubbed".
 
 pub mod ps;
+pub mod ps_verb;
 pub mod relay_rest;
 pub mod session_format;

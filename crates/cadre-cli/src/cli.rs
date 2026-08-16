@@ -89,6 +89,8 @@ pub enum Command {
     },
     /// Stop the background daemon. Alias for `cadre daemon stop`.
     Stop(StopArgs),
+    /// List every machine on the relay and the sessions each is running.
+    Ps(PsArgs),
     /// Restart the background daemon. Alias for `cadre daemon restart`.
     Restart(RestartArgs),
 }
@@ -103,6 +105,16 @@ pub struct UpArgs {
     /// The argv spelling of `CADRE_CONFIG_DIR`.
     #[arg(long = "state-dir", value_name = "PATH")]
     pub state_dir: Option<PathBuf>,
+}
+
+/// `cadre ps` — relay-wide, so it takes a relay URL rather than a daemon one.
+#[derive(Debug, Args)]
+pub struct PsArgs {
+    /// Override the relay recorded in `user.json`.
+    #[arg(long)]
+    pub url: Option<String>,
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -203,6 +215,8 @@ impl Command {
     pub fn state_dir(&self) -> Option<&PathBuf> {
         match self {
             Self::Up(args) => args.state_dir.as_ref(),
+            // `ps` reads the relay, never a state dir: there is nothing local for it to point at.
+            Self::Ps(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
@@ -242,6 +256,7 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Enable(args) => crate::autostart::run_enable(&args).await,
             DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
+        Command::Ps(args) => crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.json).await,
         Command::Stop(args) => run_stop(&args).await,
         Command::Restart(args) => run_restart(&args).await,
     }

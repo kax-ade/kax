@@ -43,6 +43,10 @@ cadre-adapter = { path = "../cadre-adapter" }
 # implements (`cadred::http::DaemonHttpTransport`). A second HTTP abstraction would mean a second
 # proxy configuration and a second TLS trust store in one binary.
 cadre-archive = { path = "../cadre-archive" }
+# `cadre ps` dials every online machine at once, which is `MultiMachineTransport` — and the client
+# it pools is `relay_transport`, both of which live here. The CLI already links this crate's
+# dependency set transitively through `cadred`, so the edge costs nothing it was not already paying.
+cadre-forwarder = { path = "../cadre-forwarder" }
 cadre-daemon-support = { path = "../cadre-daemon-support" }
 cadre-protocol = { path = "../cadre-protocol" }
 cadre-transport = { path = "../cadre-transport" }
