@@ -120,6 +120,37 @@ describe("ProjectManager", () => {
     expect(pm.knownWorktrees().map((w) => w.worktreeId)).not.toContain(created.worktreeId);
   }, 60_000);
 
+  /**
+   * Regression, issue #149 C9: `hydratePromise ??= this.registry.hydrate()` caches the *promise*,
+   * so a rejected one is cached too. One transient `EACCES` on `~/.cadre/state.json` — a backup
+   * tool holding the file, a laptop resuming before the disk is ready — and every project command
+   * for the rest of the daemon's life failed with that same stale error, with a working file on
+   * disk and a restart the only cure.
+   *
+   * A failure is not memoised: the next command tries again.
+   */
+  it("retries hydration after a failed load instead of caching the failure", async () => {
+    const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
+    let fail = true;
+    const store = {
+      async load() {
+        if (fail) throw Object.assign(new Error("EACCES: permission denied"), { code: "EACCES" });
+        return [];
+      },
+      async save() {},
+    };
+    const pm = new ProjectManager({ vcs, store, worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t", createWatcher: inertWatcher });
+    const replies: any[] = []; const ctx = { connectionId: "c1", reply: (e: any) => replies.push(e) };
+
+    await pm.handle({ type: "project.list" }, ctx);
+    expect(replies.some((r) => r.type === "project.list.result")).toBe(false);
+
+    // The condition clears; the very next command must see it.
+    fail = false;
+    await pm.handle({ type: "project.list" }, ctx);
+    expect(replies.find((r) => r.type === "project.list.result")?.projects).toEqual([]);
+  });
+
   it("threads project.add requestId into project.lifecycle (added)", async () => {
     const vcs = new VcsRegistry(); vcs.register(new GitProvider()); vcs.register(new NoneProvider());
     const pm = new ProjectManager({ vcs, store: memStore(), worktreeRoot: join(root, "wts"), newId: counter(), now: () => "t", createWatcher: inertWatcher });

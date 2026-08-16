@@ -244,6 +244,34 @@ describe("SessionManager take-over of a live lease", () => {
     expect(turns(out)[0]?.holder).toEqual({ userId: "u-2", name: "Bob" });
     expect(turns(out)[0]?.takenFrom).toBeUndefined();
   });
+
+  /**
+   * Regression, issue #148 S4: take-over role-checked one person and recorded another.
+   *
+   * The gate read `identityOf(ctx)` while `takeLease` read `identityOf(ctx, command.userId)`, so on
+   * a local socket that never sent `client.hello` the caller was authorised as `anon-<conn>` — an
+   * id no grant has ever named, and therefore a default collaborator — and the lease was then
+   * written under whatever `userId` the command carried. An observer took the keyboard by omitting
+   * a hello. This is precisely the class of bug `identityOf`'s own docstring says it exists to
+   * prevent: attribution that varies by call site within one command.
+   */
+  it("refuses an observer's take-over from a connection that sent no hello", async () => {
+    const { mgr, out } = await managerWithSession();
+    mgr.handle(
+      { type: "role.grant", sessionId: "s-1", userId: "u-obs", role: "observer" },
+      ctxFor("c-owner", { userId: "u-owner", name: "Owner" }),
+    );
+    out.length = 0;
+
+    const replies: DaemonEventMsg[] = [];
+    mgr.handle(
+      { type: "session.takeover", sessionId: "s-1", userId: "u-obs", clientMsgId: "m", force: true },
+      { connectionId: "c-obs", reply: (e) => replies.push(e) },
+    );
+    await flush();
+    expect(errorMessages(replies).join(" ")).toMatch(/observer role is read-only/);
+    expect(turns(out).map((t) => t.holder?.userId)).not.toContain("u-obs");
+  });
 });
 
 describe("SessionManager turn gates", () => {

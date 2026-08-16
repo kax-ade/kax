@@ -264,7 +264,10 @@ export class ClaudeLiveness implements LivenessProbe {
   async stop(vendor: Vendor, occupant: SessionOccupant): Promise<string | null> {
     void vendor;
     const pid = occupant.pid;
-    if (occupant.kind !== "process" || pid === undefined) {
+    // `isProcessId` rather than `!== undefined`, and re-checked here rather than trusted from the
+    // parse: this is the function that holds the signal, and its occupant comes from a caller. See
+    // {@link isProcessId} for what a non-positive pid does on POSIX.
+    if (occupant.kind !== "process" || !isProcessId(pid)) {
       return "nothing nameable is running this session, so there is nothing to stop";
     }
     // **Re-verified before anything is signalled**, not only afterwards. The occupant was captured
@@ -304,11 +307,27 @@ export class ClaudeLiveness implements LivenessProbe {
   }
 }
 
+/**
+ * Is this a number that names one process?
+ *
+ * `~/.claude/sessions/` is a directory any program running as this user can write, and its contents
+ * reach `process.kill` — so "it parsed as a number" is not a strong enough gate. On POSIX the
+ * non-positive values are not merely useless, they are *broadcasts*: `kill(0, sig)` signals every
+ * process in cadred's own process group, and `kill(-1, sig)` signals every process this user can
+ * signal. `-n` signals process group `n`. A corrupt file publishing `pid: 0` would therefore turn
+ * "stop this session" into "end this login", and nothing would log why.
+ *
+ * A pid is a positive integer, so anything else is dropped where the untrusted bytes are read.
+ */
+function isProcessId(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value > 0;
+}
+
 function parseEntry(raw: string): LiveSessionEntry | undefined {
   const value: unknown = JSON.parse(raw);
   if (typeof value !== "object" || value === null) return undefined;
   const row = value as Record<string, unknown>;
-  if (typeof row.pid !== "number" || typeof row.sessionId !== "string" || row.sessionId.length === 0) return undefined;
+  if (!isProcessId(row.pid) || typeof row.sessionId !== "string" || row.sessionId.length === 0) return undefined;
   return {
     pid: row.pid,
     sessionId: row.sessionId,

@@ -234,9 +234,23 @@ export class ProjectManager {
     await Promise.all(watchers.map((watcher) => Promise.resolve(watcher.stop())));
   }
 
+  /**
+   * Load the persisted projects once — but only once *successfully*.
+   *
+   * `??=` on its own caches the promise, and a rejected promise is a promise. One transient
+   * `EACCES` on `~/.cadre/state.json` therefore poisoned every later project command with the same
+   * stale error, for the life of the daemon, with a perfectly readable file on disk. The in-flight
+   * promise is still shared, so concurrent callers hydrate once; a failure is simply not kept.
+   */
   private async ensureHydrated(): Promise<void> {
-    this.hydratePromise ??= this.registry.hydrate();
-    await this.hydratePromise;
+    const pending = this.hydratePromise ?? this.registry.hydrate();
+    this.hydratePromise = pending;
+    try {
+      await pending;
+    } catch (error) {
+      if (this.hydratePromise === pending) this.hydratePromise = undefined;
+      throw error;
+    }
   }
 
   private emit(event: DaemonEventMsg): void {

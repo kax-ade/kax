@@ -29,6 +29,14 @@ export class JsonProjectStore implements ProjectStore {
   }
 }
 
+/**
+ * A filesystem error, narrowed by the field that is actually read off it.
+ *
+ * `error instanceof Error` was true of everything and claimed a `code` that need not exist, which
+ * left `code === "ENOENT"` as the only thing separating "no state file yet" from "there is a state
+ * file and it cannot be read". That is one refactor away from returning `[]` for an `EACCES` and
+ * then `save`-ing an empty project list over a file this process never managed to read.
+ */
 function isNodeError(error: unknown): error is NodeJS.ErrnoException {
-  return error instanceof Error;
+  return error instanceof Error && typeof (error as NodeJS.ErrnoException).code === "string";
 }
