@@ -33,6 +33,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/altcha"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/schema"
 )
@@ -257,7 +258,16 @@ type Config struct {
 	// letter "a" passes. The bound refuses the keys that are obviously too short to matter
 	// and cannot do anything about the ones that are merely guessable, so the generation
 	// recipe in deploy/.env.example is the part that does the real work.
-	AltchaHMACKey string
+	//
+	// **Already bound to Issuer**, and typed as bytes for that reason: this is not the string
+	// an operator set, it is altcha.DeriveKey of it. Two deployments sharing a configured key
+	// would otherwise accept each other's challenges, and because each keeps its own
+	// single-use table one solved proof would be spendable once per deployment.
+	//
+	// The binding lives here rather than at the call site so that there is no raw key left in
+	// the config for a wire-up to pass by mistake. A guard in the caller protects the one
+	// caller that has it; removing the value protects every caller there will ever be.
+	AltchaHMACKey []byte
 	// BootstrapAdminPublicKey seeds the first admin account, and only while the users table is
 	// empty. Empty means seed nothing, which is every deployment that has one already.
 	//
@@ -483,11 +493,11 @@ func Load(env Env) (*Config, error) {
 	// turned the gate on; a short one is almost always a placeholder that somebody meant to
 	// replace, and accepting it would leave a signature anyone can forge on the one route
 	// whose whole job is to be expensive.
-	altchaHMACKey := read(EnvAltchaHMACKey)
-	if altchaHMACKey != "" && len(altchaHMACKey) < minAltchaKeyLen {
+	altchaHMACKeyRaw := read(EnvAltchaHMACKey)
+	if altchaHMACKeyRaw != "" && len(altchaHMACKeyRaw) < minAltchaKeyLen {
 		// The value is not quoted into the message: it is a live signing key.
 		fail("%s is %d bytes, need at least %d (generate one with `openssl rand -hex 32`)",
-			EnvAltchaHMACKey, len(altchaHMACKey), minAltchaKeyLen)
+			EnvAltchaHMACKey, len(altchaHMACKeyRaw), minAltchaKeyLen)
 	}
 
 	// --- mail ---------------------------------------------------------------------------
@@ -667,7 +677,7 @@ func Load(env Env) (*Config, error) {
 
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
-		AltchaHMACKey:            altchaHMACKey,
+		AltchaHMACKey:            altcha.DeriveKey([]byte(altchaHMACKeyRaw), issuer),
 		BootstrapAdminPublicKey:  bootstrapAdminPublicKey,
 		EmailTransport:           emailTransport,
 		SMTPURL:                  smtpURL,
