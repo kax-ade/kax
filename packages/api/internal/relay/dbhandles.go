@@ -104,9 +104,15 @@ func (w RegistryWriter) query(ctx context.Context, query string, args ...any) (*
 
 // begin opens a transaction at the isolation the caller names.
 //
-// Every caller names SERIALIZABLE and there is exactly one caller: the fence claim. See
-// PostgresRegistryStore.ClaimMachineFence for why the isolation is load-bearing rather than
-// cautious.
+// Every caller names SERIALIZABLE, and there are three: PostgresRegistryStore.ClaimMachineFence,
+// PostgresArchiveStore.RegisterArchiveChunk and the conditional half of
+// PostgresArchiveStore.IncrementArchiveKeyID. Each has a doc comment saying why the isolation is
+// load-bearing rather than cautious.
+//
+// **A serializable transaction is only ever half of a design; the other half is what happens on
+// SQLSTATE 40001**, because Postgres refuses the loser rather than queueing it. The three answer
+// that differently and all three say so where they open the transaction: the rotation retries (it
+// has no caller that would), and the other two surface the failure to a caller that does.
 func (w RegistryWriter) begin(ctx context.Context, opts *sql.TxOptions) (*sql.Tx, error) {
 	return w.pool.BeginTx(ctx, opts)
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -335,10 +336,12 @@ func TestKeyGrantsComeBackPerEpoch(t *testing.T) {
 // The isolation covers a narrower thing the store's comment names and this test does not reach:
 // the UPDATE and the read-back are two statements.
 //
-// Serialization failures are an accepted outcome for a *loser*: the caller retries. What is not
-// accepted is two winners.
+// A serialization failure is **not** an accepted outcome, and used to be. Nothing above the store
+// retries -- `rotateKey` answers 500 -- so the store does, and every racer here has to settle. See
+// TestConcurrentRotationsAreRetriedRatherThanRefused for the case that pins the retry itself; this
+// one keeps the retry from being an excuse for two winners.
 func TestARetriedRotationDoesNotBurnAnEpoch(t *testing.T) {
-	store, _, ctx := newArchiveStore(t, "archive_rotation")
+	store, dsn, ctx := newArchiveStore(t, "archive_rotation")
 	archive := seedArchive(t, store, ctx)
 
 	// Sequentially first, which is the ordinary retry: same id, same answer.
@@ -356,46 +359,217 @@ func TestARetriedRotationDoesNotBurnAnEpoch(t *testing.T) {
 		t.Fatalf("a second rotation = %d, %v", next, err)
 	}
 
-	// Now the race: eight retries of one operation id at once.
+	// Now the race: eight retries of one operation id at once, four times over, and every round
+	// gated so the eight are all *at* the UPDATE before any of them is let past it.
+	//
+	// Starting eight goroutines together is not the same as eight overlapping transactions.
+	// `database/sql` opens connections on demand, so an ungated burst against a freshly opened pool
+	// reaches the server one at a time: the first commits, the rest find their own operation id
+	// already applied and take no lock at all, and the test proves nothing while looking like it
+	// proves everything. That is how the missing retry (#98) survived this file. See
+	// lockArchiveRow.
 	const racers = 8
-	var start sync.WaitGroup
-	var done sync.WaitGroup
-	start.Add(1)
-	results := make([]int, racers)
-	failures := make([]error, racers)
-	for i := 0; i < racers; i++ {
-		done.Add(1)
-		go func(index int) {
-			defer done.Done()
-			start.Wait()
-			results[index], failures[index] = store.IncrementArchiveKeyID(ctx, archive.ID, pointer("op-race"))
-		}(i)
-	}
-	start.Done()
-	done.Wait()
+	const rounds = 4
+	epoch := 2
+	for round := 0; round < rounds; round++ {
+		operationID := fmt.Sprintf("op-race-%d", round)
+		epoch++
+		gate := lockArchiveRow(t, dsn, archive.ID)
 
-	settled := 0
-	for i := 0; i < racers; i++ {
-		if failures[i] == nil {
-			settled++
+		var done sync.WaitGroup
+		results := make([]int, racers)
+		failures := make([]error, racers)
+		for i := 0; i < racers; i++ {
+			done.Add(1)
+			go func(index int) {
+				defer done.Done()
+				results[index], failures[index] = store.IncrementArchiveKeyID(ctx, archive.ID, &operationID)
+			}(i)
+		}
+		gate.releaseOnce(t, racers)
+		done.Wait()
+
+		current, err := store.FindSessionArchive(ctx, "s-1")
+		if err != nil {
+			t.Fatalf("FindSessionArchive: %v", err)
+		}
+		if current.CurrentKeyID != epoch {
+			t.Fatalf("round %d: %d concurrent retries of %s left the archive at epoch %d, want %d. "+
+				"One rotation must advance the epoch once however many times it is retried.",
+				round, racers, operationID, current.CurrentKeyID, epoch)
+		}
+		for i := 0; i < racers; i++ {
+			if failures[i] != nil {
+				t.Errorf("round %d: racer %d was refused rather than retried: %v", round, i, failures[i])
+				continue
+			}
+			if results[i] != epoch {
+				t.Errorf("round %d: a settled retry was told epoch %d, want %d", round, results[i], epoch)
+			}
 		}
 	}
+}
+
+// Rotations that genuinely race are retried into a settlement rather than handed a serialization
+// failure.
+//
+// # The defect
+//
+// `SERIALIZABLE` on Postgres does not queue conflicting transactions, it aborts one of them with
+// SQLSTATE 40001 -- so without IncrementArchiveKeyID's retry loop a caller whose rotation lost the
+// race is told "could not serialize access due to concurrent update" and has to invent a retry of
+// its own. There is only one caller and it does not: `rotateKey` answers 500. See #98.
+//
+// # Why the overlap is forced rather than hoped for
+//
+// A `sync.WaitGroup` barrier releases goroutines into a *Go call*; it says nothing about when each
+// one opens a transaction or reaches the conflicting UPDATE. Against a freshly opened `*sql.DB`
+// they do not overlap at all -- `database/sql` opens connections on demand, so they queue behind
+// connection establishment and reach the server one at a time, the first commits before the second
+// arrives, and a concurrency test that looked like this passed for months over a store with no
+// retry in it. **That is how #98 stayed latent**, and a test that merely made overlap *likely*
+// would be repeating the mistake with better odds.
+//
+// So the round is gated: lockArchiveRow holds the archive row on a connection of its own, every
+// racer blocks on it, the gate waits until Postgres reports all eight of them waiting, and only
+// then releases. When it does, one racer takes the row and the other seven are refused by the
+// commit that follows. The conflict is a fact of the setup rather than a matter of timing, which is
+// what makes a red run reproducible and a green one worth something.
+//
+// # What is asserted, and why the epochs are checked and not just the errors
+//
+// Every one of the 32 operation ids is distinct, so every one is a real rotation and the archive
+// must end at epoch 32 -- a retry that re-applied a number computed before the conflict would leave
+// it short. And each caller must be told **its own** epoch, which is what the set of answers being
+// exactly 1..32 pins: two callers told the same epoch is the archive-epoch invariant breaking,
+// because the second one's key wrap would replace the first's at that epoch and the chunks sealed
+// under it become unreadable.
+func TestConcurrentRotationsAreRetriedRatherThanRefused(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "archive_rotation_retry")
+	archive := seedArchive(t, store, ctx)
+
+	const rounds = 4
+	const racers = 8
+	told := map[int]string{}
+	for round := 0; round < rounds; round++ {
+		gate := lockArchiveRow(t, dsn, archive.ID)
+
+		var done sync.WaitGroup
+		results := make([]int, racers)
+		failures := make([]error, racers)
+		for i := 0; i < racers; i++ {
+			done.Add(1)
+			go func(index int) {
+				defer done.Done()
+				operationID := fmt.Sprintf("op-r%d-%d", round, index)
+				results[index], failures[index] = store.IncrementArchiveKeyID(ctx, archive.ID, &operationID)
+			}(i)
+		}
+		gate.releaseOnce(t, racers)
+		done.Wait()
+
+		for i := 0; i < racers; i++ {
+			operationID := fmt.Sprintf("op-r%d-%d", round, i)
+			if failures[i] != nil {
+				t.Fatalf("round %d: rotation %s was refused rather than retried: %v",
+					round, operationID, failures[i])
+			}
+			if results[i] < 1 || results[i] > rounds*racers {
+				t.Fatalf("round %d: rotation %s was told epoch %d, which is outside 1..%d",
+					round, operationID, results[i], rounds*racers)
+			}
+			if previous, seen := told[results[i]]; seen {
+				t.Fatalf("round %d: rotations %s and %s were both told epoch %d; "+
+					"one epoch belongs to one rotation, or their key wraps replace each other",
+					round, previous, operationID, results[i])
+			}
+			told[results[i]] = operationID
+		}
+	}
+
 	final, err := store.FindSessionArchive(ctx, "s-1")
 	if err != nil {
 		t.Fatalf("FindSessionArchive: %v", err)
 	}
-	if final.CurrentKeyID != 3 {
-		t.Fatalf("%d concurrent retries of one operation left the archive at epoch %d, want 3. "+
-			"One rotation must advance the epoch once however many times it is retried.",
-			racers, final.CurrentKeyID)
+	if final.CurrentKeyID != rounds*racers {
+		t.Fatalf("%d distinct rotations left the archive at epoch %d, want %d",
+			rounds*racers, final.CurrentKeyID, rounds*racers)
 	}
-	if settled == 0 {
-		t.Fatalf("every racer failed; at least one retry must settle")
+	// Uniqueness plus the range above plus the final epoch is the set 1..32 exactly, which is the
+	// claim the doc comment makes and the one a reader should be able to check.
+	if len(told) != rounds*racers {
+		t.Fatalf("%d rotations produced %d distinct epochs", rounds*racers, len(told))
 	}
-	for i := 0; i < racers; i++ {
-		if failures[i] == nil && results[i] != 3 {
-			t.Errorf("a settled retry was told epoch %d, want 3", results[i])
+}
+
+// archiveRowGate holds one `SessionArchive` row locked on a connection of its own.
+//
+// It exists so a concurrency test can put every racer **at** the conflicting statement before any
+// of them is allowed past it, rather than starting them together and hoping. Its own connection for
+// backdate's reason: the store's two pools are a read-only handle and a handle whose `search_path`
+// excludes `public`, and both of those are properties under test elsewhere.
+type archiveRowGate struct {
+	conn *sql.DB
+	tx   *sql.Tx
+}
+
+// lockArchiveRow takes the row lock and returns the gate holding it.
+//
+// `SELECT ... FOR UPDATE` rather than a no-op UPDATE, so the gate contributes no row version of its
+// own: the serialization failures the racers see are produced by *each other*, which is the thing
+// under test, and not by the fixture.
+func lockArchiveRow(t *testing.T, dsn, archiveID string) *archiveRowGate {
+	t.Helper()
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("cannot open a gate connection: %v", err)
+	}
+	tx, err := conn.BeginTx(context.Background(), nil)
+	if err != nil {
+		_ = conn.Close()
+		t.Fatalf("cannot begin the gate transaction: %v", err)
+	}
+	var id string
+	if err := tx.QueryRowContext(context.Background(),
+		`SELECT "id" FROM public."SessionArchive" WHERE "id" = $1 FOR UPDATE`, archiveID).Scan(&id); err != nil {
+		_ = tx.Rollback()
+		_ = conn.Close()
+		t.Fatalf("cannot lock archive %q: %v", archiveID, err)
+	}
+	return &archiveRowGate{conn: conn, tx: tx}
+}
+
+// releaseOnce waits for `waiters` backends to be blocked on a lock in this database and then
+// commits, letting them all go at once.
+//
+// It fails the test rather than releasing early if they do not all arrive: a gate that opened
+// before the racers were behind it would leave the test exactly as vacuous as the one it replaced,
+// and silently so.
+func (g *archiveRowGate) releaseOnce(t *testing.T, waiters int) {
+	t.Helper()
+	defer func() {
+		if err := g.tx.Commit(); err != nil {
+			t.Errorf("cannot release the gate: %v", err)
 		}
+		_ = g.conn.Close()
+	}()
+
+	deadline := time.Now().Add(30 * time.Second)
+	for {
+		var blocked int
+		if err := g.conn.QueryRowContext(context.Background(),
+			`SELECT count(*) FROM pg_stat_activity
+			  WHERE datname = current_database() AND wait_event_type = 'Lock'`).Scan(&blocked); err != nil {
+			t.Fatalf("cannot count blocked backends: %v", err)
+		}
+		if blocked >= waiters {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d of %d rotations reached the locked row; the race would not have raced",
+				blocked, waiters)
+		}
+		time.Sleep(2 * time.Millisecond)
 	}
 }
 

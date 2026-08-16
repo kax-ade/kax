@@ -163,6 +163,33 @@ jobs:
           grep -q '^--- PASS: TestTheRegistryStoreRefusesToReparentASession' "$RUNNER_TEMP/ownership.log"
           grep -q '^--- PASS: TestOnlyOneMachineWinsARaceForASessionID' "$RUNNER_TEMP/ownership.log"
 
+      # The archive key-epoch races, for the same reason and by the same rules.
+      #
+      # `IncrementArchiveKeyID` runs at SERIALIZABLE, which on Postgres refuses the loser of a
+      # conflict with SQLSTATE 40001 rather than queueing it — so it needs the retry loop it
+      # now has, and the two tests below are the only thing that says so. Both are
+      # database-backed and both would skip on the race-detector step above, which is how the
+      # missing retry (#98) survived a green CI in the first place.
+      #
+      # These do not buy a third exposure to #109's flaky wire tests. The first two hold the
+      # archive row locked from a connection of their own and wait for Postgres to report all
+      # eight rotations blocked on it before releasing, so the conflict is arranged rather
+      # than raced for and a loaded runner slows them down instead of changing what they
+      # test. What they fail on is a caller being refused, an epoch being burned twice, or
+      # two rotations being told the same epoch.
+      - name: Archive key-epoch races
+        shell: bash
+        working-directory: packages/api
+        env:
+          DATABASE_URL: postgresql://cadre:cadre@localhost:5432/cadre_api_test_ci
+        run: |
+          go test -count=1 -v \
+            -run 'TestARetriedRotationDoesNotBurnAnEpoch|TestConcurrentRotationsAreRetriedRatherThanRefused|TestARotationRacingARegistrationNeverMisStampsAChunk' \
+            ./internal/relay/ | tee "$RUNNER_TEMP/rotation.log"
+          grep -q '^--- PASS: TestARetriedRotationDoesNotBurnAnEpoch' "$RUNNER_TEMP/rotation.log"
+          grep -q '^--- PASS: TestConcurrentRotationsAreRetriedRatherThanRefused' "$RUNNER_TEMP/rotation.log"
+          grep -q '^--- PASS: TestARotationRacingARegistrationNeverMisStampsAChunk' "$RUNNER_TEMP/rotation.log"
+
       # Builds two throwaway databases — one from the frozen Prisma dump
       # (`migrations/testdata/prisma-reference.sql`), one from the goose migrations — and
       # compares the catalogs: tables, columns, types, nullability, defaults, indexes,
