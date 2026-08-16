@@ -4,7 +4,7 @@ import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
 import { SettingsModal } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
-import { LoginPanel } from "./LoginPanel.js";
+import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
 import { SpawnFailureNotice } from "./SpawnFailureNotice.js";
 import { ShellPanelStrip } from "./shell/ShellPanelStrip.js";
@@ -75,9 +75,9 @@ export function AppShell() {
   // D1: gate on "does this context need a login", never on "is there an active relay account" -
   // the latter is undefined by construction in a local context and pinned the overlay open.
   const requiresRelayAuth = useSessionState((s) => selectRequiresRelayAuth(s, { hasLocalDaemon: platform.hasLocalDaemon }));
-  const showLoginPanel = requiresRelayAuth && !isScenarioPage();
+  const showRelayAuthRequired = requiresRelayAuth && !isScenarioPage();
   // §4.6.2: only on a hard error, and only for the local context.
-  const showDaemonUnavailable = !showLoginPanel && activeContextKind === "local" && connection === "error";
+  const showDaemonUnavailable = !showRelayAuthRequired && activeContextKind === "local" && connection === "error";
   const localDaemon = useLocalDaemonControls();
   /**
    * Every effect below that reaches into VS Code lists this, and none of them may gate on
@@ -301,9 +301,9 @@ export function AppShell() {
         {/* Same, and for the same reason - see the sidebar above. */}
         <div className="relative min-w-0 flex-1 overflow-hidden rounded-lg">
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
-          {showLoginPanel ? (
+          {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
-              <LoginPanel defaultRelayUrl={activeContextKind === "relay" ? activeContextId : undefined} />
+              <RelayAuthRequired relayUrl={activeContextKind === "relay" ? activeContextId : undefined} />
             </div>
           ) : null}
           {showDaemonUnavailable ? (

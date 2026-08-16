@@ -37,7 +37,7 @@ async function focusAfterClose(page: Page): Promise<{ label: string | null; text
 for (const [what, scenario, opener, dialogShows] of [
   ["settings", "connected-empty", "open settings", "Settings"],
   ["the spawn dialog", "sidebar-default", "new session in cadre", "Spawn in cadre"],
-  ["adding a workspace", "sidebar-default", "add workspace", "Relay"],
+  ["the workspace dialog", "sidebar-default", "add workspace", "Workspaces"],
 ] as const) {
   test(`${what} hands focus back to the control that opened it`, async ({ page }) => {
     await gotoScenario(page, scenario);

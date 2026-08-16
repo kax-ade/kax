@@ -74,6 +74,29 @@ var intentionallyDropped = map[string]string{
 	"Invite": "backs POST /invites, a permanent 410 tombstone (packages/relay/src/app.ts:1478)",
 }
 
+// addedAfterBaseline is intentionallyDropped's mirror: tables the migrations create that the
+// frozen Prisma dump has never heard of.
+//
+// The list exists because this test is named for the baseline and actually compares the
+// migration **head** -- gooseBaselineDatabase calls migrateToHead. That was invisible while
+// every migration after 00003 either worked in the `api` schema (00002's outbox cursor) or
+// dropped something outside `public` (00004's writer generation), because the catalog it reads
+// is `public` only. The first migration to add a `public` table makes it visible.
+//
+// Keeping the check and listing the exception, rather than pinning the comparison to 00003:
+// the reference is what the relay's Prisma schema built, and the useful question this test
+// answers is "does this database still contain that, unmodified". A new table is allowed to be
+// new. A *column* appearing on `User`, or an index quietly changing shape, is the drift worth
+// failing on, and narrowing the comparison to one migration would stop catching it.
+//
+// A table here that the migrations do **not** create is a failure too, for intentionallyDropped's
+// reason: then the list is lying.
+var addedAfterBaseline = map[string]string{
+	// Migration 00005. Makes an altcha proof of work single-use; nothing in the relay's Prisma
+	// schema corresponds to it because the proof of work did not exist there.
+	"AltchaSolution": "migration 00005; single-use record for the register proof of work",
+}
+
 // prismaReferencePath is the frozen dump, relative to this package's directory (which is the
 // working directory of a Go test).
 var prismaReferencePath = filepath.Join("..", "..", "migrations", "testdata", "prisma-reference.sql")
@@ -227,9 +250,24 @@ func compareTables(t *testing.T, reference, baseline publicCatalog) {
 			}
 			continue
 		}
-		t.Errorf(`public."%s": the goose baseline creates this table and the reference does not `+
+		if why, added := addedAfterBaseline[table]; added {
+			t.Logf(`note: public."%s" is newer than the reference (%s).`, table, why)
+			continue
+		}
+		t.Errorf(`public."%s": the migrations create this table and the reference does not `+
 			"have it. The baseline is a transcription of the reference, so an extra table is "+
-			"either a typo in a name or a table invented during the rewrite.", table)
+			"either a typo in a name or a table invented during the rewrite."+
+			"\nIf a migration after 00003 adds it on purpose, add it to addedAfterBaseline "+
+			"with the reason.", table)
+	}
+
+	// The allow-list must not outlive the migration it documents.
+	for _, table := range sortedKeys(addedAfterBaseline) {
+		if _, ok := baseline.tables[table]; !ok {
+			t.Errorf(`public."%s": addedAfterBaseline says a migration creates this table (%s), `+
+				"and none does. The allow-list is the documentation, so this is a contradiction "+
+				"rather than a difference.", table, addedAfterBaseline[table])
+		}
 	}
 }
 

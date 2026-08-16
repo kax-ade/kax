@@ -1,0 +1,306 @@
+import { useState } from "react";
+import { useAltcha, type AltchaDeps } from "../../altcha/useAltcha.js";
+import { login, register } from "../../relay/accounts.js";
+import { Button } from "../ui/button.js";
+import { Input } from "../ui/input.js";
+import { Label } from "../ui/label.js";
+
+/**
+ * Step two of sign-in: email and password, against a relay step one has already vouched for.
+ *
+ * # Two tabs that end differently
+ *
+ * Sign in yields a token and goes straight on to enrolment. Register does **not**: the relay
+ * answers `{userId, emailVerificationRequired}` and no token. So the create-account tab has two
+ * endings, and only one of them continues:
+ *
+ *   - verification off -> log in with the credentials just typed, then enrol
+ *   - verification on  -> a terminal "check your email", because login answers 403 until the
+ *     link is clicked. There is nothing to poll and nothing to advance to.
+ *
+ * The registered-then-login-failed case is its own state rather than an error, because the
+ * account **exists** at that point: registering again would answer 409 and telling the user to
+ * "try again" would walk them into it. They are told to sign in instead.
+ */
+export type Credentials = { token: string; refreshToken: string; userId: string; displayName: string };
+
+type Mode = "signin" | "register";
+type Phase =
+  | { kind: "form" }
+  | { kind: "busy" }
+  | { kind: "check-email"; email: string }
+  | { kind: "created-sign-in-failed"; email: string; detail: string };
+
+export function CredentialsStep({
+  relayUrl,
+  onAuthenticated,
+  fetchImpl,
+  altchaDeps,
+  initialMode = "signin",
+}: {
+  relayUrl: string;
+  onAuthenticated: (credentials: Credentials) => void;
+  fetchImpl?: typeof fetch;
+  altchaDeps?: AltchaDeps;
+  initialMode?: Mode;
+}) {
+  const [mode, setMode] = useState<Mode>(initialMode);
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [displayName, setDisplayName] = useState("");
+  const [phase, setPhase] = useState<Phase>({ kind: "form" });
+  const [problem, setProblem] = useState("");
+
+  // Only fetched for the register tab; signing in needs no proof.
+  const { state: altcha, refresh: refreshAltcha } = useAltcha(
+    mode === "register" ? relayUrl : null,
+    altchaDeps,
+  );
+
+  const proofPending = mode === "register" && (altcha.status === "loading" || altcha.status === "solving");
+  const proofBroken = mode === "register" && (altcha.status === "failed" || altcha.status === "stale");
+  const busy = phase.kind === "busy";
+
+  async function submit(): Promise<void> {
+    setProblem("");
+    setPhase({ kind: "busy" });
+    try {
+      if (mode === "signin") {
+        onAuthenticated(await login(relayUrl, email.trim(), password, fetchImpl));
+        return;
+      }
+
+      const created = await register(
+        relayUrl,
+        {
+          email: email.trim(),
+          password,
+          displayName: displayName.trim(),
+          altcha: altcha.status === "ready" ? altcha.payload : undefined,
+        },
+        fetchImpl,
+      );
+      if (created.emailVerificationRequired) {
+        setPhase({ kind: "check-email", email: email.trim() });
+        return;
+      }
+
+      // Verification is off, so the account is usable now. The password is still in this
+      // component's state, so log in with it rather than making the user type it twice.
+      try {
+        onAuthenticated(await login(relayUrl, email.trim(), password, fetchImpl));
+      } catch (err) {
+        // The account was created. Do not offer "try again" -- that is a 409.
+        setPhase({
+          kind: "created-sign-in-failed",
+          email: email.trim(),
+          detail: err instanceof Error ? err.message : String(err),
+        });
+      }
+    } catch (err) {
+      // A stale proof is recoverable and is not the user's fault: take a fresh challenge and
+      // let them press the button again rather than showing it as a validation failure.
+      if (err && typeof err === "object" && "altchaStale" in err) {
+        refreshAltcha();
+        setProblem("The verification check expired. It is being redone; try again in a moment.");
+      } else {
+        setProblem(err instanceof Error ? err.message : String(err));
+      }
+      setPhase({ kind: "form" });
+    }
+  }
+
+  if (phase.kind === "check-email") {
+    return (
+      <div className="grid gap-4" role="status">
+        <div>
+          <h3 className="text-sm font-semibold">Check your email</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            This relay needs you to confirm <span className="font-medium">{phase.email}</span> before you can
+            sign in. Open the link it just sent, then come back.
+          </p>
+        </div>
+        <Button
+          type="button"
+          onClick={() => {
+            setMode("signin");
+            setPhase({ kind: "form" });
+          }}
+        >
+          I&apos;ve confirmed it &mdash; sign in
+        </Button>
+      </div>
+    );
+  }
+
+  if (phase.kind === "created-sign-in-failed") {
+    return (
+      <div className="grid gap-4" role="status">
+        <div>
+          <h3 className="text-sm font-semibold">Account created</h3>
+          <p className="mt-1 text-sm text-muted-foreground">
+            {phase.email} was registered, but signing in straight afterwards didn&apos;t work: {phase.detail}
+          </p>
+        </div>
+        <Button
+          type="button"
+          onClick={() => {
+            setMode("signin");
+            setPhase({ kind: "form" });
+          }}
+        >
+          Sign in
+        </Button>
+      </div>
+    );
+  }
+
+  return (
+    <div className="grid gap-4">
+      <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label="sign in or create an account">
+        <TabButton selected={mode === "signin"} onClick={() => setMode("signin")}>
+          Sign in
+        </TabButton>
+        <TabButton selected={mode === "register"} onClick={() => setMode("register")}>
+          Create account
+        </TabButton>
+      </div>
+
+      <form
+        className="grid gap-4"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void submit();
+        }}
+      >
+        <div className="grid gap-2">
+          <Label htmlFor="signin-email">Email</Label>
+          <Input
+            id="signin-email"
+            type="email"
+            aria-label="email"
+            autoComplete="username"
+            value={email}
+            onChange={(event) => setEmail(event.target.value)}
+          />
+        </div>
+
+        {mode === "register" ? (
+          <div className="grid gap-2">
+            <Label htmlFor="signin-display-name">Display name</Label>
+            <Input
+              id="signin-display-name"
+              aria-label="display name"
+              value={displayName}
+              onChange={(event) => setDisplayName(event.target.value)}
+            />
+          </div>
+        ) : null}
+
+        <div className="grid gap-2">
+          <Label htmlFor="signin-password">Password</Label>
+          <Input
+            id="signin-password"
+            type="password"
+            aria-label="password"
+            autoComplete={mode === "register" ? "new-password" : "current-password"}
+            value={password}
+            onChange={(event) => setPassword(event.target.value)}
+          />
+          {mode === "register" ? (
+            <p className="text-xs text-muted-foreground">At least 8 characters.</p>
+          ) : null}
+        </div>
+
+        {mode === "register" ? <AltchaNotice state={altcha} onRetry={refreshAltcha} /> : null}
+
+        {problem ? (
+          <p className="text-sm text-destructive" role="alert">
+            {problem}
+          </p>
+        ) : null}
+
+        <Button type="submit" disabled={busy || proofPending || proofBroken || !canSubmit(mode, email, password, displayName)}>
+          {busy ? "Working..." : mode === "signin" ? "Sign in" : "Create account"}
+        </Button>
+      </form>
+    </div>
+  );
+}
+
+function canSubmit(mode: Mode, email: string, password: string, displayName: string): boolean {
+  if (email.trim() === "" || password === "") return false;
+  // The relay's own rule, checked here only to keep the button honest: min 8 on register, any
+  // non-empty password on sign-in so that one set under an older policy still works.
+  if (mode === "register") return displayName.trim() !== "" && password.length >= 8;
+  return true;
+}
+
+/**
+ * The proof of work, as one line of status.
+ *
+ * There is nothing for a human to solve, so there is nothing to show but progress — and when
+ * the relay asks for no proof at all, nothing at all.
+ */
+function AltchaNotice({
+  state,
+  onRetry,
+}: {
+  state: ReturnType<typeof useAltcha>["state"];
+  onRetry: () => void;
+}) {
+  if (state.status === "disabled") return null;
+
+  if (state.status === "stale" || state.status === "failed") {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm">
+        <span className="text-muted-foreground">
+          {state.status === "stale" ? "The verification check expired." : "The verification check failed."}
+        </span>
+        <Button type="button" variant="outline" size="sm" onClick={onRetry}>
+          Retry
+        </Button>
+      </div>
+    );
+  }
+
+  const progress = state.status === "solving" ? state.progress : state.status === "ready" ? 1 : 0;
+  return (
+    <div className="grid gap-1.5" aria-live="polite" data-testid="altcha-status">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span>{state.status === "ready" ? "Verified" : "Verifying you're not a bot"}</span>
+        <span>{Math.round(progress * 100)}%</span>
+      </div>
+      <div className="h-1 overflow-hidden rounded-full bg-muted">
+        <div
+          className={`h-full ${state.status === "ready" ? "bg-ok" : "bg-primary"}`}
+          style={{ width: `${Math.max(2, progress * 100)}%` }}
+        />
+      </div>
+    </div>
+  );
+}
+
+function TabButton({
+  selected,
+  onClick,
+  children,
+}: {
+  selected: boolean;
+  onClick: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={selected}
+      onClick={onClick}
+      className={`flex-1 rounded px-3 py-1.5 text-sm font-medium transition-colors ${
+        selected ? "bg-background text-foreground shadow-sm" : "text-muted-foreground hover:text-foreground"
+      }`}
+    >
+      {children}
+    </button>
+  );
+}

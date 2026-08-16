@@ -145,7 +145,7 @@ describe("WorkspaceRail", () => {
     expect(screen.getByRole("button", { name: "accounts" })).toBeDefined();
   });
 
-  it("the add button opens the add-workspace dialog on the sign-in panel with no account", () => {
+  it("the add button opens a dialog that offers a relay when there is no account", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();
 
@@ -154,11 +154,12 @@ describe("WorkspaceRail", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "add workspace" }));
 
-    // "Add workspace", not the `aria-label` the dialog also carries: Radix points
+    // "Workspaces", not the `aria-label` the dialog also carries: Radix points
     // `aria-labelledby` at `DialogTitle`, and a labelledby wins over a label.
-    expect(screen.getByRole("dialog", { name: "Add workspace" })).toBeDefined();
-    // The shared LoginPanel, not a duplicate form: with no account the dialog opens straight
-    // onto sign-in, which is what makes the footer "Sign in" button unnecessary.
-    expect(screen.getByLabelText("relay url")).toBeDefined();
+    expect(screen.getByRole("dialog", { name: "Workspaces" })).toBeDefined();
+    // The dialog leads somewhere rather than presenting an empty pair of panes. It no longer
+    // opens *straight* onto a sign-in form -- the relay list holds "Add a relay...", which is
+    // one press away and keeps the two panes explicable when you do have accounts.
+    expect(screen.getByRole("button", { name: /add a relay/i })).toBeDefined();
   });
 });

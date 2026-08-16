@@ -116,6 +116,10 @@ type AccountRoutes struct {
 	// WebBaseURL is the origin the confirmation link points at, with no trailing slash. Same
 	// pairing as Email.
 	WebBaseURL string
+	// AltchaHMACKey signs the proof-of-work challenges on `POST /auth/register`. Empty
+	// withdraws `GET /auth/altcha/challenge` and makes register ask for no proof; altcha.go
+	// argues that default and what it costs.
+	AltchaHMACKey []byte
 }
 
 // registerAccounts mounts the group.
@@ -134,6 +138,16 @@ func registerAccounts(mux *http.ServeMux, routes *AccountRoutes) {
 	// of reaching them.
 	mux.HandleFunc("POST /auth/challenge", handlers.challenge)
 	mux.HandleFunc("POST /auth/verify", handlers.verify)
+
+	// The proof-of-work challenge, when this deployment has a key to sign one with. Withdrawn
+	// rather than served-and-useless otherwise: a client that gets 501 here knows registration
+	// wants no proof, which is a thing it can act on, where an unsigned challenge would be a
+	// puzzle whose solution nothing checks. See altcha.go.
+	if len(routes.AltchaHMACKey) > 0 {
+		mux.HandleFunc("GET /auth/altcha/challenge", handlers.altchaChallenge)
+	} else {
+		mux.HandleFunc("GET /auth/altcha/challenge", notServedHere)
+	}
 
 	// Authenticated reads.
 	mux.Handle("GET /auth/devices", routes.Verifier.RequireUser(http.HandlerFunc(handlers.listDevices)))

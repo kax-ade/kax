@@ -93,6 +93,11 @@ const (
 	// EnvRequireEmailVerification mirrors the relay's REQUIRE_EMAIL_VERIFICATION. See the field.
 	EnvRequireEmailVerification = "CADRE_API_REQUIRE_EMAIL_VERIFICATION"
 
+	// EnvAltchaHMACKey is the secret the proof-of-work challenges on POST /auth/register are
+	// signed with. Unprefixed, like WEB_BASE_URL and DATABASE_URL, because it names a
+	// deployment-wide fact rather than a setting of this one binary.
+	EnvAltchaHMACKey = "ALTCHA_HMAC_KEY"
+
 	// EnvBootstrapAdminPublicKey is the relay's own variable name, **unprefixed on purpose**
 	// where everything else here is prefixed. See the field for why.
 	EnvBootstrapAdminPublicKey = "CADRE_BOOTSTRAP_ADMIN_PUBKEY"
@@ -238,6 +243,21 @@ type Config struct {
 	// routes and the JWKS, and taking those down to object to a register route it is not
 	// necessarily even routed is a larger outage than the thing it is objecting to.
 	RequireEmailVerification bool
+	// AltchaHMACKey signs the proof-of-work challenges that `GET /auth/altcha/challenge`
+	// issues and `POST /auth/register` verifies.
+	//
+	// Empty means the challenge route is withdrawn -- the same 501 as any route this service
+	// does not serve -- and register asks for no proof. That the protection is therefore off
+	// by default is a real cost and is argued at internal/server/altcha.go rather than hidden
+	// here; the short version is that a key this process invents for itself produces a gate
+	// that stops working across a restart or a second replica, which is worse than no gate
+	// because it looks like one.
+	//
+	// Validated for length, which is not the same as validated for entropy: 32 bytes of the
+	// letter "a" passes. The bound refuses the keys that are obviously too short to matter
+	// and cannot do anything about the ones that are merely guessable, so the generation
+	// recipe in deploy/.env.example is the part that does the real work.
+	AltchaHMACKey string
 	// BootstrapAdminPublicKey seeds the first admin account, and only while the users table is
 	// empty. Empty means seed nothing, which is every deployment that has one already.
 	//
@@ -457,6 +477,19 @@ func Load(env Env) (*Config, error) {
 		}
 	}
 
+	// --- proof of work ---------------------------------------------------------------------
+	//
+	// Optional, and length-checked when present. An unset key is a deployment that has not
+	// turned the gate on; a short one is almost always a placeholder that somebody meant to
+	// replace, and accepting it would leave a signature anyone can forge on the one route
+	// whose whole job is to be expensive.
+	altchaHMACKey := read(EnvAltchaHMACKey)
+	if altchaHMACKey != "" && len(altchaHMACKey) < minAltchaKeyLen {
+		// The value is not quoted into the message: it is a live signing key.
+		fail("%s is %d bytes, need at least %d (generate one with `openssl rand -hex 32`)",
+			EnvAltchaHMACKey, len(altchaHMACKey), minAltchaKeyLen)
+	}
+
 	// --- mail ---------------------------------------------------------------------------
 	//
 	// The relay's rules, transcribed from config.ts, including the one that looks like
@@ -634,6 +667,7 @@ func Load(env Env) (*Config, error) {
 
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
+		AltchaHMACKey:            altchaHMACKey,
 		BootstrapAdminPublicKey:  bootstrapAdminPublicKey,
 		EmailTransport:           emailTransport,
 		SMTPURL:                  smtpURL,
@@ -864,3 +898,8 @@ func validateAddr(addr string) error {
 	}
 	return nil
 }
+
+// minAltchaKeyLen bounds ALTCHA_HMAC_KEY. It is the same 32 bytes internal/altcha refuses
+// below, restated at load so that a deployment finds out at boot rather than on the first
+// registration attempt.
+const minAltchaKeyLen = 32
