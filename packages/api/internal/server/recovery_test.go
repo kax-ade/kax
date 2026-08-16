@@ -25,20 +25,22 @@ import (
 The recovery read routes, against the relay's own tests.
 
 Each test below names the relay test it mirrors. That naming is the point of the exercise: the
-routes are being *moved*, so "does this behave correctly" is the wrong question and "does this
-answer what the relay answers" is the right one. Where a rule is only visible in
+routes were *moved*, so "does this behave correctly" is the wrong default question and "does
+this answer what the relay answers" is the right one -- except where a divergence has been
+decided on the record, which is then the rule and is cited as such. Issue #97 (revoked devices)
+is the one such divergence in this file. Where a rule was only visible in
 `packages/relay/src/app.ts` or the two route files rather than in a test, the comment says so.
 
-Two behaviours are reproduced that look like bugs and are not this slice's to fix:
+One behaviour is reproduced that looks like a bug and is not:
 
-  - The guardian routes match against **all** of the caller's devices, revoked ones included.
-    `recovery.routes.ts` and `org-recovery.routes.ts` both call `store.listDevices` with no
-    revocation filter, while `/auth/recovery/status` right above them filters explicitly. Being
-    stricter here would mean a guardian who can complete a recovery through the relay cannot
-    through `cadre-api`, discovered during someone's account recovery.
   - `GET /auth/recovery/shares/:userId` requires no relationship to the target user at all.
     Holding a device that a share was sealed to *is* the authorization, which is what a
     guardian scheme means.
+
+One is deliberately **not** reproduced. The relay's guardian routes matched against all of the
+caller's devices, revoked ones included, while `/auth/recovery/status` right above them filtered
+explicitly. Issue #97 decided that divergence in favour of the filter, so the guardian routes
+here exclude revoked devices and the tests below pin that at each site.
 */
 
 const (
@@ -250,9 +252,11 @@ func TestRecoveryStatusReportsProvisioningAndMissingWraps(t *testing.T) {
 	}
 }
 
-// The relay filters revoked devices out of `devicesMissingWrap` explicitly
-// (`.filter((d) => d.revokedAt === undefined)`). Without that, a user who revoked a laptop is
+// `devicesMissingWrap` excludes revoked devices: without that, a user who revoked a laptop is
 // told forever that it needs a wrap it can never receive.
+//
+// This is the site issue #97 made the rule for the other five. It was already the behaviour
+// here, so this test does not change -- it is the fence the others were brought to.
 func TestRecoveryStatusIgnoresRevokedDevices(t *testing.T) {
 	h := newRecoveryHarness(t, "status_revoked")
 	dbtest.SeedUser(t, h.dsn, "u-1", "Ada", "")
@@ -455,23 +459,31 @@ func TestGuardianFetchIs404ForAStranger(t *testing.T) {
 	}
 }
 
-// A revoked device still matches. Not an oversight here: `recovery.routes.ts` calls
-// `store.listDevices(principal.id)` with no revocation filter, while `/auth/recovery/status`
-// twenty lines earlier filters explicitly -- so the asymmetry is the relay's, and reproducing
-// it is the requirement. Tightening it belongs with the write flip, where both services can
-// change together; doing it here would mean a guardian who can complete a recovery through the
-// relay cannot through `cadre-api`.
-func TestGuardianFetchMatchesRevokedDevicesToo(t *testing.T) {
+// A revoked device does not match (#97). Holding a device a share was sealed to is the whole
+// of this route's authorization, so a revoked device that still matched would be a credential
+// revocation did not withdraw -- the case the decision names as the reason to exclude
+// everywhere. The share itself is untouched and a live device still fetches it.
+func TestGuardianFetchIgnoresRevokedDevices(t *testing.T) {
 	h := newRecoveryHarness(t, "shares_guardian_revoked")
 	dbtest.SeedUser(t, h.dsn, "u-owner", "Owner", "")
 	dbtest.SeedUser(t, h.dsn, "u-guardian", "Guardian", "")
 	dbtest.SeedDevice(t, h.dsn, "g-dead", "u-guardian", "pk-g", "cli", "G", true)
 	dbtest.SeedRecoveryShare(t, h.dsn, "s-1", "u-owner", "g-dead", 2, 2, "a", "n", "k", at(1))
 
+	// 404, the same answer a stranger gets: the caller is told nothing about whether the target
+	// has a quorum at all.
+	if got := h.get(t, "/auth/recovery/shares/u-owner",
+		h.token(t, tokens.KindUser, "u-guardian")).Code; got != 404 {
+		t.Errorf("status %d, want 404: a revoked device must not unlock a guardian share (#97)", got)
+	}
+
+	// A live device of the same guardian still matches, so the filter is on revocation and not
+	// on the guardian.
+	dbtest.SeedDevice(t, h.dsn, "g-live", "u-guardian", "pk-g2", "cli", "G2", false)
+	dbtest.SeedRecoveryShare(t, h.dsn, "s-2", "u-owner", "g-live", 2, 2, "b", "n", "k", at(2))
 	if got := h.get(t, "/auth/recovery/shares/u-owner",
 		h.token(t, tokens.KindUser, "u-guardian")).Code; got != 200 {
-		t.Errorf("status %d, want 200: the relay does not filter revoked devices on this route, "+
-			"so cadre-api must not either", got)
+		t.Errorf("status %d, want 200 for a live guardian device", got)
 	}
 }
 
@@ -594,6 +606,36 @@ func TestOrgSharesForMe(t *testing.T) {
 	if got := h.get(t, "/workspaces/w-1/org-recovery/shares/me",
 		h.token(t, tokens.KindUser, "u-member")).Code; got != 403 {
 		t.Errorf("status %d for a member, want 403", got)
+	}
+}
+
+// The second of the two guardian-shaped filters, pinned separately from the first (#97): the
+// helper they share is exactly the thing that could quietly start filtering for one route and
+// not the other, which is the divergence the issue was filed about.
+//
+// An admin whose only sealed device is revoked gets 404 -- the answer an admin holding no share
+// already gets, so the two remain indistinguishable.
+func TestOrgSharesForMeIgnoresRevokedDevices(t *testing.T) {
+	h := newRecoveryHarness(t, "org_shares_me_revoked")
+	dbtest.SeedUser(t, h.dsn, "u-admin", "Admin", "")
+	dbtest.SeedWorkspace(t, h.dsn, "w-1", "Core")
+	dbtest.SeedWorkspaceMember(t, h.dsn, "w-1", "u-admin", "admin")
+	dbtest.SeedDevice(t, h.dsn, "a-dead", "u-admin", "pk-ad", "cli", "AD", true)
+	dbtest.SeedOrgRecoveryShare(t, h.dsn, "o-1", "w-1", "OPK", "a-dead", 2, 2, "s0", "n0", "k0", at(1))
+
+	if got := h.get(t, "/workspaces/w-1/org-recovery/shares/me",
+		h.token(t, tokens.KindUser, "u-admin")).Code; got != 404 {
+		t.Errorf("status %d, want 404: a revoked device must not unlock an org share (#97)", got)
+	}
+
+	// A live device of the same admin still matches: the filter is on revocation, not on the
+	// admin, and the workspace's shares are otherwise untouched.
+	dbtest.SeedDevice(t, h.dsn, "a-live", "u-admin", "pk-al", "cli", "AL", false)
+	dbtest.SeedOrgRecoveryShare(t, h.dsn, "o-2", "w-1", "OPK", "a-live", 2, 2, "s1", "n1", "k1", at(2))
+	shares := decode[[]orgShareBody](t, h.get(t, "/workspaces/w-1/org-recovery/shares/me",
+		h.token(t, tokens.KindUser, "u-admin")), 200)
+	if len(shares) != 1 || shares[0].AdminDeviceID != "a-live" {
+		t.Errorf("shares %+v, want only the one sealed to the live device", shares)
 	}
 }
 

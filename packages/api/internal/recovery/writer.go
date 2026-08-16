@@ -145,15 +145,35 @@ func (s *Session) HasRecoveryKey(ctx context.Context, userID string) (bool, erro
 	return provisioned, nil
 }
 
-// OwnDeviceIDs is the caller's device ids, **revoked ones included**.
+// OwnDeviceIDs is the caller's **live** device ids, revoked ones excluded.
 //
-// Unfiltered because the relay is unfiltered: `store.listDevices` has no revocation filter, and
-// both `POST /auth/recovery/provision` and `POST /auth/recovery/wrap` use it as a bare
-// ownership test. Filtering here would refuse a wrap for a device the relay accepts one for,
-// which a user would discover while recovering an account.
+// # Excluded by decision (issue #97)
+//
+// "Own devices" was asked in six places and they disagreed: five ownership gates ignored
+// revocation and `/auth/recovery/status` filtered on it. The source established no intent, so
+// this was decided rather than discovered -- revocation means one thing, and the safer reading
+// is the one where revoking actually removes. Do not restore the unfiltered form.
+//
+// It also removes the discrepancy the issue was filed about: the two write routes here would
+// store a wrap for a revoked device, and `/auth/recovery/status` would then never list that
+// device as missing one -- a wrap no live device can open and no client can reconcile.
+// `POST /auth/recovery/provision` now skips such a wrap and `POST /auth/recovery/wrap` refuses
+// it with the 400 an unowned device already gets.
+//
+// # No row lock, deliberately
+//
+// The rows are read without `FOR SHARE`, so a device revoked between this read and the upsert
+// still gets its wrap written. Raised in review and left as it is, for two reasons. It closes
+// nothing: a revocation arriving a moment *after* the commit leaves the identical stale row,
+// and no lock can prevent that -- in both cases the result is a wrap `/auth/recovery/status`
+// never lists and no live device can present a credential for. And it would cost a deadlock:
+// `registerDevice` locks a Device row and then takes the FK's KEY SHARE lock on `User`, while
+// this transaction already holds `User FOR UPDATE` from HasRecoveryKey -- so locking devices
+// here inverts the order and lets a concurrent re-registration of the same device abort one of
+// the two with a 500. The gate is a check on the caller's request, not a serialisation point.
 func (s *Session) OwnDeviceIDs(ctx context.Context, userID string) (map[string]bool, error) {
 	rows, err := s.tx.QueryContext(ctx,
-		`SELECT "id" FROM public."Device" WHERE "userId" = $1`, userID)
+		`SELECT "id" FROM public."Device" WHERE "userId" = $1 AND "revokedAt" IS NULL`, userID)
 	if err != nil {
 		return nil, fmt.Errorf("recovery: listing a user's devices: %w", err)
 	}

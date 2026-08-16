@@ -1271,6 +1271,11 @@ func (h *accountWriteHandlers) registerDevice(w http.ResponseWriter, r *http.Req
 //
 // A 401 from a *handler* rather than from the middleware is odd enough to be worth naming: the
 // caller's credential was fine, and the status is the relay's choice of a non-committal refusal.
+//
+// **Not idempotent** (issue #97): a device that is already revoked is no longer one of the
+// caller's, so a second DELETE takes the same 401 as a stranger's device. That is the
+// user-visible cost of making revocation mean one thing everywhere, and it is deliberate -- see
+// accounts.Session.OwnDevice. `GET /auth/devices` still shows the device and its `revokedAt`.
 func (h *accountWriteHandlers) revokeDevice(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 	deviceID := r.PathValue("id")

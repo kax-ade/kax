@@ -178,6 +178,33 @@ func TestProvisionSkipsWrapsForDevicesTheCallerDoesNotOwn(t *testing.T) {
 	}
 }
 
+// A wrap for the caller's own *revoked* device is skipped too (#97), by the same `continue` a
+// foreign device takes: "own devices" excludes revoked ones everywhere.
+//
+// This is the discrepancy the issue named. Storing the wrap would produce a row
+// `/auth/recovery/status` never reports as missing -- it filters revoked devices -- and that no
+// live device can open, so a client could not reconcile what it sent with what it is told.
+func TestProvisionSkipsWrapsForRevokedDevices(t *testing.T) {
+	h := newWritableHarness(t, "w_provision_revoked")
+	seedWriteFixtures(t, h)
+	dbtest.SeedDevice(t, h.dsn, "d-dead", "u-1", "pk-dead", "cli", "Dead", true)
+	token := h.token(t, tokens.KindUser, "u-1")
+
+	got := h.send(t, http.MethodPost, "/auth/recovery/provision", token,
+		provisionBody("d-1", "d-dead"))
+	if got.Code != 200 {
+		t.Fatalf("status %d, want 200: a revoked device's wrap is skipped, not rejected: %s",
+			got.Code, got.Body.String())
+	}
+	if h.get(t, "/auth/recovery/wrap/d-1", token).Code != 200 {
+		t.Error("the caller's live device did not get a wrap")
+	}
+	if got := h.get(t, "/auth/recovery/wrap/d-dead", token); got.Code != 404 {
+		t.Errorf("status %d for a revoked device, want 404: no wrap should have been stored (#97)",
+			got.Code)
+	}
+}
+
 // Mirrors app.test.ts "reports a sibling device missing its wrap, then fulfils it".
 func TestWrapFulfilsASiblingDevice(t *testing.T) {
 	h := newWritableHarness(t, "w_wrap")
@@ -222,6 +249,28 @@ func TestWrapRefusesADeviceTheCallerDoesNotOwn(t *testing.T) {
 		if got.Code != http.StatusBadRequest {
 			t.Errorf("device %q: status %d, want 400", deviceID, got.Code)
 		}
+	}
+}
+
+// The caller's own revoked device is refused the same way (#97), and with the same 400 -- so a
+// revoked device stays indistinguishable from one that never existed, and no wrap is written
+// that `/auth/recovery/status` would never mention.
+func TestWrapRefusesARevokedDevice(t *testing.T) {
+	h := newWritableHarness(t, "w_wrap_revoked")
+	seedWriteFixtures(t, h)
+	dbtest.SeedDevice(t, h.dsn, "d-dead", "u-1", "pk-dead", "cli", "Dead", true)
+	token := h.token(t, tokens.KindUser, "u-1")
+
+	if got := h.send(t, http.MethodPost, "/auth/recovery/provision", token, provisionBody("d-1")); got.Code != 200 {
+		t.Fatalf("provisioning: %d %s", got.Code, got.Body.String())
+	}
+	got := h.send(t, http.MethodPost, "/auth/recovery/wrap", token, map[string]any{
+		"deviceId": "d-dead", "boxed": "b", "nonce": "n", "senderPublicKey": "k"})
+	if got.Code != http.StatusBadRequest {
+		t.Fatalf("status %d for the caller's revoked device, want 400 (#97)", got.Code)
+	}
+	if got := h.get(t, "/auth/recovery/wrap/d-dead", token); got.Code != 404 {
+		t.Errorf("status %d, want 404: the refused wrap must not have been stored", got.Code)
 	}
 }
 
