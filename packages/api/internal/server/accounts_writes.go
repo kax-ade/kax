@@ -194,6 +194,10 @@ func registerAccountWrites(mux *http.ServeMux, routes *AccountRoutes) {
 	mux.HandleFunc("POST /auth/device/poll", handlers.devicePoll)
 	mux.HandleFunc("POST /auth/device/start", handlers.deviceStart)
 	guarded("POST /auth/device/approve", handlers.deviceApprove)
+	// Guarded like approve: deciding a device request is an account action, so it needs the
+	// account. An unauthenticated deny would let anyone who learned a user code refuse a login
+	// they have nothing to do with.
+	guarded("POST /auth/device/deny", handlers.deviceDeny)
 	guarded("POST /auth/devices", handlers.registerDevice)
 	guarded("DELETE /auth/devices/{id}", handlers.revokeDevice)
 }
@@ -993,6 +997,43 @@ func (h *accountWriteHandlers) deviceApprove(w http.ResponseWriter, r *http.Requ
 			return err
 		}
 		if !approved {
+			return errRouteInvalidRequest
+		}
+		return nil
+	}, func() { writeOK(w) })
+}
+
+// deviceDeny is `POST /auth/device/deny`, and it is the route issue #96 is about: the `denied`
+// status was wired through the store, the protocol (`DeviceAuthPollDenied`), the poll response and
+// the desktop client, and nothing could ever set it. A user shown "is this you?" could approve or
+// walk away; there was no way to say no, and the request sat pending until it expired.
+//
+// Deliberately the same shape as `deviceApprove` — same guard, same lookup, same refusals — so the
+// two answer identically for an unknown, expired or already-decided code. The only asymmetry is
+// that this one does not pass a principal id to the store: see `DenyDeviceAuthRequest`.
+func (h *accountWriteHandlers) deviceDeny(w http.ResponseWriter, r *http.Request) {
+	body, parseErr := decodeBody(r, decodeDeviceApproveRequest)
+
+	h.write(w, r, func(ctx context.Context, session *accounts.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		now := time.Now()
+		request, err := session.DeviceAuthRequestByUserCode(ctx, body.UserCode)
+		if errors.Is(err, accounts.ErrNotFound) {
+			return errRouteInvalidRequest
+		}
+		if err != nil {
+			return err
+		}
+		if !request.ExpiresAt.After(now) || request.Status != accounts.DeviceAuthPending {
+			return errRouteInvalidRequest
+		}
+		denied, err := session.DenyDeviceAuthRequest(ctx, request.ID, now)
+		if err != nil {
+			return err
+		}
+		if !denied {
 			return errRouteInvalidRequest
 		}
 		return nil
