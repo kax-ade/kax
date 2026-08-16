@@ -20,6 +20,10 @@ $
 ```
 
 - [ ] `pnpm build`, `pnpm test`, and `pnpm typecheck` pass locally
+- [ ] Rust changes: the matching `cargo` job passes locally. `pnpm` never invokes `cargo`,
+      so the line above does not cover them —
+      `(cd crates && cargo test --workspace --locked --no-fail-fast)` for the daemon port,
+      `(cd packages/client/src-tauri && cargo test --locked)` for the Tauri shell
 - [ ] New or changed behaviour is covered by a test that **fails without this change**
 - [ ] GUI changes: screenshot attached (`pnpm --filter @cadre/client screenshots`)
 

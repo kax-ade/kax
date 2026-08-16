@@ -216,7 +216,7 @@ Why not the alternatives: React Native was rejected — its desktop story needs 
 
 ### 4.5 CLI Client (cadre) — first front-end + permanent control surface
 
-A thin, line-oriented client over @cadre/protocol. Built before the GUI (cheapest way to prove the engine) and kept permanently. **Still TypeScript** (`packages/cli`): no `cadre-cli` crate exists, so this is the sole implementation, and it also builds the engine the desktop app bundles (§4.4). It follows the daemon to Rust, but has not started. Two enduring jobs:
+A thin, line-oriented client over @cadre/protocol. Built before the GUI (cheapest way to prove the engine) and kept permanently. **Still TypeScript on `main`** (`packages/cli`): no `cadre-cli` crate has landed, so this is the shipping implementation, and it also builds the engine the desktop app bundles (§4.4). The Rust port follows the daemon's and is **underway on a branch**, not yet merged. Two enduring jobs:
 
 - **Reference / test client:** spawn a session, stream events to stdout, pipe stdin → session.input, answer permission prompts. Drives integration tests headless in CI.
 - **Daemon-control + headless surface:** `cadre up` (start cadred), `cadre login`, `cadre attach <session>`, `cadre ps`. Essential for the multi-machine story — start cadred on a remote VM and attach from a terminal (where no GUI exists).
@@ -400,7 +400,7 @@ Phase **5 is done** — multi-machine fan-out, in three sub-phases (specs under 
 
 ## 12. Tech Stack Summary
 
-**Language posture (revised 2026-08-17): Rust on the machine side, Go on the server side, TypeScript in the front end.** The daemon is being ported to Rust (`crates/`) and the CLI is meant to follow but has not started; the two server binaries are Go (`packages/api`); React in the Tauri webview and the browser sign-in pages are TypeScript. The §8 message schema is authored once in Zod (`packages/protocol`) and the Go and Rust types are **generated** from the JSON Schema it emits, so the three languages agree by construction.
+**Language posture (revised 2026-08-17): Rust on the machine side, Go on the server side, TypeScript in the front end.** The daemon is being ported to Rust (`crates/`) and the CLI port has begun on a branch but has not landed; the two server binaries are Go (`packages/api`); React in the Tauri webview and the browser sign-in pages are TypeScript. The §8 message schema is authored once in Zod (`packages/protocol`) and the Go and Rust types are **generated** from the JSON Schema it emits, so the three languages agree by construction.
 
 > **Status.** The Go half is done. The Rust half is not: `crates/` is a fifteen-crate workspace compiled and tested in CI, but nothing packages it yet, so the daemon and CLI users install are still the TypeScript ones in `packages/`. The port is explicitly out of scope for Preview. §4.1 and §4.5 describe both the target and what ships.
 
@@ -411,7 +411,7 @@ This posture has been revised twice. The original was TS-first everywhere, with 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
 | Daemon (cadred) | **Rust** (`crates/cadred`), porting TypeScript / Node (`packages/daemon`) | A self-contained binary retires the "user must have Node ≥ 22" requirement. TS chosen originally for the first-class Claude Agent SDK; matches clay/Happy |
-| CLI (cadre) | TypeScript / Node (`packages/cli`) — Rust port not started | No `cadre-cli` crate exists yet; this is the sole implementation |
+| CLI (cadre) | TypeScript / Node (`packages/cli`) — Rust port underway on a branch | No `cadre-cli` crate on `main` yet; `packages/cli` is what ships |
 | Adapter | Claude Agent SDK + Codex app-server, normalized | clay's YOKE pattern; cleaner than CLI-wrapping. Ported to `cadre-adapter` / `cadre-claude-sdk` |
 | Read-only mirror | Node — chokidar (tail JSONL) + node-pty (PTY) | Lives in the daemon. `portable-pty` at the Rust port |
 | API (cadre-api) | **Go** + Postgres (goose) + Redis | Identity, accounts, org model. Owns the schema and the signing key |
