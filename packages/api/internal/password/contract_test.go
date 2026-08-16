@@ -27,11 +27,19 @@ directions, against a file neither side can quietly edit into agreement:
     checked in. TestGoVerifiesHashesTheRelayProduced below verifies each one, and rejects a
     near-miss password against the same hash so a Verify that returned true unconditionally
     would not pass.
-  - `goHashes` are produced by Hash here (regenerate with `-update`) and are verified by
-    `@node-rs/argon2` in `packages/relay/src/password-contract.test.ts`. That is the direction
-    this file cannot test: a Go bug that is *self-consistent* -- a wrong-but-stable KDF -- would
-    round-trip through Go perfectly and be rejected by the relay, which is exactly the state
-    that would strand every account registered after the flip if the flip were ever rolled back.
+  - `goHashes` are produced by Hash here (regenerate with `-update`). They **were** verified by
+    `@node-rs/argon2`, in `packages/relay/src/password-contract.test.ts`, until the TypeScript
+    relay was deleted and took that half with it. That direction is the one this file cannot
+    test: a Go bug that is *self-consistent* -- a wrong-but-stable KDF -- would round-trip
+    through Go perfectly and be rejected by any other implementation.
+
+    Losing it costs nothing operationally, because there is no longer a second implementation
+    to disagree with: Go is the only thing that hashes a password. `goHashes` is kept anyway,
+    as a **regression corpus against this package's own future**: it is the record of what Hash
+    produced on the day it was written, so a change to the encoder that is self-consistent --
+    and therefore invisible to every round-trip test -- is caught by the one direction that does
+    not go through Hash. Verify these against an independent implementation by hand if the
+    encoder is ever touched; PHC is a standard format and any argon2 CLI will read them.
 
 The corpus deliberately carries hashes whose parameters differ from the relay's defaults
 (`cheap-params`, `parallelism-4`, `64-byte-output`, `32-byte-salt`, `argon2i`). Nothing in the

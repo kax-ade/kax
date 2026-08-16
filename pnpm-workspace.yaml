@@ -14,12 +14,9 @@ overrides:
   assistant-stream: 0.3.34
   assistant-cloud: 0.1.38
 allowBuilds:
-  '@prisma/client': true
-  '@prisma/engines': true
   esbuild: true
   node-datachannel: true
   node-pty: true
-  prisma: true
 minimumReleaseAgeExclude:
   - '@anthropic-ai/claude-agent-sdk-darwin-arm64@0.3.168'
   - '@anthropic-ai/claude-agent-sdk-darwin-x64@0.3.168'
