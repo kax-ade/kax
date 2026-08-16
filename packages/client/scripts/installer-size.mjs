@@ -21,7 +21,7 @@
  *   node scripts/installer-size.mjs --markdown  # a table for a CI job summary or a PR body
  */
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { basename, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const CLIENT = resolve(fileURLToPath(new URL("..", import.meta.url)));
@@ -88,11 +88,28 @@ const part = (installedRelative, builtAbsolute) =>
 const engineBuilt = join(REPO, "packages", "cli", "dist-engine");
 const binaryName = `${CONF.mainBinaryName ?? "cadre-desktop"}.exe`;
 
+/**
+ * The native CLI (`bundle.externalBin`), which installs beside the app binary with its target-triple
+ * suffix stripped — and which `tauri-build` also drops into `target/release` under that same name,
+ * so the not-installed fallback has something real to measure.
+ *
+ * It is the largest single component after the app itself, and it is what the app now *runs*, so it
+ * gets its own line: an unlabelled jump in "installed total" is precisely what this script exists to
+ * prevent.
+ *
+ * Found by name rather than taken as `externalBin[0]`: a second sidecar added ahead of it would
+ * otherwise be measured and labelled as the CLI.
+ */
+const sidecarName = `${(CONF.bundle?.externalBin ?? [])
+  .map((entry) => basename(entry))
+  .find((name) => name === "cadre") ?? "cadre"}.exe`;
+
 const rows = [
   ...installers.map(([label, path]) => [label, path === null ? null : bytes(path)]),
   ["--"],
   [isInstalled ? "installed total" : "installed total (not installed; parts are build outputs)", isInstalled ? bytes(installed) : null],
   ["  app binary (Rust + embedded web assets)", part(binaryName, join(RELEASE, binaryName))],
+  ["  native CLI sidecar (bundle.externalBin)", part(sidecarName, join(RELEASE, sidecarName))],
   ["  engine payload (bundle.resources)", part("engine", engineBuilt)],
   ["    engine bundle cadre.js", part(join("engine", "cadre.js"), join(engineBuilt, "cadre.js"))],
   ["    engine source map", part(join("engine", "cadre.js.map"), join(engineBuilt, "cadre.js.map"))],

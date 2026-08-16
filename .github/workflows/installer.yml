@@ -11,9 +11,12 @@ name: Installer
 # so far are: `bundle.resources` not naming the engine at all (#24), `build.rs` not noticing an empty
 # `dist-engine` (#24), and `resource_dir()` handing Node a path it cannot open (#8). Every one of
 # them is now covered by `cargo test` and by `paths.rs`'s drift guards, which run on every PR in
-# `ci.yml` in seconds. What is left for a full bundle to catch is the bundler and the installer
-# generation themselves, and those change when someone edits `tauri.conf.json`, the engine packer, or
-# this file - not when someone edits a React component.
+# `ci.yml` in seconds - and so is the same family of break for the native `cadre` sidecar that has
+# replaced the engine as what the app runs (`bundle.externalBin` naming nothing, `build.rs` not
+# noticing the zero-byte placeholder a dev build leaves behind). What is left for a full bundle to
+# catch is the bundler and the installer generation themselves, and those change when someone edits
+# `tauri.conf.json`, the engine packer, the sidecar packer, or this file - not when someone edits a
+# React component.
 #
 # So: on every push to `main` and on release tags (`v*`), where a break is found within one commit of
 # being introduced; on a pull request **only when it touches packaging**; and on demand. A
@@ -21,10 +24,15 @@ name: Installer
 # still ask for it from the Actions tab.
 #
 # The `paths` list is what the trigger claim rests on, so it is worth saying what is deliberately
-# *not* in it: `pnpm-lock.yaml`. A dependency bump can in principle break packaging, but the lockfile
+# *not* in it. `pnpm-lock.yaml`: a dependency bump can in principle break packaging, but the lockfile
 # moves on nearly every PR, so including it would make this run on nearly every PR - which is the
-# arrangement the paragraph above rejects. `packages/client/package.json` is included, because that
-# is where `test:packaged` and the Tauri CLI version live.
+# arrangement the paragraph above rejects. `crates/**`, for the same reason and with the same
+# trade-off now that the sidecar is bundled from there: it is the whole Rust port and it moves
+# constantly, `ci.yml`'s `crates` job already builds and tests it, and what this workflow adds over
+# that job is the *packaging* of the binary rather than the binary. A crate change that breaks only
+# the release profile is the gap that leaves, and it is found on the push to `main`.
+# `packages/client/package.json` is included, because that is where `build:sidecar`, `test:packaged`
+# and the Tauri CLI version live.
 on:
   push:
     branches: [main]
@@ -37,6 +45,7 @@ on:
       - 'packages/client/scripts/installer-size.mjs'
       - 'packages/client/e2e/packaged.spec.ts'
       - 'packages/client/playwright.packaged.config.ts'
+      - 'packages/client/scripts/pack-sidecar.mjs'
       - 'packages/cli/tsup.bundle.config.ts'
       - 'packages/cli/scripts/pack-engine.mjs'
       - '.github/workflows/installer.yml'
@@ -84,9 +93,15 @@ jobs:
 
       # A separate cache entry from `ci.yml`'s `rust` job by construction: rust-cache keys on the job
       # id as well as on the lockfile, and this one builds the release profile rather than dev+test.
+      #
+      # Both workspaces, because this job now builds both: `crates` supplies the `cadre` binary the
+      # app runs, and its release profile (`lto = true`, `codegen-units = 1`) is not what `ci.yml`'s
+      # `crates` job compiles, so that job's cache entry holds nothing this one can use.
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
-          workspaces: packages/client/src-tauri
+          workspaces: |
+            packages/client/src-tauri
+            crates
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -96,9 +111,23 @@ jobs:
       - name: Build workspace
         run: pnpm build
 
+      # The executable the app actually drives. It is bundled as a Tauri sidecar
+      # (`bundle.externalBin`) and installed beside `cadre-desktop.exe`, so it has to exist before
+      # the shell is linked: `build.rs` fails a release build outright when the sidecar is missing or
+      # is the zero-byte placeholder a dev build leaves behind.
+      #
+      # `beforeBuildCommand` runs `build:sidecar`, which would build it too - this step exists so the
+      # release link of the port's ~20 crates is timed and attributed here rather than hidden inside
+      # "Build installer", and so a compile error in the CLI reads as one. The packer's own
+      # `cargo build` is then a no-op that only copies.
+      - name: Build the native CLI
+        working-directory: crates
+        run: cargo build -p cadre-cli --release --locked
+
       # Produces `bundle/msi/*.msi` and `bundle/nsis/*-setup.exe`, because `bundle.targets` is "all".
-      # `build.rs` fails a release build outright if `packages/cli/dist-engine` is empty, so an
-      # installer that would ship no engine cannot get past this step.
+      # `build.rs` fails a release build outright if `packages/cli/dist-engine` is empty or the
+      # `cadre` sidecar is missing, so an installer that would ship neither a working CLI nor the
+      # engine it falls back to cannot get past this step.
       - name: Build installer
         run: pnpm --filter @cadre/client tauri build
 
@@ -133,6 +162,36 @@ jobs:
           node packages/client/scripts/installer-size.mjs --markdown >> "$GITHUB_STEP_SUMMARY"
           node packages/client/scripts/installer-size.mjs
 
+      # The one claim `cargo test` cannot make, because it is about the *bundler*: that a sidecar
+      # declared as `binaries/cadre-<triple>.exe` really is installed beside `cadre-desktop.exe` as
+      # plain `cadre.exe`, which is the first place `resolve_native_cli` looks. Everything upstream
+      # of that - the config naming it, the packer filling it, the resolver finding it - is covered
+      # by `paths.rs`'s drift guards on every PR; the strip-and-place step belongs to Tauri and only
+      # a real install exercises it.
+      #
+      # Then it is run with the argv the GUI's very first call sends, so "shipped" and "works" are
+      # not the same assertion. No Node involved: that is the point of the port.
+      - name: Verify the installed CLI
+        shell: pwsh
+        run: |
+          $cli = Join-Path $env:LOCALAPPDATA 'Gear Cadre\cadre.exe'
+          if (-not (Test-Path $cli)) {
+            throw "the installer shipped no native CLI at $cli - bundle.externalBin is not landing it beside the app, which is where paths.rs looks"
+          }
+          Write-Host "running $cli"
+          $out = & $cli daemon status --json 2>&1
+          # The exit code as well as the body: `cadre daemon status` reports a failure through both,
+          # so a CLI that printed a plausible-looking object and then died would otherwise pass.
+          if ($LASTEXITCODE -ne 0) {
+            throw "the packaged CLI exited $LASTEXITCODE; it printed:`n$out"
+          }
+          $status = $null
+          try { $status = $out | ConvertFrom-Json } catch { }
+          if (-not $status -or -not $status.state) {
+            throw "the packaged CLI did not produce a --json body; it printed:`n$out"
+          }
+          Write-Host "the packaged CLI answered: state=$($status.state)"
+
       # What CI can check about the installed app **without a window**, which is the half of the
       # smoke test that does not need a debugger attached to the webview:
       #
@@ -141,6 +200,10 @@ jobs:
       #   - and it runs, under the runner's own Node, producing a parseable `--json` body. Only a
       #     bundle that loaded can do that, so this covers "the installer shipped an engine that
       #     works" end to end.
+      #
+      # Still checked although the app no longer runs it by default: the engine is the fallback
+      # `CADRE_NATIVE_CLI=0` selects and it is still bundled, so it stays under test until the day it
+      # is deleted.
       #
       # `pnpm --filter @cadre/client test:packaged` - the other half, which drives the real window
       # for CSP, codicons, fonts, workers and `cadre_exec` - is **not** run here, and that is a

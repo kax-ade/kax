@@ -18,8 +18,9 @@ pub struct Paths {
     pub engine_dir: Option<String>,
     /// The engine script itself — what `CADRE_ENGINE` is set to for every spawn.
     pub engine_entry: Option<String>,
-    /// The native CLI, when this installation has one. `null` in every shipping build today; the
-    /// webview surfaces it so a contributor can see *which* implementation their clicks are driving.
+    /// The native CLI, when this installation has one — normally non-null now that it is packaged
+    /// as a sidecar. The webview surfaces it so a contributor can see *which* implementation their
+    /// clicks are driving; `null` means the app fell back to `node <engine>`.
     pub native_cli: Option<String>,
     pub state_dir: String,
     pub is_dev: bool,
@@ -94,14 +95,19 @@ const DEV_NATIVE_CLI_DIRS: [[&str; 3]; 2] =
 /// directory for that to be a real Cargo layout, which a decoy would have to reproduce wholesale.
 const CRATES_MANIFEST: [&str; 2] = ["crates", "Cargo.toml"];
 
-/// The native CLI, if this installation has one — `None` is the normal answer today.
+/// The native CLI, if this installation has one — which it normally does.
 ///
-/// The Rust port is **not packaged**: no installer ships it, so in a real install this returns
-/// `None` and the caller falls back to `node <engine>`. It resolves in a checkout where the
-/// contributor has run `cargo build`, which is what makes the two implementations differentially
-/// testable through the same GUI. Adding a Tauri `externalBin` entry to bundle it is deliberately
-/// *not* part of this change: Tauri fails the bundle when a declared sidecar is absent, so
-/// declaring one would make packaging depend on a `cargo build` the packaging job does not run.
+/// The Rust port **is** packaged: `bundle.externalBin` in `tauri.conf.json` declares
+/// `binaries/cadre` as a Tauri sidecar, filled by `pnpm --filter @cadre/client build:sidecar` and
+/// installed beside the app executable with the target triple stripped off — which is precisely the
+/// first place the bundled branch below looks. `None` therefore means something went wrong with
+/// packaging, or that this is a checkout where nobody has run `cargo build`; either way the caller
+/// falls back to `node <engine>` while the TypeScript engine still ships.
+///
+/// The cost of that declaration is the one the earlier, opt-in version of this function refused to
+/// pay: `tauri-build` copies every declared sidecar on *every* cargo build and hard-errors on a
+/// missing one, so `build.rs` now has to keep a placeholder in place for dev builds and fail a
+/// release build that would ship it. That is where the loud failure lives; see `check_external_bin`.
 ///
 /// Pure over `(exe_dir, is_dev, resource_dir, exists)`, like [`resolve_engine_entry`], so the
 /// dev-vs-bundled decision is testable with no filesystem and no app.
@@ -271,7 +277,7 @@ pub fn resolve_engine_entry(
 mod tests {
     use super::{
         resolve_engine_entry, resolve_native_cli, state_dir_from, without_verbatim_prefix,
-        BUNDLED_ENGINE_ENTRY,
+        BUNDLED_ENGINE_ENTRY, DEV_NATIVE_CLI_DIRS, NATIVE_CLI_STEM,
     };
     use std::collections::HashMap;
     use std::fs;
@@ -819,8 +825,9 @@ mod tests {
         );
     }
 
-    /// What every shipping install answers today: the port is not packaged, so `cadre_exec` keeps
-    /// running `node <engine>` and this change is inert there.
+    /// What an installation whose sidecar did not make it answers: nothing, so `cadre_exec` falls
+    /// back to `node <engine>` rather than reporting a launch failure. `build.rs` exists to keep
+    /// this case out of a release build in the first place.
     #[test]
     fn bundled_without_a_packaged_cli_resolves_nothing() {
         let resource = PathBuf::from("/app/resources");
@@ -851,6 +858,199 @@ mod tests {
             !resolved.to_string_lossy().starts_with(r"\\?\"),
             "resolved path still carries the verbatim prefix: {}",
             resolved.display(),
+        );
+    }
+
+    /// The packaged **CLI** is the same shape of three-way contract as the packaged engine above,
+    /// with different parties and the same symptom when they disagree:
+    ///
+    /// 1. `tauri.conf.json`'s `bundle.externalBin` decides *what is bundled, and under what name*;
+    /// 2. `packages/client/scripts/pack-sidecar.mjs`, run from `beforeBuildCommand`, decides *what
+    ///    fills that name* — and `src-tauri/build.rs` decides that a release build with nothing
+    ///    there fails rather than ships;
+    /// 3. `NATIVE_CLI_STEM` and the bundled branch of `resolve_native_cli` decide *where the running
+    ///    app looks*.
+    ///
+    /// A break in any of them produces an installed app that quietly runs the Node engine instead —
+    /// or, once that engine is deleted, one that does nothing — and none of them produces a build
+    /// error. So the three are read here and cross-checked, each expectation derived from its
+    /// neighbour rather than restated.
+    ///
+    /// `TAURI_ENV_TARGET_TRIPLE` is `tauri-build`'s own `cargo:rustc-env` re-export of cargo's
+    /// `TARGET`, which is the exact string the sidecar's file name has to carry.
+    const TARGET_TRIPLE: &str = env!("TAURI_ENV_TARGET_TRIPLE");
+
+    /// The `build:sidecar` script's entry point, named once for the two assertions that read it.
+    const PACK_SIDECAR_SCRIPT: &str = "scripts/pack-sidecar.mjs";
+
+    /// The one `bundle.externalBin` entry naming the native CLI, relative to the directory holding
+    /// `tauri.conf.json`. Panicking here is the drift being caught: no entry means an installer that
+    /// ships no `cadre` binary at all.
+    fn external_bin_entry() -> String {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let declared = conf["bundle"]["externalBin"].as_array().unwrap_or_else(|| {
+            panic!(
+                "tauri.conf.json has no `bundle.externalBin`, so an installer would ship no \
+                 `{NATIVE_CLI_STEM}` binary and the app would fall back to the Node engine on \
+                 every machine. Expected [\"binaries/{NATIVE_CLI_STEM}\"]."
+            )
+        });
+        let named: Vec<&str> = declared
+            .iter()
+            .filter_map(|value| value.as_str())
+            .filter(|entry| Path::new(entry).file_name().and_then(|name| name.to_str()) == Some(NATIVE_CLI_STEM))
+            .collect();
+        assert_eq!(
+            named.len(),
+            1,
+            "expected exactly one `bundle.externalBin` entry named `{NATIVE_CLI_STEM}`, the name \
+             `resolve_native_cli` looks for; found {declared:?}",
+        );
+        named[0].to_string()
+    }
+
+    /// Resource sources and sidecar paths are both resolved against the directory holding
+    /// `tauri.conf.json`, and only relatively — `tauri_utils`' normalisation strips the `C:` from an
+    /// absolute Windows path, which then resolves against whatever drive the bundler was run from.
+    #[test]
+    fn the_external_bin_entry_is_relative_to_the_config() {
+        let entry = external_bin_entry();
+        assert!(
+            !Path::new(&entry).is_absolute() && !entry.contains(':'),
+            "`bundle.externalBin` entry `{entry}` must be relative to the directory holding \
+             tauri.conf.json",
+        );
+    }
+
+    /// The claim the whole sidecar arrangement rests on, proven against Tauri's own naming rather
+    /// than restated: a source file suffixed with the target triple installs beside the app
+    /// executable with the suffix *stripped*, which is exactly the first place the bundled branch of
+    /// `resolve_native_cli` looks.
+    ///
+    /// Both halves are derived. `external_binaries` is the function `tauri-build` calls to find the
+    /// source, and the strip below is what its `copy_binaries` does to name the copy; feeding the
+    /// result into the resolver closes the loop from `tauri.conf.json` to the running app.
+    #[test]
+    fn tauris_sidecar_naming_lands_the_cli_where_the_app_looks_for_it() {
+        let entry = external_bin_entry();
+        let named = tauri_utils::resources::external_binaries(
+            std::slice::from_ref(&entry),
+            TARGET_TRIPLE,
+            &tauri_utils::platform::Target::current(),
+        );
+        let [source] = named.as_slice() else {
+            panic!("one declared sidecar should name one source file, got {named:?}");
+        };
+        let installed = Path::new(source)
+            .file_name()
+            .expect("the sidecar source names a file")
+            .to_string_lossy()
+            .replace(&format!("-{TARGET_TRIPLE}"), "");
+        assert_eq!(
+            installed,
+            format!("{NATIVE_CLI_STEM}{}", std::env::consts::EXE_SUFFIX),
+            "`{source}` installs as `{installed}`, but `resolve_native_cli` looks beside the \
+             executable for `{NATIVE_CLI_STEM}`",
+        );
+
+        // …and the app, given exactly that layout, finds it.
+        let exe_dir = Path::new("/Applications/Gear Cadre");
+        let sidecar = format!("/Applications/Gear Cadre/{installed}");
+        assert_eq!(
+            resolve_native_cli(exe_dir, false, None, &only(&[&sidecar])),
+            Some(PathBuf::from(&sidecar)),
+        );
+    }
+
+    /// Declaring the sidecar is not shipping it. `build.rs` leaves an **empty placeholder** in a dev
+    /// build so `cargo test` works in a checkout that never built the CLI, which means packaging has
+    /// to overwrite that placeholder with a real binary — and only `beforeBuildCommand` does.
+    #[test]
+    fn packaging_fills_the_sidecar_it_declares() {
+        let entry = external_bin_entry();
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let before_build = conf["build"]["beforeBuildCommand"].as_str().unwrap_or("");
+        assert!(
+            before_build.contains("build:sidecar"),
+            "`beforeBuildCommand` (`{before_build}`) does not run `build:sidecar`, so `tauri build` \
+             would bundle whatever happens to be at `{entry}-<triple>` — in a fresh checkout, the \
+             zero-byte placeholder build.rs leaves there",
+        );
+
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let client = manifest.parent().expect("src-tauri sits inside the client package");
+        let package_json = client.join("package.json");
+        let package: serde_json::Value = fs::read_to_string(&package_json)
+            .map_err(|err| err.to_string())
+            .and_then(|text| serde_json::from_str(&text).map_err(|err| err.to_string()))
+            .unwrap_or_else(|err| panic!("{} is unreadable ({err})", package_json.display()));
+        let script = package["scripts"]["build:sidecar"].as_str().unwrap_or_else(|| {
+            panic!(
+                "{} has no `build:sidecar` script, so `beforeBuildCommand` names a command that \
+                 does not exist",
+                package_json.display(),
+            )
+        });
+        assert!(
+            script.contains(PACK_SIDECAR_SCRIPT),
+            "`build:sidecar` (`{script}`) no longer runs {PACK_SIDECAR_SCRIPT}",
+        );
+
+        // And the script still names the config it derives its destination from, which is what keeps
+        // this test from being a check on two copies of the same string.
+        //
+        // A **necessary** condition and not a sufficient one, stated plainly because the message a
+        // failure prints should not claim more than the check makes: the two names surviving in a
+        // comment while the code hardcodes a path would pass. It catches the rewrite that drops the
+        // config read outright, which is the way this drifts in practice — proving the stronger
+        // claim would mean running the packer from a Rust test, and it needs cargo and a Node.
+        let source = fs::read_to_string(client.join(PACK_SIDECAR_SCRIPT))
+            .unwrap_or_else(|err| panic!("packages/client/{PACK_SIDECAR_SCRIPT} is unreadable ({err})"));
+        assert!(
+            source.contains("externalBin") && source.contains("tauri.conf.json"),
+            "packages/client/{PACK_SIDECAR_SCRIPT} no longer so much as mentions \
+             `bundle.externalBin` in `tauri.conf.json`, so it has certainly stopped deriving its \
+             destination from the one place that decides it",
+        );
+    }
+
+    /// The dev branch against this checkout's real filesystem rather than a stand-in `exists`.
+    ///
+    /// The walk it performs is arithmetic over the *repository's* layout — up from
+    /// `src-tauri/target/debug`, past `packages/client`, to the `crates/Cargo.toml` marker — and a
+    /// hand-written `exists` set cannot be wrong about that layout the way the real one can.
+    ///
+    /// Both outcomes assert something: with `cargo build -p cadre-cli` run, the resolver must return
+    /// that exact binary; without it, `None` rather than anything picked up on the way to the drive
+    /// root. Only the first is a strong claim, so this test is worth as much as the tree it runs in.
+    #[test]
+    fn the_dev_walk_agrees_with_this_checkout() {
+        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let repo = manifest
+            .ancestors()
+            .nth(3)
+            .expect("src-tauri sits three levels below the repository root");
+        assert!(
+            repo.join("crates").join("Cargo.toml").is_file(),
+            "{} is not the repository root; the ancestor arithmetic in this test is stale",
+            repo.display(),
+        );
+        let built: Option<PathBuf> = DEV_NATIVE_CLI_DIRS
+            .iter()
+            .map(|dir| {
+                dir.iter()
+                    .fold(repo.to_path_buf(), |path, part| path.join(part))
+                    .join(format!("{NATIVE_CLI_STEM}{}", std::env::consts::EXE_SUFFIX))
+            })
+            .find(|path| path.is_file());
+        assert_eq!(
+            resolve_native_cli(&manifest.join("target").join("debug"), true, None, &|path| {
+                path.is_file()
+            }),
+            built,
+            "the resolver and this checkout's `crates/target` disagree about the native CLI",
         );
     }
 }

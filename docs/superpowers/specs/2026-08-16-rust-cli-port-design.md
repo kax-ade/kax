@@ -225,9 +225,12 @@ the ordering rules above.
 The `rust (daemon crates)` CI job (#110) runs `cargo test --workspace` over `crates/`, so
 `cadre-cli` is gated **once it is added as a workspace member** — PR 1 must do that explicitly.
 
-**What CI does not cover, and must be checked by hand per PR:** Tauri sidecar resolution and
-bundling, `dev:daemon`, autostart registration on each OS, npm installation, and replacing a
-running binary on Windows. None of these have a job today.
+**What CI does not cover, and must be checked by hand per PR:** `dev:daemon`, autostart registration
+on each OS, npm installation, and replacing a running binary on Windows. None of these have a job
+today. Tauri sidecar resolution and bundling was on that list until PR 6 wired `externalBin`: the
+resolution half is now `paths.rs`'s drift guards on every PR, and the bundling half is the
+`installer` workflow, which installs the artifact and runs the `cadre.exe` it finds beside the app —
+on Windows only, so macOS and Linux placement remains hand-checked.
 
 ## Risks
 

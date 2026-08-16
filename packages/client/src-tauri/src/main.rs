@@ -29,6 +29,25 @@ fn node_for_spawn() -> Result<node::ResolvedNode, String> {
     node::resolve_node_now(state_dir.as_deref()).map_err(|err| err.to_json())
 }
 
+/// Whether `CADRE_NATIVE_CLI` is a refusal of the native binary — the one escape hatch back to
+/// `node <engine>` for as long as the TypeScript engine still ships.
+///
+/// The native CLI is the **default**: it is packaged as a Tauri sidecar (`bundle.externalBin`) and
+/// resolves in any checkout that has run `cargo build`, so an installation that has one is expected
+/// to use it. This gate exists so a contributor comparing the two implementations, or anyone hitting
+/// a port defect, can put the app back on the engine without reinstalling.
+///
+/// It is the exact **inversion** of the allowlist it replaces, not a `!` in front of it. The gate
+/// decides which of two *different executables* runs, so the recognised values name the branch being
+/// asked for and nothing else: `CADRE_NATIVE_CLI=maybe`, or any other value nobody meant as a
+/// refusal, gets the default rather than being read as one. Unset is the normal state and means
+/// native.
+fn node_engine_forced(value: Option<&str>) -> bool {
+    value.is_some_and(|value| {
+        matches!(value.trim().to_ascii_lowercase().as_str(), "0" | "false" | "no" | "off")
+    })
+}
+
 fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let is_dev = cfg!(debug_assertions);
     let exe = env::current_exe().map_err(|err| format!("cannot locate the app executable: {err}"))?;
@@ -38,16 +57,7 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let entry = paths::resolve_engine_entry(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
         path.exists()
     });
-    // Opt-in, and deliberately not "use it whenever it is there". A contributor who has ever run
-    // `cargo build` has a `cadre` binary in their checkout, and silently routing the app's daemon
-    // control through it would change which implementation they are debugging without telling them.
-    // Switching engines is a thing to *ask* for; it becomes the default when the port is packaged.
-    // An allowlist rather than "anything but 0": this gate decides whether a *different executable*
-    // runs, so `CADRE_NATIVE_CLI=false` must not turn it on. Unset is the normal state.
-    let opted_in = std::env::var("CADRE_NATIVE_CLI").is_ok_and(|value| {
-        matches!(value.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on")
-    });
-    let native_cli = opted_in
+    let native_cli = (!node_engine_forced(std::env::var("CADRE_NATIVE_CLI").ok().as_deref()))
         .then(|| {
             // `is_file`, not `exists`: a *directory* named `cadre.exe` would otherwise resolve and
             // then fail at spawn, reporting a launch error for something that was never a program.
@@ -87,8 +97,8 @@ fn cadre_exec(
 
     // The native CLI wins when one is present, and is checked before both the engine and the Node
     // gate: it *is* the engine, so neither a missing `cadre.js` nor an unusable Node should stop it.
-    // Absent in every shipping build today (`resolve_native_cli`), so this is a no-op in an install
-    // and the differential path in a checkout.
+    // Present in every packaged build (`bundle.externalBin`) and in any checkout that has run
+    // `cargo build`, so this is now the ordinary path and everything below it is the fallback.
     //
     // No env overrides. `CADRE_ENGINE` names a script for Node to run and `CADRE_NODE` names the
     // runtime to detach the daemon with; the native binary re-execs *itself* for that, so both would
@@ -147,4 +157,45 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::node_engine_forced;
+
+    /// The default, and the whole point of this PR: an app that says nothing about
+    /// `CADRE_NATIVE_CLI` runs the native binary.
+    #[test]
+    fn nothing_said_means_the_native_cli() {
+        assert!(!node_engine_forced(None));
+    }
+
+    #[test]
+    fn a_refusal_puts_the_app_back_on_the_node_engine() {
+        for value in ["0", "false", "no", "off", "OFF", " False ", "\tNo\n"] {
+            assert!(node_engine_forced(Some(value)), "`CADRE_NATIVE_CLI={value}` is a refusal");
+        }
+    }
+
+    /// The inversion this replaced an allowlist with, stated as a test: the values that used to
+    /// *enable* the native CLI must not now disable it.
+    #[test]
+    fn the_old_opt_in_values_still_mean_the_native_cli() {
+        for value in ["1", "true", "yes", "on", "ON", " True "] {
+            assert!(!node_engine_forced(Some(value)), "`CADRE_NATIVE_CLI={value}` is not a refusal");
+        }
+    }
+
+    /// A value nobody meant as a refusal gets the default. This is why the gate is a closed list of
+    /// negatives rather than "anything but a positive": it decides which of two different
+    /// executables the app runs, and a typo should not silently change that.
+    #[test]
+    fn an_unrecognised_value_gets_the_default() {
+        for value in ["", " ", "maybe", "node", "2", "disabled", "0.0"] {
+            assert!(
+                !node_engine_forced(Some(value)),
+                "`CADRE_NATIVE_CLI={value}` says nothing recognisable and must not switch engines",
+            );
+        }
+    }
 }
