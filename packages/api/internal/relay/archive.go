@@ -176,6 +176,12 @@ type ArchiveStore interface {
 
 	// CreateSessionArchive creates an archive, or returns the existing one for that session id.
 	// Idempotent, because a daemon that lost the response retries and must not be told 409.
+	//
+	// **The row it returns is not necessarily in `input.WorkspaceID`.** Session ids are unique
+	// across the table, so a session already archived in another workspace conflicts and that
+	// workspace's row is what comes back. Every caller must compare `WorkspaceID` against the one it
+	// authorized the request with before putting any of the row on the wire; createArchive does, and
+	// answers 404.
 	CreateSessionArchive(ctx context.Context, input CreateArchiveInput) (SessionArchive, error)
 	// FindSessionArchive reads an archive by session id. ErrNotFound when there is none.
 	FindSessionArchive(ctx context.Context, sessionID string) (SessionArchive, error)
