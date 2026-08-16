@@ -979,9 +979,7 @@ func TestDeviceRegistrationValidatesTheKindEnum(t *testing.T) {
 
 // The list is unfiltered, revoked devices included -- this is a management view, and a user who
 // has just revoked a laptop needs to see that it is revoked rather than watch it vanish.
-//
-// Ungated: it is one SELECT, so it is served before the cutover as well as after.
-func TestListingDevicesIncludesRevokedOnesAndIsServedBeforeTheCutover(t *testing.T) {
+func TestListingDevicesIncludesRevokedOnes(t *testing.T) {
 	h := newAccountHarness(t, "acct_device_list", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	dbtest.SeedDevice(t, h.dsn, "d-live", "u-1", "pk-live", "web", "browser", false)
@@ -1044,10 +1042,9 @@ func TestRevokingADeviceRefusesAnythingNotTheCallersWith401(t *testing.T) {
 
 // --- challenge / verify ------------------------------------------------------------------------
 
-// Both routes are ungated, and the harness below performs **no cutover** -- which is the whole
-// point: a gated `/auth/challenge` would answer 501 before the bump, and device and machine
-// authentication would be broken by the deploy meant to make the flip survivable.
-func TestChallengeAndVerifyResolveBothPrincipalSpacesWithoutACutover(t *testing.T) {
+// Neither route writes, so neither goes through Writer.Do at all -- which is why a deployment
+// with no write path configured still authenticates devices and machines.
+func TestChallengeAndVerifyResolveBothPrincipalSpaces(t *testing.T) {
 	h := newAccountHarness(t, "acct_challenge", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "Device Owner", "owner@example.com")
 	dbtest.SeedWorkspace(t, h.dsn, "w-1", "Core")
