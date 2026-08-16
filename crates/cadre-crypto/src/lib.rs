@@ -22,12 +22,12 @@
 //! produced for well-formed input. They are listed here rather than in the individual
 //! functions' docs because "what did the port change?" is the question a future reader has.
 //!
-//! 1. **Length checks.** `ed2curve.convertPublicKey` reads exactly 32 bytes with no length
-//!    check, so in TypeScript a 33-byte input is silently truncated and a 31-byte input
-//!    produces `NaN`-poisoned field arithmetic (the golden vectors record the 31-byte case as
-//!    `null`, which is luck, not design). Rust rejects any length but 32. Likewise
-//!    `convertSecretKey` hashes `sk[0..32]` of an array that may be shorter, effectively
-//!    zero-padding it; Rust requires at least 32 bytes.
+//! 1. ~~**Length checks.**~~ **Converged (2026-08-17, issue #100 C2).** `@cadre/crypto`'s
+//!    `convertPublicKey` now rejects anything but 32 decodable bytes and `convertSecretKey`
+//!    requires at least 32, so both implementations refuse the same inputs. Kept in the list
+//!    because the *hazard* has not moved: `ed2curve` itself still reads 32 bytes with no check,
+//!    so anything calling it directly (rather than through `@cadre/crypto`) silently truncates a
+//!    long key and feeds `NaN`-poisoned field arithmetic a short one.
 //! 2. **Mismatched 64-byte secret keys.** `nacl.sign.detached` derives the scalar from
 //!    `sk[0..32]` but copies `sk[32..64]` into the challenge hash, so a corrupt key pair
 //!    yields a signature that verifies under neither key. Rust rejects the mismatch
@@ -41,18 +41,17 @@
 //!    concurrent use unsafe. Here the deterministic core is the public API
 //!    (`*_from_seed`, `*_with_nonce`, `*_with_rng`) and the randomised functions are thin
 //!    wrappers over it, so nothing global is ever mutated.
-//! 5. **Undecodable base64 yields `None`, not an exception.** `convertPublicKey("!!!")` throws
-//!    in TypeScript, because `b64decode` is called outside any `try`; only *convertible-but-
-//!    unusable* keys reach the documented `null` return. [`convert_public_key`] returns `None`
-//!    for both. Its contract already says callers branch on `null`, and a key that arrived
-//!    over the wire as garbage is exactly as unusable as one that decoded to a small-order
-//!    point — the TypeScript just happens to signal it through a different channel.
-//! 6. **A malformed recovery wrap yields `None`, not an exception.**
-//!    `openWithRecoveryCode` awaits `deriveRecoveryKey` *outside* any `try`, so an
-//!    undecodable `wrap.salt` makes the returned promise reject rather than resolve to `null` —
-//!    a caller that only handles `null` gets an unhandled rejection.
-//!    [`open_with_recovery_code`] folds it into `None`, on the same reasoning the TypeScript
-//!    applies one line later in `secretboxOpen`: a caller holding a corrupt wrap cannot do
+//! 5. ~~**Undecodable base64 yields `None`, not an exception.**~~ **Converged (2026-08-17,
+//!    issue #100 C3).** `convertPublicKey("!!!")` used to throw, because `b64decode` was called
+//!    outside any `try`, so only *convertible-but-unusable* keys reached the documented `null`.
+//!    Both implementations now answer the two cases the same way: a key that arrived over the
+//!    wire as garbage is exactly as unusable as one that decoded to a small-order point.
+//! 6. ~~**A malformed recovery wrap yields `None`, not an exception.**~~ **Converged
+//!    (2026-08-17, issue #100 C3).** `openWithRecoveryCode` awaited `deriveRecoveryKey`
+//!    *outside* any `try`, so an undecodable `wrap.salt` rejected the returned promise instead
+//!    of resolving to `null` and a caller that only handled `null` got an unhandled rejection.
+//!    Both now fold it into the `null`/`None` return, on the reasoning the TypeScript already
+//!    applied one line later in `secretboxOpen`: a caller holding a corrupt wrap cannot do
 //!    anything with the distinction.
 //!
 //! # Module map

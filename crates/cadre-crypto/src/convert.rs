@@ -71,9 +71,9 @@ fn is_low_order(curve_public_key: &[u8; 32]) -> bool {
 /// secret. Callers already branch on `null` in the TypeScript, so an unusable key is refused on
 /// the same path as a malformed one and no new error case reaches them.
 ///
-/// The length check is stricter than `ed2curve`, which reads 32 bytes with no check at all —
-/// see the crate-level divergence note. Every persisted UPK is 32 bytes; the only inputs this
-/// newly rejects are ones the TypeScript mis-handled.
+/// The length check is stricter than `ed2curve`, which reads 32 bytes with no check at all.
+/// `@cadre/crypto` grew the same check in 2026-08 (issue #100 C2), so the two agree; anything
+/// calling `ed2curve` directly still does not. Every persisted UPK is 32 bytes.
 #[must_use]
 pub fn convert_public_key(ed_public_key_b64: &str) -> Option<String> {
     let bytes = b64_decode(ed_public_key_b64).ok()?;
@@ -95,8 +95,9 @@ pub fn convert_public_key(ed_public_key_b64: &str) -> Option<String> {
 /// `convertSecretKey(edSecretKeyB64)` → curve25519 secret key (base64).
 ///
 /// Accepts the 64-byte tweetnacl form *or* a bare 32-byte seed, because `ed2curve` does: it
-/// hashes `sk[0..32]` and ignores the rest. Anything shorter than 32 bytes is rejected; the
-/// TypeScript would read past the end of the array and hash `undefined` into `NaN`.
+/// hashes `sk[0..32]` and ignores the rest. Anything shorter than 32 bytes is rejected, as it now
+/// is in `@cadre/crypto` too (issue #100 C2); before that the TypeScript hashed the short array
+/// as though it had been zero-padded and returned a plausible-looking curve secret.
 pub fn convert_secret_key(ed_secret_key_b64: &str) -> Result<String> {
     let bytes = b64_decode(ed_secret_key_b64)?;
     if bytes.len() < 32 {
