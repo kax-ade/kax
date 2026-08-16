@@ -22,7 +22,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 /// `CADRE_CONFIG_DIR ?? ~/.cadre`.
 #[must_use]
@@ -137,9 +137,15 @@ impl MirrorConfig {
 }
 
 /// One relay binding — `bindings/<bindingId>.json`.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+///
+/// The field order is `pair.ts:206-213`'s object literal rather than this module's reading order,
+/// because `Serialize` writes declaration order and `JSON.stringify` writes insertion order: a
+/// binding written by one CLI and one written by the other should be the same bytes, not merely
+/// the same JSON.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Binding {
+    pub binding_id: String,
     pub relay_url: String,
     pub machine_id: String,
     pub public_key: String,
@@ -147,11 +153,10 @@ pub struct Binding {
     pub secret_key: String,
     #[serde(default)]
     pub workspace_id: String,
-    pub binding_id: String,
 }
 
 /// `user.json` — this machine's *human* identity, used only to authenticate archive uploads.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct UserConfig {
     pub relay_url: String,
@@ -162,8 +167,13 @@ pub struct UserConfig {
 }
 
 #[must_use]
+pub fn user_config_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("user.json")
+}
+
+#[must_use]
 pub fn read_user_config(config_dir: &Path) -> Option<UserConfig> {
-    let raw = std::fs::read_to_string(config_dir.join("user.json")).ok()?;
+    let raw = std::fs::read_to_string(user_config_path(config_dir)).ok()?;
     match serde_json::from_str(&raw) {
         Ok(config) => Some(config),
         Err(err) => {
@@ -171,6 +181,66 @@ pub fn read_user_config(config_dir: &Path) -> Option<UserConfig> {
             None
         }
     }
+}
+
+/// `writeFileSync(path, JSON.stringify(value, null, 2), { mode: 0o600 })`.
+///
+/// The mode is applied through `std::os::unix` where the concept exists and skipped where it does
+/// not, exactly as [`ensure_state_dir`] does — and it is applied at **create** time, because that
+/// is the only moment `writeFileSync`'s `mode` applies too. A file that already exists keeps
+/// whatever mode it has, in both implementations.
+fn write_private_json<T: Serialize>(path: &Path, value: &T) -> std::io::Result<()> {
+    let json = serde_json::to_string_pretty(value)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    std::io::Write::write_all(&mut file, json.as_bytes())
+}
+
+/// Persist `user.json`, creating the config dir if it is missing — `pair.ts:268-270`.
+///
+/// `create_dir_all` rather than [`ensure_state_dir`]: `runDeviceLogin` passes no `mode` to its
+/// `mkdirSync`, so a config dir created by a first login is `0o755` on Unix and only the file
+/// inside it is `0o600`. Reproduced rather than tightened — the two CLIs write the same machine's
+/// state dir until PR 7, and one of them silently changing its permissions is a difference an
+/// operator would meet as a puzzle.
+///
+/// # Errors
+///
+/// Propagates the directory or file write failure. The caller reports it; there is no useful
+/// fallback for "the identity could not be saved" other than saying so.
+pub fn write_user_config(config_dir: &Path, config: &UserConfig) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(config_dir)?;
+    let path = user_config_path(config_dir);
+    write_private_json(&path, config)?;
+    Ok(path)
+}
+
+#[must_use]
+pub fn binding_path(config_dir: &Path, binding_id: &str) -> PathBuf {
+    config_dir.join("bindings").join(format!("{binding_id}.json"))
+}
+
+/// `appendBinding` — one file per binding, named by its id.
+///
+/// "Append" is the TypeScript's word and describes the *set*, not the file: an enrolment against a
+/// relay this machine already has a binding for overwrites that one file and leaves every other
+/// binding alone.
+///
+/// # Errors
+///
+/// Propagates the directory or file write failure.
+pub fn append_binding(config_dir: &Path, binding: &Binding) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(config_dir.join("bindings"))?;
+    let path = binding_path(config_dir, &binding.binding_id);
+    write_private_json(&path, binding)?;
+    Ok(path)
 }
 
 /// Every configured binding, sorted by id.
@@ -283,6 +353,64 @@ mod tests {
         std::fs::write(dir.join("bindings/broken.json"), "{}").expect("write");
         let ids: Vec<String> = read_bindings(&dir).into_iter().map(|b| b.binding_id).collect();
         assert_eq!(ids, vec!["aaa".to_string(), "zzz".to_string()]);
+    }
+
+    /// `pair.test.ts`: "appends and reads bindings in stable order", including the `0o600` check
+    /// it skips on Windows.
+    #[test]
+    fn an_appended_binding_reads_back_and_is_not_world_readable() {
+        let dir = temp_dir("append");
+        let binding = |id: &str, relay: &str, machine: &str| Binding {
+            binding_id: id.to_string(),
+            relay_url: relay.to_string(),
+            machine_id: machine.to_string(),
+            public_key: format!("pk-{machine}"),
+            secret_key: format!("sk-{machine}"),
+            workspace_id: format!("w-{machine}"),
+        };
+        let b1 = binding("bbb", "http://relay-b.test", "m-b");
+        let b2 = binding("aaa", "http://relay-a.test", "m-a");
+        append_binding(&dir, &b1).expect("b1");
+        append_binding(&dir, &b2).expect("b2");
+
+        assert_eq!(read_bindings(&dir), vec![b2.clone(), b1.clone()], "sorted by binding id");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            for id in ["aaa", "bbb"] {
+                let mode = std::fs::metadata(binding_path(&dir, id)).expect("stat").permissions().mode();
+                assert_eq!(mode & 0o777, 0o600, "{id}");
+            }
+        }
+        // The keys are in `pair.ts`'s insertion order, so the two CLIs write the same bytes.
+        let raw = std::fs::read_to_string(binding_path(&dir, "aaa")).expect("read");
+        let keys: Vec<&str> = raw
+            .lines()
+            .filter_map(|line| line.trim().strip_prefix('"'))
+            .filter_map(|line| line.split('"').next())
+            .collect();
+        assert_eq!(keys, vec!["bindingId", "relayUrl", "machineId", "publicKey", "secretKey", "workspaceId"]);
+    }
+
+    /// `pair.test.ts`: "runs browser device login and persists user.json" — the persistence half.
+    #[test]
+    fn a_written_user_config_reads_back_and_creates_the_config_dir() {
+        let dir = temp_dir("user-config").join("nested");
+        let config = UserConfig {
+            relay_url: "http://relay.test".into(),
+            user_id: "u1".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            display_name: "Yihao".into(),
+        };
+        let path = write_user_config(&dir, &config).expect("write");
+        assert_eq!(path, user_config_path(&dir));
+        assert_eq!(read_user_config(&dir), Some(config));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&path).expect("stat").permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]
