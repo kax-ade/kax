@@ -133,6 +133,38 @@ type payload struct {
 	Signature string `json:"signature"`
 }
 
+// DeriveKey binds a configured HMAC key to one deployment.
+//
+// # The problem
+//
+// A signature covers the challenge digest and nothing else, so two deployments holding the
+// same `ALTCHA_HMAC_KEY` accept each other's challenges — and since each keeps its own
+// single-use table, one solved proof can be spent once *per deployment* instead of once.
+// `.env.example` says to generate a fresh key per deployment; key reuse between a staging and
+// a production origin is an ordinary configuration mistake, and documentation does not stop it.
+//
+// # Why derivation rather than mixing the name into the signed message
+//
+// The obvious fix is to sign `issuer || digest`. This achieves the same separation and is
+// preferable for two reasons: `sign` stays a function of (key, digest), which is the shape the
+// wire format describes and the shape the interoperability argument rests on; and the change
+// is confined to wire-up, so no verification path grows a parameter that a future call site
+// can forget to pass. A caller that forgets *this* gets a key that verifies nothing, which
+// fails loudly on the first request rather than quietly reintroducing the sharing.
+//
+// The output is HMAC-SHA-256, so it is always 32 bytes and always clears minKeyBytes. That
+// does not weaken the length rule the configured key is held to: internal/config checks the
+// value an operator actually sets, which is the one that can be a placeholder.
+func DeriveKey(key []byte, issuer string) []byte {
+	mac := hmac.New(sha256.New, key)
+	// A length prefix rather than a separator byte: the issuer is operator-controlled, and
+	// prefixing the length is what makes `("ab", "c")` and `("a", "bc")` different inputs
+	// without having to argue about which characters an issuer may contain.
+	_, _ = fmt.Fprintf(mac, "altcha-deployment:%d:", len(issuer))
+	mac.Write([]byte(issuer))
+	return mac.Sum(nil)
+}
+
 // NewChallenge issues a challenge expiring at the given time.
 //
 // `entropy` is an argument rather than crypto/rand.Reader so that a test can pin the salt
