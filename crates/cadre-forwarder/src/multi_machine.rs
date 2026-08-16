@@ -4,15 +4,29 @@
 //! client drive sessions across many machines: the app holds a single transport, and this decides
 //! which member each command is for.
 //!
-//! # The member type is injected, and that is a stated gap rather than a design choice
+//! # The member type is injected, and it stays injected
 //!
 //! The TypeScript defaults `clientFactory` to `new RelayTransportClient(...)` — the *client-side*
-//! relay transport, `packages/transport/src/relay-client.ts`. That file is not ported anywhere in
-//! this workspace: it is a socket.io client, and its replacement on the raw-WebSocket seam would
-//! be the client-side mirror of `crate::forwarder` (unwrapping `KeyGrant`s rather than publishing
-//! them, and pinning the machine key). So [`MultiMachineTransportOptions::client_factory`] is
-//! **required** here. A default that built something plausible would be the guess this workspace's
-//! manifests keep refusing to commit.
+//! relay transport, `packages/transport/src/relay-client.ts`. When this module landed that file was
+//! not ported anywhere in this workspace, and [`MultiMachineTransportOptions::client_factory`] was
+//! made **required** rather than defaulted because a plausible-looking default would have been a
+//! guess.
+//!
+//! It is ported now — [`crate::relay_transport::RelayTransportClient`], the client-side mirror of
+//! [`crate::forwarder`] on the raw-WebSocket seam — so a caller writes
+//!
+//! ```ignore
+//! MultiMachineTransportOptions::new(move |machine_id| {
+//!     RelayTransportClient::new(RelayTransportClientOptions::new(
+//!         relay_url.clone(), machine_id, identity.clone(), Arc::clone(&http),
+//!     )) as Arc<dyn SessionTransport>
+//! })
+//! ```
+//!
+//! **The field stays required**, and that is a decision rather than an oversight: a default would
+//! have to invent a relay URL, an identity and an HTTP transport — three things only the caller
+//! knows, and the identity is a secret key. What the port removes is the *reason* the requirement
+//! was uncomfortable, not the requirement.
 //!
 //! # Three rules that are easy to get subtly wrong
 //!
