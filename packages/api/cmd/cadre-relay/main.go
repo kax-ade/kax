@@ -588,6 +588,13 @@ func openDatabases(cfg *relay.ServiceConfig) (*databases, error) {
 		archiveStore := relay.NewPostgresArchiveStore(database)
 		resolved.archives = archiveStore
 		resolved.sweepable = archiveStore
+		// The same object again, as `GET /machines/{id}/keys`'s reader. Assigned here and not
+		// beside `archives` because the two are *not* the same lifetime: `archives` is dropped
+		// when a deployment has no object store (openArchive), and the key-grant read must
+		// survive that -- the grants are rows in `public."KeyGrant"`, and serving them needs no
+		// S3 at all. Missing this line is how a Postgres relay came to refuse to boot with
+		// "the machine plane needs a key-grant reader" while a fixture relay started fine.
+		resolved.grants = archiveStore
 		// The read-only pool, because `public."Workspace"` is `cadre-api`'s table and this service
 		// only ever reads it -- the same handle FindWorkspaceArchiveSettings uses, reached through
 		// the package that owns the query.
