@@ -1,0 +1,135 @@
+//! `cadre attach` — join a session that already exists, wherever it is running.
+//!
+//! The body is `cli.ts:1243-1279`. Three round trips before a byte of the session is seen:
+//! authenticate to the relay, ask every machine this token can see which one owns the session id,
+//! then dial that machine. The lookup is [`super::relay_rest::resolve_session_machine`], ported in
+//! PR 2 — online machines first, and a per-machine listing the relay refuses **aborts** rather
+//! than being treated as "does not own it".
+//!
+//! # `lock: false`, which is not an oversight
+//!
+//! `cadre attach` never acquires the turn (`cli.ts:1272`). Attaching is joining a conversation
+//! somebody else may be driving, and a viewer that grabbed the keyboard on arrival would take it
+//! from whoever is typing. `cadre spawn --lock` is where a caller says otherwise.
+//!
+//! # The one line that is not an `error:`
+//!
+//! A session id that no accessible machine owns prints `session <id> not found on any accessible
+//! machine` — with **no** `error: ` prefix, unlike every other failure in this verb, which goes
+//! through the `catch` (`cli.ts:1257`). Copied rather than regularised: it is what a user greps
+//! their scrollback for.
+
+use std::sync::Arc;
+
+use cadre_forwarder::relay_transport::{
+    RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+};
+use cadre_forwarder::rest::RelayRest;
+
+use super::relay_rest::resolve_session_machine;
+use super::session_client::{run_session, RunSessionOptions, RunSessionStart};
+use super::spawn_verb::{parse_permissions, report_error, usage_refusal};
+use super::NOT_LOGGED_IN;
+use crate::cli::AttachArgs;
+
+/// `cli.ts:475`, byte for byte.
+const USAGE: &str = "usage: cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]";
+
+pub async fn run_attach(args: &AttachArgs) -> u8 {
+    // `const [sessionId, extra] = positionals; if (!sessionId || extra) …` — the falsy test, so an
+    // explicitly empty id is refused here rather than reaching `session.attach` as `""`.
+    let Some(session_id) = args.session_id.as_deref().filter(|id| !id.is_empty()) else {
+        return usage_refusal(USAGE);
+    };
+    if !args.extra.is_empty() {
+        return usage_refusal(USAGE);
+    }
+    let permissions = match parse_permissions(args.permissions.as_deref()) {
+        Ok(permissions) => permissions,
+        Err(message) => return usage_refusal(message),
+    };
+
+    let config_dir = cadred::paths::default_config_dir();
+    let Some(user) = cadred::paths::read_user_config(&config_dir) else {
+        eprintln!("{NOT_LOGGED_IN}");
+        return 1;
+    };
+    let relay_url = args.url.clone().unwrap_or_else(|| user.relay_url.clone());
+    let http: Arc<dyn cadre_archive::HttpTransport> =
+        Arc::new(cadred::http::DaemonHttpTransport::default());
+
+    // The user's own credential, not a machine's: `/machines` and `/machines/:id/sessions` are
+    // user-scoped reads. See `ps_verb` for why `RelayRest` is handed the user id.
+    let token = match RelayRest::new(
+        relay_url.clone(),
+        user.user_id.clone(),
+        user.public_key.clone(),
+        user.secret_key.clone(),
+        http.clone(),
+    )
+    .authenticate()
+    .await
+    {
+        Ok(token) => token,
+        Err(err) => return report_error(&err.to_string()),
+    };
+
+    let machine_id = match resolve_session_machine(http.as_ref(), &relay_url, &token, session_id)
+        .await
+    {
+        Ok(Some(machine_id)) => machine_id,
+        Ok(None) => {
+            eprintln!("session {session_id} not found on any accessible machine");
+            return 1;
+        }
+        Err(message) => return report_error(&message),
+    };
+
+    let client = RelayTransportClient::new(RelayTransportClientOptions {
+        relay_only: args.relay_only,
+        ..RelayTransportClientOptions::new(
+            relay_url,
+            &machine_id,
+            RelayIdentity {
+                user_id: user.user_id.clone(),
+                public_key: user.public_key.clone(),
+                secret_key: user.secret_key.clone(),
+            },
+            http.clone(),
+        )
+    });
+
+    let identity = super::default_identity();
+    let result = run_session(RunSessionOptions {
+        client,
+        start: RunSessionStart::Attach { session_id: session_id.to_string() },
+        permissions,
+        user_id: identity.clone(),
+        name: args.name.clone().unwrap_or(identity),
+        // Never the keyboard. See the module docs.
+        lock: false,
+        stdout: Arc::new(|line: &str| println!("{line}")),
+        stderr: Arc::new(|line: &str| eprintln!("{line}")),
+        input: super::stdin_lines(),
+    })
+    .await;
+    match result {
+        Ok(()) => 0,
+        Err(err) => report_error(&err.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `cli.test.ts`: "parses attach with options and errors without a session id" — the usage
+    /// line, byte for byte, because it is the message the other CLI prints for the same input.
+    #[test]
+    fn the_usage_line_is_the_typescripts() {
+        assert_eq!(
+            USAGE,
+            "usage: cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]"
+        );
+    }
+}

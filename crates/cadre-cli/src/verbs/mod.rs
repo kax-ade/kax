@@ -1,29 +1,73 @@
 //! The client verbs — everything that talks to a daemon or a relay rather than starting one.
 //!
-//! PR 2 of the port carries the **read-only** half: `cadre ps`'s roster, the two relay REST calls
-//! it and `cadre attach` are built on, and the session-event formatter the attach-shaped verbs
-//! render with. `spawn`, `attach` and `run` are PR 3.
+//! | module | `packages/cli/src/…` |
+//! |---|---|
+//! | [`ps`], [`ps_verb`] | `cli.ts`'s `addPsSummary` / `printPsRoster` and the `ps` body |
+//! | [`relay_rest`] | `fanout.ts` |
+//! | [`session_format`] | `format.ts` |
+//! | [`session_client`] | `session-client.ts` — `cadre spawn` and `cadre attach` |
+//! | [`run_wrapper`], [`terminal`] | `run.ts` — `cadre run`'s takeover and its local terminal |
+//! | [`spawn_verb`], [`attach_verb`], [`run_verb`] | the three verb bodies in `cli.ts` |
 //!
-//! # Why `cadre ps` is not dispatched yet, stated where it will be looked for
+//! # The two things every verb here shares
 //!
-//! Everything below `printPsRoster` is here and tested. What is missing is one crate:
-//! `packages/transport/src/relay-client.ts`'s **client-side** `RelayTransportClient`, which has no
-//! Rust port anywhere in this workspace. `cadre_forwarder::multi_machine`'s own module docs say so
-//! outright — its `client_factory` is a *required* option precisely because "that file is not
-//! ported anywhere in this workspace" — and `cadre-relay-client` is the raw-WebSocket ingress
-//! client for the daemon's side, with `KeyGrant`/secretbox unwrapping listed under "deliberately
-//! absent".
-//!
-//! `cadre ps` reads its sessions from `session.list.result` frames that arrive over exactly that
-//! transport (`cli.ts:1187-1203`), so a `ps` wired to the roster alone would print `  (no sessions)`
-//! under every online machine — including machines running other people's work. That is not a
-//! degraded answer, it is a confident wrong one, and it is invisible to the reader. So the verb
-//! stays unregistered and this module says why, in the same spirit as [`crate::lib`]'s
-//! "named rather than stubbed".
+//! [`NOT_LOGGED_IN`] and [`stdin_lines`] live here rather than in one verb, for the reason the
+//! port keeps returning to: a second copy of a user-visible string is a string that drifts, and
+//! both CLIs answer the same machine until PR 7.
 
 pub mod ps;
 pub mod ps_verb;
+pub mod attach_verb;
 pub mod relay_rest;
+pub mod run_verb;
 pub mod run_wrapper;
 pub mod session_client;
 pub mod session_format;
+pub mod spawn_verb;
+pub mod terminal;
+
+/// Every command that needs `user.json` says this — `cli.ts:180`, byte for byte, including the
+/// ASCII hyphen and the `<relay-url>` placeholder.
+///
+/// It used to name the `<code>` form, which sent the commonest first-run failure straight into the
+/// one enrollment command that cannot succeed.
+pub(crate) const NOT_LOGGED_IN: &str = "error: not logged in - run `cadre login <relay-url>` first";
+
+/// `os.userInfo().username || "cli"` — `bin.ts:17-18`, which uses the same value for `userId` and
+/// for the display name.
+///
+/// `||`, not `??`: an empty username falls through to `"cli"`. Rust has no `userInfo()`, so this
+/// is the environment lookup [`crate::autostart::RealHost::detect`] already uses, in the same
+/// order, and the empty-string case is what makes the two spellings agree.
+pub(crate) fn default_identity() -> String {
+    let user = std::env::var("USER")
+        .or_else(|_| std::env::var("USERNAME"))
+        .or_else(|_| std::env::var("LOGNAME"))
+        .unwrap_or_default();
+    if user.is_empty() {
+        "cli".to_string()
+    } else {
+        user
+    }
+}
+
+/// `bin.ts`'s `stdinLines()` — one line per `readline` event, with the newline stripped.
+///
+/// A **detached** `std::thread` for the reason [`terminal::process_terminal`] spells out at
+/// length: a blocking read on stdin cannot be cancelled, and anything that obliges the runtime to
+/// wait for it turns "the session ended" into "the CLI hangs until you press a key". The receiver
+/// closing ends the thread at its next line; process exit reaps it otherwise.
+pub(crate) fn stdin_lines() -> tokio::sync::mpsc::UnboundedReceiver<String> {
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        // `BufRead::lines` strips the trailing newline and the carriage return before it, which
+        // is the line `readline` yields.
+        for line in std::io::BufRead::lines(std::io::stdin().lock()) {
+            let Ok(line) = line else { break };
+            if tx.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    rx
+}

@@ -38,8 +38,10 @@ const PS_GRACE_MS: u64 = 1_500;
 /// `cli.ts:180`, byte for byte — including the ASCII hyphen and the `<relay-url>` placeholder.
 ///
 /// Copied rather than improved. Both CLIs answer the same machine until PR 7, and a user who
-/// greps their scrollback for the sentence one of them printed should find it whichever ran.
-const NOT_LOGGED_IN: &str = "error: not logged in - run `cadre login <relay-url>` first";
+/// greps their scrollback for the sentence one of them printed should find it whichever ran. It
+/// moved to [`super::NOT_LOGGED_IN`] when `spawn` and `attach` landed and needed the same
+/// sentence; a second literal here is exactly the drift the move prevents.
+use super::NOT_LOGGED_IN;
 
 pub async fn run_ps(relay_url_override: Option<&str>, json: bool) -> u8 {
     let config_dir = cadred::paths::default_config_dir();

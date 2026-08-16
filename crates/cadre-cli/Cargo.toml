@@ -70,6 +70,13 @@ uuid = { workspace = true }
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.60", features = ["Win32_Foundation", "Win32_System_Console"] }
 
+# `tcgetattr`/`cfmakeraw`/`tcsetattr` and one `TIOCGWINSZ` ioctl, for `cadre run`'s local terminal.
+# `std` answers "is this a TTY" (`IsTerminal`) and nothing else, and a terminal library would be a
+# large dependency for four calls. Already in the lockfile as a transitive dependency of tokio, so
+# this adds a manifest edge rather than a build.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 # One test, one constant: `run_wrapper` re-declares `PTY_OUTPUT_BINARY_TYPE` because the Rust

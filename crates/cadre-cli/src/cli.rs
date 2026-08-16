@@ -91,8 +91,93 @@ pub enum Command {
     Stop(StopArgs),
     /// List every machine on the relay and the sessions each is running.
     Ps(PsArgs),
+    /// Start a session and drive it from this terminal, line by line.
+    Spawn(SpawnArgs),
+    /// Join a session that already exists, wherever it is running.
+    Attach(AttachArgs),
+    /// Launch the real CLI under a daemon-owned terminal and attach this one to it.
+    ///
+    /// The session is shared from its first byte — no discovery, no take-over. Ctrl-] detaches and
+    /// leaves it running; only the CLI exiting ends it.
+    Run(RunArgs),
     /// Restart the background daemon. Alias for `cadre daemon restart`.
     Restart(RestartArgs),
+}
+
+/// `cadre spawn` — every flag a free string, checked against a literal list rather than declared
+/// to `clap` as a `ValueEnum`. See [`crate::verbs::spawn_verb`] for why the refusal *sentence* is
+/// the thing being preserved.
+#[derive(Debug, Args)]
+pub struct SpawnArgs {
+    #[arg(long)]
+    pub vendor: Option<String>,
+    #[arg(long)]
+    pub cwd: Option<String>,
+    #[arg(long)]
+    pub adapter: Option<String>,
+    /// The daemon socket. Ignored by a `--machine` spawn, which goes over the relay.
+    #[arg(long)]
+    pub url: Option<String>,
+    /// Spawn on another machine, through the relay.
+    #[arg(long)]
+    pub machine: Option<String>,
+    #[arg(long)]
+    pub permissions: Option<String>,
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Take the turn lease for this run, and report every change to it.
+    #[arg(long)]
+    pub lock: bool,
+    /// Pin the connection to the relay for IP privacy.
+    #[arg(long = "relay-only")]
+    pub relay_only: bool,
+    /// The binding's model and endpoint (design §2), not adapter passthrough.
+    #[arg(long)]
+    pub model: Option<String>,
+    #[arg(long)]
+    pub endpoint: Option<String>,
+}
+
+/// `cadre attach <sessionId>` — relay-wide, so its `--url` is a relay URL.
+#[derive(Debug, Args)]
+pub struct AttachArgs {
+    pub session_id: Option<String>,
+    /// A second positional, which the TypeScript refuses with the usage line rather than with the
+    /// parser's own words. Declared so it can be refused *here*, in that sentence.
+    #[arg(hide = true)]
+    pub extra: Vec<String>,
+    #[arg(long)]
+    pub url: Option<String>,
+    #[arg(long)]
+    pub permissions: Option<String>,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long = "relay-only")]
+    pub relay_only: bool,
+}
+
+/// `cadre run claude [flags] [-- <claude args>]`.
+///
+/// `cli_args` is `last = true`: reachable **only** after `--`, which is `cli.ts:494-497`'s split
+/// expressed to the parser instead of ahead of it. `allow_hyphen_values` is what lets the wrapped
+/// CLI's own `--version` through to it.
+#[derive(Debug, Args)]
+pub struct RunArgs {
+    pub vendor: Option<String>,
+    #[arg(hide = true)]
+    pub extra: Vec<String>,
+    #[arg(long)]
+    pub cwd: Option<String>,
+    #[arg(long)]
+    pub url: Option<String>,
+    #[arg(long)]
+    pub name: Option<String>,
+    #[arg(long)]
+    pub model: Option<String>,
+    #[arg(long)]
+    pub endpoint: Option<String>,
+    #[arg(last = true, allow_hyphen_values = true)]
+    pub cli_args: Vec<String>,
 }
 
 #[derive(Debug, Args)]
@@ -215,8 +300,9 @@ impl Command {
     pub fn state_dir(&self) -> Option<&PathBuf> {
         match self {
             Self::Up(args) => args.state_dir.as_ref(),
-            // `ps` reads the relay, never a state dir: there is nothing local for it to point at.
-            Self::Ps(_) => None,
+            // These four read the relay or a daemon socket, never a state dir: there is nothing
+            // local for them to point at.
+            Self::Ps(_) | Self::Spawn(_) | Self::Attach(_) | Self::Run(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
@@ -257,6 +343,9 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
         Command::Ps(args) => crate::verbs::ps_verb::run_ps(args.url.as_deref(), args.json).await,
+        Command::Spawn(args) => crate::verbs::spawn_verb::run_spawn(&args).await,
+        Command::Attach(args) => crate::verbs::attach_verb::run_attach(&args).await,
+        Command::Run(args) => crate::verbs::run_verb::run_run(&args).await,
         Command::Stop(args) => run_stop(&args).await,
         Command::Restart(args) => run_restart(&args).await,
     }
@@ -537,6 +626,159 @@ mod tests {
         assert!(parse(&["daemon", "status", "--force"]).is_err());
         assert!(parse(&["daemon", "logs", "--port", "7878"]).is_err());
         assert!(parse(&["daemon", "stop", "--no-mirror"]).is_err());
+    }
+
+    /// `cli.test.ts`: "parses run, keeping the wrapped CLI's own flags out of its own parse".
+    ///
+    /// The TypeScript cuts the argv at the first `--` *before* `parseArgs` sees it; `clap`'s
+    /// `last = true` is the same rule stated to the parser. What matters is the consequence:
+    /// `--model` on the left of the separator is the binding's and on the right is passthrough,
+    /// and the same spelling must not collapse into one meaning.
+    #[test]
+    fn the_separator_keeps_the_wrapped_clis_flags_out_of_this_commands_parse() {
+        let Command::Run(bare) = parse(&["run", "claude"]).expect("run claude").command else {
+            panic!("not run")
+        };
+        assert_eq!(bare.vendor.as_deref(), Some("claude"));
+        assert!(bare.cli_args.is_empty());
+        assert!(bare.extra.is_empty());
+
+        let Command::Run(split) = parse(&[
+            "run", "claude", "--cwd", "/w", "--model", "opus", "--url", "ws://h:1",
+            "--", "--model", "sonnet", "--dangerously-skip-permissions",
+        ])
+        .expect("run with a passthrough")
+        .command
+        else {
+            panic!("not run")
+        };
+        assert_eq!(split.cwd.as_deref(), Some("/w"));
+        assert_eq!(split.url.as_deref(), Some("ws://h:1"));
+        assert_eq!(split.model.as_deref(), Some("opus"), "the binding's model");
+        assert_eq!(
+            split.cli_args,
+            vec!["--model", "sonnet", "--dangerously-skip-permissions"],
+            "and claude's, untouched"
+        );
+    }
+
+    /// `cli.test.ts`: "leaves a wrapped CLI's own --version alone".
+    ///
+    /// `cadre run claude -- --version` asks *claude* for its version. Matching the flag anywhere
+    /// in argv instead of in the subcommand slot would answer for CADRE and never launch anything
+    /// — and `clap` has a real `--version` on the root command, so this is not hypothetical.
+    #[test]
+    fn a_wrapped_clis_own_version_flag_is_not_this_binarys() {
+        let Command::Run(args) =
+            parse(&["run", "claude", "--", "--version"]).expect("run -- --version").command
+        else {
+            panic!("not run")
+        };
+        assert_eq!(args.vendor.as_deref(), Some("claude"));
+        assert_eq!(args.cli_args, vec!["--version"]);
+        // ...while `cadre --version` still answers for CADRE.
+        assert!(matches!(
+            parse(&["--version"]).expect_err("version exits").kind(),
+            clap::error::ErrorKind::DisplayVersion
+        ));
+    }
+
+    /// A second positional reaches the verb rather than `clap`'s "unexpected argument", because
+    /// the TypeScript answers it with a sentence that names where the flags go
+    /// (`cli.ts:508`) and `clap`'s own words do not.
+    #[test]
+    fn a_stray_positional_reaches_the_verb_so_it_can_answer_in_the_typescripts_words() {
+        let Command::Run(args) = parse(&["run", "claude", "extra"]).expect("extra").command else {
+            panic!("not run")
+        };
+        assert_eq!(args.extra, vec!["extra"]);
+
+        let Command::Attach(args) = parse(&["attach", "s-1", "extra"]).expect("extra").command
+        else {
+            panic!("not attach")
+        };
+        assert_eq!(args.session_id.as_deref(), Some("s-1"));
+        assert_eq!(args.extra, vec!["extra"]);
+    }
+
+    /// `cli.test.ts`: "parses spawn with defaults and flags", "parses the binding's model and
+    /// endpoint, and omits them when unset", and "parses --relay-only for relay-mode spawns".
+    #[test]
+    fn spawn_carries_every_flag_the_typescript_parses_and_defaults_the_rest() {
+        let Command::Spawn(args) = parse(&[
+            "spawn", "--vendor", "codex", "--adapter", "codex-sdk", "--permissions", "allow",
+            "--url", "ws://h:1",
+        ])
+        .expect("spawn")
+        .command
+        else {
+            panic!("not spawn")
+        };
+        assert_eq!(args.vendor.as_deref(), Some("codex"));
+        assert_eq!(args.adapter.as_deref(), Some("codex-sdk"));
+        assert_eq!(args.permissions.as_deref(), Some("allow"));
+        assert_eq!(args.url.as_deref(), Some("ws://h:1"));
+        assert!(!args.lock);
+        assert!(!args.relay_only);
+        assert_eq!(args.model, None, "absent rather than a default the daemon would record");
+
+        let Command::Spawn(binding) =
+            parse(&["spawn", "--vendor", "claude", "--model", "opus", "--endpoint", "https://p.test"])
+                .expect("spawn")
+                .command
+        else {
+            panic!("not spawn")
+        };
+        assert_eq!(binding.model.as_deref(), Some("opus"));
+        assert_eq!(binding.endpoint.as_deref(), Some("https://p.test"));
+
+        let Command::Spawn(relay) =
+            parse(&["spawn", "--vendor", "claude", "--machine", "m-1", "--relay-only"])
+                .expect("spawn")
+                .command
+        else {
+            panic!("not spawn")
+        };
+        assert_eq!(relay.machine.as_deref(), Some("m-1"));
+        assert!(relay.relay_only);
+    }
+
+    /// `cli.test.ts`: "parses attach with options and errors without a session id".
+    #[test]
+    fn attach_carries_its_five_options_and_leaves_a_missing_id_to_the_verb() {
+        let Command::Attach(args) = parse(&[
+            "attach", "s-1", "--url", "http://relay.test", "--permissions", "deny",
+            "--relay-only", "--name", "Alice",
+        ])
+        .expect("attach")
+        .command
+        else {
+            panic!("not attach")
+        };
+        assert_eq!(args.session_id.as_deref(), Some("s-1"));
+        assert_eq!(args.url.as_deref(), Some("http://relay.test"));
+        assert_eq!(args.permissions.as_deref(), Some("deny"));
+        assert!(args.relay_only);
+        assert_eq!(args.name.as_deref(), Some("Alice"));
+
+        // A missing session id parses and is refused by the verb, in the usage sentence the
+        // TypeScript prints. `clap` would have said "the following required arguments were not
+        // provided", which is a different message for the same mistake.
+        let Command::Attach(bare) = parse(&["attach"]).expect("bare attach").command else {
+            panic!("not attach")
+        };
+        assert_eq!(bare.session_id, None);
+    }
+
+    /// An invalid `--vendor` or `--permissions` must reach the verb, not `clap`. This is the
+    /// third trap the port's notes name, asserted rather than described: a `ValueEnum` here would
+    /// make `cadre spawn --vendor gemini` refuse with a different sentence than the other CLI.
+    #[test]
+    fn a_bad_enum_like_value_parses_so_the_verb_can_refuse_it_in_the_typescripts_words() {
+        assert!(parse(&["spawn", "--vendor", "gemini"]).is_ok());
+        assert!(parse(&["spawn", "--vendor", "claude", "--permissions", "maybe"]).is_ok());
+        assert!(parse(&["attach", "s-1", "--permissions", "maybe"]).is_ok());
+        assert!(parse(&["run", "codex"]).is_ok());
     }
 
     #[test]

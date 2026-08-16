@@ -26,6 +26,7 @@
 //! | [`log_sink`] | `daemon-control/log-sink.ts` |
 //! | [`format`] | `cli.ts`'s `formatDaemonStatus` |
 //! | [`exe`] | replaces `daemon-control/engine.ts` — see that module for the decision |
+//! | [`verbs`] | `cli.ts`'s client half, plus `fanout.ts`, `format.ts`, `session-client.ts` and `run.ts` |
 //!
 //! What has **no** counterpart here is `daemon-control/engine.ts` (379 lines locating a Node
 //! interpreter) and `spawn.ts`'s `EngineCommand` plumbing: a static binary is its own runtime.
@@ -33,9 +34,9 @@
 //!
 //! # What is not ported yet
 //!
-//! `ps`, `attach`, `spawn`, `run`, `login`, `pair`, `invite`, `workspaces`, `users` and `share`.
-//! Named rather than stubbed. Until they land the TypeScript CLI still ships and still answers
-//! them, which is also what makes every verb here differentially checkable against its original.
+//! `login`, `pair`, `invite`, `workspaces`, `users` and `share`. Named rather than stubbed. Until
+//! they land the TypeScript CLI still ships and still answers them, which is also what makes every
+//! verb here differentially checkable against its original.
 
 // `deny` rather than `forbid`, for **one** call site: `control::without_inheritable_stdio` needs
 // `SetHandleInformation`, which `std` does not expose on stable, to stop a detached daemon
