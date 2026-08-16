@@ -6,12 +6,17 @@
 //!
 //! # The order is part of the output
 //!
-//! Both collections in the source are JavaScript `Map`s, which are **insertion-ordered**, and both
-//! are printed by iterating them. A `HashMap` here would have made `cadre ps` print a machine's
-//! sessions in a different order on every run — not wrong exactly, but unreadable, and a diff of
-//! two runs would be noise. [`PsSessions`] is therefore an ordered structure, and `Map.set` on an
-//! existing key updates in place rather than moving it to the end, which is what
-//! [`PsSessions::add`] reproduces.
+//! Both collections in the source are JavaScript `Map`s, which are **insertion-ordered**, but only
+//! the inner one is iterated: [`format_ps_roster`] walks the relay's own `machines` list and uses
+//! the outer collection purely as a lookup, so a machine's position comes from `/machines` and a
+//! session's position comes from the order its `session.list.result` frame arrived in. (An earlier
+//! draft of this comment claimed both levels were iterated; a review caught it. The outer level is
+//! ordered anyway, because a lookup structure that reorders is a trap for the next reader.)
+//!
+//! The inner order is genuinely observable, and a `HashMap` would have made `cadre ps` print a
+//! machine's sessions differently on every run — not wrong exactly, but unreadable, and a diff of
+//! two runs would be noise. `Map.set` on an existing key also updates **in place** rather than
+//! moving the entry to the end, which is what [`PsSessions::add`] reproduces.
 
 use cadre_protocol::generated::{MachineInfo, SessionState, SessionSummary};
 

@@ -350,8 +350,9 @@ mod tests {
         );
     }
 
-    /// `fanout.test.ts`: "returns null when no accessible machine owns the session" — and the
-    /// call order, which is the assertion that pins the stable sort.
+    /// `fanout.test.ts`: "returns null when no accessible machine owns the session", and the call
+    /// order — which pins the online-before-offline **grouping**, not the sort's stability. See
+    /// the test below for that.
     #[tokio::test]
     async fn returns_none_when_no_accessible_machine_owns_the_session() {
         let stub = StubRelay::new(vec![(
@@ -378,6 +379,42 @@ mod tests {
         let stub = StubRelay::new(vec![("/machines", 500, serde_json::json!({ "error": "nope" }))]);
         let err = fetch_machines(&stub, "http://relay.test", "tok").await.expect_err("500");
         assert_eq!(err, "relay machines failed: 500");
+    }
+
+    /// The sort is **stable**, so machines with the same `online` keep the relay's order.
+    ///
+    /// Added after a review pointed out that the grouping test above could not tell a stable sort
+    /// from an unstable one: with one online and one offline machine there are no equal keys for
+    /// an unstable sort to reorder. Here there are four, in two groups of two, and the assertion
+    /// is the order the *relay* listed them in — which is what decides which machine a duplicated
+    /// session id resolves to.
+    #[tokio::test]
+    async fn machines_with_the_same_online_flag_keep_the_relays_order() {
+        let stub = StubRelay::new(vec![(
+            "/machines",
+            200,
+            serde_json::json!([
+                machine("m-off-1", "off one", false),
+                machine("m-on-1", "on one", true),
+                machine("m-off-2", "off two", false),
+                machine("m-on-2", "on two", true),
+            ]),
+        )]);
+        let owner =
+            resolve_session_machine(&stub, "http://relay.test", "tok", "missing").await.expect("lookup");
+        assert_eq!(owner, None);
+        assert_eq!(
+            stub.urls(),
+            vec![
+                "http://relay.test/machines",
+                // Both online machines first, in the relay's order — not `m-on-2` first.
+                "http://relay.test/machines/m-on-1/sessions",
+                "http://relay.test/machines/m-on-2/sessions",
+                // ...then both offline ones, also in the relay's order.
+                "http://relay.test/machines/m-off-1/sessions",
+                "http://relay.test/machines/m-off-2/sessions",
+            ]
+        );
     }
 
     /// A per-machine listing the relay refuses names the machine, and aborts rather than skipping.
@@ -501,6 +538,38 @@ mod tests {
         let stub = StubRelay::new(vec![("/machines", 200, Value::Array(vec![machine("m-1", "a", true)]))]);
         let absent = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
         assert_eq!(absent[0].adapters, None);
+    }
+
+    /// **The one place this port is knowingly *looser* than the TypeScript**, measured rather
+    /// than merely asserted in a comment.
+    ///
+    /// `MachineId` is `z.string().min(1)`, so zod refuses `machineId: ""` and — because
+    /// `fetchMachines` parses an array with `.parse` — the whole `/machines` response with it.
+    /// `cadre-protocol` generates `MachineId = String`, which accepts it, and the crate leaves
+    /// `minLength` to a separate validator by design.
+    ///
+    /// The consequence is concrete, which is why it is pinned: an empty machine id reaches
+    /// [`resolve_session_machine`] and produces `GET /machines//sessions`. Not corrected here,
+    /// because enforcing `min(1)` at this one call site would leave the other forty schemas in
+    /// the crate disagreeing with it — the fix belongs in the artifact both sides are generated
+    /// from. This test is the record that the divergence is known and bounded.
+    #[tokio::test]
+    async fn an_empty_machine_id_is_accepted_here_where_zod_refuses_the_whole_response() {
+        let stub = StubRelay::new(vec![
+            ("/machines", 200, serde_json::json!([machine("", "nameless", true)])),
+            ("/machines//sessions", 200, serde_json::json!([])),
+        ]);
+        let machines = fetch_machines(&stub, "http://relay.test", "tok").await.expect("machines");
+        assert_eq!(machines[0].machine_id, "", "zod would have refused this row and the array");
+
+        let owner =
+            resolve_session_machine(&stub, "http://relay.test", "tok", "s-1").await.expect("lookup");
+        assert_eq!(owner, None);
+        assert_eq!(
+            stub.urls().last().map(String::as_str),
+            Some("http://relay.test/machines//sessions"),
+            "the empty id reaches the URL, which is the observable cost of the looseness"
+        );
     }
 
     /// One bad row aborts the whole call. `.parse`, not `.safeParse` — so a roster with one

@@ -38,6 +38,11 @@ path = "src/main.rs"
 [dependencies]
 cadred = { path = "../cadred" }
 cadre-adapter = { path = "../cadre-adapter" }
+# For `HttpTransport`, not for the archive. `fanout.ts` takes `fetchImpl?: typeof fetch`; Rust has
+# no ambient `fetch`, and this crate already owns the trait the daemon's own HTTP client
+# implements (`cadred::http::DaemonHttpTransport`). A second HTTP abstraction would mean a second
+# proxy configuration and a second TLS trust store in one binary.
+cadre-archive = { path = "../cadre-archive" }
 cadre-daemon-support = { path = "../cadre-daemon-support" }
 cadre-protocol = { path = "../cadre-protocol" }
 cadre-transport = { path = "../cadre-transport" }
@@ -61,3 +66,4 @@ tokio = { workspace = true, features = ["test-util"] }
 # Only to *implement* `cadre_archive::HttpTransport` in tests — the stand-in for `fanout.test.ts`'s
 # `fetchImpl` fake. The trait is `#[async_trait]`, so an implementor needs the macro; nothing in
 # `src/` declares an async trait of its own.
+async-trait = { workspace = true }

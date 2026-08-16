@@ -96,18 +96,13 @@ fn kind_label(kind: EventKind) -> String {
 /// | `[1,null,"a"]` | `1,,a` — `Array.prototype.join` renders `null` as empty |
 /// | `{"a":1}` | `[object Object]` |
 ///
-/// **The one divergence, stated rather than hidden:** number formatting agrees with JavaScript for
-/// every value a session event realistically carries, but not at the extremes — JavaScript switches
-/// to exponential notation at `1e21` and below `1e-7`, and Rust's float formatting does not switch
-/// at the same points. Nothing in `format.ts`'s eight fields is a number at all today
-/// (`text`, `name`, `toolCallId`, `tool`, `requestId`, `reason`, `phase`, `message` are all
-/// strings), so this can only be reached by an adapter emitting a number where a string was
-/// specified — at which point the digits differing in the 22nd place is not the reader's problem.
+/// Numbers go through [`js_number`], which is not the same as `serde_json`'s own formatting — see
+/// there for the six measured values where they disagree.
 fn js_string(value: &Value) -> String {
     match value {
         Value::Null => "null".to_string(),
         Value::Bool(b) => b.to_string(),
-        Value::Number(n) => n.to_string(),
+        Value::Number(n) => js_number(n),
         Value::String(s) => s.clone(),
         // `Array.prototype.join(",")`, which is what `String(array)` calls: elements are
         // stringified recursively, and `null`/`undefined` become the empty string rather than
@@ -119,6 +114,88 @@ fn js_string(value: &Value) -> String {
             .join(","),
         Value::Object(_) => "[object Object]".to_string(),
     }
+}
+
+/// ECMAScript's `Number::toString(10)`, which `serde_json`'s own `Display` is **not**.
+///
+/// An earlier draft of this file wrote `n.to_string()` and a comment claiming the two agreed
+/// "for every value a session event realistically carries", differing only past the 22nd digit.
+/// An independent review disputed it and the measurement settled it: they disagree on **six of
+/// nine** probed values, and the disagreements start at `1.0`, not at any extreme. The two tests
+/// that existed used `42` and `1.5` — the two that happen to agree — so they passed over the bug.
+///
+/// | JSON | JavaScript `String(x)` | `serde_json::Number::to_string` |
+/// |---|---|---|
+/// | `1.0` | `1` | `1.0` |
+/// | `100.0` | `100` | `100.0` |
+/// | `-0.0` | `0` | `-0.0` |
+/// | `1e20` | `100000000000000000000` | `1e+20` |
+/// | `1e-6` | `0.000001` | `1e-6` |
+/// | `1e21` | `1e+21` | `1e+21` |
+/// | `42`, `1.5` | `42`, `1.5` | `42`, `1.5` |
+///
+/// The spec's algorithm is stated over the **shortest** decimal digit string `s` of length `k`
+/// and an exponent `n` with `s × 10^(n−k) = m`. Rust's `{:e}` is that shortest round-trip form,
+/// so the digits and the exponent come from the standard library and only the four placement
+/// rules are written out here — which is the part that decides whether `1e20` prints as digits or
+/// as an exponent.
+fn js_number(number: &serde_json::Number) -> String {
+    // A JSON integer is stored as an integer and prints as one on both sides; going through the
+    // float path would be a lossy detour for the commonest case.
+    if let Some(int) = number.as_i64() {
+        return int.to_string();
+    }
+    if let Some(uint) = number.as_u64() {
+        return uint.to_string();
+    }
+    number.as_f64().map_or_else(|| number.to_string(), js_f64)
+}
+
+fn js_f64(value: f64) -> String {
+    // `value == 0.0` is true for `-0.0` as well, which is the point: JavaScript prints negative
+    // zero as `0`, and a `-0.0` leaking into a log line is a puzzle nobody needs.
+    if value == 0.0 {
+        return "0".to_string();
+    }
+    if value.is_nan() {
+        return "NaN".to_string();
+    }
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
+    let sign = if value < 0.0 { "-" } else { "" };
+    // Rust's `LowerExp` for `f64` is the shortest representation that round-trips, which is
+    // exactly the spec's `s` and `n`. Reimplementing shortest-digit selection would be a dtoa.
+    let exponential = format!("{:e}", value.abs());
+    let (mantissa, exponent) =
+        exponential.split_once('e').expect("LowerExp always emits an exponent");
+    let digits: String = mantissa.chars().filter(|ch| *ch != '.').collect();
+    let k = i32::try_from(digits.len()).unwrap_or(i32::MAX);
+    // The spec's `n`: the position of the decimal point relative to the digit string.
+    let n = exponent.parse::<i32>().expect("LowerExp emits a decimal exponent") + 1;
+
+    let formatted = if k <= n && n <= 21 {
+        // Integral, and short enough to write out: digits then `n - k` zeros. This is the rule
+        // that makes `1e20` print as twenty-one characters of digits and `1e21` not.
+        format!("{digits}{}", "0".repeat(usize::try_from(n - k).unwrap_or(0)))
+    } else if 0 < n && n <= 21 {
+        let (whole, fraction) = digits.split_at(usize::try_from(n).unwrap_or(0));
+        format!("{whole}.{fraction}")
+    } else if -6 < n && n <= 0 {
+        // The leading-zeros form, down to `1e-6`. At `1e-7` the spec switches to an exponent,
+        // which is why the bound is `-6 <` and not `-7 <=`.
+        format!("0.{}{digits}", "0".repeat(usize::try_from(-n).unwrap_or(0)))
+    } else {
+        let e = n - 1;
+        let e_sign = if e >= 0 { "+" } else { "-" };
+        if k == 1 {
+            format!("{digits}e{e_sign}{}", e.abs())
+        } else {
+            let (first, rest) = digits.split_at(1);
+            format!("{first}.{rest}e{e_sign}{}", e.abs())
+        }
+    };
+    format!("{sign}{formatted}")
 }
 
 #[cfg(test)]
@@ -247,6 +324,77 @@ mod tests {
         assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": "" }))), "· ");
         // ...and an explicit `null` *is* nullish, so it does take the fallback.
         assert_eq!(format_event(&ev("status", serde_json::json!({ "phase": null }))), "· status");
+    }
+
+    /// `String(x)` on a **number**, across every boundary in ECMAScript's `Number::toString`.
+    ///
+    /// This test exists because the two before it did not discriminate: they used `42` and `1.5`,
+    /// which are the two values where `serde_json`'s formatting and JavaScript's happen to agree,
+    /// so they went green over a `js_string` that printed `1.0` for `1.0` and `1e+20` for `1e20`.
+    /// An independent review found it; the right-hand column below is `String(x)` measured in node
+    /// on 2026-08-16, and the left is the **JSON source text**, since `1.0` and `-0.0` cannot be
+    /// written as Rust `json!` literals without losing the distinction that matters.
+    #[test]
+    fn a_number_is_stringified_by_ecmascripts_rules_and_not_by_serdes() {
+        let cases = [
+            // The rows a naive `n.to_string()` gets wrong. All six were measured both ways.
+            ("1.0", "1"),
+            ("100.0", "100"),
+            ("-0.0", "0"),
+            ("1e20", "100000000000000000000"),
+            ("1e-6", "0.000001"),
+            ("1e-5", "0.00001"),
+            // The rows it gets right, kept so a "fix" that broke them would be caught.
+            ("42", "42"),
+            ("1.5", "1.5"),
+            ("-1.5", "-1.5"),
+            ("0.1", "0.1"),
+            // The two switch-over points: `1e21` upward and `1e-7` downward go exponential.
+            ("1e21", "1e+21"),
+            ("1e-7", "1e-7"),
+            ("1.234e-7", "1.234e-7"),
+            // Extremes, because the placement rules are stated in terms of unbounded exponents.
+            ("5e-324", "5e-324"),
+            ("1.7976931348623157e308", "1.7976931348623157e+308"),
+        ];
+        for (source, want) in cases {
+            let data: Value =
+                serde_json::from_str(&format!(r#"{{"name":{source}}}"#)).expect("json");
+            assert_eq!(
+                format_event(&ev("tool_call", data)),
+                format!("⚙ {want}"),
+                "String({source}) is {want:?} in JavaScript"
+            );
+        }
+    }
+
+    /// The one number divergence [`js_number`] cannot close, pinned where it is visible.
+    ///
+    /// `serde_json`'s float parser is **one ULP low** for an integer literal too large for `u64`.
+    /// Measured: `123456789012345678901234` parses to `1.2345678901234567e23` through
+    /// `serde_json`, and to `1.2345678901234569e23` through Rust's own `str::parse::<f64>()` —
+    /// which is the correctly-rounded value, and the one both JavaScript and Python produce.
+    ///
+    /// This is upstream of anything here: by the time [`format_event`] holds a `Value` the source
+    /// text is gone, so the digits cannot be recovered. It is pinned rather than papered over
+    /// because the alternative — dropping the case — would leave the port claiming a fidelity it
+    /// does not have, and because this test is where a future `serde_json` fix will announce
+    /// itself.
+    #[test]
+    fn a_number_too_large_for_u64_is_one_ulp_off_because_serde_json_parses_it_that_way() {
+        let source = "123456789012345678901234";
+        let data: Value = serde_json::from_str(&format!(r#"{{"name":{source}}}"#)).expect("json");
+        assert_eq!(
+            format_event(&ev("tool_call", data)),
+            "⚙ 1.2345678901234567e+23",
+            "what serde_json's parse yields"
+        );
+        assert_eq!(
+            source.parse::<f64>().map(js_f64).as_deref(),
+            Ok("1.2345678901234569e+23"),
+            "what JavaScript prints, and what this formatter produces given the right f64 — so \
+             the gap is the parser's and not this module's"
+        );
     }
 
     /// Parity with `z.enum([...])` and no `.catch()`, asserted so the strictness is a decision on
