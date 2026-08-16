@@ -1,4 +1,4 @@
-//! Does `cadred --approve-hook` satisfy the contract `cadre-adapter` builds hook commands against?
+//! Does `cadre --approve-hook` satisfy the contract `cadre-adapter` builds hook commands against?
 //!
 //! This is the only test in the workspace that can answer that, and it has to run the **real
 //! binary**: `ClaudePtyAdapter` writes `"<current_exe>" --approve-hook` into `--settings`, so the
@@ -6,13 +6,16 @@
 //! `should_run_approval_shim` from a unit test would prove the flag parses and nothing about
 //! whether `main` dispatches on it — which is exactly the bug that would ship a broken gate.
 //!
-//! Cargo publishes the path as `CARGO_BIN_EXE_cadred`.
+//! It moved here with `main.rs`: the hook is whatever `current_exe()` names, and after the port's
+//! PR 1 that executable is `cadre`, not `cadred`. Cargo publishes the path as `CARGO_BIN_EXE_cadre`.
 //!
-//! The three cases are the three the gate's fail-closed contract rests on:
+//! The four cases are the four the gate's fail-closed contract rests on:
 //!
 //! 1. a reachable gate that allows → exit **0**, the gate's own JSON on **stdout**;
 //! 2. no endpoint configured → exit **2**, a refusal on **stderr**, nothing on stdout;
-//! 3. the flag anywhere but first → **not** the shim.
+//! 3. the flag anywhere but first → **not** the shim;
+//! 4. the flag first but not alone → **not** the shim either, which is new in the CLI and is the
+//!    stricter check the port design required.
 //!
 //! Case 2 is the important one. Every failure mode of this program has to land on exit 2, because
 //! `PreToolUse` treats anything else — including exit 1, which is Rust's default for a panic — as a
@@ -56,7 +59,7 @@ fn fake_gate(response: &'static str) -> (u16, std::thread::JoinHandle<String>) {
 }
 
 fn run_shim(env: &[(&str, String)], stdin: &str) -> (i32, String, String) {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_cadred"));
+    let mut command = Command::new(env!("CARGO_BIN_EXE_cadre"));
     command.arg("--approve-hook").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
     // Cleared, not merely overridden: a developer machine with a stale `CADRE_APPROVAL_URL`
     // exported would otherwise make the "no endpoint" case pass for the wrong reason.
@@ -66,7 +69,7 @@ fn run_shim(env: &[(&str, String)], stdin: &str) -> (i32, String, String) {
     for (key, value) in env {
         command.env(key, value);
     }
-    let mut child = command.spawn().expect("spawn cadred");
+    let mut child = command.spawn().expect("spawn cadre");
     child.stdin.take().expect("stdin").write_all(stdin.as_bytes()).expect("write payload");
     let output = child.wait_with_output().expect("wait");
     (
@@ -128,19 +131,42 @@ fn an_unreachable_gate_exits_two_rather_than_letting_the_call_through() {
     assert!(stderr.contains("CADRE refused this tool call"), "{stderr}");
 }
 
+/// Every line below must exit **2 as a usage refusal** rather than as the shim's own refusal, and
+/// must do so *without reading stdin* — a shim invocation blocks until a payload arrives, so a
+/// wrongly-accepted line is a `cadre` that hangs.
+fn refuses_as_usage(args: &[&str]) {
+    let output = Command::new(env!("CARGO_BIN_EXE_cadre"))
+        .args(args)
+        // Null rather than piped: if the dispatch were wrong, the shim would read EOF and refuse
+        // instead of blocking, which is the failure mode this has to be able to observe.
+        .stdin(Stdio::null())
+        .output()
+        .expect("spawn cadre");
+    assert_eq!(output.status.code(), Some(2), "expected the usage refusal for {args:?}");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    // Specifically *not* the shim's refusal, which would mean the flag was honoured when it should
+    // not have been.
+    assert!(!stderr.contains("CADRE refused this tool call"), "{args:?}: {stderr}");
+    assert!(String::from_utf8_lossy(&output.stdout).is_empty(), "{args:?}");
+}
+
 #[test]
 fn the_flag_is_only_the_shim_as_the_first_argument() {
     // `should_run_approval_shim` uses `nth(1)` so a stray `--approve-hook` among a daemon's own
     // arguments cannot turn a daemon launch into a shim reading stdin forever. Asserted through the
     // binary, because the property that matters is what `main` does with argv.
-    let output = Command::new(env!("CARGO_BIN_EXE_cadred"))
-        .args(["--no-mirror", "--approve-hook"])
-        .stdin(Stdio::null())
-        .output()
-        .expect("spawn cadred");
-    assert_eq!(output.status.code(), Some(2), "expected the usage refusal");
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("unknown option --approve-hook"), "{stderr}");
-    // …and specifically *not* the shim's refusal, which would mean the flag was honoured late.
-    assert!(!stderr.contains("CADRE refused this tool call"), "{stderr}");
+    refuses_as_usage(&["--no-mirror", "--approve-hook"]);
+    refuses_as_usage(&["up", "--approve-hook"]);
+    refuses_as_usage(&["daemon", "status", "--approve-hook"]);
+}
+
+#[test]
+fn the_flag_first_but_not_alone_is_not_the_shim_either() {
+    // The check the port design required PR 1 to add: `should_run_approval_shim` accepts these
+    // (the flag *is* `nth(1)`), and accepting them would turn a CLI call into a process reading a
+    // hook payload from stdin. The adapter never writes such a line — it writes exactly
+    // `"<exe>" --approve-hook` — so nothing legitimate is lost by refusing them.
+    refuses_as_usage(&["--approve-hook", "status"]);
+    refuses_as_usage(&["--approve-hook", "--json"]);
+    refuses_as_usage(&["--approve-hook", "--approve-hook"]);
 }
