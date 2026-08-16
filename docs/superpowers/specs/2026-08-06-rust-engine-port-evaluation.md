@@ -1,5 +1,14 @@
 # Rust Engine Port — Evaluation
 
+> **Superseded by events (2026-08-17).** This document returned a no-go. The port happened
+> anyway: `crates/` is a fifteen-crate Cargo workspace — `cadred`, `cadre-daemon`,
+> `cadre-adapter`, `cadre-protocol`, `cadre-transport`, `cadre-crypto` and the
+> shell/fs/vcs/archive/webrtc subsystems — compiled and tested in CI, though not yet packaged.
+> Kept unedited: the cost model, the measurements and the schema-drift analysis in §§ on zod
+> are the reasoning that shaped how the port was actually done (Zod stayed the authoring
+> format and the Rust types are generated from it, which is the answer this document asked
+> for). Read it as the argument, not the outcome. Current state: DESIGN.md §4.1 and §12.
+
 **Date:** 2026-08-06 (revised same day — see §13 for what changed and why)
 **Status:** Evaluation for a go/no-go decision. Nothing is decided by this document; it exists so the decision can be made on numbers rather than instinct. Not an implementation plan.
 **Question:** Should the CADRE engine (`cadred` + `@cadre/adapter` + `@cadre/transport` + `@cadre/protocol` + `@cadre/crypto`) be ported from TypeScript to Rust as a **standalone, detached daemon process** — replacing the shipped Node runtime, but *not* the process, *not* the local port, and *not* the supervision layer?

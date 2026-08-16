@@ -43,6 +43,13 @@ breaks both in the same way. See
 | Git | any | |
 | Tauri's prerequisites | per platform | **Only** for the native desktop window — a Rust toolchain plus whatever else your OS needs (on Windows, the MSVC build tools and WebView2). See <https://tauri.app/start/prerequisites/>. The CLI, the daemon and the browser-served GUI need none of it. Verified: `cargo 1.96.0` here built the release window and both Windows installers ([§5a](#5a-building-an-installer)). |
 
+> **`crates/` is not part of this install.** The repository also holds a Cargo workspace —
+> the in-progress Rust port of the daemon. `pnpm install` and `pnpm -r build` never touch it,
+> nothing here builds or runs it, and the app you install is the TypeScript engine described
+> below. You need a Rust toolchain for it only if you intend to work on the port itself, in
+> which case see [CONTRIBUTING.md](../CONTRIBUTING.md). This is why the Node requirement
+> below still applies.
+
 A note on pnpm: older docs say Corepack provisions it. **Node 26 on this machine has no
 `corepack` on PATH** (`corepack: command not found`), so do not count on that route.
 Install pnpm however you like — <https://pnpm.io/installation> — as long as

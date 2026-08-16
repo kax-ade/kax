@@ -10,9 +10,16 @@ repo. Everything below is the human-facing subset.
 
 ## Getting set up
 
-Requires **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`), plus **Go
-1.26** for `packages/api` — the two server binaries are Go, and `pnpm build`,
-`pnpm test` and `pnpm typecheck` all run into that package.
+Three toolchains, because the repo is three languages:
+
+- **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`) — the front end, and the
+  daemon/CLI that still ship as TypeScript.
+- **Go 1.26** for `packages/api` — the two server binaries. `pnpm build`, `pnpm test` and
+  `pnpm typecheck` all run into that package, so this is not optional.
+- **A Rust toolchain** for `crates/` (the daemon port) and `packages/client/src-tauri` (the
+  Tauri shell). `pnpm` never invokes `cargo`, so the commands below pass without it — but CI
+  runs `cargo test` on both, and a change under `crates/` that you have not built locally
+  will fail there.
 
 ```sh
 pnpm install
@@ -54,8 +61,19 @@ part-way through a run whose tests all passed. Serialising costs ~15s and
 makes the result mean something. Full detail is in
 [`.github/workflows/ci.yml`](./.github/workflows/ci.yml).
 
-CI runs the same three commands on every pull request and on pushes to `main`,
-plus `cargo test` for the Tauri shell and the Playwright client suite.
+CI runs the same three commands on every pull request and on pushes to `main`, plus the
+Playwright client suite and **two** separate Rust jobs: `cargo test --locked` for the Tauri
+shell (`packages/client/src-tauri`) and `cargo test --workspace --locked --no-fail-fast` for
+the daemon port (`crates/`). The `crates/` job is young — those suites ran in no CI at all
+until it landed — so treat a failure there as real rather than as flakiness.
+
+To reproduce those two jobs locally, run them exactly as CI does. Keep `--locked`: without it
+Cargo may quietly update the lockfile, and CI will then reject what passed for you.
+
+```sh
+cd crates && cargo test --workspace --locked --no-fail-fast   # the daemon port
+cd packages/client/src-tauri && cargo test --locked           # the Tauri shell
+```
 
 It also runs `go test -p 1 -count=1 -v ./...` against a throwaway Postgres and
 Redis — the `go (database-backed)` job — so the cases that skip above are gated
@@ -86,13 +104,15 @@ verification pass report green for the wrong reason.
 
 ## Components
 
-One vocabulary across the board field, the labels, and the commit scope. Two
-entries do not match their directory name:
+One vocabulary across the board field, the labels, and the commit scope. The scope names the
+**component**, not the directory or the language, so several entries do not match their
+directory name — and the Rust port shares its scope with the TypeScript it replaces:
 
 | Directory | Component / commit scope | What it is |
 | --- | --- | --- |
-| `packages/protocol/` | `protocol` | Shared message schema (DESIGN.md §8) |
-| `packages/daemon/` | **`cadred`** | Machine daemon (§4.1) |
+| `packages/protocol/` | `protocol` | Shared message schema, authored in Zod (DESIGN.md §8) |
+| `packages/daemon/` | **`cadred`** | Machine daemon, TypeScript — what ships (§4.1) |
+| `crates/` | *per crate* | The Rust port. Takes the scope of the component the crate implements — `cadred`/`cadre-daemon` → `cadred`, `cadre-protocol` → `protocol`, `cadre-transport` → `transport`, and so on. Not a scope of its own |
 | `packages/adapter/` | `adapter` | Claude + Codex normalization (§4.2) |
 | `packages/transport/` | `transport` | Local WS, relay, WebRTC data path (§5) |
 | `packages/crypto/` | `crypto` | E2E primitives |
@@ -103,6 +123,11 @@ entries do not match their directory name:
 | — | `security` | Auth, keys, roles, audit (§10) |
 | — | `docs` | DESIGN.md, specs, guides |
 | — | `infra` | CI, `deploy/`, tooling |
+
+Work inside `crates/` takes the scope of the component it implements, matching what is already
+in the history: `feat(cadred): port the shell subsystem` for the daemon crates,
+`fix(protocol): degrade an unknown enum in the generated Rust` for `cadre-protocol`. Say in the
+body which side you touched when it is not obvious from the diff.
 
 ## Versions
 
@@ -132,6 +157,12 @@ code reads their version — so bumping them changes nothing a user can observe
 while adding ten more files that can silently fall out of step. If you find
 yourself wanting one of them to carry the version, that means something started
 reading it: wire it to `CADRE_VERSION` instead.
+
+**`crates/` follows the same rule**, and needs no fourth entry in the table above: the Cargo
+workspace pins `version = "0.0.0"` once in `[workspace.package]` and every crate inherits it
+with `version.workspace = true`. Nothing packages those binaries yet, so no user-visible
+version comes from them. When the Rust daemon does ship, it takes `CADRE_VERSION`'s value —
+add it to the table then, not before.
 
 `PROTOCOL_VERSION` in `packages/protocol/src/version.ts` is **not** the product
 version and is not bumped alongside it. It is a wire-compatibility number with
