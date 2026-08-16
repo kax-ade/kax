@@ -131,6 +131,89 @@ const RUST_KEYWORDS: &[&str] = &[
 /// Raw identifiers cannot rescue these four.
 const UNRESCUABLE_KEYWORDS: &[&str] = &["crate", "self", "Self", "super"];
 
+/// One `$def` a peer is allowed to extend, and the reason it is allowed.
+pub struct OpenEnum {
+    /// The `$def` name. A field whose schema is `{"$ref": "#/$defs/<def>"}` degrades.
+    pub def: &'static str,
+    /// Why an unknown value still leaves this message usable. Rendered into `generated.rs`.
+    pub reason: &'static str,
+}
+
+/// The `$defs` whose value set a newer peer may extend, **enumerated rather than inferred**.
+///
+/// # The rule
+///
+/// The deciding question for each of the 50 generated enums is: *if a peer sends a value we do
+/// not know, can we still act correctly on the rest of this message?* For `pathStyle` the answer
+/// is plainly yes — a client that cannot honour `plan9` still needs the capabilities, URL and
+/// session list carried in the same `uplink.hello`, and `usesWindowsPaths`
+/// (`packages/protocol/src/paths.ts`) already answers "the peer did not say" by reading the path
+/// instead of the reader's own platform. For every other enum the answer today is no, and the
+/// list is one entry long.
+///
+/// That is not a judgement made here. It is a *transcription* of where the TypeScript source
+/// writes `.catch()`, which is the only place the protocol records the decision, and the whole
+/// point is that the two implementations agree: `packages/protocol/schema/portability.test.ts`
+/// enumerates the `.catch()` sites from the barrel at runtime and compares them against this
+/// list, so adding a `.catch()` in TypeScript without adding an entry here — or the reverse —
+/// turns the node suite red.
+///
+/// # Why this cannot be read off the artifact
+///
+/// It is the finding #108 asked for, and it is negative. `.catch()` is a zod combinator with no
+/// JSON Schema equivalent (draft 2020-12 has no fallback keyword), and it leaves *no trace* in
+/// either committed artifact. Measured: `PathStyle` emits as
+/// `{"type":"string","enum":["windows","posix"]}` and `PathStyleField` — the `.catch(undefined)`
+/// one — as `{"anyOf":[{"not":{}},{"$ref":"#/$defs/PathStyle"}]}`, which is byte-identical to
+/// what a bare `.optional()` would emit. So a generator reading only the artifact sees an
+/// optional enum and cannot tell it from a closed one; `SessionState` and `Vendor` look exactly
+/// the same. There is no schema-side signal to key on, and inventing one — "enums with two
+/// values are open", "enums named `*Field` are open" — would be a guess dressed as a rule.
+///
+/// The durable fix is therefore the option #108 lists first and defers: **mark open-vs-closed in
+/// the protocol**, so the emitter writes the fallback into the artifact (an `x-`/`$comment`
+/// marker, or an explicit `Unknown` member) and every generated peer derives it instead of
+/// transcribing it. Until that lands, this list plus its cross-language fence is the honest
+/// shape of the fix: a hand-maintained set of two entries — this one and the `.catch()` it
+/// mirrors — with a test that fails when they disagree.
+///
+/// # Everything not in this list stays closed
+///
+/// Deliberately, and it is the more important half. `#[serde(other)]` applied blanket-wise would
+/// loosen all 50 enums, including the 11 discriminated-union dispatchers (`ClientCommand`,
+/// `DaemonEvent`, `UplinkMessage`, …) where an unknown `type` means the message *is* the thing
+/// we cannot read: degrading it converts a loud `unknown \`type\`` into a silently ignored
+/// command. The same holds for the value enums — a `SessionState` we do not recognise is a
+/// liveness claim we must not paper over as `dead`, an `ApprovalResolvedData.decision` that is
+/// neither `allow` nor `deny` is a permission answer nobody may guess at, and a `Vendor` on a
+/// session is the adapter we would have to drive it with. In every one of those, dropping the
+/// field to "did not say" would let the rest of the message be acted on *wrongly*, which is
+/// worse than the rejection it replaces.
+///
+/// **And where that argument is weaker, parity still decides it.** `UplinkHello.capabilities` is
+/// a `Vec<Vendor>`, and an unknown *element* there is a capability a peer could defensibly
+/// ignore while keeping the ones it knows — the same shape of argument as `pathStyle`. It stays
+/// closed anyway, because zod's `z.array(Vendor)` rejects it too: opening it here would create
+/// a fresh asymmetry rather than close one, and it is the same divergence as #108 with the two
+/// sides swapped. Per-element filtering is a protocol decision for both languages at once, not
+/// something to introduce in the generated peer alone.
+pub const OPEN_ENUMS: &[OpenEnum] = &[OpenEnum {
+    def: "PathStyleField",
+    reason: "`PathStyle.optional().catch(undefined)` (packages/protocol/src/paths.ts): a peer \
+             that names a path style this build has never heard of still carries capabilities, \
+             sessions and a URL in the same message, and `usesWindowsPaths` already answers the \
+             `undefined` case by reading the path rather than the reader's own platform",
+}];
+
+fn open_enum(def: &str) -> Option<&'static OpenEnum> {
+    OPEN_ENUMS.iter().find(|open| open.def == def)
+}
+
+/// The `$def` a schema node references, if it is a bare `#/$defs/...` reference.
+fn ref_target(schema: &Value) -> Option<&str> {
+    schema.get("$ref")?.as_str()?.strip_prefix("#/$defs/")
+}
+
 /// What a peer's unknown key means for one object type — the three-way split zod makes and
 /// serde also makes, recovered from the *pair* of artifacts.
 ///
@@ -201,10 +284,163 @@ pub fn generate(codegen: &Value, permissive: &Value) -> Result<String> {
     for name in &codegen_names {
         check_keywords_deep(&codegen_defs[*name], name)?;
     }
+    check_open_enums(codegen_defs)?;
     for name in &codegen_names {
         generator.emit_def(name)?;
     }
     Ok(generator.render())
+}
+
+/// Keep [`OPEN_ENUMS`] honest against the artifact it annotates.
+///
+/// The list is hand-maintained — it has to be, since the artifact carries no trace of `.catch()`
+/// — so it is exactly the kind of side table that rots. Three ways it can rot, all refused here
+/// rather than emitted:
+///
+/// - an entry naming a `$def` that no longer exists (a rename in the protocol), which would
+///   otherwise open nothing at all and leave the crate silently back at the #108 behaviour;
+/// - an entry naming something that is not an optional string enum, where "degrade to `None`"
+///   is not a meaning the type has;
+/// - an entry no field references, which is the same silence with a live `$def` in front of it.
+///
+/// And one way the *artifact* can outgrow the mechanism: the degrade is applied by
+/// [`Generator::render_field`], so it only reaches a `$ref` sitting directly under
+/// `properties`. A reference from an array's `items`, a record's `additionalProperties`, a union
+/// arm or another `$def`'s body would generate a plain closed enum and quietly be back at #108,
+/// so those are refused rather than emitted.
+fn check_open_enums(defs: &Map<String, Value>) -> Result<()> {
+    for open in OPEN_ENUMS {
+        // The reason is the deliverable, not decoration: #108's decision is explicit that the
+        // set of enums made open must be enumerated *with a reason*, and an entry whose reason
+        // is blank has enumerated nothing. It is also rendered into `generated.rs`, where an
+        // empty one would read as an unexplained tolerance.
+        if open.reason.trim().is_empty() {
+            return Err(format!(
+                "OPEN_ENUMS entry `{}` has no reason. Opening an enum is a decision about what a \
+                 peer may still act on, and an entry that does not say why is the blanket \
+                 loosening this list exists to prevent.",
+                open.def
+            ));
+        }
+        let Some(schema) = defs.get(open.def) else {
+            return Err(format!(
+                "OPEN_ENUMS names `{}`, which is not a $def in the artifact. A rename in the \
+                 protocol leaves this list pointing at nothing, and the field it was meant to \
+                 open goes back to rejecting the whole message.",
+                open.def
+            ));
+        };
+        let arms = schema.get("anyOf").and_then(Value::as_array).map(|a| live_arms(a));
+        let inner = match arms.as_deref() {
+            // `X.optional()` at the top of a `$def`: `[{"not": {}}, X]`, one live arm.
+            Some([(_, only)]) => *only,
+            _ => schema,
+        };
+        let is_enum = string_enum(inner).is_some()
+            || ref_target(inner)
+                .and_then(|target| defs.get(target))
+                .is_some_and(|target| string_enum(target).is_some());
+        if !is_enum {
+            return Err(format!(
+                "OPEN_ENUMS names `{}`, which is not a string enum (nor an optional one): {inner}. \
+                 Degrading to `None` is only a meaning an enum-valued field has.",
+                open.def
+            ));
+        }
+        let mut properties = 0usize;
+        let mut stray: Vec<String> = Vec::new();
+        for (name, def) in defs {
+            find_open_refs(def, open.def, name, false, &mut properties, &mut stray);
+        }
+        if !stray.is_empty() {
+            return Err(format!(
+                "`{}` is in OPEN_ENUMS but is referenced from {stray:?}, which is not a property \
+                 slot. The degrade is applied per field, so a reference from anywhere else \
+                 generates a closed enum and is silently back to rejecting the whole message.",
+                open.def
+            ));
+        }
+        if properties == 0 {
+            return Err(format!(
+                "OPEN_ENUMS names `{}`, which no property references, so nothing degrades and \
+                 the entry asserts a tolerance the generated types do not have.",
+                open.def
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Count references to `target` that sit directly under a `properties` key, and collect the
+/// paths of any that do not.
+///
+/// `in_property` is true when `node` is the schema of a declared property — the one position
+/// [`Generator::render_field`] reaches, and so the only position the degrade is applied in.
+fn find_open_refs(
+    node: &Value,
+    target: &str,
+    path: &str,
+    in_property: bool,
+    properties: &mut usize,
+    stray: &mut Vec<String>,
+) {
+    match node {
+        Value::Object(object) => {
+            if ref_target(node) == Some(target) {
+                if in_property {
+                    *properties += 1;
+                } else {
+                    stray.push(path.to_owned());
+                }
+                return;
+            }
+            // `.nullable()` wraps the property's schema in an `anyOf` without moving it out of
+            // the property slot. Descending through it keeps the diagnostic where it belongs:
+            // [`Generator::render_field`] says "this field is nullable and an open enum needs
+            // somewhere to put `did not say`", which is the actual problem, rather than this
+            // function reporting a reference in the wrong place.
+            if in_property {
+                if let Some(arms) = node.get("anyOf").and_then(Value::as_array) {
+                    let live = live_arms(arms);
+                    if let Some((index, inner)) = nullable_arm(&live) {
+                        find_open_refs(
+                            inner,
+                            target,
+                            &format!("{path}/anyOf[{index}]"),
+                            true,
+                            properties,
+                            stray,
+                        );
+                        return;
+                    }
+                }
+            }
+            for (key, child) in object {
+                if key == "properties" {
+                    if let Some(declared) = child.as_object() {
+                        for (name, schema) in declared {
+                            find_open_refs(
+                                schema,
+                                target,
+                                &format!("{path}.{name}"),
+                                true,
+                                properties,
+                                stray,
+                            );
+                        }
+                        continue;
+                    }
+                }
+                find_open_refs(child, target, &format!("{path}/{key}"), false, properties, stray);
+            }
+        }
+        Value::Array(items) => {
+            for (index, item) in items.iter().enumerate() {
+                find_open_refs(item, target, &format!("{path}[{index}]"), false, properties, stray);
+            }
+        }
+        _ => {}
+    }
 }
 
 const CODEGEN_LABEL: &str = "protocol.codegen.schema.json";
@@ -270,6 +506,7 @@ impl Generator<'_> {
     fn render(&self) -> String {
         let mut out = String::new();
         out.push_str(HEADER);
+        out.push_str(&render_open_enum_defs());
         for decl in self.decls.values() {
             out.push_str(decl);
             out.push('\n');
@@ -310,7 +547,11 @@ impl Generator<'_> {
         let permissive = &self.permissive[name];
         lockstep(codegen, permissive, name)?;
         let ident = type_ident(name)?;
-        let doc = format!("/// `#/$defs/{name}`\n{}", refinement_note(codegen));
+        let doc = format!(
+            "/// `#/$defs/{name}`\n{}{}",
+            open_note(name),
+            refinement_note(codegen)
+        );
 
         // A `$def` is a named declaration when its schema needs one — an object with
         // properties, a string enum, a discriminated union — and a plain alias otherwise. The
@@ -605,6 +846,34 @@ impl Generator<'_> {
         let hint = format!("{parent}{}", pascal(property));
         let ty = self.type_of(&stripped, &permissive_stripped, &hint, path)?;
 
+        // An open enum degrades to "the peer did not say", so it needs a place to put that, and
+        // the only cell of the presence x nullness table that has one is optional-and-not-null.
+        // Refusing the other three is not pedantry: `.catch(undefined)` in zod *is*
+        // `.optional()` plus a fallback, so a required or defaulted site would be a shape the
+        // TypeScript side cannot produce, and guessing a degrade target for it here is exactly
+        // the blanket loosening #108 says not to do.
+        let open = ref_target(&stripped).and_then(open_enum);
+        if let Some(open) = open {
+            let why = |what: &str| {
+                Err(format!(
+                    "{path}: `{}` is in OPEN_ENUMS, so an unrecognised value degrades to \"did \
+                     not say\" — but this field is {what}, which has nowhere to put that. Either \
+                     the field is optional in zod and the artifact disagrees, or the entry is \
+                     wrong.",
+                    open.def
+                ))
+            };
+            if codegen.get("default").is_some() {
+                return why("defaulted");
+            }
+            if required {
+                return why("required");
+            }
+            if nullable {
+                return why("nullable");
+            }
+        }
+
         let mut attrs = Vec::new();
         let ident = field_ident(property)?;
         if ident.trim_start_matches("r#") != property {
@@ -696,11 +965,28 @@ impl Generator<'_> {
             // decision. See [`crate::serde_support::optional_non_null`].
             attrs.push("default".to_owned());
             attrs.push("skip_serializing_if = \"Option::is_none\"".to_owned());
-            attrs.push(format!("deserialize_with = {:?}", crate::serde_support::OPTIONAL_NON_NULL));
+            let helper = if open.is_some() {
+                // …unless the field's type is one a peer may extend, where zod's `.catch()` turns
+                // *every* unreadable value — an unknown member, a `null`, a number — into
+                // `undefined` rather than an error. See [`OPEN_ENUMS`] and
+                // [`crate::serde_support::optional_degrading`].
+                crate::serde_support::OPTIONAL_DEGRADING
+            } else {
+                crate::serde_support::OPTIONAL_NON_NULL
+            };
+            attrs.push(format!("deserialize_with = {helper:?}"));
             declared = format!("Option<{ty}>");
         }
 
         let mut out = String::new();
+        if let Some(open) = open {
+            out.push_str(
+                "    /// **Degrades instead of failing.** An unrecognised value reads as `None` \
+                 rather than\n    /// rejecting the enclosing message, matching zod. See \
+                 `OPEN_ENUMS` in `codegen.rs`.\n    ///\n",
+            );
+            let _ = writeln!(out, "    /// Open because: {}.", open.reason);
+        }
         if let Some(format) = codegen.get("format").and_then(Value::as_str) {
             // Named at the site because `format` is annotation-only in draft 2020-12 and no
             // runner in this repository asserts it: this field is a `String` that nothing has
@@ -1641,6 +1927,46 @@ fn discriminant_literals(schema: &Value, discriminant: &str) -> Option<Vec<Strin
     string_enum(property)
 }
 
+/// The `$defs` a peer may extend, re-emitted into `generated.rs` as data.
+///
+/// Two reasons it goes into the *output* rather than staying a generator-private list. It is
+/// part of the contract a consumer of this crate reads — "which of these types tolerate a value
+/// I do not know" is not answerable from the enum declarations, since the tolerance lives on the
+/// fields. And it is what `packages/protocol/schema/portability.test.ts` compares against the
+/// barrel's `z.ZodCatch` exports: reading [`OPEN_ENUMS`] out of `codegen.rs` by regex would
+/// count a *commented-out* entry, which the compiler does not, so the cross-language fence would
+/// go green on a list Rust never built. `generated.rs` is byte-compared against a fresh run
+/// (`tests/generated_fresh.rs`), so what that test reads is what the generator actually emitted.
+fn render_open_enum_defs() -> String {
+    let names: Vec<String> = OPEN_ENUMS.iter().map(|open| format!("{:?}", open.def)).collect();
+    format!(
+        "/// The `$defs` a peer may extend: every field referencing one of these degrades an\n\
+         /// unrecognised value to `None` instead of rejecting the message, matching zod's\n\
+         /// `.catch()`. Enumerated in `codegen.rs`'s `OPEN_ENUMS`, with a reason each; the\n\
+         /// artifact carries no trace of the fallback, so it cannot be derived from there.\n\
+         pub const OPEN_ENUM_DEFS: &[&str] = &[{}];\n\n",
+        names.join(", ")
+    )
+}
+
+/// The openness note for a `$def` in [`OPEN_ENUMS`], surfaced on the generated alias.
+///
+/// The alias itself is an ordinary closed enum — the tolerance lives in the *fields* that
+/// reference it, so that a future non-degrading use of the same enum stays strict. Saying so at
+/// the type is what stops a reader concluding from `pub type PathStyleField = PathStyle` that
+/// nothing was done here.
+fn open_note(name: &str) -> String {
+    match open_enum(name) {
+        Some(open) => format!(
+            "///\n/// **A peer may extend this set.** Every field that references it degrades an\n\
+             /// unrecognised value to `None` instead of rejecting the message; the enum itself\n\
+             /// stays closed. Open because: {}.\n",
+            open.reason
+        ),
+        None => String::new(),
+    }
+}
+
 /// The `$comment` the emitter splices in alongside a cross-field refinement, surfaced on the
 /// generated type. There is no way to express these four rules in Rust's type system either, so
 /// the least this crate can do is say where the rule lives.
@@ -1906,10 +2232,178 @@ mod tests {
         }
     }
 
+    /// The `$defs` every [`OPEN_ENUMS`] entry needs to exist, so that [`check_open_enums`] can
+    /// be a hard precondition of [`generate`] rather than a check only the real artifact runs.
+    ///
+    /// A handmade document is not the protocol, and the fence is deliberately unforgiving —
+    /// an entry naming a missing `$def` stops the generator — so every fixture has to carry the
+    /// entry's `$def`, its enum, and a property referencing it. Built from [`OPEN_ENUMS`] rather
+    /// than hard-coded, so adding an entry does not silently exempt itself from every unit test
+    /// here.
+    fn open_enum_fixture() -> Value {
+        let mut defs = serde_json::Map::new();
+        let mut properties = serde_json::Map::new();
+        for (index, open) in OPEN_ENUMS.iter().enumerate() {
+            let enum_name = format!("OpenEnumFixtureValues{index}");
+            defs.insert(enum_name.clone(), json!({"type": "string", "enum": ["a", "b"]}));
+            defs.insert(
+                open.def.to_owned(),
+                json!({"anyOf": [{"not": {}}, {"$ref": format!("#/$defs/{enum_name}")}]}),
+            );
+            properties.insert(
+                format!("open{index}"),
+                json!({"$ref": format!("#/$defs/{}", open.def)}),
+            );
+        }
+        defs.insert(
+            "OpenEnumFixtureHolder".to_owned(),
+            json!({"type": "object", "properties": properties, "additionalProperties": false}),
+        );
+        Value::Object(defs)
+    }
+
+    /// `defs` on top of [`open_enum_fixture`], as a whole codegen artifact.
+    fn artifact_with(defs: &Value) -> Value {
+        let mut all = open_enum_fixture();
+        let object = all.as_object_mut().expect("built as an object");
+        for (name, schema) in defs.as_object().expect("defs is an object") {
+            object.insert(name.clone(), schema.clone());
+        }
+        json!({"$defs": all})
+    }
+
     fn generate_defs(defs: &Value) -> Result<String> {
-        let codegen = json!({"$defs": defs});
+        let codegen = artifact_with(defs);
         let permissive = permissive_twin(&codegen);
         generate(&codegen, &permissive)
+    }
+
+    /// A field referencing an [`OPEN_ENUMS`] entry gets the degrading deserializer, and one
+    /// referencing anything else does not.
+    ///
+    /// The second half is the point: `#[serde(other)]` — or any blanket loosening — would open
+    /// all 50 generated enums, including the eleven union dispatchers where an unknown `type` is
+    /// a message we cannot act on at all. So this asserts the *closed* neighbour in the same
+    /// generated struct, not only the open one.
+    #[test]
+    fn only_the_listed_enums_degrade() {
+        let out = generate_defs(&json!({
+            "Closed": {"type": "string", "enum": ["a", "b"]},
+            "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                "closed": {"$ref": "#/$defs/Closed"},
+            }},
+        }))
+        .expect("generates");
+        assert!(
+            out.contains(&format!("pub open0: Option<{}>", pascal(OPEN_ENUMS[0].def))),
+            "the open field should still be a plain Option: {out}"
+        );
+        let open_field = out
+            .split("pub open0:")
+            .next()
+            .expect("split always yields one")
+            .rsplit("#[serde(")
+            .next()
+            .expect("the field carries a serde attribute");
+        assert!(
+            open_field.contains(crate::serde_support::OPTIONAL_DEGRADING),
+            "the open field must degrade: {open_field}"
+        );
+        let closed_field = out
+            .split("pub closed:")
+            .next()
+            .expect("split always yields one")
+            .rsplit("#[serde(")
+            .next()
+            .expect("the field carries a serde attribute");
+        assert!(
+            closed_field.contains(crate::serde_support::OPTIONAL_NON_NULL),
+            "a closed enum must keep rejecting: {closed_field}"
+        );
+        assert!(
+            !closed_field.contains(crate::serde_support::OPTIONAL_DEGRADING),
+            "a closed enum must not have been opened too: {closed_field}"
+        );
+        // And nothing in the file loosens an enum's own declaration: the tolerance is on the
+        // field, so `PathStyle` is still two variants and serde still refuses a third.
+        assert!(!out.contains("serde(other)"), "no enum should have been opened wholesale");
+    }
+
+    /// The list is refused when it names something the artifact does not have, does not shape
+    /// the way an optional enum does, or nothing references.
+    ///
+    /// Each is a way for a hand-maintained side table to rot into silence — the crate would go
+    /// back to #108's behaviour with every test still green — and the artifact carries no
+    /// `.catch()` marker that could have caught it instead.
+    #[test]
+    fn a_stale_open_enum_entry_stops_the_generator() {
+        let open = OPEN_ENUMS[0].def;
+
+        // Missing entirely.
+        let bare = json!({"$defs": {"Probe": {"type": "string"}}});
+        let error = generate(&bare, &permissive_twin(&bare)).expect_err("the $def is not there");
+        assert!(error.contains(open), "the message must name the entry: {error}");
+        assert!(error.contains("not a $def"), "{error}");
+
+        // Present, but not an enum: degrading to `None` is not a meaning a string has.
+        let mut wrong = artifact_with(&json!({}));
+        wrong["$defs"][open] = json!({"type": "string"});
+        let error =
+            generate(&wrong, &permissive_twin(&wrong)).expect_err("a plain string is not an enum");
+        assert!(error.contains("not a string enum"), "{error}");
+
+        // An enum, but nothing references it, so nothing actually degrades.
+        let mut orphan = artifact_with(&json!({}));
+        orphan["$defs"]
+            .as_object_mut()
+            .expect("defs")
+            .remove("OpenEnumFixtureHolder");
+        let error = generate(&orphan, &permissive_twin(&orphan))
+            .expect_err("an entry no property references asserts a tolerance nothing has");
+        assert!(error.contains("no property references"), "{error}");
+
+        // Referenced from somewhere the per-field degrade cannot reach. `render_field` is where
+        // the tolerance is applied, so an array element — or a union arm, or another `$def`'s
+        // body — would generate the plain closed enum and be back at #108 with no diagnostic.
+        let error = generate_defs(&json!({
+            "Probe": {"type": "object", "additionalProperties": false, "properties": {
+                "styles": {"type": "array", "items": {"$ref": format!("#/$defs/{open}")}},
+            }},
+        }))
+        .expect_err("an array element is not a field, so nothing would degrade it");
+        assert!(error.contains("not a property slot"), "{error}");
+    }
+
+    /// An open enum in a required, defaulted or nullable position stops the generator.
+    ///
+    /// `.catch(undefined)` is `.optional()` plus a fallback, so those three shapes cannot come
+    /// from the TypeScript this list mirrors. Picking a degrade target for them anyway — the
+    /// first variant? the default? `null`? — is precisely the guessing #108 forbids.
+    #[test]
+    fn an_open_enum_needs_somewhere_to_put_did_not_say() {
+        let open = OPEN_ENUMS[0].def;
+        let probe = |property: Value, required: Value| {
+            generate_defs(&json!({
+                "Probe": {"type": "object", "additionalProperties": false,
+                          "required": required, "properties": {"style": property}},
+            }))
+        };
+        let reference = json!({"$ref": format!("#/$defs/{open}")});
+
+        let error = probe(reference.clone(), json!(["style"])).expect_err("required");
+        assert!(error.contains("required"), "{error}");
+
+        let mut defaulted = reference.as_object().expect("object").clone();
+        defaulted.insert("default".to_owned(), json!("a"));
+        let error = probe(Value::Object(defaulted), json!([])).expect_err("defaulted");
+        assert!(error.contains("defaulted"), "{error}");
+
+        let error = probe(
+            json!({"anyOf": [reference, {"type": "null"}]}),
+            json!([]),
+        )
+        .expect_err("nullable");
+        assert!(error.contains("nullable"), "{error}");
     }
 
     /// An `enum` whose values are not all strings is refused, not quietly widened.
@@ -2359,12 +2853,12 @@ mod tests {
         // `permissive_twin` opens every closed object, so the permissive `Inner` is re-closed by
         // hand to make the pair a `z.strictObject`.
         let pair = |default: Value, permissive_inner: Value| {
-            let codegen = json!({"$defs": {
+            let codegen = artifact_with(&json!({
                 "Inner": {"type": "object", "additionalProperties": false,
                           "properties": {"a": {"type": "string"}}},
                 "Probe": {"type": "object", "additionalProperties": false,
                           "properties": {"inner": {"$ref": "#/$defs/Inner", "default": default}}},
-            }});
+            }));
             let mut permissive = permissive_twin(&codegen);
             permissive["$defs"]["Inner"]["additionalProperties"] = permissive_inner;
             generate(&codegen, &permissive)
@@ -2388,12 +2882,12 @@ mod tests {
 
         // And `Passthrough` — the third policy, and the one the artifact's only object default
         // actually lands on (`SessionSpawn.args` -> `SpawnArgs`). The key is kept in `extra`.
-        let codegen = json!({"$defs": {
+        let codegen = artifact_with(&json!({
             "Inner": {"type": "object", "additionalProperties": true,
                       "properties": {"a": {"type": "string"}}},
             "Probe": {"type": "object", "additionalProperties": false, "properties": {
                 "inner": {"$ref": "#/$defs/Inner", "default": {"unexpected": 1}}}},
-        }});
+        }));
         let permissive = permissive_twin(&codegen);
         let ok = generate(&codegen, &permissive).expect("`z.passthrough()` carries the key through");
         assert!(ok.contains("pub extra:"), "{ok}");

@@ -55,6 +55,15 @@ export type PathStyle = z.infer<typeof PathStyle>;
  * message's parse and take a machine's whole row with it. Degrading an unrecognised style to
  * "unknown" keeps the additive rule (decisions §8) true in the direction that is easy to forget:
  * new daemon, old client.
+ *
+ * **The fallback does not travel into the JSON Schema artifact**, which has no keyword for it, so
+ * a generated peer has to port it by hand or diverge from this package on the same bytes (#108).
+ * The Rust types do (`crates/cadre-protocol`: `OPEN_ENUMS` names this schema, and every field
+ * referencing it degrades to `None`); the Go runner validates and cannot, and skips the
+ * `vectors/path-style.json` cases for that reason. So a second fallback added anywhere else is
+ * not a local decision: `schema/portability.test.ts` compares the set of catching schemas against
+ * the generator's list, and one without the other is a failing test rather than a silent
+ * asymmetry.
  */
 export const PathStyleField = PathStyle.optional().catch(undefined);
 

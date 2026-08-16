@@ -80,8 +80,9 @@ anything. Validating real traffic against it rejects legitimate messages — see
 | `generate.ts` | the only module that writes to disk |
 | `testing.ts` | `compileArtifact()` / `validatorFor()` — the ajv 2020 harness the fences share |
 | `fence.ts` | `findConstraintSites()` — textual scan of the zod sources for constraint sites |
-| `vectors/*.json` | 35 conformance vectors, executed by both runners |
+| `vectors/*.json` | 44 conformance vectors, executed by all three runners |
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
+| `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
 
 **What the 279 `$defs` are, and which ones you dispatch on.** 270 are the barrel's exported
 zod schemas, one `$def` per export name. The other 9 are synthetic: `Shared_*` (`Shared_cols`,
@@ -135,17 +136,30 @@ Eleven test files, each guarding one class of silent loss.
   literal, which emits inline and gives a struct generator no name to use.
 - **`generated.test.ts`** — both committed artifacts are byte-identical to a fresh build, and
   `VARIANTS` is pinned against a literal. Catches a stale artifact and a shrunken gate.
-- **`vectors.test.ts`** — the 35-vector corpus executed against zod: verdict, asserted parsed
+- **`vectors.test.ts`** — the 44-vector corpus executed against zod: verdict, asserted parsed
   output, asserted absent keys, pinned per-file counts, no duplicate labels, an empty corpus
-  directory is an error, and the legacy-migration divergence of gap 1 is asserted rather than
-  described.
+  directory is an error, and the two divergences — the legacy migration of gap 1 and the
+  `.catch()` fallback of gap 7 — are asserted rather than described. `absent` and `degraded` are
+  separate assertions on purpose, because zod's two ways of saying "not here" are different
+  objects: `.strip()` *deletes* the key, `.catch(undefined)` leaves it present and `undefined`.
+  `absent` is the own-property claim, `degraded` the fallback's; the two agree only on the wire,
+  where Rust's `None` produces the same bytes.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 279 `$defs` and reproduces 20 of the 35 verdicts from
-  the artifact alone. The other 15 are transform-dependent (gap 1) and are skipped, counted,
-  and logged. The floors are only `ran > 0` and `skipped > 0`: they catch a runner that has
-  stopped validating anything and a skip list that has gone stale, but **not** a drift from
-  20/15 to 1/34 — the Go side's count is not pinned the way `vectors.test.ts` pins the
-  corpus's.
+  never seen the zod source compiles all 279 `$defs` and reproduces 23 of the 44 verdicts from
+  the artifact alone. The other 21 are transform-dependent (gap 1, 15 of them) or
+  `.catch()`-dependent (gap 7, 6 of them) and are skipped, counted, and logged. The `.catch()`
+  skip is keyed by *vector*, not by schema: three of the nine `path-style.json` cases — a known
+  style, and an unknown `startedBy` in the same struct — are decided by the artifact alone and
+  are executed here, because skipping a whole file because part of it diverges overstates what
+  a validator cannot do. The floors are only `ran > 0` and `skipped > 0`: they catch a runner
+  that has stopped validating anything
+  and a skip list that has gone stale, but **not** a drift from 23/21 to 1/43 — the Go side's
+  count is not pinned the way `vectors.test.ts` pins the corpus's.
+- **`portability.test.ts`** — the unportable-construct guard, plus the cross-language half of
+  gap 7: the exported schemas that are `z.ZodCatch` (enumerated from the barrel at run time)
+  and the `$defs` the generator emitted into `generated.rs`'s `OPEN_ENUM_DEFS` must be the same
+  set. It is the only
+  place the two can be compared, since the artifact carries no trace of `.catch()`.
 
 ## Known gaps, by design
 
@@ -234,6 +248,31 @@ a second implementation that passes the artifact and is still wrong.
    it is load-bearing protocol semantics (which party may send what, what a default's absence
    means, why a field is optional). None of it is in the artifact. **Read the source.**
 
+7. **`.catch()` (1 site) is not expressible, and the artifact describes the strict enum
+   instead.** `PathStyleField` (`../src/paths.ts`) is `PathStyle.optional().catch(undefined)`,
+   so a path style a newer daemon names degrades to "the peer did not say" rather than failing
+   the whole message — the additive rule (DESIGN.md §8) in the direction that is easy to forget.
+   Draft 2020-12 has no fallback keyword, so **both** artifacts emit the closed two-value enum
+   and reject the very value zod absorbs. Measured: `PathStyle` emits as
+   `{"type":"string","enum":["windows","posix"]}` and `PathStyleField` as
+   `{"anyOf":[{"not":{}},{"$ref":"#/$defs/PathStyle"}]}` — byte-identical to what a bare
+   `.optional()` emits, so **nothing in the artifact distinguishes an open enum from a closed
+   one**. A peer generated from it alone therefore rejects an `uplink.hello` over an unreadable
+   `pathStyle` and loses the capabilities, sessions and URL travelling with it (#108).
+
+   Closed for Rust, open for Go. The Rust types port the fallback per field
+   (`crates/cadre-protocol/src/serde_support.rs`, `optional_degrading`) from a hand-written list
+   of the `$defs` a peer may extend (`codegen.rs`, `OPEN_ENUMS`) — hand-written *because* the
+   artifact cannot say it, and kept honest by `portability.test.ts` comparing that list against
+   the barrel's `z.ZodCatch` exports (read out of `generated.rs`, which the freshness gate ties
+   to that list, rather than out of the generator's source, where a commented-out entry would
+   still match a regex). `vectors/path-style.json` runs 9 inputs through zod and through the
+   Rust types; the Go runner executes the 3 the artifact can decide and skips the 6 that
+   diverge, because it has no generated types and a validator cannot express a fallback at all.
+   Closing the Go half needs a struct generator in CI, a degrading unmarshaller, and — again —
+   the openness list, which is the argument for marking open-vs-closed in the artifact rather
+   than transcribing it per language.
+
 Plus everything named at the top of this document: framing, the version handshake, and the
 helper predicates. None of it is here, and the corpus does not cover it.
 
@@ -241,15 +280,25 @@ helper predicates. None of it is here, and the corpus does not cover it.
 
 The invariant the fences are built around is one-directional: **nothing zod accepts should be
 rejected by the permissive artifact.** Gaps 2-5 are all the converse — the artifact accepting
-what zod rejects or transforms — and no measurement in this repository has found a case in the
-first direction.
+what zod rejects or transforms — and are therefore harmless to that invariant.
 
-Be precise about how strongly that is established, because it is weaker than "proven". What is
-actually measured is: the strip fence covers unknown-key semantics across all 270 schemas; the
-differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus covers 5 schemas;
-and `compile.test.ts` plus the Go runner cover loadability of all 279 `$defs`. Nothing compares
-all 270 zod parsers against all 279 definitions over arbitrary input, so the invariant is a
-well-fenced expectation rather than an exhaustive result.
+**Gap 7 is not.** It is the one measured violation of the invariant in this repository: zod
+accepts an `uplink.hello` whose `pathStyle` it cannot read and the permissive artifact rejects
+it, which is exactly the "a second implementation refuses legitimate traffic" failure the
+invariant exists to prevent. It is not fixable in the artifact — draft 2020-12 has no fallback
+keyword — so it is closed *outside* it, by the generated Rust types degrading the field the way
+zod does, and it remains open for any peer that validates and stops there. Do not read the
+paragraph below as saying the artifact is never stricter than zod; read it as saying there is
+one place where it is, it is enumerated, and it is fenced in the two languages that have
+generated types.
+
+Be precise about how strongly the rest is established, because it is weaker than "proven". What
+is actually measured is: the strip fence covers unknown-key semantics across all 270 schemas;
+the differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus covers 8
+schemas; and `compile.test.ts` plus the Go and Rust runners cover loadability of all 279
+`$defs`. Nothing compares all 270 zod parsers against all 279 definitions over arbitrary input,
+so the invariant is a well-fenced expectation rather than an exhaustive result — and gap 7 is
+the reminder that "no counterexample found" was, in fact, a counterexample nobody had run.
 
 The asymmetry is the *forward-compatible* direction, not a generally safe one. Being no
 stricter than the protocol means a second implementation cannot refuse legitimate traffic from
@@ -260,5 +309,5 @@ tolerated-but-not-stripped keys travel back out across a trust boundary a TypeSc
 have closed.
 
 So the artifact is **not yet a substitute for zod**. What closes the remainder is the
-conformance corpus, and it closes it only for the 5 schemas and 35 cases that exist — with 15
-of those 35 not yet executed by any Go code.
+conformance corpus, and it closes it only for the 8 schemas and 44 cases that exist — with 21
+of those 44 not yet executed by any Go code.

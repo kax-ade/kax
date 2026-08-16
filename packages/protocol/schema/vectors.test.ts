@@ -25,8 +25,22 @@ const Vector = z.strictObject({
     ok: z.boolean(),
     /** Keys whose *parsed* value is asserted — defaults applied, transforms run. */
     output: z.record(z.unknown()).optional(),
-    /** Keys the parse must have removed from the output. */
+    /** Keys the parse must have *removed* from the output — zod's strip. */
     absent: z.array(z.string().min(1)).optional(),
+    /**
+     * Keys a fallback answered "the peer did not say" for.
+     *
+     * A different claim from {@link absent}, and kept separate because zod's two ways of saying
+     * "not here" are not the same object: `.strip()` *deletes* the key (`class`), while
+     * `.catch(undefined)` leaves it **present with the value `undefined`** (`pathStyle`) —
+     * measured, and `Object.hasOwn` tells them apart. Folding the two would have let a strip
+     * regression that merely blanked a key pass the `absent` assertion.
+     *
+     * What the two share is the wire: both serialise away, and Rust's `None` plus
+     * `skip_serializing_if` produces the same bytes. So this is checked as "carried by the
+     * input, `undefined` in the parse output, and gone from the value that would be sent".
+     */
+    degraded: z.array(z.string().min(1)).optional(),
   }),
 });
 const Corpus = z.strictObject({ note: z.string().optional(), vectors: z.array(Vector).min(1) });
@@ -106,8 +120,9 @@ describe("conformance vectors", () => {
       if (!result.success) continue;
       const wants = vector.expect.output ?? {};
       const absent = vector.expect.absent ?? [];
+      const degraded = vector.expect.degraded ?? [];
       if (
-        (Object.keys(wants).length > 0 || absent.length > 0) &&
+        (Object.keys(wants).length > 0 || absent.length > 0 || degraded.length > 0) &&
         (typeof result.data !== "object" || result.data === null)
       ) {
         failures.push(`${at}: output assertions need an object, parsed ${show(result.data)}`);
@@ -126,6 +141,22 @@ describe("conformance vectors", () => {
           failures.push(`${at}: ${key} should be absent, got ${show(parsed[key])}`);
         }
       }
+      // What the parse would actually send. `JSON.stringify` drops an `undefined`-valued key,
+      // which is how zod spells the `.catch()` fallback, and keeps everything else.
+      const onTheWire = JSON.parse(JSON.stringify(parsed)) as Record<string, unknown>;
+      for (const key of degraded) {
+        // The input must have carried it, or "the fallback answered" asserts nothing: a renamed
+        // key in the vector's input would leave this green while the degrade stopped happening.
+        if (!Object.hasOwn(vector.input as Record<string, unknown>, key)) {
+          failures.push(`${at}: expect.degraded names ${key}, which the input never carried`);
+        }
+        if (parsed[key] !== undefined) {
+          failures.push(`${at}: ${key} should have degraded, got ${show(parsed[key])}`);
+        }
+        if (Object.hasOwn(onTheWire, key)) {
+          failures.push(`${at}: a degraded ${key} must not reach the wire`);
+        }
+      }
     }
     expect(failures).toEqual([]);
   });
@@ -141,6 +172,7 @@ describe("conformance vectors", () => {
     const perFile = new Map<string, number>();
     for (const v of vectors) perFile.set(v.file, (perFile.get(v.file) ?? 0) + 1);
     expect(Object.fromEntries(perFile)).toEqual({
+      "path-style.json": 9,
       "refinements.json": 20,
       "session-state.json": 15,
     });
@@ -181,6 +213,32 @@ describe("conformance vectors", () => {
       if (input["state"] === undefined) expect(derived, v.label).toBeDefined();
       expect(Object.hasOwn(input, "class"), v.label).toBe(true);
     }
+  });
+
+  /**
+   * Substantiates path-style.json's `note`, which is the claim #108 turns on: neither artifact
+   * can stand in for `.catch()` either, and a peer generated from one alone rejects a message
+   * this package absorbs.
+   *
+   * Measured rather than asserted from the source, because the whole point is that the source's
+   * `.catch()` leaves no trace in the artifact — `PathStyleField` emits as
+   * `{"anyOf":[{"not":{}},{"$ref":"#/$defs/PathStyle"}]}`, byte-identical to a bare
+   * `.optional()`. If a future emitter ever *does* carry the fallback, both artifacts start
+   * agreeing with zod here, this corpus's reason to exist is gone, and this test says so.
+   */
+  it("neither artifact can stand in for the .catch() fallback", async () => {
+    const degrading = (await collectVectors(DIR)).filter(
+      (v) => v.expect.ok && (v.expect.degraded ?? []).length > 0,
+    );
+    expect(degrading.length).toBeGreaterThan(0);
+    const verdict = async (variant: "permissive" | "codegen") => {
+      const ajv = compileArtifact(await buildArtifact(variant));
+      return degrading.map((v) => validatorFor(ajv, v.schema)(v.input) === true);
+    };
+    // Both reject, where zod accepted every one of them: the divergence, in the direction that
+    // costs a peer the whole message.
+    expect(await verdict("permissive")).toEqual(degrading.map(() => false));
+    expect(await verdict("codegen")).toEqual(degrading.map(() => false));
   });
 
   it("refuses an empty corpus directory", async () => {
