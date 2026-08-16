@@ -112,10 +112,42 @@ pub async fn run_up(args: &UpArgs) -> u8 {
     let reason = tokio::select! {
         () = handle.shutdown_requested() => "daemon.shutdown",
         Ok(()) = tokio::signal::ctrl_c() => "signal",
+        () = terminating() => "signal",
     };
     sink.write(LogLevel::Info, "cadred", &format!("shutting down ({reason})"));
     handle.stop().await;
     EXIT_OK
+}
+
+/// The signals `shutdown.ts` treats as "shut down cleanly", minus the one `ctrl_c` already covers.
+///
+/// `SHUTDOWN_SIGNALS` there is `["SIGINT", "SIGTERM", "SIGHUP"]`, and this port had only the first
+/// of the three: `kill <pid>` against a foreground `cadre up` shut down cleanly under the
+/// TypeScript and killed it outright here, leaving the lock and the state files a clean stop
+/// removes. `SIGHUP` matters for the same reason it is in that list — a closing terminal sends it,
+/// and a foreground daemon is exactly the thing running in one.
+///
+/// Windows has no counterpart and needs none: `shutdown.ts` records that Node "synthesises
+/// SIGINT/SIGBREAK for console events and never delivers SIGTERM", so `ctrl_c` above is the whole
+/// surface there. This future is therefore never-ready on Windows rather than absent, so the
+/// `select!` arm stays in one place for both platforms.
+async fn terminating() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{signal, SignalKind};
+        let (Ok(mut term), Ok(mut hup)) = (signal(SignalKind::terminate()), signal(SignalKind::hangup()))
+        else {
+            // Installation failed. Pending rather than ready, for the reason the `Ok(())` above
+            // gives: a ready arm would read as "the user asked to stop" and exit 0 immediately.
+            return std::future::pending().await;
+        };
+        tokio::select! {
+            _ = term.recv() => {},
+            _ = hup.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    std::future::pending().await
 }
 
 /// The `DaemonErrorKind` behind a classified failure, for the report file.
