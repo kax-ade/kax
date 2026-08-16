@@ -2,6 +2,7 @@ package relay
 
 import (
 	"context"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -113,6 +114,83 @@ func TestTheRegistryStoreRefusesToReparentASession(t *testing.T) {
 	}
 	if _, err := identity.FindSession(ctx, "s-victim"); err != nil {
 		t.Fatalf("the victim's session is gone: %v", err)
+	}
+}
+
+// The same rule when the two machines arrive together, which is the one ordering the sequential
+// test above cannot reach.
+//
+// A guard written as read-then-write -- "does this id exist, and if so who owns it?" followed by an
+// upsert -- passes TestTheRegistryStoreRefusesToReparentASession and loses to this: both callers
+// read "no such session", both decide they may write, and the second one's write reparents the row
+// the first just created. That the predicate lives *inside* the INSERT is what makes the outcome
+// independent of the interleaving, so this test is the argument against anyone lifting it out into
+// Go for readability.
+//
+// Released through a real barrier -- both goroutines report ready, and only then are they let go --
+// with no sleeps and no timeouts. The readiness half matters: a gate the test opens immediately
+// after `go` lets one worker finish before the other starts, which is exactly the serial ordering a
+// read-then-write guard survives.
+//
+// It is still evidence rather than proof, and it is written so that the weak direction is the safe
+// one: the assertion is "exactly one of the two wrote", which holds whether or not the statements
+// actually overlapped. A loaded runner makes this test *weaker evidence*, never a flaky failure
+// (see #109).
+func TestOnlyOneMachineWinsARaceForASessionID(t *testing.T) {
+	registry, identity, dsn, ctx := newRegistryStore(t, "registry_race_session")
+	dbtest.SeedMachine(t, dsn, "m-thief", "pk-m-thief", "thief", "u-owner", "")
+
+	// Several rounds, each on an id neither machine has used before: one round proves the rule, and
+	// repeating it is what buys a chance of catching the interleaving that only sometimes happens.
+	for round := range 8 {
+		sessionID := fmt.Sprintf("s-race-%d", round)
+		var ready, start, done sync.WaitGroup
+		var mu sync.Mutex
+		winners := []string{}
+		start.Add(1)
+		for _, machineID := range []string{"m-1", "m-thief"} {
+			ready.Add(1)
+			done.Add(1)
+			go func(machineID string) {
+				defer done.Done()
+				claim := session(sessionID, "2026-08-15T10:00:00.000Z")
+				claim.MachineID = machineID
+				ready.Done()
+				start.Wait()
+				written, err := registry.UpsertSession(ctx, claim)
+				mu.Lock()
+				defer mu.Unlock()
+				if err != nil {
+					// Not a tolerated outcome: a caller told "error" retries, and a first write that
+					// fails intermittently under concurrency is an availability bug even though it
+					// refuses in the safe direction.
+					t.Errorf("round %d: UpsertSession for %s: %v", round, machineID, err)
+					return
+				}
+				if written {
+					winners = append(winners, machineID)
+				}
+			}(machineID)
+		}
+		ready.Wait()
+		start.Done()
+		done.Wait()
+
+		if len(winners) != 1 {
+			t.Fatalf("round %d: %d machines wrote session %q, want exactly one: %v",
+				round, len(winners), sessionID, winners)
+		}
+		found, err := identity.FindSession(ctx, sessionID)
+		if err != nil {
+			t.Fatalf("round %d: FindSession: %v", round, err)
+		}
+		// The row belongs to whoever was told it wrote. A store that answered `written` to one caller
+		// and then let the other's statement land would leave these disagreeing, and the relay
+		// announces on `written` -- so the audience told about the session would be the wrong one.
+		if found.MachineID != winners[0] {
+			t.Fatalf("round %d: %q was announced for %s but belongs to %s",
+				round, sessionID, winners[0], found.MachineID)
+		}
 	}
 }
 
