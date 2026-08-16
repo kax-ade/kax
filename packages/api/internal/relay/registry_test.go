@@ -618,4 +618,24 @@ func TestTheHelloPathStyleCrossesTheRelayAndAnUnknownOneIsErased(t *testing.T) {
 	if capabilities, _ := info["capabilities"].([]any); len(capabilities) != 1 {
 		t.Errorf("the hello carrying an unknown pathStyle was not applied: %v", info)
 	}
+
+	// A wrong *type* is dropped too, not refused, because `.catch()` swallows every failure and
+	// not merely an unknown member. Measured against the TypeScript this replaces:
+	// `PathStyleField.parse` answers `undefined` for 123, null, {}, [] and true alike, and
+	// `UplinkHello.safeParse` still succeeds. Refusing here would make the Go relay stricter than
+	// the one it replaces and drop a machine's whole row over a member no reader needs.
+	for _, wrong := range []any{123, nil, map[string]any{}, []any{}, true} {
+		machine.sendJSON("uplink", "", map[string]any{
+			"type": "uplink.hello", "sessions": []any{}, "capabilities": []string{"claude"},
+			"pathStyle": wrong,
+		})
+		online = expectRegistry(t, owner, "registry.machine.online")
+		info, _ = online["machine"].(map[string]any)
+		if _, present := info["pathStyle"]; present {
+			t.Errorf("pathStyle %v was forwarded as %v", wrong, info["pathStyle"])
+		}
+		if capabilities, _ := info["capabilities"].([]any); len(capabilities) != 1 {
+			t.Errorf("a hello carrying pathStyle %v was refused outright: %v", wrong, info)
+		}
+	}
 }

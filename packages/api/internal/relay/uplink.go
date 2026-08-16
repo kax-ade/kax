@@ -467,13 +467,15 @@ func decodeUplinkHello(members map[string]json.RawMessage) (UplinkMessage, error
 	// is **not** ErrMalformedPayload while an unknown vendor above is: the vendor list is a
 	// closed contract both ends ship together, this is a hint a newer peer may extend.
 	//
-	// A non-string is still refused, because that is a malformed message rather than a newer one.
+	// `.catch()` swallows **every** failure, not only an unknown enum member, and that is measured
+	// rather than assumed: `PathStyleField.parse` answers `undefined` for `123`, `null`, `{}`,
+	// `[]` and `true` alike, and `UplinkHello.safeParse` still succeeds with any of them in place.
+	// So a non-string is dropped here too. Refusing it would make this relay stricter than the
+	// TypeScript one it replaces, on a field whose entire purpose is to be safe to not understand
+	// -- and a client would see a machine's whole row vanish over a member no reader needs.
 	if raw, present := members["pathStyle"]; present {
 		var style string
-		if err := json.Unmarshal(raw, &style); err != nil {
-			return UplinkMessage{}, ErrMalformedPayload
-		}
-		if isPathStyle(style) {
+		if err := json.Unmarshal(raw, &style); err == nil && isPathStyle(style) {
 			parsed := PathStyle(style)
 			message.PathStyle = &parsed
 		}
