@@ -4,7 +4,7 @@ import type {
   ShellActivityMsg, ShellOutputMsg, ShellSnapshotMsg,
 } from "@cadre/protocol";
 import {
-  PTY_OUTPUT_BINARY_TYPE, PTY_SNAPSHOT_BINARY_TYPE, SHELL_OUTPUT_BINARY_TYPE,
+  OUT_OF_BAND_SEQ, PTY_OUTPUT_BINARY_TYPE, PTY_SNAPSHOT_BINARY_TYPE, SHELL_OUTPUT_BINARY_TYPE,
   SHELL_SNAPSHOT_BINARY_TYPE, agentTarget, ptyStreamRequestId, shellStreamRequestId,
 } from "@cadre/protocol";
 import { PtyRing, type PtyRingOptions } from "./ring.js";
@@ -678,7 +678,10 @@ export class PtyBridge {
         : {
           type: "session.event",
           sessionId: this.target.sessionId,
-          seq: 0,
+          // OUT_OF_BAND_SEQ, not 0: this refusal never enters the replay ring, so claiming
+          // position 0 asserts a place in the session's numbered stream that it does not hold —
+          // and 0 is a real position, belonging to the session's first event.
+          seq: OUT_OF_BAND_SEQ,
           ts: this.now(),
           event: { kind: "error", data: { message } },
         });

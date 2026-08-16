@@ -545,6 +545,54 @@ describe("MirrorDiscovery deferred adoption", () => {
     await disc.stop();
   });
 
+  /**
+   * Regression, issue #149 C8: `sourceFor` matched with `path.startsWith(root)`, which is a string
+   * test, not a path test. `~/.claude/projects-old/x.jsonl` starts with `~/.claude/projects`, so a
+   * sibling directory was claimed by whichever source came first and the transcript was parsed with
+   * the wrong vendor's locator — adopted under the wrong vendor and adapter, or (as here) silently
+   * dropped when that locator could not read it. Roots are documented as disjoint; string prefixes
+   * are not what makes two directories disjoint.
+   */
+  it("does not let a source claim a sibling directory that shares its root's prefix", async () => {
+    const base = await tmpRoot();
+    const claudeRoot = join(base, "projects");
+    const codexRoot = join(base, "projects-old");
+    await mkdir(claudeRoot, { recursive: true });
+    const ULID = "019ea295-811a-7ec2-9e24-84a4b0ea7777";
+    const rollout = await writeRollout(codexRoot, ULID, "/home/me/proj");
+    const { mgr } = makeManager();
+    const disc = new MirrorDiscovery({
+      manager: mgr, machineId: "local", pollMs: 5,
+      sources: [claudeSource([claudeRoot]), codexSource([codexRoot])],
+    });
+
+    await disc.scanPaths([rollout]);
+    await flush();
+    expect(mgr.listSessionSummaries().map((s) => [s.sessionId, s.vendor])).toEqual([[ULID, "codex"]]);
+    await disc.stop();
+  });
+
+  /**
+   * Codex review of the C8 fix: `relative()` answers `..archive/x.jsonl` for a *child* directory
+   * whose name happens to begin with two dots, and a bare `startsWith("..")` reads that as an
+   * escape. Closing a false positive by opening a false negative is not a fix — this source would
+   * silently stop discovering a real subdirectory of its own root.
+   */
+  it("still claims a subdirectory whose name begins with dots", async () => {
+    const root = await tmpRoot();
+    const nested = join(root, "..archive");
+    await mkdir(nested, { recursive: true });
+    const path = await writeTranscript(nested, "dotted-1", "/x");
+    const { mgr } = makeManager();
+    const { source } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+
+    await disc.scanPaths([path]);
+    await flush();
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["dotted-1"]);
+    await disc.stop();
+  });
+
   it("start() still resolves and scans when a root cannot be watched recursively", async () => {
     const root = await tmpRoot();
     await writeTranscript(root, "watch-1", "/x");

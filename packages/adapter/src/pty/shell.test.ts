@@ -80,6 +80,22 @@ describe("the shell's environment is built, not inherited (§4)", () => {
     expect(env.PATH).toBeUndefined();
   });
 
+  /**
+   * Regression, issue #148 S8: the block was keyed by the *source* spelling, so a source carrying
+   * both `Path` and `PATH` forwarded both — which the comment two lines above it said would be
+   * wrong. On win32 they are one variable, and a child handed two entries for it gets whichever
+   * `CreateProcess` happens to resolve; the loser is silently discarded, so a shell can start with
+   * a `PATH` the user never had.
+   *
+   * First spelling wins, so the answer does not depend on object key order changing under it.
+   */
+  it("writes one entry for a win32 variable a source spells two ways", () => {
+    const env = shellChildEnv({ SystemRoot: "C:\\Windows", Path: "C:\\one", PATH: "C:\\two" }, "win32");
+    const forPath = Object.keys(env).filter((name) => name.toLowerCase() === "path");
+    expect(forPath).toEqual(["Path"]);
+    expect(env.Path).toBe("C:\\one");
+  });
+
   it("states TERM rather than forwarding it: it describes CADRE's emulator, not the daemon's parent", () => {
     expect(shellChildEnv({ TERM: "dumb", PATH: "/usr/bin" }, "linux").TERM).toBe("xterm-256color");
   });

@@ -925,6 +925,34 @@ describe("every byte write is lease-gated, server-side (§7.2 R3)", () => {
     await h.mgr.stopAll();
   });
 
+  /**
+   * Regression, issue #148 C7: `session.input` role-checked one person and leased for another.
+   *
+   * The gate read `identityOf(ctx, command.userId)` while `claimTurn` read `identityOf(ctx)`, so a
+   * local socket that never sent `client.hello` was authorised as the `userId` it asserted and then
+   * took the keyboard as `anon-<conn>`. Everyone watching saw a turn typed by "anonymous" while the
+   * message itself was stamped with the asserted name — one keystroke attributed to two people,
+   * and a lease nobody could release because it belongs to an id no client knows it has.
+   *
+   * The mirror image of the take-over defect (S4), and the reason the fix is "one identity per
+   * command" rather than a correction at either call site.
+   */
+  it("leases session.input to the same person it authorised", async () => {
+    const { adapter } = ptyAdapter();
+    const h = await spawnPtySession([adapter], { mode: "pty" });
+    const turns: { holder: { userId: string; name: string } | null }[] = [];
+    h.mgr.onEvent((e) => { if (e.type === "turn") turns.push(e); });
+
+    // No `identity`: a local socket that never sent `client.hello`, asserting who it is.
+    h.mgr.handle(
+      { type: "session.input", sessionId: "s-1", userId: "alice", text: "hello", clientMsgId: "m-1" },
+      { connectionId: "c-nohello", reply: () => {} },
+    );
+    await flush();
+    expect(turns.at(-1)?.holder?.userId).toBe("alice");
+    await h.mgr.stopAll();
+  });
+
   it("gates session.input through the same lease in pty mode", async () => {
     const { adapter, starts } = ptyAdapter();
     const h = await spawnPtySession([adapter], { mode: "pty" });

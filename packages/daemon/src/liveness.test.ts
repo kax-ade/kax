@@ -98,6 +98,33 @@ describe("ClaudeLiveness", () => {
     await rm(dir, { recursive: true, force: true });
   });
 
+  /**
+   * Regression, issue #148 S3: the registry is a directory any program running as this user can
+   * write, and its `pid` went from `JSON.parse` to `process.kill` with only `typeof === "number"`
+   * in between. On POSIX `kill(0, SIGTERM)` signals **every process in cadred's own process
+   * group** and `kill(-1, ...)` signals every process this user can signal — so one hostile or
+   * corrupt `~/.claude/sessions/*.json` turned "stop this session" into a self-inflicted logout.
+   *
+   * A pid is a positive integer. Anything else names no process and is dropped at the parse, which
+   * is the only place that sees the untrusted bytes.
+   */
+  it("drops a registry entry whose pid is not a process id", async () => {
+    const dir = await claudeDir({
+      "a.json": { pid: 0, sessionId: "sess-group" },
+      "b.json": { pid: -1, sessionId: "sess-everything" },
+      "c.json": { pid: 1.5, sessionId: "sess-fractional" },
+      "d.json": { pid: 1234, sessionId: "sess-ok" },
+    });
+    const probes = new ClaudeLiveness({ dir, processes: probe() });
+    await probes.refresh();
+    expect(probes.occupantOf("claude", "sess-group")).toBeNull();
+    expect(probes.occupantOf("claude", "sess-everything")).toBeNull();
+    expect(probes.occupantOf("claude", "sess-fractional")).toBeNull();
+    // And the rest of the registry is untouched — a bad entry is skipped, not fatal.
+    expect(probes.occupantOf("claude", "sess-ok")).toMatchObject({ kind: "process", pid: 1234 });
+    await rm(dir, { recursive: true, force: true });
+  });
+
   describe("stop", () => {
     /**
      * Every case needs a registry the stop can **re-read**: the occupant it was handed came from a
@@ -192,6 +219,24 @@ describe("ClaudeLiveness", () => {
       });
       expect(await probes.stop("claude", { kind: "process", pid: 1234 })).toBeNull();
       expect(stopped).toEqual([]);
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    /**
+     * Regression, issue #148 S3, the second half. The parse is where the untrusted bytes are
+     * caught, but `stop` takes an occupant from its *caller* and is the function holding the
+     * signal — so it re-checks rather than trusting that every future path into it has been
+     * through `parseEntry`. A broadcast signal is not a failure mode worth one layer of defence.
+     */
+    it("refuses to signal a pid that names no process", async () => {
+      const dir = await claudeDir({ "0.json": { pid: 0, sessionId: "sess-a" } });
+      const stopped: number[] = [];
+      const probes = new ClaudeLiveness({
+        dir, processes: probe({ requestStop: (pid) => { stopped.push(pid); return true; } }),
+      });
+      expect(await probes.stop("claude", { kind: "process", pid: 0 })).toMatch(/nothing nameable/);
+      expect(await probes.stop("claude", { kind: "process", pid: -1 })).toMatch(/nothing nameable/);
+      expect(stopped, "it signalled a pid that is not a process id").toEqual([]);
       await rm(dir, { recursive: true, force: true });
     });
   });

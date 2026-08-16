@@ -1475,12 +1475,15 @@ export class SessionManager {
      * relaxing that would be a change to who may write, not to what counts as writing.
      */
     const report = isTerminalReportOnly(bytes);
-    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+    // Resolved once and used for both the gate and the lease. `pty.input` carries no asserted
+    // `userId`, so the two were already the same person here — resolving it once keeps them so.
+    const who = identityOf(ctx);
+    if (this.effectiveRole(command.sessionId, who.userId) === "observer") {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
     if (!report) {
-      const denied = this.claimTurn(command.sessionId, ctx);
+      const denied = this.claimTurn(command.sessionId, who, ctx.connectionId);
       if (denied !== null) {
         this.replyError(ctx, command.sessionId, denied);
         return;
@@ -1570,14 +1573,18 @@ export class SessionManager {
    * the wire at typing speed. The holder is announced when it *changes*, which is the only thing a
    * viewer's "keyboard" indicator reflects; the expiry it counts down from is refreshed silently and
    * re-read on the next attach.
+   *
+   * **Takes the writer, not the connection.** It used to resolve the identity itself, which meant
+   * `session.input` — whose role gate resolves the *asserted* id — authorised one person and leased
+   * for another: a caller that never sent `client.hello` wrote as `alice` and held the keyboard as
+   * `anon-<conn>`. A caller passes in the identity it was checked against, so the two cannot drift.
    */
-  private claimTurn(sessionId: string, ctx: ReplyContext): string | null {
-    const who = identityOf(ctx);
+  private claimTurn(sessionId: string, who: Viewer, connectionId: string): string | null {
     const existing = this.turns.get(sessionId);
     if (existing !== undefined && existing.holder.userId !== who.userId) {
       return `${existing.holder.name} holds the turn; acquire it before writing to this session`;
     }
-    this.armTurn(sessionId, who, ctx.connectionId);
+    this.armTurn(sessionId, who, connectionId);
     if (existing === undefined) this.emitTurn(sessionId);
     return null;
   }
@@ -2151,7 +2158,8 @@ export class SessionManager {
     // been advisory: R3 is about arbitrating a channel that has no message boundaries to attribute,
     // and tightening the sdk path would change behaviour this increment has no evidence about.
     if (this.ptyBridges.has(command.sessionId)) {
-      const denied = this.claimTurn(command.sessionId, ctx);
+      // `who`, not `ctx`: the lease must record the person the role gate above admitted.
+      const denied = this.claimTurn(command.sessionId, who, ctx.connectionId);
       if (denied !== null) {
         this.replyError(ctx, command.sessionId, denied, command.clientMsgId);
         return;
@@ -2291,7 +2299,12 @@ export class SessionManager {
       this.emitError(command.sessionId, `unknown session ${command.sessionId}`);
       return;
     }
-    if (this.effectiveRole(command.sessionId, identityOf(ctx).userId) === "observer") {
+    // `command.userId`, matching `takeLease` below. Checking `identityOf(ctx)` here while the lease
+    // was written under `identityOf(ctx, command.userId)` meant a caller that never sent
+    // `client.hello` was authorised as `anon-<conn>` — an id no grant names, so a default
+    // collaborator — and then recorded as whoever they said they were. An observer took the
+    // keyboard by omitting a hello.
+    if (this.effectiveRole(command.sessionId, identityOf(ctx, command.userId).userId) === "observer") {
       this.replyError(ctx, command.sessionId, "observer role is read-only");
       return;
     }
