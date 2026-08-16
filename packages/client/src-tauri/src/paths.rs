@@ -684,4 +684,78 @@ mod tests {
             "the resolver and this checkout's `crates/target` disagree about the native CLI",
         );
     }
+
+    // ---- the product version -------------------------------------------------------------------
+
+    /// The product version is declared in two files, and neither toolchain can read the other:
+    /// `tauri.conf.json`'s `version` is what the bundler stamps on the installer and what
+    /// `getVersion()` returns to Settings → About, and this crate's `[package] version` is what
+    /// cargo sees and what Tauri falls back to if the config ever loses its key.
+    ///
+    /// This pair used to be held together by `packages/cli/src/version.test.ts`, which also
+    /// compared both against the engine's own `CADRE_VERSION`. That package is deleted; the third
+    /// declaration went with it and has no replacement yet (`cadre --version` reports `0.0.0` from
+    /// `CARGO_PKG_VERSION` — see CONTRIBUTING.md). The *two* that survive are still two, so the
+    /// check moves here rather than disappearing with the file that happened to host it.
+    ///
+    /// A drift is not cosmetic: the About box and the installer would name different builds, and a
+    /// bug report quoting one of them would point at the wrong code.
+    #[test]
+    fn the_product_version_is_the_same_in_both_files_that_declare_it() {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let declared = conf["version"]
+            .as_str()
+            .expect("tauri.conf.json declares a `version`");
+        assert_eq!(
+            declared,
+            env!("CARGO_PKG_VERSION"),
+            "tauri.conf.json says `{declared}` and src-tauri/Cargo.toml says `{}`; the installer \
+             and the About box would name different builds",
+            env!("CARGO_PKG_VERSION"),
+        );
+    }
+
+    /// The shape `tauri build` can actually package on Windows, asserted here because the
+    /// alternative is finding out from a failed release build.
+    ///
+    /// `tauri-bundler`'s `convert_version` rejects any pre-release identifier that is not a bare
+    /// number, so `-preview.N` fails the Windows build outright; a numeric `-1` is accepted but
+    /// becomes `0.1.0.1` in the installer while the About box still says `0.1.0-1`, which is two
+    /// numbers for one build. Preview iterations bump the patch instead. `validate_wix_version`
+    /// then caps the fields, which is where the bounds below come from.
+    ///
+    /// Carried over from the deleted `version.test.ts`, and it applies unchanged: it was always a
+    /// constraint on the number the *bundler* stamps, which is the one still in `tauri.conf.json`.
+    #[test]
+    fn the_product_version_has_a_shape_the_windows_msi_bundler_will_accept() {
+        let conf: serde_json::Value =
+            serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
+        let version = conf["version"].as_str().expect("tauri.conf.json declares a `version`");
+
+        let fields: Vec<&str> = version.split('.').collect();
+        let [major, minor, patch] = fields.as_slice() else {
+            panic!(
+                "`{version}` is not `major.minor.patch`; a pre-release or build-metadata suffix \
+                 fails the Windows bundler outright",
+            );
+        };
+        // Caps from `validate_wix_version`, and `u8`/`u16` are exactly those bounds. A field that
+        // is not all digits — a `-1` suffix, a `+build` — fails to parse and is refused here.
+        for (name, field) in [("major", major), ("minor", minor)] {
+            field.parse::<u8>().unwrap_or_else(|_| {
+                panic!("`{version}`'s {name} field `{field}` is not a number in 0..=255")
+            });
+        }
+        patch.parse::<u16>().unwrap_or_else(|_| {
+            panic!("`{version}`'s patch field `{patch}` is not a number in 0..=65535")
+        });
+        // `01.2.3` parses fine and is not semver at all; the bundler and cargo would disagree.
+        for field in [major, minor, patch] {
+            assert!(
+                field.len() == 1 || !field.starts_with('0'),
+                "`{version}` has a leading zero in `{field}`, which is not a valid semver field",
+            );
+        }
+    }
 }

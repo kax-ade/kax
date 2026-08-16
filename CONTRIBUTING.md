@@ -180,11 +180,11 @@ its own rules (DESIGN.md §8); changing it refuses connections between peers.
 
 ### Bumping it
 
-1. Edit the three files above to the same value.
+1. Edit the two files above to the same value.
 2. Run the gates that read them:
    ```sh
    pnpm --filter @cadre/client test      # the vite define, and Settings -> About
-   cd packages/client/src-tauri && cargo test
+   cd packages/client/src-tauri && cargo test   # the drift + MSI-shape guard
    ```
 3. Commit as `chore(desktop): release <version>`.
 
