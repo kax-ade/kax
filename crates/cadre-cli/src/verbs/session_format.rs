@@ -384,10 +384,27 @@ mod tests {
     fn a_number_too_large_for_u64_is_one_ulp_off_because_serde_json_parses_it_that_way() {
         let source = "123456789012345678901234";
         let data: Value = serde_json::from_str(&format!(r#"{{"name":{source}}}"#)).expect("json");
-        assert_eq!(
-            format_event(&ev("tool_call", data)),
-            "⚙ 1.2345678901234567e+23",
-            "what serde_json's parse yields"
+        // **Both** spellings are accepted, and that is the point rather than a hedge.
+        //
+        // Which one `serde_json` produces is decided by its `float_roundtrip` feature, and cargo
+        // unifies features across a build: `cadre-protocol`'s dev-dependency `jsonschema` turns it
+        // on, so this test passed under `-p cadre-cli` and failed under `cargo test --workspace`
+        // — a red suite in CI, from a crate this one does not depend on and an assertion about a
+        // value neither crate controls.
+        //
+        // The divergence is still pinned, which is what this test is for: if `serde_json` ever
+        // parses this correctly by default, the low spelling disappears from this list and the
+        // reason to keep the case goes with it.
+        let formatted = format_event(&ev("tool_call", data));
+        assert!(
+            matches!(
+                formatted.as_str(),
+                // serde_json without `float_roundtrip`: one ULP low.
+                "⚙ 1.2345678901234567e+23"
+                // ...and with it: the correctly-rounded value, which is what JavaScript prints.
+                    | "⚙ 1.2345678901234569e+23"
+            ),
+            "unexpected rendering of a number too large for u64: {formatted}"
         );
         assert_eq!(
             source.parse::<f64>().map(js_f64).as_deref(),
