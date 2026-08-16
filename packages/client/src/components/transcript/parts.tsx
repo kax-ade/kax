@@ -19,6 +19,7 @@ import {
   type CadrePlanData,
   type CadreSentPayload,
   type CadreStatusData,
+  type CadreThinkingData,
   type CadreTranscriptLineData,
   type CadreUnknownData,
 } from "./convert.js";
@@ -147,8 +148,16 @@ function parseArgs(argsText: string): unknown {
   }
 }
 
-/** A collapsible payload. `list-none` so the row reads as a line, not as an OS disclosure widget. */
-function Disclosure({ summary, body, open }: { summary: string; body: string; open: boolean }) {
+/**
+ * A collapsible payload. `list-none` so the row reads as a line, not as an OS disclosure widget.
+ *
+ * Omitting `open` leaves the `<details>` **uncontrolled**, and that is load-bearing rather than a
+ * convenience: React only rewrites the attribute when the prop it rendered last changes, so a block
+ * whose `open` is computed from content that grows (a run of thinking, a streaming result) would
+ * snap shut under a reader who had opened it, at whatever token crossed the threshold. With no prop
+ * there is nothing to re-apply.
+ */
+function Disclosure({ summary, body, open }: { summary: ReactNode; body: string; open?: boolean }) {
   return (
     <details open={open} className="min-w-0">
       <summary className="cursor-pointer break-words">{summary}</summary>
@@ -590,6 +599,40 @@ const StatusPart: DataMessagePartComponent<CadreStatusData> = ({ data }) => {
   );
 };
 
+/**
+ * What the collapsed row says about the reasoning behind it.
+ *
+ * Deliberately three facts and no preview of the text: the row exists so that a turn's reasoning
+ * stops burying the conversation, and a first line of it lifted into the summary would put a slice
+ * of the wall straight back. The step count is what says how much is behind the arrow, and the
+ * elapsed seconds are the span over which the run arrived - omitted below a second rather than
+ * rendered as `0s`, since a run that arrived in one batch has no duration to report.
+ */
+function thinkingSummary({ segments, startedAt, endedAt }: CadreThinkingData): string {
+  const bits = ["Thinking process"];
+  if (segments.length > 1) bits.push(`${segments.length} steps`);
+  const seconds = Math.round((Date.parse(endedAt) - Date.parse(startedAt)) / 1000);
+  if (Number.isFinite(seconds) && seconds >= 1) bits.push(`${seconds}s`);
+  return bits.join(" · ");
+}
+
+/**
+ * A run of a model's thinking, behind one arrow.
+ *
+ * The converter gathers contiguous `status { phase: "thinking" }` events into a single message
+ * (see `CadreThinkingData`) because assistant-ui renders per message; this draws it as the quiet
+ * one-line aside that a dozen `[status] thinking …` rows used to be.
+ *
+ * Closed, always, and with no `open` prop at all - see `Disclosure`. A reader who opens the block
+ * while the agent is still going keeps it open as further segments land, and one who does not is
+ * never handed the wall of text back.
+ */
+const ThinkingPart: DataMessagePartComponent<CadreThinkingData> = ({ data }) => (
+  <Meta justify="left">
+    <Disclosure summary={<span className="italic">{thinkingSummary(data)}</span>} body={data.segments.join("\n\n")} />
+  </Meta>
+);
+
 const ErrorPart: DataMessagePartComponent<CadreErrorData> = ({ data }) => (
   <Meta className="font-medium text-destructive">{`[error] ${data.message}`}</Meta>
 );
@@ -684,6 +727,7 @@ const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <M
  */
 export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
   [partName(DATA_PART.status)]: StatusPart as DataMessagePartComponent,
+  [partName(DATA_PART.thinking)]: ThinkingPart as DataMessagePartComponent,
   [partName(DATA_PART.transcriptLine)]: TranscriptLinePart as DataMessagePartComponent,
   [partName(DATA_PART.error)]: ErrorPart as DataMessagePartComponent,
   [partName(DATA_PART.permissionRequest)]: PermissionRequestPart as DataMessagePartComponent,

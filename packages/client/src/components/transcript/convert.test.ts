@@ -16,8 +16,13 @@ import {
 
 const SESSION = "s-1";
 
-function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
-  return { type: "session.event", sessionId: SESSION, seq, ts: "2026-08-08T10:00:00Z", event: { kind, data } };
+function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown, ts = "2026-08-08T10:00:00Z"): SessionEventMsg {
+  return { type: "session.event", sessionId: SESSION, seq, ts, event: { kind, data } };
+}
+
+/** A thinking status, which is how both mirror normalizers carry a model's reasoning. */
+function thought(seq: number, detail: string, ts?: string): SessionEventMsg {
+  return evt(seq, "status", { phase: "thinking", detail }, ts);
 }
 
 /** Mirrors the store's `insertBySeq`: append, then a stable sort by `seq`. */
@@ -582,6 +587,101 @@ describe("eventsToMessages - event kinds", () => {
   });
 });
 
+/**
+ * Thinking is not a kind of its own - it arrives as `status { phase: "thinking" }`, one event per
+ * block, and one message per event put a dozen `[status] thinking …` rows between two sentences of
+ * conversation. These pin the gathering that replaced that, and the boundaries it must respect.
+ */
+describe("eventsToMessages - thinking runs", () => {
+  it("gathers a contiguous run into one message, keeping the first event's id", () => {
+    const messages = eventsToMessages(
+      [thought(3, "weigh two designs"), thought(4, "the second one is cheaper"), thought(5, "go")],
+      SESSION,
+    );
+    expect(messages).toHaveLength(1);
+    expect(idOf(messages[0])).toBe("s-1:3:0");
+    expect(firstPart(messages[0])).toEqual({
+      type: DATA_PART.thinking,
+      data: { segments: ["weigh two designs", "the second one is cheaper", "go"], startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:00Z" },
+    });
+  });
+
+  it("spans the run, so the collapsed row can say how long the reasoning took", () => {
+    const messages = eventsToMessages(
+      [thought(0, "a", "2026-08-08T10:00:00Z"), thought(1, "b", "2026-08-08T10:00:04Z")],
+      SESSION,
+    );
+    expect(firstPart(messages[0]).data).toMatchObject({ startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:04Z" });
+  });
+
+  /** Contiguous, so reasoning is never spliced across the work it was reasoning about. */
+  it("closes the run on anything that is not another thought", () => {
+    const messages = eventsToMessages(
+      [
+        thought(0, "before"),
+        evt(1, "tool_call", { toolCallId: "t-1", name: "Read" }),
+        thought(2, "after"),
+        evt(3, "status", { phase: "compacting" }),
+        thought(4, "later"),
+      ],
+      SESSION,
+    );
+    const thinking = messages.filter((m) => firstPart(m).type === DATA_PART.thinking);
+    expect(thinking).toHaveLength(3);
+    expect(thinking.map((m) => firstPart(m).data.segments)).toEqual([["before"], ["after"], ["later"]]);
+    // Everything around a run keeps the id it would have had on its own.
+    expect(messages.map(idOf)).toEqual(["s-1:0:0", "s-1:1:0", "s-1:2:0", "s-1:3:0", "s-1:4:0"]);
+  });
+
+  /**
+   * Defect #93's notice says a chat view will never receive anything. Folding it into a collapsed
+   * block would hide the one status a reader has to actually read, so it stays a status.
+   */
+  it("never swallows a degraded thinking status", () => {
+    const messages = eventsToMessages(
+      [evt(0, "status", { phase: "thinking", detail: "x", structured: false, reason: "terminal bytes only" })],
+      SESSION,
+    );
+    expect(firstPart(messages[0])).toEqual({
+      type: DATA_PART.status,
+      data: { phase: "thinking", detail: "x", structured: false, reason: "terminal bytes only" },
+    });
+  });
+
+  /**
+   * A gathered thought emits no message but still consumes an id, so a run's boundaries never show
+   * up in the ids of messages around it. Here two events share a `seq` - which `insertBySeq`
+   * permits (see the reconnect test) - and the notice's id has to survive a late arrival that turns
+   * the thought in front of it from a continuation into a run head.
+   */
+  it("does not renumber its neighbours when a late event splits a run", () => {
+    const run = [thought(0, "a"), thought(2, "b"), evt(2, "status", { phase: "compacting" })];
+    const before = eventsToMessages(run, SESSION);
+    expect(before.map(idOf)).toEqual(["s-1:0:0", "s-1:2:1"]);
+
+    const split = [run[0], evt(1, "assistant_text", { text: "aside" }), run[1], run[2]];
+    const after = eventsToMessages(split, SESSION);
+    expect(after.map(idOf)).toEqual(["s-1:0:0", "s-1:1:0", "s-1:2:0", "s-1:2:1"]);
+  });
+
+  /**
+   * `structured` is tested for presence, not for being a boolean: a version-skewed one still means
+   * "this session is degraded", and a notice that renders oddly beats a notice that vanishes.
+   */
+  it("keeps a thinking status out of the block whatever shape structured arrives in", () => {
+    const messages = eventsToMessages([evt(0, "status", { phase: "thinking", detail: "x", structured: "false" })], SESSION);
+    expect(firstPart(messages[0]).type).toBe(DATA_PART.status);
+  });
+
+  it("leaves a thinking status with nothing behind it as a plain status", () => {
+    const messages = eventsToMessages(
+      [evt(0, "status", { phase: "thinking" }), evt(1, "status", { phase: "thinking", detail: "   " }), evt(2, "status", { phase: "thinking", detail: { blocks: 2 } })],
+      SESSION,
+    );
+    expect(messages.map((m) => firstPart(m).type)).toEqual([DATA_PART.status, DATA_PART.status, DATA_PART.status]);
+  });
+});
+
 describe("eventsToMessages - tool call/result pairing", () => {
   it("emits a tool message that folds onto its call", () => {
     const messages = eventsToMessages(
@@ -790,8 +890,9 @@ describe("eventsToMessages - message ids", () => {
   });
 
   it("disambiguates ids when seq restarts after a reconnect", () => {
-    // The store dedupes by (seq, kind), so a replay that restarts seq can legitimately produce two
-    // events sharing a seq. Later-in-array yields, so the first message keeps the id it had.
+    // Two events can legitimately share a `seq`: `insertBySeq` only dedupes on the sorted path, and
+    // an out-of-band negative `seq` sitting last sends every later event down the append path
+    // instead (`store.ts`). Later-in-array yields, so the first message keeps the id it had.
     const events = [
       evt(0, "status", { phase: "init" }),
       evt(0, "assistant_text", { text: "after reconnect" }),
@@ -882,19 +983,41 @@ describe("createMessageMemo", () => {
     expect(after[1]).toBe(before[1]);
   });
 
+  /**
+   * A growing run is the same hazard from the other side. The merged message is mutated in place as
+   * segments land, so the memo must hand back a *new* object for it - and the one it handed back
+   * last time must still read the way the caches keyed on it think it does. `toEqual` against a
+   * cold conversion cannot see either failure, because a leaked alias equals the fresh value.
+   */
+  it("replaces the object of a growing thinking run without disturbing the old one", () => {
+    const convert = createMessageMemo();
+    const events = [evt(0, "user_message", { userId: "u-1", name: "Ada", text: "why?" }), thought(1, "because")];
+    const before = convert(events, SESSION);
+    const after = convert(append(events, thought(2, "and also")), SESSION);
+
+    expect(after[1]).not.toBe(before[1]);
+    expect(firstPart(after[1]!).data.segments).toEqual(["because", "and also"]);
+    expect(firstPart(before[1]!).data.segments).toEqual(["because"]);
+    expect(after[0]).toBe(before[0]);
+  });
+
   /** Reuse is an optimization, never a semantic: the result must equal a cold conversion. */
   it("returns exactly what a cold eventsToMessages would, for every step of a stream", () => {
     const convert = createMessageMemo();
     const stream = [
       evt(0, "status", { phase: "init" }),
       evt(1, "user_message", { userId: "u-1", name: "Ada", text: "read the file" }),
-      evt(2, "assistant_text", { text: "on it" }),
-      evt(3, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
-      evt(4, "tool_result", { toolCallId: "t-1", output: "file body" }),
-      evt(5, "user_message", { userId: "u-1", name: "Ada", text: "again" }),
-      evt(6, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "b.ts" } }),
-      evt(7, "binding_changed", { tier: "T1", from: { model: "a" }, to: { model: "b" }, restarted: true }),
-      evt(8, "tool_result", { toolCallId: "t-1", output: "second body" }),
+      // A run that grows across three steps of the stream: the merged message is mutated in place
+      // as segments land, which is exactly where a memo holding the previous object could go wrong.
+      thought(2, "weigh two designs", "2026-08-08T10:00:01Z"),
+      thought(3, "the second one is cheaper", "2026-08-08T10:00:03Z"),
+      evt(4, "assistant_text", { text: "on it" }),
+      evt(5, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "a.ts" } }),
+      evt(6, "tool_result", { toolCallId: "t-1", output: "file body" }),
+      evt(7, "user_message", { userId: "u-1", name: "Ada", text: "again" }),
+      evt(8, "tool_call", { toolCallId: "t-1", name: "Read", input: { file_path: "b.ts" } }),
+      evt(9, "binding_changed", { tier: "T1", from: { model: "a" }, to: { model: "b" }, restarted: true }),
+      evt(10, "tool_result", { toolCallId: "t-1", output: "second body" }),
     ];
     let events: SessionEventMsg[] = [];
     for (const event of stream) {

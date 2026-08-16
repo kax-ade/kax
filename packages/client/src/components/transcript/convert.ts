@@ -48,9 +48,14 @@ export type ConverterMessage = ThreadMessageLike | ToolResultMessage;
  * `approval_resolved` have no first-class assistant-ui concept, so each becomes an inert data part
  * the renderer can style. The library strips the `data-` prefix, so a renderer matches on the
  * remainder (e.g. `cadre-status`).
+ *
+ * `thinking` is the one entry that is not a kind off the wire: it is a *run* of thinking statuses
+ * gathered into one message (see {@link CadreThinkingData}), because assistant-ui renders per
+ * message and no part component can join two of them.
  */
 export const DATA_PART = {
   status: "data-cadre-status",
+  thinking: "data-cadre-thinking",
   transcriptLine: "data-cadre-transcript-line",
   error: "data-cadre-error",
   permissionRequest: "data-cadre-permission-request",
@@ -70,6 +75,23 @@ export const DATA_PART = {
  * life of the session, with a perfectly healthy terminal beside it. The reason is the whole message.
  */
 export type CadreStatusData = { phase: string; detail?: unknown; structured?: boolean; reason?: string };
+
+/**
+ * One contiguous run of a model's reasoning, as a single message.
+ *
+ * Thinking is not a kind of its own: both mirror normalizers turn a `thinking` content block into
+ * `status { phase: "thinking", detail: <the text> }`, and a turn emits a dozen of them. One message
+ * per event put a dozen `[status] thinking …` rows between two sentences of conversation, so the
+ * reasoning buried the thing it was reasoning about.
+ *
+ * `segments` rather than one joined string because the joins are the renderer's business, and
+ * because the count is the honest thing to put on the collapsed row. `startedAt`/`endedAt` are the
+ * `ts` of the run's first and last event *in transcript order* - the span the reasoning is stamped
+ * with, which is all that can be claimed: nothing on the wire says when the model started or
+ * stopped thinking. An out-of-order insert can therefore leave `startedAt` after `endedAt`, and the
+ * renderer omits a duration it cannot make sense of rather than printing a negative one.
+ */
+export type CadreThinkingData = { segments: string[]; startedAt: string; endedAt: string };
 export type CadreTranscriptLineData = { text: string; parsed?: unknown };
 export type CadreErrorData = { message: string };
 /** Informational only - the interactive approval lives in the pinned `PermissionPrompt` (§8.2). */
@@ -244,6 +266,24 @@ function planEntries(value: readonly unknown[]): CadrePlanEntry[] {
   });
 }
 
+/**
+ * The reasoning this event contributes to a thinking run, or `undefined` if it contributes none.
+ *
+ * Two statuses that say `thinking` are deliberately *not* folded in:
+ *
+ * - one carrying `structured` *at all*, because that is the degradation notice (defect #93) and it
+ *   has to keep reaching `StructureNotice` rather than disappearing into a collapsed block. The
+ *   test is presence, not `typeof === "boolean"`: the status branch below narrows a non-boolean
+ *   `structured` away, so a version-skewed one renders as a plain `[status] thinking` row - which
+ *   is a visible loss of the notice, where folding it into a collapsed block is a silent one;
+ * - one with no usable detail, because `[status] thinking` with nothing behind it is a marker, and
+ *   a block promising reasoning it does not have is worse than the bare line.
+ */
+function thinkingSegment(kind: SessionEventMsg["event"]["kind"], d: Record<string, unknown>): string | undefined {
+  if (kind !== "status" || d.phase !== "thinking" || d.structured !== undefined) return undefined;
+  return typeof d.detail === "string" && d.detail.trim().length > 0 ? d.detail : undefined;
+}
+
 function assistantMessage(id: string, content: ThreadMessageLike["content"]): ThreadMessageLike {
   return { role: "assistant", id, content };
 }
@@ -329,6 +369,31 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
     return record;
   };
 
+  /**
+   * The thinking run currently open, or `undefined` between runs.
+   *
+   * Contiguous only: **anything** that is not another thinking status closes it, so reasoning that
+   * resumes after a tool call becomes a second block rather than being spliced onto the first
+   * across the work it was reasoning about.
+   *
+   * The run's message is pushed when it opens and then *mutated* as segments arrive, which is safe
+   * for exactly one reason: `eventsToMessages` allocates every object it returns on every call, so
+   * nothing `createMessageMemo` is still holding from the previous call is aliased by this. The
+   * message keeps the **first** event's id, so a run growing mid-stream does not churn it - the one
+   * thing that moves it is a late, lower-`seq` thinking event inserted at the head of the run,
+   * which is the same caveat `makeId` records for the library's chunking.
+   *
+   * A *continuing* event emits no message but still takes an id, which is thrown away. That looks
+   * like waste and is the opposite: `makeId` disambiguates two events sharing a `seq` by the order
+   * they consume ids, so a run that stopped consuming them would make its own boundaries visible in
+   * *other* messages' ids. Given `[thought(0), thought(2), compacting(2)]` the notice is `:2:0`;
+   * insert any non-thinking event at `seq 1` and the second thought becomes a run head, takes
+   * `:2:0` for itself and renumbers the untouched notice to `:2:1`, dropping its cached state for a
+   * reason that has nothing to do with it. Reserving the slot keeps every non-thinking message on
+   * exactly the id it would have had if this gathering did not exist.
+   */
+  let thinkingRun: CadreThinkingData | undefined;
+
   events.forEach((event, index) => {
     const { kind } = event.event;
     const d = dataOf(event);
@@ -338,6 +403,20 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
     // Reasoning resumed after the agent did something is a *second* thought, and gluing it onto the
     // first would produce a paragraph the model never wrote in one piece.
     if (kind !== "agent_thought_chunk") openThought = undefined;
+
+    const segment = thinkingSegment(kind, d);
+    if (segment === undefined) {
+      thinkingRun = undefined;
+    } else if (thinkingRun) {
+      id();
+      thinkingRun.segments.push(segment);
+      thinkingRun.endedAt = event.ts;
+      return;
+    } else {
+      thinkingRun = { segments: [segment], startedAt: event.ts, endedAt: event.ts };
+      out.push(dataMessage(id(), DATA_PART.thinking, thinkingRun));
+      return;
+    }
 
     switch (kind) {
       case "assistant_text": {

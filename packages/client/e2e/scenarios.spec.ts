@@ -732,12 +732,26 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   const toolBox = (await tool.boundingBox())!;
   expect(toolBox.x).toBeLessThan(centre);
 
-  // A status detail is still on screen - it carries thinking text, and a previous pass dropped it
-  // entirely. Centred, so it reads as an aside between turns rather than as a turn.
-  const status = viewport.getByText(/keep a pending window/);
+  // A status detail is still on screen - a previous pass dropped every one of them. Centred, so it
+  // reads as an aside between turns rather than as a turn.
+  const status = viewport.getByText(/Dropped 12 tool results/);
   await expect(status).toBeVisible();
   const statusBox = (await status.boundingBox())!;
   expect(statusBox.x + statusBox.width / 2).toBeCloseTo(centre, 0);
+
+  // The turn's three thinking statuses are one collapsed row, and the reasoning is behind it. A
+  // regression here is not subtle: it is three status lines shoved between two turns, which is the
+  // wall of text the block exists to remove.
+  const thinking = viewport.locator("details").filter({ hasText: "Thinking process" });
+  await expect(thinking).toHaveCount(1);
+  await expect(thinking.getByText(/Thinking process · 3 steps/)).toBeVisible();
+  await expect(viewport.getByText(/keep a pending window/)).toBeHidden();
+
+  // …and it is reachable: the reader who wants the reasoning gets all of it, in order.
+  await thinking.locator("summary").click();
+  await expect(viewport.getByText(/keep a pending window/)).toBeVisible();
+  await expect(viewport.getByText(/hold the frame until the peer/)).toBeVisible();
+  await thinking.locator("summary").click();
 
   // Nothing runs off the side of its own box. The fixture's tool output ends in an unbroken
   // 80-character path, which is exactly what a part that lost `break-words` when the viewport

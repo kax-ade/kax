@@ -306,8 +306,14 @@ export function multiHumanTranscriptSample(): SeedTranscriptEvent[] {
     { kind: "tool_result", data: { toolCallId: "tool-ack", output: "forward.ts:104 markDelivered(seq) runs before socket.write() resolves - see packages/relay/src/forward/deliveryWindow/markDeliveredBeforeFlush.integration.test.ts" } },
     // Short on purpose: under the disclosure threshold, so the shot shows that `status.detail`
     // really does reach the screen rather than showing a collapsed summary that could be hiding
-    // nothing at all.
+    // nothing at all. Not a *thinking* status any more - those are gathered below, and one of them
+    // would prove nothing about the inline path.
+    { kind: "status", data: { phase: "compacting", detail: "Dropped 12 tool results from the middle of the turn; the reasoning above is unchanged." } },
+    // Three in a row, which is what a real turn looks like and what the collapsed block exists for:
+    // the shot has to show one quiet row here, not three status lines between two turns.
     { kind: "status", data: { phase: "thinking", detail: "Two fixes: ack after the flush callback, or keep a pending window and re-send on resume." } },
+    { kind: "status", data: { phase: "thinking", detail: "Acking after the flush is smaller, but it still loses anything the socket accepted and never wrote." } },
+    { kind: "status", data: { phase: "thinking", detail: "So the pending window is the honest one: hold the frame until the peer says it has it." } },
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Take the second one." } },
     { kind: "assistant_text", data: { text: "Moving the acknowledgement behind a pending window, then." } },
   ];
