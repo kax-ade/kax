@@ -53,6 +53,16 @@ on:
 `GET /users` used to be unscoped -- §C-6 of the matrix describes exactly that -- and the relay has
 since narrowed it to `listUsersVisibleTo`. The narrowed version is what is ported; see
 org.ListUsersVisibleTo.
+
+That narrowing is now a **decision** rather than an inherited state: issue #104 item 1 settles the
+directory as the users the caller shares a workspace with, machine principals refused outright, on
+the same reasoning that narrowed `GET /machines`. The unscoped whole-relay read the port first
+transcribed has been deleted rather than left unused, so re-publishing the directory takes writing
+the query back rather than changing one call. The two halves are separately fenced:
+`org.ListUsersVisibleTo` is the filter (the membership join *is* the scope, so no handler can forget
+a `continue`), and `RequireUser` above is the refusal. Mutating either turns the suite red --
+TestTheUserDirectoryIsScopedToSharedWorkspaces and the `directory` group of
+TestTheOrgAuthorizationMatrix respectively.
 */
 
 // OrgRoutes is what the org surface needs. Nil in Config leaves the whole group unmounted, for the
@@ -655,13 +665,29 @@ func (h *orgHandlers) listAuthKeys(w http.ResponseWriter, r *http.Request) {
 // listUsers reproduces `GET /users` (app.ts:1860): the caller, plus everyone who shares a
 // workspace with them.
 //
-// # Two divergences from the matrix, both because the relay moved
+// # Two divergences from the matrix, both settled by #104 item 1
 //
 // §C-6 records this route as returning *every* user on the relay to *any* principal, machine
-// tokens included, and files it as suspected unfinished tenancy work. Both halves have since been
-// fixed upstream: the store method is `listUsersVisibleTo` and the admission check is
-// `readUserPrincipal`, so a machine token is refused. The fixed behaviour is what is ported --
-// porting the matrix's description would have re-published the directory.
+// tokens included, and files it as suspected unfinished tenancy work. Both halves are now decided
+// against that: the read is scoped (`ListUsersVisibleTo`) and the gate is `RequireUser`, so a
+// machine token is refused. Porting the matrix's description would have re-published the directory.
+//
+// # Why a machine is refused rather than served an empty list
+//
+// An empty list is an answer to the question. A machine uplink has no use for "who else exists" --
+// nothing in the daemon reads this route -- so a machine asking is a confused deputy, and the
+// gate says so. It is 401 rather than 403 because that is what every concealing route *in this
+// port* answers -- the relay's two 403/404 exceptions were unified before it was retired -- and
+// `conceal` in this file is the single place that decides it.
+//
+// # What this route does not close
+//
+// Narrowing the read is a scope control, not an anonymiser. Inside the shared scope a co-member's
+// display name, liveness and relative account age are all still visible, which is the route's
+// purpose. And `POST /workspaces/{id}/members` still answers 400 for a target user id that does
+// not exist (org_writes.go, setWorkspaceMember), so a workspace manager can *test* an id they
+// already hold. What this route no longer does is hand them the list to test -- ids are cuids over
+// 60 bits of crypto/rand. §C-6 of the matrix records both, so neither reads as overlooked.
 func (h *orgHandlers) listUsers(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFrom(r.Context())
 
