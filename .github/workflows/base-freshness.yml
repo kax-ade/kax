@@ -1,0 +1,266 @@
+name: Base freshness
+
+# Two green PRs can still break `main`, because a PR's checks run against a merge
+# of its head with the base *as it was when the run happened*. When the base moves
+# afterwards, the tick stays green and means nothing. Twice now:
+#
+#   #76 / #78  - #76 asserted a crashed renderer exits `0x80000003` (Windows
+#                STATUS_BREAKPOINT); #78 moved the e2e job to ubuntu-latest, where
+#                the same trap arrives as 133. #78's run predated #76's merge, so
+#                its merge commit never contained the assertion. `main` went red
+#                and four PRs were rebased by hand.
+#   #106 / #107 - #107 changed the committed JSON Schema artifacts; #106 committed
+#                `crates/cadre-protocol/src/generated.rs`, a derivative of them,
+#                plus a gate that byte-compares the two. The merged tree failed
+#                that gate. CI did not even go red - nothing ran the crates
+#                workspace until the `crates` job in ci.yml.
+#
+# GitHub's own answer is "Require branches to be up to date before merging". Both
+# the branch-protection API and rulesets answer `403 Upgrade to GitHub Pro or make
+# this repository public` - the org is free and this repo is private, so that is a
+# plan constraint, not a forgotten setting. See issue #89. This job is the
+# substitute.
+#
+# READ THIS BEFORE TRUSTING IT, twice over:
+#
+#  - Like the other five jobs, this one is *not* a required status check -
+#    required checks are gated by the same plan. Nothing here mechanically blocks
+#    a merge. It is a visible, attributable signal for whoever clicks the button,
+#    in the same sense that the test jobs are.
+#  - GitHub re-checks up-to-dateness at the instant you press merge. This job
+#    checks it when the PR was last pushed or labelled, so a pass stays green
+#    while the base runs away underneath it. Re-running the job re-queries the
+#    current tip - which is why it deliberately takes seconds and clones nothing.
+#    On a PR that has sat for a while, "Re-run all jobs" before merging is the
+#    whole of the remaining discipline.
+
+# Its own workflow file rather than a sixth job in ci.yml, for one reason that is
+# not tidiness: the trigger set has to differ. The override below is a label, so
+# the gate must re-evaluate on `labeled`/`unlabeled` - and widening ci.yml's
+# trigger would re-run node, both rust jobs and the 45-minute e2e suite every time
+# anyone touched a label. This job also must not run on `push: main`, where there
+# is no pull request to be stale.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, labeled, unlabeled]
+
+concurrency:
+  group: base-freshness-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read # compare two commits
+  pull-requests: read # list the files this PR touches
+
+jobs:
+  stale-base:
+    name: stale base (rebase gate)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # No `actions/checkout`. Everything below is three REST calls against
+      # `gh`/`jq`, both preinstalled on the runner image, so the job answers in
+      # seconds and never clones the repo. That matters for a check people are
+      # asked to re-run by hand (see the note on staleness at the end).
+      - name: Compare this PR against the tip of its base branch
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          # The PR's *own* base, not literally `main`: a stacked PR targeting
+          # another feature branch should be measured against that branch, and
+          # forcing it onto main's tip would be simply wrong.
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          # `github.event.pull_request.head.sha`, deliberately, and not
+          # `github.sha`. On a `pull_request` event `github.sha` is the *merge*
+          # commit - head merged with the base as of the event - so it contains
+          # the base tip by construction and would report every PR as fresh.
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          OVERRIDE_LABEL: ci:stale-base-ok
+          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+
+          # `git/ref/heads/<ref>` rather than folding the ref straight into a
+          # `compare/{base}...{head}` path: `compare` takes a single
+          # `{base}...{head}` path segment, so a branch named `feat/x` would add
+          # a segment there and 404. `git/ref` treats everything after `ref/` as
+          # the ref, so slashes survive. Resolving to a sha first also makes
+          # every later call slash-free.
+          #
+          # Encoded per path segment rather than whole: git forbids space, `~`,
+          # `^`, `:`, `?`, `*`, `[` and `\` in a branch name but permits `#`, `%`
+          # and `&`, each of which would otherwise terminate or corrupt the URL.
+          # Encoding the whole ref would also escape the `/` separators that
+          # `git/ref` needs to keep.
+          base_ref_path=$(jq -rn --arg r "$BASE_REF" '$r | split("/") | map(@uri) | join("/")')
+
+          # Every REST call below fails the job rather than skipping it. An
+          # unreachable API is not evidence that a branch is fresh, and a job
+          # whose whole purpose is to stop a false green must not manufacture
+          # one. It does have to say which of the two happened, though - "could
+          # not check" and "you are behind" ask for completely different things
+          # from the person reading it.
+          fail_hard() {
+            echo "::error title=Base freshness could not be determined::$1"
+            {
+              echo "### Base freshness: could not be determined"
+              echo
+              echo "$1"
+              echo
+              echo "This is not a verdict on the branch - the check could not run. Re-run the"
+              echo "job; if it keeps failing, the base branch may have been renamed or deleted."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          base_sha=$(gh api "repos/$REPO/git/ref/heads/$base_ref_path" --jq '.object.sha') \
+            || fail_hard "Could not resolve the base branch \`$BASE_REF\` to a commit."
+
+          gh api "repos/$REPO/compare/$base_sha...$HEAD_SHA" > compare.json \
+            || fail_hard "Could not compare \`$BASE_REF\` with this PR's head commit."
+          behind=$(jq -r '.behind_by' compare.json)
+          merge_base=$(jq -r '.merge_base_commit.sha' compare.json)
+          case "$behind" in
+            ''|*[!0-9]*) fail_hard "The compare API did not report a commit count (got '$behind')." ;;
+          esac
+
+          printf 'base   %s = %s\n' "$BASE_REF" "$base_sha"
+          printf 'head   %s\n' "$HEAD_SHA"
+          printf 'merge base %s\n' "$merge_base"
+          printf 'behind by  %s commit(s)\n\n' "$behind"
+
+          if [ "$behind" -eq 0 ]; then
+            echo "This PR contains the tip of $BASE_REF. Nothing has landed underneath it."
+            {
+              echo "### Base freshness: up to date"
+              echo
+              echo "\`$HEAD_SHA\` contains \`$BASE_REF\` (\`${base_sha:0:7}\`)."
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          # From here the verdict is already decided - `behind > 0` fails. What
+          # follows exists only to make the failure *actionable*: which commits
+          # landed, and which of them touched files this PR also touches.
+          #
+          # That file overlap is diagnosis, never policy. It was the obvious
+          # cheaper rule ("fail only when a file this PR touches moved on the
+          # base"), and #106/#107 killed it: those two branches changed **zero
+          # files in common** and still broke the merged tree, because the
+          # coupling was artifact-level - one edited a source of truth, the other
+          # committed a generated derivative of it. A rule that is wrong in a
+          # known way is worse than a strict one, because people learn to ignore
+          # it. So the strict rule decides, and the overlap only tells you how
+          # alarmed to be.
+          #
+          # The compare endpoint caps `files` at 300, and on a long-lived branch
+          # it hits that cap exactly - measured on #73, 310 commits behind, where
+          # the truncated list reported *no* overlap for a PR that plainly has
+          # some. So truncation is detected and said out loud rather than left to
+          # read as an all-clear. It never changes the verdict.
+          gh api "repos/$REPO/compare/$merge_base...$base_sha" > landed.json
+          jq -r '.files[]?.filename' landed.json | sort -u > base_files.txt
+          truncated=''
+          if [ "$(wc -l < base_files.txt)" -ge 300 ]; then truncated=yes; fi
+          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename' \
+            | sort -u > pr_files.txt
+          comm -12 pr_files.txt base_files.txt > overlap.txt
+
+          {
+            echo "### Base freshness: \`$BASE_REF\` has moved underneath this PR"
+            echo
+            echo "| | |"
+            echo "|---|---|"
+            echo "| merge base | \`${merge_base:0:7}\` |"
+            echo "| \`$BASE_REF\` tip | \`${base_sha:0:7}\` |"
+            echo "| commits landed since | **$behind** |"
+            echo
+            echo "#### What landed"
+            echo
+            echo '```'
+            jq -r '.commits[-10:][] | "\(.sha[0:7])  \(.commit.message | split("\n")[0] | rtrimstr("\r"))"' landed.json
+            if [ "$behind" -gt 10 ]; then echo "... and $((behind - 10)) earlier commit(s)"; fi
+            echo '```'
+            echo
+            if [ -s overlap.txt ]; then
+              echo "#### Files this PR touches that also changed on \`$BASE_REF\`"
+              echo
+              echo '```'
+              cat overlap.txt
+              echo '```'
+              echo
+              echo "This is the #76/#78 shape: both of those PRs touched"
+              echo "\`.github/workflows/ci.yml\` and \`crash-report.spec.ts\`, and each was"
+              echo "green against a base that did not contain the other."
+            elif [ -n "$truncated" ]; then
+              echo "#### Overlap unknown"
+              echo
+              echo "The compare API capped its changed-file list at 300, so the comparison"
+              echo "above was made against a truncated view and found nothing. Read that as"
+              echo "*unknown*, not as *none*."
+            else
+              echo "#### No file overlap"
+              echo
+              echo "None of those commits touched a file this PR touches - which is *not*"
+              echo "reassuring on its own. #106 and #107 changed zero files in common and"
+              echo "still broke \`main\`; the coupling was a generated artifact, not a shared"
+              echo "path. See issue #89."
+            fi
+            echo
+            echo "#### Fix"
+            echo
+            echo '```sh'
+            echo "git fetch origin $BASE_REF"
+            echo "git rebase origin/$BASE_REF"
+            echo "git push --force-with-lease"
+            echo '```'
+            echo
+            echo "If this PR genuinely does not need it, add the \`$OVERRIDE_LABEL\` label."
+            echo "The gate then passes and still prints this report; removing the label"
+            echo "re-arms it."
+            echo
+            echo "<sub>Measured against \`$BASE_REF\` as it stood at"
+            echo "$(date -u +%FT%TZ). Re-run this job before merging if it has moved since.</sub>"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+          echo "--- commits landed on $BASE_REF since the merge base ---"
+          jq -r '.commits[-10:][] | "  \(.sha[0:7])  \(.commit.message | split("\n")[0] | rtrimstr("\r"))"' landed.json
+          echo
+          if [ -s overlap.txt ]; then
+            echo "--- files this PR touches that also changed there ---"
+            sed 's/^/  /' overlap.txt
+          elif [ -n "$truncated" ]; then
+            echo "(overlap unknown: the compare API capped its file list at 300)"
+          else
+            echo "(no file this PR touches changed on $BASE_REF - see the summary)"
+          fi
+          echo
+          echo "Fix:  git fetch origin $BASE_REF && git rebase origin/$BASE_REF && git push --force-with-lease"
+          echo
+
+          # The override is a label and not a commit trailer, and the trailer is
+          # not merely a second-best option - it is self-defeating. Adding one
+          # means amending and force-pushing the branch, which is the same
+          # keystrokes as the rebase it excuses; all it buys is a way to lie
+          # cheaply, invisible in the PR list. A label costs nothing to apply,
+          # shows up in the timeline with a name and a timestamp, is visible
+          # without opening the PR, and can be taken back off.
+          #
+          # And an override has to exist. This gate is advisory - it blocks no
+          # merge - so without a sanctioned way to say "yes, deliberately", the
+          # bypass is "merge it red", which is indistinguishable from ignoring a
+          # real failure. The point is not to make bypass hard; it is to make it
+          # legible.
+          if jq -e --arg l "$OVERRIDE_LABEL" 'index($l) != null' <<<"$LABELS" > /dev/null; then
+            echo "::notice title=Stale base overridden::The '$OVERRIDE_LABEL' label is set, so this PR is $behind commit(s) behind $BASE_REF on purpose."
+            echo "Overridden by the '$OVERRIDE_LABEL' label - passing."
+            echo >> "$GITHUB_STEP_SUMMARY"
+            echo "> Overridden by the \`$OVERRIDE_LABEL\` label." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          echo "::error title=Stale base::$BASE_REF is $behind commit(s) ahead of this PR. Run: git rebase origin/$BASE_REF"
+          exit 1
