@@ -8,6 +8,37 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+/// Resolve a freshly created temp directory to the spelling `git` will answer with.
+///
+/// This is the case `crate::path`'s module docs already call out, arriving on Windows instead of
+/// macOS. There the fixture root is `/var/folders/...` and `git rev-parse --show-toplevel` says
+/// `/private/var/folders/...` because `/var` is a symlink; on a GitHub Windows runner `TEMP` is
+/// the 8.3 short path `C:\Users\RUNNER~1\...` and git answers `C:\Users\runneradmin\...`. Same
+/// shape, same fix, and the module states which fix that is: "normalise harder is not the fix —
+/// resolving the fixture root once, in the fixture, is".
+///
+/// So `normalize`/`paths_equal` stay lexical and filesystem-free — they have to, because they are
+/// half of a comparison whose other half is a browser bundle — and the fixture stops handing out
+/// a spelling nothing else uses. This also makes the recorded macOS gap pass rather than fail.
+///
+/// The `\\?\` prefix `canonicalize` adds on Windows is stripped for the reason
+/// `cadre-fs::paths::strip_verbatim` documents: it compares unequal to every path a user or `git`
+/// ever produces. On failure the original path is kept, so an exotic filesystem degrades to
+/// today's behaviour instead of panicking.
+fn resolved(path: &Path) -> PathBuf {
+    let Ok(canonical) = std::fs::canonicalize(path) else {
+        return path.to_path_buf();
+    };
+    let text = canonical.to_string_lossy();
+    if let Some(rest) = text.strip_prefix(r"\\?\UNC\") {
+        return PathBuf::from(format!(r"\\{rest}"));
+    }
+    if let Some(rest) = text.strip_prefix(r"\\?\") {
+        return PathBuf::from(rest);
+    }
+    canonical
+}
+
 /// A directory under the system temp dir that removes itself on drop.
 ///
 /// Hand-rolled instead of `tempfile` because adding a dev-dependency means editing the
@@ -21,7 +52,7 @@ impl TempDir {
     pub fn new(prefix: &str) -> std::io::Result<Self> {
         let path = std::env::temp_dir().join(format!("{prefix}{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&path)?;
-        Ok(Self { path })
+        Ok(Self { path: resolved(&path) })
     }
 
     #[must_use]
