@@ -504,7 +504,10 @@ fn without_inheritable_stdio<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> s
 
 #[cfg(windows)]
 fn without_inheritable_stdio<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> std::io::Result<T> {
-    use windows_sys::Win32::Foundation::{SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT};
+    use windows_sys::Win32::Foundation::{
+        GetHandleInformation, SetHandleInformation, HANDLE, HANDLE_FLAG_INHERIT,
+        INVALID_HANDLE_VALUE,
+    };
     use windows_sys::Win32::System::Console::{
         GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE,
     };
@@ -519,7 +522,7 @@ fn without_inheritable_stdio<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> s
     /// has nothing to make non-inheritable and nothing to fix.
     #[allow(unsafe_code)]
     fn set_inherit(handle: HANDLE, inherit: bool) {
-        if handle.is_null() {
+        if !usable(handle) {
             return;
         }
         // SAFETY: `handle` came from `GetStdHandle` moments ago and is owned by this process; the
@@ -528,6 +531,55 @@ fn without_inheritable_stdio<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> s
             SetHandleInformation(handle, HANDLE_FLAG_INHERIT, u32::from(inherit));
         }
     }
+
+    /// Read a handle's current `HANDLE_FLAG_INHERIT`, so the restore can put back what was
+    /// actually there.
+    ///
+    /// Restoring by *setting* the bit unconditionally would hand a later child a handle this
+    /// process was never given inheritably — the opposite of the leak this function exists to
+    /// close, and a leak the caller would never think to look for. `GetHandleInformation` failing
+    /// is reported as "was inheritable", which is the state the process was observably in when
+    /// this ran, since the daemon inherited the pipe.
+    #[allow(unsafe_code)]
+    fn inheritable(handle: HANDLE) -> bool {
+        if !usable(handle) {
+            return false;
+        }
+        let mut flags: u32 = 0;
+        // SAFETY: as `set_inherit`; `flags` is a live local for the duration of the call.
+        let read = unsafe { GetHandleInformation(handle, &raw mut flags) };
+        read == 0 || flags & HANDLE_FLAG_INHERIT != 0
+    }
+
+    /// `GetStdHandle` answers `NULL` for a stream this process does not have (a GUI subsystem
+    /// process with no console) and `INVALID_HANDLE_VALUE` for an error. Neither names a handle,
+    /// and passing them on merely returns `FALSE` — harmless, but then the read above cannot tell
+    /// "not inheritable" from "no such handle", and the restore would invent a flag for a stream
+    /// that does not exist.
+    fn usable(handle: HANDLE) -> bool {
+        !handle.is_null() && handle != INVALID_HANDLE_VALUE
+    }
+
+    /// Restores on the way out **however the scope ends**, including a panic in the spawn closure.
+    /// Without this the flags stay cleared for the life of the process, and every later child --
+    /// `taskkill` among them -- silently loses the stdio it is supposed to inherit. A leak that
+    /// only appears after an unrelated panic is the kind nobody connects back to its cause.
+    struct Restore([(HANDLE, bool); 3]);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            for (handle, was) in self.0 {
+                set_inherit(handle, was);
+            }
+        }
+    }
+
+    // One spawn at a time through this door. The three flags are process-*global*, so two threads
+    // clearing and restoring around their own spawns would interleave into a child with the wrong
+    // inheritance. This does not lock out `Command::spawn` elsewhere in the process -- nothing
+    // else in this binary spawns while a daemon start is in flight -- so it is a bound on this
+    // path rather than a guarantee about every child.
+    static STDIO_FLAGS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _serialised = STDIO_FLAGS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
 
     #[allow(unsafe_code)]
     // SAFETY: `GetStdHandle` has no preconditions and returns a borrowed handle.
@@ -538,16 +590,12 @@ fn without_inheritable_stdio<T>(spawn: impl FnOnce() -> std::io::Result<T>) -> s
             GetStdHandle(STD_ERROR_HANDLE),
         ]
     };
+    let restore = Restore(handles.map(|handle| (handle, inheritable(handle))));
     for handle in handles {
         set_inherit(handle, false);
     }
     let spawned = spawn();
-    // Restored rather than left cleared: this process may print to a handle it just borrowed from
-    // its own parent, and a *different* child of ours (`taskkill`) is spawned with inherited stdio
-    // by default. Pairing the two makes the window exactly the spawn.
-    for handle in handles {
-        set_inherit(handle, true);
-    }
+    drop(restore);
     spawned
 }
 
