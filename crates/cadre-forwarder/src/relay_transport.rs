@@ -398,12 +398,26 @@ impl RelayTransportClient {
     }
 
     /// Whether this scope's missing key has already been reported. Records it either way.
+    ///
+    /// The re-check is not belt and braces. The key read that decided this was a miss released its
+    /// lock before this call, so a grant can land in between: [`Self::accept_grant`] would then
+    /// clear a marker that did not exist yet, and the one written here would outlive the condition
+    /// it describes — suppressing the *next* genuine miss, which is the failure this logging exists
+    /// to end. Asking again afterwards costs one uncontended lock on a path that has already
+    /// decided to drop a frame. The remaining interleaving reports a drop that has just become
+    /// unnecessary, which is true rather than misleading: that command really was discarded.
+    /// (Raised by an independent review.)
     fn first_miss_for(&self, scope: FrameScope, session_id: Option<&str>) -> bool {
-        self.inner
+        let first = self
+            .inner
             .reported_misses
             .lock()
             .expect("reported miss mutex poisoned")
-            .insert(Self::miss_key(scope, session_id))
+            .insert(Self::miss_key(scope, session_id));
+        if self.key_for(scope, session_id).is_some() {
+            self.clear_reported_miss(scope, session_id);
+        }
+        first
     }
 
     fn key_for(&self, scope: FrameScope, session_id: Option<&str>) -> Option<String> {
