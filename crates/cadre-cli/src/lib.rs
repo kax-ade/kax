@@ -34,9 +34,14 @@
 //!
 //! # What is not ported yet
 //!
-//! `login`, `pair`, `invite`, `workspaces`, `users` and `share`. Named rather than stubbed. Until
-//! they land the TypeScript CLI still ships and still answers them, which is also what makes every
-//! verb here differentially checkable against its original.
+//! `users`, `share`, `bindings` and `logout`. Named rather than stubbed. Until they land the
+//! TypeScript CLI still ships and still answers them, which is also what makes every verb here
+//! differentially checkable against its original.
+//!
+//! `bindings` and `logout` are the two halves of `pair.ts` that PR 4 did not need: they read and
+//! remove binding files rather than writing them, and `cadred::paths::read_bindings` deliberately
+//! does not reproduce `readBindings`' legacy-`relay.json` migration (it declines to synthesise a
+//! binding id rather than guess one). Porting them means settling that first.
 
 // `deny` rather than `forbid`, for **one** call site: `control::without_inheritable_stdio` needs
 // `SetHandleInformation`, which `std` does not expose on stable, to stop a detached daemon

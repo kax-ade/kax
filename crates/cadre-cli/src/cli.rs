@@ -2,11 +2,11 @@
 //!
 //! # What is here and what is not
 //!
-//! PR 1 of the port carries the daemon lifecycle only: `up`, `daemon start|stop|restart|status|
-//! logs`, and the two new top-level aliases. `ps`, `attach`, `spawn`, `run`, `login`, `pair`,
-//! `invite`, `workspaces`, `users`, `share` and `daemon enable|disable` are later PRs and are
-//! **absent rather than stubbed**, because a stub reads as done. The TypeScript CLI still ships and
-//! still answers all of them.
+//! The daemon lifecycle (`up`, `daemon start|stop|restart|status|logs|enable|disable` and the two
+//! new top-level aliases), the client verbs (`ps`, `attach`, `spawn`, `run`) and the auth flows
+//! (`login`, `pair`, `invite`, `workspaces`). What is left — `users`, `share`, `bindings` and
+//! `logout` — is a later PR and is **absent rather than stubbed**, because a stub reads as done.
+//! The TypeScript CLI still ships and still answers all of them.
 //!
 //! # `cadre daemon …` may not change
 //!
@@ -102,6 +102,80 @@ pub enum Command {
     Run(RunArgs),
     /// Restart the background daemon. Alias for `cadre daemon restart`.
     Restart(RestartArgs),
+    /// Sign in as a human, or enrol this machine with a workspace auth key.
+    Login(LoginArgs),
+    /// Retired: pairing codes were replaced by workspace auth keys.
+    Pair(PairArgs),
+    /// Mint, list or revoke a machine enrollment key.
+    Invite(InviteArgs),
+    /// List the workspaces you belong to, or create one.
+    Workspaces(WorkspacesArgs),
+}
+
+/// `cadre login <relay-url> [--name <display-name>]`, and its `--key` form.
+///
+/// Both positionals are optional and hand-checked, because the two shapes are refused with
+/// *different* usage lines and `clap` has one per command. `code` exists only to be refused.
+#[derive(Debug, Args)]
+pub struct LoginArgs {
+    /// `[relay-url, code]`.
+    pub positionals: Vec<String>,
+    #[arg(long)]
+    pub name: Option<String>,
+    /// A workspace auth key. Its presence is what selects machine enrolment over the device flow.
+    #[arg(long)]
+    pub key: Option<String>,
+    /// Enrol the machine without joining the workspace yourself — for a headless box.
+    #[arg(long = "machine-only")]
+    pub machine_only: bool,
+}
+
+/// `cadre pair` — retired, and answered rather than deleted.
+///
+/// Every argument is swallowed and ignored: `cli.ts:606` returns the refusal *before* it parses
+/// anything, so `cadre pair --whatever CODE` gets the same sentence as a bare `cadre pair`.
+#[derive(Debug, Args)]
+pub struct PairArgs {
+    #[arg(trailing_var_arg = true, allow_hyphen_values = true, hide = true)]
+    pub rest: Vec<String>,
+}
+
+/// `cadre invite [create|list|revoke] [<keyId>]`.
+///
+/// The verb is a positional rather than a `clap` subcommand so that `cadre invite mint` is refused
+/// with `unknown invite verb: mint (expected create, list or revoke)` — the sentence the other CLI
+/// prints — instead of `clap`'s. The string flags are `Vec<String>` so a repetition can be refused
+/// by hand; see [`crate::verbs::enroll_verb`] for why last-one-wins is wrong for these four.
+#[derive(Debug, Args)]
+pub struct InviteArgs {
+    /// `[verb, keyId]`.
+    pub positionals: Vec<String>,
+    #[arg(long)]
+    pub workspace: Vec<String>,
+    #[arg(long)]
+    pub role: Vec<String>,
+    #[arg(long)]
+    pub uses: Vec<String>,
+    #[arg(long)]
+    pub ttl: Vec<String>,
+    #[arg(long)]
+    pub name: Vec<String>,
+    /// Override the relay recorded in `user.json`.
+    #[arg(long)]
+    pub url: Vec<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `cadre workspaces [create <name>]`.
+#[derive(Debug, Args)]
+pub struct WorkspacesArgs {
+    /// `[verb, name]`.
+    pub positionals: Vec<String>,
+    #[arg(long)]
+    pub url: Vec<String>,
+    #[arg(long)]
+    pub json: bool,
 }
 
 /// `cadre spawn` — every flag a free string, checked against a literal list rather than declared
@@ -300,9 +374,17 @@ impl Command {
     pub fn state_dir(&self) -> Option<&PathBuf> {
         match self {
             Self::Up(args) => args.state_dir.as_ref(),
-            // These four read the relay or a daemon socket, never a state dir: there is nothing
-            // local for them to point at.
-            Self::Ps(_) | Self::Spawn(_) | Self::Attach(_) | Self::Run(_) => None,
+            // These read the relay or a daemon socket, never a state dir: there is nothing local
+            // for them to point at. `login` writes into one, but through `CADRE_CONFIG_DIR` alone
+            // — `cli.ts:1088` sets the variable for `up` and `daemon` only.
+            Self::Ps(_)
+            | Self::Spawn(_)
+            | Self::Attach(_)
+            | Self::Run(_)
+            | Self::Login(_)
+            | Self::Pair(_)
+            | Self::Invite(_)
+            | Self::Workspaces(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
@@ -348,6 +430,10 @@ pub async fn run(command: Command) -> u8 {
         Command::Run(args) => crate::verbs::run_verb::run_run(&args).await,
         Command::Stop(args) => run_stop(&args).await,
         Command::Restart(args) => run_restart(&args).await,
+        Command::Login(args) => crate::verbs::login_verb::run_login(&args).await,
+        Command::Pair(_) => crate::verbs::login_verb::run_pair(),
+        Command::Invite(args) => crate::verbs::enroll_verb::run_invite(&args).await,
+        Command::Workspaces(args) => crate::verbs::enroll_verb::run_workspaces(&args).await,
     }
 }
 
@@ -779,6 +865,139 @@ mod tests {
         assert!(parse(&["spawn", "--vendor", "claude", "--permissions", "maybe"]).is_ok());
         assert!(parse(&["attach", "s-1", "--permissions", "maybe"]).is_ok());
         assert!(parse(&["run", "codex"]).is_ok());
+    }
+
+    /// `cli.test.ts`: the two `login` shapes, and the retired `<code>` positional that has to
+    /// reach the verb so it can be answered rather than refused by `clap`.
+    #[test]
+    fn login_carries_both_positionals_and_its_three_flags() {
+        let Command::Login(device) =
+            parse(&["login", "http://relay.test", "--name", "Yihao"]).expect("login").command
+        else {
+            panic!("not login")
+        };
+        assert_eq!(device.positionals, vec!["http://relay.test"]);
+        assert_eq!(device.name.as_deref(), Some("Yihao"));
+        assert_eq!(device.key, None);
+        assert!(!device.machine_only);
+
+        let Command::Login(key) = parse(&[
+            "login", "http://relay.test", "--key", "K1", "--name", "dev-box", "--machine-only",
+        ])
+        .expect("login --key")
+        .command
+        else {
+            panic!("not login")
+        };
+        assert_eq!(key.key.as_deref(), Some("K1"));
+        assert!(key.machine_only);
+
+        // The retired form parses, so the verb can print the sentence naming its two replacements.
+        let Command::Login(retired) =
+            parse(&["login", "http://relay.test", "CODE"]).expect("retired").command
+        else {
+            panic!("not login")
+        };
+        assert_eq!(retired.positionals, vec!["http://relay.test", "CODE"]);
+
+        // ...and so does a bare `cadre login`, which is refused with a usage line rather than
+        // `clap`'s "required arguments were not provided".
+        let Command::Login(bare) = parse(&["login"]).expect("bare login").command else {
+            panic!("not login")
+        };
+        assert!(bare.positionals.is_empty());
+    }
+
+    /// `cadre pair` swallows everything, because `cli.ts:606` refuses before it parses anything.
+    #[test]
+    fn the_retired_pair_verb_accepts_whatever_it_is_given() {
+        for argv in [
+            vec!["pair"],
+            vec!["pair", "CODE"],
+            vec!["pair", "http://relay.test", "CODE"],
+            vec!["pair", "--anything", "-x"],
+        ] {
+            assert!(matches!(parse(&argv).expect("pair").command, Command::Pair(_)), "{argv:?}");
+        }
+    }
+
+    /// The invite flags are `Vec<String>` so that a repetition survives to be refused by name;
+    /// `clap`'s `Option<String>` would have silently kept the last one.
+    #[test]
+    fn a_repeated_invite_flag_reaches_the_verb_as_two_values_rather_than_one() {
+        let Command::Invite(args) =
+            parse(&["invite", "--role", "member", "--role", "admin"]).expect("repeated").command
+        else {
+            panic!("not invite")
+        };
+        assert_eq!(args.role, vec!["member", "admin"]);
+    }
+
+    /// `cadre invite [create|list|revoke]` — the verb is a positional so the refusal for an
+    /// unknown one is the TypeScript's sentence rather than `clap`'s.
+    #[test]
+    fn invite_carries_its_verb_and_key_id_as_positionals() {
+        let Command::Invite(mint) = parse(&[
+            "invite", "--workspace", "Ops", "--role", "admin", "--uses", "5", "--ttl", "2h",
+            "--name", "bob", "--url", "http://other.test", "--json",
+        ])
+        .expect("mint")
+        .command
+        else {
+            panic!("not invite")
+        };
+        assert!(mint.positionals.is_empty(), "the default verb is create");
+        assert_eq!(mint.workspace, vec!["Ops"]);
+        assert_eq!(mint.ttl, vec!["2h"]);
+        assert!(mint.json);
+
+        let Command::Invite(revoke) = parse(&["invite", "revoke", "k-1"]).expect("revoke").command
+        else {
+            panic!("not invite")
+        };
+        assert_eq!(revoke.positionals, vec!["revoke", "k-1"]);
+
+        // An unknown verb parses here and is refused by the verb body, by name.
+        let Command::Invite(unknown) = parse(&["invite", "mint"]).expect("unknown").command else {
+            panic!("not invite")
+        };
+        assert_eq!(unknown.positionals, vec!["mint"]);
+    }
+
+    #[test]
+    fn workspaces_defaults_to_a_listing_and_carries_create_as_a_positional() {
+        let Command::Workspaces(list) =
+            parse(&["workspaces", "--json"]).expect("list").command
+        else {
+            panic!("not workspaces")
+        };
+        assert!(list.positionals.is_empty());
+        assert!(list.json);
+
+        let Command::Workspaces(create) =
+            parse(&["workspaces", "create", "Dev", "--url", "http://other.test"])
+                .expect("create")
+                .command
+        else {
+            panic!("not workspaces")
+        };
+        assert_eq!(create.positionals, vec!["create", "Dev"]);
+        assert_eq!(create.url, vec!["http://other.test"]);
+    }
+
+    /// None of the four auth verbs takes `--state-dir`: `cli.ts:1088` sets `CADRE_CONFIG_DIR` for
+    /// `up` and `daemon` only, and the environment variable remains the sole channel for the rest.
+    #[test]
+    fn the_auth_verbs_have_no_state_dir_of_their_own() {
+        for argv in [
+            vec!["login", "http://relay.test"],
+            vec!["invite"],
+            vec!["workspaces"],
+            vec!["pair"],
+        ] {
+            assert_eq!(parse(&argv).expect("parse").command.state_dir(), None, "{argv:?}");
+        }
+        assert!(parse(&["invite", "--state-dir", "/srv/cadre"]).is_err());
     }
 
     #[test]
