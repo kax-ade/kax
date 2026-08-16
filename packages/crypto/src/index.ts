@@ -70,19 +70,50 @@ function isLowOrder(curvePublicKey: Uint8Array): boolean {
 }
 
 /**
- * ed25519 -> curve25519 public key; `null` when the ed25519 point is invalid **or** when it converts
- * to a key that cannot carry a secret (see {@link isLowOrder}). Callers already branch on `null`, so
- * an unusable key is refused on the same path as a malformed one.
+ * ed25519 -> curve25519 public key; `null` when the input is not a decodable 32-byte key, when the
+ * ed25519 point is invalid, **or** when it converts to a key that cannot carry a secret (see
+ * {@link isLowOrder}). Callers already branch on `null`, so an unusable key is refused on the same
+ * path as a malformed one.
+ *
+ * The length check and the `try` are not decoration. `ed2curve` reads 32 bytes with no length
+ * check at all, so a 33-byte key was silently truncated and converted as though the trailing bytes
+ * had never been sent, and a short one fed `NaN` through the field arithmetic; and `b64decode`
+ * throws on undecodable base64, so `convertPublicKey("!!!")` raised a `DOMException` at a caller
+ * that had been told to expect `null`. Recipient keys arrive from outside — grantee keys in key
+ * grants, `senderPublicKey` on an archive key wrap — so "outside" is exactly where they come from.
+ * `cadre-crypto` (the Rust port) already refuses all three; this is the TypeScript catching up, so
+ * the two implementations can be compared as one contract.
  */
 export function convertPublicKey(edPublicKeyB64: string): string | null {
-  const converted = ed2curve.convertPublicKey(b64decode(edPublicKeyB64));
+  let decoded: Uint8Array;
+  try {
+    decoded = b64decode(edPublicKeyB64);
+  } catch {
+    return null;
+  }
+  if (decoded.length !== 32) return null;
+
+  const converted = ed2curve.convertPublicKey(decoded);
   if (!converted) return null;
   if (isLowOrder(converted)) return null;
   return b64(converted);
 }
 
+/**
+ * ed25519 -> curve25519 secret key. Accepts the 64-byte tweetnacl form *or* a bare 32-byte seed,
+ * because `ed2curve` hashes `sk[0..32]` and ignores the rest — a property archives already on disk
+ * depend on, so it is preserved rather than "fixed".
+ *
+ * Anything shorter than 32 bytes throws instead of returning a key: `ed2curve` would hash a short
+ * array and effectively zero-pad it, minting a plausible-looking curve secret for a key that was
+ * never valid. Matches `cadre-crypto`'s `convert_secret_key`.
+ */
 export function convertSecretKey(edSecretKeyB64: string): string {
-  return b64(ed2curve.convertSecretKey(b64decode(edSecretKeyB64)));
+  const decoded = b64decode(edSecretKeyB64);
+  if (decoded.length < 32) {
+    throw new Error(`ed25519 secret key must be at least 32 bytes, got ${decoded.length}`);
+  }
+  return b64(ed2curve.convertSecretKey(decoded));
 }
 
 export function generateSymmetricKey(): string {
@@ -95,7 +126,22 @@ export async function splitShares(secretB64: string, threshold: number, total: n
   return shares.map((share) => b64(share));
 }
 
-/** Combine threshold or more shares (b64) into the original secret (b64). */
+/**
+ * Combine shares (b64) into a secret (b64) — **unauthenticated, and unable to count**.
+ *
+ * Two properties the old one-line comment ("combine threshold or more shares") read as though it
+ * had checked, and does not:
+ *
+ * - **No integrity check.** One flipped bit in one share yields a *different* 32-byte value with
+ *   no error. The share format carries no MAC, so nothing here can tell a corrupted share from a
+ *   genuine one; a caller must treat the result as unverified until something else authenticates
+ *   it (opening a wrap, checking a derived public key).
+ * - **Fewer than `threshold` shares does not fail.** The format carries no threshold either, so
+ *   interpolating an under-determined polynomial simply returns garbage of the right length.
+ *
+ * Both are inherited from the format, not from this wrapper, and `cadre-crypto`'s `combine_shares`
+ * records them identically — diverging would break interchange. See DESIGN.md §10.
+ */
 export async function combineShares(shareBytesB64: string[]): Promise<string> {
   const shares = shareBytesB64.map((share) => b64decode(share));
   return b64(await combine(shares));
@@ -179,7 +225,30 @@ export async function sealWithRecoveryCode(secretB64: string, code: string): Pro
   return { salt: saltB64, nonce: sealed.nonce, ciphertext: sealed.ciphertext };
 }
 
+/**
+ * Open a recovery wrap, or `null` — including when the wrap itself is malformed.
+ *
+ * The key derivation used to sit outside any `try`, so an undecodable `wrap.salt` *rejected* the
+ * returned promise instead of resolving to `null`: a caller that only branched on `null` got an
+ * unhandled rejection from a value it read off disk. Folded in on the same reasoning
+ * `secretboxOpen` already applies one line later — a holder of a corrupt wrap can do nothing with
+ * the distinction.
+ *
+ * The `catch` is deliberately broad, and the cost is worth stating: an *operational* failure of
+ * Argon2 (a wasm module that will not instantiate) becomes `null` too, so the user is told
+ * "wrong recovery code" when the truth is "this browser could not hash". Narrowing it to a salt
+ * check would diverge from `cadre-crypto`'s `open_with_recovery_code`, which folds every
+ * `derive_recovery_key` error into `None` — and the two implementations must answer identically
+ * for a wrap either of them may have written. The write path is the compensating control:
+ * `sealWithRecoveryCode` does *not* swallow, so a machine that cannot run Argon2 fails loudly
+ * when it mints the wrap rather than only when someone tries to use it.
+ */
 export async function openWithRecoveryCode(wrap: RecoveryCodeWrap, code: string): Promise<string | null> {
-  const key = await deriveRecoveryKey(code, wrap.salt);
+  let key: string;
+  try {
+    key = await deriveRecoveryKey(code, wrap.salt);
+  } catch {
+    return null;
+  }
   return secretboxOpen({ nonce: wrap.nonce, ciphertext: wrap.ciphertext }, key);
 }

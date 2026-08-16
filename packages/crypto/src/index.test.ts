@@ -57,6 +57,56 @@ describe("Shamir secret sharing", () => {
   });
 });
 
+describe("Shamir has no integrity check, and that is load-bearing", () => {
+  // Pinned rather than fixed: the share format carries no MAC and no threshold, so `combine`
+  // cannot know either. A caller that treats a reconstructed secret as authenticated is wrong,
+  // and this test is what says so out loud — see the doc comment on `combineShares`.
+  it("returns a different secret, with no error, when one share bit is flipped", async () => {
+    const secret = generateSymmetricKey();
+    const shares = await splitShares(secret, 2, 3);
+
+    const corrupted = b64decode(shares[0]!);
+    corrupted[0] = (corrupted[0] as number) ^ 0x01;
+
+    const recovered = await combineShares([b64(corrupted), shares[1]!]);
+    expect(recovered).not.toBe(secret);
+    expect(b64decode(recovered).length).toBe(b64decode(secret).length);
+  });
+});
+
+describe("malformed input reaches the documented return, not an exception", () => {
+  // Each case below is a divergence `cadre-crypto` (the Rust port) records against this package:
+  // input the TypeScript accepted and should not have. Converging on the stricter behaviour is
+  // what lets the two implementations be compared as one contract.
+  it("convertPublicKey returns null for undecodable base64 rather than throwing", () => {
+    expect(convertPublicKey("!!!")).toBeNull();
+  });
+
+  it("convertPublicKey returns null for a key that is not 32 bytes", () => {
+    // 31 bytes fed ed2curve NaN-poisoned field arithmetic; 33 bytes was silently truncated, so
+    // a longer key converted as though the trailing bytes had never been sent.
+    const short = new Uint8Array(31);
+    const long = new Uint8Array(33);
+    long.set(b64decode(generateSigningKeyPair().publicKey));
+
+    expect(convertPublicKey(b64(short))).toBeNull();
+    expect(convertPublicKey(b64(long))).toBeNull();
+  });
+
+  it("convertSecretKey refuses a key shorter than the 32-byte seed", () => {
+    expect(() => convertSecretKey(b64(new Uint8Array(31)))).toThrow(/32 bytes/);
+    // The 64-byte key and the bare 32-byte seed still agree: ed2curve hashes sk[0..32] and
+    // ignores the rest, and that is a property archives on disk depend on.
+    const pair = generateSigningKeyPair();
+    expect(convertSecretKey(b64(b64decode(pair.secretKey).slice(0, 32)))).toBe(convertSecretKey(pair.secretKey));
+  });
+
+  it("openWithRecoveryCode resolves null for a corrupt wrap rather than rejecting", async () => {
+    const wrap = { salt: "!!!", nonce: "!!!", ciphertext: "!!!" };
+    await expect(openWithRecoveryCode(wrap, "ABCD-EFGH-JKLM-NPQR")).resolves.toBeNull();
+  });
+});
+
 describe("secretbox", () => {
   it("seals and opens under the same key", () => {
     const key = generateSymmetricKey();
