@@ -11,6 +11,7 @@
 //! | [`codex_app_server`] | `codex-app-server/` — JSON-RPC over stdio, the **default** codex driver |
 //! | [`claude`] | `claude/` — executable resolution, SDK normalization, and the `sdk`-mode adapter |
 //! | [`availability`], [`path_search`], [`queue`], [`types`] | `availability.ts`, `internal/`, `types.ts` |
+//! | [`testing`] | `testing/fake.ts` — the scriptable double, re-expressed so a daemon in *another process* can be driven and observed |
 //!
 //! # Two deliberate omissions, stated so they are not read as gaps
 //!
@@ -67,6 +68,7 @@ pub mod mirror;
 pub mod path_search;
 pub mod pty;
 pub mod queue;
+pub mod testing;
 pub mod types;
 
 pub use availability::{AdapterAvailability, AvailabilityProbe};
