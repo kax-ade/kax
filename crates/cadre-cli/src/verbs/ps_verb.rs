@@ -24,7 +24,7 @@ use cadre_forwarder::relay_transport::{
 };
 use cadre_forwarder::rest::RelayRest;
 use cadre_transport::SessionTransport;
-use cadre_protocol::generated::{ClientCommand, ClientHello, DaemonEvent, SessionList};
+use cadre_protocol::generated::{ClientHello, DaemonEvent};
 
 use super::ps::{format_ps_roster, PsSessions};
 use super::relay_rest::fetch_machines;
@@ -141,12 +141,17 @@ async fn ps(relay_url_override: Option<&str>, json: bool) -> Result<(), Failure>
         }
     }));
 
+    // No `session.list` is sent from here, and that is deliberate rather than an omission.
+    // `add_machine` sends one to each member **as its own dial completes**, immediately after the
+    // `client.hello` — so every machine is asked exactly once, at the only moment it can answer.
+    //
+    // Broadcasting one from this loop instead looks equivalent and is strictly worse: the dial is
+    // fire-and-forget, so a single `pool.send` reaches only the machines already connected, and a
+    // machine that finishes dialling during the grace period is never asked and renders with no
+    // sessions. The TypeScript sends nothing here either (`cli.ts:1198-1202`), for the same reason.
     for machine in machines.iter().filter(|machine| machine.online) {
         pool.add_machine(&machine.machine_id).await;
     }
-    pool.send(&ClientCommand::SessionList(SessionList {
-        r#type: SessionList::TYPE.to_string(),
-    }));
     tokio::time::sleep(Duration::from_millis(PS_GRACE_MS)).await;
 
     let lines = {
