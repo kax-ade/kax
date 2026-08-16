@@ -188,6 +188,24 @@ two of them — the same ordering error the first review caught elsewhere.
 nothing on screen to say the transport was missing. The verb is therefore left unregistered and
 `verbs/mod.rs` says why, rather than shipping a confident wrong answer.
 
+**Status: PR 2b is done.** The transport is `crates/cadre-forwarder/src/relay_transport.rs` — a
+module rather than a crate, because `multi_machine.rs` (its consumer) and `forwarder.rs` (its
+mirror) are already there and every dependency it needs is already an edge of that crate; the
+argument is written out in the module header. It carries the seal, `KeyGrant` unwrapping, the
+machine-key pin, scope selection, the §7.11/§7.13/§7.14 size policy in both directions, reconnect
+grant re-fetch and the narrow close announcement. **The WebRTC data path is not ported**, and the
+eight `relay-client.test.ts` cases that drive a peer are named as unported in
+`crates/cadre-forwarder/tests/relay_transport.rs` rather than quietly missing — the relay socket is
+§7.13's floor and has to carry everything the channel would, so this is a lost hop rather than a
+lost capability.
+
+`ps` is therefore **wireable but still unwired**: `MultiMachineTransportOptions::client_factory`
+now has something real to return, and
+`crates/cadre-forwarder/tests/live_relay.rs::a_relay_transport_client_lists_a_machines_sessions_through_the_real_relay`
+drives exactly the verb's round trip — grants over `GET /machines/:id/keys`, a `session.list`
+sealed to the machine key, a targeted `session.list.result` back — against the real Go relay
+binary. Registering the verb is PR 2c and is not part of this change.
+
 Two ordering rules, both from review:
 
 - **The engine tooling and `packages/cli` die in the same PR.** Deleting `build:engine` while the
