@@ -57,6 +57,13 @@ makes the result mean something. Full detail is in
 CI runs the same three commands on every pull request and on pushes to `main`,
 plus `cargo test` for the Tauri shell and the Playwright client suite.
 
+It also runs `go test -p 1 -count=1 -v ./...` against a throwaway Postgres and
+Redis — the `go (database-backed)` job — so the cases that skip above are gated
+too, and it fails if any of them skips rather than letting the silence read as a
+pass. That means a database-backed test you write is enforced on every PR, and
+that a local run with `DATABASE_URL` unset is a smaller check than CI's, not the
+same one.
+
 **Rebase before you merge.** A separate workflow,
 [`.github/workflows/base-freshness.yml`](./.github/workflows/base-freshness.yml),
 fails a PR whose branch does not contain the tip of its base. A green tick only
