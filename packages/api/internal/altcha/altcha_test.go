@@ -279,3 +279,68 @@ func TestTheExpiryCannotBeExtended(t *testing.T) {
 		t.Fatalf("verifying an extended salt: %v, want ErrInvalid -- the digest binds the salt", err)
 	}
 }
+
+// The property #170 is about: one HMAC key, two deployments, no shared proofs.
+//
+// Separation is by *key derivation* rather than by mixing the deployment name into the signed
+// message. Both give the same answer; this one keeps sign() a function of (key, digest) and
+// leaves the wire format untouched at the point where it is easiest to get wrong.
+func TestAChallengeDoesNotCrossDeployments(t *testing.T) {
+	now := time.Unix(1_700_000_000, 0)
+	shared := []byte("one-key-copied-into-two-deployments!!")
+
+	production := DeriveKey(shared, "cadre-api")
+	staging := DeriveKey(shared, "cadre-api-staging")
+
+	challenge, err := NewChallenge(production, 1000, now.Add(10*time.Minute), bytes.NewReader(bytes.Repeat([]byte{7}, 64)))
+	if err != nil {
+		t.Fatalf("creating the challenge: %v", err)
+	}
+	solved := solve(t, challenge)
+
+	if _, err := Verify(solved, production, now); err != nil {
+		t.Fatalf("verifying against its own deployment: %v", err)
+	}
+	if _, err := Verify(solved, staging, now); err == nil {
+		t.Fatal("a proof solved for production verified against staging on the same configured key")
+	}
+}
+
+func TestDeriveKeyIsStableAndSeparating(t *testing.T) {
+	shared := []byte("one-key-copied-into-two-deployments!!")
+
+	if a, b := DeriveKey(shared, "x"), DeriveKey(shared, "x"); !bytes.Equal(a, b) {
+		t.Error("the same key and issuer derived two different keys; challenges would not survive a restart")
+	}
+	if a, b := DeriveKey(shared, "x"), DeriveKey(shared, "y"); bytes.Equal(a, b) {
+		t.Error("two issuers derived the same key")
+	}
+	// An empty issuer must not silently collapse to "no separation" -- config requires the
+	// variable, so reaching here with one is a wire-up bug, and it should still be distinct.
+	if a, b := DeriveKey(shared, ""), DeriveKey(shared, "x"); bytes.Equal(a, b) {
+		t.Error("an empty issuer derived the same key as a named one")
+	}
+
+	// **The secret has to matter**, and every other assertion here passes without it.
+	//
+	// Vary only the issuer and `DeriveKey` could be `SHA-256(issuer)` -- no key involved at
+	// all -- while the cross-deployment test, the wire-up test and everything above stay
+	// green. The result would be a signing key computable by anyone who knows the deployment
+	// name, which is the whole protection gone with the tests still passing. Review caught
+	// this; it is the same decorative-test failure the empty-issuer line above guards against
+	// from the other side.
+	if a, b := DeriveKey(shared, "x"), DeriveKey([]byte("a-completely-different-configured-key"), "x"); bytes.Equal(a, b) {
+		t.Error("two different configured keys derived the same key; the secret is not an input")
+	}
+
+	// And an unset key stays unset rather than becoming a key derived from public inputs.
+	if got := DeriveKey(nil, "x"); got != nil {
+		t.Errorf("derived %d bytes from no key; the gate must stay off", len(got))
+	}
+	if got := DeriveKey([]byte(""), "x"); got != nil {
+		t.Errorf("derived %d bytes from an empty key; the gate must stay off", len(got))
+	}
+	if got := len(DeriveKey(shared, "x")); got != minKeyBytes {
+		t.Errorf("derived key is %d bytes, want %d -- Verify's own floor", got, minKeyBytes)
+	}
+}

@@ -1,6 +1,7 @@
 package config
 
 import (
+	"bytes"
 	"encoding/base64"
 	"errors"
 	"os"
@@ -9,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/altcha"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 )
 
@@ -969,5 +971,53 @@ func TestTheRedisURLIsNeverQuotedIntoAnError(t *testing.T) {
 	}
 	if strings.Contains(err.Error(), "sup3rs3cr3t") {
 		t.Errorf("the error quotes the DSN's password: %v", err)
+	}
+}
+
+// The configured key is never what signs a challenge; the key bound to this deployment is.
+//
+// Asserted at the config boundary because that is where the raw value stops existing: once
+// Load returns bytes, a wire-up has nothing else to reach for. An earlier version put the
+// binding in cmd/cadre-api and tested the helper directly, which left the actual wiring free
+// to go back to the raw key with every test still green.
+func TestTheAltchaKeyLeavesConfigBoundToTheIssuer(t *testing.T) {
+	const configured = "one-key-copied-into-two-deployments!!"
+
+	load := func(t *testing.T, issuer string) []byte {
+		t.Helper()
+		env := minimalEnv()
+		env[EnvAltchaHMACKey] = configured
+		env[EnvIssuer] = issuer
+		cfg, err := Load(envOf(env))
+		if err != nil {
+			t.Fatalf("Load: %v", err)
+		}
+		return cfg.AltchaHMACKey
+	}
+
+	production := load(t, "cadre-api")
+	staging := load(t, "cadre-api-staging")
+
+	if bytes.Equal(production, []byte(configured)) {
+		t.Error("the configured key reached Config unbound")
+	}
+	if bytes.Equal(production, staging) {
+		t.Error("two issuers produced the same key; one solved proof would be spendable in both")
+	}
+	if want := altcha.DeriveKey([]byte(configured), "cadre-api"); !bytes.Equal(production, want) {
+		t.Error("Config does not agree with altcha.DeriveKey")
+	}
+}
+
+// Unset is the dangerous case: derived, it would become a well-formed key computed from a
+// public string, so the gate would come up forgeable while looking configured.
+func TestAnUnsetAltchaKeyStaysUnset(t *testing.T) {
+	// minimalEnv sets no altcha key, which is the deployment shape this is about.
+	cfg, err := Load(envOf(minimalEnv()))
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if cfg.AltchaHMACKey != nil {
+		t.Fatalf("derived %d bytes with no key configured; the gate must stay off", len(cfg.AltchaHMACKey))
 	}
 }
