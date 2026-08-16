@@ -20,7 +20,7 @@ func seedTwoWorkspaces(t *testing.T, f *fixture) {
 }
 
 func TestCreateAndListAuthKeys(t *testing.T) {
-	f := afterTheCutover(t, "ak_create")
+	f := newFixture(t, "ak_create")
 	seedTwoWorkspaces(t, f)
 	expires := futureTime()
 
@@ -68,7 +68,7 @@ func TestCreateAndListAuthKeys(t *testing.T) {
 // list-scan at `app.ts:1564`. A natural Go repository -- `RevokeAuthKey(ctx, keyID)` -- reproduces
 // the store and drops the guard, and the resulting method looks complete.
 func TestRevokeAuthKeyRefusesAKeyFromAnotherWorkspace(t *testing.T) {
-	f := afterTheCutover(t, "ak_containment")
+	f := newFixture(t, "ak_containment")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedAuthKey(t, f.dsn, "k_theirs", "hash-theirs", "w2", "u1", "member", "Theirs",
 		1, 0, futureTime(), nil)
@@ -101,7 +101,7 @@ func TestRevokeAuthKeyRefusesAKeyFromAnotherWorkspace(t *testing.T) {
 // records that the concealment on these routes is uniform precisely so a probe cannot enumerate
 // ids across a tenancy boundary; two sentinels here would hand that oracle back to every caller.
 func TestRevokeAuthKeyConcealsWhetherTheKeyExists(t *testing.T) {
-	f := afterTheCutover(t, "ak_conceal")
+	f := newFixture(t, "ak_conceal")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedAuthKey(t, f.dsn, "k_theirs", "hash-theirs", "w2", "u1", "member", "Theirs",
 		1, 0, futureTime(), nil)
@@ -121,7 +121,7 @@ func TestRevokeAuthKeyConcealsWhetherTheKeyExists(t *testing.T) {
 // The credential preconditions, which are authorization and not bookkeeping: a key is claimable
 // only while it is unrevoked, unexpired, and under its use bound.
 func TestIncrementAuthKeyUsesEnforcesTheCredentialPreconditions(t *testing.T) {
-	f := afterTheCutover(t, "ak_preconditions")
+	f := newFixture(t, "ak_preconditions")
 	seedTwoWorkspaces(t, f)
 	revoked := time.Now()
 	dbtest.SeedAuthKey(t, f.dsn, "k_live", "h1", "w1", "u1", "member", "Live", 2, 0, futureTime(), nil)
@@ -172,7 +172,7 @@ func TestIncrementAuthKeyUsesEnforcesTheCredentialPreconditions(t *testing.T) {
 // qualification against the committed row -- where a read-then-write let both observe `uses = 0`
 // and both write `uses = 1`, and "single-use" held only for callers who arrived one at a time.
 func TestTwoConcurrentClaimsOfASingleUseKeyCannotBothSucceed(t *testing.T) {
-	f := afterTheCutover(t, "ak_race")
+	f := newFixture(t, "ak_race")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedAuthKey(t, f.dsn, "k1", "h1", "w1", "u1", "member", "Once", 1, 0, futureTime(), nil)
 
@@ -216,7 +216,7 @@ func TestTwoConcurrentClaimsOfASingleUseKeyCannotBothSucceed(t *testing.T) {
 }
 
 func TestFindAuthKeyByHashReadsOnTheWriteTransaction(t *testing.T) {
-	f := afterTheCutover(t, "ak_by_hash")
+	f := newFixture(t, "ak_by_hash")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedAuthKey(t, f.dsn, "k1", "the-hash", "w1", "u1", "member", "CI", 1, 0, futureTime(), nil)
 
@@ -242,7 +242,7 @@ func TestFindAuthKeyByHashReadsOnTheWriteTransaction(t *testing.T) {
 // NOTHING`: a raised 23505 aborts the whole Postgres transaction, so a retry after a bare INSERT
 // would fail with "current transaction is aborted" and the retry loop would be decorative.
 func TestCreateWorkspaceInviteRetriesOnACodeCollision(t *testing.T) {
-	f := afterTheCutover(t, "inv_retry")
+	f := newFixture(t, "inv_retry")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "COLLIDE", "w1", "member", "u1", futureTime(), "")
 
@@ -278,7 +278,7 @@ func TestCreateWorkspaceInviteRetriesOnACodeCollision(t *testing.T) {
 }
 
 func TestCreateWorkspaceInviteGivesUpAfterTheAttemptLimit(t *testing.T) {
-	f := afterTheCutover(t, "inv_give_up")
+	f := newFixture(t, "inv_give_up")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "COLLIDE", "w1", "member", "u1", futureTime(), "")
 
@@ -329,7 +329,7 @@ func TestGeneratedInviteCodesUseTheRelaysAlphabet(t *testing.T) {
 
 // Consumption is single-use and adds the membership, in one transaction.
 func TestConsumeWorkspaceInviteIsSingleUseAndAddsTheMembership(t *testing.T) {
-	f := afterTheCutover(t, "inv_consume")
+	f := newFixture(t, "inv_consume")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "CODE1", "w1", "member", "u1", futureTime(), "")
@@ -379,7 +379,7 @@ func TestConsumeWorkspaceInviteIsSingleUseAndAddsTheMembership(t *testing.T) {
 // `owner` is the case the mint-time bound exists to prevent, and the reason redemption re-checks
 // is that a stored row is not evidence the bound was in force when it was written.
 func TestConsumeWorkspaceInviteClampsToRedeemableRolesWithoutBurningTheCode(t *testing.T) {
-	f := afterTheCutover(t, "inv_clamp")
+	f := newFixture(t, "inv_clamp")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "OWNERCODE", "w1", "owner", "u1", futureTime(), "")
@@ -406,7 +406,7 @@ func TestConsumeWorkspaceInviteClampsToRedeemableRolesWithoutBurningTheCode(t *t
 }
 
 func TestConsumeWorkspaceInviteRefusesAnExpiredCode(t *testing.T) {
-	f := afterTheCutover(t, "inv_expired")
+	f := newFixture(t, "inv_expired")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "OLDCODE", "w1", "member", "u1", pastTime(), "")
@@ -427,7 +427,7 @@ func TestConsumeWorkspaceInviteRefusesAnExpiredCode(t *testing.T) {
 // workspace owner must not demote them -- that is a role change performed by whoever holds a
 // bearer secret rather than by a manager.
 func TestConsumeWorkspaceInviteNeverRewritesAnExistingRole(t *testing.T) {
-	f := afterTheCutover(t, "inv_no_rewrite")
+	f := newFixture(t, "inv_no_rewrite")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "DEMOTE", "w1", "viewer", "u1", futureTime(), "")
 
@@ -451,7 +451,7 @@ func TestConsumeWorkspaceInviteNeverRewritesAnExistingRole(t *testing.T) {
 // the membership are one transaction, so a failure between them cannot produce a burned code that
 // granted nothing.
 func TestAFailedInviteConsumptionLeavesTheCodeUnspent(t *testing.T) {
-	f := afterTheCutover(t, "inv_atomic")
+	f := newFixture(t, "inv_atomic")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedWorkspaceInvite(t, f.dsn, "CODE1", "w1", "member", "u1", futureTime(), "")
 

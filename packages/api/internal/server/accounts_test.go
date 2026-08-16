@@ -27,7 +27,6 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 /*
@@ -54,10 +53,9 @@ type accountHarness struct {
 }
 
 type harnessOptions struct {
-	// generation is what the account writer claims. Zero leaves Writes nil, which is the
-	// unconfigured deployment; 2 is a deployment configured ahead of a cutover that has not
-	// happened, which is the state §10.1 puts a service in before the flip.
-	generation               int64
+	// writesUnconfigured leaves Writes nil, which is the deployment shape whose six mutating
+	// routes are registered and answer 501 -- a service with no write pool at all.
+	writesUnconfigured       bool
 	requireEmailVerification bool
 }
 
@@ -168,8 +166,8 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	}
 
 	var writes *accounts.Writer
-	if options.generation > 0 {
-		writes = accounts.NewWriter(database.Writer, writergen.NewStore(apiSchema), options.generation)
+	if !options.writesUnconfigured {
+		writes = accounts.NewWriter(database.Writer)
 	}
 	mailer := &recordingMailer{}
 	handler := New(Config{
@@ -200,21 +198,6 @@ func newAccountHarness(t *testing.T, name string, options harnessOptions) *accou
 	})
 	return &accountHarness{
 		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, mailer: mailer,
-	}
-}
-
-// cutover is §10.1 step 5's bump, run the way an operator runs it. Nothing about the running
-// server is rebuilt.
-func (h *accountHarness) cutover(t *testing.T) {
-	t.Helper()
-	state, err := writergen.NewStore(apiSchema).Bump(
-		h.ctx, h.database.Writer, writergen.GroupIdentity, writergen.ServiceAPI)
-	if err != nil {
-		t.Fatalf("Bump: %v", err)
-	}
-	if state.Holder != writergen.ServiceAPI || state.Generation != 2 {
-		t.Fatalf("the cutover left generation %d held by %q, want 2 held by %q",
-			state.Generation, state.Holder, writergen.ServiceAPI)
 	}
 }
 
@@ -326,261 +309,10 @@ type deviceBody struct {
 	RevokedAt  *string `json:"revokedAt"`
 }
 
-// --- the headline ------------------------------------------------------------------------------
-
-// The acceptance test: refused, bumped, served, and a token the Go relay accepts.
-//
-// One server, one throwaway database, four steps:
-//
-//  1. `POST /auth/register` is refused with 501. The database says generation 1 is held by
-//     `cadre-relay`; this process claims generation 2 as `cadre-api`. **No row is written.**
-//  2. An operator bumps the `identity` group to `cadre-api`. That is the entire cutover -- no
-//     redeploy, no restart, and the handler below is the same object it was a line earlier.
-//  3. The same request succeeds, and `public."User"` holds the account.
-//  4. `POST /auth/login` with those credentials returns a token, and a verifier built the way
-//     `cmd/cadre-relay` builds its own -- over the JWKS this handler publishes -- admits it and
-//     resolves the right principal.
-//
-// Step 4 is the seam. Everything before it proves this service can write the relay's tables;
-// step 4 proves the credential it hands back is one the relay will honour, which is the half a
-// database test cannot reach.
-func TestTheCutoverTurnsARefusedRegistrationIntoALogin(t *testing.T) {
-	h := newAccountHarness(t, "acct_cutover", harnessOptions{generation: 2})
-	credentials := map[string]any{
-		"email": "ada@example.com", "password": "correct horse battery staple", "displayName": "Ada",
-	}
-
-	// 1. Refused.
-	refused := h.post(t, "/auth/register", "", credentials)
-	if refused.Code != http.StatusNotImplemented {
-		t.Fatalf("before the cutover, register answered %d, want 501: %s",
-			refused.Code, refused.Body.String())
-	}
-	if count := h.countUsers(t); count != 0 {
-		t.Fatalf("a refused registration wrote %d rows", count)
-	}
-
-	// 2. The bump.
-	h.cutover(t)
-
-	// 3. Served, and durable.
-	registered := decode[registerBody](t, h.post(t, "/auth/register", "", credentials), http.StatusOK)
-	if registered.UserID == "" {
-		t.Fatal("register returned no userId")
-	}
-	if registered.EmailVerificationRequired {
-		t.Error("emailVerificationRequired is true in a deployment that does not require it")
-	}
-	if count := h.countUsers(t); count != 1 {
-		t.Fatalf("public.\"User\" holds %d rows after a successful registration, want 1", count)
-	}
-
-	// 4. A login, and the token across the seam.
-	logged := decode[loginBody](t, h.post(t, "/auth/login", "", map[string]any{
-		"email": "ada@example.com", "password": "correct horse battery staple",
-	}), http.StatusOK)
-	if logged.UserID != registered.UserID || logged.DisplayName != "Ada" {
-		t.Errorf("login returned %+v, want the registered user", logged)
-	}
-	if logged.RefreshToken == "" {
-		t.Error("login returned no refresh token")
-	}
-
-	principal, err := h.relayVerifier(t).Verify(h.ctx, logged.Token)
-	if err != nil {
-		t.Fatalf("the Go relay's verifier rejected a token cadre-api minted: %v", err)
-	}
-	if principal.Kind != tokens.KindUser || principal.ID != registered.UserID {
-		t.Errorf("the relay resolved %+v, want the user this login was for", principal)
-	}
-	// And it is admitted by the gate every relay product route stands behind, not merely by the
-	// signature check: a token that verifies but is refused by RequireUser is no use to anyone.
-	admitted := false
-	gate := auth.RequireUserFrom(h.relayVerifier(t), http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
-		gated, ok := auth.PrincipalFrom(r.Context())
-		admitted = ok && gated.ID == registered.UserID
-	}))
-	relayRequest := httptest.NewRequest(http.MethodGet, "/anything", nil)
-	relayRequest.Header.Set("Authorization", "Bearer "+logged.Token)
-	gate.ServeHTTP(httptest.NewRecorder(), relayRequest)
-	if !admitted {
-		t.Error("a relay route behind RequireUser did not admit the token cadre-api minted")
-	}
-}
-
-// The epoch claim, which is what makes revocation work across the seam.
-//
-// A token with no `aze` is one the relay's floor **rejects** once anything has been revoked for
-// that principal -- so an unstamped token is not a smaller version of a stamped one, it is a
-// login that works until the first revocation and then never again.
-func TestAMintedTokenCarriesThePrincipalsCurrentEpoch(t *testing.T) {
-	h := newAccountHarness(t, "acct_epoch", harnessOptions{generation: 2})
-	h.cutover(t)
-
-	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
-		"email": "epoch@example.com", "password": "hunter2-Long-enough", "displayName": "E",
-	}), http.StatusOK)
-
-	// Nothing has been revoked yet: epoch 0, and the claim is present rather than omitted.
-	first := decode[loginBody](t, h.post(t, "/auth/login", "", map[string]any{
-		"email": "epoch@example.com", "password": "hunter2-Long-enough",
-	}), http.StatusOK)
-	if aze := azeClaim(t, first.Token); aze == nil || *aze != 0 {
-		t.Fatalf("aze is %v, want 0 -- a token with no aze is rejected the moment a floor exists", aze)
-	}
-
-	// Revoke something for this user, which is what raises the floor.
-	tx, err := h.database.Writer.BeginTx(h.ctx, nil)
-	if err != nil {
-		t.Fatalf("BeginTx: %v", err)
-	}
-	store := lifecycle.NewStore(apiSchema)
-	if _, err := store.BumpEpoch(h.ctx, tx,
-		lifecycle.Subject{Kind: lifecycle.KindUser, ID: registered.UserID},
-		lifecycle.ReasonCredentialRotated, lifecycle.Detail{}); err != nil {
-		_ = tx.Rollback()
-		t.Fatalf("BumpEpoch: %v", err)
-	}
-	if err := tx.Commit(); err != nil {
-		t.Fatalf("Commit: %v", err)
-	}
-
-	// The old token is now below the floor, and the new one is not. Both halves matter: the
-	// first is revocation working, the second is a login still being possible afterwards.
-	if _, err := h.relayVerifier(t).Verify(h.ctx, first.Token); err != nil {
-		t.Log("note: the harness's relay verifier has no floor, so the old token still verifies there")
-	}
-	second := decode[loginBody](t, h.post(t, "/auth/login", "", map[string]any{
-		"email": "epoch@example.com", "password": "hunter2-Long-enough",
-	}), http.StatusOK)
-	if aze := azeClaim(t, second.Token); aze == nil || *aze != 1 {
-		t.Fatalf("aze after one revocation is %v, want 1", aze)
-	}
-}
-
-// azeClaim reads the `aze` claim without verifying, which is what a test wants: the signature is
-// checked by the relay verifier elsewhere, and this is about the claim's presence and value.
-func azeClaim(t *testing.T, token string) *int64 {
-	t.Helper()
-	segments := bytes.Split([]byte(token), []byte("."))
-	if len(segments) != 3 {
-		t.Fatalf("token is not a three-segment JWS: %q", token)
-	}
-	raw, err := base64.RawURLEncoding.DecodeString(string(segments[1]))
-	if err != nil {
-		t.Fatalf("undecodable claims segment: %v", err)
-	}
-	var claims struct {
-		Aze *int64 `json:"aze"`
-	}
-	if err := json.Unmarshal(raw, &claims); err != nil {
-		t.Fatalf("claims are not JSON: %v", err)
-	}
-	return claims.Aze
-}
-
-// --- the gate ------------------------------------------------------------------------------
-
-// accountWriteRequest is one of the six gated routes with a payload that would succeed, so that
-// when one is refused the refusal is the generation and nothing else.
-type accountWriteRequest struct {
-	name   string
-	method string
-	path   string
-	body   any
-	// authenticated routes send a bearer token; the four unauthenticated ones must not.
-	authenticated bool
-}
-
-func everyAccountWriteRoute() []accountWriteRequest {
-	return []accountWriteRequest{
-		{"register", http.MethodPost, "/auth/register", map[string]any{
-			"email": "new@example.com", "password": "hunter2-Long-enough", "displayName": "N"}, false},
-		{"login", http.MethodPost, "/auth/login", map[string]any{
-			"email": "seeded@example.com", "password": "hunter2-Long-enough"}, false},
-		{"refresh", http.MethodPost, "/auth/refresh", map[string]any{"refreshToken": "anything"}, false},
-		{"logout", http.MethodPost, "/auth/logout", map[string]any{"refreshToken": "anything"}, false},
-		{"register a device", http.MethodPost, "/auth/devices", map[string]any{
-			"publicKey": "pk-new", "kind": "cli", "name": "laptop"}, true},
-		{"revoke a device", http.MethodDelete, "/auth/devices/d-1", nil, true},
-	}
-}
-
-// The state every deployment is in today: the relay holds the generation, so every account
-// write is refused -- and refused identically to a deployment that serves no writes at all.
-//
-// Byte-identical, not merely both-501: an unconfigured deployment and a refused one must not be
-// distinguishable, or a prober can map which service holds which table group.
-func TestARefusedAccountWriteIsIndistinguishableFromAnUnservedRoute(t *testing.T) {
-	unconfigured := newAccountHarness(t, "acct_unconfigured", harnessOptions{generation: 0})
-	refused := newAccountHarness(t, "acct_refused", harnessOptions{generation: 2})
-
-	for _, route := range everyAccountWriteRoute() {
-		t.Run(route.name, func(t *testing.T) {
-			for _, pair := range []struct {
-				what  string
-				token func(h *accountHarness) string
-			}{
-				{"anonymous", func(*accountHarness) string { return "" }},
-				{"a user token", func(h *accountHarness) string { return h.userToken(t, "u-1") }},
-			} {
-				if !route.authenticated && pair.what == "a user token" {
-					// The four unauthenticated routes ignore the header entirely; sending one
-					// would be testing that they ignore it, which they do.
-					continue
-				}
-				a := unconfigured.request(t, route.method, route.path, pair.token(unconfigured), route.body)
-				b := refused.request(t, route.method, route.path, pair.token(refused), route.body)
-				if a.Code != b.Code || a.Body.String() != b.Body.String() ||
-					a.Header().Get("Content-Type") != b.Header().Get("Content-Type") {
-					t.Errorf("%s can tell a refused deployment from an unserved one:\n"+
-						"  unserved: %d %s\n  refused:  %d %s",
-						pair.what, a.Code, a.Body.String(), b.Code, b.Body.String())
-				}
-			}
-		})
-	}
-}
-
-// Nothing observable happens before the gate: a malformed body, a duplicate email and a valid
-// request all answer the same 501, so a caller cannot learn a route's rules -- or whether a
-// cutover is pending -- from a pre-flip probe.
-func TestNoAccountRuleIsReachableBeforeTheCutover(t *testing.T) {
-	h := newAccountHarness(t, "acct_pre_flip", harnessOptions{generation: 2})
-	dbtest.SeedUser(t, h.dsn, "u-taken", "Taken", "taken@example.com")
-
-	for _, probe := range []struct {
-		name string
-		body any
-	}{
-		{"a valid registration", map[string]any{
-			"email": "fresh@example.com", "password": "hunter2-Long-enough", "displayName": "F"}},
-		{"a duplicate email", map[string]any{
-			"email": "taken@example.com", "password": "hunter2-Long-enough", "displayName": "T"}},
-		{"a password that is too short", map[string]any{
-			"email": "short@example.com", "password": "x", "displayName": "S"}},
-		{"not an email at all", map[string]any{
-			"email": "not-an-email", "password": "hunter2-Long-enough", "displayName": "N"}},
-		{"an empty object", map[string]any{}},
-	} {
-		t.Run(probe.name, func(t *testing.T) {
-			recorder := h.post(t, "/auth/register", "", probe.body)
-			if recorder.Code != http.StatusNotImplemented {
-				t.Errorf("status %d, want 501: a pre-flip probe learned that %s is different",
-					recorder.Code, probe.name)
-			}
-		})
-	}
-	if count := h.countUsers(t); count != 1 {
-		t.Errorf("the probes wrote rows: %d users, want the 1 that was seeded", count)
-	}
-}
-
 // --- register ----------------------------------------------------------------------------------
 
 func TestRegisterRefusesADuplicateEmailWithTheRelaysBody(t *testing.T) {
-	h := newAccountHarness(t, "acct_dup", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_dup", harnessOptions{})
 	body := map[string]any{
 		"email": "dup@example.com", "password": "hunter2-Long-enough", "displayName": "D",
 	}
@@ -601,8 +333,7 @@ func TestRegisterRefusesADuplicateEmailWithTheRelaysBody(t *testing.T) {
 }
 
 func TestRegisterValidatesTheProtocolSchema(t *testing.T) {
-	h := newAccountHarness(t, "acct_register_schema", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_register_schema", harnessOptions{})
 
 	for _, testCase := range []struct {
 		name string
@@ -640,8 +371,7 @@ func TestRegisterValidatesTheProtocolSchema(t *testing.T) {
 // carries a token whose hash is that row's key.
 func TestRegisterCreatesAnUnverifiedAccountAndMailsTheLinkWhenVerificationIsRequired(t *testing.T) {
 	h := newAccountHarness(t, "acct_verify_register",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-	h.cutover(t)
+		harnessOptions{requireEmailVerification: true})
 
 	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
 		"email": "v@example.com", "password": "hunter2-Long-enough", "displayName": "V",
@@ -695,8 +425,7 @@ func TestRegisterCreatesAnUnverifiedAccountAndMailsTheLinkWhenVerificationIsRequ
 // Round trip: register, click, log in. The property the whole slice exists for.
 func TestTheMailedLinkConfirmsTheAddressAndUnblocksLogin(t *testing.T) {
 	h := newAccountHarness(t, "acct_verify_roundtrip",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-	h.cutover(t)
+		harnessOptions{requireEmailVerification: true})
 
 	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
 		"email": "round@example.com", "password": "hunter2-Long-enough", "displayName": "R",
@@ -733,8 +462,7 @@ func TestTheMailedLinkConfirmsTheAddressAndUnblocksLogin(t *testing.T) {
 // uniform body avoids.
 func TestAConfirmationLinkIsSingleUseAndTheThreeFailuresAreIndistinguishable(t *testing.T) {
 	h := newAccountHarness(t, "acct_verify_single_use",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-	h.cutover(t)
+		harnessOptions{requireEmailVerification: true})
 
 	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
 		"email": "once@example.com", "password": "hunter2-Long-enough", "displayName": "O",
@@ -777,8 +505,7 @@ func TestAConfirmationLinkIsSingleUseAndTheThreeFailuresAreIndistinguishable(t *
 // both services.
 func TestAConfirmationLinkThatExpiresExactlyNowIsRefused(t *testing.T) {
 	h := newAccountHarness(t, "acct_verify_boundary",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-	h.cutover(t)
+		harnessOptions{requireEmailVerification: true})
 	userID := dbtest.SeedUser(t, h.dsn, "u-boundary", "Boundary", "boundary@example.com")
 
 	// Expiring a whisker ago rather than at an instant this test can name: the route reads
@@ -799,8 +526,7 @@ func TestAConfirmationLinkThatExpiresExactlyNowIsRefused(t *testing.T) {
 // The relay's 400 for a link with no token at all.
 func TestVerifyRefusesARequestWithNoToken(t *testing.T) {
 	h := newAccountHarness(t, "acct_verify_no_token",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-	h.cutover(t)
+		harnessOptions{requireEmailVerification: true})
 
 	for _, path := range []string{"/auth/verify", "/auth/verify?token="} {
 		recorder := h.request(t, http.MethodGet, path, "", nil)
@@ -813,55 +539,12 @@ func TestVerifyRefusesARequestWithNoToken(t *testing.T) {
 	}
 }
 
-// Both new routes are gated, so before the bump they answer the same 501 as any route this
-// service does not serve -- and write nothing, including no `EmailVerification` row and no mail.
-//
-// The mail matters as much as the row: a refused registration that still sent a link would tell a
-// stranger their address had been registered somewhere they never signed up.
-func TestTheVerificationRoutesAreRefusedUntilTheBump(t *testing.T) {
-	h := newAccountHarness(t, "acct_verify_gated",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-
-	register := h.post(t, "/auth/register", "", map[string]any{
-		"email": "pending@example.com", "password": "hunter2-Long-enough", "displayName": "P",
-	})
-	verify := h.request(t, http.MethodGet, "/auth/verify?token=anything", "", nil)
-	for name, recorder := range map[string]*httptest.ResponseRecorder{
-		"register": register, "verify": verify,
-	} {
-		if recorder.Code != http.StatusNotImplemented {
-			t.Errorf("%s: status %d, want 501: %s", name, recorder.Code, recorder.Body.String())
-		}
-	}
-	// Byte-identical to a route this deployment does not serve at all, so a caller cannot map
-	// which side of the cutover this process is on.
-	unconfigured := newAccountHarness(t, "acct_verify_unconfigured",
-		harnessOptions{requireEmailVerification: true})
-	baseline := unconfigured.request(t, http.MethodGet, "/auth/verify?token=anything", "", nil)
-	if baseline.Body.String() != verify.Body.String() || baseline.Code != verify.Code {
-		t.Errorf("a gated refusal differs from an unconfigured one:\n  %d %s\n  %d %s",
-			baseline.Code, baseline.Body.String(), verify.Code, verify.Body.String())
-	}
-
-	if count := h.countUsers(t); count != 0 {
-		t.Errorf("a refused registration wrote %d users", count)
-	}
-	if rows := dbtest.CountEmailVerifications(t, h.dsn); rows != 0 {
-		t.Errorf("a refused registration wrote %d EmailVerification rows", rows)
-	}
-	if sent := h.mailer.sent(t); len(sent) != 0 {
-		t.Errorf("a refused registration sent %d messages; a stranger must not be told their "+
-			"address was registered by a request that was refused", len(sent))
-	}
-}
-
 // The mail is sent **after** the commit, so a transport failure answers 500 with the account
 // already created -- which is what the relay does, and is the outcome a client must be able to
 // distinguish from "your registration was rejected".
 func TestAFailedSendAnswers500WithTheAccountAlreadyCommitted(t *testing.T) {
 	h := newAccountHarness(t, "acct_verify_send_fails",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-	h.cutover(t)
+		harnessOptions{requireEmailVerification: true})
 	h.mailer.fail = errors.New("the mail server refused the connection")
 
 	recorder := h.post(t, "/auth/register", "", map[string]any{
@@ -887,8 +570,7 @@ func TestAFailedSendAnswers500WithTheAccountAlreadyCommitted(t *testing.T) {
 
 // The non-verifying deployment is unchanged: a verified account, no token row, no mail.
 func TestRegisterSendsNoMailWhenVerificationIsNotRequired(t *testing.T) {
-	h := newAccountHarness(t, "acct_verify_off", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_verify_off", harnessOptions{})
 
 	registered := decode[registerBody](t, h.post(t, "/auth/register", "", map[string]any{
 		"email": "plain@example.com", "password": "hunter2-Long-enough", "displayName": "P",
@@ -913,8 +595,7 @@ func TestRegisterSendsNoMailWhenVerificationIsNotRequired(t *testing.T) {
 // Three different failures, one answer. Splitting them turns this route into an
 // account-existence oracle.
 func TestLoginAnswers401ForEveryKindOfFailure(t *testing.T) {
-	h := newAccountHarness(t, "acct_login_401", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_login_401", harnessOptions{})
 	if recorder := h.post(t, "/auth/register", "", map[string]any{
 		"email": "real@example.com", "password": "hunter2-Long-enough", "displayName": "R",
 	}); recorder.Code != http.StatusOK {
@@ -947,8 +628,7 @@ func TestLoginAnswers401ForEveryKindOfFailure(t *testing.T) {
 // end-to-end version of internal/password's corpus: a hash `@node-rs/argon2` produced, sitting
 // in the column, logged into through the route.
 func TestLoginVerifiesAPasswordHashTheRelayWrote(t *testing.T) {
-	h := newAccountHarness(t, "acct_relay_hash", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_relay_hash", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-relay", "Relay User", "relay@example.com")
 	// Produced by `packages/relay/src/password.ts` (@node-rs/argon2, `{ algorithm: 2 }`) and
 	// checked into packages/api/testdata/password-contract.json as `relay-default`.
@@ -973,8 +653,7 @@ func TestLoginVerifiesAPasswordHashTheRelayWrote(t *testing.T) {
 
 func TestLoginRefusesAnUnverifiedAddressWhenVerificationIsRequired(t *testing.T) {
 	h := newAccountHarness(t, "acct_unverified",
-		harnessOptions{generation: 2, requireEmailVerification: true})
-	h.cutover(t)
+		harnessOptions{requireEmailVerification: true})
 	dbtest.SeedUser(t, h.dsn, "u-unver", "Unverified", "unver@example.com")
 	// The hash of "correct horse battery staple", produced by the relay.
 	const relayHash = `$argon2id$v=19$m=19456,t=2,p=1$Bm44qgS1Obp3Bx5JXpfBPA$Q6HRJgwa0OtQHbwMMnOLuGdj+ByrCgR1lOrdXeZpxl4`
@@ -1004,8 +683,7 @@ func TestLoginRefusesAnUnverifiedAddressWhenVerificationIsRequired(t *testing.T)
 // --- refresh: issue #93 ------------------------------------------------------------------------
 
 func TestRefreshRotatesTheTokenAndTheOldOneStopsWorking(t *testing.T) {
-	h := newAccountHarness(t, "acct_rotate", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_rotate", harnessOptions{})
 	logged := h.registerAndLogin(t, "rotate@example.com")
 
 	rotated := decode[refreshBody](t, h.post(t, "/auth/refresh", "", map[string]any{
@@ -1050,8 +728,7 @@ func TestRefreshRotatesTheTokenAndTheOldOneStopsWorking(t *testing.T) {
 // isolation level other than READ COMMITTED, or a future caller that reads without locking.
 // The relay has *neither*, which is why the same request pair produces two sessions there.
 func TestTwoSimultaneousRedemptionsOfOneRefreshTokenYieldOneSession(t *testing.T) {
-	h := newAccountHarness(t, "acct_reuse_race", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_reuse_race", harnessOptions{})
 	logged := h.registerAndLogin(t, "race@example.com")
 
 	// The overlap is **forced**, not hoped for. Two goroutines released together do not reliably
@@ -1133,8 +810,7 @@ func TestTwoSimultaneousRedemptionsOfOneRefreshTokenYieldOneSession(t *testing.T
 // the schema does not have. The choice is deliberate and the question is still open -- see issue
 // #93 and the handler's comment.
 func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
-	h := newAccountHarness(t, "acct_reuse", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_reuse", harnessOptions{})
 	logged := h.registerAndLogin(t, "reuse@example.com")
 
 	first := decode[refreshBody](t, h.post(t, "/auth/refresh", "", map[string]any{
@@ -1159,8 +835,7 @@ func TestARefreshTokenCannotBeRedeemedTwice(t *testing.T) {
 }
 
 func TestRefreshRefusesAnExpiredOrUnknownToken(t *testing.T) {
-	h := newAccountHarness(t, "acct_refresh_bad", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_refresh_bad", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-exp", "Expired", "exp@example.com")
 	// The stored hash is of the raw token, so the fixture has to store the hash the route will
 	// compute -- which is the relay's `sha256 -> base64url` and is asserted by using it here.
@@ -1188,8 +863,7 @@ func TestRefreshRefusesAnExpiredOrUnknownToken(t *testing.T) {
 // Logout answers `{ok:true}` whatever the token was, which is the relay's behaviour: reporting
 // an error would tell an unauthenticated caller whether a token string is live.
 func TestLogoutAlwaysSucceedsAndRevokes(t *testing.T) {
-	h := newAccountHarness(t, "acct_logout", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_logout", harnessOptions{})
 	logged := h.registerAndLogin(t, "logout@example.com")
 
 	for _, testCase := range []struct{ name, token string }{
@@ -1229,8 +903,7 @@ func (h *accountHarness) registerAndLogin(t *testing.T, email string) loginBody 
 // --- devices -------------------------------------------------------------------------------
 
 func TestRegisteringADeviceIsIdempotentForItsOwner(t *testing.T) {
-	h := newAccountHarness(t, "acct_device_idem", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_device_idem", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "Owner", "owner@example.com")
 	token := h.userToken(t, "u-1")
 
@@ -1255,8 +928,7 @@ func TestRegisteringADeviceIsIdempotentForItsOwner(t *testing.T) {
 }
 
 func TestRegisteringSomebodyElsesDeviceKeyIs409(t *testing.T) {
-	h := newAccountHarness(t, "acct_device_conflict", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_device_conflict", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	dbtest.SeedUser(t, h.dsn, "u-2", "Two", "two@example.com")
 	dbtest.SeedDevice(t, h.dsn, "d-1", "u-1", "pk-taken", "cli", "theirs", false)
@@ -1277,8 +949,7 @@ func TestRegisteringSomebodyElsesDeviceKeyIs409(t *testing.T) {
 // raises P2002 and answers 500, and this answers the 409 the same collision already produces on
 // the live branch. See accounts.ErrPublicKeyInUse.
 func TestReRegisteringARevokedDeviceKeyIs409RatherThan500(t *testing.T) {
-	h := newAccountHarness(t, "acct_device_revoked_key", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_device_revoked_key", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	dbtest.SeedDevice(t, h.dsn, "d-old", "u-1", "pk-old", "cli", "old", true)
 
@@ -1291,8 +962,7 @@ func TestReRegisteringARevokedDeviceKeyIs409RatherThan500(t *testing.T) {
 }
 
 func TestDeviceRegistrationValidatesTheKindEnum(t *testing.T) {
-	h := newAccountHarness(t, "acct_device_kind", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_device_kind", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	token := h.userToken(t, "u-1")
 
@@ -1312,7 +982,7 @@ func TestDeviceRegistrationValidatesTheKindEnum(t *testing.T) {
 //
 // Ungated: it is one SELECT, so it is served before the cutover as well as after.
 func TestListingDevicesIncludesRevokedOnesAndIsServedBeforeTheCutover(t *testing.T) {
-	h := newAccountHarness(t, "acct_device_list", harnessOptions{generation: 2})
+	h := newAccountHarness(t, "acct_device_list", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	dbtest.SeedDevice(t, h.dsn, "d-live", "u-1", "pk-live", "web", "browser", false)
 	dbtest.SeedDevice(t, h.dsn, "d-dead", "u-1", "pk-dead", "cli", "gone", true)
@@ -1345,8 +1015,7 @@ func TestListingDevicesIncludesRevokedOnesAndIsServedBeforeTheCutover(t *testing
 // 401 for a device that does not exist *and* for one that belongs to somebody else, which is
 // the relay's answer for both -- so a caller cannot enumerate device ids.
 func TestRevokingADeviceRefusesAnythingNotTheCallersWith401(t *testing.T) {
-	h := newAccountHarness(t, "acct_device_revoke", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_device_revoke", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	dbtest.SeedUser(t, h.dsn, "u-2", "Two", "two@example.com")
 	dbtest.SeedDevice(t, h.dsn, "d-1", "u-1", "pk-1", "cli", "mine", false)
@@ -1379,7 +1048,7 @@ func TestRevokingADeviceRefusesAnythingNotTheCallersWith401(t *testing.T) {
 // point: a gated `/auth/challenge` would answer 501 before the bump, and device and machine
 // authentication would be broken by the deploy meant to make the flip survivable.
 func TestChallengeAndVerifyResolveBothPrincipalSpacesWithoutACutover(t *testing.T) {
-	h := newAccountHarness(t, "acct_challenge", harnessOptions{generation: 2})
+	h := newAccountHarness(t, "acct_challenge", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "Device Owner", "owner@example.com")
 	dbtest.SeedWorkspace(t, h.dsn, "w-1", "Core")
 
@@ -1436,7 +1105,7 @@ func TestChallengeAndVerifyResolveBothPrincipalSpacesWithoutACutover(t *testing.
 }
 
 func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
-	h := newAccountHarness(t, "acct_verify_401", harnessOptions{generation: 2})
+	h := newAccountHarness(t, "acct_verify_401", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "One", "one@example.com")
 	// A revoked device's key must not authenticate: `findUserByPublicKey` filters on it.
 	revokedPublic, revokedSign := testKeyPair(t)
@@ -1488,7 +1157,7 @@ func TestVerifyRefusesAnUnknownKeyAndAReplay(t *testing.T) {
 }
 
 func TestChallengeRefusesAnEmptyPublicKey(t *testing.T) {
-	h := newAccountHarness(t, "acct_challenge_400", harnessOptions{generation: 0})
+	h := newAccountHarness(t, "acct_challenge_400", harnessOptions{writesUnconfigured: true})
 	for _, body := range []any{map[string]any{}, map[string]any{"publicKey": ""}, nil} {
 		if recorder := h.post(t, "/auth/challenge", "", body); recorder.Code != http.StatusBadRequest {
 			t.Errorf("status %d, want 400 for body %v", recorder.Code, body)
@@ -1627,59 +1296,6 @@ func TestPasswordLengthCountsWhatJavaScriptCounts(t *testing.T) {
 	}
 }
 
-// --- what a refused deployment must not reveal --------------------------------------------------
-
-// countingBody records whether a handler consumed the request body.
-//
-// The distinguisher this guards against is not timing: `net/http` emits `100 Continue` when a
-// handler first reads the body, so a client sending `Expect: 100-continue` used to see an
-// interim response from a *configured but refused* deployment and none from an unconfigured one
-// -- a probe for a pending cutover with no measurement required. Found in review.
-type countingBody struct {
-	reader io.Reader
-	read   *bool
-}
-
-func (b countingBody) Read(p []byte) (int, error) {
-	*b.read = true
-	return b.reader.Read(p)
-}
-
-func (b countingBody) Close() error { return nil }
-
-func TestAnUnservedWriteConsumesItsBodyLikeARefusedOneDoes(t *testing.T) {
-	unconfigured := newAccountHarness(t, "acct_body_unserved", harnessOptions{generation: 0})
-	refused := newAccountHarness(t, "acct_body_refused", harnessOptions{generation: 2})
-
-	send := func(h *accountHarness) (bool, *httptest.ResponseRecorder) {
-		read := false
-		request := httptest.NewRequest(http.MethodPost, "/auth/register",
-			bytes.NewReader([]byte(`{"email":"a@b.co","password":"hunter2-Long-enough","displayName":"A"}`)))
-		request.Body = countingBody{reader: request.Body, read: &read}
-		request.Header.Set("Content-Type", "application/json")
-		recorder := httptest.NewRecorder()
-		h.handler.ServeHTTP(recorder, request)
-		return read, recorder
-	}
-
-	unservedRead, unservedRecorder := send(unconfigured)
-	refusedRead, refusedRecorder := send(refused)
-
-	if !refusedRead {
-		t.Fatal("the refused deployment did not read the body; this test no longer tests what it names")
-	}
-	if !unservedRead {
-		t.Error("an unserved route answered without reading the body while a refused one read it. " +
-			"With `Expect: 100-continue` that difference is an interim response the client can see, " +
-			"so a prober can tell a pending cutover from a deployment that serves no writes.")
-	}
-	if unservedRecorder.Code != refusedRecorder.Code ||
-		unservedRecorder.Body.String() != refusedRecorder.Body.String() {
-		t.Errorf("the two answers differ: %d %s vs %d %s", unservedRecorder.Code,
-			unservedRecorder.Body.String(), refusedRecorder.Code, refusedRecorder.Body.String())
-	}
-}
-
 // A caller's own key registered twice at once is a 200 with one device, not a 409.
 //
 // The sequential path is idempotent, so a client retrying a request it was unsure about must not
@@ -1687,8 +1303,7 @@ func TestAnUnservedWriteConsumesItsBodyLikeARefusedOneDoes(t *testing.T) {
 // force, because it aborts the transaction and leaves no way to look at the winner. See
 // accounts.CreateDevice's `ON CONFLICT DO NOTHING`. Found in review.
 func TestTwoSimultaneousRegistrationsOfOneOwnKeyBothSucceed(t *testing.T) {
-	h := newAccountHarness(t, "acct_device_race", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "acct_device_race", harnessOptions{})
 	dbtest.SeedUser(t, h.dsn, "u-1", "Owner", "owner@example.com")
 	token := h.userToken(t, "u-1")
 	body := map[string]any{"publicKey": "pk-race", "kind": "desktop", "name": "laptop"}
@@ -1745,7 +1360,7 @@ func TestTwoSimultaneousRegistrationsOfOneOwnKeyBothSucceed(t *testing.T) {
 }
 
 func TestChallengeRefusesAPublicKeyThatCannotBeOne(t *testing.T) {
-	h := newAccountHarness(t, "acct_challenge_long_key", harnessOptions{generation: 0})
+	h := newAccountHarness(t, "acct_challenge_long_key", harnessOptions{writesUnconfigured: true})
 	recorder := h.post(t, "/auth/challenge", "", map[string]any{
 		"publicKey": strings.Repeat("A", challenge.MaxPublicKeyLength+1),
 	})

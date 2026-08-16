@@ -13,7 +13,7 @@ import (
 // is exactly what makes it the wrong method for a redeemed credential, which is why
 // AddWorkspaceMemberIfAbsent exists beside it.
 func TestUpsertWorkspaceMemberRewritesAnExistingRole(t *testing.T) {
-	f := afterTheCutover(t, "wm_upsert")
+	f := newFixture(t, "wm_upsert")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 
@@ -43,7 +43,7 @@ func TestUpsertWorkspaceMemberRewritesAnExistingRole(t *testing.T) {
 // stale `admin` key re-promote someone who had been demoted, and let a `viewer` key handed to the
 // workspace owner demote them. One statement, so two concurrent redemptions cannot race either.
 func TestAddWorkspaceMemberIfAbsentNeverRewritesARole(t *testing.T) {
-	f := afterTheCutover(t, "wm_if_absent")
+	f := newFixture(t, "wm_if_absent")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u1", "owner")
@@ -79,7 +79,7 @@ func TestAddWorkspaceMemberIfAbsentNeverRewritesARole(t *testing.T) {
 // that stands on its own: one left behind keeps handing a departed user read and write on the
 // project while they are absent from every member list that could show it.
 func TestRemoveWorkspaceMemberAlsoDropsTheirProjectRows(t *testing.T) {
-	f := afterTheCutover(t, "wm_remove")
+	f := newFixture(t, "wm_remove")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
@@ -131,7 +131,7 @@ func TestRemoveWorkspaceMemberAlsoDropsTheirProjectRows(t *testing.T) {
 // can sweep it up. An ErrNotFound would make Writer.Do roll that cleanup back, so the one method
 // able to remove an invisible grant would be the one guaranteed not to.
 func TestRemoveWorkspaceMemberCleansOrphanProjectRowsWithNoMembershipToRemove(t *testing.T) {
-	f := afterTheCutover(t, "wm_remove_orphan")
+	f := newFixture(t, "wm_remove_orphan")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspaceProject(t, f.dsn, "p1", "w1", "Here")
@@ -166,7 +166,7 @@ func TestRemoveWorkspaceMemberCleansOrphanProjectRowsWithNoMembershipToRemove(t 
 // The lock makes the two serialise: the grant blocks on the membership row, and when it is released
 // re-reads a row that is gone.
 func TestAGrantRacingAMemberRemovalCannotLeaveAnOrphanProjectRow(t *testing.T) {
-	f := afterTheCutover(t, "wm_race_grant")
+	f := newFixture(t, "wm_race_grant")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u1", "member")
@@ -217,7 +217,7 @@ func TestAGrantRacingAMemberRemovalCannotLeaveAnOrphanProjectRow(t *testing.T) {
 // the user a workspace member who has silently lost their project role, which is the opposite of
 // the escalation and just as wrong.
 func TestAFailedMemberRemovalLeavesTheProjectRowsBehind(t *testing.T) {
-	f := afterTheCutover(t, "wm_remove_fails")
+	f := newFixture(t, "wm_remove_fails")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u1", "member")
@@ -246,7 +246,7 @@ func TestAFailedMemberRemovalLeavesTheProjectRowsBehind(t *testing.T) {
 // counts. Three members, one query -- and the count is asserted rather than the shape, because a
 // join written as three queries still returns the right answer.
 func TestListWorkspaceMembersIsOneQuery(t *testing.T) {
-	f := afterTheCutover(t, "wm_n_plus_one")
+	f := newFixture(t, "wm_n_plus_one")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	for _, id := range []string{"u1", "u2", "u3"} {
 		dbtest.SeedUser(t, f.dsn, id, "User "+id, id+"@example.com")
@@ -282,7 +282,7 @@ func TestListWorkspaceMembersIsOneQuery(t *testing.T) {
 // throwaway database to reach the branch anyway, because "equivalent to a filter that never fires"
 // is only true until somebody relaxes the constraint.
 func TestListWorkspaceMembersOmitsAMemberWithNoUserRow(t *testing.T) {
-	f := afterTheCutover(t, "wm_orphan")
+	f := newFixture(t, "wm_orphan")
 	dbtest.SeedWorkspace(t, f.dsn, "w1", "Acme")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u1", "member")

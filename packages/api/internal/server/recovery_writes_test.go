@@ -7,7 +7,6 @@ import (
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 /*
@@ -23,30 +22,10 @@ TestTheCutoverTurnsARefusalIntoAWrite is the one to read first. It is the whole 
 function: the same request, refused; a generation bump; the same request, succeeding.
 */
 
-// newWritableHarness builds the mux with the recovery write path configured, claiming the
-// generation a cutover would produce.
-//
-// Claiming 2 specifically, because migration 00001 seeds generation 1 and `Bump` lands on 2 --
-// so a harness built this way is a deployment configured *ahead of* a cutover that has not
-// happened, which is the state §10.1 puts a service in before the flip.
+// newWritableHarness builds the mux with the recovery write path configured.
 func newWritableHarness(t *testing.T, name string) *recoveryHarness {
 	t.Helper()
-	return newHarness(t, name, 2)
-}
-
-// cutover is §10.1 step 2's bump, run the way an operator runs it: writergen.Store.Bump against
-// the writer pool. Nothing about the running server is rebuilt.
-func (h *recoveryHarness) cutover(t *testing.T) {
-	t.Helper()
-	state, err := writergen.NewStore(apiSchema).Bump(
-		h.ctx, h.database.Writer, writergen.GroupIdentity, writergen.ServiceAPI)
-	if err != nil {
-		t.Fatalf("Bump: %v", err)
-	}
-	if state.Holder != writergen.ServiceAPI || state.Generation != 2 {
-		t.Fatalf("the cutover left generation %d held by %q, want 2 held by %q",
-			state.Generation, state.Holder, writergen.ServiceAPI)
-	}
+	return newHarness(t, name, true)
 }
 
 // --- payload builders ------------------------------------------------------------------------
@@ -118,212 +97,30 @@ func seedWriteFixtures(t *testing.T, h *recoveryHarness) {
 	dbtest.SeedWorkspaceMember(t, h.dsn, "w-1", "u-1", "owner")
 }
 
-// --- the headline ------------------------------------------------------------------------------
+// --- who may reach a write at all ------------------------------------------------------------
 
-// The ownership transfer, end to end, in one throwaway database.
+// The write routes are behind RequireUser like every other recovery route, and a machine token is
+// not a user token (§4.1).
 //
-// One server, one request, three steps:
-//
-//  1. `POST /auth/recovery/shares` is refused. The database says generation 1 is held by
-//     `cadre-relay`; this process claims generation 2 as `cadre-api`.
-//  2. An operator bumps the `identity` group to `cadre-api`. **That is the entire cutover** --
-//     no redeploy, no restart, no code change, and the handler below is the same object it was
-//     a moment ago.
-//  3. The identical request succeeds, and the rows are in the relay's tables.
-//
-// This is what "the transfer is a generation bump rather than a code change" means, demonstrated
-// without performing it anywhere real. It also demonstrates the reverse: step 4 bumps ownership
-// back to the relay and the same request is refused again, which is §10.1 point 3's rollback
-// window working from the database rather than from a deploy pipeline.
-func TestTheCutoverTurnsARefusalIntoAWrite(t *testing.T) {
-	h := newWritableHarness(t, "cutover")
-	seedWriteFixtures(t, h)
-	token := h.token(t, tokens.KindUser, "u-1")
-	request := sharesBody("u-1", "g-1", "g-2")
-
-	// 1. Refused, and indistinguishable from a route this service does not serve.
-	refused := h.send(t, http.MethodPost, "/auth/recovery/shares", token, request)
-	if refused.Code != http.StatusNotImplemented {
-		t.Fatalf("status %d before the cutover, want 501: cadre-api is not the writer yet",
-			refused.Code)
-	}
-	if shares := decode[[]shareBody](t, h.get(t, "/auth/recovery/shares", token), 200); len(shares) != 0 {
-		t.Fatalf("%d shares were written by a refused request", len(shares))
-	}
-
-	// 2. The cutover. Nothing else changes.
-	h.cutover(t)
-
-	// 3. The same request, now served.
-	accepted := h.send(t, http.MethodPost, "/auth/recovery/shares", token, request)
-	if accepted.Code != http.StatusOK {
-		t.Fatalf("status %d after the cutover, want 200: %s", accepted.Code, accepted.Body.String())
-	}
-	if body := strings.TrimSpace(accepted.Body.String()); body != `{"ok":true}` {
-		t.Errorf("body %q, want the relay's {\"ok\":true}", body)
-	}
-	shares := decode[[]shareBody](t, h.get(t, "/auth/recovery/shares", token), 200)
-	if len(shares) != 2 {
-		t.Fatalf("%d shares after the write, want 2", len(shares))
-	}
-	if shares[0].GuardianDeviceID != "g-1" || shares[1].GuardianDeviceID != "g-2" {
-		t.Errorf("shares are %+v, want them in provisioning order", shares)
-	}
-	if shares[0].UserID != "u-1" || shares[0].Threshold != 2 || shares[0].TotalShares != 2 {
-		t.Errorf("share is %+v, want userId u-1 and 2-of-2", shares[0])
-	}
-
-	// 4. And back. A rollback bump makes this process stale, at the database, immediately.
-	if _, err := writergen.NewStore(apiSchema).Bump(
-		h.ctx, h.database.Writer, writergen.GroupIdentity, writergen.ServiceRelay); err != nil {
-		t.Fatalf("rollback Bump: %v", err)
-	}
-	rolledBack := h.send(t, http.MethodDelete, "/auth/recovery/shares", token, nil)
-	if rolledBack.Code != http.StatusNotImplemented {
-		t.Fatalf("status %d after ownership returned to the relay, want 501", rolledBack.Code)
-	}
-	if shares := decode[[]shareBody](t, h.get(t, "/auth/recovery/shares", token), 200); len(shares) != 2 {
-		t.Errorf("%d shares after the rolled-back writer's DELETE, want the 2 that were there: "+
-			"a superseded writer deleted rows", len(shares))
-	}
-}
-
-// --- the refusal -------------------------------------------------------------------------------
-
-// Every one of the six refuses while the relay holds the generation, with a valid payload from an
-// authorized caller -- so the refusal is the generation and not a validation or an authorization
-// failure wearing its clothes.
-func TestEveryWriteRouteIsRefusedBeforeTheCutover(t *testing.T) {
-	h := newWritableHarness(t, "write_refused")
-	seedWriteFixtures(t, h)
-	token := h.token(t, tokens.KindUser, "u-1")
-
-	for _, route := range everyWriteRoute() {
-		t.Run(route.name, func(t *testing.T) {
-			recorder := h.send(t, route.method, route.path, token, route.body)
-			if recorder.Code != http.StatusNotImplemented {
-				t.Fatalf("status %d, want 501: %s", recorder.Code, recorder.Body.String())
-			}
-			body := recorder.Body.String()
-			if strings.Contains(body, `"ok"`) || strings.Contains(body, "true") {
-				t.Errorf("the body could be read as success: %s", body)
-			}
-		})
-	}
-}
-
-// # The property that makes 501 the right answer
-//
-// A configured-but-refused deployment and a deployment with no write path at all must answer
-// **identically** -- same status, same bytes, same content type. If they differed, a prober
-// could establish that a write was understood and rejected, which is to say which service holds
-// the writer generation for the identity tables, by sending one request to each.
-//
-// Asserted for every class of caller, not only an authenticated one. The anonymous case is the
-// one review caught: an earlier version mounted the unconfigured routes without RequireUser, so
-// an anonymous POST answered 501 there and 401 from a configured-but-refused deployment -- a
-// read on whether a cutover was pending, available without any credential at all.
-//
-// Asserted on the bytes rather than on the status alone, because the status is the easy half:
-// two handlers both answering 501 with different bodies would still be distinguishable.
-func TestARefusedWriteIsIndistinguishableFromAnUnservedRoute(t *testing.T) {
-	refusing := newWritableHarness(t, "refused_vs_unserved_a")
-	seedWriteFixtures(t, refusing)
-	unserved := newRecoveryHarness(t, "refused_vs_unserved_b")
-	seedWriteFixtures(t, unserved)
-
-	for _, caller := range []struct {
-		name  string
-		token func(h *recoveryHarness) string
-	}{
-		{"anonymous", func(*recoveryHarness) string { return "" }},
-		{"a user token", func(h *recoveryHarness) string { return h.token(t, tokens.KindUser, "u-1") }},
-		{"a machine token", func(h *recoveryHarness) string { return h.token(t, tokens.KindMachine, "u-1") }},
-	} {
-		for _, route := range everyWriteRoute() {
-			t.Run(caller.name+" "+route.name, func(t *testing.T) {
-				fromRefusal := refusing.send(t, route.method, route.path, caller.token(refusing), route.body)
-				fromUnserved := unserved.send(t, route.method, route.path, caller.token(unserved), route.body)
-
-				if fromRefusal.Code != fromUnserved.Code {
-					t.Errorf("a refused write answers %d and an unserved route answers %d; the two "+
-						"must not be distinguishable", fromRefusal.Code, fromUnserved.Code)
-				}
-				if fromRefusal.Body.String() != fromUnserved.Body.String() {
-					t.Errorf("a refused write answers %q and an unserved route answers %q",
-						fromRefusal.Body.String(), fromUnserved.Body.String())
-				}
-				if got := fromRefusal.Header().Get("Content-Type"); got != fromUnserved.Header().Get("Content-Type") {
-					t.Errorf("content types differ: %q vs %q", got, fromUnserved.Header().Get("Content-Type"))
-				}
-			})
-		}
-	}
-}
-
-// A refused write must not be distinguishable through its *rules* either. A body the route would
-// 400 and a caller the route would 403 both get the same 501 as a valid request, because nothing
-// downstream of the gate runs at all.
-//
-// This is what stops a prober from mapping a route's validation before the cutover -- and it is
-// why every handler defers its parse error into the write callback instead of answering it.
-func TestARefusedWriteRevealsNothingAboutItsRules(t *testing.T) {
-	h := newWritableHarness(t, "refused_rules")
-	seedWriteFixtures(t, h)
-	dbtest.SeedUser(t, h.dsn, "u-2", "Mallory", "")
-	token := h.token(t, tokens.KindUser, "u-1")
-	outsider := h.token(t, tokens.KindUser, "u-2")
-
-	for _, tc := range []struct {
-		name   string
-		method string
-		path   string
-		token  string
-		body   any
-	}{
-		{"a malformed body", http.MethodPost, "/auth/recovery/shares", token, "not an object at all"},
-		{"an empty body", http.MethodPost, "/auth/recovery/provision", token, map[string]any{}},
-		{"a schema violation", http.MethodPost, "/auth/recovery/shares", token,
-			map[string]any{"userId": "u-1", "threshold": 1, "totalShares": 1, "shares": []any{}}},
-		{"shares for another user", http.MethodPost, "/auth/recovery/shares", token,
-			sharesBody("u-2", "g-1", "g-2")},
-		{"a non-member on an org route", http.MethodPost, "/workspaces/w-1/org-recovery", outsider,
-			orgBody("OPK", "a-1", "a-2")},
-		{"a workspace that does not exist", http.MethodDelete, "/workspaces/nope/org-recovery", token, nil},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			recorder := h.send(t, tc.method, tc.path, tc.token, tc.body)
-			if recorder.Code != http.StatusNotImplemented {
-				t.Errorf("status %d, want 501: a refused service told the caller what its rule "+
-					"would have been (%s)", recorder.Code, recorder.Body.String())
-			}
-		})
-	}
-}
-
-// The write routes are behind RequireUser like every other recovery route, and a machine token
-// is not a user token (§4.1). Both answers are the same before and after the cutover, which is
-// what keeps authentication from becoming a cutover oracle.
+// This is what is left of a section that also proved a *refused* write -- one this service did not
+// hold the writer generation for -- was byte-identical to a route it did not serve, revealed
+// nothing about its validation rules, and answered the same 401 either side of a cutover. Those
+// three went with the fence: there is one writer now, so no deployment refuses, and a test whose
+// setup cannot produce a refusal proves nothing by observing none.
 func TestWriteRoutesRejectAnonymousAndMachineCallers(t *testing.T) {
 	h := newWritableHarness(t, "write_auth")
 	seedWriteFixtures(t, h)
 	machineToken := h.token(t, tokens.KindMachine, "u-1")
 
-	check := func(t *testing.T, when string) {
-		t.Helper()
-		for _, route := range everyWriteRoute() {
-			if got := h.send(t, route.method, route.path, "", route.body); got.Code != 401 {
-				t.Errorf("%s %s anonymous: status %d %s, want 401", route.method, route.path, got.Code, when)
-			}
-			if got := h.send(t, route.method, route.path, machineToken, route.body); got.Code != 401 {
-				t.Errorf("%s %s machine token: status %d %s, want 401: a machine credential "+
-					"reached a product route", route.method, route.path, got.Code, when)
-			}
+	for _, route := range everyWriteRoute() {
+		if got := h.send(t, route.method, route.path, "", route.body); got.Code != 401 {
+			t.Errorf("%s %s anonymous: status %d, want 401", route.method, route.path, got.Code)
+		}
+		if got := h.send(t, route.method, route.path, machineToken, route.body); got.Code != 401 {
+			t.Errorf("%s %s machine token: status %d, want 401: a machine credential "+
+				"reached a product route", route.method, route.path, got.Code)
 		}
 	}
-	check(t, "before the cutover")
-	h.cutover(t)
-	check(t, "after the cutover")
 }
 
 // --- the served routes, against the relay's rules -------------------------------------------
@@ -333,7 +130,6 @@ func TestWriteRoutesRejectAnonymousAndMachineCallers(t *testing.T) {
 func TestProvisionIsOnceOnly(t *testing.T) {
 	h := newWritableHarness(t, "w_provision")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	first := h.send(t, http.MethodPost, "/auth/recovery/provision", token, provisionBody("d-1"))
@@ -364,7 +160,6 @@ func TestProvisionSkipsWrapsForDevicesTheCallerDoesNotOwn(t *testing.T) {
 	seedWriteFixtures(t, h)
 	dbtest.SeedUser(t, h.dsn, "u-2", "Grace", "")
 	dbtest.SeedDevice(t, h.dsn, "d-other", "u-2", "pk-o", "cli", "O", false)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	got := h.send(t, http.MethodPost, "/auth/recovery/provision", token,
@@ -388,7 +183,6 @@ func TestWrapFulfilsASiblingDevice(t *testing.T) {
 	h := newWritableHarness(t, "w_wrap")
 	seedWriteFixtures(t, h)
 	dbtest.SeedDevice(t, h.dsn, "d-2", "u-1", "pk-2", "cli", "D2", false)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	if got := h.send(t, http.MethodPost, "/auth/recovery/provision", token, provisionBody("d-1")); got.Code != 200 {
@@ -420,7 +214,6 @@ func TestWrapRefusesADeviceTheCallerDoesNotOwn(t *testing.T) {
 	seedWriteFixtures(t, h)
 	dbtest.SeedUser(t, h.dsn, "u-2", "Grace", "")
 	dbtest.SeedDevice(t, h.dsn, "d-other", "u-2", "pk-o", "cli", "O", false)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	for _, deviceID := range []string{"d-other", "no-such-device"} {
@@ -437,7 +230,6 @@ func TestProvisionSharesIs403ForAnotherUser(t *testing.T) {
 	h := newWritableHarness(t, "w_shares_403")
 	seedWriteFixtures(t, h)
 	dbtest.SeedUser(t, h.dsn, "u-2", "Grace", "")
-	h.cutover(t)
 
 	got := h.send(t, http.MethodPost, "/auth/recovery/shares",
 		h.token(t, tokens.KindUser, "u-1"), sharesBody("u-2", "g-1", "g-2"))
@@ -460,7 +252,6 @@ func TestProvisionSharesChecksOwnershipBeforeCounts(t *testing.T) {
 	h := newWritableHarness(t, "w_shares_order")
 	seedWriteFixtures(t, h)
 	dbtest.SeedUser(t, h.dsn, "u-2", "Grace", "")
-	h.cutover(t)
 
 	// totalShares disagrees with the number of shares *and* the userId is somebody else's.
 	body := sharesBody("u-2", "g-1", "g-2")
@@ -474,7 +265,6 @@ func TestProvisionSharesChecksOwnershipBeforeCounts(t *testing.T) {
 func TestProvisionSharesRejectsAnInconsistentQuorum(t *testing.T) {
 	h := newWritableHarness(t, "w_shares_counts")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	for _, tc := range []struct {
@@ -513,7 +303,6 @@ func TestSharesAreReplacedThenDeleted(t *testing.T) {
 	// against rows this service wrote.
 	dbtest.SeedUser(t, h.dsn, "guardian", "Grace", "")
 	dbtest.SeedDevice(t, h.dsn, "new-1", "guardian", "pk-g", "cli", "G", false)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	if got := h.send(t, http.MethodPost, "/auth/recovery/shares", token,
@@ -559,7 +348,6 @@ func TestSharesAreReplacedThenDeleted(t *testing.T) {
 func TestOrgRecoveryProvisionAndClear(t *testing.T) {
 	h := newWritableHarness(t, "w_org_lifecycle")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	if got := h.send(t, http.MethodPost, "/workspaces/w-1/org-recovery", token,
@@ -595,7 +383,6 @@ func TestOrgRecoveryProvisionAndClear(t *testing.T) {
 func TestOrgRecoveryReProvisioningKeepsSupersededGenerations(t *testing.T) {
 	h := newWritableHarness(t, "w_org_generations")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	for _, key := range []string{"OPK-1", "OPK-2"} {
@@ -625,7 +412,6 @@ func TestOrgRecoveryWritesAreAdminGated(t *testing.T) {
 	dbtest.SeedUser(t, h.dsn, "member", "Mem", "")
 	dbtest.SeedWorkspaceMember(t, h.dsn, "w-1", "member", "member")
 	dbtest.SeedUser(t, h.dsn, "stranger", "Str", "")
-	h.cutover(t)
 
 	for _, tc := range []struct{ name, user string }{
 		{"a member", "member"},
@@ -659,7 +445,6 @@ func TestOrgRecoveryChecksAdminBeforeParsing(t *testing.T) {
 	seedWriteFixtures(t, h)
 	dbtest.SeedUser(t, h.dsn, "member", "Mem", "")
 	dbtest.SeedWorkspaceMember(t, h.dsn, "w-1", "member", "member")
-	h.cutover(t)
 
 	got := h.send(t, http.MethodPost, "/workspaces/w-1/org-recovery",
 		h.token(t, tokens.KindUser, "member"), map[string]any{"nonsense": true})
@@ -671,7 +456,6 @@ func TestOrgRecoveryChecksAdminBeforeParsing(t *testing.T) {
 func TestOrgRecoveryRejectsAnInconsistentQuorum(t *testing.T) {
 	h := newWritableHarness(t, "w_org_counts")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	body := orgBody("OPK", "a-1", "a-2")
@@ -687,7 +471,6 @@ func TestOrgRecoveryRejectsAnInconsistentQuorum(t *testing.T) {
 func TestAMalformedBodyIs400OnceServed(t *testing.T) {
 	h := newWritableHarness(t, "w_badrequest")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	for _, tc := range []struct {
@@ -722,7 +505,6 @@ func TestAMalformedBodyIs400OnceServed(t *testing.T) {
 func TestUnknownFieldsAreIgnoredJustAsZodIgnoresThem(t *testing.T) {
 	h := newWritableHarness(t, "w_unknown_fields")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	body := provisionBody("d-1")
@@ -737,7 +519,6 @@ func TestUnknownFieldsAreIgnoredJustAsZodIgnoresThem(t *testing.T) {
 func TestProvisionWithoutDeviceWraps(t *testing.T) {
 	h := newWritableHarness(t, "w_no_wraps")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	got := h.send(t, http.MethodPost, "/auth/recovery/provision", token,
@@ -760,7 +541,6 @@ func TestProvisionWithoutDeviceWraps(t *testing.T) {
 func TestARejectedWriteCommitsNothing(t *testing.T) {
 	h := newWritableHarness(t, "w_rollback")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	// Establish a good quorum first, so the failure below has something to damage.
@@ -792,7 +572,6 @@ func TestARejectedWriteCommitsNothing(t *testing.T) {
 func TestCountsAcceptEveryIntegerSpellingZodAccepts(t *testing.T) {
 	h := newWritableHarness(t, "w_int_spellings")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	for _, spelling := range []string{"2", "2.0", "2e0", "0.2e1"} {
@@ -816,7 +595,6 @@ func TestCountsAcceptEveryIntegerSpellingZodAccepts(t *testing.T) {
 func TestCountsRejectWhatZodRejects(t *testing.T) {
 	h := newWritableHarness(t, "w_int_rejects")
 	seedWriteFixtures(t, h)
-	h.cutover(t)
 	token := h.token(t, tokens.KindUser, "u-1")
 
 	for _, spelling := range []string{"2.5", `"2"`, "null", "1e30"} {
@@ -838,7 +616,6 @@ func TestAnIntegerSpellingDoesNotOvertakeTheOwnershipCheck(t *testing.T) {
 	h := newWritableHarness(t, "w_int_order")
 	seedWriteFixtures(t, h)
 	dbtest.SeedUser(t, h.dsn, "u-2", "Grace", "")
-	h.cutover(t)
 
 	raw := `{"userId":"u-2","threshold":2.0,"totalShares":2,` +
 		`"shares":[{"guardianDeviceId":"g-1","sealedShare":"s","nonce":"n","senderPublicKey":"k"},` +

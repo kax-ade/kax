@@ -19,7 +19,6 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 /*
@@ -49,7 +48,7 @@ const (
 	unauthorizedBdy = `{"error":"unauthorized"}`
 )
 
-// apiSchema is the schema `cadre-api` owns in these tests, and the one writergen's table lives
+// apiSchema is the schema `cadre-api` owns in these tests, and the one the lifecycle outbox lives
 // in. Named rather than repeated, because the Store and the pool must agree.
 const apiSchema = "api"
 
@@ -59,22 +58,21 @@ type recoveryHarness struct {
 	issuer  *tokens.Issuer
 	dsn     string
 	ctx     context.Context
-	// database is exposed so the write tests can perform the cutover the way an operator does
-	// -- writergen.Store.Bump against the same writer pool -- rather than through a back door.
+	// database is exposed so the write tests can read back what a route committed through the
+	// same pool the routes use.
 	database *db.DB
 }
 
-// newRecoveryHarness builds the read-only wiring: no writer configured, which is what every
-// deployment runs until the cutover and therefore the state the six mutating routes must be
-// tested in by default. See newWritableHarness for the other one.
+// newRecoveryHarness builds the read-only wiring: no writer configured, which is the shape the
+// six mutating routes must answer 501 in. See newWritableHarness for the other one.
 func newRecoveryHarness(t *testing.T, name string) *recoveryHarness {
 	t.Helper()
-	return newHarness(t, name, 0)
+	return newHarness(t, name, false)
 }
 
-// newHarness builds the mux over a real database. A positive `generation` wires the recovery
-// write path claiming it; zero leaves Writes nil.
-func newHarness(t *testing.T, name string, generation int64) *recoveryHarness {
+// newHarness builds the mux over a real database. `configureWrites` wires the recovery write
+// path; false leaves Writes nil.
+func newHarness(t *testing.T, name string, configureWrites bool) *recoveryHarness {
 	t.Helper()
 	dsn := dbtest.FreshDatabase(t, name)
 	dbtest.CreateIdentityTables(t, dsn)
@@ -88,8 +86,6 @@ func newHarness(t *testing.T, name string, generation int64) *recoveryHarness {
 		t.Fatalf("db.Open: %v", err)
 	}
 	t.Cleanup(func() { _ = database.Close() })
-	// Migration 00001 creates `writer_generation` and seeds `identity` at generation 1 held by
-	// `cadre-relay` -- the true state of the world, and what makes a configured writer refuse.
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("Migrate: %v", err)
 	}
@@ -119,8 +115,8 @@ func newHarness(t *testing.T, name string, generation int64) *recoveryHarness {
 	}
 
 	var writes *recovery.Writer
-	if generation > 0 {
-		writes = recovery.NewWriter(database.Writer, writergen.NewStore(apiSchema), generation)
+	if configureWrites {
+		writes = recovery.NewWriter(database.Writer)
 	}
 	handler := New(Config{
 		Signer: signer,

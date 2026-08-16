@@ -21,7 +21,6 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/org"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
-	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
 )
 
 /*
@@ -108,10 +107,8 @@ type orgHarness struct {
 }
 
 type orgHarnessOptions struct {
-	// generation zero leaves Writes nil -- the unconfigured deployment, whose writes are 501.
-	// Two is a deployment configured for a cutover; newOrgHarness performs the bump unless
-	// beforeCutover is set.
-	beforeCutover     bool
+	// unconfigured leaves Writes nil -- a service with no write pool, whose mutating routes
+	// are registered and answer 501.
 	unconfigured      bool
 	archiveConfigured bool
 	presence          OnlineUsers
@@ -201,15 +198,9 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 		t.Fatalf("verifier: %v", err)
 	}
 
-	gen := writergen.NewStore(apiSchema)
 	var writes *org.Writer
 	if !options.unconfigured {
-		writes = org.NewWriter(database.Writer, gen, 2)
-	}
-	if !options.beforeCutover {
-		if _, err := gen.Bump(ctx, database.Writer, writergen.GroupIdentity, writergen.ServiceAPI); err != nil {
-			t.Fatalf("Bump: %v", err)
-		}
+		writes = org.NewWriter(database.Writer)
 	}
 
 	events := &recordingEvents{}
@@ -240,21 +231,6 @@ func newOrgHarness(t *testing.T, name string, options orgHarnessOptions) *orgHar
 	_ = identity.NewRepository(database.Reader)
 	return &orgHarness{
 		handler: handler, issuer: issuer, dsn: dsn, ctx: ctx, database: database, events: events,
-	}
-}
-
-// cutover is spec §5's bump, run the way an operator runs it. Nothing about the running server is
-// rebuilt: the Writer was configured beforehand and the generation row is what changes.
-func (h *orgHarness) cutover(t *testing.T) {
-	t.Helper()
-	state, err := writergen.NewStore(apiSchema).Bump(
-		h.ctx, h.database.Writer, writergen.GroupIdentity, writergen.ServiceAPI)
-	if err != nil {
-		t.Fatalf("Bump: %v", err)
-	}
-	if state.Holder != writergen.ServiceAPI || state.Generation != 2 {
-		t.Fatalf("the cutover left generation %d held by %q, want 2 held by %q",
-			state.Generation, state.Holder, writergen.ServiceAPI)
 	}
 }
 

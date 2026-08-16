@@ -96,8 +96,6 @@ That list used to have three entries -- `GET /auth/verify`, register under
 here (see register and verifyEmail); the third was never a route, and both halves of it moved:
 `app.ts` tolerates a refused bootstrap instead of failing to boot, and the seed itself lives in
 `accounts.BootstrapFirstAdmin`.
-
-`deploy/sql/cadre-api-writer-role.sql` carries the operator's version.
 */
 
 // The relay's error bodies, byte for byte.
@@ -815,11 +813,11 @@ type devicePollResponse struct {
 //
 // # Why this route had to move, and why it is the only one that had to
 //
-// `/auth/device/start` and `/auth/device/approve` write `DeviceAuthRequest`, which is not in the
-// `identity` table group and does not flip. This one writes a `Device` and a `RefreshToken`, both
-// of which do. So before it moved, the bump left a CLI login reaching "approved" in the browser
-// and never returning in the terminal -- the one flip-breaker an ordinary deployment actually
-// loses. See `deploy/sql/cadre-api-writer-role.sql`.
+// `/auth/device/start` and `/auth/device/approve` write `DeviceAuthRequest`, which was not in the
+// `identity` table group and did not flip. This one writes a `Device` and a `RefreshToken`, both
+// of which did. So before it moved, the cutover's bump left a CLI login reaching "approved" in
+// the browser and never returning in the terminal -- the one flip-breaker an ordinary deployment
+// actually lost.
 //
 // # The gate is in front of the read-only branches too, and that is deliberate
 //
@@ -1280,10 +1278,6 @@ func (h *accountWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 	switch {
 	case err == nil:
 		onSuccess()
-	case errors.Is(err, accounts.ErrNotWriter):
-		// Not a client error and not a server fault: the generation row does not name this
-		// service. Answered exactly as "this service does not serve writes here".
-		notServedHere(w, r)
 	case errors.Is(err, errRouteBadRequest):
 		writeBadRequest(w)
 	case errors.Is(err, errRouteUnauthorized):

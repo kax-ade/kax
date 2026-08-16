@@ -42,12 +42,13 @@ import (
 //     workspace's retention.
 //
 //     This entry used to say the sweep was deliberately *not* ported, on a §10.1 argument: no
-//     table group may have two writers, `internal/writergen` has exactly one group (`identity`),
-//     and `SessionArchive`, `ArchiveChunk` and `ArchiveKeyWrap` are in none -- so nothing would
-//     refuse a second sweeper while the TypeScript relay still ran its own. That argument is
-//     answered by a deployment switch (`CADRE_RELAY_ARCHIVE_GC`, off by default) rather than by a
-//     generation, and the difference is stated rather than glossed: writergen would *refuse* a
-//     second writer, while the flag only records that an operator promised there is not one. What
+//     table group may have two writers, the writer-generation fence had exactly one group
+//     (`identity`), and `SessionArchive`, `ArchiveChunk` and `ArchiveKeyWrap` were in none -- so
+//     nothing would refuse a second sweeper while the TypeScript relay still ran its own. That
+//     argument is answered by a deployment switch (`CADRE_RELAY_ARCHIVE_GC`, off by default)
+//     rather than by a generation, and the difference is stated rather than glossed: the fence
+//     would *refuse* a second writer, while the flag only records that an operator promised
+//     there is not one. What
 //     makes the weaker mechanism sufficient here is that every step of the sweep is idempotent and
 //     tolerant of having already happened, so two sweepers duplicate work rather than corrupt --
 //     archive_gc.go's header has the argument in full, and the reasons the flag is still worth

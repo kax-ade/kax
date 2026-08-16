@@ -9,7 +9,7 @@
 // method set.
 //
 // Writer/Session (writer.go) is the write half: a separate type over `db.DB.Writer`, where the
-// only way to reach a row is inside a callback writergen.AssertWriter has already vetted **on
+// only way to reach a row is inside a callback Writer.Do has opened a transaction for **on
 // that same transaction**. See internal/recovery/writer.go's preamble for the full argument
 // about why the assertion has to be inside the transaction; it is not repeated here.
 //
@@ -147,9 +147,9 @@ type queryer interface {
 
 // Repository reads the org tables through the read-only pool.
 //
-// No write method, no method that returns the pool: the capability boundary behind it is the
-// SELECT-only role in deploy/sql/cadre-api-reader-role.sql, and a write method here would either
-// fail at runtime or force that role to be relaxed for the read routes as collateral.
+// No write method, no method that returns the pool. The pool's own sessions run
+// `default_transaction_read_only=on`, and a write method here would either fail at runtime or
+// force that setting to be relaxed for the read routes as collateral.
 type Repository struct {
 	reader queryer
 }

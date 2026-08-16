@@ -47,7 +47,7 @@ func latticeWorld(t *testing.T, f *fixture) {
 }
 
 func TestEffectiveRoleResolvesMostSpecificFirst(t *testing.T) {
-	f := afterTheCutover(t, "org_lattice")
+	f := newFixture(t, "org_lattice")
 	latticeWorld(t, f)
 
 	cases := []struct {
@@ -82,7 +82,7 @@ func TestEffectiveRoleResolvesMostSpecificFirst(t *testing.T) {
 // as a floor. A port that resolved the workspace first, or that took the maximum of the layers,
 // would hand this admin `canWrite` on a machine somebody deliberately restricted them on.
 func TestAnObserverShareDowngradesAWorkspaceAdmin(t *testing.T) {
-	f := afterTheCutover(t, "org_lattice_downgrade")
+	f := newFixture(t, "org_lattice_downgrade")
 	latticeWorld(t, f)
 	dbtest.SeedShare(t, f.dsn, "m1", "u_admin", "observer")
 
@@ -97,7 +97,7 @@ func TestAnObserverShareDowngradesAWorkspaceAdmin(t *testing.T) {
 // resolver must reproduce it -- a resolver that special-cased the owner would disagree with the
 // TypeScript one for every row already in the table.
 func TestAShareShadowsTheMachineOwner(t *testing.T) {
-	f := afterTheCutover(t, "org_lattice_owner_share")
+	f := newFixture(t, "org_lattice_owner_share")
 	latticeWorld(t, f)
 	dbtest.SeedShare(t, f.dsn, "m1", "u_owner", "observer")
 
@@ -110,7 +110,7 @@ func TestAShareShadowsTheMachineOwner(t *testing.T) {
 // `shareToWorkspaceRole` maps everything that is not `collaborator` to `viewer`. A port using a
 // three-way switch with a default of "no grant" would deny where the relay admits.
 func TestAnUnrecognisedShareRoleReadsAsViewer(t *testing.T) {
-	f := afterTheCutover(t, "org_lattice_share_vocab")
+	f := newFixture(t, "org_lattice_share_vocab")
 	latticeWorld(t, f)
 	dbtest.SeedShare(t, f.dsn, "m1", "u_stranger", "Collaborator")
 
@@ -123,7 +123,7 @@ func TestAnUnrecognisedShareRoleReadsAsViewer(t *testing.T) {
 // asking "what is this user's role on this machine as part of that workspace" gets that question
 // answered rather than a different one.
 func TestAnExplicitWorkspaceWinsOverTheMachines(t *testing.T) {
-	f := afterTheCutover(t, "org_lattice_scope_widening")
+	f := newFixture(t, "org_lattice_scope_widening")
 	latticeWorld(t, f)
 	dbtest.SeedWorkspace(t, f.dsn, "w2", "Workspace Two")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w2", "u_stranger", "admin")
@@ -162,7 +162,7 @@ func TestCapabilityPredicates(t *testing.T) {
 // TestFindShareReportsNotFoundForAnAbsentRow keeps the sentinel distinct from a row whose role is
 // the empty string, which the free-text column permits.
 func TestFindShareReportsNotFoundForAnAbsentRow(t *testing.T) {
-	f := afterTheCutover(t, "org_lattice_findshare")
+	f := newFixture(t, "org_lattice_findshare")
 	latticeWorld(t, f)
 
 	if _, err := f.repo.FindShare(f.ctx, "m1", "u_stranger"); !errors.Is(err, ErrNotFound) {
@@ -180,7 +180,7 @@ func TestFindShareReportsNotFoundForAnAbsentRow(t *testing.T) {
 // §C-6 of the authorization matrix described the unscoped `listUsers`; the relay has since narrowed
 // it, and porting the *old* behaviour would republish the whole directory.
 func TestListUsersVisibleToIsScopedToSharedWorkspaces(t *testing.T) {
-	f := afterTheCutover(t, "org_users_visible")
+	f := newFixture(t, "org_users_visible")
 	latticeWorld(t, f)
 
 	visible, err := f.repo.ListUsersVisibleTo(f.ctx, "u_admin")
@@ -217,7 +217,7 @@ func TestListUsersVisibleToIsScopedToSharedWorkspaces(t *testing.T) {
 // the fan-out entirely for a user with no `publicKey`. A port that reported an empty key for a user
 // who has one would silently stop telling daemons about them.
 func TestFindUserByIDCarriesTheFirstLiveDevicesKey(t *testing.T) {
-	f := afterTheCutover(t, "org_finduser")
+	f := newFixture(t, "org_finduser")
 	latticeWorld(t, f)
 	dbtest.SeedDevice(t, f.dsn, "d_revoked", "u_admin", "pk-revoked", "cli", "old", true)
 	dbtest.SeedDevice(t, f.dsn, "d_live", "u_admin", "pk-live", "cli", "laptop", false)

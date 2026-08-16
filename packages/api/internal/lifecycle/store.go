@@ -42,13 +42,13 @@ type Querier interface {
 //
 // The schema name is interpolated into every statement because an identifier cannot be a bind
 // parameter, which is the entire injection defence -- the same arrangement, and the same
-// reasoning, as internal/writergen.Store.
+// reasoning, as the deleted writer-generation store had.
 type Store struct {
 	schema string
 }
 
 // NewStore builds a Store for a schema, validating it here rather than trusting the caller.
-// See internal/writergen.NewStore for why the previous empty-string check was not enough.
+// See internal/schema for why the previous empty-string check was not enough.
 func NewStore(schemaName string) *Store {
 	schema.MustBeUsable("lifecycle.NewStore", schemaName)
 	return &Store{schema: schemaName}
@@ -78,7 +78,7 @@ type Appended struct {
 // # Why it takes a *sql.Tx and not a *sql.DB
 //
 // This signature is the atomicity property, expressed in the type -- the same argument
-// internal/writergen.AssertWriter makes. Accepting a `*sql.DB` would let a caller change state
+// this makes. Accepting a `*sql.DB` would let a caller change state
 // in one transaction and record the event in another, which is the failure the transactional
 // outbox pattern exists to prevent in both directions: a state change with no event means a
 // consumer never learns about a revocation, and an event with no state change means a consumer
