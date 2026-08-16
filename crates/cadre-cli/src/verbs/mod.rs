@@ -18,6 +18,7 @@
 pub mod ps;
 pub mod ps_verb;
 pub mod attach_verb;
+pub mod pair;
 pub mod relay_rest;
 pub mod run_verb;
 pub mod run_wrapper;

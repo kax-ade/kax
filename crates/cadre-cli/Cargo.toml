@@ -50,6 +50,17 @@ cadre-forwarder = { path = "../cadre-forwarder" }
 cadre-daemon-support = { path = "../cadre-daemon-support" }
 cadre-protocol = { path = "../cadre-protocol" }
 cadre-transport = { path = "../cadre-transport" }
+# `cadre login` and `cadre login --key` each mint a fresh ed25519 identity before they talk to the
+# relay — `generateSigningKeyPair()` in `pair.ts`. Already a transitive dependency through
+# `cadre-forwarder`; this is the manifest edge, not a new build.
+cadre-crypto = { path = "../cadre-crypto" }
+
+# One hash, in one function: `bindingIdFor` is
+# `sha256(`${relayUrl}|${machineId}`).hex.slice(0, 12)` and that value is the **file name** a
+# binding is stored under. Both CLIs read the same `~/.cadre/bindings/` directory until PR 7, so
+# the digest is not an implementation detail — a different one would hide every binding the other
+# CLI wrote.
+sha2 = { workspace = true }
 
 # `pty.input` is base64 on the wire and `pty.output`/`pty.snapshot` arrive that way. Node's
 # `Buffer.from(x, "base64")` is *forgiving* and the receive-side schema carries no base64 regex, so
