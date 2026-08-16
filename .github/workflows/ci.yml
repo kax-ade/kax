@@ -24,14 +24,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # Postgres exists for exactly one check: that `cadre-api`'s goose baseline
-    # (`migrations/00003_public_baseline.sql`) still builds the schema the relay's 23 Prisma
-    # migrations produced. Everything else in this job runs without a database, and
-    # deliberately so.
+    # (`migrations/00003_public_baseline.sql`) still builds the schema the deleted relay's 22
+    # Prisma migrations produced, as frozen in `migrations/testdata/prisma-reference.sql`.
+    # Everything else in this job runs without a database, and deliberately so.
     #
     # Without it that comparison can only run on a developer's machine, which means the
     # answer to "has the baseline drifted?" is whatever the last person to look happened to
     # see. A `NOT NULL` that became nullable passes every Go test and raises 23502/42703 in
-    # production — the failure mode is invisible precisely until the cutover.
+    # production — a failure mode that stays invisible right up to the moment it is not.
     services:
       postgres:
         image: postgres:17-alpine
@@ -135,7 +135,9 @@ jobs:
       # constraints and extensions. The Down half is checked in the same run.
       #
       # It needs no Node, no Prisma and no relay checkout, which is the whole point of
-      # freezing the dump: the drift check outlives the tool that produced the schema.
+      # freezing the dump: the drift check outlives the tool that produced the schema. Prisma
+      # and the relay are both gone as of 2026-08-16 and this step is unaffected, which is the
+      # claim the freeze was making.
       #
       # This replaced a `CADRE_API_REAL_SCHEMA` step that diffed hand-transcribed fixture DDL
       # against a live `prisma migrate deploy`. The fixtures are gone — every database-backed
