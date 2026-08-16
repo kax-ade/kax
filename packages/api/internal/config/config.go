@@ -86,11 +86,6 @@ const (
 	EnvDatabaseURL     = "DATABASE_URL"
 	EnvDatabaseSchema  = "CADRE_API_DB_SCHEMA"
 
-	// EnvIdentityWriterGeneration is the generation of the `identity` table group this process
-	// claims. Optional; absent means `cadre-api` serves no recovery writes at all. See
-	// Config.IdentityWriterGeneration.
-	EnvIdentityWriterGeneration = "CADRE_API_IDENTITY_WRITER_GENERATION"
-
 	// EnvRefreshTokenTTL is the refresh-token lifetime in seconds. Prefixed, unlike the relay's
 	// bare `REFRESH_TOKEN_TTL`, so the two services can hold different values while both are
 	// serving during a cutover.
@@ -222,28 +217,6 @@ type Config struct {
 	// DatabaseSchema is the Postgres schema `cadre-api` owns. Required, never defaulted,
 	// and never `public`: see ReservedSchema.
 	DatabaseSchema string
-	// IdentityWriterGeneration is the generation of the `identity` table group this process
-	// claims to hold (§10.1). Zero means "not configured", and that is the intended value for
-	// every deployment until the cutover: with it unset the recovery *write* routes are not
-	// served at all, exactly as they were before this knob existed.
-	//
-	// # Why this is configuration and not a value read from the database
-	//
-	// The whole mechanism is that a writer presents the generation it *believes* it holds and
-	// the database compares it, inside the writer's own transaction. A process that read the
-	// current generation and then presented it would be presenting a tautology: the comparison
-	// could only ever fail on the holder, and writergen's `ahead` verdict -- "a service was
-	// configured for a cutover that has not been performed" -- would be unreachable.
-	//
-	// So the cutover reads: set this to the generation the bump will produce, deploy, observe
-	// the routes still refusing (`ahead`), then run the bump. The bump is the flip, and nothing
-	// is redeployed to perform it. Rolling back is a second bump, which makes every pod holding
-	// this value `stale` and refuses it at the database rather than waiting for a deploy.
-	//
-	// There is deliberately no default. A default would mean a deployment that never thought
-	// about the cutover could start writing the relay's tables because a constant in this file
-	// happened to line up with the row.
-	IdentityWriterGeneration int64
 	// RefreshTokenTTL is how long a refresh token issued by `POST /auth/login` or rotated by
 	// `POST /auth/refresh` remains usable. Defaults to DefaultRefreshTokenTTL.
 	//
@@ -439,28 +412,6 @@ func Load(env Env) (*Config, error) {
 			EnvDatabaseSchema, ReservedSchema)
 	} else if err := schema.Validate(databaseSchema); err != nil {
 		fail("%s=%q is unusable: it %v", EnvDatabaseSchema, databaseSchema, err)
-	}
-
-	// --- the identity writer generation (§10.1) ---------------------------------------
-	//
-	// Optional, and absent is the correct value until the cutover. Parsed strictly rather
-	// than leniently: a value that is set but unusable must fail the boot, because the
-	// alternative is a deployment that believes it is configured for the cutover, silently
-	// falls back to "not the writer", and is discovered when someone runs the bump and the
-	// routes keep refusing.
-	var identityWriterGeneration int64
-	if raw := read(EnvIdentityWriterGeneration); raw != "" {
-		parsed, err := strconv.ParseInt(raw, 10, 64)
-		switch {
-		case err != nil || parsed <= 0:
-			fail("%s=%q is not a positive integer generation. It is the generation of the "+
-				"`identity` table group this process claims to hold; leave it unset until the "+
-				"cutover, and set it to the generation the bump will produce (the current one "+
-				"plus one, visible in the startup log as identity-writer=holder@generation)",
-				EnvIdentityWriterGeneration, raw)
-		default:
-			identityWriterGeneration = parsed
-		}
 	}
 
 	// --- the refresh-token lifetime ----------------------------------------------------
@@ -681,7 +632,6 @@ func Load(env Env) (*Config, error) {
 		DatabaseURL:     databaseURL,
 		DatabaseSchema:  databaseSchema,
 
-		IdentityWriterGeneration: identityWriterGeneration,
 		RefreshTokenTTL:          refreshTokenTTL,
 		RequireEmailVerification: requireEmailVerification,
 		BootstrapAdminPublicKey:  bootstrapAdminPublicKey,

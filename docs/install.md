@@ -74,18 +74,11 @@ pnpm -r build
 `pnpm -r build` is not optional and is not just for contributors: packages consume each
 other's built `dist`, and the desktop app resolves `@cadre/protocol` from `dist` too.
 
-**If the build stops on `cadre-relay` with `Module '"@prisma/client"' has no exported
-member 'PrismaClient'`,** the Prisma client has not been generated for this checkout:
-
-```sh
-pnpm --filter cadre-relay prisma:generate
-pnpm -r build
-```
-
-That happened on a fresh checkout here and the two commands above fixed it. **You need it
-even if you never intend to run a relay**, because `pnpm -r build` builds every package
-including `cadre-relay`, and one package failing stops the recursive build. (CI on Linux
-does not hit it; the relay's Docker image runs `prisma generate` explicitly.)
+**`pnpm -r build` needs Go 1.26 on PATH.** `packages/api` is the two server binaries and
+its build script is `go build ./...`, so a checkout with no Go toolchain stops there and
+takes the recursive build down with it — including the packages the desktop app needs.
+You need it even if you never intend to run a relay. (A `prisma generate` step used to be
+required here for the same reason; the TypeScript relay it belonged to is gone.)
 
 Optional, to confirm the checkout is sound:
 
@@ -410,20 +403,23 @@ cp .env.example .env      # then fill in real values
 docker compose up -d --build
 ```
 
-The stack terminates TLS: `caddy` is the only service with a published port, and the relay
-lands on `https://<CADRE_RELAY_DOMAIN>` rather than a plaintext `:8787`. That needs a DNS
+The stack terminates TLS: `caddy` is the only service with a published port, and it splits
+the path space across the two Go services — `cadre-api` for `/auth/*` and the org model,
+`cadre-relay` for `/machines/*`, `/relay/v1` and `/archives/*` — so everything lands on
+`https://<CADRE_RELAY_DOMAIN>` rather than a plaintext port. That needs a DNS
 name resolving to the host and inbound `:80` and `:443` — `:80` included, because it
 carries the ACME challenge. Postgres is published on `127.0.0.1:15433`; migrations run at
 boot. **`[unverified]`** — a relay was already running here, so the stack was not brought
 up from scratch for this guide, and no certificate has been issued by a public CA from
 this configuration. `deploy/README.md` is the reference, including generating the admin
-keypair, testing TLS without a domain, TURN setup, and `RELAY_LOG_LEVEL` for request
-logging.
+keypair, testing TLS without a domain, TURN setup, and which service serves which path.
 
-Two settings the install path depends on: **`WEB_BASE_URL`** must be the relay's public
-`https://` URL and name the same host as `CADRE_RELAY_DOMAIN` (the device-login page is
-built from it), and the image must be one that builds `@cadre/relay-web`, or `/device`
-404s.
+Two settings the install path depends on: **`WEB_BASE_URL`** must be the deployment's
+public `https://` URL and name the same host as `CADRE_RELAY_DOMAIN` (the device-login page
+is built from it), and **`CADRE_API_SIGNING_KEY`** must be 32 base64 bytes
+(`openssl rand -base64 32`) — it is the Ed25519 key every token is signed with and there
+is no fallback. The `/device` page itself is the `web` container; it is in the compose file
+by default, and a stack brought up without it answers 404 there while everything else works.
 
 Adding a person is self-serve: they register at the relay's `/register` page (or
 `POST /auth/register`) and sign in with 6a.

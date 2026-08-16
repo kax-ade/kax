@@ -96,7 +96,7 @@
 //
 // # Shape
 //
-// Following internal/writergen: the decisions are pure, total functions in this file with no
+// The decisions are pure, total functions in this file with no
 // database, no clock and no I/O, so they are exhaustively table-testable; store.go and
 // tombstone.go hold only the transactions. When the Go relay arrives (spec 6) the consumer
 // half can share these types rather than restating the vocabulary and drifting from it.
@@ -541,7 +541,7 @@ type Confirmation struct {
 
 // ReapVerdict is the four-valued outcome of asking whether a hard delete may proceed.
 //
-// Four values rather than a boolean, for the reason internal/writergen gives: "refused"
+// Four values rather than a boolean: "refused"
 // collapses operationally distinct situations, and an operator looking at a stuck deletion
 // needs to know whether the resource was never tombstoned, was already reaped, or is waiting
 // on a named consumer.
@@ -713,7 +713,7 @@ func sortStrings(values []string) {
 // ReapRefusal is the error a refused hard delete fails with.
 //
 // Carries the verdict and the missing confirmers so a stuck deletion is diagnosable from one
-// log line, exactly as writergen.Refusal does for a refused write.
+// log line.
 type ReapRefusal struct {
 	Subject Subject
 	Verdict ReapVerdict

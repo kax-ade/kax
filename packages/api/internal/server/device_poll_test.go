@@ -1,7 +1,6 @@
 package server
 
 import (
-	"database/sql"
 	"encoding/json"
 	"net/http"
 	"testing"
@@ -119,131 +118,6 @@ func (h *accountHarness) count(t *testing.T, query string) int {
 	return count
 }
 
-// --- the headline -------------------------------------------------------------------------------
-
-// The acceptance test for this slice: a CLI login that cannot complete before the bump and does
-// after it, with nothing written in between.
-//
-// This is the whole of why the route had to move. `/auth/device/approve` is not fenced, so
-// before the bump the flow gets all the way to a row saying "approved" and then stops: the
-// redemption writes a `Device` and a `RefreshToken`, the relay is no longer the holder, and
-// `cadre-api` did not serve the route. The user sees a browser that says "approved" and a
-// terminal that never returns.
-func TestTheCutoverTurnsARefusedPollIntoADeviceLogin(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_cutover", harnessOptions{generation: 2})
-	userID := dbtest.SeedUser(t, h.dsn, "user-poll-1", "Poller", "poll@example.com")
-	fixture := seedApprovedRequest(t, h, userID)
-
-	// 1. Refused. The generation row says 1, held by `cadre-relay`; this process claims 2.
-	refused := h.post(t, "/auth/device/poll", "", map[string]string{"deviceCode": fixture.deviceCode})
-	if refused.Code != http.StatusNotImplemented {
-		t.Fatalf("before the cutover the poll answered %d, want 501: %s",
-			refused.Code, refused.Body.String())
-	}
-
-	// 2. And it wrote nothing -- including the consumption, which is the one that would have
-	// destroyed the request. A refusal that consumed the row would leave the user's approved
-	// login permanently unredeemable, and the relay could not serve it either.
-	if got := h.requestStatus(t, fixture.requestID); got != "approved" {
-		t.Errorf("a refused poll left the request %q, want it still %q: the refusal must happen "+
-			"before anything is read or written, or a pre-flip poll destroys the grant", got, "approved")
-	}
-	if devices := h.countDevices(t); devices != 0 {
-		t.Errorf("a refused poll created %d devices, want 0", devices)
-	}
-	if tokens := h.countRefreshTokens(t); tokens != 0 {
-		t.Errorf("a refused poll created %d refresh tokens, want 0", tokens)
-	}
-
-	// 3. The operator bumps. Nothing about the running server is rebuilt.
-	h.cutover(t)
-
-	// 4. Served.
-	body := h.poll(t, fixture.deviceCode)
-	if body.Status != "ok" {
-		t.Fatalf("after the cutover the poll answered status %q, want \"ok\"", body.Status)
-	}
-	if body.UserID != userID {
-		t.Errorf("poll returned userId %q, want %q", body.UserID, userID)
-	}
-	if body.RefreshToken == "" {
-		t.Error("poll returned no refresh token, so the CLI cannot rotate")
-	}
-	if body.DeviceID == "" {
-		t.Error("poll returned no deviceId although the request carried a device public key")
-	}
-
-	// The token is one the Go relay admits -- the far side of the seam.
-	principal, err := h.relayVerifier(t).Verify(h.ctx, body.Token)
-	if err != nil {
-		t.Fatalf("the Go relay rejects the token this route minted: %v", err)
-	}
-	if principal.ID != userID {
-		t.Errorf("the relay reads the token as %q, want %q", principal.ID, userID)
-	}
-
-	// The row shape, not just the response: a device bound to the approver, and a refresh token
-	// bound to that device.
-	var deviceUser, deviceKind, devicePublicKey string
-	if err := h.database.Reader.QueryRowContext(h.ctx,
-		`SELECT "userId", "kind", "publicKey" FROM public."Device" WHERE "id" = $1`,
-		body.DeviceID).Scan(&deviceUser, &deviceKind, &devicePublicKey); err != nil {
-		t.Fatalf("reading the created device: %v", err)
-	}
-	if deviceUser != userID || devicePublicKey != fixture.publicKey || deviceKind != "cli" {
-		t.Errorf("created device is (user %q, key %q, kind %q), want (%q, %q, %q): the kind comes "+
-			"from the request row, not from the poll",
-			deviceUser, devicePublicKey, deviceKind, userID, fixture.publicKey, "cli")
-	}
-
-	var tokenUser string
-	var tokenDevice sql.NullString
-	if err := h.database.Reader.QueryRowContext(h.ctx,
-		`SELECT "userId", "deviceId" FROM public."RefreshToken" WHERE "tokenHash" = $1`,
-		hashBearerToken(body.RefreshToken)).Scan(&tokenUser, &tokenDevice); err != nil {
-		t.Fatalf("reading the created refresh token: %v", err)
-	}
-	if tokenUser != userID {
-		t.Errorf("the refresh token belongs to %q, want %q", tokenUser, userID)
-	}
-	if !tokenDevice.Valid || tokenDevice.String != body.DeviceID {
-		t.Errorf("the refresh token is bound to device %v, want %q -- a device login whose token "+
-			"is unbound cannot be revoked by revoking the device", tokenDevice, body.DeviceID)
-	}
-
-	// And the grant is spent.
-	if got := h.requestStatus(t, fixture.requestID); got != "consumed" {
-		t.Errorf("after a successful poll the request is %q, want %q", got, "consumed")
-	}
-}
-
-// The mutation on the gate. Remove the generation assertion from the poll's write and this goes
-// red: an unconfigured deployment and a configured-but-not-yet-flipped one must be
-// indistinguishable, byte for byte, or a caller can tell which stage of a cutover a deployment
-// is in by polling with a device code it invented.
-func TestARefusedPollIsByteIdenticalToAnUnservedRoute(t *testing.T) {
-	ahead := newAccountHarness(t, "device_poll_ahead", harnessOptions{generation: 2})
-	unserved := newAccountHarness(t, "device_poll_unserved", harnessOptions{})
-
-	userID := dbtest.SeedUser(t, ahead.dsn, "user-poll-2", "Poller", "poll2@example.com")
-	fixture := seedApprovedRequest(t, ahead, userID)
-
-	before := ahead.post(t, "/auth/device/poll", "", map[string]string{"deviceCode": fixture.deviceCode})
-	// The same *valid* device code has no meaning on the unserved deployment; that is the point.
-	// Both answers must be the identical 501 regardless of what the body would have matched.
-	none := unserved.post(t, "/auth/device/poll", "", map[string]string{"deviceCode": fixture.deviceCode})
-
-	if before.Code != http.StatusNotImplemented || none.Code != http.StatusNotImplemented {
-		t.Fatalf("statuses were %d (configured, pre-flip) and %d (unconfigured), want 501 and 501",
-			before.Code, none.Code)
-	}
-	if before.Body.String() != none.Body.String() {
-		t.Errorf("a pre-flip refusal and an unserved route answer different bodies:\n  %s\n  %s\n"+
-			"They must be identical, or the response is a probe for where a deployment is in its cutover.",
-			before.Body.String(), none.Body.String())
-	}
-}
-
 // --- the relay's state machine ------------------------------------------------------------------
 
 // Each case is one branch of `app.ts:520`, and every one of them is **200 with a status string**
@@ -305,8 +179,7 @@ func TestPollReproducesTheRelaysStateMachine(t *testing.T) {
 		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
-			h := newAccountHarness(t, "device_poll_"+testCase.name, harnessOptions{generation: 2})
-			h.cutover(t)
+			h := newAccountHarness(t, "device_poll_"+testCase.name, harnessOptions{})
 			if testCase.spec.userID != "" {
 				dbtest.SeedUser(t, h.dsn, testCase.spec.userID, "Somebody", testCase.spec.userID+"@example.com")
 			}
@@ -335,8 +208,7 @@ func TestPollReproducesTheRelaysStateMachine(t *testing.T) {
 // keeping rather than tidying: a distinct answer for "no such code" turns this unauthenticated
 // route into an oracle for whether a device code is live.
 func TestPollTreatsAnUnknownDeviceCodeAsExpired(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_unknown", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "device_poll_unknown", harnessOptions{})
 
 	body := h.poll(t, "a-device-code-nobody-ever-issued")
 	if body.Status != "expired" {
@@ -347,8 +219,7 @@ func TestPollTreatsAnUnknownDeviceCodeAsExpired(t *testing.T) {
 
 // Single use, end to end: the redemption that succeeded and the one that follows it.
 func TestPollRedeemsAGrantExactlyOnce(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_single_use", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "device_poll_single_use", harnessOptions{})
 	userID := dbtest.SeedUser(t, h.dsn, "user-poll-3", "Poller", "poll3@example.com")
 	fixture := seedApprovedRequest(t, h, userID)
 
@@ -380,8 +251,7 @@ func TestPollRedeemsAGrantExactlyOnce(t *testing.T) {
 // the relay's spread (`...(deviceId !== undefined ? {deviceId} : {})`) omits it and a client
 // reading `"deviceId" in body` would see a device that does not exist.
 func TestPollWithoutADeviceKeyIssuesATokenBoundToNoDevice(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_keyless", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "device_poll_keyless", harnessOptions{})
 	userID := dbtest.SeedUser(t, h.dsn, "user-poll-4", "Poller", "poll4@example.com")
 	fixture := seedRequest(t, h, requestSpec{
 		status: "approved", userID: userID, expiresAt: time.Now().Add(10 * time.Minute),
@@ -417,8 +287,7 @@ func TestPollWithoutADeviceKeyIssuesATokenBoundToNoDevice(t *testing.T) {
 // === consumed.userId`, so this branch is "my own live device": a CLI that was enrolled, logged
 // out, and is logging in again with the same key.
 func TestPollReusesTheApproversExistingDevice(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_reuse", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "device_poll_reuse", harnessOptions{})
 	userID := dbtest.SeedUser(t, h.dsn, "user-poll-5", "Poller", "poll5@example.com")
 	dbtest.SeedDevice(t, h.dsn, "existing-device", userID, "cli-device-key", "cli", "laptop", false)
 	fixture := seedApprovedRequest(t, h, userID)
@@ -447,8 +316,7 @@ func TestPollReusesTheApproversExistingDevice(t *testing.T) {
 // returned an error; here the whole poll is one transaction and the 500 rolls the consumption
 // back.
 func TestPollRefusesADeviceKeyHeldBySomebodyElse(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_stolen_key", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "device_poll_stolen_key", harnessOptions{})
 	owner := dbtest.SeedUser(t, h.dsn, "user-poll-6a", "Owner", "poll6a@example.com")
 	approver := dbtest.SeedUser(t, h.dsn, "user-poll-6b", "Approver", "poll6b@example.com")
 	dbtest.SeedDevice(t, h.dsn, "owners-device", owner, "cli-device-key", "cli", "laptop", false)
@@ -474,8 +342,7 @@ func TestPollRefusesADeviceKeyHeldBySomebodyElse(t *testing.T) {
 
 // `DeviceAuthPollRequest` is `z.object({ deviceCode: z.string().min(1) })`.
 func TestPollRejectsAMalformedBody(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_bad_body", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "device_poll_bad_body", harnessOptions{})
 
 	for name, body := range map[string]any{
 		"no device code":    map[string]string{},
@@ -495,8 +362,7 @@ func TestPollRejectsAMalformedBody(t *testing.T) {
 // The route is unauthenticated, and must stay so: the caller is a CLI that has no token yet --
 // getting one is the point of the flow.
 func TestPollNeedsNoBearerToken(t *testing.T) {
-	h := newAccountHarness(t, "device_poll_anonymous", harnessOptions{generation: 2})
-	h.cutover(t)
+	h := newAccountHarness(t, "device_poll_anonymous", harnessOptions{})
 	userID := dbtest.SeedUser(t, h.dsn, "user-poll-7", "Poller", "poll7@example.com")
 	fixture := seedApprovedRequest(t, h, userID)
 

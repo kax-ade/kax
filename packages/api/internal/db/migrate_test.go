@@ -46,8 +46,12 @@ func TestMigrateBringsAnEmptyDatabaseToHead(t *testing.T) {
 	}
 
 	// The expected objects exist, in the owned schema.
+	//
+	// One name, where there used to be two: `writer_generation` was here until migration 00004
+	// dropped it with the TypeScript relay it fenced. What remains is goose's own bookkeeping,
+	// and its schema is the property worth asserting -- a version table in `public` is the
+	// original schema-separation mistake.
 	for _, expected := range []struct{ table, why string }{
-		{"writer_generation", "the §10.1 writer-generation table"},
 		{GooseTableName, "goose's own version table, which must not be in public"},
 	} {
 		var exists bool
@@ -62,18 +66,19 @@ func TestMigrateBringsAnEmptyDatabaseToHead(t *testing.T) {
 		}
 	}
 
-	// The seeded row: the relay holds the identity group at generation 1, which is what
-	// "cadre-api deploys read-only" means in the database (§10.1).
-	var generation int64
-	var holder string
+	// And the table 00001 created is gone, because 00004 drops it. Asserted rather than assumed:
+	// a `DROP TABLE IF EXISTS` is silent about a name it did not find, so a rename in 00001 would
+	// leave the old table standing and this migration reporting success.
+	var fenceRemains bool
 	if err := database.Writer.QueryRowContext(ctx,
-		`SELECT generation, holder FROM writer_generation WHERE table_group = 'identity'`,
-	).Scan(&generation, &holder); err != nil {
-		t.Fatalf("reading the seeded identity generation: %v", err)
+		`SELECT EXISTS (SELECT 1 FROM information_schema.tables
+		                WHERE table_schema = $1 AND table_name = 'writer_generation')`,
+		database.Schema()).Scan(&fenceRemains); err != nil {
+		t.Fatalf("looking for writer_generation: %v", err)
 	}
-	if generation != 1 || holder != "cadre-relay" {
-		t.Errorf("identity group is generation %d held by %q, want 1 held by \"cadre-relay\": "+
-			"cadre-api must ship holding no writer generation", generation, holder)
+	if fenceRemains {
+		t.Error("api.writer_generation survived migration 00004; the fence is meant to be gone " +
+			"now that one service writes these tables")
 	}
 }
 
@@ -301,15 +306,6 @@ func TestMigrateIsIdempotent(t *testing.T) {
 		t.Errorf("version moved from %d to %d on a second Migrate with no new migrations", first, second)
 	}
 
-	// And the seed did not double-insert, which an `INSERT` in a re-run migration would do.
-	var rows int
-	if err := database.Writer.QueryRowContext(ctx,
-		`SELECT count(*) FROM writer_generation WHERE table_group = 'identity'`).Scan(&rows); err != nil {
-		t.Fatalf("counting identity rows: %v", err)
-	}
-	if rows != 1 {
-		t.Errorf("%d identity rows after migrating twice, want 1", rows)
-	}
 }
 
 // The writer pool's search_path excludes `public` (see open). That is what makes an

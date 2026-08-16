@@ -227,8 +227,6 @@ func (h *orgWriteHandlers) write(w http.ResponseWriter, r *http.Request,
 	switch {
 	case err == nil:
 		onSuccess()
-	case errors.Is(err, org.ErrNotWriter):
-		notServedHere(w, r)
 	case errors.Is(err, errOrgConceal):
 		conceal(w)
 	case errors.Is(err, errOrgBadRequest):

@@ -2,9 +2,11 @@ package relay
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
@@ -507,5 +509,255 @@ func TestTheArchiveStoreUpdatesStatusAndGuardsConfirmations(t *testing.T) {
 		ArchiveID: archive.ID, Index: 9, Nonce: "n", Size: 5,
 	}); !errors.Is(err, ErrNotFound) {
 		t.Errorf("confirming a slot that does not exist answered %v", err)
+	}
+}
+
+// ---- the GC sweeps' reads and deletes (archive_gc.go) ----
+
+// backdate runs one statement on its own connection, so a row can be aged without waiting.
+//
+// Its own connection rather than the store's pools, for internal/dbtest's reason: the reader is
+// read-only by construction and the writer's `search_path` excludes `public`, and both of those
+// are properties under test elsewhere. Local rather than in dbtest because it is one statement
+// shape used by this file alone.
+func backdate(t *testing.T, dsn, statement string, args ...any) {
+	t.Helper()
+	conn, err := sql.Open("pgx", dsn)
+	if err != nil {
+		t.Fatalf("cannot open a fixture connection: %v", err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.ExecContext(context.Background(), statement, args...); err != nil {
+		t.Fatalf("cannot backdate: %v", err)
+	}
+}
+
+func registerChunk(t *testing.T, store *PostgresArchiveStore, ctx context.Context, archiveID string, index int, objectKey string) {
+	t.Helper()
+	if _, err := store.RegisterArchiveChunk(ctx, RegisterChunkInput{
+		ArchiveID: archiveID, Index: index, KeyID: 0, ObjectKey: objectKey,
+	}); err != nil {
+		t.Fatalf("RegisterArchiveChunk %d: %v", index, err)
+	}
+}
+
+// The unconfirmed sweep's read: unconfirmed and old, and neither half alone.
+func TestTheUnconfirmedChunkScanReadsOnlyAbandonedSlots(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "archive_gc_scan")
+	archive := seedArchive(t, store, ctx)
+
+	registerChunk(t, store, ctx, archive.ID, 0, "old/0")
+	registerChunk(t, store, ctx, archive.ID, 1, "young/1")
+	registerChunk(t, store, ctx, archive.ID, 2, "confirmed/2")
+	if _, err := store.ConfirmArchiveChunk(ctx, ConfirmChunkInput{
+		ArchiveID: archive.ID, Index: 2, Nonce: "n", Size: 10,
+	}); err != nil {
+		t.Fatalf("ConfirmArchiveChunk: %v", err)
+	}
+	// Slots 0 and 2 are two days old; slot 1 was written now.
+	backdate(t, dsn, `UPDATE public."ArchiveChunk" SET "createdAt" = now() - interval '2 days'
+	                   WHERE "archiveId" = $1 AND "index" IN (0, 2)`, archive.ID)
+
+	stale, err := store.ListUnconfirmedChunksOlderThan(ctx, time.Now().Add(-24*time.Hour), 100)
+	if err != nil {
+		t.Fatalf("ListUnconfirmedChunksOlderThan: %v", err)
+	}
+	if len(stale) != 1 || stale[0].Index != 0 {
+		t.Fatalf("stale = %+v, want only the old unconfirmed slot", stale)
+	}
+
+	// The LIMIT is real: `listUnconfirmedChunksOlderThan` in the TypeScript store has none, so a
+	// relay returning after a long outage reads every abandoned slot in the deployment at once.
+	backdate(t, dsn, `UPDATE public."ArchiveChunk" SET "createdAt" = now() - interval '2 days'
+	                   WHERE "archiveId" = $1`, archive.ID)
+	capped, err := store.ListUnconfirmedChunksOlderThan(ctx, time.Now().Add(-24*time.Hour), 1)
+	if err != nil {
+		t.Fatalf("ListUnconfirmedChunksOlderThan (limited): %v", err)
+	}
+	if len(capped) != 1 {
+		t.Errorf("a limit of 1 returned %d rows", len(capped))
+	}
+}
+
+// The chunk delete is a compare-and-delete, and both halves of the predicate earn their place.
+//
+// The sweep deletes the object before the row, so between the listing and the delete a writer can
+// confirm the slot or re-stamp it with a new object key. A delete by `(archiveId, index)` alone --
+// which is what `deleteArchiveChunk` does -- would then remove a live chunk's row: the archive's
+// `chunkCount` still counts it and the daemon's next `confirm` 404s on a slot it holds.
+func TestDeletingAnAbandonedChunkRefusesASlotThatChangedUnderIt(t *testing.T) {
+	store, _, ctx := newArchiveStore(t, "archive_gc_chunk_guard")
+	archive := seedArchive(t, store, ctx)
+	registerChunk(t, store, ctx, archive.ID, 0, "k/0")
+	registerChunk(t, store, ctx, archive.ID, 1, "k/1")
+
+	// Confirmed between the listing and the delete.
+	if _, err := store.ConfirmArchiveChunk(ctx, ConfirmChunkInput{
+		ArchiveID: archive.ID, Index: 0, Nonce: "n", Size: 10,
+	}); err != nil {
+		t.Fatalf("ConfirmArchiveChunk: %v", err)
+	}
+	removed, err := store.DeleteUnconfirmedArchiveChunk(ctx, archive.ID, 0, "k/0")
+	if err != nil {
+		t.Fatalf("DeleteUnconfirmedArchiveChunk: %v", err)
+	}
+	if removed {
+		t.Error("a confirmed chunk was deleted by the sweep; its ciphertext is live")
+	}
+
+	// Re-stamped with a different object key between the listing and the delete.
+	registerChunk(t, store, ctx, archive.ID, 1, "k/1-restamped")
+	removed, err = store.DeleteUnconfirmedArchiveChunk(ctx, archive.ID, 1, "k/1")
+	if err != nil {
+		t.Fatalf("DeleteUnconfirmedArchiveChunk: %v", err)
+	}
+	if removed {
+		t.Error("a re-stamped chunk slot was deleted against its old object key")
+	}
+
+	// And the ordinary case still deletes.
+	removed, err = store.DeleteUnconfirmedArchiveChunk(ctx, archive.ID, 1, "k/1-restamped")
+	if err != nil {
+		t.Fatalf("DeleteUnconfirmedArchiveChunk: %v", err)
+	}
+	if !removed {
+		t.Error("an abandoned slot naming its own object key was not deleted")
+	}
+	// A second delete of the same slot is `false`, not an error: on a deployment running two
+	// sweepers that is the ordinary outcome for whichever loses.
+	if removed, err := store.DeleteUnconfirmedArchiveChunk(ctx, archive.ID, 1, "k/1-restamped"); err != nil || removed {
+		t.Errorf("re-deleting a gone slot = %v, %v; want false, nil", removed, err)
+	}
+}
+
+// The archive delete refuses an archive that was written to after the cutoff was computed, and
+// cascades to chunks and key wraps when it fires.
+func TestDeletingAnExpiredArchiveRefusesOneThatWasJustWrittenTo(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "archive_gc_archive_guard")
+	archive := seedArchive(t, store, ctx)
+	registerChunk(t, store, ctx, archive.ID, 0, "k/0")
+	if err := store.UpsertArchiveKeyWrap(ctx, UpsertKeyWrapInput{
+		ArchiveID: archive.ID, KeyID: 0, Recipient: WrapOwner,
+		Boxed: "b", Nonce: "n", SenderPublicKey: "s",
+	}); err != nil {
+		t.Fatalf("UpsertArchiveKeyWrap: %v", err)
+	}
+
+	// The archive was updated a moment ago, and the cutoff is 30 days back.
+	cutoff := time.Now().Add(-30 * 24 * time.Hour)
+	removed, err := store.DeleteExpiredSessionArchive(ctx, archive.ID, cutoff)
+	if err != nil {
+		t.Fatalf("DeleteExpiredSessionArchive: %v", err)
+	}
+	if removed {
+		t.Fatal("an archive updated a moment ago was deleted against a 30-day cutoff")
+	}
+
+	// Aged past the cutoff, it goes -- and takes its chunks and wraps with it.
+	backdate(t, dsn, `UPDATE public."SessionArchive" SET "updatedAt" = now() - interval '90 days'
+	                   WHERE "id" = $1`, archive.ID)
+	removed, err = store.DeleteExpiredSessionArchive(ctx, archive.ID, cutoff)
+	if err != nil {
+		t.Fatalf("DeleteExpiredSessionArchive: %v", err)
+	}
+	if !removed {
+		t.Fatal("an archive well past its cutoff was not deleted")
+	}
+	chunks, err := store.ListArchiveChunks(ctx, archive.ID)
+	if err != nil {
+		t.Fatalf("ListArchiveChunks: %v", err)
+	}
+	if len(chunks) != 0 {
+		t.Errorf("chunks = %+v after the archive was deleted; the cascade did not fire", chunks)
+	}
+	if _, err := store.FindArchiveKeyWrap(ctx, archive.ID, WrapOwner, 0); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the key wrap survived the archive: %v", err)
+	}
+	// Deleting it again is `false`, not an error.
+	if removed, err := store.DeleteExpiredSessionArchive(ctx, archive.ID, cutoff); err != nil || removed {
+		t.Errorf("re-deleting a gone archive = %v, %v; want false, nil", removed, err)
+	}
+}
+
+// The retention sweep's per-workspace listing.
+func TestArchivesAreListedByWorkspace(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "archive_gc_by_workspace")
+	mine := seedArchive(t, store, ctx)
+
+	dbtest.SeedWorkspace(t, dsn, "ws-2", "Other")
+	dbtest.SeedMachine(t, dsn, "m-2", "pk-m-2", "other-box", "u-owner", "ws-2")
+	dbtest.SeedSession(t, dsn, "s-2", "m-2", "")
+	if _, err := store.CreateSessionArchive(ctx, CreateArchiveInput{
+		SessionID: "s-2", WorkspaceID: "ws-2", OwnerUserID: "u-owner",
+		MachineID: pointer("m-2"), Vendor: VendorClaude,
+	}); err != nil {
+		t.Fatalf("CreateSessionArchive: %v", err)
+	}
+
+	rows, err := store.ListSessionArchivesByWorkspace(ctx, "ws-1")
+	if err != nil {
+		t.Fatalf("ListSessionArchivesByWorkspace: %v", err)
+	}
+	if len(rows) != 1 || rows[0].ID != mine.ID {
+		t.Fatalf("rows = %+v, want only ws-1's archive", rows)
+	}
+	if rows[0].UpdatedAt == 0 || rows[0].WorkspaceID != "ws-1" {
+		t.Errorf("row = %+v, want a fully scanned archive: the sweep filters on UpdatedAt", rows[0])
+	}
+	if empty, err := store.ListSessionArchivesByWorkspace(ctx, "ws-nothing"); err != nil || len(empty) != 0 {
+		t.Errorf("a workspace with no archives answered %+v, %v", empty, err)
+	}
+}
+
+// Re-claiming an abandoned chunk slot restarts its age, so the sweep cannot delete it.
+//
+// This is the composition defect the archive GC introduced rather than inherited. `createdAt` was
+// write-once and nothing read it, so a re-claim leaving it stale was invisible. ArchiveGC's
+// unconfirmed sweep selects on `"confirmed" = false AND "createdAt" < cutoff`, and the moment that
+// exists, a slot first claimed before the TTL becomes eligible again the instant it is re-claimed
+// -- however recently. The writer uploading right now loses its row.
+func TestReclaimingAnAbandonedChunkSlotRestartsItsAge(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "chunk_reclaim_age")
+	archive := seedArchive(t, store, ctx)
+
+	first, err := store.RegisterArchiveChunk(ctx, RegisterChunkInput{
+		ArchiveID: archive.ID, Index: 0, KeyID: 0, ObjectKey: "ws/ws-1/sess/s-1/0.bin",
+	})
+	if err != nil {
+		t.Fatalf("first claim: %v", err)
+	}
+
+	// Age the slot past any plausible TTL, exactly as an abandoned upload would.
+	backdate(t, dsn, `UPDATE public."ArchiveChunk" SET "createdAt" = now() - interval '48 hours'
+		                WHERE "archiveId" = $1 AND "index" = 0`, archive.ID)
+
+	// It is sweep-eligible now. Asserting that first means the test cannot pass by the cutoff
+	// simply being wrong.
+	stale, err := store.ListUnconfirmedChunksOlderThan(ctx, time.Now().Add(-24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("listing stale chunks: %v", err)
+	}
+	if len(stale) != 1 {
+		t.Fatalf("the backdated slot is not sweep-eligible (%d rows); the rest of this proves nothing", len(stale))
+	}
+
+	second, err := store.RegisterArchiveChunk(ctx, RegisterChunkInput{
+		ArchiveID: archive.ID, Index: 0, KeyID: 0, ObjectKey: "ws/ws-1/sess/s-1/0-again.bin",
+	})
+	if err != nil {
+		t.Fatalf("re-claim: %v", err)
+	}
+	if second.CreatedAt <= first.CreatedAt {
+		t.Errorf("createdAt did not move on re-claim (%d -> %d): the slot keeps the age of a claim "+
+			"that was abandoned, so the sweep may delete it under the writer that just took it",
+			first.CreatedAt, second.CreatedAt)
+	}
+
+	after, err := store.ListUnconfirmedChunksOlderThan(ctx, time.Now().Add(-24*time.Hour), 10)
+	if err != nil {
+		t.Fatalf("listing after re-claim: %v", err)
+	}
+	if len(after) != 0 {
+		t.Errorf("the re-claimed slot is still sweep-eligible (%d rows, want 0)", len(after))
 	}
 }

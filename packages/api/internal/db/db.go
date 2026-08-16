@@ -302,9 +302,8 @@ const redactPlaceholder = "[dsn redacted]"
 // **pgconn.PgError)` will not match downstream of this function. That is a real cost, accepted
 // deliberately for the paths that use it (Open, EnsureSchema, Migrate, MigrationVersion,
 // Ping), none of which branches on a SQLSTATE: they either fail startup or feed a
-// three-valued health status. It is *not* used by internal/writergen, whose refusals are its
-// own typed *Refusal and which never handles a DSN. A future caller that needs to distinguish
-// 40001 from 42501 must extract the code before redacting rather than after.
+// three-valued health status. A future caller that needs to distinguish 40001 from 42501 must
+// extract the code before redacting rather than after.
 func redactError(err error, dsn string) error {
 	if err == nil {
 		return nil

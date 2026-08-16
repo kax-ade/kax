@@ -613,11 +613,6 @@ func (h *recoveryWriteHandlers) write(w http.ResponseWriter, r *http.Request, fn
 	switch {
 	case err == nil:
 		writeOK(w)
-	case errors.Is(err, recovery.ErrNotWriter):
-		// Not a client error and not a server fault: the generation row does not name this
-		// service. Answered exactly as "this service does not serve writes here", because those
-		// two facts must not be distinguishable from outside -- see the file preamble.
-		notServedHere(w, r)
 	case errors.Is(err, errRouteBadRequest):
 		writeBadRequest(w)
 	case errors.Is(err, errRouteForbidden):

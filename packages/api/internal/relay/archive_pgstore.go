@@ -337,6 +337,18 @@ func (t txRunner) queryRow(ctx context.Context, query string, args ...any) *sql.
 //
 // The existing row is referenced by the *unqualified* table name inside `DO UPDATE SET`, because
 // that is the only spelling Postgres accepts for a conflict target.
+//
+// # Why the re-claim moves `createdAt`
+//
+// `store-prisma.ts` leaves that column alone, and until this relay grew a sweeper it did not
+// matter: nothing read `createdAt` for anything but display. `ArchiveGC`'s unconfirmed sweep
+// selects on `"confirmed" = false AND "createdAt" < cutoff`, and the moment that exists, a slot
+// first claimed before the TTL is eligible again *the instant it is re-claimed*, however recently
+// -- so the sweep deletes the row out from under the writer currently uploading to it. What would
+// be a millisecond race becomes a permanent one, because the timestamp never moves.
+//
+// Confirmed rows keep theirs along with everything else about them: they are immutable, and the
+// sweep does not look at them.
 func claimChunkSlot(ctx context.Context, runner sqlRunner, input RegisterChunkInput) (ArchiveChunk, error) {
 	return scanChunk(runner.queryRow(ctx,
 		`INSERT INTO public."ArchiveChunk" ("archiveId", "index", "keyId", "objectKey")
@@ -345,7 +357,10 @@ func claimChunkSlot(ctx context.Context, runner sqlRunner, input RegisterChunkIn
 		   "keyId" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."keyId"
 		                  ELSE EXCLUDED."keyId" END,
 		   "objectKey" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."objectKey"
-		                      ELSE EXCLUDED."objectKey" END
+		                      ELSE EXCLUDED."objectKey" END,
+		   -- A re-claim is a new claim, so its age restarts. See the doc comment.
+		   "createdAt" = CASE WHEN "ArchiveChunk"."confirmed" THEN "ArchiveChunk"."createdAt"
+		                      ELSE now() END
 		 RETURNING `+chunkColumns,
 		input.ArchiveID, input.Index, input.KeyID, input.ObjectKey))
 }
@@ -426,6 +441,138 @@ func (s *PostgresArchiveStore) ListArchiveChunks(ctx context.Context, archiveID 
 		return nil, fmt.Errorf("relay: listing the chunks of archive %q: %w", archiveID, err)
 	}
 	return chunks, nil
+}
+
+// ---- the GC sweeps' reads and deletes (archive_gc.go) ----
+//
+// These four are the first *destructive* statements this store has ever carried, and every one of
+// them is a compare-and-delete rather than a delete by id. `store-prisma.ts`'s equivalents
+// (`deleteArchiveChunk`, `deleteSessionArchive`) take an id alone, which is safe only if nothing
+// can change the row between the sweep reading it and deleting it -- and something can: a daemon
+// resuming an archive, another relay's sweep, or this relay's own next tick. See archive_gc.go for
+// the ordering argument the guards complete.
+
+// ListSessionArchivesByWorkspace reads a workspace's archives, oldest first.
+//
+// The retention sweep's per-workspace input. Ordered by `createdAt` to match
+// `listSessionArchivesByWorkspace`, which matters only for the log's determinism -- the sweep
+// filters on `updatedAt`.
+func (s *PostgresArchiveStore) ListSessionArchivesByWorkspace(ctx context.Context, workspaceID string) ([]SessionArchive, error) {
+	rows, err := s.writer.query(ctx,
+		`SELECT `+archiveColumns+` FROM public."SessionArchive"
+		  WHERE "workspaceId" = $1 ORDER BY "createdAt" ASC`, workspaceID)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing the archives of workspace %q: %w", workspaceID, err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	archives := []SessionArchive{}
+	for rows.Next() {
+		archive, err := scanArchive(rows)
+		if err != nil {
+			return nil, fmt.Errorf("relay: listing the archives of workspace %q: %w", workspaceID, err)
+		}
+		archives = append(archives, archive)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing the archives of workspace %q: %w", workspaceID, err)
+	}
+	return archives, nil
+}
+
+// ListUnconfirmedChunksOlderThan reads abandoned chunk slots, oldest first.
+//
+// `LIMIT`, where `listUnconfirmedChunksOlderThan` has none: a relay coming back after a long
+// outage would otherwise read every abandoned slot in the deployment into memory in one query, and
+// a sweep that has to succeed completely to make any progress makes none at all on the deployment
+// that needs it most. The remainder is taken on the next tick.
+func (s *PostgresArchiveStore) ListUnconfirmedChunksOlderThan(ctx context.Context, cutoff time.Time, limit int) ([]ArchiveChunk, error) {
+	if limit <= 0 {
+		limit = archiveGCUnconfirmedScanLimit
+	}
+	rows, err := s.writer.query(ctx,
+		`SELECT `+chunkColumns+` FROM public."ArchiveChunk"
+		  WHERE "confirmed" = false AND "createdAt" < $1
+		  ORDER BY "createdAt" ASC LIMIT $2`, cutoff.UTC(), limit)
+	if err != nil {
+		return nil, fmt.Errorf("relay: listing unconfirmed archive chunks: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+
+	chunks := []ArchiveChunk{}
+	for rows.Next() {
+		chunk, err := scanChunk(rows)
+		if err != nil {
+			return nil, fmt.Errorf("relay: listing unconfirmed archive chunks: %w", err)
+		}
+		chunks = append(chunks, chunk)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("relay: listing unconfirmed archive chunks: %w", err)
+	}
+	return chunks, nil
+}
+
+// DeleteUnconfirmedArchiveChunk deletes one abandoned slot, and only if it is still that slot.
+//
+// # Why the predicate carries `confirmed` and `objectKey`
+//
+// The sweep deletes the object before the row (archive_gc.go says why), so between the listing and
+// this statement a writer can confirm the slot or `claimChunkSlot` can re-stamp it with a new
+// object key. A delete by `(archiveId, index)` alone -- which is what `deleteArchiveChunk` does --
+// would then remove a *live* chunk's row: the archive's `chunkCount` would still count it, and the
+// daemon's next `confirm` would 404 on a slot it holds.
+//
+// With the predicate, a row that changed under the sweep survives and the sweep reports it. The
+// object is still gone in that case, which is the residual archive_gc.go states rather than hides;
+// what this closes is the row half, where the damage is silent and permanent.
+//
+// False means "no such row, or not that row any more", which is not an error: on a deployment
+// running two sweepers it is the ordinary outcome for whichever loses.
+func (s *PostgresArchiveStore) DeleteUnconfirmedArchiveChunk(ctx context.Context, archiveID string, index int, objectKey string) (bool, error) {
+	result, err := s.writer.exec(ctx,
+		`DELETE FROM public."ArchiveChunk"
+		  WHERE "archiveId" = $1 AND "index" = $2 AND "confirmed" = false AND "objectKey" = $3`,
+		archiveID, index, objectKey)
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting abandoned chunk %d of archive %q: %w", index, archiveID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting abandoned chunk %d of archive %q: %w", index, archiveID, err)
+	}
+	return affected > 0, nil
+}
+
+// DeleteExpiredSessionArchive deletes one archive, and only if it has not been written to since
+// the cutoff the sweep computed.
+//
+// # The predicate is what stops an archive being swept out from under a resuming session
+//
+// `updatedAt` moves on every chunk confirmation and every status change, so an archive being
+// written to is by definition inside its retention window. The sweep filters on that when it
+// lists, and re-asserts it here, because the two are separated by however long it took to delete
+// the archive's objects. `deleteSessionArchive` in the TypeScript store has no such predicate:
+// there, a session that resumed mid-sweep has its archive deleted anyway.
+//
+// # One statement, because the cascade is one
+//
+// `ArchiveChunk` and `ArchiveKeyWrap` are both `ON DELETE CASCADE` on `archiveId`, so this removes
+// the chunks and the wraps atomically. `gc.ts` deletes the chunk rows one at a time first, which
+// is a loop of round trips and leaves an interruptible state -- some chunk rows gone, the archive
+// still there -- that this does not have.
+func (s *PostgresArchiveStore) DeleteExpiredSessionArchive(ctx context.Context, archiveID string, notUpdatedAfter time.Time) (bool, error) {
+	result, err := s.writer.exec(ctx,
+		`DELETE FROM public."SessionArchive" WHERE "id" = $1 AND "updatedAt" <= $2`,
+		archiveID, notUpdatedAfter.UTC())
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting expired archive %q: %w", archiveID, err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("relay: deleting expired archive %q: %w", archiveID, err)
+	}
+	return affected > 0, nil
 }
 
 // UpsertArchiveKeyWrap deposits one boxed session key.
@@ -516,7 +663,14 @@ func (s *PostgresArchiveStore) ListKeyGrants(ctx context.Context, machineID, gra
 
 // ---- scanning ----
 
-func scanArchive(row *sql.Row) (SessionArchive, error) {
+// rowScanner is the one method scanArchive and scanChunk need, so the same scan serves a
+// `QueryRow` and a row of a `Query` result. Both `*sql.Row` and `*sql.Rows` satisfy it.
+//
+// Introduced when the sweeps arrived: they are the first reads here that return *many* archives,
+// and a second copy of the column order is exactly the drift `archiveColumns` exists to prevent.
+type rowScanner interface{ Scan(dest ...any) error }
+
+func scanArchive(row rowScanner) (SessionArchive, error) {
 	var archive SessionArchive
 	var machineID, parentSessionID sql.NullString
 	var vendor, status string
@@ -539,7 +693,7 @@ func scanArchive(row *sql.Row) (SessionArchive, error) {
 	return archive, nil
 }
 
-func scanChunk(row *sql.Row) (ArchiveChunk, error) {
+func scanChunk(row rowScanner) (ArchiveChunk, error) {
 	var chunk ArchiveChunk
 	var createdAt time.Time
 	if err := row.Scan(&chunk.ArchiveID, &chunk.Index, &chunk.KeyID, &chunk.ObjectKey,

@@ -44,7 +44,7 @@ func limitedRelay(t *testing.T, max int) (http.Handler, *limitClock) {
 	if err != nil {
 		t.Fatalf("cannot build a relay: %v", err)
 	}
-	return server.Handler(NewHealthReporter(HealthConfig{}), nil), clock
+	return server.Handler(NewHealthReporter(HealthConfig{}), nil, nil), clock
 }
 
 func send(handler http.Handler, method, path string) *httptest.ResponseRecorder {

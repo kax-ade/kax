@@ -145,6 +145,11 @@ const DefaultOutboxStaleAfter = 30 * time.Second
 // constant is the value for a deployment that moved neither.
 const DefaultVisibilitySweepStaleAfter = VisibilitySweepBudgetFactor * DefaultVisibilityInterval
 
+// DefaultShareSweepStaleAfter is the same multiple of the share sweep's own interval, for the
+// reason archiveGCHealth gives: a budget that is a constant rather than a multiple of the interval
+// reports `stale` forever for a slow sweep and misses many passes of a fast one.
+const DefaultShareSweepStaleAfter = VisibilitySweepBudgetFactor * DefaultShareInterval
+
 // VisibilitySweepBudgetFactor is how many intervals a sweep may miss before `/health` says so.
 const VisibilitySweepBudgetFactor = 3
 
@@ -175,6 +180,17 @@ type HealthChecks struct {
 	Visibility VisibilityHealth `json:"visibility,omitempty"`
 	// OrgBus is present only when the carrier is wired into the reporter -- see HealthConfig.OrgBus.
 	OrgBus DependencyStatus `json:"orgbus,omitempty"`
+	// ArchiveGC is present only when the sweeper is wired in -- see HealthConfig.ArchiveGC.
+	ArchiveGC DependencyStatus `json:"archivegc,omitempty"`
+	// Shares is present only when a share watcher is running -- see HealthConfig.Shares.
+	//
+	// It reports the *daemon* half of the org plane, where `visibility` reports the socket half.
+	// The two are separate keys because they fail separately and one cannot be inferred from the
+	// other: the visibility sweep re-derives a user's rooms from Postgres, and the share sweep
+	// re-derives a machine's roster and announces the difference to its uplink. A relay whose
+	// share sweep has stopped still routes frames correctly and still evicts removed members from
+	// rooms, while every connected daemon quietly keeps whatever role it was last told.
+	Shares VisibilityHealth `json:"shares,omitempty"`
 }
 
 // HealthConfig is what the reporter probes.
@@ -195,6 +211,10 @@ type HealthConfig struct {
 	// Revocation reports the watcher's status. Nil when no watcher runs, and then the `outbox` key
 	// is omitted from the body entirely.
 	Revocation func() (RevocationStatus, bool)
+	// Shares reports the share watcher's status, on the same terms as Visibility: nil, or a false
+	// second return, omits the key. Wired from ShareWatcher.Status.
+	Shares func() (ShareStatus, bool)
+
 	// Visibility reports the visibility watcher's status, on the same terms: nil, or a false
 	// second return, omits the `visibility` key entirely.
 	Visibility func() (VisibilityStatus, bool)
@@ -211,6 +231,24 @@ type HealthConfig struct {
 	// and invisible from every other angle, since every socket, every token check and every route
 	// still looks perfect.
 	OrgBus func() (OrgBusStatus, bool)
+	// ArchiveGC reports §6's garbage collector. Nil, or a false second return, omits the
+	// `archivegc` key entirely -- which is what a fixture relay in a test gets.
+	// `cmd/cadre-relay` always wires it on a deployment that has an archive store, so the key is
+	// always present there and always says something.
+	//
+	// **`disabled` degrades the report here, as it does for `orgbus` and unlike `redis`**, and the
+	// asymmetry is again the point. A single-node relay genuinely needs no Redis. There is no
+	// deployment in which archives are meant to be kept forever *by accident*: a workspace that set
+	// `archiveRetentionDays = 30` has made a promise, and a relay that is not sweeping is a relay
+	// breaking it silently -- there is no route to call, no error to log and no counter that moves,
+	// which is exactly the shape of failure this key exists for.
+	//
+	// The trade that comes with that: a deployment running both relays side by side, where the
+	// TypeScript one is still sweeping, reports `degraded` throughout the cutover. That is
+	// intentional pressure rather than an oversight -- the sweep ships off precisely so somebody
+	// has to turn it on, and a health report that stayed green would leave "somebody forgot"
+	// indistinguishable from "everything is fine" forever after.
+	ArchiveGC func() (ArchiveGCStatus, bool)
 	// Now is the clock, injectable so the staleness rule can be tested without sleeping.
 	Now func() time.Time
 
@@ -219,6 +257,9 @@ type HealthConfig struct {
 	OutboxStaleAfter time.Duration
 	// VisibilitySweepStaleAfter defaults to DefaultVisibilitySweepStaleAfter.
 	VisibilitySweepStaleAfter time.Duration
+
+	// ShareSweepStaleAfter defaults to DefaultShareSweepStaleAfter.
+	ShareSweepStaleAfter time.Duration
 }
 
 // HealthReporter produces the body, behind a short TTL and a single-flight guard so concurrent
@@ -246,6 +287,9 @@ func NewHealthReporter(config HealthConfig) *HealthReporter {
 	}
 	if config.OutboxStaleAfter <= 0 {
 		config.OutboxStaleAfter = DefaultOutboxStaleAfter
+	}
+	if config.ShareSweepStaleAfter <= 0 {
+		config.ShareSweepStaleAfter = DefaultShareSweepStaleAfter
 	}
 	if config.VisibilitySweepStaleAfter <= 0 {
 		config.VisibilitySweepStaleAfter = DefaultVisibilitySweepStaleAfter
@@ -318,6 +362,13 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 		}
 	}
 
+	if h.config.Shares != nil {
+		if status, running := h.config.Shares(); running {
+			checks.Shares = h.shareHealth(status)
+			degraded = degraded || checks.Shares != VisibilityOK
+		}
+	}
+
 	if h.config.OrgBus != nil {
 		if status, wired := h.config.OrgBus(); wired {
 			// The PING is folded in rather than probed again -- it has already been taken above, and
@@ -330,6 +381,13 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 			// An independent review predicted it; the measurement is what settled it.
 			checks.OrgBus = orgBusHealth(status, checks.Redis)
 			degraded = degraded || checks.OrgBus != DependencyUp
+		}
+	}
+
+	if h.config.ArchiveGC != nil {
+		if status, wired := h.config.ArchiveGC(); wired {
+			checks.ArchiveGC = h.archiveGCHealth(status)
+			degraded = degraded || checks.ArchiveGC != DependencyUp
 		}
 	}
 
@@ -399,6 +457,64 @@ func (h *HealthReporter) visibilityHealth(status VisibilityStatus) VisibilityHea
 		return VisibilityStale
 	}
 	return VisibilityOK
+}
+
+// shareHealth turns the share sweep's diagnostics into the same two words visibilityHealth uses.
+//
+// Deliberately the same rule and the same type, because it answers the same question about the
+// other half of the plane: has a *complete* pass happened recently enough. `record` advances
+// `LastSweepAt` only when every machine was re-derived, so a partial sweep leaves this stale --
+// which is right, since the machines it could not read are exactly the ones whose daemons may now
+// hold a role that was taken away.
+//
+// Stale here is more serious than stale visibility, and that is worth knowing when reading the
+// two side by side. A stale visibility sweep means a user may still be in a room; the next
+// message on the bus corrects it, and every HTTP request is authorized fresh regardless. A stale
+// share sweep means a daemon may still be *enforcing* a revoked role against the filesystem, and
+// this sweep is the only thing that corrects a bus message that was dropped.
+func (h *HealthReporter) shareHealth(status ShareStatus) VisibilityHealth {
+	since := status.LastSweepAt
+	if since.IsZero() {
+		since = status.StartedAt
+	}
+	if since.IsZero() || h.config.Now().Sub(since) > h.config.ShareSweepStaleAfter {
+		return VisibilityStale
+	}
+	return VisibilityOK
+}
+
+// archiveGCHealth turns the sweeper's state into one of the three dependency words.
+//
+//   - `disabled` -- this relay is not sweeping. Retention is unenforced and unconfirmed chunk slots
+//     accumulate. Degrading; see HealthConfig.ArchiveGC.
+//   - `down` -- it is sweeping and the last pass did not complete, or no pass has completed inside
+//     the staleness budget. Both mean the same thing to an operator: reclamation has stopped, and
+//     the only other trace is a log line.
+//   - `up` -- a pass completed with nothing failed inside the budget.
+//
+// The budget is derived from the *configured* interval (ArchiveGCBudget), not from a constant, for
+// the reason VisibilitySweepBudget exists: an hourly sweep judged against a fixed 90 seconds would
+// report down forever, and a one-minute sweep judged against three hours could miss 180 passes and
+// look healthy.
+//
+// The baseline before the first sweep is the sweeper's start, not the zero instant, so a relay does
+// not report `down` for the first interval of its life -- the same rule visibilityHealth follows,
+// and the reason both take a StartedAt.
+func (h *HealthReporter) archiveGCHealth(status ArchiveGCStatus) DependencyStatus {
+	if !status.Enabled {
+		return DependencyDisabled
+	}
+	if status.LastError != nil {
+		return DependencyDown
+	}
+	since := status.LastSweepAt
+	if since.IsZero() {
+		since = status.StartedAt
+	}
+	if since.IsZero() || h.config.Now().Sub(since) > ArchiveGCBudget(status.Interval) {
+		return DependencyDown
+	}
+	return DependencyUp
 }
 
 // orgBusHealth turns the carrier's state into one of the three dependency words.

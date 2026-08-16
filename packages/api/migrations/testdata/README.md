@@ -5,7 +5,7 @@ empty database, dumped and normalised. **26 tables, 34 indexes, 24 foreign keys,
 
 ## Why it is committed
 
-`packages/api/migrations/` is becoming the sole owner of the schema, replacing Prisma
+`packages/api/migrations/` is the sole owner of the schema, replacing Prisma
 (see `docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md` §8). Collapsing 23
 incremental migrations into one goose baseline is a rewrite, and the failure mode of a
 rewrite is a silently dropped column: a `NOT NULL` that became nullable, a default that
@@ -15,7 +15,18 @@ most tests, and raises `42703` or a duplicate-key violation in production.
 A since-deleted `internal/dbtest/realschema.go` used to close that gap by rebuilding the test
 database from the relay's real migrations. That works only while Prisma exists. This file is
 the same guarantee made durable: the reference survives the tool that produced it, so the
-drift check still runs after `packages/relay` is deleted.
+drift check still runs now that `packages/relay` is deleted -- which it is, as of 2026-08-16.
+
+**This file cannot be regenerated.** The command under Provenance below names a package and a
+CLI that no longer exist, and is kept as the record of how the bytes were produced rather than
+as an instruction. Nothing in the repository can rebuild it, which is the whole reason it is
+committed; treat it as a fixture, and change it only alongside a migration that deliberately
+moves the schema, with the allow-list in `internal/dbtest/baseline_test.go` updated in the same
+commit to name the difference.
+
+`internal/dbtest/reference_freshness_test.go` was the fence against Prisma moving underneath it.
+It **skips** now, by design: with no `packages/relay/prisma/migrations` to count there is no
+second schema for this file to drift from.
 
 The test databases themselves no longer need it either — `dbtest.Create*Tables` runs the
 goose migrations (`internal/dbtest/migrate.go`), so every database-backed suite in

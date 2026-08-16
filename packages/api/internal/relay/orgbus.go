@@ -63,13 +63,21 @@ import (
 //
 // # What still does not cross, stated rather than discovered
 //
-//  1. **The daemon has no backstop of its own.** The ticker converges *rooms*, which is the relay's
-//     half. A dropped `share`/`share.revoked` leaves the daemon holding the role it was last told
-//     until its next reconnect, because nothing recomputes a machine's share set on this side:
-//     `computeMachineShares` is unported, and Store exposes neither a workspace's machine list nor a
-//     user's public key. Closing it means either porting that computation here or projecting the
-//     derived set into shared state for the sweep to diff -- both are larger than this change and
-//     neither is needed for the room half.
+//  1. **The daemon's backstop is sharesweep.go, and it closes this to the same standard the ticker
+//     closes the room half -- with one narrower residual.** When this was written there was none:
+//     `computeMachineShares` was unported and Store exposed neither a workspace's members nor a
+//     user's public key, so a dropped `share`/`share.revoked` left the daemon holding the role it
+//     was last told until its next reconnect, which for a long-lived connection is never.
+//     ShareWatcher now re-derives every connected machine's share set on a ticker and announces the
+//     difference, so a lost decision is late rather than never -- the same property VisibilityWatcher
+//     gives the socket half, and the one this file's argument for pub/sub depends on.
+//
+//     What is left is a *window*, not a hole: a user removed between a daemon's own
+//     `GET /machines/{id}/shares` at connect and that watcher's first look is not revoked by the
+//     sweep, because a resync carries grants and cannot carry a revocation for somebody this process
+//     never knew the daemon had. Bounded by the sweep interval, and corrected by the next change to
+//     that machine's roster or by the daemon's next reconnect. sharesweep.go's header states it and
+//     the three other things it does not cover.
 //  2. **`share.revoked` has no consumer yet.** The frame is emitted and `docs/relay-ws-protocol.md`
 //     does not list it, because it was designed with issue #103 and never implemented on either
 //     relay. `packages/daemon` is not this change's to edit; the carrier is here and delivers it.

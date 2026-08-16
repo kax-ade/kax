@@ -130,6 +130,35 @@ const (
 	// EnvArchiveURLTTL is how many seconds a presigned URL lives.
 	EnvArchiveURLTTL = "ARCHIVE_URL_TTL"
 
+	// EnvArchiveGC turns on §6's garbage collector: the unconfirmed-chunk sweep and the
+	// `archiveRetentionDays` sweep. **Defaults to off, and the default is the feature.**
+	//
+	// # Why this one is prefixed where the four above are not
+	//
+	// EnvS3Bucket and its siblings are shared with the TypeScript relay because they name the same
+	// bucket, and one .env must configure both. This variable is the opposite: it says *which
+	// binary is doing the deleting*, and reusing a shared name would mean any .env that already
+	// configures the TypeScript relay silently starts a second sweeper in this one. It is the same
+	// argument EnvRedisURL makes at length -- a deployment decision with destructive consequences
+	// has to be taken deliberately, in a variable that did not exist before.
+	//
+	// The migration sequences code and activation as separate steps for that reason: both relays
+	// run side by side until the cutover, and this is switched on only once the TypeScript relay
+	// is provably stopped. internal/relay/archive_gc.go argues what that flag does and does not
+	// buy, and why two sweepers are duplicated work rather than corruption.
+	//
+	// Off is not silent: the startup line says retention is unenforced, and `/health` reports
+	// `archivegc: "disabled"` and degrades -- the same treatment `orgbus` gets, and for the same
+	// reason. A deployment that forgets to enable it after the cutover keeps every transcript
+	// forever, and there is no other symptom.
+	EnvArchiveGC = "CADRE_RELAY_ARCHIVE_GC"
+	// EnvArchiveGCInterval is how often the sweeps run, in milliseconds. The TypeScript relay's
+	// name and units, so one .env sets the same cadence on whichever binary is sweeping.
+	EnvArchiveGCInterval = "ARCHIVE_GC_INTERVAL_MS"
+	// EnvArchiveUnconfirmedTTL is how long an unconfirmed chunk slot survives, in milliseconds.
+	// Also the TypeScript relay's name and units.
+	EnvArchiveUnconfirmedTTL = "ARCHIVE_UNCONFIRMED_TTL_MS"
+
 	// The per-client request limiter (internal/ratelimit), which this relay puts in front of its
 	// REST surface. Prefixed, because the *policy* is per service: `cadre-api` serves the
 	// credential routes and this binary serves the archive control plane, and one number need not
@@ -207,6 +236,15 @@ type ServiceConfig struct {
 	// `deps.archive === undefined`. `SecretAccessKey` is a credential: never logged, never quoted
 	// into an error, the same rule DatabaseURL follows.
 	Archive *ArchiveS3Config
+	// ArchiveGC is whether this relay runs §6's sweeps. **False unless EnvArchiveGC says
+	// otherwise**, and false is reported by both the startup line and `/health` rather than being
+	// left to look like a deployment with nothing to sweep.
+	ArchiveGC bool
+	// ArchiveGCInterval and ArchiveUnconfirmedTTL are always positive, defaulted to
+	// DefaultArchiveGCInterval and DefaultArchiveUnconfirmedTTL. Meaningful only when ArchiveGC is
+	// true, and validated either way so a typo is found at boot rather than at the cutover.
+	ArchiveGCInterval     time.Duration
+	ArchiveUnconfirmedTTL time.Duration
 	// RateLimit is the per-client bound on this relay's REST surface, defaulted to the TypeScript
 	// relay's 100/minute. The WebSocket ingress and `/health` are exempt: see ExemptPaths.
 	RateLimit ratelimit.Policy
@@ -214,6 +252,11 @@ type ServiceConfig struct {
 	// trusting nothing**, which is the TypeScript relay's default and the safe direction in both
 	// topologies -- see ratelimit.Trust.
 	TrustProxy ratelimit.Trust
+	// Ice is what `GET /ice-servers` publishes. The zero value is a supported deployment -- an
+	// empty server list, which a client reads as "host candidates only" -- so nothing here is
+	// required. `TurnSecret` is a credential: never logged, never quoted into an error, the same
+	// rule DatabaseURL follows. See ice.go.
+	Ice IceConfig
 }
 
 // ConfigError is an invalid configuration, carrying every problem found rather than the first.
@@ -348,6 +391,7 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	}
 
 	archive := loadArchiveConfig(read, fail)
+	archiveGC, gcInterval, unconfirmedTTL := loadArchiveGCConfig(read, fail, archive != nil)
 
 	// The per-client request bound. Defaulted rather than required, and the defaults are the
 	// TypeScript relay's, so the protection survives that relay's deletion without any deployment
@@ -361,6 +405,8 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 	trustProxy, trustProblems := ratelimit.ParseTrust(EnvTrustProxy, read(EnvTrustProxy))
 	problems = append(problems, trustProblems...)
 
+	ice := loadIceConfig(read, fail)
+
 	if len(problems) > 0 {
 		return nil, &ConfigError{Problems: problems}
 	}
@@ -371,9 +417,97 @@ func LoadConfig(env func(string) string) (*ServiceConfig, error) {
 		EpochURL: epochURL, Schema: schemaName,
 		VisibilityInterval: visibilityInterval,
 		RedisURL:           redisURL, RedisPrefix: redisPrefix, NodeID: nodeID,
-		Archive:   archive,
-		RateLimit: rateLimit, TrustProxy: trustProxy,
+		Archive:               archive,
+		ArchiveGC:             archiveGC,
+		ArchiveGCInterval:     gcInterval,
+		ArchiveUnconfirmedTTL: unconfirmedTTL,
+		RateLimit:             rateLimit, TrustProxy: trustProxy,
+		Ice: ice,
 	}, nil
+}
+
+// loadArchiveGCConfig resolves the sweep's switch and its two durations.
+//
+// # Enabling it without an object store is refused
+//
+// The sweep deletes an archive's objects and *then* its row, because the row is the only record of
+// where those objects live. A relay with no bucket configured cannot do the first half, so
+// enabling it there would delete rows and strand every object they named -- permanently, since
+// nothing afterwards can name them. `gc.ts` tolerates exactly that configuration (`storage`
+// undefined, rows deleted anyway); this refuses it at boot, where an operator can still fix it.
+//
+// # Milliseconds, and validated even when the sweep is off
+//
+// The units are the TypeScript relay's, so one .env means one cadence. Both are checked whether or
+// not the sweep is enabled: a typo found at the cutover is a typo found at the worst moment, and
+// the whole point of the flag is that the day it is flipped is a day nothing else changes.
+func loadArchiveGCConfig(read func(string) string, fail func(string, ...any), haveStorage bool) (bool, time.Duration, time.Duration) {
+	enabled := false
+	if raw := read(EnvArchiveGC); raw != "" {
+		parsed, err := parseBool(raw)
+		if err != nil {
+			fail("%s=%q is not a boolean; use true or false", EnvArchiveGC, raw)
+		} else {
+			enabled = parsed
+		}
+	}
+	if enabled && !haveStorage {
+		fail("%s is on but no object store is configured (%s, %s, %s). The sweep deletes an "+
+			"archive's objects before its row, because the row is the only record of where those "+
+			"objects are; running it with no bucket would delete the rows and strand the "+
+			"ciphertext where no later sweep can find it",
+			EnvArchiveGC, EnvS3AccessKey, EnvS3Secret, EnvS3Bucket)
+	}
+
+	interval := readMillis(read, fail, EnvArchiveGCInterval, DefaultArchiveGCInterval, time.Second)
+	// A floor of one second on the interval, and one minute on the TTL. Neither is arbitrary: a
+	// mistyped `ARCHIVE_GC_INTERVAL_MS=1` is a sweep hammering Postgres in a loop, and a mistyped
+	// TTL short enough to catch a live upload deletes the object a writer is still PUTting.
+	ttl := readMillis(read, fail, EnvArchiveUnconfirmedTTL, DefaultArchiveUnconfirmedTTL, time.Minute)
+	return enabled, interval, ttl
+}
+
+// readMillis parses a millisecond count with a floor, or reports the default.
+//
+// No ceiling, where `config.ts` caps both at MAX_TIMER_MS: that cap exists because `setInterval`
+// holds its delay in a 32-bit int and *silently clamps* a larger one to 1ms, turning an
+// "every 30 days" sweep into a continuous one. `time.Ticker` takes an int64 duration and has no
+// such cliff, so the cap would be a limitation transcribed from another runtime's bug.
+func readMillis(read func(string) string, fail func(string, ...any), name string, fallback, floor time.Duration) time.Duration {
+	raw := read(name)
+	if raw == "" {
+		return fallback
+	}
+	millis, err := strconv.Atoi(raw)
+	switch {
+	case err != nil:
+		fail("%s=%q is not a whole number of milliseconds", name, raw)
+	case time.Duration(millis)*time.Millisecond < floor:
+		fail("%s=%s is below the floor of %s; a value that small is a typo whose effect is a "+
+			"sweep that never stops running", name, raw, floor)
+	default:
+		return time.Duration(millis) * time.Millisecond
+	}
+	return fallback
+}
+
+// parseBool is the vocabulary an operator writing a compose file expects, rather than
+// `strconv.ParseBool`'s.
+//
+// `strconv.ParseBool` accepts `1`, `t`, `T`, `TRUE`, `true`, `True` and their negatives, and
+// refuses `yes`, `on` and `off` -- which are exactly the spellings a YAML-shaped environment
+// invites. Refusing them is right (a value nobody can be sure of is worse than an error), and so
+// is accepting them here: the alternative is a `yes` that reads as a configuration error at boot
+// for a deployment that meant the obvious thing.
+func parseBool(raw string) (bool, error) {
+	switch strings.ToLower(raw) {
+	case "1", "t", "true", "yes", "y", "on":
+		return true, nil
+	case "0", "f", "false", "no", "n", "off":
+		return false, nil
+	default:
+		return false, fmt.Errorf("%q is not a boolean", raw)
+	}
 }
 
 // loadArchiveConfig resolves the object store, or reports nil for a relay that has none.

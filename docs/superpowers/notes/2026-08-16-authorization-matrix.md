@@ -9,7 +9,7 @@ A rule absent from this document is a privilege hole nothing downstream will cat
 > This document was written against the relay as it stood on the morning of 2026-08-16. The
 > port then changed the relay, partly *because* of what this document found, and executing it
 > turned up places where it was wrong to begin with. **It is a hypothesis that was checked, not
-> scripture.** Six known divergences, all found by re-reading the source rather than the table:
+> scripture.** Eight known divergences, all found by re-reading the source rather than the table:
 >
 > 1. **§C-5's example does not hold.** It claims a project member "downgraded to `viewer` by an
 >    `observer` share cannot create a checkout". Creation's machine gate is `canRead`, `canRead`
@@ -31,8 +31,23 @@ A rule absent from this document is a privilege hole nothing downstream will cat
 > 6. **§1.5 omits a decoder-level rule**: `POST /workspaces/:id/invites` must treat an explicit
 >    `role: null` as a 400 rather than falling back to the default. Zod rejects `null` for an
 >    optional; Go's exact-name decoder must too.
+> 7. **§1.6's `POST /machines/:id/key-grants` row and §A.2's first exception are both stale.** The
+>    route no longer answers 404 for an unknown machine and 403 for the rest: all four
+>    authorization refusals are now the uniform **401**, because the 404/403 split made one valid
+>    user token an oracle over machine ids and workspace attachment among nine siblings that conceal
+>    precisely to prevent that (issue #104 item 2). The three 400s, which are about the *body*, are
+>    unchanged. §A.2 therefore has **one** exception left, not two: `PUT
+>    /workspaces/:id/archive-settings`, and §C-3 already records that as unified to 401 as well.
+> 8. **The machine surface is ten routes, not nine.** `DELETE /machines/:id/shares/:userId` landed
+>    after this document was written (issue #104 item 6, §C-8): owner-only, uniform 401 on every
+>    refusal including "no such share", and it re-derives the sharee's remaining role rather than
+>    announcing a bare revocation — a sharee who is also a workspace member keeps a role, so
+>    `share.revoked` would strip an entitlement they still hold. `GET /users` moved the other way in
+>    the same period: it is now `readUserPrincipal`, so a machine token is refused outright.
+>    §1.6's `/sessions` row is also softened in the source: the comment there no longer claims the
+>    ladder is the same as `/keys`, and issue #104 item 4 records why the two differ deliberately.
 >
-> Rows 2, 3 and 4 are the same shape: **a fix landed and the document did not move.** That is the
+> Rows 2, 3, 4, 7 and 8 are the same shape: **a fix landed and the document did not move.** That is the
 > expected failure mode of an acceptance criterion written before the work, and the reason the
 > port re-read every rule against current source instead of transcribing this file.
 

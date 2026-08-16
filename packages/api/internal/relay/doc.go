@@ -18,22 +18,17 @@
 // This is not the whole of the TypeScript relay. A caller that asks for anything below gets the
 // stated answer, and every one of these is a *fail-closed* answer rather than a silent success:
 //
-//   - **Every REST route but the archive control plane.** This binary serves `/relay/v1`,
-//     `/health` and the nine `/archives` routes of §6, and nothing else. The archive plane is here
-//     rather than in `cadre-api` because every chunk operation is authorised against
-//     `public."MachineFence"` -- this service's own table, advanced only by a machine-authenticated
-//     uplink -- and a service that had to ask another one "does this writer still hold the lease?"
-//     would be deciding against a value that could move between the answer and the write. Archive
-//     *settings* are `cadre-api`'s (§6) and are read here, never written. See archive_routes.go for
-//     the route list and for the two things it deliberately does not port.
-//   - **Two of the four REST-side bridges.** `share` and `org` are never emitted, because the
-//     routes that emit them are not served here. `session.fork` and `session.rotate-key` **are**,
-//     since the archive routes that emit them arrived with the archive plane. The consequence that
-//     used to be listed with them -- visibility rooms derived once at the handshake and never
-//     re-derived -- is no longer one: visibility.go polls the lattice and applies the difference to
-//     live sockets, so a membership revoked mid-connection is enforced without the bridge and
-//     without a reconnect. What is still missing is the *notification*: a daemon does not learn
-//     from this relay that a share changed.
+//   - **Every REST route but the archive control plane and the machine plane.** This binary serves
+//     `/relay/v1`, `/health`, the nine `/archives` routes of §6 and the ten `/machines` +
+//     `/ice-servers` routes of §9, and nothing else. Both groups are here rather than in
+//     `cadre-api` because spec §3 partitions the path space by prefix so a gateway can route
+//     without a route table -- and the archive plane has a second reason: every chunk operation is
+//     authorised against `public."MachineFence"`, this service's own table, advanced only by a
+//     machine-authenticated uplink, and a service that had to ask another one "does this writer
+//     still hold the lease?" would be deciding against a value that could move between the answer
+//     and the write. Archive *settings* are `cadre-api`'s (§6) and are read here, never written.
+//     See archive_routes.go and machines.go for the route lists and for what each deliberately
+//     does not port.
 //   - **`Machine.lastSeenAt`.** Read, never written: `touchMachine` is not ported. See
 //     RegistryStore for why -- that column lives on the identity table, and this service's write
 //     path deliberately does not reach it.
@@ -61,6 +56,14 @@
 //
 // What is still missing with two nodes is listed at the end of cluster.go rather than here.
 //
+// **All four REST-side bridges are now emitted from this binary.** `session.fork` and
+// `session.rotate-key` came with the archive plane; `share` and `share.revoked` came with the
+// machine plane, which serves the routes that raise them. `org` is the one that still arrives from
+// elsewhere -- `cadre-api` serves the member routes that decide it -- and orgbus.go is the carrier.
+// What used to be listed here as the cost of their absence, "a daemon does not learn from this relay
+// that a share changed", is answered twice over: by the route that changed it, and by sharesweep.go
+// when that announcement is lost.
+//
 // Three more things that *were* on this list are no longer. §4.3's revocation went first: revocation.go
 // drops the live sockets a bump invalidated, and the token half is auth.LifecycleFloor read
 // straight from `authorization_epoch`. The registry followed: `uplink.hello` (including F1's fence
@@ -77,8 +80,8 @@
 // generation", and the transfer sends **identity** to `cadre-api` while the **registry** stays with
 // the relay. So this service holds two database handles with different privileges: PostgresStore
 // reads identity and the lattice through a handle with no write method at all, and
-// PostgresRegistryStore writes `public."Session"` and `public."MachineFence"` through a separate
-// one. dbhandles.go is the whole argument, including what the split does *not* enforce.
+// PostgresRegistryStore writes `public."Session"`, `public."MachineFence"`, `public."KeyGrant"` and
+// `public."Share"` through a separate one. dbhandles.go is the whole argument, including what the split does *not* enforce.
 //
 // # Why this lives in the `cadre-api` module rather than its own
 //

@@ -544,6 +544,33 @@ func (s *Session) DeviceAuthRequestByUserCode(ctx context.Context, userCode stri
 // guards are in the `WHERE`, so the check and the write are one statement. The handler's identical
 // pre-check is advisory -- `approveDeviceAuthRequest`'s own doc says the store's is authoritative,
 // and a caller that gets `false` must not report success.
+// DenyDeviceAuthRequest refuses a pending request, and is `ApproveDeviceAuthRequest`'s twin in
+// every respect but the status it writes.
+//
+// It records **no** `userId`. Approving names the account the device is being let into, because
+// the code that follows mints a token for exactly that account; denying grants nothing, so
+// storing who pressed the button would keep an account id against a request that was refused for
+// no reason the protocol needs. `poll` answers `{"status":"denied"}` and carries nothing else.
+//
+// The `status = pending` and `expiresAt > now` predicates are the same, for the same reason: a
+// second press must not re-decide a request, and an expired one is already answered by expiry.
+// Both are in the UPDATE's WHERE rather than a preceding SELECT, so two concurrent presses cannot
+// both be told they won.
+func (s *Session) DenyDeviceAuthRequest(ctx context.Context, id string, now time.Time) (bool, error) {
+	result, err := s.tx.ExecContext(ctx,
+		`UPDATE public."DeviceAuthRequest" SET "status" = $3
+		  WHERE "id" = $1 AND "status" = $4 AND "expiresAt" > $2`,
+		id, now.UTC(), DeviceAuthDenied, DeviceAuthPending)
+	if err != nil {
+		return false, fmt.Errorf("accounts: denying a device auth request: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return false, fmt.Errorf("accounts: denying a device auth request: %w", err)
+	}
+	return affected == 1, nil
+}
+
 func (s *Session) ApproveDeviceAuthRequest(ctx context.Context, id, userID string, now time.Time) (bool, error) {
 	result, err := s.tx.ExecContext(ctx,
 		`UPDATE public."DeviceAuthRequest" SET "status" = $4, "userId" = $3

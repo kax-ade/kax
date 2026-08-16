@@ -10,7 +10,7 @@ import (
 )
 
 func TestCreateMachineStoresTheRow(t *testing.T) {
-	f := afterTheCutover(t, "mc_create")
+	f := newFixture(t, "mc_create")
 	seedTwoWorkspaces(t, f)
 
 	var created Machine
@@ -47,7 +47,7 @@ func TestCreateMachineStoresTheRow(t *testing.T) {
 // `Machine_publicKey_key` is what stops a second host claiming an identity. The enrolment route
 // checks for it first and answers 409, and the constraint is the backstop for the concurrent case.
 func TestCreateMachineRefusesADuplicatePublicKey(t *testing.T) {
-	f := afterTheCutover(t, "mc_duplicate")
+	f := newFixture(t, "mc_duplicate")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedMachine(t, f.dsn, "m1", "pk-1", "First", "u1", "w1")
 
@@ -66,7 +66,7 @@ func TestCreateMachineRefusesADuplicatePublicKey(t *testing.T) {
 }
 
 func TestListMachinesAndListMachinesInWorkspace(t *testing.T) {
-	f := afterTheCutover(t, "mc_list")
+	f := newFixture(t, "mc_list")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedMachine(t, f.dsn, "m1", "pk1", "One", "u1", "w1")
 	dbtest.SeedMachine(t, f.dsn, "m2", "pk2", "Two", "u1", "w2")
@@ -90,7 +90,7 @@ func TestListMachinesAndListMachinesInWorkspace(t *testing.T) {
 }
 
 func TestSetMachineWorkspaceAndTouchMachine(t *testing.T) {
-	f := afterTheCutover(t, "mc_update")
+	f := newFixture(t, "mc_update")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedMachine(t, f.dsn, "m1", "pk1", "One", "u1", "")
 
@@ -141,7 +141,7 @@ func TestSetMachineWorkspaceAndTouchMachine(t *testing.T) {
 // N+1 the port must not inherit. The three inputs the lattice needs -- ownership, an explicit
 // share, and workspace membership -- come back joined, so the collapse happens in memory.
 func TestListMachinesForUserIsOneQueryAndCarriesTheRoleInputs(t *testing.T) {
-	f := afterTheCutover(t, "mc_for_user")
+	f := newFixture(t, "mc_for_user")
 	seedTwoWorkspaces(t, f)
 	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
 	dbtest.SeedWorkspaceMember(t, f.dsn, "w1", "u2", "admin")
@@ -193,7 +193,7 @@ func TestListMachinesForUserIsOneQueryAndCarriesTheRoleInputs(t *testing.T) {
 }
 
 func TestListUsersIsTheWholeDirectoryOldestFirst(t *testing.T) {
-	f := afterTheCutover(t, "users_list")
+	f := newFixture(t, "users_list")
 	dbtest.SeedUser(t, f.dsn, "u1", "One", "one@example.com")
 	dbtest.SeedUser(t, f.dsn, "u2", "Two", "two@example.com")
 
