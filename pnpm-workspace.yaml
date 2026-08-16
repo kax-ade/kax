@@ -1,6 +1,5 @@
 packages:
   - 'packages/*'
-  - 'packages/relay/web'
 # assistant-ui is 0.x and ships breaking minors - four releases landed on 2026-08-06 alone - and its
 # own dependencies float on caret ranges. Left alone, an install picks up transitive packages
 # published hours earlier, which is what `minimumReleaseAge` exists to refuse. Pinned to the newest
