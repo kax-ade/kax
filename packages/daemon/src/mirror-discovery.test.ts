@@ -572,6 +572,27 @@ describe("MirrorDiscovery deferred adoption", () => {
     await disc.stop();
   });
 
+  /**
+   * Codex review of the C8 fix: `relative()` answers `..archive/x.jsonl` for a *child* directory
+   * whose name happens to begin with two dots, and a bare `startsWith("..")` reads that as an
+   * escape. Closing a false positive by opening a false negative is not a fix — this source would
+   * silently stop discovering a real subdirectory of its own root.
+   */
+  it("still claims a subdirectory whose name begins with dots", async () => {
+    const root = await tmpRoot();
+    const nested = join(root, "..archive");
+    await mkdir(nested, { recursive: true });
+    const path = await writeTranscript(nested, "dotted-1", "/x");
+    const { mgr } = makeManager();
+    const { source } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+
+    await disc.scanPaths([path]);
+    await flush();
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["dotted-1"]);
+    await disc.stop();
+  });
+
   it("start() still resolves and scans when a root cannot be watched recursively", async () => {
     const root = await tmpRoot();
     await writeTranscript(root, "watch-1", "/x");

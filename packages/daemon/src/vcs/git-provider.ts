@@ -87,15 +87,26 @@ export class GitProvider implements VcsProvider {
 
   async merge(p: MergeParams): Promise<MergeResult> {
     const intoPath = await this.worktreePathForRef(p.projectPath, p.into) ?? p.projectPath;
+    // **Whose merge is in progress is decided before this one starts.** git refuses to merge into
+    // a worktree that is already mid-merge, and that refusal would otherwise arrive below looking
+    // exactly like a conflict this call caused — with `--abort` as the response, throwing away
+    // resolutions somebody was in the middle of making.
+    if (await mergeInProgress(intoPath)) {
+      return {
+        ok: false,
+        conflict: true,
+        message: "this worktree is already mid-merge; finish or abort that merge before starting another",
+      };
+    }
     const result = await runGit(intoPath, ["merge", p.ref]);
     if (result.code === 0) return { ok: true };
 
     const message = gitMessage(result);
-    // Asked of the index, not of git's prose. Matching the English word `CONFLICT` in the output
-    // made this branch depend on the user's locale *and* on `merge.verbosity`, which suppresses
-    // exactly that line at level 0 — and when the branch is missed the merge is never aborted, so
-    // the worktree is left with an unmerged index for the next command to trip over.
-    if (await hasUnmergedPaths(intoPath)) {
+    // Asked of the repository state, not of git's prose. Matching the English word `CONFLICT` in
+    // the output made this branch depend on the user's locale *and* on `merge.verbosity`, which
+    // suppresses exactly that line at level 0 — and when the branch is missed the merge is never
+    // aborted, so the worktree is left half-merged for the next command to trip over.
+    if (await mergeInProgress(intoPath)) {
       await runGit(intoPath, ["merge", "--abort"]);
       return { ok: false, conflict: true, message };
     }
@@ -182,13 +193,26 @@ function shortBranchName(ref: string): string {
 }
 
 function statusState(entries: StatusEntry[]): WorktreeStatus["state"] {
-  if (entries.some((entry) => ["UU", "AA", "DD"].includes(entry.code))) return "conflict";
+  if (entries.some((entry) => isUnmerged(entry.code))) return "conflict";
   return entries.length > 0 ? "dirty" : "clean";
+}
+
+/**
+ * The seven codes git uses for an unmerged path: `DD`, `AU`, `UD`, `UA`, `DU`, `AA`, `UU`.
+ *
+ * Shared by the whole-worktree state and the per-file one, because they were listing different
+ * subsets of it: `statusState` knew only `UU`, `AA` and `DD`, so a modify/delete conflict reported
+ * the worktree as merely `dirty` while `fileStatuses` called that same file `conflicted` — two
+ * answers from one `git status`. `U` appears in no other status code, so the two named pairs are
+ * the only ones the letter test misses.
+ */
+function isUnmerged(code: string): boolean {
+  return code.includes("U") || code === "AA" || code === "DD";
 }
 
 function fileEntryStatus(code: string): FileEntryStatus {
   if (code === "??") return "untracked";
-  if (["UU", "AA", "DD"].includes(code) || code.includes("U")) return "conflicted";
+  if (isUnmerged(code)) return "conflicted";
   if (code.includes("R")) return "renamed";
   if (code.includes("D")) return "deleted";
   if (code.includes("A")) return "added";
@@ -210,14 +234,19 @@ async function divergenceCounts(worktreePath: string, base?: string): Promise<Pi
 }
 
 /**
- * Does the index hold unmerged entries — the definition of "this worktree is mid-conflict".
+ * Is a merge underway in this worktree?
  *
- * Structural where the old check was linguistic, so it holds under a translated git and under a
- * `merge.verbosity` that prints no per-file lines at all.
+ * `MERGE_HEAD` exists for exactly as long as one is, which makes it both the structural answer the
+ * old `CONFLICT` string match was reaching for and the precondition of `git merge --abort` — so
+ * the question asked is the same one the remedy requires.
+ *
+ * **Not `ls-files --unmerged`**, which was the first attempt and is a symptom rather than the
+ * state. Measured: with `rerere.autoupdate` set, a recorded resolution is re-applied and *staged*
+ * before `git merge` returns, so a genuinely conflicted merge leaves no unmerged entries at all
+ * while remaining in progress — and would have been left in progress.
  */
-async function hasUnmergedPaths(worktreePath: string): Promise<boolean> {
-  const result = await runGit(worktreePath, ["ls-files", "--unmerged"]);
-  return result.code === 0 && result.stdout.trim().length > 0;
+async function mergeInProgress(worktreePath: string): Promise<boolean> {
+  return (await runGit(worktreePath, ["rev-parse", "--verify", "--quiet", "MERGE_HEAD"])).code === 0;
 }
 
 function assertGitOk(result: RunResult, command: string): void {

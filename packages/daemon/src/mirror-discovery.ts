@@ -356,7 +356,11 @@ export class MirrorDiscovery {
  */
 function isUnder(path: string, root: string): boolean {
   const rel = relative(root, path);
-  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
+  if (rel === "") return true; // the root itself
+  // `..` as a whole segment, not as a prefix: `..archive` is an ordinary directory name, and
+  // reading it as an escape would close this false positive by opening a false negative — a real
+  // subdirectory its own source silently stops discovering.
+  return !/^\.\.([\\/]|$)/.test(rel) && !isAbsolute(rel);
 }
 
 async function safeStat(path: string): Promise<{ size: number; mtimeMs: number } | null> {
