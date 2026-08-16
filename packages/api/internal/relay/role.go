@@ -138,13 +138,19 @@ func shareToRole(role ShareRole) Role {
 // CanRead is the predicate the room path uses: any granted layer may read.
 //
 // `registry-rooms.ts` proved the visibility rooms equivalent to `canRead(effectiveRole(...))`,
-// which is why this one predicate is the whole of the authorization surface in this slice.
+// which is why this one predicate is the whole of the authorization surface **on the room path**.
+// It is not the whole of it in this package: see CanWrite below.
 func CanRead(role Role) bool { return role != RoleNone }
 
-// CanWrite and CanManage complete the lattice's predicates. Nothing in this slice calls them --
-// the room path asks only CanRead -- and they are here because a lattice that ships three
-// quarters of its vocabulary invites the fourth quarter to be re-derived at the first call site
-// that needs it.
+// CanWrite and CanManage complete the lattice's predicates, and both are load-bearing.
+//
+// They had no caller when this file landed (`c6c010f`) and the comment said so. The archive plane
+// (`614dcd6`) and the machine plane (`cb4b5da`) both came after it and now decide their writes
+// with these two -- `POST /machines/{id}/key-grants` alone needs both: CanWrite on the machine's
+// *workspace*, and CanManage to deposit a grant on somebody else's behalf. What replaced the stale
+// "nothing calls them" is the *shape* of the dependency and not a count of call sites, because a
+// count is the same claim with the same expiry date: `grep -rn 'CanWrite(\|CanManage('` answers
+// that question correctly forever and this comment cannot.
 func CanWrite(role Role) bool {
 	return role == RoleOwner || role == RoleAdmin || role == RoleMember
 }
