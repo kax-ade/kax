@@ -128,6 +128,34 @@ func TestCreatingAnArchiveTwiceIsIdempotent(t *testing.T) {
 	}
 }
 
+// The premise createArchive's workspace guard exists for, stated against a real server.
+//
+// `sessionId` is unique across the whole table, not per workspace, so a create that conflicts is
+// answered with **whatever workspace's row won that id**. This is not a defect of the store -- it is
+// what makes the retry above idempotent -- but it is why the route must compare the workspace it
+// authorized against before it serializes the row. Pinned here so a reader can see the premise is
+// real, and so a future scoping of this SQL is a deliberate change rather than an accident.
+func TestAConflictingCreateIsAnsweredWithTheRowThatWonTheSessionID(t *testing.T) {
+	store, dsn, ctx := newArchiveStore(t, "archive_create_cross_ws")
+	first := seedArchive(t, store, ctx)
+
+	dbtest.SeedWorkspace(t, dsn, "ws-2", "Other")
+	dbtest.EnableWorkspaceArchive(t, dsn, "ws-2", "other-org-pk")
+	second, err := store.CreateSessionArchive(ctx, CreateArchiveInput{
+		SessionID: "s-1", WorkspaceID: "ws-2", OwnerUserID: "u-owner", Vendor: VendorCodex,
+	})
+	if err != nil {
+		t.Fatalf("a create naming another workspace: %v", err)
+	}
+	if second.WorkspaceID != "ws-1" || second.ID != first.ID {
+		t.Fatalf("the conflict answered %+v, want ws-1's row -- the route guard's premise", second)
+	}
+	// `DO NOTHING` means the write itself was always safe, and stays so.
+	if second.Vendor != VendorClaude {
+		t.Errorf("the foreign create rewrote the row: %+v", second)
+	}
+}
+
 // The chunk slot's rules: a stale epoch is refused **and writes nothing**, an abandoned slot is
 // re-stamped, and a confirmed one is immutable.
 func TestTheChunkSlotComparesTheEpochBeforeItWrites(t *testing.T) {

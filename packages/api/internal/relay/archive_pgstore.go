@@ -121,6 +121,16 @@ const archiveColumns = `"id", "sessionId", "workspaceId", "ownerUserId", "machin
 // archive it already created rather than 409'd into giving up -- so the *existing* row is returned
 // unchanged, including its `machineId` and `vendor`, even when this call named different ones.
 //
+// # The re-read is by session id alone, and the route is where that is reconciled
+//
+// `sessionId` is unique across the whole table rather than per workspace, so the row a conflict
+// hands back may be in a workspace that has nothing to do with `input.WorkspaceID`. The comparison
+// that catches that is in the route (archive_routes.go, createArchive), where it belongs: that is
+// where the request was authorized, and `input.WorkspaceID` is the identifier it was authorized
+// against. Adding a workspace predicate here as well would put the same verdict in two places and
+// collapse "this session is archived elsewhere" into the same ErrNotFound a row deleted by the GC
+// sweep would produce -- so the store keeps reporting what it found and the route decides.
+//
 // # `id` and `updatedAt` are minted here
 //
 // Prisma generates `@default(cuid())` and `@updatedAt` in the client, not in the database, so the
