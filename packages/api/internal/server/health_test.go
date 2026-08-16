@@ -247,3 +247,132 @@ func TestHealthStatusesAreAlwaysFromTheAllowlist(t *testing.T) {
 		}
 	}
 }
+
+// --- the org-event carrier ------------------------------------------------------------------------
+
+// TestAnUnconfiguredOrgBusIsReportedAsDisabledAndDegraded is the "not silently" half of the rule
+// that Redis is optional in development.
+//
+// A `cadre-api` with the org routes mounted and no carrier drops every `share`, `share.revoked` and
+// `member.changed` it decides -- so a daemon keeps a revoked role until it reconnects. That is the
+// pre-#103 behaviour, and nothing else in the process can be seen to be wrong: the routes answer
+// 200, the tokens verify, the database is up. `/health` is the only place it can show.
+func TestAnUnconfiguredOrgBusIsReportedAsDisabledAndDegraded(t *testing.T) {
+	handler := healthHandler(t, HealthProbes{
+		Postgres: func(context.Context) error { return nil },
+		OrgBus:   func() OrgBusHealth { return OrgBusHealth{} },
+	})
+	code, report, _ := healthBody(t, handler)
+	if code != http.StatusOK {
+		t.Errorf("status %d, want 200: a missing carrier is not a reason to restart the process", code)
+	}
+	if report.Checks["orgbus"] != StatusDisabled {
+		t.Errorf("checks.orgbus = %q, want %q", report.Checks["orgbus"], StatusDisabled)
+	}
+	if report.Status != "degraded" {
+		t.Errorf("status %q, want degraded", report.Status)
+	}
+}
+
+// TestAWorkingOrgBusIsReportedUp pins the other end, so the case above is not passing because the
+// key is hard-coded.
+func TestAWorkingOrgBusIsReportedUp(t *testing.T) {
+	handler := healthHandler(t, HealthProbes{
+		Postgres: func(context.Context) error { return nil },
+		OrgBus:   func() OrgBusHealth { return OrgBusHealth{Configured: true} },
+	})
+	_, report, _ := healthBody(t, handler)
+	if report.Checks["orgbus"] != StatusUp {
+		t.Errorf("checks.orgbus = %q, want %q", report.Checks["orgbus"], StatusUp)
+	}
+	if report.Status != "ok" {
+		t.Errorf("status %q, want ok", report.Status)
+	}
+}
+
+// TestAFailingOrgBusIsReportedDown separates "no carrier" from "a carrier that is not delivering":
+// the first is a deployment that was never wired and the second is an incident, and an operator
+// needs to tell them apart from the body alone.
+func TestAFailingOrgBusIsReportedDown(t *testing.T) {
+	handler := healthHandler(t, HealthProbes{
+		Postgres: func(context.Context) error { return nil },
+		OrgBus:   func() OrgBusHealth { return OrgBusHealth{Configured: true, Failing: true} },
+	})
+	_, report, _ := healthBody(t, handler)
+	if report.Checks["orgbus"] != StatusDown {
+		t.Errorf("checks.orgbus = %q, want %q", report.Checks["orgbus"], StatusDown)
+	}
+	if report.Status != "degraded" {
+		t.Errorf("status %q, want degraded", report.Status)
+	}
+}
+
+// TestTheOrgBusKeyIsAbsentWhenNothingReportsIt keeps every existing deployment and every test that
+// only cares about JWKS reading the body it already read: the key appears when a binary wires a
+// reporter for it, which cmd/cadre-api always does.
+func TestTheOrgBusKeyIsAbsentWhenNothingReportsIt(t *testing.T) {
+	handler := healthHandler(t, HealthProbes{Postgres: func(context.Context) error { return nil }})
+	_, report, body := healthBody(t, handler)
+	if _, present := report.Checks["orgbus"]; present {
+		t.Errorf("checks.orgbus is present with no reporter wired: %s", body)
+	}
+	if report.Status != "ok" {
+		t.Errorf("status %q, want ok", report.Status)
+	}
+}
+
+// TestAnIdleOrgBusWithAnUnreachableCarrierIsReportedDown is the case `Failing` alone cannot see.
+//
+// `Failing` is set by a publish that did not land, so a service that has published nothing since
+// Redis died reports `up` forever -- and the first membership change in that window is dropped by a
+// process whose health said it was fine. Found by an independent review.
+func TestAnIdleOrgBusWithAnUnreachableCarrierIsReportedDown(t *testing.T) {
+	handler := healthHandler(t, HealthProbes{
+		Postgres: func(context.Context) error { return nil },
+		// Configured, and nothing has failed because nothing has been published.
+		OrgBus:          func() OrgBusHealth { return OrgBusHealth{Configured: true} },
+		OrgBusReachable: func(context.Context) error { return errors.New("connection refused") },
+	})
+	_, report, _ := healthBody(t, handler)
+	if report.Checks["orgbus"] != StatusDown {
+		t.Errorf("checks.orgbus = %q, want %q", report.Checks["orgbus"], StatusDown)
+	}
+	if report.Status != "degraded" {
+		t.Errorf("status %q, want degraded", report.Status)
+	}
+}
+
+// TestAReachableIdleOrgBusIsStillUp pins the other end, so the case above is not passing because
+// the probe's presence alone degrades the answer.
+func TestAReachableIdleOrgBusIsStillUp(t *testing.T) {
+	handler := healthHandler(t, HealthProbes{
+		Postgres:        func(context.Context) error { return nil },
+		OrgBus:          func() OrgBusHealth { return OrgBusHealth{Configured: true} },
+		OrgBusReachable: func(context.Context) error { return nil },
+	})
+	_, report, _ := healthBody(t, handler)
+	if report.Checks["orgbus"] != StatusUp {
+		t.Errorf("checks.orgbus = %q, want %q", report.Checks["orgbus"], StatusUp)
+	}
+}
+
+// TestAnUnconfiguredOrgBusIsNotProbed: `disabled` is a statement about the deployment, and probing
+// a carrier that was never configured would be one round trip per cache interval against nothing.
+func TestAnUnconfiguredOrgBusIsNotProbed(t *testing.T) {
+	var probed atomic.Bool
+	handler := healthHandler(t, HealthProbes{
+		Postgres: func(context.Context) error { return nil },
+		OrgBus:   func() OrgBusHealth { return OrgBusHealth{} },
+		OrgBusReachable: func(context.Context) error {
+			probed.Store(true)
+			return nil
+		},
+	})
+	_, report, _ := healthBody(t, handler)
+	if report.Checks["orgbus"] != StatusDisabled {
+		t.Errorf("checks.orgbus = %q, want %q", report.Checks["orgbus"], StatusDisabled)
+	}
+	if probed.Load() {
+		t.Error("an unconfigured carrier was probed")
+	}
+}

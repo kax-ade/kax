@@ -3,6 +3,10 @@
 // read-only half of the recovery routes (§10.1). See recovery.go for that group and for the six
 // mutating routes it deliberately does not serve.
 //
+// Everything here is behind one piece of middleware, the per-client rate limiter, and it runs
+// *before* authentication -- see New and internal/ratelimit. That placement is the whole point:
+// the routes worth bounding are the anonymous ones.
+//
 // Token issuance is still deliberately *not* here. Spec 4 gave this service a way to *verify*
 // a caller's token (internal/auth), which is what made an authenticated route possible; minting
 // one needs the accounts and challenge/verify flow that has not moved yet, and a mint route
@@ -15,6 +19,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 )
 
@@ -65,7 +70,71 @@ type Config struct {
 	// Recovery does -- a deployment with no database should 404 those paths rather than answer
 	// 500 to each. See accounts.go.
 	Accounts *AccountRoutes
+	// Org mounts the workspace/project/member/checkout/credential surface of spec §3: the 31
+	// routes moving off the TypeScript relay. Nil leaves them unmounted entirely, for the same
+	// reason Recovery and Accounts do. See org.go.
+	Org *OrgRoutes
+	// RateLimit is the per-client bound in front of everything. The **zero value is the relay's
+	// policy**, not "no limiter": a Config literal that never mentions it gets 100 requests a
+	// minute per client address, which is what packages/relay registers today.
+	RateLimit RateLimit
 }
+
+// RateLimit is the policy this service's limiter runs. See internal/ratelimit.
+type RateLimit struct {
+	// Global is the bucket every non-exempt path is counted against. Zero takes the relay's
+	// 100/minute.
+	Global ratelimit.Policy
+	// Credential is the tighter bucket in front of CredentialPaths, checked first. Zero takes
+	// ratelimit.DefaultCredentialMax over the default window.
+	Credential ratelimit.Policy
+	// Trust decides whether `X-Forwarded-For` may name the bucket. **Zero trusts nothing**, and
+	// that default is a security decision rather than an omission: see ratelimit.Trust.
+	Trust ratelimit.Trust
+	// Now is a seam for tests. Nil reads the wall clock.
+	Now func() time.Time
+}
+
+// CredentialPaths are the routes behind the tighter bucket.
+//
+// # Why these four
+//
+// Each one turns an anonymous request into either expensive work or a guess at a secret:
+//
+//   - `/auth/login` and `/auth/register` both run argon2 at the relay's parameters (m=19456 KiB,
+//     t=2 -- see internal/password). The caller pays nothing; this process pays ~19 MiB of
+//     memory-hard work per attempt. That makes an unbounded endpoint a CPU and memory exhaustion
+//     vector quite apart from being a credential-stuffing one.
+//   - `/auth/device/approve` is the only thing standing between a guessed `userCode` -- 8 symbols
+//     over a 32-character alphabet, i.e. 40 bits -- and an approved device.
+//   - `/enroll/machine` is an auth-key token presented by a machine that has no other credential.
+//
+// **Two of them are not served by this mux yet.** `/auth/device/approve` and `/enroll/machine`
+// are still the TypeScript relay's (see accounts.go's "What is not served here"), so they answer
+// 404 here today. They are listed anyway, deliberately: the limiter sits in front of the mux, so
+// naming them now means the bound arrives *with* the route rather than in a follow-up change
+// somebody has to remember to make. Guarding a path that 404s costs nothing and grants nothing --
+// a caller can already spend the same bucket on `/auth/login`.
+var CredentialPaths = []string{
+	"/auth/login",
+	"/auth/register",
+	"/auth/device/approve",
+	"/enroll/machine",
+}
+
+// ExemptPaths are the paths no bucket applies to, and there is exactly one.
+//
+// `/health` is exempt for the reason app.ts gives when it sets `rateLimit: false` on the same
+// route: a 429 is not "this relay is alive", and a monitor or an orchestrator reading only the
+// status code would declare a perfectly healthy process dead -- the exact failure the route
+// exists to prevent. The cost is that the endpoint is unmetered, which is why the probes behind
+// it are cached and bounded (see health.go): the work an anonymous flood can induce is one round
+// trip per dependency per cache interval, not one per request.
+//
+// `/.well-known/jwks.json` is deliberately **not** exempt. It is cheap and it is public, but it
+// is served from a per-process cache with no dependency behind it, so a flood of it costs
+// bandwidth rather than work -- and the relay does not exempt it either.
+var ExemptPaths = []string{"/health"}
 
 // DefaultJWKSMaxAge matches the relay's DEFAULT_JWKS_CACHE_MAX_AGE_MS (300s), so the
 // document does not advertise a freshness the consumer is not using anyway. The relay's
@@ -73,8 +142,11 @@ type Config struct {
 // HTTP participant between the two (a proxy, a CDN, a curl in an incident).
 const DefaultJWKSMaxAge = 300 * time.Second
 
-// New builds the mux. No middleware, no logging of request bodies, no CORS: both routes are
-// public GETs returning fixed-shape JSON.
+// New builds the mux, wrapped in the rate limiter.
+//
+// The limiter is the only middleware, and it is unconditional -- see the wrap at the end of this
+// function. There is still no request-body logging and no CORS: nothing here reads an Origin, and
+// a body on these routes is a credential or a sealed blob.
 func New(config Config) http.Handler {
 	if config.Signer == nil {
 		// A programming error, not a configuration one, so it is a panic at wire-up rather
@@ -113,7 +185,25 @@ func New(config Config) http.Handler {
 	if config.Accounts != nil {
 		registerAccounts(mux, config.Accounts)
 	}
-	return mux
+	if config.Org != nil {
+		registerOrg(mux, config.Org)
+	}
+	// Unconditional, and in front of the mux rather than inside a route, which is what makes it
+	// run *before* authentication: `@fastify/rate-limit` is registered on Fastify's `onRequest`
+	// hook for the same reason. A limiter that only guarded authenticated routes would leave the
+	// login path -- the expensive, anonymous one -- unbounded.
+	//
+	// There is no `if config.RateLimit != nil` here on purpose. An optional limiter is one a
+	// deployment can be missing without noticing, and the whole reason this exists is that the
+	// Go services were missing one without anybody noticing.
+	return ratelimit.New(ratelimit.Config{
+		Global:          config.RateLimit.Global,
+		Credential:      config.RateLimit.Credential,
+		CredentialPaths: CredentialPaths,
+		Exempt:          ExemptPaths,
+		Trust:           config.RateLimit.Trust,
+		Now:             config.RateLimit.Now,
+	}).Wrap(mux)
 }
 
 // onlyGET answers anything but GET/HEAD with 405. Both routes are reads; a POST that

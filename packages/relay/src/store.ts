@@ -278,6 +278,25 @@ export type DeviceAuthRequestRow = {
 
 export interface RelayStore {
   listUsers(): Promise<UserRow[]>;
+  /**
+   * The users a caller is allowed to see: those sharing at least one workspace with them, plus
+   * themselves.
+   *
+   * `listUsers` returns **every user on the relay** and is what `GET /users` used to serve to any
+   * principal, machine tokens included. `GET /machines` was narrowed for exactly this reason --
+   * "every enrolled user saw every machine on the relay, which on a shared deployment leaks the
+   * names and liveness of other tenants' hosts to anybody who can log in" (app.ts) -- and the same
+   * argument applies verbatim to the people. The directory is also the enumeration surface that
+   * made the project-member escalation of #102 practical.
+   *
+   * Self is always included: the caller already knows they exist, and a share picker that omitted
+   * them would be reporting something false rather than concealing something true.
+   *
+   * `listUsers` now has **no route consumer at all** — this replaced its only one. It stays
+   * because the store suite covers it and because the Go port has to decide deliberately whether
+   * an unfiltered read exists there, rather than inheriting one by transcription.
+   */
+  listUsersVisibleTo(userId: string): Promise<UserRow[]>;
 
   bootstrapAdmin(publicKey: string, displayName: string): Promise<UserRow | null>;
   findUserByPublicKey(publicKey: string): Promise<UserRow | null>;
@@ -311,6 +330,15 @@ export interface RelayStore {
   /** Idempotent upsert keyed by (machineId, userId); re-share updates the role. */
   upsertShare(machineId: string, userId: string, role: ShareRow["role"]): Promise<ShareRow>;
   findShare(machineId: string, userId: string): Promise<ShareRow | null>;
+  /**
+   * Drop an explicit share. `false` when there was none — the row is the whole state, so the
+   * caller can tell "revoked" from "there was nothing to revoke" without a prior read.
+   *
+   * Scoped by both ids, deliberately. A `deleteMany where: { id }` shape would look complete on
+   * its own and rely on the handler for containment, which is the porting hole §C-7 of the
+   * authorization matrix describes for `revokeAuthKey`.
+   */
+  deleteShare(machineId: string, userId: string): Promise<boolean>;
   listShares(machineId: string): Promise<ShareRow[]>;
   /**
    * The other direction of {@link listShares}: every machine explicitly shared *with* one user.
@@ -465,6 +493,18 @@ export interface RelayStore {
   addWorkspaceMemberIfAbsent(input: { workspaceId: string; userId: string; role: WorkspaceRole }): Promise<WorkspaceMemberRow>;
   findWorkspaceMember(workspaceId: string, userId: string): Promise<WorkspaceMemberRow | null>;
   listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberRow[]>;
+  /**
+   * Removes the membership **and** every project-member row the user holds in that workspace.
+   *
+   * A project-member row is an override of a workspace role, not a grant that stands on its own:
+   * `effectiveRole` returns it verbatim, so a row left behind by a departing member keeps handing
+   * them read and write access to the project while they are absent from
+   * `GET /workspaces/:id/members` and from their own `GET /org`. That is the escalation of issue
+   * #102 reached by leaving instead of by joining, so the cascade lives here rather than in the
+   * one handler that happens to call this today - the route-side bound
+   * (`POST`/`PATCH /projects/:id/members` refusing a non-member target) is only half an invariant
+   * if the other end can quietly break it.
+   */
   removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean>;
   createWorkspaceProject(input: { workspaceId: string; name: string }): Promise<WorkspaceProjectRow>;
   findWorkspaceProject(projectId: string): Promise<WorkspaceProjectRow | null>;
@@ -551,6 +591,10 @@ export class InMemoryRelayStore implements RelayStore {
     return row ? { ...row } : null;
   }
 
+  async deleteShare(machineId: string, userId: string): Promise<boolean> {
+    return this.shares.delete(InMemoryRelayStore.shareKey(machineId, userId));
+  }
+
   async listShares(machineId: string): Promise<ShareRow[]> {
     return [...this.shares.values()]
       .filter((row) => row.machineId === machineId)
@@ -564,6 +608,23 @@ export class InMemoryRelayStore implements RelayStore {
   }
   async listUsers(): Promise<UserRow[]> {
     return [...this.users.values()].map((user) => this.copyUser(user));
+  }
+
+  async listUsersVisibleTo(userId: string): Promise<UserRow[]> {
+    const mine = new Set(
+      [...this.workspaceMembers.values()]
+        .filter((row) => row.userId === userId)
+        .map((row) => row.workspaceId),
+    );
+    const visible = new Set(
+      [...this.workspaceMembers.values()]
+        .filter((row) => mine.has(row.workspaceId))
+        .map((row) => row.userId),
+    );
+    visible.add(userId);
+    return [...this.users.values()]
+      .filter((user) => visible.has(user.id))
+      .map((user) => this.copyUser(user));
   }
 
   private readonly users = new Map<string, UserRow>();
@@ -1325,6 +1386,11 @@ export class InMemoryRelayStore implements RelayStore {
   }
 
   async removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean> {
+    for (const project of this.workspaceProjects.values()) {
+      if (project.workspaceId === workspaceId) {
+        this.projectMembers.delete(InMemoryRelayStore.projectMemberKey(project.id, userId));
+      }
+    }
     return this.workspaceMembers.delete(InMemoryRelayStore.workspaceMemberKey(workspaceId, userId));
   }
 

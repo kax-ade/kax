@@ -7,100 +7,15 @@ import (
 	"time"
 )
 
-// RecoveryDDL creates the `public` recovery and workspace tables `cadre-api` reads.
+// CreateRecoveryTables brings the database to the migration head (migrate.go), which is where
+// `public."UserRecoveryWrap"`, `"RecoveryShare"`, `"OrgRecoveryShare"`, `"Workspace"` and
+// `"WorkspaceMember"` come from.
 //
-// # Fidelity
-//
-// Same rules as IdentityDDL, and transcribed the same way: from
-// `packages/relay/prisma/schema.prisma`, then verified column by column against the live
-// `cadre` database with `\d` on 2026-08-15. PascalCase tables, camelCase columns, `text` for
-// strings, `integer` for the two counts, `timestamp(3) without time zone` for every DateTime.
-//
-// # Two things worth noticing in the shapes below
-//
-//  1. **`RecoveryShare` and `OrgRecoveryShare` declare no foreign keys at all.** Not an
-//     omission here -- the live database has none either. `RecoveryShare.userId`,
-//     `guardianDeviceId` and `OrgRecoveryShare.adminDeviceId`/`workspaceId` are plain indexed
-//     columns, so a share can outlive the device it was sealed to and nothing objects. That is
-//     the same class of unenforced cross-row reference the constraint inventory found for
-//     `KeyGrant` and `SessionArchive`, and it is why the guardian route's authorization has to
-//     be a *filter* over the caller's live devices rather than a join the database guarantees.
-//  2. **`OrgRecoveryShare.orgRecoveryPublicKey` is nullable**, and rows predating key
-//     generations carry NULL. The relay omits the field entirely in that case rather than
-//     sending null, which the read path here reproduces.
-//
-// The indexes are omitted for the same reason IdentityDDL omits them: an index changes a plan,
-// not a result.
-const RecoveryDDL = `
-CREATE TABLE "UserRecoveryWrap" (
-  "userId"          TEXT NOT NULL,
-  "deviceId"        TEXT NOT NULL,
-  "boxed"           TEXT NOT NULL,
-  "nonce"           TEXT NOT NULL,
-  "senderPublicKey" TEXT NOT NULL,
-  "createdAt"       TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "UserRecoveryWrap_pkey" PRIMARY KEY ("userId", "deviceId"),
-  CONSTRAINT "UserRecoveryWrap_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id")
-    ON UPDATE CASCADE ON DELETE RESTRICT
-);
-
-CREATE TABLE "RecoveryShare" (
-  "id"               TEXT NOT NULL,
-  "userId"           TEXT NOT NULL,
-  "guardianDeviceId" TEXT NOT NULL,
-  "threshold"        INTEGER NOT NULL,
-  "totalShares"      INTEGER NOT NULL,
-  "sealedShare"      TEXT NOT NULL,
-  "nonce"            TEXT NOT NULL,
-  "senderPublicKey"  TEXT NOT NULL,
-  "createdAt"        TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "RecoveryShare_pkey" PRIMARY KEY ("id")
-);
-
-CREATE TABLE "Workspace" (
-  "id"                   TEXT NOT NULL,
-  "name"                 TEXT NOT NULL,
-  "createdAt"            TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  "archiveEnabled"       BOOLEAN NOT NULL DEFAULT false,
-  "archiveRetentionDays" INTEGER NOT NULL DEFAULT 0,
-  "orgRecoveryPublicKey" TEXT,
-  "recoveryMode"         TEXT NOT NULL DEFAULT 'none',
-  CONSTRAINT "Workspace_pkey" PRIMARY KEY ("id")
-);
-
-CREATE TABLE "WorkspaceMember" (
-  "workspaceId" TEXT NOT NULL,
-  "userId"      TEXT NOT NULL,
-  "role"        TEXT NOT NULL,
-  "createdAt"   TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "WorkspaceMember_pkey" PRIMARY KEY ("workspaceId", "userId"),
-  CONSTRAINT "WorkspaceMember_userId_fkey" FOREIGN KEY ("userId") REFERENCES "User"("id")
-    ON UPDATE CASCADE ON DELETE RESTRICT,
-  CONSTRAINT "WorkspaceMember_workspaceId_fkey" FOREIGN KEY ("workspaceId") REFERENCES "Workspace"("id")
-    ON UPDATE CASCADE ON DELETE RESTRICT
-);
-
-CREATE TABLE "OrgRecoveryShare" (
-  "id"                   TEXT NOT NULL,
-  "workspaceId"          TEXT NOT NULL,
-  "orgRecoveryPublicKey" TEXT,
-  "adminDeviceId"        TEXT NOT NULL,
-  "threshold"            INTEGER NOT NULL,
-  "totalShares"          INTEGER NOT NULL,
-  "sealedShare"          TEXT NOT NULL,
-  "nonce"                TEXT NOT NULL,
-  "senderPublicKey"      TEXT NOT NULL,
-  "createdAt"            TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
-  CONSTRAINT "OrgRecoveryShare_pkey" PRIMARY KEY ("id")
-);
-`
-
-// CreateRecoveryTables applies RecoveryDDL, or does nothing in real-schema mode
-// (realschema.go). Call after CreateIdentityTables: two of the tables below carry a foreign key
-// into `public."User"`.
+// Calling it after CreateIdentityTables is still the readable order and no longer load-bearing:
+// one migration creates every table in dependency order, and a second call is a no-op.
 func CreateRecoveryTables(t *testing.T, dsn string) {
 	t.Helper()
-	createFixtureTables(t, dsn, RecoveryDDL, "create the recovery fixture tables")
+	migrateToHead(t, dsn)
 }
 
 // SetUserRecoveryKey provisions a user's recovery key, the state

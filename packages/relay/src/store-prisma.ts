@@ -704,6 +704,13 @@ export class PrismaRelayStore implements RelayStore {
     return row ? toShare(row) : null;
   }
 
+  async deleteShare(machineId: string, userId: string): Promise<boolean> {
+    // `deleteMany` rather than `delete`: the compound unique makes them equivalent for a row that
+    // exists, and this one answers "nothing to delete" with a count instead of throwing P2025.
+    const { count } = await this.prisma.share.deleteMany({ where: { machineId, userId } });
+    return count > 0;
+  }
+
   async listShares(machineId: string): Promise<ShareRow[]> {
     return (await this.prisma.share.findMany({ where: { machineId } })).map(toShare);
   }
@@ -713,6 +720,22 @@ export class PrismaRelayStore implements RelayStore {
   }
   async listUsers(): Promise<UserRow[]> {
     return (await this.prisma.user.findMany({
+      include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },
+      orderBy: { createdAt: "asc" },
+    })).map(toUser);
+  }
+
+  async listUsersVisibleTo(userId: string): Promise<UserRow[]> {
+    // One query, not two: the caller's workspaces are a subquery rather than a round trip whose
+    // result is then spliced into an `in` list. `listWorkspaceMembers` is the shape that taught
+    // this -- see spec §8 on not inheriting the relay's N+1 reads.
+    return (await this.prisma.user.findMany({
+      where: {
+        OR: [
+          { id: userId },
+          { workspaceMembers: { some: { workspace: { members: { some: { userId } } } } } },
+        ],
+      },
       include: { devices: { where: { revokedAt: null }, orderBy: { createdAt: "asc" }, take: 1 } },
       orderBy: { createdAt: "asc" },
     })).map(toUser);
@@ -1813,9 +1836,16 @@ export class PrismaRelayStore implements RelayStore {
   }
 
   async removeWorkspaceMember(workspaceId: string, userId: string): Promise<boolean> {
-    const result = await this.prisma.workspaceMember.deleteMany({
-      where: { workspaceId, userId },
-    });
+    // One transaction: a project row surviving a failed membership delete would leave exactly the
+    // invisible-grant state the cascade exists to prevent. See the interface doc for why (#102).
+    const [, result] = await this.prisma.$transaction([
+      this.prisma.workspaceProjectMember.deleteMany({
+        where: { userId, project: { workspaceId } },
+      }),
+      this.prisma.workspaceMember.deleteMany({
+        where: { workspaceId, userId },
+      }),
+    ]);
     return result.count > 0;
   }
 

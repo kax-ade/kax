@@ -498,6 +498,41 @@ describe("relay live layer", () => {
       expect(seen).toEqual([{ type: "registry.session.upsert", session: expect.objectContaining({ sessionId: "s-shared" }) }]);
     });
 
+    it("delivers share.revoked to the machine's uplink and re-derives the grantee's rooms", async () => {
+      // Issue #103: the daemon-side half of a revocation. `resyncVisibility` is subtractive, which
+      // is what `live-core.ts` predicted when it said a revocation route would need no second
+      // mechanism — so the same hook the grant uses does both halves here.
+      const workspace = await store.createWorkspace({ name: "Core", ownerUserId: adminId });
+      await store.setMachineWorkspace(machineId, workspace.id);
+      const sharee = (await store.createUser("pk-revoked", "Revoked")).id;
+      await store.upsertShare(machineId, sharee, "observer");
+
+      const client = connect(await auth.issueToken({ kind: "user", id: sharee }));
+      await once(client, "connect");
+      const machine = connect(await auth.issueToken({ kind: "machine", id: machineId }));
+      await once(machine, "connect");
+      await settle();
+      const seen = registryOf(client);
+      const revocations: unknown[] = [];
+      machine.on("share.revoked", (payload) => revocations.push(payload));
+
+      await store.deleteShare(machineId, sharee);
+      shareEvents.emit("share.revoked", { machineId, userId: sharee });
+      await settle();
+
+      expect(revocations).toEqual([{ machineId, userId: sharee }]);
+
+      machine.emit("uplink", {
+        type: "uplink.session.upsert",
+        session: {
+          sessionId: "s-after-revoke", machineId, state: "alive" as const, status: "running",
+          encryptedMeta: "blob", updatedAt: new Date().toISOString(),
+        },
+      });
+      await settle();
+      expect(seen).toEqual([]);
+    });
+
     it("grants nothing on a share event with no share behind it", async () => {
       // `shareEvents` carries two different things. Workspace member add/patch fans one
       // `MachineShareInfo` out per machine in the workspace purely to tell the *daemon* a role, with

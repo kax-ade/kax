@@ -12,10 +12,10 @@ import type { ClientCommandMsg, DaemonEventMsg, SessionSummary } from "@cadre/pr
 import { RelayTransportClient, relayAuthenticate } from "@cadre/transport";
 import type { BinaryFrameMessage, ReplyContext } from "@cadre/transport";
 import { RelayForwarder, SessionKeyStore } from "cadred";
-import { attachLive, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
+import { attachLive, attachRawWebSocketIngress, buildApp, InMemoryPresenceTracker, InMemoryRelayStore, RelayAuth } from "cadre-relay";
 import type { MachineAdvertisements } from "cadre-relay";
 import { runEnrollMachine } from "./pair.js";
-import { mintMachineAuthKey } from "./e2e-helpers.js";
+import { mintMachineAuthKey, recordingSocketFactory } from "./e2e-helpers.js";
 
 const SECRET = new TextEncoder().encode("e2e-test-secret-32-plus-chars-long!!");
 const MARKER = "hello-from-e2e-plaintext-marker";
@@ -99,16 +99,10 @@ describe("relay e2e (0b full path)", () => {
     await app.ready();
 
     io = new Server(app.server);
-    io.use((socket, next) => {
-      socket.onAny((_event, ...args) => {
-        for (const arg of args) {
-          const payload = JSON.stringify(arg);
-          if (payload !== undefined) wireTraffic.push(payload);
-        }
-      });
-      next();
-    });
-    attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker() });
+    const runtime = attachLive(io, { store, auth, online, advertisements, presence: new InMemoryPresenceTracker() });
+    // The clients speak `docs/relay-ws-protocol.md`, not socket.io. The socket.io ingress stays
+    // attached so this fixture still proves the two share one authorization core.
+    attachRawWebSocketIngress(runtime, { server: app.server });
 
     await app.listen({ host: "127.0.0.1", port: 0 });
     relayUrl = `http://127.0.0.1:${(app.server.address() as { port: number }).port}`;
@@ -136,6 +130,7 @@ describe("relay e2e (0b full path)", () => {
       handle: host.handle,
       handleBinary: host.handleBinary,
       sessionKeyStore: new SessionKeyStore(),
+      socketFactory: recordingSocketFactory(wireTraffic),
       // Tests must not write to the developer's real ~/.cadre: the default claim bumps a persistent
       // counter in the state dir. A fixed lease exercises the same fencing path with no side effect.
       claimWriterLease: async () => ({ fenceEpoch: 1, writerId: 'w-cli-e2e' }),
@@ -150,6 +145,7 @@ describe("relay e2e (0b full path)", () => {
       relayUrl,
       machineId,
       identity: { userId: "u-admin", publicKey: adminKp.publicKey, secretKey: adminKp.secretKey },
+      socketFactory: recordingSocketFactory(wireTraffic),
     });
     await client.connect();
   }, 30_000);

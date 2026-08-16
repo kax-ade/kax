@@ -65,6 +65,22 @@ async function createProject(app: FastifyInstance, token: string, workspaceId: s
   return create.json().projectId;
 }
 
+async function addWorkspaceMember(
+  app: FastifyInstance,
+  token: string,
+  workspaceId: string,
+  userId: string,
+  role: "admin" | "member" | "viewer",
+): Promise<void> {
+  const add = await app.inject({
+    method: "POST",
+    url: `/workspaces/${workspaceId}/members`,
+    headers: { authorization: `Bearer ${token}` },
+    payload: { userId, role },
+  });
+  expect(add.statusCode).toBe(200);
+}
+
 describe("workspace routes", () => {
   const apps: FastifyInstance[] = [];
 
@@ -254,6 +270,8 @@ describe("workspace routes", () => {
     const member = await loggedIn(app, "member@test.co", "Member");
     const workspaceId = await createWorkspace(app, owner.token);
     const projectId = await createProject(app, owner.token, workspaceId);
+    // A project member must be a workspace member first (issue #102).
+    await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "viewer");
 
     const add = await app.inject({
       method: "POST",
@@ -314,6 +332,8 @@ describe("workspace routes", () => {
       payload: { userId: viewer.userId, role: "viewer" },
     });
     expect(workspaceMember.statusCode).toBe(200);
+    // `third` joins the workspace too: since issue #102 a project member must be one already.
+    await addWorkspaceMember(app, owner.token, workspaceId, third.userId, "viewer");
 
     const denied = await app.inject({
       method: "POST",
@@ -339,6 +359,431 @@ describe("workspace routes", () => {
     });
     expect(allowed.statusCode).toBe(200);
     expect(allowed.json()).toMatchObject({ userId: third.userId, role: "member" });
+  });
+
+  // Issue #102. `canManageProject` is satisfied by a *project* admin, so without these guards the
+  // project-member routes are a self-sustaining escalation: a project admin mints project owners,
+  // demotes the ones already there, and hands project access to users the workspace never admitted.
+  // The workspace-member routes refuse all of that twenty lines up the same file.
+  describe("project member owner guards (issue #102)", () => {
+    it("refuses to create a project member with role owner", async () => {
+      const app = await appFor(makeDeps());
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+
+      const add = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { userId: member.userId, role: "owner" },
+      });
+      expect(add.statusCode).toBe(400);
+      expect(add.json()).toEqual({ error: "bad request" });
+
+      const list = await app.inject({
+        method: "GET",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(list.json()).toEqual([]);
+    });
+
+    it("refuses to promote a project member to owner", async () => {
+      const app = await appFor(makeDeps());
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+      const add = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { userId: member.userId, role: "member" },
+      });
+      expect(add.statusCode).toBe(200);
+
+      const patch = await app.inject({
+        method: "PATCH",
+        url: `/projects/${projectId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { role: "owner" },
+      });
+      expect(patch.statusCode).toBe(400);
+      expect(patch.json()).toEqual({ error: "bad request" });
+
+      const list = await app.inject({
+        method: "GET",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(list.json()).toEqual([expect.objectContaining({ userId: member.userId, role: "member" })]);
+    });
+
+    // The three cases below seed the `owner` row through the store rather than the API: once the
+    // schema bound is in force there is no request that can write one, and a row predating the
+    // bound is exactly what these guards have to survive.
+    it("refuses to overwrite an existing project owner via POST", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const target = await loggedIn(app, "target@test.co", "Target");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, target.userId, "member");
+      await deps.store.upsertProjectMember({ projectId, userId: target.userId, role: "owner" });
+
+      const add = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { userId: target.userId, role: "viewer" },
+      });
+      expect(add.statusCode).toBe(409);
+      expect(add.json()).toEqual({ error: "forbidden" });
+      expect(await deps.store.findProjectMember(projectId, target.userId)).toMatchObject({ role: "owner" });
+    });
+
+    it("refuses to demote an existing project owner via PATCH", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const target = await loggedIn(app, "target@test.co", "Target");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, target.userId, "member");
+      await deps.store.upsertProjectMember({ projectId, userId: target.userId, role: "owner" });
+
+      const patch = await app.inject({
+        method: "PATCH",
+        url: `/projects/${projectId}/members/${target.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { role: "viewer" },
+      });
+      expect(patch.statusCode).toBe(409);
+      expect(patch.json()).toEqual({ error: "forbidden" });
+      expect(await deps.store.findProjectMember(projectId, target.userId)).toMatchObject({ role: "owner" });
+    });
+
+    it("refuses to remove an existing project owner via DELETE", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const target = await loggedIn(app, "target@test.co", "Target");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, target.userId, "member");
+      await deps.store.upsertProjectMember({ projectId, userId: target.userId, role: "owner" });
+
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/projects/${projectId}/members/${target.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(409);
+      expect(remove.json()).toEqual({ error: "forbidden" });
+      expect(await deps.store.findProjectMember(projectId, target.userId)).toMatchObject({ role: "owner" });
+    });
+
+    it("refuses to add a project member who is not a member of the workspace", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const outsider = await loggedIn(app, "outsider@test.co", "Outsider");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+
+      const add = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { userId: outsider.userId, role: "member" },
+      });
+      expect(add.statusCode).toBe(400);
+      expect(add.json()).toEqual({ error: "user not in this workspace" });
+      expect(await deps.store.findProjectMember(projectId, outsider.userId)).toBeNull();
+
+      // The outsider cannot see the project either - the escalation's payoff was a principal with
+      // project access who never appears in `GET /workspaces/:id/members` or their own `GET /org`.
+      const get = await app.inject({
+        method: "GET",
+        url: `/projects/${projectId}`,
+        headers: { authorization: `Bearer ${outsider.token}` },
+      });
+      expect(get.statusCode).toBe(401);
+    });
+
+    it("refuses to patch a project member who is no longer a workspace member", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const stale = await loggedIn(app, "stale@test.co", "Stale");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      // A row from before the membership requirement: no request can produce this state now.
+      await deps.store.upsertProjectMember({ projectId, userId: stale.userId, role: "member" });
+
+      const patch = await app.inject({
+        method: "PATCH",
+        url: `/projects/${projectId}/members/${stale.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { role: "admin" },
+      });
+      expect(patch.statusCode).toBe(400);
+      expect(patch.json()).toEqual({ error: "user not in this workspace" });
+      expect(await deps.store.findProjectMember(projectId, stale.userId)).toMatchObject({ role: "member" });
+
+      // DELETE stays open, or a legacy row would be unremovable.
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/projects/${projectId}/members/${stale.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+      expect(await deps.store.findProjectMember(projectId, stale.userId)).toBeNull();
+    });
+
+    it("answers 409 rather than 400 when the owner target is also not a workspace member", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const stale = await loggedIn(app, "stale@test.co", "Stale");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      await deps.store.upsertProjectMember({ projectId, userId: stale.userId, role: "owner" });
+
+      // The owner refusal is the security-critical one, so it must not be masked by the
+      // membership check that happens to also fail here.
+      const add = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { userId: stale.userId, role: "viewer" },
+      });
+      expect(add.statusCode).toBe(409);
+      expect(add.json()).toEqual({ error: "forbidden" });
+    });
+
+    // The escalation the issue describes is driven by a *project* admin with no workspace
+    // authority - `canManageProject` is satisfied by the project row alone. Every other case here
+    // drives the routes as the workspace owner, which would not notice a guard wired to the
+    // caller's workspace role instead of the target's row.
+    it("refuses a project admin with no workspace authority both escalations", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const projectAdmin = await loggedIn(app, "padmin@test.co", "ProjectAdmin");
+      const insider = await loggedIn(app, "insider@test.co", "Insider");
+      const outsider = await loggedIn(app, "outsider@test.co", "Outsider");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, projectAdmin.userId, "viewer");
+      await addWorkspaceMember(app, owner.token, workspaceId, insider.userId, "viewer");
+      const promote = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${owner.token}` },
+        payload: { userId: projectAdmin.userId, role: "admin" },
+      });
+      expect(promote.statusCode).toBe(200);
+
+      const mintOwner = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${projectAdmin.token}` },
+        payload: { userId: insider.userId, role: "owner" },
+      });
+      expect(mintOwner.statusCode).toBe(400);
+      expect(await deps.store.findProjectMember(projectId, insider.userId)).toBeNull();
+
+      const grantOutsider = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${projectAdmin.token}` },
+        payload: { userId: outsider.userId, role: "member" },
+      });
+      expect(grantOutsider.statusCode).toBe(400);
+      expect(grantOutsider.json()).toEqual({ error: "user not in this workspace" });
+      expect(await deps.store.findProjectMember(projectId, outsider.userId)).toBeNull();
+
+      // The grant a project admin *is* allowed to make still works, so the guards above are
+      // refusing the escalation rather than the route.
+      const allowed = await app.inject({
+        method: "POST",
+        url: `/projects/${projectId}/members`,
+        headers: { authorization: `Bearer ${projectAdmin.token}` },
+        payload: { userId: insider.userId, role: "admin" },
+      });
+      expect(allowed.statusCode).toBe(200);
+    });
+
+    it("drops a user's project memberships when they are removed from the workspace", async () => {
+      const deps = makeDeps();
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const other = await loggedIn(app, "other@test.co", "Other");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const projectId = await createProject(app, owner.token, workspaceId);
+      const otherWorkspaceId = await createWorkspace(app, owner.token, "Other");
+      const otherProjectId = await createProject(app, owner.token, otherWorkspaceId, "Other App");
+      for (const workspace of [workspaceId, otherWorkspaceId]) {
+        await addWorkspaceMember(app, owner.token, workspace, member.userId, "member");
+        await addWorkspaceMember(app, owner.token, workspace, other.userId, "member");
+      }
+      for (const [project, subject] of [[projectId, member], [projectId, other], [otherProjectId, member]] as const) {
+        const add = await app.inject({
+          method: "POST",
+          url: `/projects/${project}/members`,
+          headers: { authorization: `Bearer ${owner.token}` },
+          payload: { userId: subject.userId, role: "admin" },
+        });
+        expect(add.statusCode).toBe(200);
+      }
+
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+
+      // Gone in the workspace they left...
+      expect(await deps.store.findProjectMember(projectId, member.userId)).toBeNull();
+      // ...and untouched everywhere else.
+      expect(await deps.store.findProjectMember(otherProjectId, member.userId)).toMatchObject({ role: "admin" });
+      expect(await deps.store.findProjectMember(projectId, other.userId)).toMatchObject({ role: "admin" });
+    });
+  });
+
+  /**
+   * Issue #103. `POST` and `PATCH /workspaces/:id/members` fan a `share` event to every machine in
+   * the workspace, which is how the daemon learns a role. `DELETE` emitted only `org
+   * member.changed`, so the relay stopped routing the removed user's traffic while the daemon kept
+   * the role it was last told — for the lifetime of its process.
+   */
+  describe("member removal tells the machines (issue #103)", () => {
+    const captureShares = (deps: AppDeps) => {
+      const events: { event: string; payload: unknown }[] = [];
+      deps.shareEvents!.on("share", (payload) => events.push({ event: "share", payload }));
+      deps.shareEvents!.on("share.revoked", (payload) => events.push({ event: "share.revoked", payload }));
+      return events;
+    };
+
+    it("revokes the removed member on every machine in the workspace", async () => {
+      const deps = makeDeps({ shareEvents: new EventEmitter() });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      const machineA = await deps.store.createMachine("pk-a", "a", owner.userId, workspaceId);
+      const machineB = await deps.store.createMachine("pk-b", "b", owner.userId, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+
+      const events = captureShares(deps);
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+
+      expect(events).toEqual([
+        { event: "share.revoked", payload: { machineId: machineA.id, userId: member.userId } },
+        { event: "share.revoked", payload: { machineId: machineB.id, userId: member.userId } },
+      ]);
+    });
+
+    it("re-derives rather than revokes when an explicit share survives the removal", async () => {
+      const deps = makeDeps({ shareEvents: new EventEmitter() });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      // Created through the store rather than `loggedIn` so they have a `publicKey`: the *grant*
+      // path is conditional on one (there is nothing to seal a key to without it) while the
+      // revocation path is not, which is the difference the first test in this block pins.
+      const member = { userId: (await deps.store.createUser("pk-member", "Member")).id };
+      const workspaceId = await createWorkspace(app, owner.token);
+      const shared = await deps.store.createMachine("pk-s", "shared", owner.userId, workspaceId);
+      const plain = await deps.store.createMachine("pk-p", "plain", owner.userId, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "admin");
+      await deps.store.upsertShare(shared.id, member.userId, "observer");
+
+      const events = captureShares(deps);
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+
+      // Leaving the workspace does not take an explicit `Share` with it. A blanket revocation
+      // would cut access the sharer granted directly and never withdrew, so the fan-out re-derives
+      // the *remaining* role per machine — the same ladder `computeMachineShares` uses.
+      expect(events).toEqual([
+        {
+          event: "share",
+          payload: {
+            machineId: shared.id, userId: member.userId, role: "observer",
+            publicKey: "pk-member", displayName: "Member",
+          },
+        },
+        { event: "share.revoked", payload: { machineId: plain.id, userId: member.userId } },
+      ]);
+    });
+
+    it("still re-derives relay-side visibility when the machine fan-out fails", async () => {
+      const orgEvents = new EventEmitter();
+      const deps = makeDeps({ shareEvents: new EventEmitter(), orgEvents });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+
+      const orgs: unknown[] = [];
+      orgEvents.on("org", (payload) => orgs.push(payload));
+      deps.store.listMachinesInWorkspace = async () => { throw new Error("database is down"); };
+
+      // The membership row is already gone by the time the fan-out runs, so an exception there must
+      // not also cost the *relay-side* half of the revocation — `member.changed` is what re-derives
+      // this user's visibility rooms and stops registry events reaching them. Emitting it first
+      // makes the half that needs no machine data unconditional.
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(500);
+      expect(await deps.store.findWorkspaceMember(workspaceId, member.userId)).toBeNull();
+      expect(orgs).toEqual([{
+        event: { type: "org", change: "member.changed", workspaceId },
+        userIds: [member.userId],
+      }]);
+    });
+
+    it("says nothing about a machine the removed member owns", async () => {
+      const deps = makeDeps({ shareEvents: new EventEmitter() });
+      const app = await appFor(deps);
+      const owner = await loggedIn(app, "owner@test.co", "Owner");
+      const member = await loggedIn(app, "member@test.co", "Member");
+      const workspaceId = await createWorkspace(app, owner.token);
+      await deps.store.createMachine("pk-own", "theirs", member.userId, workspaceId);
+      await addWorkspaceMember(app, owner.token, workspaceId, member.userId, "member");
+
+      const events = captureShares(deps);
+      const remove = await app.inject({
+        method: "DELETE",
+        url: `/workspaces/${workspaceId}/members/${member.userId}`,
+        headers: { authorization: `Bearer ${owner.token}` },
+      });
+      expect(remove.statusCode).toBe(200);
+      // The daemon holds the owner as a grantee by ownership, not by share; a revocation naming
+      // them would lock the enroller out of their own machine.
+      expect(events).toEqual([]);
+    });
   });
 
   it("creates and consumes workspace invites once and rejects expired invites", async () => {

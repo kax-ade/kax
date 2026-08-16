@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
@@ -32,7 +33,11 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/email"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/identity"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/lifecycle"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/org"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/orgsink"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/ratelimit"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/recovery"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/relay"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/writergen"
@@ -57,6 +62,88 @@ func main() {
 		logger.Printf("fatal: %v", err)
 		os.Exit(1)
 	}
+}
+
+// describeTrust is the startup line's proxy posture.
+//
+// On the line at all because the two settings look identical from outside and behave completely
+// differently: `none` behind Caddy means the whole deployment shares one rate-limit bucket, and
+// `every-hop` in front of no proxy means every caller picks its own. Neither is visible from a
+// request, a log record or a metric -- only from this line.
+func describeTrust(trust ratelimit.Trust) string {
+	switch {
+	case trust == ratelimit.TrustNoProxy:
+		return "none (X-Forwarded-For ignored)"
+	case trust == ratelimit.TrustEveryProxy:
+		return "every-hop (X-Forwarded-For trusted; only correct behind a proxy that overwrites it)"
+	default:
+		return fmt.Sprintf("%d-hop", int(trust))
+	}
+}
+
+// openOrgBus resolves the cross-process seam of spec §7: the publisher that carries this process's
+// org decisions to `cadre-relay`, and the presence view that answers `GET /users`.
+//
+// # No Redis is a supported deployment and a *degraded* one, which are not the same statement
+//
+// Returning a publisher with no bus is the ordinary path for a developer running one process with
+// no Redis, and everything downstream is nil-safe: the routes serve, the mutations commit, and the
+// notifications are dropped. That is supported in the sense that it starts and works, and degraded
+// in the sense that a workspace member removed in that deployment keeps their role on a daemon until
+// it reconnects. `/health` distinguishes the two by reporting `checks.orgbus: "disabled"` with
+// `status: "degraded"` -- the one place the difference can be seen.
+//
+// # A Redis that is configured and unreachable is fatal
+//
+// The same call `cmd/cadre-relay`'s openCluster makes and for the same reason: an operator who set
+// the variable asked for the two binaries to be joined, and a process that came up regardless would
+// answer 200 to every membership change while telling nobody. Once running, a Redis that *becomes*
+// unreachable is a degraded `/health` and a log line rather than an exit -- the routes still work,
+// and the relay's visibility sweep is still enforcing revocations on the other side.
+func openOrgBus(ctx context.Context, cfg *config.Config) (
+	*relay.OrgPublisher, server.OnlineUsers, server.Probe, error,
+) {
+	if cfg.RedisURL == "" {
+		return relay.NewOrgPublisher(relay.OrgPublisherConfig{}), nil, nil, nil
+	}
+	// The node id is this process's identity on the channel, and it is prefixed so an operator
+	// reading a message or a log line can tell an api publisher from a relay node at a glance.
+	// It must also not collide with a relay's: the relay's own fan-out subscriber drops messages
+	// whose node matches its own.
+	carrier, err := relay.NewRedis(ctx, relay.RedisConfig{
+		URL: cfg.RedisURL, Prefix: cfg.RedisPrefix, NodeID: "api-" + relay.NewNodeID(),
+	})
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	return relay.NewOrgPublisher(relay.OrgPublisherConfig{
+		Bus:    carrier,
+		NodeID: carrier.NodeID(),
+		Logger: slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelInfo})),
+	}), carrier, carrier.Ping, nil
+}
+
+// describeOrgBus is the startup line's carrier posture: the prefix, or the word that says decisions
+// are being dropped.
+func describeOrgBus(cfg *config.Config) string {
+	if cfg.RedisURL == "" {
+		return "disabled (org and share decisions are not reaching the relay; a removed member " +
+			"keeps their role on a daemon until it reconnects)"
+	}
+	prefix := cfg.RedisPrefix
+	if prefix == "" {
+		prefix = relay.DefaultKeyPrefix
+	}
+	return fmt.Sprintf("redis prefix=%q", prefix)
+}
+
+// describeArchive says whether a workspace may turn archiving on at all, because the alternative to
+// saying it here is an operator discovering it from a 409 on one route.
+func describeArchive(cfg *config.Config) string {
+	if cfg.ArchiveConfigured {
+		return "configured"
+	}
+	return "unconfigured (enabling a workspace archive answers 409)"
 }
 
 func run(logger *log.Logger) error {
@@ -120,12 +207,19 @@ func run(logger *log.Logger) error {
 	// bump, not a deploy.
 	var recoveryWrites *recovery.Writer
 	var accountWrites *accounts.Writer
+	var orgWrites *org.Writer
 	if cfg.IdentityWriterGeneration > 0 {
 		recoveryWrites = recovery.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
 		// The same generation and the same claim, through a second gated writer -- see
 		// internal/accounts for why the account tables get their own type rather than six more
 		// methods on the recovery one. They flip together, because the generation is one row.
 		accountWrites = accounts.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
+		// And a third, for the org tables. Same row, same flip: `Workspace`, `WorkspaceMember`,
+		// `WorkspaceProject`, `ProjectCheckout`, `AuthKey`, `WorkspaceInvite` and `Machine` are
+		// all in `public` and are all written by the relay today, so they transfer together or
+		// the group is not the unit that flips -- transferring `Workspace` without
+		// `WorkspaceMember` would leave a foreign key with a writer on each side.
+		orgWrites = org.NewWriter(database.Writer, writerGenerations, cfg.IdentityWriterGeneration)
 	}
 	// The first admin (§10.1), on the boot path, and non-fatal by construction.
 	//
@@ -210,6 +304,21 @@ func run(logger *log.Logger) error {
 		return err
 	}
 
+	// The org plane's cross-process carrier, and the presence view that comes with it (spec §7).
+	//
+	// Opened before the listener for openCluster's reason on the relay side: an operator who set
+	// the variable asked for the two binaries to be joined, and coming up with a carrier that
+	// cannot be reached is worse than not coming up -- every org route would answer 200 and drop
+	// the decision it made. Unset is the supported development deployment; the sink then drops,
+	// presence reports everybody offline, and `/health` says `checks.orgbus: "disabled"` and
+	// `status: "degraded"` rather than leaving either to be discovered.
+	orgCarrier, presence, orgPing, err := openOrgBus(startupCtx, cfg)
+	if err != nil {
+		return err
+	}
+	orgEvents := orgsink.New(orgCarrier)
+	defer func() { _ = orgCarrier.Close() }()
+
 	httpServer := &http.Server{
 		Addr: cfg.Addr,
 		Handler: server.New(server.Config{
@@ -217,7 +326,18 @@ func run(logger *log.Logger) error {
 			// The probe is the pool's own cheapest round trip. It is bounded and cached inside
 			// the reporter, so this route cannot be turned into a database amplifier by an
 			// anonymous caller.
-			Health: server.HealthProbes{Postgres: database.Ping},
+			Health: server.HealthProbes{
+				Postgres: database.Ping,
+				// Always wired, so the key is always present on a real deployment. It is the only
+				// place a missing carrier shows: every org route still answers 200 and every token
+				// still verifies while the decisions those routes make reach nobody.
+				//
+				// Both halves, because neither alone is enough: the publisher's own state cannot
+				// see an outage on a deployment that has published nothing, and a PING cannot see a
+				// reachable Redis whose publishes are failing.
+				OrgBus:          orgEvents.Health,
+				OrgBusReachable: orgPing,
+			},
 			// The recovery routes (§10.1). Both *repositories* take the reader, so Postgres
 			// refuses a write on their sessions even if the code grew one -- see
 			// internal/db.DB.Reader and internal/recovery's package doc. Writes is the separate
@@ -249,6 +369,44 @@ func run(logger *log.Logger) error {
 				RequireEmailVerification: cfg.RequireEmailVerification,
 				Email:                    mailer,
 				WebBaseURL:               cfg.WebBaseURL,
+			},
+			// The org surface (spec §3): workspaces, projects, members, checkouts, invites,
+			// auth keys, enrolment and the user directory. Same shape again -- reads through the
+			// read-only pool, writes through the generation-gated path.
+			//
+			// The three dependencies that live in the *other* binary, and how each crosses:
+			//
+			//   - **Events** are a message. The `org`, `share` and `share.revoked` decisions these
+			//     routes make are transitions, and the state they describe is already in Postgres,
+			//     which the relay's visibility sweep re-reads on a timer. So they go over Redis
+			//     pub/sub for latency with the sweep as the correctness floor: a message lost to a
+			//     disconnected subscriber makes a revocation *late*, never *never*. See
+			//     internal/relay/orgbus.go.
+			//   - **Presence** is shared state. "Who is online" is a set, and a set rebuilt from
+			//     published transitions is one lost message away from a ghost that never leaves --
+			//     nothing corrects a missed `offline`. So it is read from the `online:<userId>`
+			//     keys the relay already maintains, one pipelined EXISTS per user in the directory
+			//     being served. Nil when there is no Redis, and everybody then reads as offline.
+			//   - **ArchiveConfigured** is neither. Object storage is deployment configuration
+			//     rather than runtime state, so both binaries simply read `S3_BUCKET` and friends
+			//     and no channel is involved. False still answers 409 to a request that *enables*
+			//     the archive; disabling it, and every other archive setting, is unaffected.
+			Org: &server.OrgRoutes{
+				Verifier:          verifier,
+				Org:               org.NewRepository(database.Reader),
+				Writes:            orgWrites,
+				Events:            orgEvents,
+				Presence:          presence,
+				ArchiveConfigured: cfg.ArchiveConfigured,
+			},
+			// The per-client bound, in front of everything and before authentication. It is not
+			// optional and has no "off": see internal/ratelimit. `Trust` decides whether
+			// `X-Forwarded-For` may name the bucket, and defaults to trusting nothing -- with it
+			// on and no proxy actually in front, a caller names its own bucket.
+			RateLimit: server.RateLimit{
+				Global:     cfg.RateLimit,
+				Credential: cfg.CredentialRateLimit,
+				Trust:      cfg.TrustProxy,
 			},
 		}),
 		// A client that opens a connection and never finishes its request headers would
@@ -287,15 +445,28 @@ func run(logger *log.Logger) error {
 		registerRoute = fmt.Sprintf("served, unverified + %s mail", cfg.EmailTransport)
 	}
 	logger.Printf("listening on %s (iss=%q aud=%q/%q kid=%q ttl=%s refresh-ttl=%s schema=%q "+
-		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s bootstrap-admin=%s)",
+		"migration=%d identity-writer=%q@%d identity-writes=%s register=%s bootstrap-admin=%s "+
+		"rate-limit=%d/%s auth-rate-limit=%d/%s trust-proxy=%s org-bus=%s archive=%s)",
 		cfg.Addr, cfg.Issuer, cfg.UserAudience, cfg.MachineAudience, signer.Kid(), cfg.AccessTokenTTL,
 		cfg.RefreshTokenTTL, cfg.DatabaseSchema, migrationVersion,
-		generation.Holder, generation.Generation, identityClaim, registerRoute, bootstrap)
+		generation.Holder, generation.Generation, identityClaim, registerRoute, bootstrap,
+		cfg.RateLimit.Max, cfg.RateLimit.Window, cfg.CredentialRateLimit.Max,
+		cfg.CredentialRateLimit.Window, describeTrust(cfg.TrustProxy),
+		// On the line for describeCluster's reason on the relay side: a deployment silently
+		// running with no carrier is invisible from every other angle, and the whole point of
+		// this seam is that its absence is a privilege leak rather than a missing convenience.
+		// The prefix is public -- it is on every message -- and the DSN is not, so it is not here.
+		describeOrgBus(cfg), describeArchive(cfg))
 
 	// Signal handling is set up *before* Serve, so a SIGTERM arriving during startup is
 	// still honoured rather than killing the process by default disposition.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// The publisher's own goroutine: a bounded FIFO drained by one writer, which is what keeps
+	// the api's org decisions in the order the handlers made them and keeps a slow Redis off the
+	// request path. A no-op when no carrier is configured.
+	go orgCarrier.Run(ctx)
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- httpServer.ListenAndServe() }()

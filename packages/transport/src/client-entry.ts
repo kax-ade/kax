@@ -3,6 +3,12 @@ export { TransportClient, type ClientSocket, type SocketFactory } from "./client
 export type { SessionTransport, TransportCloseInfo, TransportInfo } from "./session-transport.js";
 export { RelayTransportClient, relayAuthenticate, type RelayIdentity, type RelayTransportClientOptions } from "./relay-client.js";
 export {
+  createRelayWsSocket, relayWsUrl,
+  RELAY_WS_CLOSE, RELAY_WS_PATH,
+  type RelaySocket, type RelaySocketFactory, type RelayWebSocketFactory,
+  type RelayWebSocketLike, type RelayWsSocketOptions,
+} from "./relay-ws-socket.js";
+export {
   MultiMachineTransport,
   DIAL_BASE_MS,
   DIAL_MAX_MS,

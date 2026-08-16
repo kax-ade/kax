@@ -173,6 +173,8 @@ type HealthChecks struct {
 	Outbox OutboxHealth `json:"outbox,omitempty"`
 	// Visibility is present only when a visibility watcher is running.
 	Visibility VisibilityHealth `json:"visibility,omitempty"`
+	// OrgBus is present only when the carrier is wired into the reporter -- see HealthConfig.OrgBus.
+	OrgBus DependencyStatus `json:"orgbus,omitempty"`
 }
 
 // HealthConfig is what the reporter probes.
@@ -196,6 +198,19 @@ type HealthConfig struct {
 	// Visibility reports the visibility watcher's status, on the same terms: nil, or a false
 	// second return, omits the `visibility` key entirely.
 	Visibility func() (VisibilityStatus, bool)
+	// OrgBus reports the org-event carrier. Nil, or a false second return, omits the `orgbus` key
+	// entirely -- which is what a fixture relay in a test gets. `cmd/cadre-relay` always wires it,
+	// so on a real deployment the key is always present and always says something.
+	//
+	// **`disabled` degrades the report here, where `redis: disabled` does not**, and the asymmetry
+	// is the point rather than an inconsistency. A single-node relay genuinely does not need Redis
+	// for fan-out, so `redis: disabled` is a true statement about a supported deployment. There is
+	// no supported deployment in which org decisions do not cross: `cadre-api` always serves the
+	// routes that raise them, so a relay with no carrier is one where removing a workspace member
+	// leaves the daemon serving them at the old role until it reconnects -- the pre-#103 behaviour,
+	// and invisible from every other angle, since every socket, every token check and every route
+	// still looks perfect.
+	OrgBus func() (OrgBusStatus, bool)
 	// Now is the clock, injectable so the staleness rule can be tested without sleeping.
 	Now func() time.Time
 
@@ -303,6 +318,21 @@ func (h *HealthReporter) check(ctx context.Context) HealthReport {
 		}
 	}
 
+	if h.config.OrgBus != nil {
+		if status, wired := h.config.OrgBus(); wired {
+			// The PING is folded in rather than probed again -- it has already been taken above, and
+			// `orgbus` and `redis` are two questions about one connection.
+			//
+			// Without it this key lies during an outage, which was measured rather than reasoned:
+			// go-redis reconnects *underneath* a confirmed subscription, so SubscribeOrg never
+			// returns and `Subscribed` stays true while every message published into the gap is
+			// gone. Stopping Redis under a running relay produced `redis: "down", orgbus: "up"`.
+			// An independent review predicted it; the measurement is what settled it.
+			checks.OrgBus = orgBusHealth(status, checks.Redis)
+			degraded = degraded || checks.OrgBus != DependencyUp
+		}
+	}
+
 	report := HealthReport{Status: "ok", Checks: checks}
 	if degraded {
 		report.Status = "degraded"
@@ -369,6 +399,28 @@ func (h *HealthReporter) visibilityHealth(status VisibilityStatus) VisibilityHea
 		return VisibilityStale
 	}
 	return VisibilityOK
+}
+
+// orgBusHealth turns the carrier's state into one of the three dependency words.
+//
+// No staleness clock, unlike `outbox` and `visibility`, because there is nothing periodic to be late
+// for: an idle deployment publishes no org decisions for days and that is healthy. What is
+// observable is whether a carrier is configured and whether the subscriber is currently running,
+// which is exactly the difference between "the api's decisions can reach this node" and "they
+// cannot".
+func orgBusHealth(status OrgBusStatus, redis DependencyStatus) DependencyStatus {
+	switch {
+	case !status.Configured:
+		return DependencyDisabled
+	case !status.Subscribed:
+		return DependencyDown
+	case redis == DependencyDown:
+		// The subscription has not ended -- go-redis is reconnecting under it -- but nothing
+		// published in the meantime will arrive. See check() for the measurement.
+		return DependencyDown
+	default:
+		return DependencyUp
+	}
 }
 
 // ServeHTTP answers `GET /health`.

@@ -318,10 +318,27 @@ export const createLiveCore = (hub: LiveHub, deps: LiveDeps): LiveCore => {
       // workspace member add/patch fans one `MachineShareInfo` out per machine in the workspace
       // purely to tell the *daemon* a role, with no `Share` row behind it — and a blind join would
       // put a user in a room their entitlement does not come from. And a resync is subtractive, so
-      // when a revocation route is added (there is none today: no `DELETE /machines/:id/shares`, no
-      // store method for it) emitting the same event will *remove* the room rather than needing a
-      // second mechanism that someone has to remember to write.
+      // the revocation routes added since (issue #103: `DELETE /workspaces/:id/members/:userId` and
+      // `DELETE /machines/:id/shares/:userId`) needed no second mechanism on this side — the same
+      // re-derivation *removes* the room. Only the daemon needed a new signal; see below.
       if (share.userId !== undefined) void resyncVisibility(share.userId).catch(() => undefined);
+    } catch {
+      // never throw into the emitting REST route
+    }
+  });
+
+  /**
+   * The subtractive twin of `share` (issue #103): this user holds no machine-level role here.
+   *
+   * A separate event rather than a member of the `share` payload because of what a *daemon* that
+   * predates it does with each shape — `MachineShareRevoked`'s doc comment has the full argument.
+   * The relay half is symmetric with the grant: forward to the machine's uplink, then re-derive
+   * the user's visibility rooms, which now subtracts.
+   */
+  deps.shareEvents?.on("share.revoked", (revocation: { machineId: string; userId?: string }) => {
+    try {
+      hub.emit([`uplink:${revocation.machineId}`], "share.revoked", revocation);
+      if (revocation.userId !== undefined) void resyncVisibility(revocation.userId).catch(() => undefined);
     } catch {
       // never throw into the emitting REST route
     }

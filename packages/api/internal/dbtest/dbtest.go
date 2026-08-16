@@ -63,23 +63,11 @@ func RequireDSN(t *testing.T) string {
 // The database is dropped when the test finishes. `name` is a short suffix identifying the
 // test; it is sanitised and prefixed, so a caller cannot direct this at an existing database.
 //
-// **Empty, unless real-schema mode is on** (realschema.go): with CADRE_API_REAL_SCHEMA set the
-// database is copied from a template at the relay's migration head, so every caller of this
-// function tests against the relay's own schema instead of the transcribed DDL beside this file.
-// The four Create*Tables helpers become no-ops in that mode, which is what lets the switch be one
-// environment variable rather than a rewrite of eight packages' tests.
+// **Empty**, deliberately: the callers that want a schema ask for one, either through the
+// Create*Tables helpers (migrate.go) or by calling `db.Migrate` themselves. The migration tests
+// in internal/db depend on the emptiness -- they measure what the migrations add to `public`,
+// which needs a before as well as an after.
 func FreshDatabase(t *testing.T, name string) string {
-	t.Helper()
-	template := ""
-	if RealSchemaEnabled() {
-		template = realSchemaTemplate(t)
-	}
-	return freshDatabaseFrom(t, name, template)
-}
-
-// freshDatabaseFrom is FreshDatabase with the source database named explicitly. An empty
-// `template` means Postgres's default (`template1`), i.e. an empty database.
-func freshDatabaseFrom(t *testing.T, name, template string) string {
 	t.Helper()
 	adminDSN := RequireDSN(t)
 
@@ -102,13 +90,7 @@ func freshDatabaseFrom(t *testing.T, name, template string) string {
 	if _, err := admin.ExecContext(ctx, `DROP DATABASE IF EXISTS `+quoteIdent(dbName)); err != nil {
 		t.Fatalf("cannot drop the stale test database %s: %v", dbName, redact(err, adminDSN))
 	}
-	create := `CREATE DATABASE ` + quoteIdent(dbName)
-	if template != "" {
-		// A template copy, not a migration run: see realSchemaTemplate for why the migrations
-		// are applied once per fingerprint rather than once per test database.
-		create += ` TEMPLATE ` + quoteIdent(template)
-	}
-	if _, err := admin.ExecContext(ctx, create); err != nil {
+	if _, err := admin.ExecContext(ctx, `CREATE DATABASE `+quoteIdent(dbName)); err != nil {
 		t.Fatalf("cannot create the test database %s (does this user have CREATEDB?): %v",
 			dbName, redact(err, adminDSN))
 	}
@@ -136,36 +118,12 @@ func freshDatabaseFrom(t *testing.T, name, template string) string {
 // replaceDatabase rewrites a DSN's database path, keeping every other parameter.
 func replaceDatabase(t *testing.T, dsn, dbName string) string {
 	t.Helper()
-	rewritten, err := replaceDatabaseInDSN(dsn, dbName)
-	if err != nil {
-		t.Fatalf("%v", err)
-	}
-	return rewritten
-}
-
-// replaceDatabaseInDSN is replaceDatabase without a *testing.T, for the template provisioning in
-// realschema.go, which runs inside a sync.Once and has to report rather than fail.
-func replaceDatabaseInDSN(dsn, dbName string) (string, error) {
 	parsed, err := url.Parse(dsn)
 	if err != nil {
-		return "", fmt.Errorf("%s is not a URL (value not shown): %w", EnvDatabaseURL, err)
+		t.Fatalf("%s is not a URL (value not shown): %v", EnvDatabaseURL, err)
 	}
 	parsed.Path = "/" + dbName
-	return parsed.String(), nil
-}
-
-// createFixtureTables applies one fixture's DDL, **unless the real schema is already there**.
-//
-// The single seam that makes real-schema mode a switch rather than a rewrite: with
-// CADRE_API_REAL_SCHEMA set, FreshDatabase has already built the database from the relay's
-// migrations, so the transcribed DDL would collide with tables that exist and are more
-// authoritative than it is. Returning early is what leaves every calling test unchanged.
-func createFixtureTables(t *testing.T, dsn, ddl, what string) {
-	t.Helper()
-	if RealSchemaEnabled() {
-		return
-	}
-	execFixture(t, dsn, ddl, what)
+	return parsed.String()
 }
 
 // sanitise reduces a test name to characters safe in an identifier.

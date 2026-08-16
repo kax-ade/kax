@@ -243,7 +243,15 @@ export async function registerArchiveRoutes(app: FastifyInstance, deps: Deps): P
       return reply.code(400).send(BAD_REQUEST);
     }
     const role = await effectiveRole(deps.store, principal.id, { workspaceId });
-    if (!canManage(role)) return reply.code(403).send(FORBIDDEN);
+    // 401, where every other handler in this file answers 403/404 (issue #104 item 3). The
+    // convention that applies is the *route family*, not the file: this is a `/workspaces/:id*`
+    // route, and all ten of the others answer a uniform 401 so a caller with a valid token cannot
+    // learn which workspace ids exist. It lives here only because the settings it writes are the
+    // archive's, and in the Go port it moves to `cadre-api` with the rest of `/workspaces/*` —
+    // at which point the split stops looking like an inconsistency and starts looking like the
+    // boundary it is. The archive's own routes keep 403/404; they are addressed by session or
+    // chunk id, which the caller already holds.
+    if (!canManage(role)) return sendUnauthorized(reply);
     if (parsed.data.archiveEnabled === true && deps.archive === undefined) {
       return reply.code(409).send(STORAGE_UNCONFIGURED);
     }

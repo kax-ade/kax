@@ -40,3 +40,13 @@ packages/api/migrations/*.sql text eol=lf
 # freshly generated one, so a CRLF checkout would fail that test on Windows only, with a diff
 # that renders identical on screen. The relay's api-token-contract.test.ts reads the same file.
 packages/api/testdata/*.json text eol=lf
+
+# The committed reference schema is byte-compared against a fresh pg_dump run through
+# migrations/testdata/normalize.py, and that script writes LF to a binary stdout.
+#
+# Same reason as the two entries above, and the reason it needs saying a third time: this
+# file outlives the tool that produced it. Prisma is deleted once the Go baseline replaces
+# it, so the reference cannot be regenerated from the schema it describes -- a CRLF
+# checkout would fail the drift check on all 949 lines with an on-screen-identical diff,
+# and there would be no way to tell that from real drift.
+packages/api/migrations/testdata/*.sql text eol=lf
