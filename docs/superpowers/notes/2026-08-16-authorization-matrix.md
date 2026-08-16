@@ -6,10 +6,14 @@ A rule absent from this document is a privilege hole nothing downstream will cat
 
 > ## Corrections — read before trusting a row
 >
+> **Every `file:line` in this document points into a tree that no longer exists** — the
+> TypeScript relay was deleted in #112. Correction 9 says where each rule lives in Go. Read it
+> first if you came here for an anchor rather than for a rule.
+>
 > This document was written against the relay as it stood on the morning of 2026-08-16. The
 > port then changed the relay, partly *because* of what this document found, and executing it
 > turned up places where it was wrong to begin with. **It is a hypothesis that was checked, not
-> scripture.** Eight known divergences, all found by re-reading the source rather than the table:
+> scripture.** Nine known divergences, all found by re-reading the source rather than the table:
 >
 > 1. **§C-5's example does not hold.** It claims a project member "downgraded to `viewer` by an
 >    `observer` share cannot create a checkout". Creation's machine gate is `canRead`, `canRead`
@@ -50,8 +54,32 @@ A rule absent from this document is a privilege hole nothing downstream will cat
 > Rows 2, 3, 4, 7 and 8 are the same shape: **a fix landed and the document did not move.** That is the
 > expected failure mode of an acceptance criterion written before the work, and the reason the
 > port re-read every rule against current source instead of transcribing this file.
+>
+> ### 9. Every TypeScript source this document cites has been deleted
+>
+> The TypeScript relay is gone (#112). `packages/relay/` does not exist, so **no `app.ts:NNNN`,
+> `archive/routes.ts:NNN`, `effective-role.ts:NN` or `store-prisma.ts:NNNN` anchor below
+> resolves against anything** — they are citations of the tree this document was the acceptance
+> criterion for, kept for provenance and readable only in git history. The shipped rules now
+> live in Go, in two binaries. This row-less mapping is a *starting point*, not a re-anchoring:
+> it names the file that holds each family, and finding the individual rule inside it is still
+> a read.
+>
+> | This document says | It is now |
+> | --- | --- |
+> | `effective-role.ts` — the lattice | `EffectiveRole` in **both** `packages/api/internal/relay/role.go` (cadre-relay) and `packages/api/internal/org/lattice.go` (cadre-api) — two copies, one per binary, both share-first |
+> | `effective-role.ts:61-86` — `computeMachineShares` | `computeMachineShares` in `packages/api/internal/relay/shares.go` |
+> | `app.ts` §1.6 — the machine plane | `packages/api/internal/relay/machines.go` (now **ten** routes; see correction 8) |
+> | `app.ts` §1.1-1.5 — workspaces, projects, members, invites, keys | `packages/api/internal/server/org.go` (reads) and `packages/api/internal/server/org_writes.go` (the 22 writes) |
+> | `archive/routes.ts` — the archive family | `packages/api/internal/relay/archive_routes.go`, except `PUT /workspaces/{id}/archive-settings`, which is `updateArchiveSettings` in `packages/api/internal/server/org_writes.go` |
+> | `store-prisma.ts` — the store's own predicates | split by binary: the org predicates (`RevokeAuthKey`, `CreateCheckout`, `UpsertProjectMember`, `ListUsersVisibleTo`) are in `packages/api/internal/org/`; the relay's writes (`UpsertKeyGrant`, `UpsertShare`, `DeleteShare`) are in `packages/api/internal/relay/registry_pgstore.go`, its reads in `pgstore.go` |
+>
+> Corrections 1-8 all hold against the Go source, checked symbol by symbol on 2026-08-17 while
+> re-anchoring #104. Cite Go by **symbol**: a line number here would rot the same way the ones
+> below did, which is why this table carries none.
 
-**Sources read in full, and the only sources this document asserts from:**
+**Sources read in full, and the only sources the body of this document asserts from** — all of
+them deleted with the relay; the corrections block above is the one part that asserts from Go:
 
 - `packages/relay/src/app.ts` (1773 lines) — 39 of the 40 handlers.
 - `packages/relay/src/archive/routes.ts` (628 lines) — `PUT /workspaces/:id/archive-settings`.
