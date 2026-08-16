@@ -23,31 +23,14 @@ jobs:
     name: node (build, typecheck, test)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    # Postgres exists for two checks, and for nothing else: everything else in this job runs
-    # without a database, deliberately.
+    # No services, on purpose. This is the fast-feedback job — install, build, typecheck,
+    # test — and every step in it runs without a database.
     #
-    # 1. That `cadre-api`'s goose baseline (`migrations/00003_public_baseline.sql`) still builds
-    #    the schema the deleted relay's 22 Prisma migrations produced, as frozen in
-    #    `migrations/testdata/prisma-reference.sql`. Without it that comparison can only run on a
-    #    developer's machine, which means the answer to "has the baseline drifted?" is whatever
-    #    the last person to look happened to see. A `NOT NULL` that became nullable passes every
-    #    Go test and raises 23502/42703 in production — a failure mode that stays invisible right
-    #    up to the moment it is not.
-    # 2. That a machine still cannot take over another machine's session id. Same argument, and
-    #    the stakes are higher: that guard is a single SQL predicate, its tests skip without a
-    #    database, and it is the reason issue #101 was accepted as a live risk in the retired
-    #    TypeScript relay rather than fixed there.
-    services:
-      postgres:
-        image: postgres:17-alpine
-        env:
-          POSTGRES_USER: cadre
-          POSTGRES_PASSWORD: cadre
-          POSTGRES_DB: cadre_api_test_ci
-        ports: ['5432:5432']
-        options: >-
-          --health-cmd "pg_isready -U cadre"
-          --health-interval 5s --health-timeout 5s --health-retries 10
+    # It had a Postgres for two hand-picked checks (the goose/Prisma schema baseline diff,
+    # and the session-ownership guard). Both moved into `go-db` below, which runs the whole
+    # database-backed suite instead of two slices of it, so keeping a second Postgres here
+    # would buy a duplicate service and a longer wait for the first signal and nothing else.
+    # See issue #127.
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -126,89 +109,272 @@ jobs:
       # switching `pnpm test` over: `-race` is several times slower, and a developer running
       # the suite locally on Windows would get a confusing cgo error instead of a test result.
       #
-      # No DATABASE_URL or CADRE_RELAY_REDIS_URL: the suites that need them skip cleanly, so
-      # this covers the pure-concurrency paths. Wiring service containers in would extend it
-      # to the two-node and fence-race tests, which is worth doing when someone has a reason
-      # to trust CI over a local run.
+      # Still no DATABASE_URL or CADRE_RELAY_REDIS_URL, and that is now a decision rather than
+      # a gap: the `go-db` job below runs the same suites *with* both, so the row-touching
+      # cases are covered — just not here, and not under `-race`.
+      #
+      # Combining them was considered and rejected. `-race` costs 2-20x, so pointing it at a
+      # suite that also waits on Postgres round-trips multiplies the two slowest things in the
+      # workflow to re-answer a question the two jobs already answer separately: "are the
+      # concurrency paths sound" and "do the rules that touch rows hold". It would also buy
+      # more of #109 — two wire tests there already fail intermittently under `-race` against
+      # fixed 5-second deadlines, with the detector's slowdown as the leading explanation and
+      # no way to reproduce it on the Windows dev machine. Adding database latency underneath
+      # those deadlines makes a known flake likelier without making it easier to diagnose.
+      #
+      # Split as two jobs rather than two steps so a red tick names which question failed.
       - name: Go race detector
         run: go test -race -count=1 ./...
         working-directory: packages/api
 
-      # The session-ownership guard, and only it — the reason to trust CI over a local run
-      # that the step above says is missing.
+  # `packages/api`'s database-backed suites, run against a real Postgres and a real Redis.
+  #
+  # Until this job, almost none of them ran anywhere. `pnpm test` and the race step above
+  # both leave `DATABASE_URL` and `CADRE_RELAY_REDIS_URL` unset; `internal/dbtest` and
+  # `internal/relay` skip cleanly when they are, by design, so that a developer with no
+  # Postgres can still run the unit suite. The consequence on CI was that a green tick meant
+  # "the pure-logic and pure-concurrency paths hold" and said nothing whatever about anything
+  # that touches a row. Measured on the merge base, `go test -p 1 -count=1 -v ./...`:
+  #
+  #   with neither variable   433 top-level tests passed, 331 skipped
+  #   with both               761 passed, 3 skipped
+  #
+  # The 328 that were skipping are not an even sample of the suite. They are disproportionately
+  # where the authorization rules live. #97 / PR #123 made revocation mean one thing across six
+  # ownership gates and pinned every site with a test; all five of those tests are
+  # database-backed, went red-then-green on a developer's machine, and had been run by CI
+  # exactly zero times. #104 / PR #124's directory scoping was in the same position. And #97
+  # existed *because* the Go port inherited the old divergence verbatim, comments and all,
+  # precisely because no test pinned it — so "a rule whose only enforcement is a test nobody
+  # runs automatically" is a demonstrated failure mode here, not a hypothetical one. See #127.
+  #
+  # ## Why its own job, rather than a step in `node` or an env on `pnpm test`
+  #
+  # `node` is the fast-feedback job and its steps are serial, so ~3 minutes of Postgres
+  # round-trips added there is ~3 minutes added to the first signal on every PR, including the
+  # PRs that change no Go at all. Jobs run in parallel, so the same work here costs a runner
+  # and no latency. It is the same split, for the same reason, that took `-race` out of
+  # `pnpm test`: one command, one question, one place to look when it goes red.
+  #
+  # Not an env on `pnpm test` for a second reason. That script is what a developer runs, and
+  # it has to keep passing on a machine with no Postgres; giving CI a different meaning for
+  # the same command is how the two drift.
+  #
+  # ## Redis is here, not scoped out
+  #
+  # `internal/relay`'s two-node and fence-race cases read `CADRE_RELAY_REDIS_URL` and skip the
+  # same way. Leaving it out would have left the cluster seam — cross-node room fan-out and
+  # the revocation fence — in exactly the state this job exists to end, for the price of one
+  # more container that starts in seconds. `deploy/docker-compose.yml` and
+  # `services-image.yml` both run `redis:7-alpine`, so this pins the same version.
+  #
+  # ## Every PR, unfiltered
+  #
+  # `services-image.yml` (#61) resolved the same trade-off as *unfiltered on main,
+  # path-filtered on PRs*, and this one deliberately diverges. Two reasons. Its own header
+  # records the trap: a path-filtered workflow reports no status at all on a PR that does not
+  # match, so requiring it in branch protection would block every unrelated PR forever — and
+  # this is a check that should be required. Its other argument, keeping a buildx layer cache
+  # warm, has no analogue here: there is no image to cache, and setup-go's module cache is
+  # keyed on `go.sum` and readable from the base branch regardless. Every other job in this
+  # workflow already runs on every PR; this one is not the place to start making exceptions.
+  go-db:
+    name: go (database-backed)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    # Throwaway Postgres and Redis on a disposable runner, the same images and the same health
+    # probes `services-image.yml` argues for:
+    #
+    #   - `pg_isready -h 127.0.0.1` and not the default: on first boot the image's entrypoint
+    #     runs a temporary server with `listen_addresses=''` to apply initdb, which answers on
+    #     the unix socket. A socket-mode probe reports ready while TCP — the only thing the
+    #     tests can reach — is still refused.
+    #   - `redis-cli ping | grep -q PONG` and not the bare exit code: `redis-cli ping` exits 0
+    #     on an error reply, so a server answering "NOAUTH Authentication required" reads as
+    #     healthy.
+    #
+    # `cadre_api_test_ci` is only ever connected to in order to issue `CREATE DATABASE`:
+    # `internal/dbtest` mints a fresh `cadre_api_test_*` per test and drops it in a Cleanup, so
+    # nothing here writes to the database the DSN names. That is the same rule CONTRIBUTING.md
+    # gives developers, which is why the DSN there ends in `postgres`.
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_USER: cadre
+          POSTGRES_PASSWORD: cadre
+          POSTGRES_DB: cadre_api_test_ci
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U cadre -d cadre_api_test_ci"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping | grep -q PONG"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # No pnpm and no Node: `packages/api` is a Go module that builds and tests on its own.
+      # Same Go version and same cache key as the `node` job, so the two cannot answer the
+      # same question on different toolchains.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: packages/**/go.sum
+
+      # `-p 1` is the command CONTRIBUTING.md tells developers to run, and CI running something
+      # else is how a CI-only failure becomes unreproducible. Its stated reason is Windows
+      # ephemeral-port exhaustion, which does not apply here, but serialising packages also
+      # bounds how many pools hit one `postgres:17-alpine` at once — its default
+      # `max_connections` is 100 — and #109 is a standing reminder of what a loaded runner does
+      # to this suite. Determinism is worth more here than the couple of minutes.
       #
-      # `PostgresRegistryStore.UpsertSession` refuses to reparent a session id onto a second
-      # machine, and the refusal is one `WHERE` on the conflict arm. Every test of it is
-      # database-backed, so on the step above they *skip*: deleting the predicate is a change
-      # that turns a security guarantee into an authenticated session takeover (#101) and
-      # leaves CI entirely green. That is precisely the shape of regression this repo has
-      # been bitten by before, and it is the guarantee the retired TypeScript relay's hole was
-      # accepted against.
+      # `-v`, because a skip is invisible without it, and the two guards below read the log.
+      # The whole run is ~3,700 lines, which is a fold in the UI rather than a problem.
       #
-      # Two named tests rather than the package: the rest of `internal/relay` already runs
-      # twice above, and #109 records two of its wire tests flaking on loaded runners — no
-      # reason to buy a third exposure to those for a guard neither of them touches. A `-run`
-      # regex that matches nothing exits 0, so the run is grepped for both tests having
-      # actually passed; that is what stops a rename from turning this step into a green
-      # no-op.
-      - name: Session ownership guard
+      # 127.0.0.1 rather than localhost so the DSN cannot resolve to ::1, where the service
+      # containers' published ports are not listening.
+      - name: Test
         shell: bash
         working-directory: packages/api
         env:
-          DATABASE_URL: postgresql://cadre:cadre@localhost:5432/cadre_api_test_ci
+          DATABASE_URL: postgresql://cadre:cadre@127.0.0.1:5432/cadre_api_test_ci
+          CADRE_RELAY_REDIS_URL: redis://127.0.0.1:6379/0
         run: |
-          go test -count=1 -v \
-            -run 'TestTheRegistryStoreRefusesToReparentASession|TestOnlyOneMachineWinsARaceForASessionID' \
-            ./internal/relay/ | tee "$RUNNER_TEMP/ownership.log"
-          grep -q '^--- PASS: TestTheRegistryStoreRefusesToReparentASession' "$RUNNER_TEMP/ownership.log"
-          grep -q '^--- PASS: TestOnlyOneMachineWinsARaceForASessionID' "$RUNNER_TEMP/ownership.log"
+          go test -p 1 -count=1 -v ./... 2>&1 | tee "$RUNNER_TEMP/go-db.log"
 
-      # The archive key-epoch races, for the same reason and by the same rules.
-      #
-      # `IncrementArchiveKeyID` runs at SERIALIZABLE, which on Postgres refuses the loser of a
-      # conflict with SQLSTATE 40001 rather than queueing it — so it needs the retry loop it
-      # now has, and the two tests below are the only thing that says so. Both are
-      # database-backed and both would skip on the race-detector step above, which is how the
-      # missing retry (#98) survived a green CI in the first place.
-      #
-      # These do not buy a third exposure to #109's flaky wire tests. The first two hold the
-      # archive row locked from a connection of their own and wait for Postgres to report all
-      # eight rotations blocked on it before releasing, so the conflict is arranged rather
-      # than raced for and a loaded runner slows them down instead of changing what they
-      # test. What they fail on is a caller being refused, an epoch being burned twice, or
-      # two rotations being told the same epoch.
-      - name: Archive key-epoch races
+          # Guard one: nothing skipped that was not meant to. Without this the whole job is
+          # self-defeating — a typo in a DSN, a service that never came up, or an env block
+          # that stops reaching this step, and the suites go back to skipping *silently*,
+          # reporting green for the precise gap this job exists to close. `requireRedis` is
+          # the sharpest case: it downgrades an *unreachable* server to a skip, so a Redis
+          # that dies mid-run costs nothing but a quieter log.
+          #
+          # An allowlist of names rather than a pattern match on the skip *messages*. Three
+          # legitimate skips remain and they are enumerated here, so anything else is red
+          # whatever its wording — including `t.Skip("temporarily disabled")`, which is
+          # exactly the edit this guard should not be talked out of by. Adding a fourth is
+          # then a deliberate act with a diff to argue for, which is the point.
+          #
+          #   - the S3 round trip, opt-in behind CADRE_ARCHIVE_S3_TEST (see below on MinIO)
+          #   - the `-update` rewriter for the password contract golden file
+          #   - the Prisma reference freshness fence, whose second schema was deleted with
+          #     the TypeScript relay, so it has nothing left to compare against
+          #
+          # Subtests are covered too: `go test -v` indents their `--- SKIP:` and prints the
+          # full `Parent/Sub` name, and a parent whose subtest skipped still reports PASS,
+          # so matching the line rather than the verdict is what catches it.
+          #
+          # This is the half that does the work, and the half to be careful with when the
+          # list of names in guard two is edited. Every test the two folded steps used to
+          # run is *outside* this allowlist, so any of them ceasing to run is red here for
+          # any reason at all — an unset variable, a dead service, or a bare `t.Skip` — and
+          # guard two is only the additional fence against the name disappearing entirely.
+          expected='TestThePrismaReferenceIsStillCurrent|TestUpdatePasswordContract|TestPresignedURLsRoundTripThroughRealObjectStorage'
+          unexpected=$(grep -E '^[[:space:]]*--- SKIP: ' "$RUNNER_TEMP/go-db.log" \
+            | sed -E 's/^[[:space:]]*--- SKIP: ([^ ]+).*/\1/' \
+            | grep -vxE "$expected" || true)
+          if [ -n "$unexpected" ]; then
+            echo "::error::these tests skipped, so this job proved nothing about them: $(echo "$unexpected" | tr '\n' ' ')"
+            # `|| true` because `head` closing the pipe kills `grep` with SIGPIPE, and under
+            # `-e -o pipefail` that 141 would abort the step before the `exit 1` below - red
+            # either way, but reported as a signal instead of as the guard that fired.
+            grep -B5 -E '^[[:space:]]*--- SKIP: ' "$RUNNER_TEMP/go-db.log" | head -60 || true
+            exit 1
+          fi
+
+          # Guard two: the security rules that have no enforcement anywhere else are still
+          # here by name. Guard one catches a test that stops *running*; this catches one
+          # that stops *existing* — a rename or a deletion, which no amount of green from a
+          # `./...` run would show. Inherited from the targeted steps this job replaced, which
+          # each ran a handful of named tests on a Postgres of their own and grepped their
+          # own log: `Session ownership guard` (PR #125) and `Archive key-epoch races`
+          # (PR #131 / #98) contributed the `internal/relay` entries they named, and the
+          # `internal/dbtest` pair stands in for `Schema baseline drift`, which named a
+          # package and a `-run` regex rather than tests.
+          #
+          # The list is short on purpose and the rule for joining it is narrow: a test whose
+          # subject is an authorization or ownership decision that the source states in one
+          # place and nothing else checks. It is not an index of the suite, and it is not
+          # how a database-backed test gets *enforced* — the run above plus guard one does
+          # that for every one of them, with no line here and nobody remembering to add one.
+          # A new entry buys exactly one extra thing: that deleting the test is red rather
+          # than quiet. Add one when that is worth a line, and otherwise do not.
+          #
+          # A targeted step elsewhere in this workflow that names its own tests is this
+          # guard with a second Postgres attached: fold its names in here and delete the
+          # step, rather than leaving the two to drift. That is what happened to both of
+          # the steps named above, and the fold is only safe *because* the names came with
+          # it — dropping a step whose whole point was that CI could not see those tests,
+          # without carrying its list forward, would restore the blindness it was fixing.
+          #
+          # `TestANodeThatMissedTheRevocationStillRefusesTheToken` and
+          # `TestAnUplinkSupersededOnAnotherNodeIsFencedByItsOwnNode` are also the
+          # load-bearing proof that *Redis* was reached, not just started: they are the only
+          # entries here that need the cluster carrier, so a `CADRE_RELAY_REDIS_URL` that
+          # quietly stopped mattering could otherwise be masked by the Postgres-backed
+          # entries satisfying the loop on their own.
+          #
+          # Qualified by package, because the steps this replaced were: each passed an
+          # explicit `./internal/relay/`, so a test deleted there could not be answered for
+          # by a same-named test somewhere else, and `./...` on its own would silently drop
+          # a whole package rather than fail the way a named import path does. `go test -v`
+          # puts no package on the `--- PASS:` line, but under `-p 1` each package's output
+          # is contiguous and closed by its own `ok`/`FAIL` line, so one pass of awk binds
+          # the two without a `-json` pipeline — which would have cost the streaming
+          # human-readable log that #109-style flake triage reads.
+          awk '
+            $1 == "---" && $2 == "PASS:" { pending[++n] = $3; next }
+            ($1 == "ok" || $1 == "FAIL" || $1 == "?") && $2 ~ /packages\/api/ {
+              pkg = $2; sub(/^.*packages\/api\//, "", pkg)
+              for (i = 1; i <= n; i++) print pkg ":" pending[i]
+              n = 0
+            }
+          ' "$RUNNER_TEMP/go-db.log" | sort -u > "$RUNNER_TEMP/passed.txt"
+
+          for want in \
+            internal/relay:TestTheRegistryStoreRefusesToReparentASession \
+            internal/relay:TestOnlyOneMachineWinsARaceForASessionID \
+            internal/recovery:TestOwnDeviceIDsExcludesRevokedDevices \
+            internal/server:TestGuardianFetchIgnoresRevokedDevices \
+            internal/server:TestOrgSharesForMeIgnoresRevokedDevices \
+            internal/server:TestProvisionSkipsWrapsForRevokedDevices \
+            internal/server:TestWrapRefusesARevokedDevice \
+            internal/relay:TestANodeThatMissedTheRevocationStillRefusesTheToken \
+            internal/relay:TestAnUplinkSupersededOnAnotherNodeIsFencedByItsOwnNode \
+            internal/relay:TestARetriedRotationDoesNotBurnAnEpoch \
+            internal/relay:TestConcurrentRotationsAreRetriedRatherThanRefused \
+            internal/relay:TestARotationRacingARegistrationNeverMisStampsAChunk \
+            internal/dbtest:TestGooseBaselineMatchesThePrismaReference \
+            internal/dbtest:TestGooseBaselineDownDropsEverythingItCreated
+          do
+            grep -qxF "$want" "$RUNNER_TEMP/passed.txt" \
+              || { echo "::error::$want reported no PASS - renamed, moved, deleted, or never ran"; exit 1; }
+          done
+
+      # `-v` puts the failing case somewhere in ~3,700 lines, so pull the verdict lines back
+      # out where the summary is. `--- SKIP:` too: a skip is not a failure here, but when
+      # something else has already gone red it is the first thing worth seeing.
+      - name: Failing and skipped tests
+        if: failure()
         shell: bash
-        working-directory: packages/api
-        env:
-          DATABASE_URL: postgresql://cadre:cadre@localhost:5432/cadre_api_test_ci
-        run: |
-          go test -count=1 -v \
-            -run 'TestARetriedRotationDoesNotBurnAnEpoch|TestConcurrentRotationsAreRetriedRatherThanRefused|TestARotationRacingARegistrationNeverMisStampsAChunk' \
-            ./internal/relay/ | tee "$RUNNER_TEMP/rotation.log"
-          grep -q '^--- PASS: TestARetriedRotationDoesNotBurnAnEpoch' "$RUNNER_TEMP/rotation.log"
-          grep -q '^--- PASS: TestConcurrentRotationsAreRetriedRatherThanRefused' "$RUNNER_TEMP/rotation.log"
-          grep -q '^--- PASS: TestARotationRacingARegistrationNeverMisStampsAChunk' "$RUNNER_TEMP/rotation.log"
+        run: grep -nE '^\s*--- (FAIL|SKIP):' "$RUNNER_TEMP/go-db.log" || true
 
-      # Builds two throwaway databases — one from the frozen Prisma dump
-      # (`migrations/testdata/prisma-reference.sql`), one from the goose migrations — and
-      # compares the catalogs: tables, columns, types, nullability, defaults, indexes,
-      # constraints and extensions. The Down half is checked in the same run.
-      #
-      # It needs no Node, no Prisma and no relay checkout, which is the whole point of
-      # freezing the dump: the drift check outlives the tool that produced the schema. Prisma
-      # and the relay are both gone as of 2026-08-16 and this step is unaffected, which is the
-      # claim the freeze was making.
-      #
-      # This replaced a `CADRE_API_REAL_SCHEMA` step that diffed hand-transcribed fixture DDL
-      # against a live `prisma migrate deploy`. The fixtures are gone — every database-backed
-      # suite now runs the goose migrations themselves — so the thing to guard is the
-      # baseline, not a second copy of it.
-      - name: Schema baseline drift
-        run: go test -count=1 -run 'Baseline' ./internal/dbtest/
-        working-directory: packages/api
-        env:
-          DATABASE_URL: postgresql://cadre:cadre@localhost:5432/cadre_api_test_ci
+      # Kept because of #109: two `internal/relay` tests already fail intermittently on CI and
+      # cannot be reproduced on the Windows dev machine, so the only evidence anyone will ever
+      # have about a flake here is the log of the run that produced it. Losing it to a log
+      # retention window is how a flake becomes an argument for weakening the gate.
+      - if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: go-db-log
+          path: ${{ runner.temp }}/go-db.log
+          retention-days: 7
 
   rust:
     name: rust (tauri shell)
