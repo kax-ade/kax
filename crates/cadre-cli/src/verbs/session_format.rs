@@ -52,8 +52,32 @@ pub fn format_event(event: &SessionEvent) -> String {
 }
 
 /// `d.<name>`, with JavaScript's answer for a `d` that is not an object.
-fn field<'a>(data: Option<&'a Value>, name: &str) -> Option<&'a Value> {
+///
+/// `pub(crate)` because `session-client.ts` and `run.ts` read `event.data` with exactly these
+/// rules and must not grow a second copy of them: they are the same four characters of
+/// `String(d.x ?? y)`, over the same `z.unknown()` payload, and a divergence between two copies
+/// would be invisible until an adapter emitted a field of an unexpected type.
+pub(crate) fn field<'a>(data: Option<&'a Value>, name: &str) -> Option<&'a Value> {
     data?.as_object()?.get(name)
+}
+
+/// `d.<name> === "<literal>"` — JavaScript's `===`, which is `false` for every non-string.
+///
+/// `session-client.ts:85` (`d.phase === "spawned"`), `run.ts:269/283` and
+/// `session-client.ts:118` (`d.decision === "allow"`) all do this, and the parity inventory calls
+/// it out: "strict equality against a `Value`, so a numeric `phase` never matches". A port that
+/// stringified first would match `phase: 0` against `"0"`.
+pub(crate) fn strictly_equals(value: Option<&Value>, literal: &str) -> bool {
+    matches!(value, Some(Value::String(found)) if found == literal)
+}
+
+/// `String(a ?? b ?? fallback)` — a nullish chain, for `session-client.ts:119`'s
+/// `String(d.name ?? d.userId ?? "?")`.
+pub(crate) fn or_chain(first: Option<&Value>, second: Option<&Value>, fallback: &str) -> String {
+    match first {
+        None | Some(Value::Null) => or_else(second, fallback),
+        Some(value) => js_string(value),
+    }
 }
 
 /// `String(x ?? fallback)`.
@@ -61,14 +85,14 @@ fn field<'a>(data: Option<&'a Value>, name: &str) -> Option<&'a Value> {
 /// `??` is *nullish* coalescing, not `||`: it fires for `null` and `undefined` and for nothing
 /// else, so `0`, `false` and `""` all reach `String` and print themselves. An `unwrap_or` on a
 /// truthiness test would silently rewrite `· 0` into `· status`.
-fn or_else(value: Option<&Value>, fallback: &str) -> String {
+pub(crate) fn or_else(value: Option<&Value>, fallback: &str) -> String {
     match value {
         None | Some(Value::Null) => fallback.to_string(),
         Some(value) => js_string(value),
     }
 }
 
-fn or_empty(value: Option<&Value>) -> String {
+pub(crate) fn or_empty(value: Option<&Value>) -> String {
     or_else(value, "")
 }
 

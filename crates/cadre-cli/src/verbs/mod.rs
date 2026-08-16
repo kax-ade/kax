@@ -24,4 +24,5 @@
 pub mod ps;
 pub mod ps_verb;
 pub mod relay_rest;
+pub mod session_client;
 pub mod session_format;
