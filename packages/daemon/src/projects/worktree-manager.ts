@@ -98,8 +98,25 @@ export class WorktreeManager {
   }
 }
 
+/**
+ * A ref reduced to one safe path segment under `worktreeRoot`.
+ *
+ * **`.` and `..` are not merely ugly names, they are other directories.** `.` is in the allowed
+ * class, so both used to pass through untouched and `join(worktreeRoot, project.name, slug(ref))`
+ * resolved to the project directory or its parent — a worktree created over somebody else's files,
+ * or removed from outside the root entirely. Nothing here caught it; it was safe only because git
+ * rejects both as ref names and `NoneProvider` refuses worktrees at all, which is containment
+ * enforced by the layer below the one that claims it.
+ *
+ * Leading dots are therefore stripped after the character class, which also removes the
+ * `.git`-shaped names a segment beside a repository should not have. The fallback then covers a ref
+ * that was nothing but dots and separators.
+ */
 export function slug(ref: string): string {
-  return ref.replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "") || "worktree";
+  return ref
+    .replace(/[^A-Za-z0-9._-]+/g, "-")
+    .replace(/^[.-]+|-+$/g, "")
+    || "worktree";
 }
 
 function pathKey(path: string): string {

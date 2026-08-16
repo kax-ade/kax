@@ -1,6 +1,6 @@
 import { watch, type FSWatcher } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
-import { join } from "node:path";
+import { isAbsolute, join, relative } from "node:path";
 import type { AgentAdapter, MirrorLocation } from "@cadre/adapter";
 import type { Vendor } from "@cadre/protocol";
 import type { SessionManager } from "./manager.js";
@@ -147,7 +147,7 @@ export class MirrorDiscovery {
   private sourceFor(path: string): MirrorSource | undefined {
     // Source roots are disjoint (see MirrorDiscoveryOptions), so the first match owns it.
     for (const source of this.opts.sources) {
-      for (const root of source.roots) if (path.startsWith(root)) return source;
+      for (const root of source.roots) if (isUnder(path, root)) return source;
     }
     return undefined;
   }
@@ -343,6 +343,20 @@ export class MirrorDiscovery {
     }
     return out;
   }
+}
+
+/**
+ * Is `path` inside `root` — as a **path**, not as a string.
+ *
+ * `path.startsWith(root)` is neither: `~/.claude/projects-old/x.jsonl` starts with
+ * `~/.claude/projects`, so a sibling directory was claimed by the wrong source and its transcripts
+ * were read with the wrong vendor's locator. Roots are documented as disjoint, and the check that
+ * enforces that has to end at a separator. `relative` also normalises the two sides, so a root
+ * spelled with a trailing separator or a different case of `..` cannot slip past.
+ */
+function isUnder(path: string, root: string): boolean {
+  const rel = relative(root, path);
+  return rel !== "" && !rel.startsWith("..") && !isAbsolute(rel);
 }
 
 async function safeStat(path: string): Promise<{ size: number; mtimeMs: number } | null> {
