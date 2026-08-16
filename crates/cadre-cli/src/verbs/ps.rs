@@ -37,8 +37,23 @@ impl PsSessions {
     /// `cadre ps` collects `session.list.result` frames from several machines over a grace window,
     /// and a machine may send more than one. Replacing in place rather than appending is what
     /// keeps the second frame from reordering a roster the user is already reading.
-    pub fn add(&mut self, summary: SessionSummary) {
-        let machine_id = summary.machine_id.clone();
+    ///
+    /// # `machine_id` is a parameter, and that is a fix rather than a signature preference
+    ///
+    /// `addPsSummary` groups on `summary.machineId` (`cli.ts:668`), and this port did too. That
+    /// field is **not the machine the session runs on**: the daemon stores whatever the
+    /// `session.spawn` carried, and `cadre spawn` sends the literal string `"cli"` in both
+    /// implementations (`session-client.ts:130`, `session_client.rs`'s `machine_id: "cli"`). So
+    /// every session started from either CLI was filed under a machine called `cli`, which
+    /// `format_ps_roster` — walking the relay's real machine list — never looks up. The session was
+    /// running, its summary was in the `session.list.result` this function was handed, and the
+    /// roster printed `(no sessions)` (issue #177).
+    ///
+    /// The caller passes the machine the *reply arrived from*, which
+    /// `MultiMachineTransport::machine_of` knows because the subscription it arrived on is bound to
+    /// one machine. That is attribution the pool owns rather than a field the payload asserts.
+    pub fn add(&mut self, machine_id: &str, summary: SessionSummary) {
+        let machine_id = machine_id.to_string();
         let sessions = match self.machines.iter_mut().find(|(id, _)| *id == machine_id) {
             Some((_, sessions)) => sessions,
             None => {
@@ -219,7 +234,7 @@ mod tests {
     #[test]
     fn a_session_is_printed_with_its_id_vendor_status_and_cwd() {
         let mut sessions = PsSessions::new();
-        sessions.add(summary("m-1", "s-1", SessionState::Alive));
+        sessions.add("m-1", summary("m-1", "s-1", SessionState::Alive));
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![Vendor::Claude])], &sessions);
         assert_eq!(lines[1], "  s-1  claude  running  /repo");
     }
@@ -228,7 +243,7 @@ mod tests {
     #[test]
     fn the_badge_names_the_state_rather_than_the_consequence() {
         let mut sessions = PsSessions::new();
-        sessions.add(summary("m-1", "s-alive", SessionState::Alive));
+        sessions.add("m-1", summary("m-1", "s-alive", SessionState::Alive));
         let mut occupied = summary("m-1", "s-occupied", SessionState::Occupied);
         occupied.occupant = Some(SessionOccupant {
             cwd: None,
@@ -237,8 +252,8 @@ mod tests {
             pid: Some(4242),
             proc_start: None,
         });
-        sessions.add(occupied);
-        sessions.add(summary("m-1", "s-dead", SessionState::Dead));
+        sessions.add("m-1", occupied);
+        sessions.add("m-1", summary("m-1", "s-dead", SessionState::Dead));
 
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
         assert_eq!(lines[1], "  s-alive  claude  running  /repo");
@@ -258,15 +273,40 @@ mod tests {
             pid: None,
             proc_start: None,
         });
-        sessions.add(occupied);
+        sessions.add("m-1", occupied);
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
         assert_eq!(lines[1], "  s-1  claude  running  /repo  [occupied]");
 
         // ...and so is one with no occupant object at all, which is what `?.` produces.
         let mut sessions = PsSessions::new();
-        sessions.add(summary("m-1", "s-2", SessionState::Occupied));
+        sessions.add("m-1", summary("m-1", "s-2", SessionState::Occupied));
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
         assert_eq!(lines[1], "  s-2  claude  running  /repo  [occupied]");
+    }
+
+    /// A session filed under the machine that **answered**, not under the `machineId` its summary
+    /// carries.
+    ///
+    /// **Issue #177.** `session.spawn` carries the id of whoever asked, and `cadre spawn` sends the
+    /// literal `"cli"` — so the summary of every CLI-started session says `machineId: "cli"`.
+    /// Grouping on it filed the session under a machine the relay has never heard of, and
+    /// `cadre ps` printed `(no sessions)` for a machine that was running one. The summary here
+    /// keeps that exact shape, because it is the shape the live two-machine environment produced.
+    #[test]
+    fn a_session_is_filed_under_the_machine_that_answered_not_the_one_its_summary_names() {
+        let mut sessions = PsSessions::new();
+        sessions.add("m-real", summary("cli", "s-1", SessionState::Alive));
+        let lines =
+            format_ps_roster(&[machine("m-real", "alpha", true, vec![Vendor::Claude])], &sessions);
+        assert_eq!(
+            lines,
+            vec![
+                "alpha  m-real  online  caps=claude".to_string(),
+                "  s-1  claude  running  /repo".to_string(),
+            ],
+            "a session whose summary says machineId=cli must still appear under the machine it \
+             actually runs on"
+        );
     }
 
     /// A session belonging to a machine that is not in the roster is not printed. The relay's
@@ -274,7 +314,7 @@ mod tests {
     #[test]
     fn a_session_from_a_machine_the_relay_did_not_list_is_not_printed() {
         let mut sessions = PsSessions::new();
-        sessions.add(summary("m-ghost", "s-1", SessionState::Alive));
+        sessions.add("m-ghost", summary("m-ghost", "s-1", SessionState::Alive));
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
         assert_eq!(lines, vec!["alpha  m-1  online  caps=".to_string(), "  (no sessions)".to_string()]);
     }
@@ -284,7 +324,7 @@ mod tests {
     #[test]
     fn an_offline_machine_prints_no_sessions_even_if_some_were_collected() {
         let mut sessions = PsSessions::new();
-        sessions.add(summary("m-off", "s-1", SessionState::Alive));
+        sessions.add("m-off", summary("m-off", "s-1", SessionState::Alive));
         let lines = format_ps_roster(&[machine("m-off", "beta", false, vec![])], &sessions);
         assert_eq!(lines, vec!["beta  m-off  offline".to_string()]);
     }
@@ -293,9 +333,9 @@ mod tests {
     #[test]
     fn a_repeated_summary_replaces_in_place_rather_than_appending() {
         let mut sessions = PsSessions::new();
-        sessions.add(summary("m-1", "s-1", SessionState::Alive));
-        sessions.add(summary("m-1", "s-2", SessionState::Alive));
-        sessions.add(summary("m-1", "s-1", SessionState::Dead));
+        sessions.add("m-1", summary("m-1", "s-1", SessionState::Alive));
+        sessions.add("m-1", summary("m-1", "s-2", SessionState::Alive));
+        sessions.add("m-1", summary("m-1", "s-1", SessionState::Dead));
 
         let lines = format_ps_roster(&[machine("m-1", "alpha", true, vec![])], &sessions);
         assert_eq!(lines[1], "  s-1  claude  running  /repo  [dead]", "updated, and still first");
@@ -306,8 +346,8 @@ mod tests {
     #[test]
     fn machines_are_printed_in_the_order_the_relay_listed_them() {
         let mut sessions = PsSessions::new();
-        sessions.add(summary("m-b", "s-b", SessionState::Alive));
-        sessions.add(summary("m-a", "s-a", SessionState::Alive));
+        sessions.add("m-b", summary("m-b", "s-b", SessionState::Alive));
+        sessions.add("m-a", summary("m-a", "s-a", SessionState::Alive));
         let machines =
             vec![machine("m-a", "alpha", true, vec![]), machine("m-b", "beta", true, vec![])];
         let lines = format_ps_roster(&machines, &sessions);

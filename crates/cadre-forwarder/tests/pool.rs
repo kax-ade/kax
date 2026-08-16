@@ -331,6 +331,50 @@ async fn a_session_event_teaches_the_pool_where_the_session_lives() {
     assert_eq!(a.sent().len(), before + 1);
 }
 
+/// `on_machine_event` names the machine the event **arrived from**, not the one its payload claims.
+///
+/// **Issue #177's second half.** `SessionSummary.machineId` is whatever the client that started the
+/// session put in its `session.spawn`, and `cadre spawn` sends the literal `"cli"` — so `cadre ps`,
+/// which grouped its roster on that field, filed every CLI-started session under a machine the relay
+/// has never heard of and printed `(no sessions)` for the machine that was running one. The fixture
+/// summary here says `m-local` while the pool heard it from `m-a`, which is the same disagreement in
+/// miniature: a handler that read the payload would see `m-local` and this assertion would fail.
+///
+/// Attribution is delivered *with* the event rather than looked up afterwards, so there is no
+/// "unknown machine" branch left to fall back to the payload — which is how the empty roster would
+/// come back.
+#[tokio::test]
+async fn an_attributed_event_names_the_machine_it_arrived_from_not_the_one_it_claims() {
+    let a = FakeTransport::new("m-a");
+    let pool = pool_over(vec![Arc::clone(&a)]);
+    pool.add_machine("m-a").await;
+
+    let heard: Arc<std::sync::Mutex<Vec<(String, String)>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&heard);
+    let subscription = pool.on_machine_event(move |machine_id: &str, event: &DaemonEvent| {
+        if let DaemonEvent::SessionListResult(result) = event {
+            for summary in &result.sessions {
+                sink.lock()
+                    .expect("heard")
+                    .push((machine_id.to_owned(), summary.machine_id.clone()));
+            }
+        }
+    });
+
+    a.emit(&list_result_for("s-1"));
+    assert_eq!(
+        heard.lock().expect("heard").clone(),
+        vec![("m-a".to_owned(), "m-local".to_owned())],
+        "the handler must be handed the pool's machine, while the payload keeps its own claim"
+    );
+
+    // And it unsubscribes, so a caller's roster does not keep filling after `ps` has printed.
+    drop(subscription);
+    a.emit(&list_result_for("s-2"));
+    assert_eq!(heard.lock().expect("heard").len(), 1);
+}
+
 /// Local-only and daemon-control commands are dropped, not fanned out.
 ///
 /// A plain shell terminal requires a server-verified *local* transport, so a `shell.open` over the

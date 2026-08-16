@@ -131,17 +131,22 @@ async fn ps(relay_url_override: Option<&str>, json: bool) -> Result<(), Failure>
     });
 
     let collector = Arc::clone(&sessions);
-    let _subscription = pool.on_event(Arc::new(move |event: &DaemonEvent| {
+    // `on_machine_event`, not `on_event`: the roster is grouped by the machine that **answered**,
+    // and that is a fact the pool knows from the subscription the frame arrived on. Reading
+    // `summary.machine_id` instead is issue #177's empty roster — see [`PsSessions::add`] — and
+    // looking the attribution up separately would need a "not found" branch with nothing correct to
+    // put in it.
+    let _subscription = pool.on_machine_event(move |machine_id: &str, event: &DaemonEvent| {
         // Only `session.list.result` contributes. Everything else a machine pushes during the
         // grace period is dropped rather than buffered: `ps` is a snapshot, and a session that
         // starts while it runs belongs to the next one.
         if let DaemonEvent::SessionListResult(result) = event {
             let mut held = collector.lock().expect("ps sessions");
             for summary in &result.sessions {
-                held.add(summary.clone());
+                held.add(machine_id, summary.clone());
             }
         }
-    }));
+    });
 
     // No `session.list` is sent from here, and that is deliberate rather than an omission.
     // `add_machine` sends one to each member **as its own dial completes**, immediately after the
