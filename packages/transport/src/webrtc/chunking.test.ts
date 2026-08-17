@@ -458,17 +458,64 @@ describe("BinaryChunkReassembler", () => {
     expect(r.pendingGroups).toBeLessThanOrEqual(16);
   });
 
-  it("treats an unusable limit as no limit given, not as no limit at all", () => {
-    for (const maxGroups of [NaN, 0, -5, 0.5, Infinity] as number[]) {
-      const r = new BinaryChunkReassembler({ maxGroups, maxTotalBytes: 1024 * 1024 });
+  /**
+   * An unusable cap is never *no* cap — but the two ways of being unusable do not land in the same
+   * place, and which number you get is the whole content of the claim. `positiveLimit` defaults only
+   * when it cannot read the value at all (`undefined`, `NaN`, `Infinity`); a finite one carries
+   * intent, so `0`, `-5` and `0.5` **clamp to 1** rather than defaulting to 16. Clamping is the safe
+   * direction for a memory bound — a caller who says "hold almost nothing" is obeyed, never
+   * overruled — and it is the behaviour `cadre-webrtc`'s ported vectors record.
+   *
+   * This asserts the effective cap **exactly**, twice over: `pendingGroups` settles on it, and the
+   * eviction message names it. `pendingGroups <= 16` — what this used to assert — is satisfied by
+   * every outcome between 1 and 16, so it fenced neither half: the suite stayed green with the
+   * fallback changed from 16 to 1, and green again with the clamp turned into a default.
+   */
+  it.each([
+    // The label carries the expected number rather than a `%i` of the input: `it.each`'s format
+    // specifiers consume the row left to right, so `%i` here would print the *cap that was given* —
+    // "zero -> 0", "negative -> -5" — and this file already has a name-contradicts-assertion defect
+    // on record without adding another.
+    ["not given, defaults to 16", undefined, 16],
+    ["NaN, defaults to 16", NaN, 16],
+    ["Infinity, defaults to 16", Infinity, 16],
+    ["zero, clamps to 1", 0, 1],
+    ["negative, clamps to 1", -5, 1],
+    ["fractional, clamps to 1", 0.5, 1],
+  ] as [string, number | undefined, number][])(
+    "caps groups at exactly the cap it settled on (%s), never at unbounded",
+    (_name, maxGroups, effective) => {
+      const drops: string[] = [];
+      const r = new BinaryChunkReassembler({
+        maxGroups, maxTotalBytes: 1024 * 1024, onDrop: (reason) => drops.push(reason),
+      });
       for (let group = 0; group < 200; group += 1) {
         r.accept({
           header: { type: TRANSPORT_CHUNK, requestId: `r-${group}`, seq: 0, final: false },
           payload: new Uint8Array(0),
         });
       }
-      expect(r.pendingGroups).toBeLessThanOrEqual(16); // the default, not "unbounded"
-    }
+      expect(r.pendingGroups).toBe(effective);
+      expect(drops.join()).toContain(`more than ${effective} groups assembling`);
+    },
+  );
+
+  it("obeys an unusable byte budget rather than substituting a generous one", () => {
+    // The same distinction on the cap that is the actual memory bound, where defaulting would be
+    // the *dangerous* direction: told to hold nothing, hold the one byte the clamp leaves — do not
+    // hold 16 MiB instead. What the refusal below pins is that the budget is smaller than one
+    // chunk, not that it is exactly 1; the number itself is `positiveLimit`'s, asserted above.
+    const drops: string[] = [];
+    const starved = new BinaryChunkReassembler({ maxTotalBytes: 0, onDrop: (r) => drops.push(r) });
+    expect(starved.accept(framesOf(HEADER, bytes(400_000))[0]!)).toBeNull();
+    expect(starved.pendingGroups).toBe(0);
+    expect(starved.pendingBytes).toBe(0);
+    expect(drops.join()).toContain("no room for a new group");
+    // Unreadable, by contrast, means "not given": the 16 MiB default applies and the chunk lands.
+    const defaulted = new BinaryChunkReassembler({ maxTotalBytes: NaN });
+    expect(defaulted.accept(framesOf(HEADER, bytes(400_000))[0]!)).toBeNull(); // group still open
+    expect(defaulted.pendingGroups).toBe(1);
+    expect(defaulted.pendingBytes).toBeGreaterThan(0);
   });
 
   it("sweeps an abandoned group on ordinary traffic, not only on more chunks", () => {
