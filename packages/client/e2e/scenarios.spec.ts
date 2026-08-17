@@ -431,6 +431,42 @@ test("relay controls name the working path instead of offering a dead join form"
   await expect(page.getByRole("button", { name: "Join" })).toHaveCount(0);
 });
 
+/**
+ * The first step of sign-in offers a relay this build actually carries.
+ *
+ * In a real browser rather than jsdom because the value under test is a Vite `define`, and vitest
+ * resolves the config in its own mode -- the constant it sees is never the one the dev server
+ * bakes in. `officialRelay.test.ts` pins the define per mode; this pins what the define turns into
+ * on screen. Both exist because the regression was invisible: the option is *hidden* when the URL
+ * is empty, so a define reaching nothing looked like a design decision rather than a missing one.
+ */
+test("the relay step offers the dev relay this build was served with", async ({ page }) => {
+  await gotoScenario(page, "signin-relay-step-dev-default");
+
+  const official = page.getByLabel("use the official relay");
+  // The regression is the *absence* of this control, and these two assertions catch it whatever
+  // URL the build carries: an empty define hides the radio rather than showing it blank.
+  await expect(official).toBeVisible();
+  // Preselected: a first-run user reaches a working relay by pressing Continue, which is the
+  // whole point of naming one.
+  await expect(official).toBeChecked();
+  /*
+   * The address is on screen, not just implied by the label -- and it is the address *this*
+   * server was started with.
+   *
+   * Derived rather than hardcoded because the env var is the supported override: a distribution
+   * that sets CADRE_OFFICIAL_RELAY_URL and then runs the suite would otherwise fail this test for
+   * doing exactly what it is meant to do. Unset -- every run today -- this is the dev server's
+   * own proxied origin.
+   *
+   * Port 3000 even though the scenarios server listens on 3100, and that is not a bug: the define
+   * is baked from `server.port`, so it names the origin `pnpm dev` serves, which is the origin a
+   * developer signs in against. Nothing signs in here -- these scenarios stub fetch.
+   */
+  const expected = process.env.CADRE_OFFICIAL_RELAY_URL || "http://localhost:3000";
+  await expect(page.getByText(expected, { exact: true })).toBeVisible();
+});
+
 test("relay controls name the rail sign-in when no account exists", async ({ page }) => {
   await gotoScenario(page, "relay-controls-signed-out");
   await expect(page.getByText(/sign in from the foot of the sidebar/i)).toBeVisible();
