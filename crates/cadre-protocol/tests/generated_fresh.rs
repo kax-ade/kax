@@ -5,11 +5,11 @@
 //! artifacts. Without this, a protocol change would regenerate the artifact, leave
 //! `generated.rs` describing last week's protocol, and every other test in this crate would
 //! still pass — the conformance runner validates raw JSON against the artifact, and the round
-//! trips it does perform only touch five of the 279 types.
+//! trips it does perform only touch five of the generated types.
 //!
 //! It also fences the other direction: `generated.rs` is a normal file that a well-meaning edit
 //! can improve. Any such edit fails here, which is the intended answer — the fix belongs in
-//! `src/codegen.rs`, where it applies to all 279 types instead of one.
+//! `src/codegen.rs`, where it applies to every generated type instead of one.
 
 use std::fs;
 use std::path::Path;
