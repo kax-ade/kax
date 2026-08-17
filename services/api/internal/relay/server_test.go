@@ -410,8 +410,8 @@ func (c *client) room(request any, id string) bool {
 // addresses at `user:<id>` in that window is fanned out to an empty room and dropped.
 //
 // **That window is a real defect, reachable in production, and tracked separately -- it is not just
-// a test-ordering artefact, and this barrier does not fix it.** A tracking issue is filed for the
-// design decision it needs (does `ready` mean attached, or does the protocol want a public
+// a test-ordering artefact, and this barrier does not fix it.** Issue #216 tracks the design
+// decision it needs (does `ready` mean attached, or does the protocol want a public
 // attachment-complete milestone?); it is not answerable in a test, which is the only reason it is
 // not answered here. Three interleavings survive today. `targetUserId` names a *user*, not a
 // connection, so the frame that answers an action taken on another tab, another device or a since-
@@ -428,7 +428,7 @@ func (c *client) room(request any, id string) bool {
 // connection's read loop for the membership its own assertion depends on. The only symptom is a
 // `next` that waits out its whole deadline, so no timeout is large enough to fix it -- issue #109's
 // first failure is exactly this, and it reproduces 5/5 with a 200ms sleep injected before that join.
-// The coverage that would have caught the product half of this lives with the tracking issue above,
+// The coverage that would have caught the product half of this lives with #216,
 // not here: these cases were never asserting it deliberately.
 //
 // The probe is a `session.leave` for a session nobody joined: acked `true` unconditionally,
