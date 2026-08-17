@@ -1,0 +1,251 @@
+//! Human copy for §7.9 — a port of `cli.ts`'s `formatDaemonStatus`.
+//!
+//! `daemon.info.result` is the sole source of every fact printed here (§7.2). Nothing in this file
+//! reads a file, dials a socket or asks the OS: it turns one answer into lines, which is what makes
+//! the interesting states — a vendor missing with its reason, protocol skew, a stale lock —
+//! testable at all. An end-to-end `status` call cannot arrange them on a real machine.
+
+use crate::control::DaemonStatus;
+
+#[must_use]
+pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
+    match status {
+        DaemonStatus::Stopped { url, can_start } => vec![
+            format!("stopped  {url}  (nothing is listening)"),
+            if *can_start {
+                "start one with `cadre daemon start`".to_string()
+            } else {
+                // Unreachable today and kept for the shape: the TypeScript reaches it when the
+                // *engine bundle* is missing, and a single static binary has no separate artifact
+                // to lose. If `canStart` ever becomes false here it will be because this executable
+                // could not name itself, which is what the copy now says.
+                "this cadre executable could not locate itself — reinstall CADRE".to_string()
+            },
+        ],
+        DaemonStatus::Starting { url, pid } => vec![
+            format!(
+                "starting  {url}{}",
+                pid.map_or_else(String::new, |pid| format!("  pid {pid}"))
+            ),
+            "it has not answered yet; re-run `cadre daemon status`, or `cadre daemon logs` to see why"
+                .to_string(),
+        ],
+        DaemonStatus::Failed { url, reason, .. } => vec![format!("failed  {url}  {reason}")],
+        DaemonStatus::Running { info, nonce_matches_lock, skew, .. } => {
+            let origin = match info.started_by {
+                cadre_protocol::generated::DaemonInfoResultStartedBy::Foreground => format!(
+                    "started from a terminal (`cadre up`, pid {}) — stop it there",
+                    info.pid
+                ),
+                other => format!("started by the {}", crate::control::started_by_label(other)),
+            };
+            let mut lines = vec![
+                format!("running  {}  pid {}  port {}", info.url, info.pid, info.port),
+                format!("  origin     {origin}"),
+                format!(
+                    "  versions   cadre {}  protocol {}  node {}",
+                    info.cadre_version, info.protocol_version, info.node_version
+                ),
+                format!("  state dir  {}", info.state_dir),
+                format!("  log        {}", info.log_file),
+                format!(
+                    "  vendors    {}",
+                    if info.capabilities.is_empty() {
+                        "(none)".to_string()
+                    } else {
+                        info.capabilities
+                            .iter()
+                            .map(vendor_label)
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    }
+                ),
+            ];
+            // The vendors CADRE supports here and cannot launch, each with the resolver's own
+            // sentence — which names the executable it looked for and the two ways to fix it. This
+            // line exists because its absence was actively misleading: `vendors` used to list the
+            // registered adapters, so a machine with no agent CLI installed read `claude, codex`
+            // and sent the reader elsewhere.
+            for entry in info.unavailable.iter().flatten() {
+                lines.push(format!(
+                    "  missing    {} — {}",
+                    vendor_label(&entry.vendor),
+                    entry.reason
+                ));
+            }
+            lines.push(format!(
+                "  bindings   {}",
+                if info.bindings.is_empty() {
+                    "(none)".to_string()
+                } else {
+                    info.bindings
+                        .iter()
+                        .map(|b| format!("{}@{}", b.machine_id, b.relay_url))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                }
+            ));
+            if let Some(skew) = skew {
+                let label = if skew.compatible { "warning" } else { "refusing" };
+                lines.push(format!(
+                    "  {label:<11}this daemon speaks protocol {}; this build expects {} — restart it to match{}",
+                    skew.actual,
+                    skew.expected,
+                    if skew.compatible { "" } else { " (versioned clients are refused until you do)" }
+                ));
+            }
+            if !nonce_matches_lock {
+                lines.push(
+                    "  warning    daemon.lock records a different boot; the lock may be stale"
+                        .to_string(),
+                );
+            }
+            lines
+        }
+    }
+}
+
+fn vendor_label(vendor: &cadre_protocol::generated::Vendor) -> String {
+    // Through serde rather than a hand-written match, so the printed spelling is by construction
+    // the one on the wire; a second table here is a second thing that can drift.
+    serde_json::to_value(vendor)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("{vendor:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::DaemonStatus;
+    use crate::probe::Skew;
+    use cadre_protocol::generated::{
+        DaemonBindingInfo, DaemonInfoResult, DaemonInfoResultStartedBy, Vendor, VendorUnavailable,
+    };
+
+    fn info() -> DaemonInfoResult {
+        DaemonInfoResult {
+            adapters: None,
+            bindings: Vec::new(),
+            cadre_version: "0.0.0".into(),
+            capabilities: Vec::new(),
+            log_file: "/s/logs/daemon.log".into(),
+            node_version: "none (rust cadred 0.0.0)".into(),
+            nonce: "n".into(),
+            path_style: None,
+            pid: 4242,
+            port: 7878,
+            protocol_version: "0.1.0".into(),
+            started_at: "2026-08-16T00:00:00.000Z".into(),
+            started_by: DaemonInfoResultStartedBy::Foreground,
+            state_dir: "/s".into(),
+            r#type: DaemonInfoResult::TYPE.into(),
+            unavailable: None,
+            url: "ws://127.0.0.1:7878".into(),
+        }
+    }
+
+    fn running(info: DaemonInfoResult) -> DaemonStatus {
+        DaemonStatus::Running {
+            url: info.url.clone(),
+            info: Box::new(info),
+            can_stop: false,
+            nonce_matches_lock: true,
+            token: None,
+            skew: None,
+        }
+    }
+
+    #[test]
+    fn a_stopped_daemon_is_told_what_to_do_next() {
+        let text = format_daemon_status(&DaemonStatus::Stopped {
+            url: "ws://127.0.0.1:7878".into(),
+            can_start: true,
+        })
+        .join("\n");
+        assert!(text.contains("stopped"), "{text}");
+        assert!(text.contains("cadre daemon start"), "{text}");
+    }
+
+    #[test]
+    fn a_foreground_daemon_names_the_terminal_that_owns_it_rather_than_offering_stop() {
+        // The origin line is the copy a user acts on: `cadre daemon stop` works, but the honest
+        // instruction for a daemon someone is watching in another window is to go there.
+        let text = format_daemon_status(&running(info())).join("\n");
+        assert!(text.contains("pid 4242"), "{text}");
+        assert!(text.contains("port 7878"), "{text}");
+        assert!(text.contains("started from a terminal"), "{text}");
+        assert!(text.contains("/s/logs/daemon.log"), "{text}");
+        assert!(text.contains("vendors    (none)"), "{text}");
+    }
+
+    #[test]
+    fn a_vendor_this_machine_cannot_launch_is_reported_as_missing_with_the_resolvers_reason() {
+        // The line a teammate reads when a spawn fails. It used to print the *registered adapters*
+        // — `vendors claude, codex` on a machine with neither CLI installed — which tells the
+        // reader the vendor is fine and sends them looking elsewhere.
+        let mut info = info();
+        info.capabilities = vec![Vendor::Claude];
+        info.unavailable = Some(vec![VendorUnavailable {
+            vendor: Vendor::Codex,
+            reason: "Codex CLI was not found on PATH (looked for codex). Install Codex, or set CADRE_CODEX_PATH.".into(),
+        }]);
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(text.contains("vendors    claude"), "{text}");
+        assert!(text.contains("missing    codex"), "{text}");
+        assert!(text.contains("CADRE_CODEX_PATH"), "{text}");
+    }
+
+    #[test]
+    fn protocol_skew_says_whether_real_clients_are_refused_not_merely_that_it_differs() {
+        let incompatible = DaemonStatus::Running {
+            url: "ws://127.0.0.1:7878".into(),
+            info: Box::new(info()),
+            can_stop: false,
+            nonce_matches_lock: true,
+            token: None,
+            skew: Some(Skew { expected: "0.2.0".into(), actual: "0.1.0".into(), compatible: false }),
+        };
+        let text = format_daemon_status(&incompatible).join("\n");
+        assert!(text.contains("refusing"), "{text}");
+        assert!(text.contains("versioned clients are refused"), "{text}");
+
+        let compatible = DaemonStatus::Running {
+            url: "ws://127.0.0.1:7878".into(),
+            info: Box::new(info()),
+            can_stop: false,
+            nonce_matches_lock: true,
+            token: None,
+            skew: Some(Skew { expected: "0.1.1".into(), actual: "0.1.0".into(), compatible: true }),
+        };
+        let text = format_daemon_status(&compatible).join("\n");
+        assert!(text.contains("warning"), "{text}");
+        assert!(!text.contains("versioned clients are refused"), "{text}");
+    }
+
+    #[test]
+    fn a_lock_recording_a_different_boot_is_warned_about_rather_than_hidden() {
+        let stale = DaemonStatus::Running {
+            url: "ws://127.0.0.1:7878".into(),
+            info: Box::new(info()),
+            can_stop: false,
+            nonce_matches_lock: false,
+            token: None,
+            skew: None,
+        };
+        assert!(format_daemon_status(&stale).join("\n").contains("lock may be stale"));
+    }
+
+    #[test]
+    fn bindings_are_printed_as_machine_at_relay() {
+        let mut info = info();
+        info.bindings = vec![DaemonBindingInfo {
+            binding_id: "b1".into(),
+            machine_id: "m1".into(),
+            relay_url: "https://relay.example".into(),
+            workspace_id: None,
+        }];
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(text.contains("bindings   m1@https://relay.example"), "{text}");
+    }
+}

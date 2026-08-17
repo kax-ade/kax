@@ -17,6 +17,8 @@ export function DaemonUnavailable({
   onRetry,
   actions,
   diagnosed,
+  canManageDaemon,
+  onOpenSettings,
 }: {
   /** `no-daemon`: nothing answered at `url`. `failed`: the attempt failed with a stated reason. */
   variant: "no-daemon" | "failed";
@@ -27,6 +29,17 @@ export function DaemonUnavailable({
   onRetry: () => void;
   /** Reserved seam for caller-supplied capability (§4.6.3). */
   actions?: ReactNode;
+  /**
+   * Whether this app can run the daemon itself, passed down rather than detected - this component
+   * still imports nothing from `platform/*` or `daemon/*` (§4.6.3).
+   *
+   * It decides *which advice is true*, not merely which is nicer. Where the app owns a daemon it
+   * can start, sending the user to a terminal contradicts the Start button sitting beside the
+   * text; where it does not (the web build), `cadre up` is the only thing that works and stays.
+   */
+  canManageDaemon?: boolean;
+  /** The route into Settings, offered in place of the terminal hint when the app can manage one. */
+  onOpenSettings?: () => void;
   /**
    * Set when the caller knows *why* nothing answered and is reporting it through `actions`.
    * The variant is chosen from connection state, which cannot tell "no daemon here" from "a daemon
@@ -61,7 +74,14 @@ export function DaemonUnavailable({
           {url}
         </p>
 
-        {noDaemon ? (
+        {noDaemon && canManageDaemon === true ? (
+          <p className="mt-4 text-sm text-muted-foreground">
+            This app can run one for you. Start it below, or manage it in Settings under
+            Connection.
+          </p>
+        ) : null}
+
+        {noDaemon && canManageDaemon !== true ? (
           <div className="mt-4">
             <p className="text-sm text-muted-foreground">Start one in a terminal:</p>
             <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">
@@ -78,6 +98,11 @@ export function DaemonUnavailable({
           <Button type="button" aria-label="retry daemon connection" onClick={onRetry}>
             Retry
           </Button>
+          {noDaemon && canManageDaemon === true && onOpenSettings !== undefined ? (
+            <Button type="button" variant="outline" aria-label="open daemon settings" onClick={onOpenSettings}>
+              Open settings
+            </Button>
+          ) : null}
           {actions}
         </div>
       </div>

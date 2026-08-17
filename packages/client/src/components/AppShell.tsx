@@ -1,8 +1,8 @@
-import { useEffect } from "react";
+import { useCallback, useEffect, useRef } from "react";
 import { ConnectionBar } from "./ConnectionBar.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
-import { SettingsModal } from "./SettingsModal.js";
+import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
 import { WorkbenchPart } from "./WorkbenchPart.js";
 import { RelayAuthRequired } from "./RelayAuthRequired.js";
 import { DaemonUnavailable } from "./DaemonUnavailable.js";
@@ -54,6 +54,13 @@ export function AppShell() {
   const platform = usePlatform();
   const store = useStoreApi();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // Which section a caller wants. The daemon routes below open Connection, where the local-daemon
+  // block lives; everything else keeps the dialog's own default.
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>("appearance");
+  const openSettings = useCallback((section: SettingsSection = "appearance") => {
+    setSettingsSection(section);
+    setSettingsOpen(true);
+  }, []);
   const activeId = useSessionState((s) => s.activeSessionId);
   const keybindings = useSessionState((s) => s.keybindings);
   // `account` stays for the (correctly relay-scoped) registry effect below.
@@ -80,6 +87,28 @@ export function AppShell() {
   const showDaemonUnavailable = !showRelayAuthRequired && activeContextKind === "local" && connection === "error";
   const localDaemon = useLocalDaemonControls();
   /**
+   * Open on a machine with no daemon and the answer is Settings, not a terminal - so the app goes
+   * there itself rather than describing the trip.
+   *
+   * Three conditions, each load-bearing. The panel has to be up (so this never fires over a healthy
+   * window or over the login gate, which `showDaemonUnavailable` already excludes). The app has to
+   * be able to *do* something about it - with no Tauri host Settings has no daemon block to show,
+   * and the panel's `cadre up` hint is the only true advice. And the probe has to have **settled
+   * without a diagnosis**: `status` is null while the first probe is in flight, so without that
+   * check the dialog would open a beat before a `node-missing` or `port-in-use` diagnosis lands -
+   * and that diagnosis, with its log tail and its Change-port button, is on the panel this dialog
+   * would then be covering.
+   *
+   * The diagnosis test is `error`, the same field `diagnosed` below is read from, so the two cannot
+   * disagree about whether the panel is explaining itself: `state` and `error` are independent in
+   * the status contract, and a `stopped` that carries an error would otherwise slip through.
+   */
+  const daemonNeedsSettings = showDaemonUnavailable
+    && localDaemon.available
+    && localDaemon.status !== null
+    && localDaemon.status.error === undefined
+    && localDaemon.status.state !== "failed";
+  /**
    * Every effect below that reaches into VS Code lists this, and none of them may gate on
    * `isWorkbenchStarted()` instead.
    *
@@ -90,6 +119,23 @@ export function AppShell() {
    */
   const workbenchStarted = useWorkbenchStarted();
   useKeybindings(keybindings);
+
+  /**
+   * Once per app session, and the ref is what makes that true rather than aspirational: the
+   * condition above is re-derived on every probe (10 s) and on every Retry, so a plain effect would
+   * re-open the dialog the user just closed, forever. Closed once means closed - the panel keeps
+   * its own "Open settings" button for the way back.
+   */
+  const autoOpenedSettings = useRef(false);
+  useEffect(() => {
+    if (autoOpenedSettings.current || !daemonNeedsSettings) return;
+    autoOpenedSettings.current = true;
+    // Already there, and left alone. A user who opened Settings from the rail while the first probe
+    // was still in flight would otherwise be thrown from the section they chose to Connection, by
+    // an app "helping" them to the dialog they are looking at. The route counts as taken.
+    if (settingsOpen) return;
+    openSettings("connection");
+  }, [daemonNeedsSettings, openSettings, settingsOpen]);
 
   // Tab titles. The pane module must not import the store, so the store is
   // pushed to it instead - and re-pushed whenever a rename or a first user
@@ -277,7 +323,7 @@ export function AppShell() {
       <div className="flex min-h-0 flex-1 gap-1.5 bg-background p-1.5">
         {/* The rail as a card - fill and radius, like the two panels beside it. */}
         <div className="flex shrink-0 overflow-hidden rounded-lg">
-          <WorkspaceRail onOpenSettings={() => setSettingsOpen(true)} />
+          <WorkspaceRail onOpenSettings={() => openSettings()} />
         </div>
         {/* Fixed width, so the sidebar part has a definite box to lay out into. */}
         {/*
@@ -320,7 +366,11 @@ export function AppShell() {
                 // process reads as "nothing answered", and inviting `cadre up` there is advice that
                 // fails the same way.
                 diagnosed={localDaemon.status?.error !== undefined}
-                actions={<DaemonActions onOpenSettings={() => setSettingsOpen(true)} />}
+                // Same fact `DaemonActions` gates itself on, told to the panel so its copy and the
+                // buttons in its seam agree: no `cadre up` next to a Start button this app owns.
+                canManageDaemon={localDaemon.available}
+                onOpenSettings={() => openSettings("connection")}
+                actions={<DaemonActions onOpenSettings={() => openSettings("connection")} />}
               />
             </div>
           ) : null}
@@ -333,7 +383,7 @@ export function AppShell() {
         anything, and the panel part would make it one.
       */}
       <ShellPanelStrip {...(shellProjectId === undefined ? {} : { defaultProjectId: shellProjectId })} />
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal open={settingsOpen} initialSection={settingsSection} onClose={() => setSettingsOpen(false)} />
       {/*
         Workbench failures, over the parts rather than inside them - the failure this exists for is
         the one that leaves both parts empty, so a message rendered into either of them would be

@@ -22,7 +22,7 @@ const NUMERIC_FLAGS: [&str; 4] = ["--port", "--wait", "--timeout", "--lines"];
 /// Flags that take no value.
 const BOOL_FLAGS: [&str; 3] = ["--json", "--force", "--no-mirror"];
 
-/// Which flags each subcommand accepts, mirroring the usage block in `packages/cli/src/cli.ts`.
+/// Which flags each subcommand accepts, mirroring `USAGE` in `crates/cadre-cli/src/usage.rs`.
 /// A flag the verb does not take is rejected here rather than left for the CLI to ignore.
 fn flags_for(verb: &str) -> &'static [&'static str] {
     match verb {

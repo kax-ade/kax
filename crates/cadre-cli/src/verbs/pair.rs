@@ -1,0 +1,822 @@
+//! `pair.ts`'s two network flows: enrolling a machine with a workspace auth key, and signing a
+//! human in through the relay's device flow.
+//!
+//! The file's other half — `defaultConfigDir`, `readBindings`, `readUserConfig` — was ported into
+//! [`cadred::paths`] with the daemon, and the two writers it needed (`appendBinding` and
+//! `runDeviceLogin`'s `writeFileSync`) landed there beside them rather than here. What is left is
+//! the part that talks to a relay.
+//!
+//! # Everything is read loosely, on purpose
+//!
+//! `cadre-protocol` generates real types for all four of these payloads
+//! ([`cadre_protocol::generated::DeviceAuthStartResponse`],
+//! [`cadre_protocol::generated::DeviceAuthPollResponse`] and friends) and this module uses none of
+//! them. `pair.ts` does not validate: every response is a bare TypeScript `as` cast, which checks
+//! nothing at runtime. Decoding strictly here would change three observable behaviours:
+//!
+//! 1. A poll answering an unrecognised `status` throws `device login <status>` in the TypeScript —
+//!    naming the status the relay actually sent. A strict decode would answer a parse error and
+//!    lose it.
+//! 2. `DeviceAuthPollOk` requires `token` and `refreshToken`; `runDeviceLogin` reads neither and
+//!    checks `userId` by hand, with its own sentence for the absent case.
+//! 3. `expiresAt` is read from the start response and never used at all.
+//!
+//! So the payloads are [`serde_json::Value`] and the fields are read by name. Where JavaScript's
+//! `undefined` would be *interpolated into a string*, this port says so at the call site.
+//!
+//! # Why a browser is never opened
+//!
+//! `runDeviceLogin`'s default `openBrowser` is
+//! `import("open").then((open) => open.default(url)).catch(() => console.log(...))`, and `open` is
+//! **not a dependency of `packages/cli`** — not in `dependencies`, not in `devDependencies`, and
+//! not resolvable from the workspace root. The dynamic import therefore always rejects and the
+//! catch always runs, so the shipped behaviour of `cadre login <relay-url>` is to print
+//! `open this URL: <url>` and wait. That is what [`print_verification_url`] does. Adding a real
+//! browser launcher here would be a nicer CLI and a different one.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::pin::Pin;
+use std::sync::Arc;
+use std::time::Duration;
+
+use cadre_archive::{HttpRequest, HttpTransport};
+use cadred::paths::{Binding, UserConfig};
+use sha2::{Digest as _, Sha256};
+
+/// `opts.relayUrl.replace(/\/$/, "")` — **one** trailing slash, not every one.
+///
+/// `trim_end_matches('/')` would turn `http://relay.test//` into `http://relay.test` where the
+/// TypeScript leaves `http://relay.test/`. The same note is on
+/// [`super::relay_rest`]'s `relay_path`, for the same reason.
+fn strip_one_trailing_slash(relay_url: &str) -> &str {
+    relay_url.strip_suffix('/').unwrap_or(relay_url)
+}
+
+/// `createHash("sha256").update(`${relayUrl}|${machineId}`).digest("hex").slice(0, 12)`.
+///
+/// Lower-case hex, because that is what Node's `digest("hex")` produces and the id is a **file
+/// name**: a binding written by one CLI has to be found by the other.
+#[must_use]
+pub fn binding_id_for(relay_url: &str, machine_id: &str) -> String {
+    let digest = Sha256::digest(format!("{relay_url}|{machine_id}").as_bytes());
+    let mut hex = String::with_capacity(12);
+    for byte in digest.iter().take(6) {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
+}
+
+/// One JSON exchange, in the shape `fetch` reports it: the status, and whatever body arrived.
+///
+/// A body that is not JSON becomes `{}` — `res.json().catch(() => ({}))`, which is what makes
+/// `body.error ?? "unknown error"` the answer for a relay that returns an HTML error page.
+struct JsonResponse {
+    status: u16,
+    body: serde_json::Value,
+}
+
+impl JsonResponse {
+    /// `res.ok`.
+    fn ok(&self) -> bool {
+        (200..300).contains(&self.status)
+    }
+
+    /// `body.error ?? "unknown error"`.
+    fn error_detail(&self) -> String {
+        self.body
+            .get("error")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("unknown error")
+            .to_string()
+    }
+}
+
+async fn post_json(
+    http: &dyn HttpTransport,
+    url: &str,
+    authorization: Option<&str>,
+    body: &serde_json::Value,
+) -> Result<JsonResponse, String> {
+    let mut headers = vec![("content-type".to_string(), "application/json".to_string())];
+    if let Some(token) = authorization {
+        headers.push(("authorization".to_string(), format!("Bearer {token}")));
+    }
+    let response = http
+        .send(HttpRequest {
+            method: "POST",
+            url: url.to_string(),
+            headers,
+            body: Some(serde_json::to_vec(body).map_err(|err| err.to_string())?),
+        })
+        .await
+        // A `fetch` that rejects surfaces the transport's own words, which is what the CLI's outer
+        // `catch` prints after `error: `.
+        .map_err(|err| err.to_string())?;
+    Ok(JsonResponse {
+        status: response.status,
+        body: serde_json::from_slice(&response.body)
+            .unwrap_or_else(|_| serde_json::Value::Object(serde_json::Map::new())),
+    })
+}
+
+/// The `membership` the relay reports after a key redemption that carried a user token (#51).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Membership {
+    pub user_id: String,
+    pub role: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnrolledMachine {
+    pub machine_id: String,
+    pub workspace_id: String,
+    pub config_path: PathBuf,
+    pub membership: Option<Membership>,
+}
+
+pub struct EnrollMachineOptions {
+    pub relay_url: String,
+    pub auth_key: String,
+    pub name: String,
+    pub config_dir: PathBuf,
+    /// What turns enrolment into onboarding (#51). Without it the relay puts the *machine* in the
+    /// workspace and nobody else — right for a headless box, wrong for a teammate's laptop.
+    pub user_token: Option<String>,
+    pub http: Arc<dyn HttpTransport>,
+}
+
+/// Enrol this machine with a workspace auth key — `pair.ts:171-217`.
+///
+/// # Errors
+///
+/// `enroll failed (<status>): <detail>` for a relay refusal, the transport's own words for a
+/// request that never completed, and the write failure if the binding cannot be persisted.
+pub async fn run_enroll_machine(
+    options: &EnrollMachineOptions,
+) -> Result<EnrolledMachine, String> {
+    let relay_url = strip_one_trailing_slash(&options.relay_url).to_string();
+    let key_pair = cadre_crypto::generate_signing_key_pair();
+    let response = post_json(
+        options.http.as_ref(),
+        &format!("{relay_url}/enroll/machine"),
+        options.user_token.as_deref(),
+        &serde_json::json!({
+            "authKey": options.auth_key,
+            "publicKey": key_pair.public_key,
+            "name": options.name,
+        }),
+    )
+    .await?;
+    if !response.ok() {
+        return Err(format!("enroll failed ({}): {}", response.status, response.error_detail()));
+    }
+
+    // `const { machineId } = body` with no check. A relay answering 2xx without one would have the
+    // TypeScript interpolate the string `undefined` into a binding id and a file name; this
+    // refuses instead, in the shape `runDeviceLogin` already uses for the same hole one function
+    // below ("device login succeeded without userId"). Recorded as a divergence rather than
+    // reproduced, because the faithful behaviour is a binding on disk named after a coercion.
+    let machine_id = response
+        .body
+        .get("machineId")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "enroll succeeded without machineId".to_string())?
+        .to_string();
+    // `body.workspaceId ?? ""`.
+    let workspace_id = response
+        .body
+        .get("workspaceId")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let membership = match response.body.get("membership") {
+        None | Some(serde_json::Value::Null) => None,
+        Some(value) => Some(Membership {
+            user_id: value
+                .get("userId")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+            role: value
+                .get("role")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or_default()
+                .to_string(),
+        }),
+    };
+
+    let binding = Binding {
+        binding_id: binding_id_for(&relay_url, &machine_id),
+        relay_url,
+        machine_id: machine_id.clone(),
+        public_key: key_pair.public_key,
+        secret_key: key_pair.secret_key,
+        workspace_id: workspace_id.clone(),
+    };
+    let config_path = cadred::paths::append_binding(&options.config_dir, &binding)
+        .map_err(|err| err.to_string())?;
+    Ok(EnrolledMachine { machine_id, workspace_id, config_path, membership })
+}
+
+/// `openBrowser`, and `delayMs` — the two seams `pair.test.ts` replaces.
+pub type OpenBrowserFn = Arc<dyn Fn(&str) + Send + Sync>;
+pub type DelayFn = Arc<dyn Fn(u64) -> Pin<Box<dyn Future<Output = ()> + Send>> + Send + Sync>;
+
+/// The default `openBrowser`. See the module docs: `open` is not installed, so this *is* the
+/// shipped behaviour rather than a fallback anyone reaches.
+#[must_use]
+pub fn print_verification_url() -> OpenBrowserFn {
+    Arc::new(|url: &str| println!("open this URL: {url}"))
+}
+
+#[must_use]
+pub fn sleep_delay() -> DelayFn {
+    Arc::new(|ms: u64| Box::pin(tokio::time::sleep(Duration::from_millis(ms))))
+}
+
+/// `opts.pollLimit ?? 200`.
+pub const DEFAULT_POLL_LIMIT: usize = 200;
+
+pub struct DeviceLoginOptions {
+    pub relay_url: String,
+    pub config_dir: PathBuf,
+    pub display_name: Option<String>,
+    pub http: Arc<dyn HttpTransport>,
+    pub open_browser: OpenBrowserFn,
+    pub delay_ms: DelayFn,
+    pub poll_limit: usize,
+}
+
+impl DeviceLoginOptions {
+    #[must_use]
+    pub fn new(
+        relay_url: impl Into<String>,
+        config_dir: PathBuf,
+        http: Arc<dyn HttpTransport>,
+    ) -> Self {
+        Self {
+            relay_url: relay_url.into(),
+            config_dir,
+            display_name: None,
+            http,
+            open_browser: print_verification_url(),
+            delay_ms: sleep_delay(),
+            poll_limit: DEFAULT_POLL_LIMIT,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DeviceLogin {
+    pub user_id: String,
+    pub config_path: PathBuf,
+}
+
+/// The relay's device flow — `pair.ts:219-278`.
+///
+/// # Errors
+///
+/// `device login start failed (<status>): <detail>`, `device login poll failed (<status>):
+/// <detail>`, `device login denied`/`device login expired` (or whatever unrecognised status the
+/// relay sent), `device login succeeded without userId`, and `device login timed out` once the
+/// poll limit is spent.
+pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogin, String> {
+    let relay_url = strip_one_trailing_slash(&options.relay_url).to_string();
+    let key_pair = cadre_crypto::generate_signing_key_pair();
+    let start = post_json(
+        options.http.as_ref(),
+        &format!("{relay_url}/auth/device/start"),
+        None,
+        &serde_json::json!({ "deviceKind": "cli", "devicePublicKey": key_pair.public_key }),
+    )
+    .await?;
+    if !start.ok() {
+        return Err(format!(
+            "device login start failed ({}): {}",
+            start.status,
+            start.error_detail()
+        ));
+    }
+    let device_code =
+        start.body.get("deviceCode").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let verification_url =
+        start.body.get("verificationUrl").and_then(serde_json::Value::as_str).unwrap_or_default();
+    // `start.interval * 1000`. A missing `interval` is `NaN * 1000` in the TypeScript, which
+    // `setTimeout` treats as zero; `f64::NAN as u64` is also zero, so the busy-poll both produce
+    // for a malformed start response is the same busy-poll.
+    let interval_ms = (start
+        .body
+        .get("interval")
+        .and_then(serde_json::Value::as_f64)
+        .unwrap_or(f64::NAN)
+        * 1000.0) as u64;
+    (options.open_browser)(verification_url);
+
+    for _ in 0..options.poll_limit {
+        let poll = post_json(
+            options.http.as_ref(),
+            &format!("{relay_url}/auth/device/poll"),
+            None,
+            &serde_json::json!({ "deviceCode": device_code }),
+        )
+        .await?;
+        if !poll.ok() {
+            return Err(format!(
+                "device login poll failed ({}): {}",
+                poll.status,
+                poll.error_detail()
+            ));
+        }
+        let status =
+            poll.body.get("status").and_then(serde_json::Value::as_str).unwrap_or_default();
+        if status != "authorization_pending" {
+            if status != "ok" {
+                // Whatever the relay said, not a closed enum's rendering of it.
+                return Err(format!("device login {status}"));
+            }
+            let Some(user_id) = poll.body.get("userId").and_then(serde_json::Value::as_str) else {
+                return Err("device login succeeded without userId".to_string());
+            };
+            let config = UserConfig {
+                relay_url,
+                user_id: user_id.to_string(),
+                public_key: key_pair.public_key,
+                secret_key: key_pair.secret_key,
+                // `opts.displayName ?? poll.userId` — the id itself, when nobody named one.
+                display_name: options
+                    .display_name
+                    .clone()
+                    .unwrap_or_else(|| user_id.to_string()),
+            };
+            let config_path = cadred::paths::write_user_config(&options.config_dir, &config)
+                .map_err(|err| err.to_string())?;
+            return Ok(DeviceLogin { user_id: user_id.to_string(), config_path });
+        }
+        (options.delay_ms)(interval_ms).await;
+    }
+    Err("device login timed out".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use async_trait::async_trait;
+    use cadre_archive::HttpResponse;
+    use std::sync::Mutex;
+
+    /// One canned answer: the URL suffix it matches, the status, and the body.
+    type Route = (&'static str, u16, serde_json::Value);
+    /// A route that answers differently on each call — the poll does.
+    type Sequence = (&'static str, Vec<(u16, serde_json::Value)>);
+    /// One recorded request: URL, decoded body, and the `authorization` header if there was one.
+    type Call = (String, serde_json::Value, Option<String>);
+
+    /// `pair.test.ts`'s `vi.fn` fetch: a canned answer per URL, and a log of what was asked.
+    struct StubRelay {
+        routes: Vec<Route>,
+        sequenced: Mutex<Vec<Sequence>>,
+        calls: Mutex<Vec<Call>>,
+    }
+
+    impl StubRelay {
+        fn new(routes: Vec<Route>) -> Self {
+            Self { routes, sequenced: Mutex::new(Vec::new()), calls: Mutex::new(Vec::new()) }
+        }
+
+        fn sequenced(routes: Vec<Route>, sequenced: Vec<Sequence>) -> Self {
+            Self { routes, sequenced: Mutex::new(sequenced), calls: Mutex::new(Vec::new()) }
+        }
+
+        fn calls(&self) -> Vec<Call> {
+            self.calls.lock().expect("calls").clone()
+        }
+    }
+
+    #[async_trait]
+    impl HttpTransport for StubRelay {
+        async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
+            let body: serde_json::Value = request
+                .body
+                .as_deref()
+                .and_then(|raw| serde_json::from_slice(raw).ok())
+                .unwrap_or(serde_json::Value::Null);
+            let auth = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.clone());
+            self.calls.lock().expect("calls").push((request.url.clone(), body, auth));
+            {
+                let mut sequenced = self.sequenced.lock().expect("sequenced");
+                if let Some((_, answers)) =
+                    sequenced.iter_mut().find(|(suffix, _)| request.url.ends_with(suffix))
+                {
+                    if !answers.is_empty() {
+                        let (status, body) = answers.remove(0);
+                        return Ok(HttpResponse {
+                            status,
+                            body: serde_json::to_vec(&body).expect("body"),
+                        });
+                    }
+                }
+            }
+            let (_, status, body) = self
+                .routes
+                .iter()
+                .find(|(suffix, _, _)| request.url.ends_with(suffix))
+                .unwrap_or_else(|| panic!("unexpected request: {}", request.url));
+            Ok(HttpResponse { status: *status, body: serde_json::to_vec(body).expect("body") })
+        }
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("cadre-cli-pair-{name}-{}-{:?}", std::process::id(), std::thread::current().id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn read_json(path: &PathBuf) -> serde_json::Value {
+        serde_json::from_str(&std::fs::read_to_string(path).expect("read")).expect("json")
+    }
+
+    /// `pair.test.ts`: "enrolls a machine with an auth key and persists a binding".
+    #[tokio::test]
+    async fn enrolls_a_machine_with_an_auth_key_and_persists_a_binding() {
+        let dir = temp_dir("enroll");
+        let existing = Binding {
+            binding_id: binding_id_for("http://other.test", "m-existing"),
+            relay_url: "http://other.test".into(),
+            machine_id: "m-existing".into(),
+            public_key: "pk-existing".into(),
+            secret_key: "sk-existing".into(),
+            workspace_id: "w-existing".into(),
+        };
+        cadred::paths::append_binding(&dir, &existing).expect("existing");
+
+        let stub = Arc::new(StubRelay::new(vec![(
+            "/enroll/machine",
+            200,
+            serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" }),
+        )]));
+        let result = run_enroll_machine(&EnrollMachineOptions {
+            relay_url: "http://relay.test".into(),
+            auth_key: "K1".into(),
+            name: "dev-box".into(),
+            config_dir: dir.clone(),
+            user_token: None,
+            http: stub.clone(),
+        })
+        .await
+        .expect("enroll");
+
+        assert_eq!(result.machine_id, "m-1");
+        assert_eq!(result.workspace_id, "w-1");
+        assert_eq!(result.membership, None);
+
+        let calls = stub.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, "http://relay.test/enroll/machine");
+        assert_eq!(calls[0].1["authKey"], "K1");
+        assert_eq!(calls[0].1["name"], "dev-box");
+        assert!(
+            calls[0].1["publicKey"].as_str().expect("publicKey").len() > 20,
+            "a real signing key, not a placeholder"
+        );
+        assert_eq!(calls[0].2, None, "no user token was given, so none is sent");
+
+        let written = read_json(&result.config_path);
+        assert_eq!(written["bindingId"], binding_id_for("http://relay.test", "m-1"));
+        assert_eq!(written["relayUrl"], "http://relay.test");
+        assert_eq!(written["machineId"], "m-1");
+        assert_eq!(written["workspaceId"], "w-1");
+        // Both bindings survive, sorted by id — the new one did not replace the old.
+        let ids: Vec<String> =
+            cadred::paths::read_bindings(&dir).into_iter().map(|b| b.binding_id).collect();
+        let mut want =
+            vec![existing.binding_id.clone(), binding_id_for("http://relay.test", "m-1")];
+        want.sort();
+        assert_eq!(ids, want);
+    }
+
+    /// #51's whole point: the user token is what makes the redeemer a member, so it has to reach
+    /// the relay as a bearer header.
+    #[tokio::test]
+    async fn a_user_token_is_sent_as_a_bearer_header_and_the_membership_comes_back() {
+        let dir = temp_dir("enroll-token");
+        let stub = Arc::new(StubRelay::new(vec![(
+            "/enroll/machine",
+            200,
+            serde_json::json!({
+                "machineId": "m-1",
+                "workspaceId": "w-1",
+                "membership": { "userId": "u-1", "role": "admin" },
+            }),
+        )]));
+        let result = run_enroll_machine(&EnrollMachineOptions {
+            // The trailing slash is load-bearing: exactly one is stripped.
+            relay_url: "http://relay.test/".into(),
+            auth_key: "K1".into(),
+            name: "dev-box".into(),
+            config_dir: dir,
+            user_token: Some("tok".into()),
+            http: stub.clone(),
+        })
+        .await
+        .expect("enroll");
+
+        assert_eq!(stub.calls()[0].2, Some("Bearer tok".to_string()));
+        assert_eq!(stub.calls()[0].0, "http://relay.test/enroll/machine");
+        assert_eq!(
+            result.membership,
+            Some(Membership { user_id: "u-1".into(), role: "admin".into() })
+        );
+    }
+
+    /// `pair.test.ts`: "surfaces enrollment failures".
+    #[tokio::test]
+    async fn an_enrollment_the_relay_refuses_names_the_status_and_the_relays_reason() {
+        let dir = temp_dir("enroll-refused");
+        let stub = Arc::new(StubRelay::new(vec![(
+            "/enroll/machine",
+            400,
+            serde_json::json!({ "error": "invalid auth key" }),
+        )]));
+        let err = run_enroll_machine(&EnrollMachineOptions {
+            relay_url: "http://relay.test".into(),
+            auth_key: "EXPIRED000".into(),
+            name: "x".into(),
+            config_dir: dir.clone(),
+            user_token: None,
+            http: stub,
+        })
+        .await
+        .expect_err("400");
+        assert_eq!(err, "enroll failed (400): invalid auth key");
+        assert!(cadred::paths::read_bindings(&dir).is_empty(), "nothing is written on a refusal");
+    }
+
+    /// `res.json().catch(() => ({}))` — a refusal whose body is not JSON still produces a sentence.
+    #[tokio::test]
+    async fn a_refusal_with_no_readable_body_says_unknown_error() {
+        let dir = temp_dir("enroll-unreadable");
+        struct Html;
+        #[async_trait]
+        impl HttpTransport for Html {
+            async fn send(&self, _: HttpRequest) -> cadre_archive::Result<HttpResponse> {
+                Ok(HttpResponse { status: 502, body: b"<html>bad gateway</html>".to_vec() })
+            }
+        }
+        let err = run_enroll_machine(&EnrollMachineOptions {
+            relay_url: "http://relay.test".into(),
+            auth_key: "K1".into(),
+            name: "x".into(),
+            config_dir: dir,
+            user_token: None,
+            http: Arc::new(Html),
+        })
+        .await
+        .expect_err("502");
+        assert_eq!(err, "enroll failed (502): unknown error");
+    }
+
+    /// `pair.test.ts`: "runs browser device login and persists user.json".
+    #[tokio::test]
+    async fn runs_browser_device_login_and_persists_user_json() {
+        let dir = temp_dir("device-login");
+        let stub = Arc::new(StubRelay::sequenced(
+            vec![(
+                "/auth/device/start",
+                200,
+                serde_json::json!({
+                    "deviceCode": "dc",
+                    "userCode": "ABCDEFGH",
+                    "verificationUrl": "http://test/device?user_code=ABCDEFGH",
+                    "interval": 1,
+                    "expiresAt": "2026-08-16T00:01:00.000Z",
+                }),
+            )],
+            vec![(
+                "/auth/device/poll",
+                vec![
+                    (200, serde_json::json!({ "status": "authorization_pending" })),
+                    (
+                        200,
+                        serde_json::json!({
+                            "status": "ok", "token": "t", "refreshToken": "r", "userId": "u1",
+                        }),
+                    ),
+                ],
+            )],
+        ));
+        let opened: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let delays: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let opened_sink = Arc::clone(&opened);
+        let delays_sink = Arc::clone(&delays);
+
+        let result = run_device_login(&DeviceLoginOptions {
+            display_name: Some("Yihao".into()),
+            open_browser: Arc::new(move |url: &str| {
+                opened_sink.lock().expect("opened").push(url.to_string());
+            }),
+            delay_ms: Arc::new(move |ms: u64| {
+                delays_sink.lock().expect("delays").push(ms);
+                Box::pin(std::future::ready(()))
+            }),
+            poll_limit: 3,
+            ..DeviceLoginOptions::new("http://relay.test", dir.clone(), stub.clone())
+        })
+        .await
+        .expect("device login");
+
+        assert_eq!(opened.lock().expect("opened").clone(), vec![
+            "http://test/device?user_code=ABCDEFGH".to_string()
+        ]);
+        assert_eq!(delays.lock().expect("delays").clone(), vec![1000], "interval seconds → ms");
+        assert_eq!(result.user_id, "u1");
+
+        let written = read_json(&result.config_path);
+        assert_eq!(written["relayUrl"], "http://relay.test");
+        assert_eq!(written["userId"], "u1");
+        assert_eq!(written["displayName"], "Yihao");
+        assert!(written["publicKey"].as_str().expect("publicKey").len() > 20);
+        assert!(written["secretKey"].as_str().expect("secretKey").len() > 20);
+        assert_eq!(written.as_object().expect("object").len(), 5, "and nothing else");
+        let read_back = cadred::paths::read_user_config(&dir).expect("user.json");
+        assert_eq!(read_back.user_id, "u1");
+        assert_eq!(read_back.display_name, "Yihao");
+
+        // The start body is what `pair.test.ts` asserts on.
+        let calls = stub.calls();
+        assert_eq!(calls[0].0, "http://relay.test/auth/device/start");
+        assert_eq!(calls[0].1["deviceKind"], "cli");
+        assert!(calls[0].1["devicePublicKey"].as_str().expect("key").len() > 20);
+        assert_eq!(calls[1].0, "http://relay.test/auth/device/poll");
+        assert_eq!(calls[1].1["deviceCode"], "dc");
+        assert_eq!(calls.len(), 3, "start, a pending poll, then the one that answers");
+    }
+
+    /// `opts.displayName ?? poll.userId` — nobody named one, so the id is the name.
+    #[tokio::test]
+    async fn an_unnamed_login_takes_the_user_id_as_its_display_name() {
+        let dir = temp_dir("device-login-unnamed");
+        let stub = Arc::new(StubRelay::new(vec![
+            (
+                "/auth/device/start",
+                200,
+                serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 5 }),
+            ),
+            ("/auth/device/poll", 200, serde_json::json!({ "status": "ok", "userId": "u1" })),
+        ]));
+        let result = run_device_login(&DeviceLoginOptions {
+            open_browser: Arc::new(|_| {}),
+            ..DeviceLoginOptions::new("http://relay.test", dir, stub)
+        })
+        .await
+        .expect("device login");
+        assert_eq!(read_json(&result.config_path)["displayName"], "u1");
+    }
+
+    /// `pair.test.ts`: "surfaces a device login the relay refuses".
+    #[tokio::test]
+    async fn a_device_login_the_relay_refuses_names_the_status_and_the_reason() {
+        let dir = temp_dir("device-login-refused");
+        let stub = Arc::new(StubRelay::new(vec![(
+            "/auth/device/start",
+            503,
+            serde_json::json!({ "error": "device flow unavailable" }),
+        )]));
+        let err = run_device_login(&DeviceLoginOptions {
+            open_browser: Arc::new(|_| {}),
+            ..DeviceLoginOptions::new("http://relay.test", dir, stub)
+        })
+        .await
+        .expect_err("503");
+        assert_eq!(err, "device login start failed (503): device flow unavailable");
+    }
+
+    /// The three terminal answers that are not `ok`, each reported with the word the relay used —
+    /// including one this build has never heard of, which a typed decode would have swallowed.
+    #[tokio::test]
+    async fn a_denied_expired_or_unrecognised_poll_is_reported_with_the_relays_own_word() {
+        for status in ["denied", "expired", "something-new"] {
+            let dir = temp_dir(&format!("device-login-{status}"));
+            let stub = Arc::new(StubRelay::new(vec![
+                (
+                    "/auth/device/start",
+                    200,
+                    serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 1 }),
+                ),
+                ("/auth/device/poll", 200, serde_json::json!({ "status": status })),
+            ]));
+            let err = run_device_login(&DeviceLoginOptions {
+                open_browser: Arc::new(|_| {}),
+                ..DeviceLoginOptions::new("http://relay.test", dir, stub)
+            })
+            .await
+            .expect_err(status);
+            assert_eq!(err, format!("device login {status}"));
+        }
+    }
+
+    /// `if (!poll.userId) throw new Error("device login succeeded without userId")`.
+    #[tokio::test]
+    async fn an_ok_poll_with_no_user_id_is_refused_rather_than_written() {
+        let dir = temp_dir("device-login-no-user");
+        let stub = Arc::new(StubRelay::new(vec![
+            (
+                "/auth/device/start",
+                200,
+                serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 1 }),
+            ),
+            ("/auth/device/poll", 200, serde_json::json!({ "status": "ok", "token": "t" })),
+        ]));
+        let err = run_device_login(&DeviceLoginOptions {
+            open_browser: Arc::new(|_| {}),
+            ..DeviceLoginOptions::new("http://relay.test", dir.clone(), stub)
+        })
+        .await
+        .expect_err("no userId");
+        assert_eq!(err, "device login succeeded without userId");
+        assert!(cadred::paths::read_user_config(&dir).is_none());
+    }
+
+    /// The poll limit is a bound, not a deadline: `pollLimit` iterations and then a refusal.
+    #[tokio::test]
+    async fn a_login_nobody_approves_times_out_after_the_poll_limit() {
+        let dir = temp_dir("device-login-timeout");
+        let stub = Arc::new(StubRelay::new(vec![
+            (
+                "/auth/device/start",
+                200,
+                serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 2 }),
+            ),
+            ("/auth/device/poll", 200, serde_json::json!({ "status": "authorization_pending" })),
+        ]));
+        let delays: Arc<Mutex<Vec<u64>>> = Arc::new(Mutex::new(Vec::new()));
+        let delays_sink = Arc::clone(&delays);
+        let err = run_device_login(&DeviceLoginOptions {
+            open_browser: Arc::new(|_| {}),
+            delay_ms: Arc::new(move |ms: u64| {
+                delays_sink.lock().expect("delays").push(ms);
+                Box::pin(std::future::ready(()))
+            }),
+            poll_limit: 4,
+            ..DeviceLoginOptions::new("http://relay.test", dir, stub)
+        })
+        .await
+        .expect_err("timeout");
+        assert_eq!(err, "device login timed out");
+        assert_eq!(delays.lock().expect("delays").clone(), vec![2000; 4]);
+    }
+
+    /// A poll the relay refuses mid-flow is its own sentence, distinct from the start's.
+    #[tokio::test]
+    async fn a_poll_the_relay_refuses_is_reported_as_a_poll_failure() {
+        let dir = temp_dir("device-login-poll-refused");
+        let stub = Arc::new(StubRelay::new(vec![
+            (
+                "/auth/device/start",
+                200,
+                serde_json::json!({ "deviceCode": "dc", "verificationUrl": "http://t", "interval": 1 }),
+            ),
+            ("/auth/device/poll", 500, serde_json::json!({ "error": "boom" })),
+        ]));
+        let err = run_device_login(&DeviceLoginOptions {
+            open_browser: Arc::new(|_| {}),
+            ..DeviceLoginOptions::new("http://relay.test", dir, stub)
+        })
+        .await
+        .expect_err("500");
+        assert_eq!(err, "device login poll failed (500): boom");
+    }
+
+    /// The binding id is a **file name** shared between the two CLIs, so it is pinned against
+    /// values Node produced rather than against this implementation's own output.
+    ///
+    /// ```sh
+    /// node -e 'const c=require("crypto");
+    ///   const f=(r,m)=>c.createHash("sha256").update(`${r}|${m}`).digest("hex").slice(0,12);
+    ///   console.log(f("http://relay.test","m-1"), f("http://other.test","m-existing"),
+    ///               f("http://relay-a.test","m-a"))'
+    /// ```
+    #[test]
+    fn the_binding_id_is_the_first_twelve_hex_characters_of_the_sha256_node_computes() {
+        assert_eq!(binding_id_for("http://relay.test", "m-1"), "ef68edc55943");
+        assert_eq!(binding_id_for("http://other.test", "m-existing"), "2c075e33dd4b");
+        assert_eq!(binding_id_for("http://relay-a.test", "m-a"), "a68e1eaa4c63");
+        // **Inherited**: the `|` join is not injective, so a relay URL containing a pipe collides
+        // with a different (relayUrl, machineId) pair. Asserted rather than fixed — the id names a
+        // file both CLIs read, and a separator only one of them escapes would hide bindings.
+        assert_eq!(binding_id_for("http://a|b", "c"), binding_id_for("http://a", "b|c"));
+    }
+
+    #[test]
+    fn exactly_one_trailing_slash_is_stripped() {
+        assert_eq!(strip_one_trailing_slash("http://relay.test"), "http://relay.test");
+        assert_eq!(strip_one_trailing_slash("http://relay.test/"), "http://relay.test");
+        assert_eq!(strip_one_trailing_slash("http://relay.test//"), "http://relay.test/");
+    }
+}

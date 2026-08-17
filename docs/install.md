@@ -28,10 +28,10 @@ Three limits worth knowing before you go looking for it:
 - **No auto-update.**
 
 That has a consequence worth knowing before you start: **the desktop app runs the same
-engine the CLI does.** They are separate packages that build separately, but the app does
-not reimplement the daemon — it spawns the engine built from `packages/cli`, and it loads
-`@cadre/protocol` from that package's built `dist`. So an unbuilt or half-built checkout
-breaks both in the same way. See
+`cadre` binary you do.** The app does not reimplement the daemon — it spawns the binary
+built from `crates/cadre-cli`, and its webview loads `@cadre/protocol` from that package's
+built `dist`. So a checkout that has not run both `cargo build` and `pnpm -r build` breaks
+in ways that look unrelated. See
 [troubleshooting](./troubleshooting.md#a-stale-build-makes-the-app-behave-like-old-code).
 
 ## 1. Prerequisites
@@ -102,16 +102,22 @@ until it merges, pass the flag. One flake to expect on Windows:
 
 ## 3. Make `cadre` easy to type
 
-The CLI is `packages/cli/dist/bin.js` and **nothing links it into your PATH** — no global
-install step exists. Either type the path every time, or define a wrapper. From inside the
+The CLI is a Rust binary and **nothing links it into your PATH** — no global install step
+exists. Build it, then either type the path every time or define a wrapper. From inside the
 checkout:
 
 ```sh
+$ cargo build --manifest-path crates/Cargo.toml -p cadre-cli
 $ CADRE_REPO=$(pwd)
-$ cadre() { node "$CADRE_REPO/packages/cli/dist/bin.js" "$@"; }
+$ cadre() { "$CADRE_REPO/crates/target/debug/cadre" "$@"; }
 $ cadre --version
-cadre 0.1.0 (protocol 0.1.0, node v26.2.0)
+cadre 0.0.0 (protocol 0.1.0, node v26.2.0)
 ```
+
+`crates/target/debug/cadre` is also the first place the desktop app looks in a checkout, so
+building it once serves both. The `0.0.0` is not a typo — see
+[CONTRIBUTING](../CONTRIBUTING.md#where-it-is-declared) for why the binary does not yet
+carry the product version.
 
 That `--version` line is what to quote in a bug report — it is the whole point of the
 command.
@@ -121,7 +127,7 @@ your shell's equivalent) with the checkout's real absolute path in place of `$CA
 then open a new shell or `source` the file.
 
 The rest of this guide writes `cadre`; substitute
-`node packages/cli/dist/bin.js` if you skipped the wrapper.
+`crates/target/debug/cadre` if you skipped the wrapper.
 
 There is **no `--help`**. Any unrecognised command prints the full usage to stderr, so
 `cadre` on its own is the help screen.
@@ -243,8 +249,9 @@ from §1.
 pnpm --filter @cadre/client tauri build
 ```
 
-That builds the web bundle, packs the engine (`packages/cli/dist-engine`) and produces both
-Windows targets under `packages/client/src-tauri/target/release/bundle/`:
+That builds the web bundle, builds and packs the `cadre` sidecar
+(`beforeBuildCommand` → `build:sidecar`) and produces both Windows targets under
+`packages/client/src-tauri/target/release/bundle/`:
 
 | artifact | size |
 | --- | --- |
@@ -252,7 +259,10 @@ Windows targets under `packages/client/src-tauri/target/release/bundle/`:
 | `msi/Gear Cadre_0.1.0_x64_en-US.msi` | 13.81 MiB |
 | installed, at `%LOCALAPPDATA%\Gear Cadre` | 33.62 MiB |
 
-Verified on this machine (Windows 11, Rust 1.96.0). `pnpm --filter @cadre/client bundle:size`
+**Those numbers are stale and are kept only as an upper bound.** They were measured on this
+machine (Windows 11, Rust 1.96.0) when the installer still carried the Node engine payload
+(`bundle.resources`, ~16 MiB installed) alongside the sidecar. That payload is gone, so a
+build from this tree is smaller by roughly that much; nobody has re-measured it here. `pnpm --filter @cadre/client bundle:size`
 re-prints the breakdown; the full one, and what it revised about CADRE's distribution
 choices, is in
 [the distribution spec §7.2](./superpowers/specs/2026-08-08-runtime-transport-distribution-decisions.md).

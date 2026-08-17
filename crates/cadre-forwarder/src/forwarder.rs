@@ -51,6 +51,7 @@ use cadre_relay_client::{
     event, Envelope, ReconnectPolicy, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
     MAX_FRAME_BYTES,
 };
+use cadre_transport::host::Subscription;
 use cadre_transport::{
     describe_protocol_mismatch, from_binary_envelope, is_protocol_compatible, to_binary_envelope,
     PROTOCOL_MISMATCH_HINT, PROTOCOL_VERSION,
@@ -402,6 +403,10 @@ struct Inner {
     lease: Mutex<Option<WriterLease>>,
     fenced: AtomicBool,
     client: Mutex<Option<RelayClient>>,
+    /// The daemon-broadcast subscription taken in [`RelayForwarder::start`] and dropped in
+    /// [`RelayForwarder::stop`]. See [`crate::host::ForwarderHost::subscribe_events`] for what its
+    /// absence cost (issue #177).
+    events: Mutex<Option<Subscription>>,
 
     // ---- 4b: the P2P data path -------------------------------------------------------------
     /// 4b: one outbound channel per relay-verified user. A `std::sync::Mutex` and not a `tokio`
@@ -468,6 +473,7 @@ impl RelayForwarder {
                 lease: Mutex::new(None),
                 fenced: AtomicBool::new(false),
                 client: Mutex::new(None),
+                events: Mutex::new(None),
                 channels: Mutex::new(HashMap::new()),
                 signal_buses: Mutex::new(HashMap::new()),
                 peer_factory: options.peer_factory,
@@ -512,6 +518,17 @@ impl RelayForwarder {
                 .map_err(|err| ForwarderError::Connect(format!("{err:?}")))?;
         *self.inner.client.lock().expect("client mutex poisoned") = Some(client);
 
+        // **Before the announcement, and this is the line issue #177 was the absence of.** From here
+        // every broadcast the daemon makes — the `status: spawned` a cross-machine `cadre spawn` is
+        // waiting for, and the `session.lifecycle` that becomes the relay's registry upsert —
+        // reaches the wire. Taken here rather than left to the composition root because
+        // `forwarder.ts` takes it here; see [`crate::host::ForwarderHost::subscribe_events`] for
+        // what leaving it to the composition root cost.
+        //
+        // Before `announce`, so a session that starts while the snapshot is being built is upserted
+        // rather than missed. The cost is a possible duplicate upsert for a session in both, which
+        // the relay's registry answers idempotently.
+        self.subscribe_to_daemon();
         // The first connection emits no `Ready` (its principal is `connect`'s return value), so the
         // announcement is made here and again on every later `Ready`. One code path would have been
         // tidier and is not available: the two differ in *when* they can run, and a first connect
@@ -530,6 +547,10 @@ impl RelayForwarder {
     /// left to deliver them on. `forwarder.ts` does exactly this (`for (const path of
     /// this.dataPaths.values()) path.close()`, then `socket.disconnect()`).
     pub async fn stop(&self) {
+        // First, so the daemon stops broadcasting into a forwarder whose client is about to be
+        // gone. `send_event` would drop those frames anyway, but a stopped uplink that is still
+        // subscribed keeps this object alive inside the manager's handler list.
+        drop(self.inner.events.lock().expect("event subscription mutex poisoned").take());
         let client = self.inner.client.lock().expect("client mutex poisoned").take();
         self.inner.reassemblers.lock().expect("reassembler mutex poisoned").clear();
         let channels: Vec<OutboundChannel> = {
@@ -1018,6 +1039,29 @@ impl RelayForwarder {
                 }
             }
         });
+    }
+
+    /// Take the daemon's broadcast subscription, replacing any this forwarder already held.
+    ///
+    /// **`Weak`, and it has to be.** The forwarder owns the host, the host owns the manager, and the
+    /// manager would own this handler — so an `Arc` here is a cycle that only `stop()` can break,
+    /// and a daemon torn down without one would leak every uplink it ever started. `caller_for`
+    /// holds a `Weak` for the same reason.
+    ///
+    /// A `start` after a `start` replaces rather than adds: two live subscriptions would seal and
+    /// send every event twice. The old one is released **before** the new one is taken, and the
+    /// order is the whole of the guarantee — subscribing first leaves a window in which both
+    /// handlers are registered, and an event landing in it is sent to every client twice. The
+    /// opposite window drops an event during a restart the caller asked for, which is the cheaper
+    /// of the two failures. (Raised by an independent review.)
+    fn subscribe_to_daemon(&self) {
+        drop(self.inner.events.lock().expect("event subscription mutex poisoned").take());
+        let inner = Arc::downgrade(&self.inner);
+        let subscription = self.inner.host.subscribe_events(Arc::new(move |event: &DaemonEvent| {
+            let Some(inner) = inner.upgrade() else { return };
+            RelayForwarder { inner }.on_daemon_event(event);
+        }));
+        *self.inner.events.lock().expect("event subscription mutex poisoned") = Some(subscription);
     }
 
     /// Everything a connect publishes, in the order it must be published in. See the module docs.

@@ -60,10 +60,16 @@
 //!
 //! - **The E2E crypto layer.** `secretboxSeal`/`secretboxOpen` around every command, `KeyGrant`
 //!   unwrapping, and the machine-key pin that closes the 0b trust boundary. That layer sits
-//!   *above* this one — the relay cannot read a frame and neither can this crate — and it needs
-//!   `GET /machines/:id/keys`, which the Go relay does not serve: `cmd/cadre-relay`'s own doc
-//!   says "§9's REST work is a later slice". A sealing layer written against a REST surface that
-//!   does not exist yet would be a guess committed as code.
+//!   *above* this one — the relay cannot read a frame and neither can this crate. It lives in
+//!   `cadre-forwarder`: `forwarder` publishes and seals, `relay_transport` unwraps and opens.
+//!
+//!   This note used to add that the layer *could* not be written yet, because it needs
+//!   `GET /machines/:id/keys` and "the Go relay does not serve it". That is **no longer true and
+//!   was too broad when written**: `internal/relay/machines.go` mounts the route, and
+//!   `cmd/cadre-relay`'s `main.go` wires a reader for it in both deployments — the archive store on
+//!   Postgres and the in-memory registry on a fixture, with a comment recording the boot failure
+//!   that taught it. `cadre-forwarder/tests/live_relay.rs` fetches grants over that route from the
+//!   running binary.
 //! - **The WebRTC data path** and its `transport.chunk` splitting/reassembly. Signaling is
 //!   carried ([`client::RelayClient::send_signal`], and `signal` events are delivered), because
 //!   signaling is a relay message; the peer connection is not, because it is not.

@@ -601,6 +601,15 @@ impl ForwarderHost for FsHost {
         vec![summary(SESSION)]
     }
 
+    /// No broadcast: every `fs.*` answer here goes back down the requesting caller's channel, and
+    /// this test drives `on_daemon_event` by hand where it wants one.
+    fn subscribe_events(
+        &self,
+        _handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        cadre_transport::host::Subscription::noop()
+    }
+
     fn handle<'a>(
         &'a self,
         command: cadre_protocol::generated::ClientCommand,
@@ -917,4 +926,252 @@ fn open_body(frame: &RelayFrame, key: &str) -> serde_json::Value {
     )
     .expect("the machine key the grant carried opens the frame");
     serde_json::from_str(&plain).expect("the plaintext is JSON")
+}
+
+// ---------------------------------------------------------------------------------------------
+// The `ps` round trip: `RelayTransportClient` on the human's side
+// ---------------------------------------------------------------------------------------------
+
+/// The client's REST surface: a minted **user** token, and a grant list read from the real relay.
+///
+/// `/auth/challenge` and `/auth/verify` are the two routes `cmd/cadre-relay` does not serve, so
+/// those are answered here — the same gap `LiveRest` above records for the machine's side.
+/// **`GET /machines/:id/keys` is not one of them**: a fixture relay serves it from its in-memory
+/// registry (`main.go`: "on a fixture relay it is the in-memory registry — so the machine plane
+/// serves ten routes in both deployments"), so this forwards it to the relay rather than answering
+/// it, and the keys this client unwraps are the rows the relay really stored.
+struct ClientRest {
+    key: SigningKey,
+    kid: String,
+    /// `http://127.0.0.1:<port>`, for the one route that is proxied rather than answered.
+    origin: String,
+}
+
+/// The smallest HTTP/1.1 GET that will do, over loopback plaintext.
+///
+/// Hand-written rather than reached for from a crate because the only real `HttpTransport` in this
+/// workspace lives in `cadred`, which depends on **this** crate — a dev-dependency on it would be a
+/// cycle. `Connection: close` so the body ends at EOF and no chunked or keep-alive framing has to be
+/// understood; the peer is a Go `net/http` server on 127.0.0.1 in the same test.
+async fn loopback_get(url: &str, bearer: &str) -> std::io::Result<HttpResponse> {
+    use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+
+    let (authority, path) = url
+        .strip_prefix("http://")
+        .and_then(|rest| rest.split_once('/'))
+        .map(|(authority, path)| (authority.to_owned(), format!("/{path}")))
+        .expect("a plaintext loopback URL with a path");
+    let mut socket = tokio::net::TcpStream::connect(&authority).await?;
+    socket
+        .write_all(
+            format!(
+                "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAuthorization: Bearer {bearer}\r\n\
+                 Connection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .await?;
+    let mut raw = Vec::new();
+    socket.read_to_end(&mut raw).await?;
+    let split = raw
+        .windows(4)
+        .position(|window| window == b"\r\n\r\n")
+        .expect("the response has a header/body boundary");
+    let head = String::from_utf8_lossy(&raw[..split]).to_string();
+    let status: u16 = head
+        .split_whitespace()
+        .nth(1)
+        .and_then(|code| code.parse().ok())
+        .expect("a status line");
+    Ok(HttpResponse { status, body: raw[split + 4..].to_vec() })
+}
+
+impl std::fmt::Debug for ClientRest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ClientRest").finish_non_exhaustive()
+    }
+}
+
+#[async_trait::async_trait]
+impl HttpTransport for ClientRest {
+    async fn send(&self, request: HttpRequest) -> cadre_archive::Result<HttpResponse> {
+        let json = |value: serde_json::Value| {
+            Ok(HttpResponse { status: 200, body: value.to_string().into_bytes() })
+        };
+        if request.url.ends_with("/auth/challenge") {
+            return json(serde_json::json!({
+                "challengeId": "c-client",
+                "nonce": cadre_crypto::b64_encode(&[9u8; 32]),
+            }));
+        }
+        if request.url.ends_with("/auth/verify") {
+            return json(serde_json::json!({
+                "token": token(&self.key, &self.kid, "user", OWNER),
+            }));
+        }
+        if request.url.ends_with("/keys") {
+            let bearer = request
+                .headers
+                .iter()
+                .find(|(name, _)| name == "authorization")
+                .map(|(_, value)| value.trim_start_matches("Bearer ").to_owned())
+                .expect("the grant fetch carries a bearer");
+            let url = format!("{}{}", self.origin, &request.url[self.origin.len()..]);
+            return loopback_get(&url, &bearer)
+                .await
+                .map_err(|err| cadre_archive::ArchiveError::Transport(err.to_string()));
+        }
+        panic!("unexpected REST request {} {}", request.method, request.url);
+    }
+}
+
+/// The shape `cadre ps` needs, end to end, against the real relay binary.
+///
+/// This is the demonstration the port owes. `MultiMachineTransport` asks its `client_factory` for a
+/// `RelayTransportClient` per machine and sends `session.list` to each; what comes back is the
+/// `session.list.result` its caller prints. Nothing in `cadre-cli` is wired to it yet -- that is
+/// PR 2c -- so this test stands in for the verb, and it exercises every layer the verb would:
+///
+/// ```text
+///   machine  --uplink.key.grant-->          relay        (stored in the relay's registry)
+///   client   --hello(user token)-->         relay        (real handshake, section 3)
+///   client   --room{machine.join}-->        relay        (real room authorization, section 4.1)
+///   client   --GET /machines/m-1/keys-->    relay        (real route; the pin checks each row)
+///   client   --frame{sealed session.list}-->relay  --frame{+senderUserId}--> machine
+///   machine  --frame{sealed result, targetUserId}--> relay --frame--> client
+/// ```
+///
+/// The client is **pinned** to the machine's real public key, so a passing run also establishes
+/// that the pin admits the genuine machine. The negative half is fenced in
+/// `tests/relay_transport.rs`, where an impostor can be manufactured.
+#[tokio::test]
+async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_relay() {
+    use cadre_forwarder::relay_transport::{
+        RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    };
+    use cadre_transport::session_transport::SessionTransport as _;
+
+    let binary =
+        relay_or_skip!("a_relay_transport_client_lists_a_machines_sessions_through_the_real_relay");
+    let relay = Relay::start(&binary, "live-ps").await;
+
+    let owner = generate_signing_key_pair();
+    let machine = generate_signing_key_pair();
+
+    // ---- the machine's side, started **first**, which is the order `cadre ps` meets: a daemon
+    // that has been up for a while, and a CLI that starts, authenticates and asks. Starting it
+    // first is also what makes the grant fetch below a real one — the grants are already rows in
+    // the relay's registry when the client asks for them, rather than arriving as a live push the
+    // client happened to be in the room for.
+    let host = TestHost::new(vec![summary(SESSION)]);
+    *host.echo.lock().expect("echo") =
+        Some(cadre_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
+            r#type: SessionListResult::TYPE.to_owned(),
+            sessions: vec![summary("s-listed-over-the-real-relay")],
+        }));
+    let fence_dir = common::TempDir::new_public("live-ps-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut forwarder_options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-ps",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    forwarder_options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-ps".to_owned()),
+    });
+    forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(forwarder_options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    // ---- the human's side: the transport under test, pinned to the machine's real key.
+    let mut options = RelayTransportClientOptions::new(
+        relay.http_url(),
+        MACHINE,
+        RelayIdentity {
+            user_id: OWNER.to_owned(),
+            public_key: owner.public_key.clone(),
+            secret_key: owner.secret_key.clone(),
+        },
+        Arc::new(ClientRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            origin: relay.http_url(),
+        }) as Arc<dyn HttpTransport>,
+    );
+    options.pinned_machine_public_key = Some(machine.public_key.clone());
+    options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
+    let client = RelayTransportClient::new(options);
+    let events: Arc<Mutex<Vec<cadre_protocol::generated::DaemonEvent>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&events);
+    let _subscription = client.on_event(Arc::new(move |event| {
+        seen.lock().expect("events mutex").push(event.clone());
+    }));
+    client.connect().await.expect("the transport connects to the real relay");
+
+    // The machine key crossed the relay — as a row this client read back from
+    // `GET /machines/m-1/keys`, boxed to its own identity — and survived the pin. Waited for rather
+    // than asserted outright because the uplink publishes its grants asynchronously after `start`,
+    // and a `session.list` sent before the key lands is dropped by design.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !client.has_machine_key() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the machine key grant never reached this client through the real relay"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // ---- what `cadre ps` sends, and what it prints.
+    client.send(&cadre_protocol::generated::ClientCommand::SessionList(
+        cadre_protocol::generated::SessionList {
+            r#type: cadre_protocol::generated::SessionList::TYPE.to_owned(),
+        },
+    ));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    let listed = loop {
+        let found = events.lock().expect("events mutex").iter().find_map(|event| match event {
+            cadre_protocol::generated::DaemonEvent::SessionListResult(result) => {
+                Some(result.clone())
+            }
+            _ => None,
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no session.list.result arrived; {} events so far",
+            events.lock().expect("events mutex").len()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        listed.sessions.iter().map(|s| s.session_id.clone()).collect::<Vec<_>>(),
+        vec!["s-listed-over-the-real-relay".to_owned()],
+        "the reply this client decrypted is the one the daemon sent"
+    );
+    // The daemon saw it as the relay-stamped owner, which is what a share role would be enforced
+    // against.
+    assert_eq!(host.connection_ids(), vec![format!("relay:{MACHINE}:{OWNER}")]);
+
+    forwarder.stop().await;
+    client.close().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
 }

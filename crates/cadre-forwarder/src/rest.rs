@@ -28,7 +28,7 @@
 
 use cadre_archive::{HttpRequest, HttpTransport};
 use cadre_protocol::generated::{
-    IceServer, IceServersResponse, MachineOwnerResponse, MachineShareInfo,
+    IceServer, IceServersResponse, KeyGrant, MachineOwnerResponse, MachineShareInfo,
 };
 use std::sync::Arc;
 
@@ -230,6 +230,53 @@ impl RelayRest {
             .filter(|share| share.machine_id == self.machine_id)
             .collect();
         Ok(Some(shares))
+    }
+
+    /// `GET /machines/:id/keys` — the grants addressed to **this** principal.
+    ///
+    /// The client half of the uplink's `POST /machines/:id/key-grants`: the relay stores one grant
+    /// per (machine, grantee, keyId) and serves a reader only its own, epoch-ascending.
+    ///
+    /// # The looseness this reproduces, and why it is not tidiness
+    ///
+    /// `relay-client.ts:572-576` reads the body as `unknown[]` and runs `KeyGrant.safeParse` **per
+    /// element**, keeping what parses. A `Vec<KeyGrant>` here would be strictly stricter: one row a
+    /// newer relay grew a member of — or one row from a machine mid-migration — would fail the whole
+    /// response and leave this client with **no keys at all**, which renders as a machine whose
+    /// sessions never decrypt rather than as an error anybody can read. So the list is
+    /// `Vec<Value>` + `filter_map`, exactly as [`Self::shares`] does for the same reason.
+    ///
+    /// A non-2xx is `Ok(Vec::new())` rather than an error, which is `relay-client.ts`'s
+    /// `if (!res.ok) return;` — a grant fetch that fails is a race the next one fixes, not a reason
+    /// to fail a connect that has already succeeded.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayRestError::Transport`] only, for the same reason: the relay answering at all, with
+    /// anything, is not a failure of this call.
+    pub async fn key_grants(&self, token: &str) -> Result<Vec<KeyGrant>, RelayRestError> {
+        const ROUTE: &str = "GET /machines/:id/keys";
+        let response = self
+            .http
+            .send(HttpRequest {
+                method: "GET",
+                url: format!("{}/machines/{}/keys", self.relay_url, self.machine_id),
+                headers: vec![("authorization".to_owned(), format!("Bearer {token}"))],
+                body: None,
+            })
+            .await
+            .map_err(|err| RelayRestError::Transport { route: ROUTE, detail: err.to_string() })?;
+        if !response.ok() {
+            return Ok(Vec::new());
+        }
+        // A body that is not an array at all is also `[]`: the TypeScript's `for (const raw of
+        // grants)` over a non-iterable throws inside `fetchGrants`, whose caller (`connect`)
+        // awaits it — so that case *does* differ, and it differs in the direction of not taking
+        // the connection down for a relay that answered nonsense.
+        let Ok(rows) = serde_json::from_slice::<Vec<serde_json::Value>>(&response.body) else {
+            return Ok(Vec::new());
+        };
+        Ok(rows.into_iter().filter_map(|row| serde_json::from_value::<KeyGrant>(row).ok()).collect())
     }
 
     /// `GET /ice-servers`, re-authenticating once on a `401`.

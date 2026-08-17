@@ -50,43 +50,6 @@ importers:
 
   packages/api: {}
 
-  packages/cli:
-    dependencies:
-      '@cadre/adapter':
-        specifier: workspace:*
-        version: link:../adapter
-      '@cadre/crypto':
-        specifier: workspace:*
-        version: link:../crypto
-      '@cadre/protocol':
-        specifier: workspace:*
-        version: link:../protocol
-      '@cadre/transport':
-        specifier: workspace:*
-        version: link:../transport
-      cadred:
-        specifier: workspace:*
-        version: link:../daemon
-      zod:
-        specifier: ^3.23.8
-        version: 3.25.76
-    devDependencies:
-      '@types/node':
-        specifier: ^22.0.0
-        version: 22.20.1
-      node-datachannel:
-        specifier: ^0.27.0
-        version: 0.27.0
-      tsup:
-        specifier: ^8.0.0
-        version: 8.5.1(jiti@2.7.0)(postcss@8.5.26)(tsx@4.23.10)(typescript@5.9.3)
-      typescript:
-        specifier: ^5.4.0
-        version: 5.9.3
-      vitest:
-        specifier: ^1.6.0
-        version: 1.6.1(@types/node@22.20.1)(jsdom@24.1.3)
-
   packages/client:
     dependencies:
       '@assistant-ui/react':

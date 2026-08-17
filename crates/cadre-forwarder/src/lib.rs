@@ -1,11 +1,18 @@
 //! `cadre-forwarder` — the daemon's relay uplink and the multi-machine client pool.
 //!
-//! Two files are ported here, and they are the two ends of the same wire:
+//! Three files are ported here, and they are the two ends of the same wire plus the pool that
+//! multiplexes one of those ends across machines:
 //!
 //! | TypeScript | here |
 //! |---|---|
 //! | `packages/daemon/src/forwarder.ts` (`RelayForwarder`) | [`forwarder`] |
+//! | `packages/transport/src/relay-client.ts` (`RelayTransportClient`) | [`relay_transport`] |
 //! | `packages/transport/src/multi-machine.ts` (`MultiMachineTransport`) | [`multi_machine`] |
+//!
+//! The middle row is the newest and it is why the other two are in one crate at all:
+//! [`multi_machine`] needs a client-side relay transport as its `client_factory`, and
+//! [`relay_transport`] is the mirror image of [`forwarder`] — the same seal, the same grants, read
+//! from the other side. See [`relay_transport`]'s header for the placement argument in full.
 //!
 //! # This crate sits *above* `cadre-relay-client`, and that is the whole design
 //!
@@ -168,6 +175,7 @@ pub mod forwarder;
 pub mod grants;
 pub mod host;
 pub mod multi_machine;
+pub mod relay_transport;
 pub mod rest;
 
 pub use channel::{
@@ -184,5 +192,8 @@ pub use multi_machine::{
     ClientFactory,
     MachineDialChange, MachineDialFailure, MultiMachineTransport, MultiMachineTransportOptions,
     DIAL_BASE_MS, DIAL_MAX_MS,
+};
+pub use relay_transport::{
+    RelayEventHandler, RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
 };
 pub use rest::{RelayRest, RelayRestError};

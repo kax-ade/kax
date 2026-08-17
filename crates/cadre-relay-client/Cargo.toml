@@ -12,9 +12,10 @@
 #
 # - `cadre-crypto`. `relay-client.ts` seals every command with `secretboxSeal` and unwraps
 #   `KeyGrant`s to get the key. That is a layer *above* this one — the relay cannot read a
-#   frame and neither can this crate — and it needs the REST surface (`/machines/:id/keys`)
-#   that the Go relay does not serve yet (`cmd/cadre-relay`: "§9's REST work is a later
-#   slice"). A sealing layer written against a REST API that does not exist would be a guess.
+#   frame and neither can this crate — and it lives in `cadre-forwarder`, which owns both
+#   directions of it: `forwarder.rs` publishes and seals, `relay_transport.rs` unwraps and
+#   opens. (This note used to say the layer could not be written because the Go relay did not
+#   serve `/machines/:id/keys`. It does; see that crate's `lib.rs`.)
 # - `socket.io` anything, and no HTTP client. §1 of the protocol document: no query parameters,
 #   no subprotocol, the credential rides in the first message. The token is obtained by the
 #   caller and handed over through [`TokenSource`].

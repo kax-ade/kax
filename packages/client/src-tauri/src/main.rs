@@ -3,12 +3,10 @@
 mod argv;
 mod browser;
 mod exec;
-mod node;
 mod paths;
 mod reveal;
 
 use std::env;
-use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use tauri::Manager;
@@ -22,11 +20,38 @@ use tauri::Manager;
 /// directory, and `open_external_url` refuses any scheme but http and https — none of them trusts
 /// its caller.
 
-/// Which Node runs the engine (§4.2). This *is* the place the version gate lives: nothing else runs
-/// before it, so a machine with no supported Node has no other way to say so. See `node.rs`.
-fn node_for_spawn() -> Result<node::ResolvedNode, String> {
-    let state_dir = paths::state_dir().ok();
-    node::resolve_node_now(state_dir.as_deref()).map_err(|err| err.to_json())
+/// What the app says when it has no `cadre` to run, in the shape `daemonStatusFromError`
+/// (`packages/client/src/daemon/status.ts`) parses out of a rejection — so it renders as the panel's
+/// ordinary failure copy rather than as an unclassified string.
+///
+/// This case used to be survivable: the app fell back to `node <engine>` and the missing binary cost
+/// nothing but a slower implementation. With the TypeScript engine gone there is no second path, so
+/// the failure has to be **loud and specific** — an app that silently does nothing is precisely the
+/// #24 shape of breakage the sidecar guards exist to prevent.
+///
+/// Two messages for the two ways it happens, the split `resolve_paths` already computes: a checkout
+/// where nobody ran `cargo build`, and an installation whose sidecar did not survive packaging.
+/// `build.rs`'s `check_external_bin` is what keeps the second out of a release build in the first
+/// place, so reaching it here means packaging itself went wrong and reinstalling is the only advice
+/// worth giving.
+fn cli_missing(is_dev: bool) -> String {
+    let (message, hint) = if is_dev {
+        (
+            "CADRE could not find the `cadre` binary this app runs. A checkout has to build it \
+             first.",
+            "Run `cargo build -p cadre-cli --manifest-path crates/Cargo.toml`. The app looks in \
+             `crates/target/debug` and then `crates/target/release`.",
+        )
+    } else {
+        (
+            "This installation of CADRE shipped no `cadre` binary, so there is nothing for the app \
+             to run.",
+            "Reinstall CADRE. The binary is packaged beside the app executable; an install missing \
+             it cannot be repaired from here.",
+        )
+    };
+    serde_json::json!({ "error": { "kind": "cli-missing", "message": message, "hint": hint } })
+        .to_string()
 }
 
 fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
@@ -35,16 +60,15 @@ fn resolve_paths(app: &tauri::AppHandle) -> Result<paths::Paths, String> {
     let exe_dir = exe.parent().unwrap_or(Path::new(".")).to_path_buf();
     let resource_dir = app.path().resource_dir().ok();
     let state_dir = paths::state_dir()?;
-    let entry = paths::resolve_engine_entry(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
-        path.exists()
-    });
+    // `is_file`, not `exists`: a *directory* named `cadre.exe` would otherwise resolve and then fail
+    // at spawn, reporting a launch error for something that was never a program.
+    let native_cli =
+        paths::resolve_native_cli(&exe_dir, is_dev, resource_dir.as_deref(), &|path| {
+            path.is_file()
+        });
 
     Ok(paths::Paths {
-        engine_dir: entry
-            .as_ref()
-            .and_then(|path| path.parent())
-            .map(|dir| dir.to_string_lossy().into_owned()),
-        engine_entry: entry.as_ref().map(|path| path.to_string_lossy().into_owned()),
+        native_cli: native_cli.map(|path| path.to_string_lossy().into_owned()),
         state_dir: state_dir.to_string_lossy().into_owned(),
         is_dev,
     })
@@ -64,26 +88,17 @@ fn cadre_exec(
     // Validate before resolving anything: an unrecognised verb should cost nothing.
     let checked = argv::validate_engine_args(&args)?;
     let resolved = resolve_paths(&app)?;
-    let entry = resolved
-        .engine_entry
-        .ok_or_else(|| "no CADRE engine found next to the app".to_string())?;
-
-    // After the engine, because that check costs nothing and a missing engine is the more specific
-    // complaint; before the spawn, because a spawn is exactly what must not happen without a gate.
-    let node = node_for_spawn()?;
-
-    let mut argv = vec![entry.clone()];
-    argv.extend(checked);
-
-    let overrides = vec![
-        (OsString::from("CADRE_ENGINE"), OsString::from(&entry)),
-        // The engine resolves Node again for the *daemon* it detaches (§4.3). Handing it the one
-        // already gated here makes the two agree by construction, instead of leaving the app and
-        // the daemon it starts free to land on different runtimes.
-        (OsString::from("CADRE_NODE"), node.path.clone().into_os_string()),
-    ];
     let timeout = exec::clamp_timeout(timeout_ms.unwrap_or(exec::DEFAULT_TIMEOUT_MS));
-    exec::run_engine(&node.path, &argv, &overrides, timeout)
+
+    // The native `cadre` binary is the only thing this app runs. It is packaged as a Tauri sidecar
+    // (`bundle.externalBin`) in every installer and resolves in any checkout that has run
+    // `cargo build`; there is no second implementation to fall back to, so its absence is a failure
+    // to report rather than a branch to take.
+    //
+    // No env overrides. `CADRE_ENGINE` named a script for Node to run and `CADRE_NODE` named the
+    // runtime to detach the daemon with; the binary re-execs *itself* for that, so both are inert.
+    let native = resolved.native_cli.as_deref().ok_or_else(|| cli_missing(resolved.is_dev))?;
+    exec::run_engine(Path::new(native), &checked, &[], timeout)
 }
 
 #[tauri::command]
@@ -114,4 +129,42 @@ fn main() {
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::cli_missing;
+
+    /// The refusal has to reach the GUI as the shape the failure panel renders, or the one case
+    /// where the app cannot do anything at all is the case it explains worst.
+    #[test]
+    fn a_missing_cli_is_reported_in_the_shape_the_panel_parses() {
+        for is_dev in [true, false] {
+            let raw = cli_missing(is_dev);
+            // `describedFailure` parses from the first `{` of the rejection text.
+            assert!(raw.starts_with('{'), "not a JSON body: {raw}");
+            let parsed: serde_json::Value = serde_json::from_str(&raw).expect("valid JSON");
+            let error = &parsed["error"];
+            assert_eq!(error["kind"], "cli-missing");
+            for field in ["message", "hint"] {
+                let text = error[field].as_str().unwrap_or_default();
+                assert!(!text.is_empty(), "`{field}` is empty for is_dev={is_dev}: {raw}");
+            }
+        }
+    }
+
+    /// The two situations need different advice, and giving a contributor "reinstall CADRE" or an
+    /// end user a cargo command is worse than saying nothing.
+    #[test]
+    fn the_advice_names_what_the_reader_can_actually_do() {
+        let dev = cli_missing(true);
+        assert!(dev.contains("cargo build"), "a checkout is not told how to build it: {dev}");
+
+        let installed = cli_missing(false);
+        assert!(installed.contains("Reinstall"), "an install is not told to reinstall: {installed}");
+        assert!(
+            !installed.contains("cargo"),
+            "an installed app must not advise a cargo command: {installed}",
+        );
+    }
 }

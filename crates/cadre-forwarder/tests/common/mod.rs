@@ -83,6 +83,32 @@ impl Recorded {
     }
 }
 
+/// The room a `room` payload names, spelled the way the relay spells it in its hub — plus a
+/// `leave:` form, because a join and a leave of the same session are the same room and a test
+/// asserting the order of the two has to tell them apart.
+fn room_label(payload: &serde_json::Value) -> String {
+    let kind = payload.get("type").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let machine = payload.get("machineId").and_then(serde_json::Value::as_str).unwrap_or_default();
+    let session = payload.get("sessionId").and_then(serde_json::Value::as_str).unwrap_or_default();
+    match kind {
+        "machine.join" => format!("machine:{machine}"),
+        "session.join" => format!("session:{session}"),
+        "session.leave" => format!("leave:{session}"),
+        other => format!("{other}:?"),
+    }
+}
+
+/// Whether this `room` request names a room the test has denied. A leave is never denied — §4.1
+/// makes it unconditional.
+fn room_is_denied(envelope: &Envelope, denied: &Arc<Mutex<Vec<String>>>) -> bool {
+    let Some(payload) = envelope.data.as_ref() else { return false };
+    let label = room_label(payload);
+    if label.starts_with("leave:") {
+        return false;
+    }
+    denied.lock().expect("denied rooms mutex").contains(&label)
+}
+
 /// A WebSocket endpoint that answers `hello` with `ready` and records everything after it.
 pub struct StubRelay {
     pub addr: SocketAddr,
@@ -95,6 +121,12 @@ pub struct StubRelay {
     hung_up: Arc<std::sync::atomic::AtomicBool>,
     /// Fires the live connection's shutdown, for a test that needs a reconnect.
     disconnect: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>>,
+    /// Room ids (`machine:<id>` / `session:<id>`) this relay answers `{"ok":false}` for.
+    ///
+    /// The stub acks every `room` request §5-style, because the *client* side of this seam cannot
+    /// get past `connect` without one — `RelayClient::join_machine` awaits the ack. Nothing the
+    /// forwarder sends is a `room`, so this is inert for every test that predates it.
+    denied_rooms: Arc<Mutex<Vec<String>>>,
 }
 
 impl std::fmt::Debug for StubRelay {
@@ -123,11 +155,13 @@ impl StubRelay {
         let hung_up = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let disconnect: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
             Arc::new(Mutex::new(None));
+        let denied_rooms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
 
         let served = Arc::clone(&recorded);
         let notify = Arc::clone(&progress);
         let closed = Arc::clone(&hung_up);
         let cut = Arc::clone(&disconnect);
+        let denials = Arc::clone(&denied_rooms);
         let principal_id = principal_id.to_owned();
         tokio::spawn(async move {
             loop {
@@ -161,6 +195,24 @@ impl StubRelay {
                         incoming = read.next() => match incoming {
                             Some(Ok(Message::Text(text))) => {
                                 let Ok(envelope) = decode_envelope(&text) else { continue };
+                                // §5: a `room` request is answered with a correlated `ack`. Nothing
+                                // else on this seam is acked, and nothing the uplink sends is a
+                                // `room`, so this arm is reached only by a client-side test.
+                                if envelope.name == event::ROOM {
+                                    let ok = !room_is_denied(&envelope, &denials);
+                                    let ack = Envelope {
+                                        name: event::ACK.to_owned(),
+                                        id: envelope.id.clone(),
+                                        data: Some(serde_json::json!({ "ok": ok })),
+                                    };
+                                    if write
+                                        .send(Message::Text(encode_envelope(&ack).into()))
+                                        .await
+                                        .is_err()
+                                    {
+                                        break;
+                                    }
+                                }
                                 served.lock().expect("recorded mutex").envelopes.push(envelope);
                                 notify.notify_waiters();
                             }
@@ -182,7 +234,24 @@ impl StubRelay {
             }
         });
 
-        Self { addr, recorded, outbound, progress, hung_up, disconnect }
+        Self { addr, recorded, outbound, progress, hung_up, disconnect, denied_rooms }
+    }
+
+    /// Answer `{"ok":false}` for this room from now on. §4.1's denials are uniform, so this is
+    /// every reason the relay has for refusing one.
+    pub fn deny_room(&self, room: &str) {
+        self.denied_rooms.lock().expect("denied rooms mutex").push(room.to_owned());
+    }
+
+    /// Every `room` request the client made, in order, as `machine:<id>` / `session:<id>` /
+    /// `leave:<id>`.
+    pub fn rooms(&self) -> Vec<String> {
+        self.recorded()
+            .envelopes
+            .iter()
+            .filter(|envelope| envelope.name == event::ROOM)
+            .filter_map(|envelope| envelope.data.as_ref().map(room_label))
+            .collect()
     }
 
     /// Drop the live connection, so the forwarder's client redials into the same listener.
@@ -266,6 +335,15 @@ pub struct StubRest {
     pub ice_gate: Arc<tokio::sync::Notify>,
     pub ice_calls: Arc<std::sync::atomic::AtomicUsize>,
     pub gate_first_ice: Arc<std::sync::atomic::AtomicBool>,
+    /// What `GET /machines/:id/keys` answers with — the **client** side's grant fetch.
+    ///
+    /// Raw `Value`s rather than `KeyGrant`s, deliberately: the row-level tolerance the client is
+    /// required to have (one unreadable grant must not cost it the others) can only be tested by
+    /// serving a row that is not a grant at all.
+    pub grants: Arc<Mutex<Vec<serde_json::Value>>>,
+    /// How many times `/machines/:id/keys` has been asked. The one-shot re-fetch is counted, not
+    /// timed.
+    pub key_fetches: Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl std::fmt::Debug for StubRest {
@@ -285,7 +363,27 @@ impl StubRest {
             ice_gate: Arc::new(tokio::sync::Notify::new()),
             ice_calls: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             gate_first_ice: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            grants: Arc::new(Mutex::new(Vec::new())),
+            key_fetches: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
         })
+    }
+
+    /// Publish one grant on `GET /machines/:id/keys`.
+    pub fn grant(&self, grant: &KeyGrant) {
+        self.grants
+            .lock()
+            .expect("grants mutex")
+            .push(serde_json::to_value(grant).expect("a grant serializes"));
+    }
+
+    /// Publish an arbitrary row on `GET /machines/:id/keys`, grant-shaped or not.
+    pub fn grant_row(&self, row: serde_json::Value) {
+        self.grants.lock().expect("grants mutex").push(row);
+    }
+
+    /// How many times the grant list has been fetched.
+    pub fn key_fetches(&self) -> usize {
+        self.key_fetches.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn share(&self, user_id: &str, public_key: &str, machine_id: &str, role: ShareRole) {
@@ -327,6 +425,16 @@ impl HttpTransport for StubRest {
                 "publicKey": self.owner.public_key,
                 "displayName": "Owner",
             }));
+        }
+        if request.url.ends_with("/keys") {
+            self.key_fetches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            assert_eq!(
+                request.headers.iter().find(|(name, _)| name == "authorization").map(|(_, v)| v.as_str()),
+                Some("Bearer jwt-token"),
+                "the grant fetch must carry the bearer"
+            );
+            let grants = self.grants.lock().expect("grants mutex").clone();
+            return json(serde_json::Value::Array(grants));
         }
         if request.url.ends_with("/shares") {
             if !self.serves_shares {
@@ -390,6 +498,14 @@ pub struct TestHost {
     /// binary frames *after* the command, so `FsManager` stores the reply context in its pending
     /// table and answers minutes later — which a `&Caller` cannot express.
     pub retained: Mutex<Vec<Caller>>,
+    /// Whoever `subscribe_events` handed a handler to — the uplink itself, once it has started.
+    ///
+    /// A real list rather than `Subscription::noop()`, so [`TestHost::broadcast`] can drive the
+    /// daemon-broadcast path a composition root drives in production. A `noop` here would make
+    /// every test in this crate pass whether or not the uplink subscribes at all, which is exactly
+    /// how issue #177 survived a green suite.
+    pub subscribers: Arc<Mutex<Vec<(u64, cadre_transport::host::EventHandler)>>>,
+    pub next_subscriber: Mutex<u64>,
 }
 
 impl std::fmt::Debug for TestHost {
@@ -413,7 +529,27 @@ impl TestHost {
             echo: Mutex::new(None),
             echo_binary: Mutex::new(None),
             retained: Mutex::new(Vec::new()),
+            subscribers: Arc::new(Mutex::new(Vec::new())),
+            next_subscriber: Mutex::new(0),
         })
+    }
+
+    /// Emit one event on the daemon's broadcast, as `SessionManager::on_event` would.
+    ///
+    /// Returns how many subscribers heard it, so a test can assert on the wiring itself and not
+    /// only on what came out of the relay.
+    pub fn broadcast(&self, event: &cadre_protocol::generated::DaemonEvent) -> usize {
+        let handlers: Vec<cadre_transport::host::EventHandler> = self
+            .subscribers
+            .lock()
+            .expect("subscribers mutex")
+            .iter()
+            .map(|(_, handler)| Arc::clone(handler))
+            .collect();
+        for handler in &handlers {
+            handler(event);
+        }
+        handlers.len()
     }
 
     /// The owned callers `handle` kept, in arrival order.
@@ -437,6 +573,24 @@ impl TestHost {
 impl ForwarderHost for TestHost {
     fn list_sessions(&self) -> Vec<SessionSummary> {
         self.sessions.lock().expect("sessions mutex").clone()
+    }
+
+    fn subscribe_events(
+        &self,
+        handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        let id = {
+            let mut next = self.next_subscriber.lock().expect("next subscriber mutex");
+            *next += 1;
+            *next
+        };
+        self.subscribers.lock().expect("subscribers mutex").push((id, handler));
+        // Unsubscribing has to really unsubscribe: `stop()` drops this, and a test that then
+        // broadcasts must find nobody listening.
+        let subscribers = Arc::clone(&self.subscribers);
+        cadre_transport::host::Subscription::new(move || {
+            subscribers.lock().expect("subscribers mutex").retain(|(held, _)| *held != id);
+        })
     }
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
