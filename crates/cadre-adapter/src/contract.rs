@@ -53,14 +53,38 @@
 //!   caught that it made the override above impossible: a blanket impl occupies the impl for
 //!   every session, and coherence then forbids an adapter from writing its own.
 //!
+//! # The lifecycle's half of the boundary
+//!
+//! Spec B2's state machine is `cadre_protocol::lifecycle` — per *session*, not per turn, and in
+//! the protocol crate because `cadre-daemon` depends on no adapter by design, so that is the only
+//! place both halves of this boundary can share one reducer.
+//!
+//! What belongs *here* is the direction the machine cannot infer. Three of the five operations
+//! move a session's lifecycle and no event reports them: an `interrupt` produces no notification
+//! from either vendor, a `stop` may kill the process before it says anything, and a `send` is the
+//! only evidence a turn was submitted at all on a `pty` binding, where the transcript is the sole
+//! witness and may never be written. [`AgentOperation::lifecycle_input`] is that mapping, and it
+//! is an exhaustive match for the same reason `spec` is: a sixth operation must not be able to
+//! reach the agent without somebody deciding whether it starts or stops the work.
+//!
+//! **This is a mapping, not a wiring.** Nothing here holds a [`cadre_protocol::lifecycle::Lifecycle`]
+//! or emits a `state_update`; a driver or the daemon owns the instance, and which of them does it
+//! for each of the five drivers is deliberately not decided here — see the note on the transcript
+//! watchdog in [`crate::pty::DEFAULT_TRANSCRIPT_SILENCE_MS`] for the one case where the sequencing
+//! is load-bearing rather than a preference.
+//!
 //! # Not here, deliberately
 //!
-//! **No lifecycle state machine and no message identity.** Both are Spec B2 and both touch
-//! these files, so they are serialised after this rather than half-built here.
+//! **No message identity.** §3b scopes it in only if the lifecycle needs it, and the lifecycle is
+//! per session and reads no message, so B2 did not mint one. §3b is explicit that identity is not
+//! a resumption cursor and that the invariants for that are undecided; building it "while we are
+//! here" would be building the half of a feature whose hard half is unspecified.
 //!
 //! **No projection.** Which events reach an external ACP peer, and what they lose on the way,
 //! is `cadre_protocol::acp` — it is a property of the *protocol vocabulary*, not of a driver,
 //! and putting it here would let one adapter's convenience decide what the boundary means.
+
+use cadre_protocol::lifecycle;
 
 use crate::types::{AdapterError, ApprovalDecider, ApprovalScope};
 
@@ -229,6 +253,32 @@ impl<'a> AgentOperation<'a> {
     pub fn required_capability(&self) -> Option<SessionCapability<'a>> {
         self.spec().capability
     }
+
+    /// What this operation means to the session's lifecycle (`cadre_protocol::lifecycle`).
+    ///
+    /// **Feed it only after the agent accepted the operation.** A refused `send` never happened,
+    /// and reporting one as a start would put the session into `running` for a turn nobody sent —
+    /// which is worse than the missing signal it was meant to supply, because nothing later
+    /// corrects it.
+    ///
+    /// The mapping is total and lossless in one direction only: every operation has a lifecycle
+    /// meaning, but the lifecycle has inputs no operation produces (all the observed events). That
+    /// asymmetry is the boundary's, not an omission — operations are what the daemon *does* and
+    /// events are what the agent *reports*, and the module header is about keeping those apart.
+    #[must_use]
+    pub fn lifecycle_input(&self) -> lifecycle::Operation<'a> {
+        match *self {
+            // The only evidence a turn was submitted that does not depend on the agent answering.
+            Self::Send { .. } => lifecycle::Operation::Send,
+            Self::RespondPermission { request_id, .. } => {
+                lifecycle::Operation::RespondPermission { request_id }
+            }
+            Self::Interrupt => lifecycle::Operation::Interrupt,
+            // A T0 rebind changes which model answers, not whether anything is being answered.
+            Self::SetModel { .. } => lifecycle::Operation::SetModel,
+            Self::Stop => lifecycle::Operation::Stop,
+        }
+    }
 }
 
 /// The refusal an unsupported operation produces, phrased so the caller learns *what* is not
@@ -321,6 +371,65 @@ mod tests {
             assert_eq!(spec.correlation, correlation, "{name}");
             assert_eq!(spec.name, name);
         }
+    }
+
+    /// Every operation's lifecycle meaning, asserted against the table rather than read off the
+    /// implementation — and then **driven through the reducer**, because a mapping that names the
+    /// right variant and produces the wrong transition is a mapping that passes a name check.
+    ///
+    /// The two halves are separate on purpose. The first pins the vocabulary; the second pins the
+    /// consequence, which is where a swapped `Interrupt`/`Stop` or a `SetModel` that starts a turn
+    /// would actually show up.
+    #[test]
+    fn every_operation_states_what_it_does_to_the_lifecycle() {
+        use cadre_protocol::generated::{SessionActivityState, StopReason};
+        use cadre_protocol::lifecycle::{Lifecycle, LifecycleInput};
+
+        let by = decider();
+        let respond = |scope| AgentOperation::RespondPermission {
+            request_id: "r-1",
+            allow: true,
+            scope,
+            by: Some(&by),
+        };
+        let cases: Vec<(AgentOperation<'_>, lifecycle::Operation<'_>)> = vec![
+            (AgentOperation::Send { text: "hi" }, lifecycle::Operation::Send),
+            (
+                respond(ApprovalScope::Once),
+                lifecycle::Operation::RespondPermission { request_id: "r-1" },
+            ),
+            (
+                respond(ApprovalScope::Session),
+                lifecycle::Operation::RespondPermission { request_id: "r-1" },
+            ),
+            (AgentOperation::Interrupt, lifecycle::Operation::Interrupt),
+            (AgentOperation::SetModel { model: "m" }, lifecycle::Operation::SetModel),
+            (AgentOperation::Stop, lifecycle::Operation::Stop),
+        ];
+        for (operation, expected) in &cases {
+            assert_eq!(operation.lifecycle_input(), *expected, "{}", operation.spec().name);
+        }
+
+        // The consequences, from a session with a turn in progress.
+        let started = |operation: &AgentOperation<'_>| {
+            let mut machine = Lifecycle::new();
+            machine.apply(LifecycleInput::Operation(lifecycle::Operation::Send));
+            assert_eq!(machine.state(), &SessionActivityState::Running);
+            machine.apply(LifecycleInput::Operation(operation.lifecycle_input()))
+        };
+        assert_eq!(started(&AgentOperation::Send { text: "again" }), None, "already running");
+        assert_eq!(started(&AgentOperation::SetModel { model: "m" }), None, "a T0 is not a turn");
+        assert_eq!(
+            started(&AgentOperation::Interrupt).and_then(|u| u.stop_reason),
+            Some(StopReason::Cancelled),
+        );
+        assert_eq!(
+            started(&AgentOperation::Stop).and_then(|u| u.stop_reason),
+            Some(StopReason::Stopped),
+        );
+        // Answering a question nobody asked moves nothing — which is what makes it safe to feed
+        // both the operation and the daemon's own `approval_resolved` for one decision.
+        assert_eq!(started(&respond(ApprovalScope::Once)), None);
     }
 
     /// Only the *correlated* operation carries an id, and only it can be stale. Asserting the

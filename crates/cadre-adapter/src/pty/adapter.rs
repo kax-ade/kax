@@ -191,6 +191,38 @@ pub const DEFAULT_SUBMIT_DELAY_MS: u64 = 150;
 /// submit**, with the normalized `user_message` reaching the tail ~400 ms after that. So 10 s is
 /// roughly 25x the observed latency — late enough that a slow disk or a stalled poll cannot trip
 /// it, early enough that a reader is told before they give up on an empty chat view.
+///
+/// # Kept, deliberately, beside Spec B2's state machine — and why
+///
+/// `cadre_protocol::lifecycle` supersedes the *reasoning* this check stands in for, and its module
+/// header carries the failure-mode-by-failure-mode analysis. The short version: what the state
+/// machine genuinely subsumes is the **arming**, which is this check's three ad-hoc flags
+/// (`saw_line`, `warned_silent`, `silence_armed`) doing by hand what a state plus an observation
+/// counter do by construction — and with them the two limits they impose, that it fires only
+/// before the first line and only once per session. What it does **not** subsume is the timer:
+/// detecting that nothing arrived is a question about elapsed time, and a state machine has no
+/// clock. Nor should it subsume the *message*: "the transcript is not being written" is a claim
+/// about a file, and `state_update` is a claim about the work, and collapsing two meanings into
+/// one word is the `SessionClass` mistake this codebase has already made once.
+///
+/// So the intended end state is this timer, re-founded on the predicate "still `running`, and
+/// `Lifecycle::observations` has not moved since the send armed it". It is **not** done here, for
+/// one blunt reason and one sharp one.
+///
+/// The blunt reason: **nothing constructs a `Lifecycle` yet.** No driver holds one, so there is no
+/// instance for this timer to consult, and creating one here would put the reducer's only
+/// production instance inside the mode D9 gates out of Preview.
+///
+/// The sharp one, stated more carefully than the first draft of this comment did — an independent
+/// review was right that the first version overweighted it. Most of the false-positive protection
+/// comes from the **observation counter**, not from `requires_action`: an approval wait is
+/// normally preceded by the transcript line for the user turn, which moves the counter and
+/// disarms the check on its own. What `requires_action` adds is the case the counter cannot
+/// cover — a block that begins with *no* intervening observation, where the only thing that
+/// distinguishes "waiting for a human" from "the transcript is dead" is that CADRE knows it asked
+/// a question. That needs the approval gate to feed the machine, which is the same driver-wiring
+/// change as above. So the two land together rather than the timer going first, and until they do
+/// `saw_line` keeps covering both cases by refusing to fire once any line has been read.
 pub const DEFAULT_TRANSCRIPT_SILENCE_MS: u64 = 10_000;
 
 /// How many messages may be waiting to be typed into one terminal before a send is refused.
