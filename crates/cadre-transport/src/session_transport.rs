@@ -108,6 +108,24 @@ pub trait SessionTransport: Send + Sync {
         None
     }
 
+    /// Whether a session's events reach this client **only after it attaches to that session**.
+    ///
+    /// `false` — the default — is the loopback daemon: it broadcasts every session event to every
+    /// connection, so a client that spawned a session is already receiving its stream and an
+    /// `session.attach` would only replay what it has rendered already.
+    ///
+    /// `true` is the relay, where a session's events are broadcast to the room `session:<id>` and
+    /// the *only* thing that joins that room is a `session.attach`. A client that spawns there is
+    /// deaf to the session it just created until it attaches — issue #181 — and, worse, the relay
+    /// silently discards the session-scoped commands it sends in the meantime.
+    ///
+    /// Asked of the transport rather than inferred from [`Self::transport_info`], because the
+    /// question is about *delivery scoping* and `TransportMode` is about which wire the bytes take.
+    /// The two agree today and there is no reason to make a correctness decision depend on that.
+    fn session_events_require_attach(&self) -> bool {
+        false
+    }
+
     /// Whether an inbound binary frame can arrive *right now*, for a transport whose shape does
     /// not settle the question. `None` means "read it off the shape".
     ///

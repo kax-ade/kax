@@ -27,6 +27,13 @@
 //! | `inbound_plaintext_that_is_not_json_is_reported` | as above | red |
 //! | `an_inbound_session_frame_without_a_session_id_is_reported` | as above | red |
 //! | `repeated_inbound_drops_are_reported_once_per_scope_and_reason` | as above | red |
+//! | `a_spawns_lifecycle_is_posted_back_to_the_client_that_asked_for_it` | both `mirror_spawn_answer` calls deleted | red |
+//! | `a_refused_spawn_reaches_the_client_that_asked_even_though_no_session_exists` | as above | red |
+//! | `two_concurrent_spawns_are_answered_to_the_client_that_asked` | as above | red |
+//! | `the_correlation_is_spent_by_the_first_answer` | as above | red |
+//! | `a_spawns_lifecycle_is_posted_back_to_the_client_that_asked_for_it` | `send_event_scoped(.., machine_scope: false)` | red |
+//! | `a_request_id_two_senders_claim_is_answered_to_neither` | the collision guard in `remember_spawn` short-circuited to `false` | red |
+//! | `a_collided_request_id_cannot_be_reclaimed_by_a_later_spawn` | a poisoned entry lets the next spawn take the slot | red |
 //!
 //! **A false green found and answered.** `a_binary_frame_reaches_the_bulk_path` survived keying the
 //! reassembler map on `""` instead of on the sender — it asserts attribution, which comes from
@@ -1279,6 +1286,280 @@ async fn repeated_inbound_drops_are_reported_once_per_scope_and_reason() {
         missing.len(),
         1,
         "five frames into the same drop must log once, not five times: {missing:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// #181: the answer to a spawn goes back to the client that asked
+// ---------------------------------------------------------------------------------------------
+
+fn spawn_command(request_id: Option<&str>) -> serde_json::Value {
+    let mut command = serde_json::json!({
+        "type": "session.spawn", "machineId": "cli", "vendor": "claude", "cwd": "C:/work",
+        "args": {},
+    });
+    if let Some(request_id) = request_id {
+        command["requestId"] = serde_json::json!(request_id);
+    }
+    command
+}
+
+fn created(session_id: &str, request_id: Option<&str>) -> DaemonEvent {
+    DaemonEvent::SessionLifecycle(cadre_protocol::generated::SessionLifecycle {
+        change: cadre_protocol::generated::SessionLifecycleChange::Created,
+        request_id: request_id.map(str::to_owned),
+        session_id: session_id.to_owned(),
+        summary: summary(session_id),
+        r#type: cadre_protocol::generated::SessionLifecycle::TYPE.to_owned(),
+    })
+}
+
+/// `State::emit_error`'s shape: a refusal for a session that was never started, correlated only by
+/// the spawn's `requestId`.
+fn refusal(request_id: Option<&str>, message: &str) -> DaemonEvent {
+    DaemonEvent::SessionEvent(cadre_protocol::generated::SessionEvent {
+        event: cadre_protocol::generated::SessionEventEvent {
+            data: Some(serde_json::json!({ "message": message })),
+            kind: cadre_protocol::generated::EventKind::Error,
+        },
+        request_id: request_id.map(str::to_owned),
+        seq: -1,
+        session_id: "s-never-started".to_owned(),
+        ts: "T".to_owned(),
+        r#type: cadre_protocol::generated::SessionEvent::TYPE.to_owned(),
+    })
+}
+
+/// **Issue #181.** The client that sends `session.spawn` is not in the new session's room and
+/// cannot join a room whose id it does not have; the lifecycle broadcast therefore never reaches
+/// it, and every session-scoped command it sends afterwards is discarded by the relay in silence.
+/// The uplink closes the loop by posting that one lifecycle back to the sender it was stamped with.
+///
+/// Three properties, and all three are load-bearing:
+///
+/// - it is **targeted** — a second copy broadcast to the room would reach everybody but the one
+///   client that cannot hear the room;
+/// - it is **machine-scoped** — the session key grant is published a moment earlier on the same
+///   uplink and the client drops any frame whose key has not landed, which would lose exactly this
+///   event; the machine key it has provably held since before it sent the spawn;
+/// - the ordinary room broadcast still happens, so nothing that *was* working stops.
+#[tokio::test]
+async fn a_spawns_lifecycle_is_posted_back_to_the_client_that_asked_for_it() {
+    let h = harness("m-spawn", vec![summary("s-new")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let before = recorded.frames().len();
+
+    deliver(&h, "m-spawn", &key, spawn_command(Some("spawn-abc")), Some("u-owner"));
+    wait_for_commands(&h.host, 1).await;
+
+    h.host.broadcast(&created("s-new", Some("spawn-abc")));
+
+    let recorded = h
+        .relay
+        .wait_for("both copies of the lifecycle", |r| r.frames().len() >= before + 2)
+        .await;
+    let frames = recorded.frames();
+    let mirrored = frames
+        .iter()
+        .find(|frame| frame.target_user_id.as_deref() == Some("u-owner"))
+        .expect("the lifecycle must be posted back to the spawner");
+    assert_eq!(
+        mirrored.scope,
+        FrameScope::Machine,
+        "under the machine key, which the spawner already holds"
+    );
+    assert_eq!(mirrored.session_id, None);
+    let event = open_frame(mirrored, &key);
+    assert_eq!(event["type"], "session.lifecycle");
+    assert_eq!(event["sessionId"], "s-new");
+    assert_eq!(event["requestId"], "spawn-abc");
+
+    // ...and the room still gets its broadcast, so every already-attached viewer is unaffected.
+    assert!(
+        frames.iter().any(|frame| frame.target_user_id.is_none()
+            && frame.session_id.as_deref() == Some("s-new")),
+        "the ordinary session broadcast must survive"
+    );
+}
+
+/// **The failure path.** A spawn the daemon refuses emits an error naming a session it never
+/// started — so `owns_session` says no and, before this change, the refusal died inside the uplink
+/// with nothing on the wire. The client then had no answer at all and could only wait out its own
+/// deadline.
+#[tokio::test]
+async fn a_refused_spawn_reaches_the_client_that_asked_even_though_no_session_exists() {
+    let h = harness("m-refuse", vec![], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let before = recorded.frames().len();
+
+    deliver(&h, "m-refuse", &key, spawn_command(Some("spawn-bad")), Some("u-owner"));
+    wait_for_commands(&h.host, 1).await;
+
+    h.host.broadcast(&refusal(Some("spawn-bad"), "no adapter for vendor claude (id fake)"));
+
+    let recorded =
+        h.relay.wait_for("the refusal", |r| r.frames().len() > before).await;
+    let frame = recorded.frames().into_iter().last().expect("a frame");
+    assert_eq!(frame.target_user_id.as_deref(), Some("u-owner"));
+    assert_eq!(frame.scope, FrameScope::Machine);
+    let event = open_frame(&frame, &key);
+    assert_eq!(event["type"], "session.event");
+    assert_eq!(event["requestId"], "spawn-bad");
+    assert_eq!(event["event"]["data"]["message"], "no adapter for vendor claude (id fake)");
+}
+
+/// **Concurrent spawns.** Two clients, two requests, two lifecycles: each answer goes to the client
+/// whose request it names, and neither learns the other's session id.
+#[tokio::test]
+async fn two_concurrent_spawns_are_answered_to_the_client_that_asked() {
+    let h = harness("m-two", vec![summary("s-a"), summary("s-b")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let before = recorded.frames().len();
+
+    deliver(&h, "m-two", &key, spawn_command(Some("spawn-a")), Some("u-owner"));
+    deliver(&h, "m-two", &key, spawn_command(Some("spawn-b")), Some("u-second"));
+    wait_for_commands(&h.host, 2).await;
+
+    // Answered out of order on purpose: the correlation must be the id, not the arrival order.
+    h.host.broadcast(&created("s-b", Some("spawn-b")));
+    h.host.broadcast(&created("s-a", Some("spawn-a")));
+
+    let recorded = h
+        .relay
+        .wait_for("both answers", |r| {
+            r.frames().iter().filter(|f| f.target_user_id.is_some()).count() >= 2
+        })
+        .await;
+    let answers: Vec<(String, String)> = recorded
+        .frames()
+        .iter()
+        .skip(before.min(recorded.frames().len()))
+        .filter_map(|frame| {
+            let target = frame.target_user_id.clone()?;
+            let event = open_frame(frame, &key);
+            Some((target, event["sessionId"].as_str()?.to_owned()))
+        })
+        .collect();
+    assert!(
+        answers.contains(&("u-second".to_owned(), "s-b".to_owned())),
+        "u-second asked for spawn-b and must be told about s-b: {answers:?}"
+    );
+    assert!(
+        answers.contains(&("u-owner".to_owned(), "s-a".to_owned())),
+        "u-owner asked for spawn-a and must be told about s-a: {answers:?}"
+    );
+    assert!(
+        !answers.contains(&("u-owner".to_owned(), "s-b".to_owned())),
+        "and must not be told about somebody else's: {answers:?}"
+    );
+}
+
+/// A `requestId` two different senders both claim is answered to **neither**. It is not reachable
+/// by accident, and the wrong resolution posts one user's new session id to another.
+#[tokio::test]
+async fn a_request_id_two_senders_claim_is_answered_to_neither() {
+    let h = harness("m-collide", vec![summary("s-x")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let before = recorded.frames().len();
+
+    deliver(&h, "m-collide", &key, spawn_command(Some("spawn-same")), Some("u-owner"));
+    deliver(&h, "m-collide", &key, spawn_command(Some("spawn-same")), Some("u-second"));
+    wait_for_commands(&h.host, 2).await;
+    wait_for_log(&h, "the collision to be reported", |line| {
+        line.contains("two clients spawned under one requestId")
+    })
+    .await;
+
+    h.host.broadcast(&created("s-x", Some("spawn-same")));
+
+    let recorded = h.relay.wait_for("the room broadcast", |r| r.frames().len() > before).await;
+    assert!(
+        recorded.frames().iter().all(|frame| frame.target_user_id.is_none()),
+        "no client may be told this session is theirs"
+    );
+}
+
+/// A collided `requestId` stays refused: a *third* spawn under it does not get to claim the slot
+/// and receive one of the first two's answers.
+///
+/// Deleting the entry rather than poisoning it would postpone the collision instead of refusing
+/// it, which is the same cross-delivery one round later. (Raised by an independent review.)
+#[tokio::test]
+async fn a_collided_request_id_cannot_be_reclaimed_by_a_later_spawn() {
+    let h = harness("m-reclaim", vec![summary("s-y")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let before = recorded.frames().len();
+
+    deliver(&h, "m-reclaim", &key, spawn_command(Some("spawn-same")), Some("u-owner"));
+    deliver(&h, "m-reclaim", &key, spawn_command(Some("spawn-same")), Some("u-second"));
+    wait_for_commands(&h.host, 2).await;
+    wait_for_log(&h, "the collision to be reported", |line| {
+        line.contains("two clients spawned under one requestId")
+    })
+    .await;
+
+    // The third: same id again, from one of the two. It must not take the slot back.
+    deliver(&h, "m-reclaim", &key, spawn_command(Some("spawn-same")), Some("u-owner"));
+    wait_for_commands(&h.host, 3).await;
+    h.host.broadcast(&created("s-y", Some("spawn-same")));
+
+    let recorded = h.relay.wait_for("the room broadcast", |r| r.frames().len() > before).await;
+    assert!(
+        recorded.frames().iter().all(|frame| frame.target_user_id.is_none()),
+        "a collided requestId must answer nobody, however many times it is re-sent"
+    );
+}
+
+/// An **unstamped** spawn is exactly today's behaviour: nothing is remembered and nothing is
+/// mirrored. A daemon is not entitled to invent a correlation its caller did not ask for.
+#[tokio::test]
+async fn a_spawn_with_no_request_id_is_not_answered_to_anyone_in_particular() {
+    let h = harness("m-plain", vec![summary("s-p")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let before = recorded.frames().len();
+
+    deliver(&h, "m-plain", &key, spawn_command(None), Some("u-owner"));
+    wait_for_commands(&h.host, 1).await;
+    h.host.broadcast(&created("s-p", None));
+
+    let recorded = h.relay.wait_for("the room broadcast", |r| r.frames().len() > before).await;
+    assert!(recorded.frames().iter().all(|frame| frame.target_user_id.is_none()));
+}
+
+/// One answer retires one request. A later lifecycle for the same session — `ended`, or a
+/// re-announce — is an ordinary broadcast and is not posted to anybody in particular.
+#[tokio::test]
+async fn the_correlation_is_spent_by_the_first_answer() {
+    let h = harness("m-once", vec![summary("s-o")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(&h, "m-once", &key, spawn_command(Some("spawn-once")), Some("u-owner"));
+    wait_for_commands(&h.host, 1).await;
+    h.host.broadcast(&created("s-o", Some("spawn-once")));
+    let recorded = h
+        .relay
+        .wait_for("the first answer", |r| {
+            r.frames().iter().any(|f| f.target_user_id.is_some())
+        })
+        .await;
+    let answered = recorded.frames().iter().filter(|f| f.target_user_id.is_some()).count();
+
+    h.host.broadcast(&created("s-o", Some("spawn-once")));
+    let recorded = h
+        .relay
+        .wait_for("the second broadcast", |r| r.frames().len() > recorded.frames().len())
+        .await;
+    assert_eq!(
+        recorded.frames().iter().filter(|f| f.target_user_id.is_some()).count(),
+        answered,
+        "a second lifecycle for the same request must not be posted back again"
     );
 }
 

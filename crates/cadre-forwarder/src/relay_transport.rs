@@ -1515,6 +1515,14 @@ impl SessionTransport for RelayTransportClient {
         TransportInfo { mode: TransportMode::Relay, relay_only: self.inner.relay_only }
     }
 
+    /// **True, and issue #181 is this line.** A session's events are broadcast to `session:<id>`
+    /// and the only thing that joins that room is the `SessionAttach` branch of [`Self::send`]. A
+    /// client that spawned the session is not in it, hears nothing, and has every session-scoped
+    /// command it sends dropped by the relay without an ack or a log.
+    fn session_events_require_attach(&self) -> bool {
+        true
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             // From here on a disconnect is the answer to this call, not news.
