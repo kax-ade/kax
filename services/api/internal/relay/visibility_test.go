@@ -110,14 +110,10 @@ func connectUser(t *testing.T, h *harness, userID string) *client {
 	t.Helper()
 	c := h.dial(t)
 	c.hello(h.token(t, tokens.KindUser, userID), "hello-"+userID)
-
-	// The probe is a `session.leave` for a session nobody joined: always acked `true`, changes
-	// nothing, and -- crucially -- is dispatched from the read loop, which reaches dispatch only
-	// *after* attach has returned. So an ack for it is proof that this connection's rooms are
-	// joined, per connection and without the test having to know which rooms to expect.
-	if !c.room(map[string]string{"type": "session.leave", "sessionId": "probe-attach"}, "probe-"+userID) {
-		t.Fatalf("the attach probe for %q was refused", userID)
-	}
+	// The attach probe, which lives on the client now that a forwarding case needs it too: an ack
+	// for a request dispatched from the read loop is proof that attach has returned. See
+	// awaitAttached in server_test.go.
+	c.awaitAttached("probe-" + userID)
 	return c
 }
 
