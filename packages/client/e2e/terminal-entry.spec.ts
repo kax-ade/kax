@@ -49,10 +49,12 @@ import { join } from "node:path";
 import {
   control,
   idleProcess,
+  interceptingProxy,
   startDaemon,
   writeClaudeTranscript,
   writeLivenessEntry,
   type DaemonControl,
+  type InterceptingProxy,
   type RunningDaemon,
 } from "../src/test-support/rust-daemon.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
@@ -90,6 +92,7 @@ const MIRRORED_LINE = "Started in a terminal, outside CADRE.";
 
 let daemon: RunningDaemon | undefined;
 let ctl: DaemonControl | undefined;
+let proxy: InterceptingProxy | undefined;
 let occupant: ReturnType<typeof idleProcess> | undefined;
 /**
  * The directories this spec makes, as opposed to the one `startDaemon` makes and removes.
@@ -162,8 +165,36 @@ async function bootAgainstRealDaemon(page: Page, options: { occupied: boolean })
   rename(MIRROR_ID, MIRRORED);
   rename(rows.find((s) => s.sessionId !== MIRROR_ID)!.sessionId as string, SPAWNED);
 
+  /**
+   * **A machine that can run Claude in a terminal, said rather than inherited.**
+   *
+   * `canEnterPty` consults what the *machine* advertises, so with no `claude` on `PATH` the daemon's
+   * probe drops the vendor from `capabilities` and its `claude/pty` pair with it — and the client
+   * correctly replaces every affordance this spec is about with "This machine can run Claude, but not
+   * in a terminal". That is right behaviour and the wrong fixture: it made these three tests pass on
+   * a developer machine with the CLI installed and fail on a CI runner without one, which is a test
+   * whose subject is the roster deciding its result from the runner's `PATH`.
+   *
+   * Which `(vendor, mode)` pairs a machine offers is a fact about that machine, so it is stated here
+   * and asserted where it belongs — `spawn-mode.spec.ts` owns the advertisement itself, including
+   * every refusal drawn from a machine that cannot. `unavailable` is dropped for the same reason:
+   * left in place it names a vendor this fixture has just claimed works.
+   */
+  proxy = await interceptingProxy(daemon.url, (message) => {
+    if (message.type !== "daemon.info.result") return message;
+    return {
+      ...message,
+      capabilities: ["claude"],
+      adapters: [
+        { vendor: "claude", mode: "sdk" },
+        { vendor: "claude", mode: "pty" },
+      ],
+      unavailable: undefined,
+    };
+  });
+
   const settings = {
-    daemonUrl: daemon.url,
+    daemonUrl: proxy.url,
     userId: "boot-user",
     name: "Boot User",
     themeId: "quiet-editorial",
@@ -181,6 +212,8 @@ async function bootAgainstRealDaemon(page: Page, options: { occupied: boolean })
 test.afterEach(async () => {
   ctl?.close();
   ctl = undefined;
+  await proxy?.close();
+  proxy = undefined;
   // Graceful: `daemon.shutdown` stops the agent this spec started. A kill would leave it behind.
   await daemon?.stop();
   daemon = undefined;

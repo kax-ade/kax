@@ -668,11 +668,16 @@ jobs:
       # `timeout-minutes` for the reason the `node` job's `Test` step carries
       # one: a job cancelled by its own limit uploads neither its log nor the
       # `playwright-report` below, so the two artifacts that name the offending
-      # spec are lost precisely when they are needed. Sits above
-      # `globalTimeout` in `playwright.config.ts`, which is the bound that
-      # should actually fire — Playwright at least writes a report first.
+      # spec are lost precisely when they are needed.
+      #
+      # Three bounds, and the order they fire in is the point: `globalTimeout`
+      # (35m, playwright.config.ts) writes a report, then this step (40m) fails
+      # with the log, then the job (45m) cancels with neither. Measured healthy
+      # duration on a runner is 18m45s — this suite is genuinely ~8x slower here
+      # than on a developer machine, `workbench.spec.ts` alone taking 8.3m — so
+      # none of the three is a performance bound.
       - name: Test
-        timeout-minutes: 25
+        timeout-minutes: 40
         env:
           CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
         run: pnpm --filter @cadre/client test:e2e
