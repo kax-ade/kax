@@ -19,7 +19,8 @@ Closes #
 $
 ```
 
-- [ ] `pnpm build`, `pnpm test`, and `pnpm typecheck` pass locally
+- [ ] The tests covering this change pass locally (see CLAUDE.md "Shipping speed" — the
+      repo-wide suite is CI's job, not yours). Name what you ran.
 - [ ] Rust changes: the matching `cargo` job passes locally. `pnpm` never invokes `cargo`, so
       the line above does not cover them. Run from the repo root, in any shell:
       `cargo test --manifest-path crates/Cargo.toml --workspace --locked --no-fail-fast`

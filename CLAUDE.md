@@ -130,6 +130,25 @@ Run this before committing anything non-trivial — a spec, a plan, or a diff:
 Reviewing your own work is not a substitute for step 2, and step 2 is not a substitute for
 steps 3-4. The value is in the disagreement, not the approval.
 
+## Shipping speed (current phase)
+
+Development speed is the priority right now, so the bar to merge is deliberately low. Both of
+these **override** the review loop above and any superpowers skill that says otherwise:
+
+- **Merge as soon as the PR is conflict-free — do not wait for CI.** Open it, confirm
+  `mergeable=MERGEABLE`, merge. The checks keep running against `main` afterwards. If GitHub
+  refuses the merge for a pending *required* check, that is branch protection rather than this
+  rule; say so instead of waiting silently.
+- **Run only the tests that cover the change before opening a PR** — the touched package's unit
+  tests, not the repo-wide suite and not the full e2e run. CI runs the rest.
+
+Two things this does *not* relax, because they are what makes a narrow local run worth anything:
+
+- New or changed behaviour still needs a test that **fails without the change**. Break the code,
+  watch it go red, put it back. A small suite you never falsified proves nothing.
+- **Watch the run you merged.** A red `main` blocks everyone, so if your merge breaks it, fix
+  forward or revert straight away rather than leaving it for whoever notices next.
+
 ## Commit conventions
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
