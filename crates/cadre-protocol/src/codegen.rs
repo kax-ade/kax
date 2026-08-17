@@ -82,7 +82,35 @@ const STRUCTURAL_KEYWORDS: &[&str] = &[
     "properties",
     "required",
     "type",
+    // Structural, not annotative, and the distinction is the point: to a validator this is an
+    // annotation on an ordinary `{"type": "string"}`, but to this generator it is what decides
+    // between `pub type X = String` and an enum with an `Unknown(String)` arm. See
+    // [`OPEN_ENUM_KEYWORD`].
+    OPEN_ENUM_KEYWORD,
 ];
+
+/// The emitter's marker for an enum whose value set a peer may extend, carrying the members
+/// *this build* knows — `packages/protocol/schema/emit.ts`.
+///
+/// # Why the artifact can say this, when it cannot say `.catch()`
+///
+/// [`OPEN_ENUMS`] exists because `.catch()` is a zod combinator with no JSON Schema equivalent
+/// and no trace in either artifact, so the list has to be transcribed per language and fenced
+/// across them. `openEnum` is the opposite: it *is* an open `{"type": "string"}` in the
+/// artifact, so the tolerance travels for free and the marker only has to carry the vocabulary.
+/// That makes this the durable fix `packages/protocol/schema/README.md` gap 7 names and defers
+/// — for the preserving mechanism, which is a different rule from the degrading one.
+///
+/// # What the two mechanisms mean, and why they must not merge
+///
+/// | | unknown value becomes | good for |
+/// |---|---|---|
+/// | [`OPEN_ENUMS`] (`.catch()`) | `None` — "the peer did not say" | a value this build cannot act on |
+/// | this (`openEnum`) | `Unknown(String)` — the value itself | a value worth rendering, logging or echoing |
+///
+/// A `$def` in both would be a field that discards a value referencing a type built to keep it,
+/// so [`check_preserving_enums`] refuses that.
+pub const OPEN_ENUM_KEYWORD: &str = "x-open-enum";
 
 /// Keywords that constrain or annotate a value without changing its shape.
 ///
@@ -209,6 +237,161 @@ fn open_enum(def: &str) -> Option<&'static OpenEnum> {
     OPEN_ENUMS.iter().find(|open| open.def == def)
 }
 
+/// The members of an [`OPEN_ENUM_KEYWORD`]-marked schema, or `None` when it carries no marker.
+///
+/// # Errors
+///
+/// A marker that is not a non-empty list of distinct strings. Every one of these would emit
+/// *something* — an enum with no variants, a variant named after a number, two variants with
+/// one name — and every one of those is worse than stopping, on the same principle as
+/// [`check_literals`].
+fn preserving_members(schema: &Value, path: &str) -> Result<Option<Vec<String>>> {
+    let Some(marker) = schema.get(OPEN_ENUM_KEYWORD) else { return Ok(None) };
+    let Some(values) = marker.as_array() else {
+        return Err(format!("{path}: `{OPEN_ENUM_KEYWORD}` is not an array ({marker})"));
+    };
+    let members: Option<Vec<String>> =
+        values.iter().map(|v| v.as_str().map(ToOwned::to_owned)).collect();
+    let Some(members) = members else {
+        return Err(format!(
+            "{path}: `{OPEN_ENUM_KEYWORD}` is not a list of strings ({marker}). The members become \
+             Rust variants, and there is no rendering for a non-string one."
+        ));
+    };
+    if members.is_empty() {
+        return Err(format!(
+            "{path}: `{OPEN_ENUM_KEYWORD}` is empty, so the generated enum would be `Unknown` and \
+             nothing else — a `String` with extra steps, and a vocabulary a reader cannot match on."
+        ));
+    }
+    if members.iter().any(String::is_empty) {
+        return Err(format!(
+            "{path}: `{OPEN_ENUM_KEYWORD}` has an empty member ({marker}). The generated decoder \
+             refuses an empty string — matching the `minLength: 1` the emitter writes — so a \
+             member spelled that way would be a variant no message could ever select."
+        ));
+    }
+    let distinct: BTreeSet<&String> = members.iter().collect();
+    if distinct.len() != members.len() {
+        return Err(format!("{path}: `{OPEN_ENUM_KEYWORD}` has a duplicate member ({marker})"));
+    }
+    Ok(Some(members))
+}
+
+/// The only keywords a marked `$def` may carry.
+///
+/// The generated decoder is "any non-empty string, mapped to a variant when it matches", and it
+/// enforces exactly `type: string` and `minLength: 1`. **Every other constraining keyword would
+/// be silently ignored**, because [`Generator::declaration`] reaches
+/// [`render_preserving_enum`] before anything that reads `pattern`, `maxLength`, `const` or a
+/// composition keyword — so the artifact would say one thing and the Rust type another, in the
+/// direction that makes Rust the permissive peer. (Raised by an independent review, which found
+/// the `minLength` case already live.)
+///
+/// Refusing is the same decision the rest of this generator makes about a construct it has not
+/// been told about: emitting *something* would compile and be quietly wrong.
+const PRESERVING_ENUM_KEYWORDS: &[&str] = &["type", "minLength", OPEN_ENUM_KEYWORD];
+
+/// Keep the preserving mechanism where it can actually be applied, and apart from the degrading
+/// one.
+///
+/// Three refusals, each one a way the marker could be present and mean nothing:
+///
+/// - a `$def` that is **both** marked and in [`OPEN_ENUMS`]. The two rules contradict: a field
+///   referencing it would degrade the value to `None` while the type it references exists to
+///   keep it. Whichever won, the other would be a lie in the doc comment.
+/// - a marker on a `$def` whose `type` is not `string`. Openness is about the *member set*; the
+///   emitted schema still has to be the thing the members are values of.
+/// - a marker anywhere other than the top level of a `$def` — inside `properties`, an `items`,
+///   a union arm. [`Generator::declaration`] is the only site that reads it, so a marker
+///   elsewhere would generate a plain `String` and silently be back to no vocabulary at all.
+///   This is the same shape of trap [`check_open_enums`]'s `stray` check catches, and it is
+///   checked here for the same reason: the failure is invisible in the output.
+fn check_preserving_enums(defs: &Map<String, Value>) -> Result<()> {
+    for (name, schema) in defs {
+        if preserving_members(schema, name)?.is_some() {
+            if open_enum(name).is_some() {
+                return Err(format!(
+                    "`{name}` is both marked `{OPEN_ENUM_KEYWORD}` and listed in OPEN_ENUMS. Those \
+                     are opposite rules — preserve the peer's value, or degrade it to `None` — and \
+                     a type cannot do both. Decide which the protocol means."
+                ));
+            }
+            if schema.get("type").and_then(Value::as_str) != Some("string") {
+                return Err(format!(
+                    "`{name}` is marked `{OPEN_ENUM_KEYWORD}` but its `type` is not `string` \
+                     ({}). The members are the values of a string; anything else is a marker on a \
+                     schema it cannot describe.",
+                    schema.get("type").unwrap_or(&Value::Null)
+                ));
+            }
+            if schema.get("enum").is_some() {
+                return Err(format!(
+                    "`{name}` is marked `{OPEN_ENUM_KEYWORD}` and also carries a closed `enum`, so \
+                     the artifact rejects exactly the values the marker says a peer may send."
+                ));
+            }
+            let object = schema.as_object().expect("checked: it has a `type` of `string`");
+            let extra: Vec<&str> = object
+                .keys()
+                .map(String::as_str)
+                .filter(|key| !PRESERVING_ENUM_KEYWORDS.contains(key))
+                .collect();
+            if !extra.is_empty() {
+                return Err(format!(
+                    "`{name}` is marked `{OPEN_ENUM_KEYWORD}` and also carries {extra:?}, which \
+                     the generated decoder does not read. See PRESERVING_ENUM_KEYWORDS: an open \
+                     enum decodes as any non-empty string, so any other constraint here would be \
+                     enforced by the artifact and not by the type."
+                ));
+            }
+            // The one constraint the decoder *does* port, checked rather than assumed: an
+            // emitter that stopped writing `minLength: 1` would make the two disagree in the
+            // other direction, with Rust the stricter peer.
+            if object.get("minLength").and_then(Value::as_u64) != Some(1) {
+                return Err(format!(
+                    "`{name}` is marked `{OPEN_ENUM_KEYWORD}` but does not carry `minLength: 1`. \
+                     The generated decoder refuses an empty member, so without it the artifact \
+                     and the type disagree about the same value."
+                ));
+            }
+        }
+        let mut stray = Vec::new();
+        find_nested_markers(schema, name, &mut stray);
+        if !stray.is_empty() {
+            return Err(format!(
+                "`{OPEN_ENUM_KEYWORD}` appears at {stray:?}, which is not the top level of a $def. \
+                 Only a $def's own schema is read for it, so a marker anywhere else generates a \
+                 plain `String` and the vocabulary is lost in silence."
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// The paths of every [`OPEN_ENUM_KEYWORD`] *strictly inside* `node`, i.e. not `node`'s own.
+fn find_nested_markers(node: &Value, path: &str, found: &mut Vec<String>) {
+    let children: Vec<(String, &Value)> = match node {
+        Value::Object(object) => object
+            .iter()
+            .filter(|(key, _)| key.as_str() != OPEN_ENUM_KEYWORD)
+            .map(|(key, child)| (format!("{path}/{key}"), child))
+            .collect(),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| (format!("{path}[{index}]"), item))
+            .collect(),
+        _ => return,
+    };
+    for (child_path, child) in children {
+        if child.get(OPEN_ENUM_KEYWORD).is_some() {
+            found.push(child_path.clone());
+        }
+        find_nested_markers(child, &child_path, found);
+    }
+}
+
 /// The `$def` a schema node references, if it is a bare `#/$defs/...` reference.
 fn ref_target(schema: &Value) -> Option<&str> {
     schema.get("$ref")?.as_str()?.strip_prefix("#/$defs/")
@@ -285,6 +468,7 @@ pub fn generate(codegen: &Value, permissive: &Value) -> Result<String> {
         check_keywords_deep(&codegen_defs[*name], name)?;
     }
     check_open_enums(codegen_defs)?;
+    check_preserving_enums(codegen_defs)?;
     for name in &codegen_names {
         generator.emit_def(name)?;
     }
@@ -507,6 +691,7 @@ impl Generator<'_> {
         let mut out = String::new();
         out.push_str(HEADER);
         out.push_str(&render_open_enum_defs());
+        out.push_str(&self.render_preserving_enum_defs());
         for decl in self.decls.values() {
             out.push_str(decl);
             out.push('\n');
@@ -526,6 +711,30 @@ impl Generator<'_> {
             out.push_str("    }\n}\n");
         }
         out
+    }
+
+    /// The `$defs` that preserve an unknown member, re-emitted as data.
+    ///
+    /// The counterpart of [`render_open_enum_defs`], and read for the same reason: "which of
+    /// these types tolerate a value I do not know, and what do they do with it" is not
+    /// answerable from the declarations alone. Unlike that one it is **derived from the
+    /// artifact** rather than transcribed, so there is no cross-language list to keep honest —
+    /// which is the whole advantage of the marker over a hand-maintained side table.
+    fn render_preserving_enum_defs(&self) -> String {
+        let mut names = Vec::new();
+        for (name, schema) in self.codegen {
+            if schema.get(OPEN_ENUM_KEYWORD).is_some() {
+                names.push(format!("{name:?}"));
+            }
+        }
+        format!(
+            "/// The `$defs` a peer may extend where the unknown value is **kept**: each generates\n\
+             /// an enum with an `Unknown(String)` arm that round-trips. Derived from the\n\
+             /// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],\n\
+             /// where an unrecognised value degrades to `None` instead.\n\
+             pub const PRESERVING_ENUM_DEFS: &[&str] = &[{}];\n\n",
+            names.join(", ")
+        )
     }
 
     fn insert(&mut self, name: &str, decl: String) -> Result<()> {
@@ -573,6 +782,12 @@ impl Generator<'_> {
         path: &str,
     ) -> Result<String> {
         check_keywords(codegen, path)?;
+        // Before the closed-enum arm, though the two cannot both apply: `check_preserving_enums`
+        // refuses a `$def` carrying both, and reading the marker first is what makes that refusal
+        // the only way to reach the ambiguity.
+        if let Some(members) = preserving_members(codegen, path)? {
+            return render_preserving_enum(ident, doc, &members);
+        }
         if let Some(values) = string_enum(codegen) {
             return render_enum(ident, doc, &values);
         }
@@ -1978,6 +2193,119 @@ fn refinement_note(schema: &Value) -> String {
         ),
         None => String::new(),
     }
+}
+
+/// An enum that preserves a value it does not know — the rendering of [`OPEN_ENUM_KEYWORD`].
+///
+/// # Why `Serialize`/`Deserialize` are hand-rolled rather than derived
+///
+/// The obvious derive is `#[serde(untagged)]` with an `Unknown(String)` last arm, and it is
+/// wrong in a way that only shows up under round-trip: untagged tries arms in order, so
+/// `Unknown` catches nothing a named variant matched, but `Serialize` on an untagged enum emits
+/// the *variant payload*, and a unit variant has none. Going through `as_str` and `String` in
+/// both directions is the only shape where what came in is what goes out, which is the whole
+/// claim of the mechanism.
+///
+/// `Unknown` is public because a caller has to be able to `match` on it. Constructing one
+/// holding a *known* member is possible and is a caller error rather than a decode outcome —
+/// [`Self::from`] never produces it — so it is documented at the variant rather than prevented,
+/// which would cost the ability to match.
+fn render_preserving_enum(ident: &str, doc: &str, members: &[String]) -> Result<String> {
+    let mut out = String::new();
+    out.push_str(doc);
+    out.push_str(
+        "///\n/// **Open: a peer may send a member this build does not know**, and it is\n\
+         /// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.\n\
+         /// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*\n\
+         /// build knows, never what the protocol permits.\n",
+    );
+    out.push_str("#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]\n");
+    let _ = writeln!(out, "pub enum {ident} {{");
+    let mut seen = BTreeSet::new();
+    let mut variants = Vec::new();
+    for member in members {
+        let variant = pascal(member);
+        if variant == "Unknown" {
+            return Err(format!(
+                "{ident}: member {member:?} pascal-cases to `Unknown`, which collides with the arm \
+                 that carries a value this build does not know"
+            ));
+        }
+        if !seen.insert(variant.clone()) {
+            return Err(format!(
+                "{ident}: open-enum members {members:?} produce the duplicate variant `{variant}`"
+            ));
+        }
+        let _ = writeln!(out, "    /// `{member}`");
+        let _ = writeln!(out, "    {variant},");
+        variants.push((variant, member));
+    }
+    out.push_str(
+        "    /// A member this build does not know, kept verbatim so it survives a re-encode.\n    \
+         ///\n    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),\n    \
+         /// so the only way to reach this arm from outside the crate is by decoding — and the\n    \
+         /// generated `From<String>` reaches it only for a member no named variant claimed.\n    \
+         /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot\n    \
+         /// hold a value that also has a variant, so two spellings of one member cannot exist.\n",
+    );
+    out.push_str("    Unknown(crate::serde_support::UnknownMember),\n}\n\n");
+
+    let _ = writeln!(out, "impl {ident} {{");
+    out.push_str("    /// The members this build knows, in artifact order.\n");
+    let known: Vec<String> = members.iter().map(|m| format!("{m:?}")).collect();
+    let _ = writeln!(out, "    pub const KNOWN: &'static [&'static str] = &[{}];\n", known.join(", "));
+    out.push_str("    /// The wire spelling, for a known member and an unknown one alike.\n");
+    out.push_str("    #[must_use]\n    pub fn as_str(&self) -> &str {\n        match self {\n");
+    for (variant, member) in &variants {
+        let _ = writeln!(out, "            Self::{variant} => {member:?},");
+    }
+    out.push_str("            Self::Unknown(member) => member.as_str(),\n        }\n    }\n\n");
+    out.push_str("    /// Whether this build recognises the member.\n");
+    out.push_str(
+        "    #[must_use]\n    pub fn is_known(&self) -> bool {\n        !matches!(self, Self::Unknown(_))\n    }\n}\n\n",
+    );
+
+    let _ = writeln!(out, "impl From<String> for {ident} {{");
+    out.push_str("    fn from(value: String) -> Self {\n        match value.as_str() {\n");
+    for (variant, member) in &variants {
+        let _ = writeln!(out, "            {member:?} => Self::{variant},");
+    }
+    out.push_str(
+        "            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),\n        \
+         }\n    }\n}\n\n",
+    );
+
+    let _ = writeln!(
+        out,
+        "impl std::fmt::Display for {ident} {{\n    \
+         fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        \
+         f.write_str(self.as_str())\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "impl serde::Serialize for {ident} {{\n    \
+         fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {{\n        \
+         serializer.serialize_str(self.as_str())\n    }}\n}}\n"
+    );
+    let _ = writeln!(
+        out,
+        "impl<'de> serde::Deserialize<'de> for {ident} {{\n    \
+         fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {{\n        \
+         use serde::de::Error as _;\n        \
+         // A `String` rather than a `&str`: an escaped JSON string has no borrowable\n        \
+         // representation in the input, and `&str` would refuse `\"read\\u002dmany\"`.\n        \
+         let value = <String as serde::Deserialize>::deserialize(deserializer)?;\n        \
+         // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod\n        \
+         // and both artifacts refuse an empty member, so a type that accepted one would make\n        \
+         // Rust the only peer that does — and it would erase the distinction between \"the\n        \
+         // peer sent nothing\" and \"the peer sent a member we do not know\", which is the\n        \
+         // whole reason the members are non-empty. (Raised by an independent review.)\n        \
+         if value.is_empty() {{\n            \
+         return Err(D::Error::invalid_length(0, &\"a non-empty open-enum member\"));\n        \
+         }}\n        \
+         Ok(Self::from(value))\n    }}\n}}\n"
+    );
+    Ok(out)
 }
 
 fn render_enum(ident: &str, doc: &str, values: &[String]) -> Result<String> {

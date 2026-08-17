@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { MachineId, RequestId } from "./primitives.js";
+import { type OpenEnum, openEnum } from "./open-enum.js";
 
 export const FsListDirCmd = z.object({
   type: z.literal("fs.listDir"),
@@ -55,7 +56,8 @@ export const FS_DENIAL_REASONS = [
   /** A bulk transfer was abandoned before its content arrived. */
   "incomplete",
 ] as const;
-export type FsDenialReason = (typeof FS_DENIAL_REASONS)[number];
+export const FsDenialReason = openEnum(FS_DENIAL_REASONS);
+export type FsDenialReason = OpenEnum<(typeof FS_DENIAL_REASONS)[number]>;
 
 /**
  * A filesystem failure, structured enough to survive the wire.
@@ -76,7 +78,7 @@ export const FsError = z.object({
   /** Human-readable. Safe to log; for a denial it is fixed text that reveals nothing. */
   message: z.string(),
   /** Set only for a CADRE refusal. See {@link FS_DENIAL_REASONS}. */
-  denied: z.string().min(1).optional(),
+  denied: FsDenialReason.optional(),
   /** The path the failure is about, echoed back so a log line stands alone. */
   path: z.string().optional(),
   /** Platform errno number, when the runtime supplied one. */

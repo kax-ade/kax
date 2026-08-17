@@ -73,18 +73,18 @@ anything. Validating real traffic against it rejects legitimate messages — see
 
 | Module | Role |
 |---|---|
-| `emit.ts` | `collectSchemas()` reads the barrel; `emit()` converts and splices `refinements.json` in |
+| `emit.ts` | `collectSchemas()` reads the barrel; `emit()` converts, splices `refinements.json` in, and marks each `openEnum` with `x-open-enum` |
 | `refinements.json` | the 4 cross-field rules, hand-written as draft 2020-12 `if`/`then`/`else` |
 | `hoist.ts` | `canonicalAliases()` + `hoistDeepRefs()` — makes the artifact order-independent |
 | `build.ts` | `buildArtifact(variant)`, `serialise()`, and the pinned `VARIANTS` list |
 | `generate.ts` | the only module that writes to disk |
 | `testing.ts` | `compileArtifact()` / `validatorFor()` — the ajv 2020 harness the fences share |
 | `fence.ts` | `findConstraintSites()` — textual scan of the zod sources for constraint sites |
-| `vectors/*.json` | 44 conformance vectors, executed by all three runners |
+| `vectors/*.json` | 54 conformance vectors, executed by all three runners |
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
 | `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
 
-**What the 283 `$defs` are, and which ones you dispatch on.** 274 are the barrel's exported
+**What the 297 `$defs` are, and which ones you dispatch on.** 288 are the barrel's exported
 zod schemas, one `$def` per export name. The other 9 are synthetic: `Shared_*` (`Shared_cols`,
 `Shared_nonce`, `Shared_fenceEpoch`, …) are shared property leaves hoisted out of whichever
 `$def` the emitter happened to see first — they are not protocol types and no message is ever
@@ -106,11 +106,11 @@ from `refinements.json`.
 
 ## The fences
 
-Thirteen test files, each guarding one class of silent loss.
+Fourteen test files, each guarding one class of silent loss.
 `pnpm --filter @cadre/protocol test` runs all of them.
 
-- **`emit.test.ts`** — census: 274 exported zod schemas found, 274 `$defs` emitted pre-hoist
-  (the committed artifact has 283 — see above), 0 conversion failures. Catches a schema that
+- **`emit.test.ts`** — census: 288 exported zod schemas found, 288 `$defs` emitted pre-hoist
+  (the committed artifact has 297 — see above), 0 conversion failures. Catches a schema that
   stopped converting, or stopped being exported.
 - **`compile.test.ts`** — the whole artifact loads under `ajv/dist/2020` with `strict: true`
   and every `$def` resolves individually. Catches an emitter-target regression and a broken
@@ -145,7 +145,7 @@ Thirteen test files, each guarding one class of silent loss.
   `absent` is the own-property claim, `degraded` the fallback's; the two agree only on the wire,
   where Rust's `None` produces the same bytes.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 283 `$defs` and reproduces 23 of the 44 verdicts from
+  never seen the zod source compiles all 297 `$defs` and reproduces 23 of the 44 verdicts from
   the artifact alone. The other 21 are transform-dependent (gap 1, 15 of them) or
   `.catch()`-dependent (gap 7, 6 of them) and are skipped, counted, and logged. The `.catch()`
   skip is keyed by *vector*, not by schema: three of the nine `path-style.json` cases — a known
@@ -162,6 +162,10 @@ Thirteen test files, each guarding one class of silent loss.
   gap is pinned rather than only its existence. Catches a documented divergence that has
   silently closed, widened or inverted — the last of which would be a second counterexample to
   the one-directional invariant.
+- **`open-enum.test.ts`** — the `x-open-enum` marker: present on every `openEnum` export in
+  *both* artifacts, carrying the same members zod knows, on nothing else, and with the
+  definition still validating as an open `{"type": "string"}` rather than a closed `enum`.
+  Catches an open enum that silently closed, and a marker that drifted from its member list.
 - **`portability.test.ts`** — the unportable-construct guard, plus the cross-language half of
   gap 7: the exported schemas that are `z.ZodCatch` (enumerated from the barrel at run time)
   and the `$defs` the generator emitted into `generated.rs`'s `OPEN_ENUM_DEFS` must be the same
@@ -298,6 +302,23 @@ a second implementation that passes the artifact and is still wrong.
    the openness list, which is the argument for marking open-vs-closed in the artifact rather
    than transcribing it per language.
 
+   **That argument has since been acted on, for the *other* forward-compatibility mechanism.**
+   `openEnum` (`../src/open-enum.ts`) is "preserve any unknown string" rather than "degrade an
+   unreadable one", and it writes itself into both artifacts as **`x-open-enum`**, carrying the
+   member list — so `crates/cadre-protocol/src/codegen.rs` derives an enum plus an
+   `Unknown(String)` arm from the artifact instead of transcribing a side table, and there is
+   nothing for a cross-language fence to compare because there is only one list. Seven `$defs`
+   carry the marker today (`ToolKind`, `ToolCallStatus`, `PlanEntryStatus`, `PlanEntryPriority`,
+   `InjectedSpanKind`, `ModeRefusalReason`, `FsDenialReason`). `.catch()` is **not** retrofitted
+   onto it: the two mechanisms differ in what survives, and `PathStyleField` genuinely wants the
+   degrade. So gap 7 stands as written for `.catch()`, and does not apply to `x-open-enum`.
+
+   The marker is an annotation, not a constraint — an open enum emits as
+   `{"type": "string", "minLength": 1}` and validates that way in every runner, which is why a
+   validator that has never heard of `x-open-enum` still reproduces zod's verdict. That is the
+   one respect in which it is strictly better than the `.catch()` situation: there is no
+   artifact-vs-zod divergence to skip. `vectors/open-enum.json` runs the claim in all three.
+
 Plus everything named at the top of this document: framing, the version handshake, and the
 helper predicates. None of it is here, and the corpus does not cover it.
 
@@ -318,10 +339,10 @@ one place where it is, it is enumerated, and it is fenced in the two languages t
 generated types.
 
 Be precise about how strongly the rest is established, because it is weaker than "proven". What
-is actually measured is: the strip fence covers unknown-key semantics across all 274 schemas;
+is actually measured is: the strip fence covers unknown-key semantics across all 288 schemas;
 the differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus covers 8
-schemas; and `compile.test.ts` plus the Go and Rust runners cover loadability of all 283
-`$defs`. Nothing compares all 274 zod parsers against all 283 definitions over arbitrary input,
+schemas; and `compile.test.ts` plus the Go and Rust runners cover loadability of all 297
+`$defs`. Nothing compares all 288 zod parsers against all 297 definitions over arbitrary input,
 so the invariant is a well-fenced expectation rather than an exhaustive result — and gap 7 is
 the reminder that "no counterexample found" was, in fact, a counterexample nobody had run.
 

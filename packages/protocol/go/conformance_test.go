@@ -375,6 +375,13 @@ func TestConformanceVectors(t *testing.T) {
 // belong on this side of the boundary even though the file they live in exists to document a
 // divergence. Skipping a whole file because part of it diverges is how a split starts
 // overstating what a runner cannot do.
+//
+// open-enum.json contributes ten, and **all ten of them run** — which is the claim that file
+// exists to make. `.catch()` is a zod construct with no schema equivalent, so path-style.json
+// mostly lands on the other list; `openEnum` is a plain open `{"type": "string"}` plus the
+// annotation-only `x-open-enum` marker, so a validator that has never heard of the marker
+// reaches zod's verdict unaided. A vector from that file appearing under wantSkipped would mean
+// the marker had become a constraint somewhere, which is the one regression it must not have.
 var wantRan = []string{
 	"BinaryFrameHeader/pty frame may carry sessionId",
 	"BinaryFrameHeader/shell frame may not carry sessionId",
@@ -399,6 +406,16 @@ var wantRan = []string{
 	"WorkspaceArchiveSettingsRequest/org-key with a key",
 	"WorkspaceArchiveSettingsRequest/org-key with an absent key",
 	"UplinkHello/a known style crosses the uplink unchanged",
+	"FsError/a denial reason from a newer daemon is preserved, not dropped and not refused",
+	"FsError/a denial reason this build knows survives unchanged",
+	"FsError/an underscore-namespaced extension value is nothing special to the parser",
+	"FsError/and so is the empty string, which would make 'unset' and 'unknown' the same value",
+	"FsError/openness is about the member set, not the type: a number is still wrong",
+	"PlanEntry/an ACP taxonomy accepts a status ACP has not standardised yet",
+	"SessionErrorData/a mode refusal reason this build knows survives unchanged",
+	"SessionErrorData/a refusal reason invented after this build shipped is preserved verbatim",
+	"SessionErrorData/an absent reason stays absent: 'did not classify' is not a reason of its own",
+	"ToolCallData/an unknown tool kind does not cost the caller the rest of the tool call",
 }
 
 // wantSkipped is every vector whose verdict depends on a zod construct no JSON Schema keyword

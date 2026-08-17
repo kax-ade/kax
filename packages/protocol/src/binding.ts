@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { ConversationId, Vendor } from "./primitives.js";
+import { type OpenEnum, openEnum } from "./open-enum.js";
 
 
 /**
@@ -132,9 +133,12 @@ export const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] =
 /**
  * Why a mode could not be executed, for a caller that has to **branch** rather than read English.
  *
- * A `z.string()`-shaped contract rather than an enum on the wire, for the reason `FS_DENIAL_REASONS`
- * (`fs.ts`) spells out: a reason added later must not make an older peer's parse fail, so a reader
- * treats an unrecognised value as "refused, reason unspecified". This list is for authors.
+ * An {@link openEnum} rather than a `z.enum` on the wire: a reason added later must not make an
+ * older peer's parse fail, so a reader treats an unrecognised value as "refused, reason
+ * unspecified" and keeps the value itself for display. This list is what *this build* knows.
+ *
+ * It used to be this array beside a bare `z.string()`, with the tolerance stated only in prose —
+ * one of the three ad-hoc spellings {@link openEnum} replaced.
  */
 export const MODE_REFUSAL_REASONS = [
   /**
@@ -150,7 +154,8 @@ export const MODE_REFUSAL_REASONS = [
    */
   "not-registered-here",
 ] as const;
-export type ModeRefusalReason = (typeof MODE_REFUSAL_REASONS)[number];
+export const ModeRefusalReason = openEnum(MODE_REFUSAL_REASONS);
+export type ModeRefusalReason = OpenEnum<(typeof MODE_REFUSAL_REASONS)[number]>;
 
 /** A refusal that names its reason twice: once for a person, once for a program. */
 export interface ModeRefusal {

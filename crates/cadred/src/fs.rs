@@ -833,7 +833,7 @@ mod tests {
         host.handle(read_cmd(&outside.join("secret.txt"), "r2"), &denied_caller).await;
         let refusal = denied_wire.read_result();
         assert_eq!(
-            refusal.error_detail.as_ref().and_then(|e| e.denied.as_deref()),
+            refusal.error_detail.as_ref().and_then(|e| e.denied.as_ref()).map(cadre_protocol::generated::FsDenialReason::as_str),
             Some("outside-roots")
         );
         assert!(
@@ -846,8 +846,8 @@ mod tests {
         let stranger = stranger_wire.caller("u-stranger");
         host.handle(read_cmd(&dir.join("read-me.bin"), "r3"), &stranger).await;
         assert_eq!(
-            stranger_wire.read_result().error_detail.and_then(|e| e.denied),
-            Some("no-role".to_string()),
+            stranger_wire.read_result().error_detail.and_then(|e| e.denied).as_ref().map(cadre_protocol::generated::FsDenialReason::as_str),
+            Some("no-role"),
             "the relay-stamped identity is what the role check reads"
         );
     }
@@ -893,8 +893,8 @@ mod tests {
 
         host.handle(read_cmd(&dir.join("f.txt"), "r1"), &caller).await;
         assert_eq!(
-            wire.read_result().error_detail.and_then(|e| e.denied),
-            Some("no-role".to_string()),
+            wire.read_result().error_detail.and_then(|e| e.denied).as_ref().map(cadre_protocol::generated::FsDenialReason::as_str),
+            Some("no-role"),
             "an unshared relay principal must be refused a file inside a granted root"
         );
 
