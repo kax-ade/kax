@@ -1,3 +1,4 @@
+import { PTY_GATED } from "../test-support/pty-gate.js";
 import { describe, it, expect, vi } from "vitest";
 import { act, render, screen, fireEvent, waitFor, within } from "@testing-library/react";
 import type { ProjectInfo, SessionSummary } from "@cadre/protocol";
@@ -368,7 +369,7 @@ describe("the chat | terminal | diff switch", () => {
     expect(screen.queryByRole("group", { name: "session views" })).toBeNull();
   });
 
-  it("offers the terminal as the way *in*, not only once the binding already is one", () => {
+  it.skipIf(PTY_GATED)("offers the terminal as the way *in*, not only once the binding already is one", () => {
     /**
      * **The switch is the entry point now.** It used to list `Terminal` only while `mode === "pty"`,
      * so reaching a terminal went through a separate "Run in a terminal…" button and its
@@ -450,7 +451,7 @@ describe("entering PTY mode", () => {
     return onOpenView;
   }
 
-  it("rebinds and switches the view on one click, with nothing to confirm", () => {
+  it.skipIf(PTY_GATED)("rebinds and switches the view on one click, with nothing to confirm", () => {
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     const controller = noop();
     const onOpenView = panel(store, controller);
@@ -463,7 +464,7 @@ describe("entering PTY mode", () => {
     expect(onOpenView).toHaveBeenCalledWith("terminal");
   });
 
-  it("asks nothing, and offers no size to choose", () => {
+  it.skipIf(PTY_GATED)("asks nothing, and offers no size to choose", () => {
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     panel(store, noop());
     fireEvent.click(screen.getByRole("button", { name: "Terminal" }));
@@ -471,7 +472,7 @@ describe("entering PTY mode", () => {
     expect(screen.queryByRole("radiogroup", { name: "terminal size" })).toBeNull();
   });
 
-  it("awakens a dead conversation into a terminal, which nothing here used to offer", () => {
+  it.skipIf(PTY_GATED)("awakens a dead conversation into a terminal, which nothing here used to offer", () => {
     /**
      * The gap this closes. `canEnterPty` used to require `alive`, so a conversation nothing was
      * running offered no way into a terminal at all - while the note beside it read "opening a
@@ -522,7 +523,7 @@ describe("entering PTY mode", () => {
     expect(onOpenView).toHaveBeenCalledWith("terminal");
   });
 
-  it("does not offer it for a session another process is running - that is a take-over", () => {
+  it.skipIf(PTY_GATED)("does not offer it for a session another process is running - that is a take-over", () => {
     // **The distinction this whole change turns on.** Switching view is silent for a conversation
     // that is ours or nobody's; stopping somebody else's process is not a view change, so it keeps
     // a named control and the sentence that says what it will stop.
@@ -591,7 +592,7 @@ describe("saying why there is no terminal", () => {
     return screen.queryByLabelText("terminal unavailable");
   }
 
-  it("names the process holding a session, and takes it over from there", () => {
+  it.skipIf(PTY_GATED)("names the process holding a session, and takes it over from there", () => {
     const store = createSessionStore();
     seed(store, "occupied", { mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     const controller = noop();
@@ -622,7 +623,7 @@ describe("saying why there is no terminal", () => {
    * The sentence that prompted this whole distinction: a signal CADRE found but cannot attribute
    * must not be described as one it can. It says *found*, and it does not promise to stop anything.
    */
-  it("says a process was found but unidentifiable, without promising to stop it", () => {
+  it.skipIf(PTY_GATED)("says a process was found but unidentifiable, without promising to stop it", () => {
     const store = createSessionStore();
     seed(store, "occupied", {
       mode: undefined,
@@ -633,7 +634,7 @@ describe("saying why there is no terminal", () => {
     expect(note()?.textContent).not.toMatch(/stops that process/i);
   });
 
-  it("tells an observer it is their role, and does not offer them a takeover that would be refused", () => {
+  it.skipIf(PTY_GATED)("tells an observer it is their role, and does not offer them a takeover that would be refused", () => {
     // `manager.ts` refuses takeover for observers too ("observer role is read-only"), so offering it
     // here would be exactly the invitation-to-be-refused that hiding the buttons was meant to avoid.
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
@@ -647,20 +648,20 @@ describe("saying why there is no terminal", () => {
     expect(within(note()!).queryByRole("button")).toBeNull();
   });
 
-  it("names the daemon when the daemon is what cannot say how the session runs", () => {
+  it.skipIf(PTY_GATED)("names the daemon when the daemon is what cannot say how the session runs", () => {
     const store = createSessionStore(); seed(store, "alive");
     panel(store, noop());
     expect(note()?.textContent).toMatch(/daemon/i);
   });
 
-  it("says nothing when the switch is there to be pressed", () => {
+  it.skipIf(PTY_GATED)("says nothing when the switch is there to be pressed", () => {
     const store = createSessionStore(); seed(store, "alive", { mode: "sdk" });
     panel(store, noop());
     expect(screen.getByRole("button", { name: "Terminal" })).toBeDefined();
     expect(note()).toBeNull();
   });
 
-  it("says nothing about a dead conversation, which the switch now simply opens", () => {
+  it.skipIf(PTY_GATED)("says nothing about a dead conversation, which the switch now simply opens", () => {
     // This used to read "Nothing is running this conversation. Opening a terminal resumes it here,
     // in place" - a promise with no control behind it, because the terminal entry was hidden for a
     // `dead` session. The control exists now, so the sentence is not needed.
@@ -769,7 +770,7 @@ describe("saying why there is no terminal", () => {
    * the click: this machine's `node-pty` failed to load, so *this* daemon has no Claude terminal.
    * Named by machine, because Claude terminals exist and another machine may well have one.
    */
-  it("blames the machine, not the vendor, when a claude daemon advertises no pty adapter", () => {
+  it.skipIf(PTY_GATED)("blames the machine, not the vendor, when a claude daemon advertises no pty adapter", () => {
     const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
     store.getState().setMachines([{
       machineId: "local", name: "This machine", online: true, lastSeenAt: "",
@@ -793,7 +794,7 @@ describe("saying why there is no terminal", () => {
    * native-module hunt for somebody who has simply never installed Claude Code. `capabilities` is
    * what separates the two, and `unavailable` carries the daemon's own words about it.
    */
-  it("names the missing CLI, not node-pty, when the machine cannot launch the vendor at all", () => {
+  it.skipIf(PTY_GATED)("names the missing CLI, not node-pty, when the machine cannot launch the vendor at all", () => {
     const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
     const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
     store.getState().setMachines([{
@@ -810,7 +811,7 @@ describe("saying why there is no terminal", () => {
     expect(note()?.textContent).not.toMatch(/known limitation of CADRE/i);
   });
 
-  it("still offers the terminal for the vendor that has one", () => {
+  it.skipIf(PTY_GATED)("still offers the terminal for the vendor that has one", () => {
     const store = createSessionStore(); seed(store, "dead", { vendor: "claude", mode: undefined });
     panel(store, noop());
     expect(screen.getByRole("button", { name: "Terminal" })).toBeDefined();

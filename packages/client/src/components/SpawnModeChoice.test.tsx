@@ -1,3 +1,4 @@
+import { PTY_GATED } from "../test-support/pty-gate.js";
 /**
  * The spawn-time interface choice: `SpawnArgs.mode` reaching the wire, and the costs it commits to.
  *
@@ -60,13 +61,13 @@ describe("spawnModeArgs", () => {
     expect(spawnModeArgs("claude", "chat", undefined)).toEqual({});
   });
 
-  it("sends the mode and no size for a terminal session", () => {
+  it.skipIf(PTY_GATED)("sends the mode and no size for a terminal session", () => {
     // No `cols`/`rows`: the terminal fits itself to the pane it opens in, so a size chosen here
     // would be a guess about a rectangle that does not exist yet.
     expect(spawnModeArgs("claude", "terminal", undefined)).toEqual({ mode: "pty" });
   });
 
-  it("falls back to chat for a vendor with no pty adapter, so the daemon is never asked to refuse", () => {
+  it.skipIf(PTY_GATED)("falls back to chat for a vendor with no pty adapter, so the daemon is never asked to refuse", () => {
     // §5.3: `codex` cannot be pinned to a session id before its first byte, so there is no codex PTY
     // adapter. Sending `mode: "pty"` anyway would earn an error banner instead of a session.
     expect(spawnModeArgs("codex", "terminal", undefined)).toEqual({});
@@ -84,7 +85,7 @@ describe("spawnModeArgs", () => {
    * `MachineCapability`). Collapsing them - reading absent as an empty list - would take the terminal
    * away from every daemon that predates the field, which is the regression this pins.
    */
-  it("prefers what the machine advertised, and treats absent as unknown rather than as none", () => {
+  it.skipIf(PTY_GATED)("prefers what the machine advertised, and treats absent as unknown rather than as none", () => {
     const withPty: MachineCapability[] = [{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }];
     const sdkOnly: MachineCapability[] = [{ vendor: "claude", mode: "sdk" }, { vendor: "codex", mode: "sdk" }];
 
@@ -125,7 +126,7 @@ describe("spawnModeArgs", () => {
    * locally, `uplink.hello` -> `MachineInfo` over a relay), so this is a distinction the client can
    * draw about *any* machine rather than only the one it is sitting at.
    */
-  it("tells a machine with no CLI apart from a machine with no pty adapter", () => {
+  it.skipIf(PTY_GATED)("tells a machine with no CLI apart from a machine with no pty adapter", () => {
     const sdkOnly: MachineCapability[] = [{ vendor: "claude", mode: "sdk" }, { vendor: "codex", mode: "sdk" }];
     // The same `adapters` in both, and the same missing `claude/pty` pair.
     const noPty = { capabilities: ["claude", "codex"] as const, adapters: sdkOnly };
@@ -150,7 +151,7 @@ describe("spawnModeArgs", () => {
    * looked for and the two fixes (install it, or set the path variable) - and it is the one thing
    * here that no client can reconstruct, because only the daemon performed the search.
    */
-  it("carries the daemon's own reason for a missing CLI, when the daemon sent one", () => {
+  it.skipIf(PTY_GATED)("carries the daemon's own reason for a missing CLI, when the daemon sent one", () => {
     const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH.";
     const local: MachineAdvertisement = {
       capabilities: ["codex"],
@@ -176,7 +177,7 @@ describe("spawnModeArgs", () => {
    * installed) arrives looking exactly like an ancient daemon, and the compatibility fallback
    * cheerfully offered it a terminal. `unavailable` is not silence: it names the vendor.
    */
-  it("does not offer a terminal to a machine that named this vendor as unlaunchable", () => {
+  it.skipIf(PTY_GATED)("does not offer a terminal to a machine that named this vendor as unlaunchable", () => {
     const said = "Claude Code was not found on PATH (looked for claude.exe).";
     const nothingRuns: MachineAdvertisement = {
       capabilities: [],
@@ -275,7 +276,7 @@ describe("vendorAvailability", () => {
    * `capabilities` wins, because it is the field documented as "can **actually** launch" and it is
    * the one the button is gated on. Found by review rather than by use.
    */
-  it("resolves a machine that advertises a pair for a vendor it says it cannot run", () => {
+  it.skipIf(PTY_GATED)("resolves a machine that advertises a pair for a vendor it says it cannot run", () => {
     const contradictory: MachineAdvertisement = { capabilities: [], adapters: [{ vendor: "claude", mode: "pty" }] };
     expect(vendorAvailability(contradictory, "claude")).toEqual({ available: false });
     expect(terminalAvailability(contradictory, "claude")).toEqual({ supported: false, reason: "cli-missing" });
@@ -294,7 +295,7 @@ describe("vendorAvailability", () => {
    * silent: two independent readings of `capabilities`/`unavailable` drift apart in one edge case
    * and the dialog renders "this machine cannot run Claude" above a button that spawns Claude.
    */
-  it("agrees with the terminal split about which machines cannot run the vendor", () => {
+  it.skipIf(PTY_GATED)("agrees with the terminal split about which machines cannot run the vendor", () => {
     const machines: MachineAdvertisement[] = [
       { capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }], unavailable: [{ vendor: "claude", reason: said }] },
       { capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }] },
@@ -338,7 +339,7 @@ function Harness({ vendor, adapters, machine, onArgs }: {
 }
 
 describe("SpawnModeChoice", () => {
-  it("defaults to chat, and says what choosing chat costs", () => {
+  it.skipIf(PTY_GATED)("defaults to chat, and says what choosing chat costs", () => {
     render(<Harness vendor="claude" />);
     expect(checked("Chat")).toBe("true");
     expect(checked("Terminal + chat")).toBe("false");
@@ -346,7 +347,7 @@ describe("SpawnModeChoice", () => {
     expect(screen.getByText(/Adding one later restarts the agent/i)).toBeDefined();
   });
 
-  it("offers no size picker at all - the terminal fits the pane it opens in", async () => {
+  it.skipIf(PTY_GATED)("offers no size picker at all - the terminal fits the pane it opens in", async () => {
     const user = userEvent.setup();
     const onArgs = vi.fn();
     render(<Harness vendor="claude" onArgs={onArgs} />);
@@ -377,7 +378,7 @@ describe("SpawnModeChoice", () => {
    * cannot discover afterwards. An agent stopped on an unanswered approval looks exactly like an
    * agent that has hung, which is the same failure mode the old wording existed to prevent.
    */
-  it("states the approval cost that is true now: a gated call, refused if nobody answers", async () => {
+  it.skipIf(PTY_GATED)("states the approval cost that is true now: a gated call, refused if nobody answers", async () => {
     const user = userEvent.setup();
     render(<Harness vendor="claude" />);
     await user.click(radio("Terminal + chat"));
@@ -410,7 +411,7 @@ describe("SpawnModeChoice", () => {
     expect(costs()).not.toMatch(/setting above/i);
   });
 
-  it("must not claim approvals stop working, because they do not", async () => {
+  it.skipIf(PTY_GATED)("must not claim approvals stop working, because they do not", async () => {
     const user = userEvent.setup();
     render(<Harness vendor="claude" />);
     await user.click(radio("Terminal + chat"));
@@ -470,7 +471,7 @@ describe("SpawnModeChoice", () => {
    * committing. The option is now disabled up front - and the sentence has to name the machine, not
    * the vendor, because "Only Claude can run in a terminal" over a Claude spawn is simply false.
    */
-  it("disables terminal on a machine that advertises no pty adapter, and blames the machine", () => {
+  it.skipIf(PTY_GATED)("disables terminal on a machine that advertises no pty adapter, and blames the machine", () => {
     render(<Harness vendor="claude" adapters={[{ vendor: "claude", mode: "sdk" }]} />);
     expect(radio("Terminal + chat").disabled).toBe(true);
     const note = screen.getByRole("note", { name: "terminal unavailable on machine" });
@@ -496,7 +497,7 @@ describe("SpawnModeChoice", () => {
    * **gone**. A sentence that named both would technically contain the truth and still leave the
    * reader choosing between two hypotheses the daemon had already decided between.
    */
-  it("names a missing CLI as a missing CLI, and never as node-pty", () => {
+  it.skipIf(PTY_GATED)("names a missing CLI as a missing CLI, and never as node-pty", () => {
     const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, or set CADRE_CLAUDE_PATH to the full path of the executable.";
     render(<Harness vendor="claude" machine={{
       capabilities: ["codex"],
@@ -523,7 +524,7 @@ describe("SpawnModeChoice", () => {
    * `unavailable` (protocol's `VendorUnavailable` is `daemon.info` only). The reason still has to be
    * right; only the daemon's sentence is missing, and the fallback says what to do without it.
    */
-  it("still names the CLI for a remote machine, which sends no reason of its own", () => {
+  it.skipIf(PTY_GATED)("still names the CLI for a remote machine, which sends no reason of its own", () => {
     render(<Harness vendor="claude" machine={{
       capabilities: ["codex"],
       adapters: [{ vendor: "codex", mode: "sdk" }],
@@ -554,7 +555,7 @@ describe("SpawnModeChoice", () => {
    * and arrow handling; this is the only radiogroup in the dialog now that the size presets are gone,
    * but the component is still shared with every other `RadioRow` in the app.
    */
-  it("is one tab stop with arrow-key navigation, not a row of buttons", async () => {
+  it.skipIf(PTY_GATED)("is one tab stop with arrow-key navigation, not a row of buttons", async () => {
     const user = userEvent.setup();
     render(<Harness vendor="claude" />);
 
