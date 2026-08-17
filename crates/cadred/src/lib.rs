@@ -195,10 +195,12 @@ pub mod transcripts;
 
 pub use daemon::{start_daemon, DaemonHandle, DaemonOptions};
 
-/// The product version, for `daemon.info`.
+/// The product version, for `daemon.info` and `cadre --version`.
 ///
-/// Read from the crate's own `version` (`0.0.0` for every crate in this workspace) rather than from
-/// `packages/cli/src/version.ts`, and that difference is worth one line: the TypeScript reads its
-/// `package.json` at build time, and a Rust daemon that lied about being `0.12.x` because a string
-/// was copied would be worse than one that admits it is a pre-release port.
+/// Read from the crate's own `version`, which every crate here inherits from `[workspace.package]`
+/// in `crates/Cargo.toml`. That pin used to be `0.0.0` — deliberately, while `packages/cli` held
+/// the version the shipped CLI reported. Deleting that package left this the number a user sees,
+/// and `0.0.0` made every bug report name the same non-build (#179), so the workspace now carries
+/// the product version and a drift guard in `packages/client/src-tauri/src/paths.rs` holds it
+/// equal to the installer's and the About box's.
 pub const CADRE_VERSION: &str = env!("CARGO_PKG_VERSION");

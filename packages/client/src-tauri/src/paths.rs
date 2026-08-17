@@ -687,21 +687,82 @@ mod tests {
 
     // ---- the product version -------------------------------------------------------------------
 
-    /// The product version is declared in two files, and neither toolchain can read the other:
-    /// `tauri.conf.json`'s `version` is what the bundler stamps on the installer and what
-    /// `getVersion()` returns to Settings → About, and this crate's `[package] version` is what
-    /// cargo sees and what Tauri falls back to if the config ever loses its key.
+    /// The Cargo workspace under `crates/`, read as text because this crate has no TOML parser and
+    /// the two workspaces cannot see each other's manifests any other way.
     ///
-    /// This pair used to be held together by `packages/cli/src/version.test.ts`, which also
-    /// compared both against the engine's own `CADRE_VERSION`. That package is deleted; the third
-    /// declaration went with it and has no replacement yet (`cadre --version` reports `0.0.0` from
-    /// `CARGO_PKG_VERSION` — see CONTRIBUTING.md). The *two* that survive are still two, so the
-    /// check moves here rather than disappearing with the file that happened to host it.
+    /// `include_str!` and not a runtime read: the file becomes an input to *this* crate's build, so
+    /// editing the version there recompiles the test that checks it.
+    const CRATES_WORKSPACE_MANIFEST: &str = include_str!("../../../../crates/Cargo.toml");
+
+    /// `[workspace.package] version` out of a Cargo manifest.
     ///
-    /// A drift is not cosmetic: the About box and the installer would name different builds, and a
-    /// bug report quoting one of them would point at the wrong code.
+    /// Hand-parsed — one key in one section — and every step **panics** rather than returning
+    /// `None`. A guard that silently matches nothing is worse than no guard: it passes forever,
+    /// including through the rename that broke it. Takes the text rather than reading the constant
+    /// so the parser itself can be tested against a manifest built to fool it.
+    ///
+    /// It tracks the section it is inside rather than slicing at `"\n["`, which could not see a
+    /// `[workspace.package]` on the manifest's first line, and it **refuses** a manifest containing
+    /// a multiline string, whose contents can spell a section header the scan would believe. Those
+    /// are the shapes a line-oriented scan gets wrong while still returning a plausible string; the
+    /// refusal is loud, and the answer to it is a TOML parser, not a cleverer scan.
+    fn workspace_package_version(manifest: &str) -> &str {
+        assert!(
+            !manifest.contains("\"\"\"") && !manifest.contains("'''"),
+            "crates/Cargo.toml contains a multiline string, which this scan cannot tell from a \
+             section header; parse the TOML properly instead of extending it",
+        );
+        let mut inside = false;
+        let mut declared: Option<&str> = None;
+        for line in manifest.lines() {
+            let line = line.trim();
+            if line.starts_with('[') {
+                inside = line == "[workspace.package]";
+                continue;
+            }
+            if !inside {
+                continue;
+            }
+            let Some(value) = line.strip_prefix("version") else { continue };
+            let Some(value) = value.trim_start().strip_prefix('=') else { continue };
+            let value = value.trim();
+            // Quoted, or it is not the literal this test thinks it is reading — a bare
+            // `version = 1` or a trailing `# comment` fails here instead of comparing rubbish.
+            let value = value
+                .strip_prefix('"')
+                .and_then(|value| value.strip_suffix('"'))
+                .unwrap_or_else(|| panic!("`{value}` is not a quoted version string"));
+            assert!(
+                declared.is_none(),
+                "`[workspace.package]` declares more than one `version`; a scan that took the \
+                 first would report a number cargo may not use",
+            );
+            declared = Some(value);
+        }
+        declared.expect("`[workspace.package]` in crates/Cargo.toml declares a `version`")
+    }
+
+    /// The version `crates/` actually pins, which is what `cadre --version` prints.
+    fn crates_workspace_version() -> &'static str {
+        workspace_package_version(CRATES_WORKSPACE_MANIFEST)
+    }
+
+    /// The product version is declared in three files, and no two of those toolchains can read each
+    /// other: `tauri.conf.json`'s `version` is what the bundler stamps on the installer and what
+    /// `getVersion()` returns to Settings → About; this crate's `[package] version` is what cargo
+    /// sees and what Tauri falls back to if the config ever loses its key; and
+    /// `crates/Cargo.toml`'s `[workspace.package] version` is what every Rust crate inherits, which
+    /// is what `cadre --version` and `daemon.info` report through `CADRE_VERSION`.
+    ///
+    /// The three used to be held together by `packages/cli/src/version.test.ts`. That package is
+    /// deleted; the pair that survived moved here, and the third came back when `crates/` stopped
+    /// reporting `0.0.0` (#179) — to this test rather than to a second one of its own, because two
+    /// guards over overlapping sets are how a file ends up checked by neither.
+    ///
+    /// A drift is not cosmetic: the About box, the installer and the binary a bug report quotes
+    /// would name different builds, and the report would point at the wrong code.
     #[test]
-    fn the_product_version_is_the_same_in_both_files_that_declare_it() {
+    fn the_product_version_is_the_same_in_every_file_that_declares_it() {
         let conf: serde_json::Value =
             serde_json::from_str(TAURI_CONF).expect("tauri.conf.json is valid JSON");
         let declared = conf["version"]
@@ -714,6 +775,71 @@ mod tests {
              and the About box would name different builds",
             env!("CARGO_PKG_VERSION"),
         );
+        assert_eq!(
+            declared,
+            crates_workspace_version(),
+            "tauri.conf.json says `{declared}` and crates/Cargo.toml says `{}`; `cadre --version` \
+             would name a different build from the app it ships with",
+            crates_workspace_version(),
+        );
+    }
+
+    /// The parser, against a manifest arranged to fool it — because the way a hand-written scan
+    /// fails is by matching the wrong thing while still returning *a* string, and the guard above
+    /// cannot tell that from agreement.
+    ///
+    /// The decoys are the ones `crates/Cargo.toml` actually contains: a `[workspace]` section
+    /// before the one wanted, a commented-out version, and `[workspace.dependencies]` full of
+    /// `version = "…"` pins after it.
+    #[test]
+    fn the_workspace_version_parser_reads_the_package_section_and_not_a_neighbour() {
+        let manifest = concat!(
+            "[workspace]\n",
+            "resolver = \"2\"\n",
+            "members = [\"cadre-*\"]\n",
+            "\n",
+            "[workspace.package]\n",
+            "# version = \"9.9.9\"\n",
+            "version = \"1.2.3\"\n",
+            "edition = \"2021\"\n",
+            "\n",
+            "[workspace.dependencies]\n",
+            "serde = { version = \"1\" }\n",
+            "version = \"7.7.7\"\n",
+        );
+        assert_eq!(workspace_package_version(manifest), "1.2.3");
+        // ...and the real file is parsed by the same code, so the guard above compared a version
+        // rather than whatever the first `version =` line in the manifest happens to say.
+        assert!(
+            CRATES_WORKSPACE_MANIFEST.contains("[workspace.package]"),
+            "crates/Cargo.toml is the file this test thinks it is",
+        );
+        // A manifest whose first line is the wanted section — no preceding newline to anchor on.
+        assert_eq!(
+            workspace_package_version("[workspace.package]\nversion = \"4.5.6\"\n"),
+            "4.5.6",
+        );
+    }
+
+    /// A multiline string can contain anything, including a line that reads exactly like a section
+    /// header — so a line-oriented scan can be walked into quoting a **string's** version and
+    /// reporting agreement while cargo reads a different number.
+    ///
+    /// The scan refuses that manifest instead of guessing at it. A drift guard that can be fooled
+    /// into passing is worse than one that stops the build and asks for a real TOML parser.
+    #[test]
+    #[should_panic(expected = "multiline string")]
+    fn a_multiline_string_that_impersonates_a_section_is_refused_rather_than_believed() {
+        workspace_package_version(concat!(
+            "[workspace.metadata.release]\n",
+            "template = \"\"\"\n",
+            "[workspace.package]\n",
+            "version = \"9.9.9\"\n",
+            "\"\"\"\n",
+            "\n",
+            "[workspace.package]\n",
+            "version = \"1.2.3\"\n",
+        ));
     }
 
     /// The shape `tauri build` can actually package on Windows, asserted here because the
