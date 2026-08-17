@@ -293,11 +293,13 @@ so this page is a second opinion rather than the first place you find out. The s
 feeds `capabilities` on the wire, so a machine reached over the relay stops offering a
 vendor it cannot run.
 
-Two things it deliberately does not claim. A vendor's absence is re-checked on every
+Two things worth knowing about the answer. A vendor's absence is re-checked on every
 status call, so installing the CLI takes effect without restarting the daemon; and the
-`codex` answer is the one the **default** adapter would get (`codex-app-server`, which
-needs a real `codex` on `PATH`), so in a source checkout `--adapter codex-sdk` may still
-work through the binary vendored inside `@openai/codex`.
+`codex` answer is now the **whole** answer — it is the one `codex-app-server` gets, and
+that is the only codex driver there is. The `codex-sdk` adapter that could reach a binary
+vendored inside an npm package was retired, so `--adapter codex-sdk` no longer routes
+around a `codex` CADRE cannot resolve; it is refused with `no adapter for vendor codex
+(id codex-sdk)`.
 
 The failure itself surfaces when you spawn:
 

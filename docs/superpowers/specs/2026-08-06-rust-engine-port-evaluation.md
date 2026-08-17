@@ -10,6 +10,19 @@
 > and the Rust types are generated from it, which is the answer this document asked for.
 > Read it as the argument, not the outcome. Current state: DESIGN.md §4.1 and §12.
 
+> **§4.6 option 4 is done (2026-08-17) — `codex-sdk` is retired.** Not by a consolidation
+> commit of its own but by the port that overtook it: `2f37d4a` (#174) removed the last
+> `new CodexSdkAdapter()` registration along with `packages/cli/src/host.ts`, `f9602fd`
+> (#200) deleted `packages/adapter/src/codex-sdk/` and the `@openai/codex-sdk` `^0.137.0`
+> dependency when `packages/adapter` was reduced to the browser normalizers, and `e20cabe`
+> (#202) took the last declaration of it — `packages/daemon/package.json`, plus the
+> lockfile entry — out with the TypeScript daemon. `crates/` never ported it
+> (`cadre-adapter/src/lib.rs`), so `codex-app-server` is now the only codex driver
+> anywhere — which is what option 4 asked for, and it means §11's step 2 and §9's "days,
+> do it anyway" row are settled rather than outstanding. `mode: "sdk"` for `codex` remains
+> valid and resolves to `codex-app-server`; an explicit `--adapter codex-sdk` is refused
+> rather than silently substituted.
+
 **Date:** 2026-08-06 (revised same day — see §13 for what changed and why)
 **Status:** Evaluation for a go/no-go decision. Nothing is decided by this document; it exists so the decision can be made on numbers rather than instinct. Not an implementation plan.
 **Question:** Should the CADRE engine (`cadred` + `@cadre/adapter` + `@cadre/transport` + `@cadre/protocol` + `@cadre/crypto`) be ported from TypeScript to Rust as a **standalone, detached daemon process** — replacing the shipped Node runtime, but *not* the process, *not* the local port, and *not* the supervision layer?

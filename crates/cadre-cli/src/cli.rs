@@ -848,10 +848,15 @@ mod tests {
 
     /// `cli.test.ts`: "parses spawn with defaults and flags", "parses the binding's model and
     /// endpoint, and omits them when unset", and "parses --relay-only for relay-mode spawns".
+    ///
+    /// `--adapter` deliberately carries an id **no daemon registers**: the parser passes it through
+    /// verbatim and the *daemon* decides, answering `no adapter for vendor codex (id …)` when it
+    /// cannot resolve one. An id validated here would move that refusal into the wrong process. It
+    /// used to be `codex-sdk`, which was a real driver when the test was written and is now retired.
     #[test]
     fn spawn_carries_every_flag_the_typescript_parses_and_defaults_the_rest() {
         let Command::Spawn(args) = parse(&[
-            "spawn", "--vendor", "codex", "--adapter", "codex-sdk", "--permissions", "allow",
+            "spawn", "--vendor", "codex", "--adapter", "no-such-adapter", "--permissions", "allow",
             "--url", "ws://h:1",
         ])
         .expect("spawn")
@@ -860,7 +865,7 @@ mod tests {
             panic!("not spawn")
         };
         assert_eq!(args.vendor.as_deref(), Some("codex"));
-        assert_eq!(args.adapter.as_deref(), Some("codex-sdk"));
+        assert_eq!(args.adapter.as_deref(), Some("no-such-adapter"));
         assert_eq!(args.permissions.as_deref(), Some("allow"));
         assert_eq!(args.url.as_deref(), Some("ws://h:1"));
         assert!(!args.lock);
