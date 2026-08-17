@@ -34,8 +34,14 @@ export interface DaemonStatus {
      * one-shot engine process that earned them (see `adoptStopRights`).
      */
     nonce?: string;
+    /** The running daemon's own version — rendered as `cadred <version>`. */
     cadreVersion: string;
     protocolVersion: string;
+    /**
+     * The Node the daemon spawns **Node-based adapters** with, or `DAEMON_NODE_VERSION_NONE` when
+     * it spawns none — never the daemon's own runtime, which is `cadreVersion`. `cadred` is a Rust
+     * binary that launches `claude`/`codex` directly, so in practice this is the sentinel.
+     */
     nodeVersion: string;
     capabilities: string[];
   };

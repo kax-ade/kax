@@ -42,10 +42,26 @@ pub fn format_daemon_status(status: &DaemonStatus) -> Vec<String> {
             let mut lines = vec![
                 format!("running  {}  pid {}  port {}", info.url, info.pid, info.port),
                 format!("  origin     {origin}"),
-                format!(
-                    "  versions   cadre {}  protocol {}  node {}",
-                    info.cadre_version, info.protocol_version, info.node_version
-                ),
+                // `cadreVersion` is the *running daemon's* version — this line describes a daemon,
+                // so it is labelled `cadred`. `node` is appended only when there is a Node to name:
+                // it reports the interpreter the daemon spawns Node-based adapters with, and this
+                // one spawns native executables, so printing the sentinel would state a fact about
+                // a runtime that is not involved.
+                {
+                    let mut versions = format!(
+                        "  versions   cadred {}  protocol {}",
+                        info.cadre_version, info.protocol_version
+                    );
+                    // A *prefix* test, not equality: a daemon started before this fix is still
+                    // answering `none (rust cadred <version>)`, and this CLI talks to whatever is
+                    // listening. Requiring the bare sentinel would reprint that smuggled version
+                    // beside the `cadred` segment that now states it properly. No Node version
+                    // begins with `none`, so nothing real is suppressed.
+                    if !info.node_version.starts_with(cadre_protocol::DAEMON_NODE_VERSION_NONE) {
+                        versions.push_str(&format!("  node {}", info.node_version));
+                    }
+                    versions
+                },
                 format!("  state dir  {}", info.state_dir),
                 format!("  log        {}", info.log_file),
                 format!(
@@ -130,7 +146,7 @@ mod tests {
             cadre_version: "0.0.0".into(),
             capabilities: Vec::new(),
             log_file: "/s/logs/daemon.log".into(),
-            node_version: "none (rust cadred 0.0.0)".into(),
+            node_version: cadre_protocol::DAEMON_NODE_VERSION_NONE.into(),
             nonce: "n".into(),
             path_style: None,
             pid: 4242,
@@ -177,6 +193,41 @@ mod tests {
         assert!(text.contains("started from a terminal"), "{text}");
         assert!(text.contains("/s/logs/daemon.log"), "{text}");
         assert!(text.contains("vendors    (none)"), "{text}");
+    }
+
+    #[test]
+    fn the_versions_line_names_cadred_and_says_nothing_about_a_node_that_is_not_there() {
+        // The bug this pins: `cadreVersion` *is* the running daemon's version, but the line labelled
+        // it `cadre` and then printed `node none (rust cadred 0.0.0)` — cadred's version smuggled
+        // into the Node field, so the only place the daemon's version appeared under its own name
+        // was inside a parenthetical about a runtime it does not use.
+        let text = format_daemon_status(&running(info())).join("\n");
+        assert!(text.contains("versions   cadred 0.0.0  protocol 0.1.0"), "{text}");
+        assert!(!text.contains("node"), "a daemon with no Node must not print a node version: {text}");
+        assert!(!text.contains("rust cadred"), "{text}");
+    }
+
+    #[test]
+    fn a_daemon_still_running_the_pre_fix_build_gets_its_smuggled_version_hidden_too() {
+        // This CLI talks to whatever daemon is listening, including one started before the fix,
+        // which answers `none (rust cadred 0.0.0)`. Suppressing only the bare sentinel would print
+        // that version twice — once as `cadred`, once inside a Node field it was never about.
+        let mut info = info();
+        info.node_version = "none (rust cadred 0.0.0)".into();
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(text.contains("versions   cadred 0.0.0  protocol 0.1.0"), "{text}");
+        assert!(!text.contains("node"), "{text}");
+        assert!(!text.contains("rust cadred"), "{text}");
+    }
+
+    #[test]
+    fn a_daemon_that_does_spawn_node_still_reports_which_node() {
+        // The field is not dead: it means "the Node this daemon spawns Node-based adapters with",
+        // and a daemon that has one still says so.
+        let mut info = info();
+        info.node_version = "v22.14.0".into();
+        let text = format_daemon_status(&running(info)).join("\n");
+        assert!(text.contains("versions   cadred 0.0.0  protocol 0.1.0  node v22.14.0"), "{text}");
     }
 
     #[test]

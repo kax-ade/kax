@@ -16,6 +16,7 @@
 
 import type { ReactElement, ReactNode } from "react";
 import { Loader2 } from "lucide-react";
+import { DAEMON_NODE_VERSION_NONE } from "@cadre/protocol";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import {
   canOfferStart,
@@ -191,6 +192,39 @@ function stateLine(status: DaemonStatus | null): string {
 }
 
 /**
+ * `cadred 0.1.0 · protocol 0.1.0 · node v22.14.0 - claude, codex` - what the daemon is, from the
+ * daemon.
+ *
+ * Two things this is careful about, both of which it used to get wrong:
+ *
+ * - **`cadreVersion` is the daemon's own version**, so it is labelled `cadred`. There is no second
+ *   field carrying it and none is needed; a `cadred` segment beside a `cadre` one would print the
+ *   same number twice and imply they can differ.
+ * - **`nodeVersion` is the Node the daemon spawns Node-based *adapters* with**, never the daemon's
+ *   runtime. `cadred` spawns `claude`/`codex` directly and reports `DAEMON_NODE_VERSION_NONE`, so
+ *   the segment is dropped rather than rendered as `node none`. It used to arrive as
+ *   `none (rust cadred 0.0.0)` - the daemon's version smuggled into the Node field - which is the
+ *   defect this replaces.
+ *
+ * `status.info` is a cast over `cadre daemon status --json`, never a validated message, so the
+ * Node segment is written for what can actually turn up rather than for the declared type: a
+ * value that is not a string at all (an older or foreign engine omitting the field) is the same
+ * "no Node to name" case, and the sentinel is matched by *prefix* because a daemon started before
+ * this fix is still answering `none (rust cadred <version>)` and this app adopts running daemons.
+ * No Node version begins with `none`.
+ */
+function versionsLine(info: NonNullable<DaemonStatus["info"]>): string {
+  const node: unknown = info.nodeVersion;
+  const spawnsNode = typeof node === "string" && node !== "" && !node.startsWith(DAEMON_NODE_VERSION_NONE);
+  const segments = [`cadred ${info.cadreVersion}`, `protocol ${info.protocolVersion}`];
+  if (spawnsNode) {
+    segments.push(`node ${node}`);
+  }
+  const vendors = info.capabilities.length > 0 ? ` - ${info.capabilities.join(", ")}` : "";
+  return `${segments.join(" · ")}${vendors}`;
+}
+
+/**
  * The Connection-settings block for the daemon on this machine. This is where a *running* daemon is
  * managed, because `DaemonUnavailable` only exists while the connection is broken - an adopted
  * `cadre up` is a healthy, connected state and still needs to explain that the app will not stop it.
@@ -218,9 +252,8 @@ export function LocalDaemonSettings(): ReactElement | null {
       <span aria-label="daemon state" className="font-mono text-xs text-foreground">{stateLine(status)}</span>
 
       {info !== undefined ? (
-        <span className="text-[11px] text-muted-foreground">
-          cadre {info.cadreVersion} &middot; protocol {info.protocolVersion} &middot; node {info.nodeVersion}
-          {info.capabilities.length > 0 ? ` - ${info.capabilities.join(", ")}` : ""}
+        <span aria-label="daemon versions" className="text-[11px] text-muted-foreground">
+          {versionsLine(info)}
         </span>
       ) : null}
 
