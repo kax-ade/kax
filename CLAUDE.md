@@ -20,12 +20,17 @@ TypeScript relay, CLI and daemon have each been deleted in turn, so what remains
   what ships; the desktop app bundles the `cadre` binary as a sidecar. Tested with
   `cd crates && cargo test --workspace --locked --no-fail-fast`.
 - **`packages/adapter/`** — TypeScript, and **permanent** for the same reason `transport` and
-  `crypto` are. It is *only* the two normalizers a browser executes (`normalizeClaude`,
-  `normalizeCodexRollout`) and the pure helpers they are built from, because
-  `packages/client/src/crypto/archive-reader.ts` decrypts an archived session **in the page**
-  with the viewer's own key and has to render it — the archive is end-to-end encrypted, so no
-  server can normalize it, and there is no Rust in a plain browser tab. The vendor drivers that
-  *launched* Claude and Codex are gone: ported to `crates/cadre-adapter`.
+  `crypto` are. It is *only* what a browser executes to render an archived session, because
+  `packages/client/src/crypto/archive-reader.ts` decrypts one **in the page** with the viewer's
+  own key and has to render it — the archive is end-to-end encrypted, so no server can normalize
+  it, and there is no Rust in a plain browser tab. That means two entry points, one per vendor:
+  `normalizeClaudeTranscript` and `normalizeCodexRollout`. An archive is the vendor's transcript
+  file copied verbatim, and a Claude transcript is a **DAG** — rewinds leave abandoned drafts
+  beside the prompt that was really sent — so the Claude side is the thread reconstruction
+  (`ClaudeThread`) and the transcript normalizer behind one entry point, deliberately: offering
+  either half alone would only offer two ways to reproduce #197. `normalizeClaude` is still here
+  but is the *Agent SDK* normalizer, not an archive one; nothing outside the package calls it.
+  The vendor drivers that *launched* Claude and Codex are gone: ported to `crates/cadre-adapter`.
 - **`packages/client/`, `packages/web/`** — TypeScript. The front end; stays.
 - **`packages/protocol/`** — TypeScript, and **permanent**. Zod is the authoring format; the
   Go and Rust types are generated from the JSON Schema it emits. Never hand-edit
