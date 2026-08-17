@@ -112,6 +112,8 @@ pub enum Command {
     Invite(InviteArgs),
     /// List the workspaces you belong to, or create one.
     Workspaces(WorkspacesArgs),
+    /// List this machine's relay bindings.
+    Bindings,
 }
 
 /// `cadre login <relay-url> [--name <display-name>]`, and its `--key` form.
@@ -403,7 +405,12 @@ impl Command {
             | Self::Login(_)
             | Self::Pair(_)
             | Self::Invite(_)
-            | Self::Workspaces(_) => None,
+            | Self::Workspaces(_)
+            // Reads `~/.cadre/bindings/` and nothing else. Grouped with the relay verbs rather than
+            // the daemon ones because it takes no `--state-dir`: `CADRE_CONFIG_DIR` is the only way
+            // to point it elsewhere, which is what `login` — the thing that writes what this reads —
+            // already honours.
+            | Self::Bindings => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
@@ -455,6 +462,7 @@ pub async fn run(command: Command) -> u8 {
         Command::Pair(_) => crate::verbs::login_verb::run_pair(),
         Command::Invite(args) => crate::verbs::enroll_verb::run_invite(&args).await,
         Command::Workspaces(args) => crate::verbs::enroll_verb::run_workspaces(&args).await,
+        Command::Bindings => crate::verbs::enroll_verb::run_bindings(),
     }
 }
 

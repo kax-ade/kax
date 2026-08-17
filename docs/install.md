@@ -392,8 +392,12 @@ running  ws://127.0.0.1:7878  pid 90012  port 7878
 
 A `bindings` line naming your relay means the daemon is dialling out to it. It does **not**
 mean the relay answered — see
-[troubleshooting](./troubleshooting.md#the-relay-is-unreachable). `cadre logout --relay <url>`
-removes bindings again.
+[troubleshooting](./troubleshooting.md#the-relay-is-unreachable).
+
+To undo an enrolment, delete `~/.cadre/bindings/<bindingId>.json` — the id is the first column
+above — and `cadre daemon restart`. There is no `cadre logout`: the TypeScript CLI had one, and it
+was not ported because it cannot be made correct for a machine still holding a pre-multi-binding
+`relay.json`, where it would silently remove nothing.
 
 ### 6c. Work across machines
 

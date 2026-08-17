@@ -209,8 +209,10 @@ $ cadre daemon logs --lines 20
 2026-08-13T15:40:14.703Z ERROR cadred relay forwarder 7d701e0c975e failed: fetch failed
 ```
 
-**Fix:** bring the relay back, then `cadre daemon restart`. If the relay moved, remove the
-stale binding with `cadre logout --relay <old-url>` and `cadre login` against the new one.
+**Fix:** bring the relay back, then `cadre daemon restart`. If the relay moved, drop the stale
+binding — `cadre bindings` prints its id in the first column, and that id is the filename under
+`~/.cadre/bindings/` — then `cadre login` against the new one and restart the daemon. (`cadre
+logout` is not implemented; see [install](./install.md).)
 
 ### The sign-in page 404s
 
