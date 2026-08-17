@@ -14,14 +14,22 @@
 //! generator and byte-compares, so a stale `generated.rs` fails the suite exactly the way a
 //! stale artifact fails `generated.test.ts` on the TypeScript side.
 //!
-//! [`legacy`] and [`binding`] are the two deliberate exceptions, and they are exceptions for
-//! the same reason: the artifact describes message *shapes*, and neither a preprocess transform
-//! nor a table of vendor CLI flags is a shape.
+//! [`legacy`], [`binding`] and [`acp`] are the deliberate exceptions, and they are exceptions
+//! for the same reason: the artifact describes message *shapes*, and neither a preprocess
+//! transform, a table of vendor CLI flags, nor a mapping onto a *foreign* protocol is a shape.
 //!
 //! [`legacy`] is where this crate goes further than the Go runner. `stateFromLegacyClass`
 //! (`packages/protocol/src/events.ts:209`) is a `z.preprocess` transform that no JSON Schema
 //! construct can express; Go therefore skips the 15 corpus vectors whose verdict depends on it.
 //! Here it is hand-ported and those 15 vectors are executed rather than skipped.
+//!
+//! [`acp`] is the D7 projection: which of CADRE's event kinds map onto ACP v1 `SessionUpdate`,
+//! which are excluded by design, and what each projected kind loses. It is here rather than in
+//! `cadre-adapter` because it is a property of the *vocabulary* — putting it beside a driver
+//! would let one adapter's convenience decide what the boundary means — and it is hand-written
+//! because it maps onto a foreign schema the generator has never read. Its exhaustive `match`
+//! over [`generated::EventKind`] is what makes a new event kind a compile error until somebody
+//! classifies it.
 //!
 //! [`binding`] is `packages/protocol/src/binding.ts`'s *arithmetic and tables* — rebind tiers,
 //! the per-vendor mode table, the reserved-flag namespace, endpoint redaction. Its schemas are
@@ -44,6 +52,7 @@
 //! The same applies to the four cross-field refinements and to the `format` keyword. See
 //! `README.md` for the full list of what does not survive the trip.
 
+pub mod acp;
 pub mod binding;
 pub mod codegen;
 pub mod generated;
