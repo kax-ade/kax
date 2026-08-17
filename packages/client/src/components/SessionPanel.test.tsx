@@ -703,48 +703,103 @@ describe("saying why there is no terminal", () => {
     expect(screen.queryByRole("button", { name: "Terminal" })).toBeNull();
   });
 
-  it("states the codex limitation as CADRE's, with what the conversation can be instead", () => {
-    const store = createSessionStore(); seed(store, "dead", { vendor: "codex", mode: undefined });
-    panel(store, noop());
-    const text = note()?.textContent ?? "";
-    expect(text).toMatch(/Codex cannot run in a terminal/i);
-    // A limitation of the app, not a fault of this session or this machine - because the reader's
-    // three instincts on reading "no adapter" (retry, another machine, file a bug) all fail.
-    expect(text).toMatch(/known limitation of CADRE/i);
-    expect(text).toMatch(/chat binding/i);
-    // Nothing to press: no take-over produces a Codex terminal, so offering one would be a route
-    // that does not exist.
-    expect(within(note()!).queryByRole("button")).toBeNull();
+  /**
+   * **The sentence D9 rewrote, asserted for both vendors because it is no longer about the vendor.**
+   *
+   * It read "Codex cannot run in a terminal: CADRE has no terminal adapter for it … a known limitation
+   * of CADRE", which was true of Codex and, the moment `pty` was gated for every vendor, was shown to
+   * Claude readers as well - where "CADRE has no terminal adapter" is simply wrong. The adapter exists,
+   * compiles and is tested; it is held back for Preview because its approval hook can fail open.
+   *
+   * What the copy still has to do is unchanged, which is why the assertions keep their shape: name a
+   * decision rather than a breakage, say what the conversation can be instead, and close off the three
+   * instincts "no adapter" provokes - retry, another machine, file a bug.
+   */
+  it("states the terminal gate as CADRE's decision, with what the conversation can be instead", () => {
+    for (const vendor of ["codex", "claude"] as const) {
+      const store = createSessionStore(); seed(store, "dead", { vendor, mode: undefined });
+      const { unmount } = render(
+        <AppProvider value={{ store, controller: noop() }}>
+          <SessionPanel sessionId="s-1" onOpenView={vi.fn()} />
+        </AppProvider>,
+      );
+      const text = note()?.textContent ?? "";
+      expect(text).toMatch(/gated off for the CADRE Preview/i);
+      expect(text).toMatch(/chat binding/i);
+      expect(text).toMatch(/no other machine running this build will differ/i);
+      expect(text).not.toMatch(/CADRE has no terminal adapter/i);
+      // Nothing to press: no take-over produces a terminal while the gate stands, so offering one
+      // would be a route that does not exist.
+      expect(within(note()!).queryByRole("button")).toBeNull();
+      unmount();
+    }
   });
 
   /**
-   * And the ordering, which is a claim rather than a preference: for an `occupied` Codex session
-   * both facts are true and only one of them is about terminals. Answering "why is there no
-   * terminal" with "stop that process" points at a route that does not exist for this vendor.
-   * The take-over is not lost - `occupied` keeps its named button above the composer.
+   * **The ordering, and the half of it D9 inverted.**
+   *
+   * This asserted the opposite - the limitation *instead of* the pid, on the argument that answering
+   * "why is there no terminal" with "stop that process" points at a route ending in the same place.
+   * That argument still holds on its own terms, but once `pty` was gated for every vendor the
+   * unsupported arm became *every* session's arm and took the pid and the take-over button out of the
+   * pane with it. Two controls send `session.takeover` deliberately and are guarded together
+   * (`session-panel-a11y.spec.ts`), and this note is the only place the pane names the process it would
+   * stop: `scenarios.spec.ts` caught its loss end to end.
+   *
+   * So both are said, in that order, and the assertions pin both halves - without the appended gate
+   * sentence the reader is invited to take over for a terminal they will not get, and without the
+   * occupancy sentence the pane no longer says whose process it is about.
    */
-  it("leads with the vendor limitation over the take-over, which would not produce a terminal", () => {
+  it("names the process and then says the terminal is gated anyway, rather than only one of the two", () => {
     const store = createSessionStore();
     seed(store, "occupied", { vendor: "codex", mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
     panel(store, noop());
-    expect(note()?.textContent).toMatch(/known limitation of CADRE/i);
-    expect(note()?.textContent).not.toMatch(/pid 4821/);
+    expect(note()?.textContent).toMatch(/pid 4821/);
+    expect(note()?.textContent).toMatch(/gated off for the CADRE Preview/i);
+    expect(within(note()!).getByRole("button", { name: /take over/i })).toBeDefined();
     expect(screen.getByText(/Take over \(stops that process\)/)).toBeDefined();
   });
 
   /**
-   * And over the role, for the same reason and a sharper one: "only a collaborator can run this in
-   * a terminal" is **false** for Codex - no collaborator can either - so it sends an observer to
-   * ask for a role that will not help.
+   * ...and only the **product-wide** reason is said alongside the occupancy, which is the other half of
+   * that decision.
+   *
+   * Appending a machine diagnosis instead reads as a contradiction: "something outside CADRE is running
+   * this session (pid 4821)" beside "this machine cannot run Claude at all, so there is nothing to
+   * attach a terminal to" asserts that the vendor is both running and unrunnable. The state is
+   * reachable rather than hypothetical - a daemon whose `PATH` does not find the executable the user's
+   * shell does - so the note says the occupancy and leaves the launch failure to the daemon's own
+   * refusal if a take-over is actually attempted.
    */
-  it("leads with the vendor limitation over the observer's role, which is not the reason", () => {
-    const store = createSessionStore(); seed(store, "alive", { vendor: "codex", mode: "sdk" });
+  it("does not answer an occupancy with a machine diagnosis that contradicts it", () => {
+    const said = "Claude Code was not found on PATH (looked for claude.exe).";
+    const store = createSessionStore();
+    seed(store, "occupied", { mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
+    store.getState().setMachines([{
+      machineId: "local", name: "This machine", online: true, lastSeenAt: "",
+      capabilities: [], adapters: [{ vendor: "codex", mode: "sdk" }],
+      unavailable: [{ vendor: "claude", reason: said }],
+    }]);
+    panel(store, noop());
+    expect(note()?.textContent).toMatch(/pid 4821/);
+    expect(note()?.textContent).not.toMatch(/cannot run Claude at all/i);
+    expect(note()?.textContent).not.toContain(said);
+  });
+
+  /**
+   * And over the role, for the original reason and a sharper one than when it was written: "only a
+   * collaborator can run this in a terminal" is **false** while `pty` is gated - no collaborator can
+   * either - so it would send an observer to ask for a role that will not help. It used to be false
+   * only for Codex; it is now false for every vendor, which is why this asserts it for `claude`.
+   */
+  it("leads with the terminal gate over the observer's role, which is not the reason", () => {
+    const store = createSessionStore(); seed(store, "alive", { vendor: "claude", mode: "sdk" });
     store.getState().setUserId("u-me");
     store.getState().applyEvent({
       type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role: "observer" }],
     });
     panel(store, noop());
-    expect(note()?.textContent).toMatch(/known limitation of CADRE/i);
+    expect(note()?.textContent).toMatch(/gated off for the CADRE Preview/i);
     expect(note()?.textContent).not.toMatch(/collaborator/i);
   });
 
