@@ -189,7 +189,7 @@ function responseItem(
     case "custom_tool_call_output": {
       if (typeof payload.call_id !== "string") return unclassified(line, `response_item/${payload.type}`, opts, parsed);
       // isError is conservatively false: rollout output records don't expose an
-      // exit code, unlike the codex-sdk/app-server normalizers which derive it.
+      // exit code, unlike the app-server normalizer which derives it.
       return [{ kind: "tool_result", data: { toolCallId: payload.call_id, output: outputText(payload.output), isError: false } }];
     }
     case "tool_search_output": {

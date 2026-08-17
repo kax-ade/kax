@@ -1,10 +1,10 @@
 # `cadre-adapter` — `packages/adapter/src`, ported, minus the Claude SDK driver
-# (`cadre-claude-sdk` owns that protocol) and minus `codex-sdk` (see `src/lib.rs` for why that
-# omission is deliberate rather than unfinished).
+# (`cadre-claude-sdk` owns that protocol) and minus `codex-sdk`, a driver that was deliberately
+# skipped here and has since been retired on the TypeScript side too (see `src/lib.rs`).
 #
 # Dependencies are few and each one earns its place. Notably **absent**:
 #
-# - `cadre-transport`. The TypeScript package it ports (`packages/adapter/package.json`) depends
+# - `cadre-transport`. The TypeScript package it ports (`packages/adapter/package.json`) depended
 #   on `@cadre/protocol` and the two vendor SDKs and **not** on `@cadre/transport` — nothing here
 #   speaks WebSocket, CDR1 or the daemon<->client frame. Listing it would advertise a coupling
 #   that does not exist and drag `tokio-tungstenite` into a crate whose only socket is a loopback
