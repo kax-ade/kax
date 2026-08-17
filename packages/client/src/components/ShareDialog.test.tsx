@@ -17,6 +17,7 @@ type FetchArgs = [input: RequestInfo | URL, init?: RequestInit];
 function seedRelayUser(store: ReturnType<typeof createSessionStore>) {
   const keyPair = generateSigningKeyPair();
   const account: PersistedRelayAccount = {
+    accountId: "http://relay.test#u-me",
     relayUrl: "http://relay.test",
     userId: "u-me",
     publicKey: keyPair.publicKey,
@@ -25,7 +26,7 @@ function seedRelayUser(store: ReturnType<typeof createSessionStore>) {
   };
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+  store.getState().setActiveScope({ contextId: account.accountId });
 }
 
 describe("ShareDialog", () => {

@@ -29,8 +29,11 @@ const webPlatform: Platform = {
 };
 
 const RELAY_URL = "http://relay.test";
+/** What `deriveAccountId` produces for this account: contexts are keyed by it, not by the relay. */
+const ACCOUNT_ID = `${RELAY_URL}#u-1`;
 
 const RELAY_USER = {
+  accountId: ACCOUNT_ID,
   relayUrl: RELAY_URL,
   userId: "u-1",
   publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
@@ -60,13 +63,13 @@ function stubController(): Controller {
   return { reconnectProject: vi.fn(), spawnTo: vi.fn() } as unknown as Controller;
 }
 
-function machines(store: ReturnType<typeof createSessionStore>, relayUrl?: string): void {
+function machines(store: ReturnType<typeof createSessionStore>, contextId?: string): void {
   store.getState().setMachines(
     [
       { machineId: "m-1", name: "Studio", online: true, capabilities: ["claude"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
       { machineId: "m-2", name: "Laptop", online: true, capabilities: ["codex"], lastSeenAt: "2026-06-15T09:00:00.000Z" },
     ],
-    relayUrl,
+    contextId,
   );
 }
 
@@ -111,9 +114,9 @@ function relayStore(): ReturnType<typeof createSessionStore> {
   const store = createSessionStore();
   store.getState().addRelayAccount(RELAY_USER);
   store.getState().ensureContextForAccount(RELAY_USER);
-  store.getState().setActiveScope({ contextId: RELAY_URL, workspaceId: "ws-1" });
-  machines(store, RELAY_URL);
-  store.getState().setOrgTree(orgTree(), RELAY_URL);
+  store.getState().setActiveScope({ contextId: ACCOUNT_ID, workspaceId: "ws-1" });
+  machines(store, ACCOUNT_ID);
+  store.getState().setOrgTree(orgTree(), ACCOUNT_ID);
   store.getState().applyEvent({
     type: "project.list.result",
     projects: [project(), project({ projectId: "p-2", machineId: "m-2", path: "D:/work/cadre" })],
@@ -296,8 +299,8 @@ describe("org creation", () => {
     const store = createSessionStore();
     store.getState().addRelayAccount(RELAY_USER);
     store.getState().ensureContextForAccount(RELAY_USER);
-    store.getState().setActiveScope({ contextId: RELAY_URL });
-    store.getState().setOrgTree({ workspaces: [] }, RELAY_URL);
+    store.getState().setActiveScope({ contextId: ACCOUNT_ID });
+    store.getState().setOrgTree({ workspaces: [] }, ACCOUNT_ID);
     renderSwitcher(store);
 
     const trigger = screen.getByLabelText("active project");

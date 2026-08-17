@@ -141,7 +141,7 @@ export function RelayOnlySwitch({ id }: { id: string }) {
 
   function apply(next: boolean) {
     if (!account) return;
-    setRelayOnly(account.relayUrl, next);
+    setRelayOnly(account.accountId, next);
   }
 
   return (

@@ -75,6 +75,7 @@ export function altchaAt(state: "solving" | "ready" | "disabled" | "stale"): Alt
 }
 
 const ACCOUNT: PersistedRelayAccount = {
+  accountId: "https://relay.test#u-scenario",
   relayUrl: "https://relay.test",
   userId: "u-scenario",
   publicKey: "pub",

@@ -20,6 +20,7 @@ import type { Controller } from "../store/controller.js";
 import { RelayOnlySwitch, relayOnlyStatus } from "./RelayOnlySwitch.js";
 
 const ACCOUNT: PersistedRelayAccount = {
+  accountId: "http://relay.test#u-1",
   relayUrl: "http://relay.test",
   userId: "u-1",
   publicKey: "pk",
@@ -34,7 +35,7 @@ function controllerWith(reconnect: () => Promise<void>): Controller {
 function activate(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount = ACCOUNT) {
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+  store.getState().setActiveScope({ contextId: account.accountId });
 }
 
 function renderSwitch(store: ReturnType<typeof createSessionStore>, reconnect = vi.fn(async () => {})) {
@@ -239,6 +240,6 @@ describe("RelayOnlySwitch", () => {
 
     fireEvent.click(toggle());
     expect(relayOnly(store)).toBe(true);
-    expect(store.getState().contexts.get(ACCOUNT.relayUrl)?.identity?.relayOnly).toBe(true);
+    expect(store.getState().contexts.get(ACCOUNT.accountId)?.identity?.relayOnly).toBe(true);
   });
 });

@@ -78,7 +78,7 @@ function renderWith(
 function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount) {
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+  store.getState().setActiveScope({ contextId: account.accountId });
 }
 
 describe("RelayControls", () => {
@@ -117,6 +117,7 @@ describe("RelayControls", () => {
   it("tells a signed-in user on a non-relay workspace to switch workspaces", async () => {
     const store = createSessionStore();
     store.getState().addRelayAccount({
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y",
     });
     renderWith(store);
@@ -134,14 +135,20 @@ describe("RelayControls", () => {
    */
   it("keeps its advice true when the active relay context outlives its account", async () => {
     const store = createSessionStore();
-    const kept: PersistedRelayAccount = { relayUrl: "http://kept.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Kept" };
-    const signedOut: PersistedRelayAccount = { relayUrl: "http://gone.test", userId: "u-2", publicKey: "pk2", secretKey: "sk2", displayName: "Gone" };
+    const kept: PersistedRelayAccount = {
+      accountId: "http://kept.test#u-1",
+      relayUrl: "http://kept.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Kept",
+    };
+    const signedOut: PersistedRelayAccount = {
+      accountId: "http://gone.test#u-2",
+      relayUrl: "http://gone.test", userId: "u-2", publicKey: "pk2", secretKey: "sk2", displayName: "Gone",
+    };
     store.getState().addRelayAccount(kept);
     activateRelayAccount(store, signedOut);
-    store.getState().removeRelayAccount(signedOut.relayUrl);
+    store.getState().removeRelayAccount(signedOut.accountId);
 
     // Precondition: a relay context is active, its account is gone, another account survives.
-    expect(store.getState().contexts.get(signedOut.relayUrl)?.kind).toBe("relay");
+    expect(store.getState().contexts.get(signedOut.accountId)?.kind).toBe("relay");
     expect(selectActiveRelayAccount(store.getState())).toBeUndefined();
 
     renderWith(store);
@@ -152,7 +159,10 @@ describe("RelayControls", () => {
 
   it("shows the machine roster, capability chips, and connects fanout", async () => {
     const store = createSessionStore();
-    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y" });
+    activateRelayAccount(store, {
+      accountId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Y",
+    });
     store.getState().setMachines([
       { machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: ["claude"] },
       { machineId: "m-2", name: "laptop", online: false, lastSeenAt: new Date().toISOString(), capabilities: ["codex"] },
@@ -171,7 +181,10 @@ describe("RelayControls", () => {
   it("toggles the share panel for a machine", async () => {
     const kp = generateSigningKeyPair();
     const store = createSessionStore();
-    activateRelayAccount(store, { relayUrl: "http://relay.test", userId: "u-1", publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Y" });
+    activateRelayAccount(store, {
+      accountId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test", userId: "u-1", publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Y",
+    });
     store.getState().setMachines([{ machineId: "m-1", name: "box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] }]);
     const fetchImpl = vi.fn(async (url: string) => {
       if (url.endsWith("/auth/challenge")) return { ok: true, status: 200, json: async () => ({ challengeId: "c", nonce: b64(new Uint8Array(32)) }) };

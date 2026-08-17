@@ -550,6 +550,41 @@ test("an overflowing rail scrolls its pins under a fixed `+` and footer", async 
   expect((await add.boundingBox())!.y, "`+` scrolled away with the pins").toBeCloseTo(addBox.y, 0);
 });
 
+/**
+ * The switcher, on the case that motivated it (#194): two of your accounts on one server. Before
+ * contexts were keyed by account, `relay.test` named one identity, so the second account was
+ * unreachable - the row could not exist, and selecting it would have reconnected as the first.
+ *
+ * The assertion is what the *window* is scoped to afterwards, not what the menu said: the corner's
+ * initial and tooltip come from the active context's account, and the pin marked `aria-current` in
+ * the rail comes from the new scope's workspace. Both have to move together, or the shell is
+ * showing one account's workspaces under another's name.
+ */
+test("the switcher moves between two accounts on the same server", async ({ page }) => {
+  await gotoScenario(page, "account-switcher");
+  // Located by attribute rather than by role: Radix's menu is modal, so while it is open everything
+  // outside it - the trigger included - is `aria-hidden` and unreachable through the a11y tree.
+  const corner = page.locator('button[aria-label="accounts"]');
+  await expect(corner).toHaveText("S");
+
+  const mine = page.getByRole("menuitemradio", { name: "switch to Scenario User (relay.test)" });
+  const theirs = page.getByRole("menuitemradio", { name: "switch to Wilhelmina Featherstonehaugh (relay.test)" });
+  // Same host on both rows, so the name is what tells them apart - and the current one is announced
+  // as checked rather than only coloured.
+  await expect(mine).toHaveAttribute("aria-checked", "true");
+  await expect(theirs).toHaveAttribute("aria-checked", "false");
+
+  await theirs.click();
+
+  // Who you are now, both halves of it.
+  await expect(corner).toHaveText("W");
+  await expect(corner).toHaveAttribute("title", "Wilhelmina Featherstonehaugh · relay.test");
+  // And where you are now: that account's own pinned workspace, not the one you came from.
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  await expect(rail.getByRole("button", { name: "Review Board" })).toHaveAttribute("aria-current", "true");
+  await expect(rail.getByRole("button", { name: "Acme" })).toHaveAttribute("aria-current", "false");
+});
+
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
   await gotoScenario(page, "multi-human-presence");
   await expect(page.getByText("Viewing:")).toBeVisible();

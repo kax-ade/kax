@@ -32,21 +32,23 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
   const addRelayAccount = useSessionState((s) => s.addRelayAccount);
   const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
 
-  const [selectedRelayUrl, setSelectedRelayUrl] = useState(relayAccounts[0]?.relayUrl ?? "");
+  // The account, not the relay: the left pane lists accounts, and two of yours can sit on one
+  // server, so a relay url would select both rows at once and switch to whichever came first.
+  const [selectedAccountId, setSelectedAccountId] = useState(relayAccounts[0]?.accountId ?? "");
   const [signingIn, setSigningIn] = useState(false);
 
-  const selected = relayAccounts.find((account) => account.relayUrl === selectedRelayUrl);
+  const selected = relayAccounts.find((account) => account.accountId === selectedAccountId);
 
-  function selectRelay(relayUrl: string): void {
-    setSelectedRelayUrl(relayUrl);
-    void controller.switchContext({ contextId: relayUrl });
+  function selectAccount(accountId: string): void {
+    setSelectedAccountId(accountId);
+    void controller.switchContext({ contextId: accountId });
   }
 
   function signedIn(account: PersistedRelayAccount): void {
     addRelayAccount(account);
     ensureContextForAccount(account);
     setSigningIn(false);
-    selectRelay(account.relayUrl);
+    selectAccount(account.accountId);
   }
 
   if (signingIn) {
@@ -75,20 +77,20 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
         <div className="grid max-h-[70vh] grid-cols-[minmax(0,18rem)_minmax(0,1fr)] divide-x divide-border">
           <RelayList
             accounts={relayAccounts}
-            selectedRelayUrl={selectedRelayUrl}
+            selectedAccountId={selectedAccountId}
             contexts={contexts}
             pinnedWorkspaces={pinnedWorkspaces}
-            onSelectRelay={selectRelay}
+            onSelectAccount={selectAccount}
             onAddRelay={() => setSigningIn(true)}
-            onTogglePin={(relayUrl, workspaceId, pinned) => {
-              if (pinned) unpinWorkspace({ relayUrl, workspaceId });
-              else pinWorkspace({ relayUrl, workspaceId });
+            onTogglePin={(accountId, workspaceId, pinned) => {
+              if (pinned) unpinWorkspace({ accountId, workspaceId });
+              else pinWorkspace({ accountId, workspaceId });
             }}
-            onOpenWorkspace={(relayUrl, workspaceId) => {
-              // Both, not just the relay. Dropping the workspace id here switched the context
+            onOpenWorkspace={(accountId, workspaceId) => {
+              // Both, not just the account. Dropping the workspace id here switched the context
               // and then left the user on whatever workspace happened to be active, which looks
               // exactly like the click not working.
-              void controller.switchContext({ contextId: relayUrl, workspaceId });
+              void controller.switchContext({ contextId: accountId, workspaceId });
               onClose();
             }}
           />
@@ -101,22 +103,22 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
 
 function RelayList({
   accounts,
-  selectedRelayUrl,
+  selectedAccountId,
   contexts,
   pinnedWorkspaces,
-  onSelectRelay,
+  onSelectAccount,
   onAddRelay,
   onTogglePin,
   onOpenWorkspace,
 }: {
   accounts: PersistedRelayAccount[];
-  selectedRelayUrl: string;
+  selectedAccountId: string;
   contexts: Map<string, { org?: { workspaces: { workspaceId: string; name: string }[] } }>;
-  pinnedWorkspaces: { relayUrl: string; workspaceId: string }[];
-  onSelectRelay: (relayUrl: string) => void;
+  pinnedWorkspaces: { accountId: string; workspaceId: string }[];
+  onSelectAccount: (accountId: string) => void;
   onAddRelay: () => void;
-  onTogglePin: (relayUrl: string, workspaceId: string, pinned: boolean) => void;
-  onOpenWorkspace: (relayUrl: string, workspaceId: string) => void;
+  onTogglePin: (accountId: string, workspaceId: string, pinned: boolean) => void;
+  onOpenWorkspace: (accountId: string, workspaceId: string) => void;
 }) {
   return (
     <nav className="overflow-y-auto py-2" aria-label="relays and workspaces">
@@ -124,8 +126,8 @@ function RelayList({
           and saying it twice on one screen reads as two different instructions. */}
 
       {accounts.map((account) => {
-        const org = contexts.get(account.relayUrl)?.org;
-        const pinnedHere = pinnedWorkspaces.filter((pin) => pin.relayUrl === account.relayUrl);
+        const org = contexts.get(account.accountId)?.org;
+        const pinnedHere = pinnedWorkspaces.filter((pin) => pin.accountId === account.accountId);
         const pinnedIds = new Set(pinnedHere.map((pin) => pin.workspaceId));
         // A relay whose context is not connected is not a relay with no workspaces. Falling
         // back to the pins keeps a disconnected account looking like an account rather than an
@@ -141,13 +143,13 @@ function RelayList({
           pinnedHere.map((pin) => ({ workspaceId: pin.workspaceId, name: pin.workspaceId }));
 
         return (
-          <section key={account.relayUrl} className="mb-1">
+          <section key={account.accountId} className="mb-1">
             <button
               type="button"
-              onClick={() => onSelectRelay(account.relayUrl)}
-              aria-current={account.relayUrl === selectedRelayUrl}
+              onClick={() => onSelectAccount(account.accountId)}
+              aria-current={account.accountId === selectedAccountId}
               className={`flex w-full flex-col items-start gap-0.5 px-4 py-2 text-left ${
-                account.relayUrl === selectedRelayUrl ? "bg-muted" : "hover:bg-muted/50"
+                account.accountId === selectedAccountId ? "bg-muted" : "hover:bg-muted/50"
               }`}
             >
               <span className="text-sm font-medium">{account.displayName || hostOf(account.relayUrl)}</span>
@@ -162,7 +164,7 @@ function RelayList({
                     <button
                       type="button"
                       className="flex-1 truncate py-1.5 text-left text-sm hover:underline"
-                      onClick={() => onOpenWorkspace(account.relayUrl, workspace.workspaceId)}
+                      onClick={() => onOpenWorkspace(account.accountId, workspace.workspaceId)}
                     >
                       {workspace.name}
                     </button>
@@ -170,7 +172,7 @@ function RelayList({
                       type="button"
                       aria-label={`${pinned ? "unpin" : "pin"} ${workspace.name}`}
                       aria-pressed={pinned}
-                      onClick={() => onTogglePin(account.relayUrl, workspace.workspaceId, pinned)}
+                      onClick={() => onTogglePin(account.accountId, workspace.workspaceId, pinned)}
                       className={`rounded px-1.5 py-1 text-xs ${
                         pinned ? "text-primary" : "text-muted-foreground hover:text-foreground"
                       }`}
@@ -246,7 +248,7 @@ function CreateJoinTabs({
        * store makes a repeat switch cheap, so doing it unconditionally here is simpler than
        * tracking whether the earlier one landed.
        */
-      await controller.switchContext({ contextId: target.relayUrl });
+      await controller.switchContext({ contextId: target.accountId });
       await work();
       onDone();
     } catch (err) {
@@ -274,7 +276,7 @@ function CreateJoinTabs({
             event.preventDefault();
             void run(async () => {
               const workspace = await controller.createWorkspace(name.trim());
-              pinWorkspace({ relayUrl: target.relayUrl, workspaceId: workspace.workspaceId });
+              pinWorkspace({ accountId: target.accountId, workspaceId: workspace.workspaceId });
             });
           }}
         >

@@ -44,8 +44,8 @@ function activateRelayAccount(account: PersistedRelayAccount, accessToken = "tok
   const store = createSessionStore();
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
-  store.getState().patchContext(account.relayUrl, (ctx) => {
+  store.getState().setActiveScope({ contextId: account.accountId });
+  store.getState().patchContext(account.accountId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = accessToken;
   });
   return store;
@@ -59,6 +59,7 @@ describe("ArchivedSessionView", () => {
 
   it("loads archive contents, reads with local keys, and renders the transcript", async () => {
     const account: PersistedRelayAccount = {
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -101,6 +102,7 @@ describe("ArchivedSessionView", () => {
    */
   it("does not re-download the archive when an unrelated session gets an event", async () => {
     const account: PersistedRelayAccount = {
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -144,6 +146,7 @@ describe("ArchivedSessionView", () => {
 
   it("renders archive read errors", async () => {
     const store = activateRelayAccount({
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -167,7 +170,8 @@ describe("ArchivedSessionView", () => {
 
   it("passes a relay failure's own explanation through instead of the word 'unknown'", async () => {
     const store = activateRelayAccount({
-      relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "device-secret", displayName: "User",
+      accountId: "http://relay.test#u-1", relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk",
+      secretKey: "device-secret", displayName: "User",
     });
     // What `relayFailure` builds: status, the relay's detail, and the advice for that status.
     vi.mocked(getArchiveContents).mockRejectedValue(

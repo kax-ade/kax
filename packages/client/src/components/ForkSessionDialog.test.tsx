@@ -25,8 +25,8 @@ function activateRelayAccount(account: PersistedRelayAccount, accessToken = "tok
   const store = createSessionStore();
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
-  store.getState().patchContext(account.relayUrl, (ctx) => {
+  store.getState().setActiveScope({ contextId: account.accountId });
+  store.getState().patchContext(account.accountId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = accessToken;
   });
   return store;
@@ -71,6 +71,7 @@ describe("ForkSessionDialog", () => {
     const targetKey = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
     const account: PersistedRelayAccount = {
+      accountId: "http://relay.test#u-me",
       relayUrl: "http://relay.test",
       userId: "u-me",
       publicKey: userKey.publicKey,
@@ -148,6 +149,7 @@ describe("ForkSessionDialog", () => {
     const userKey = generateSigningKeyPair();
     const targetKey = generateSigningKeyPair();
     const account: PersistedRelayAccount = {
+      accountId: "http://relay.test#u-me",
       relayUrl: "http://relay.test",
       userId: "u-me",
       publicKey: userKey.publicKey,

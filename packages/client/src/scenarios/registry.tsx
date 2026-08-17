@@ -11,7 +11,8 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
-import type { ConnectionState, LayoutMode, RelayUser, SessionState } from "../store/store.js";
+import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
+import type { PersistedRelayAccount } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
 import {
@@ -279,7 +280,13 @@ interface ScenarioOptions {
   layoutMode?: LayoutMode;
 }
 
-const RELAY_USER: RelayUser = {
+/*
+ * Accounts, not relay users: each one carries the `accountId` that keys its context (#194). The ids
+ * are spelled out rather than derived so a scenario reads as data - they are what `deriveAccountId`
+ * produces for the relay and user beside them.
+ */
+const RELAY_USER: PersistedRelayAccount = {
+  accountId: "http://relay.test#gui-scenario",
   relayUrl: "http://relay.test",
   userId: "gui-scenario",
   publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
@@ -288,12 +295,44 @@ const RELAY_USER: RelayUser = {
   relayOnly: true,
 };
 
-const SIDE_RELAY_USER: RelayUser = {
+const SIDE_RELAY_USER: PersistedRelayAccount = {
+  accountId: "http://side-relay.test#gui-side-scenario",
   relayUrl: "http://side-relay.test",
   userId: "gui-side-scenario",
   publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
   secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
   displayName: "Side Scenario User",
+  relayOnly: true,
+};
+
+/**
+ * A *second* account on `relay.test`, the case the old relay-keyed store could not represent at all:
+ * same server, different person, its own context and its own pins. Its display name is long on
+ * purpose - the rail's group label has 60px to render it in, and truncation is easier to break than
+ * to notice.
+ */
+const SAME_RELAY_SECOND_USER: PersistedRelayAccount = {
+  accountId: "http://relay.test#gui-scenario-second",
+  relayUrl: "http://relay.test",
+  userId: "gui-scenario-second",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Wilhelmina Featherstonehaugh",
+  relayOnly: true,
+};
+
+/**
+ * A third account, on a server of its own, whose host is long on purpose: the rail's group label and
+ * the switcher's rows both have to truncate it rather than push the 60px rail wider or the menu off
+ * the screen edge. Nothing in a unit test can see that go wrong.
+ */
+const REGIONAL_RELAY_USER: PersistedRelayAccount = {
+  accountId: "https://relay.eu-west-1.internal.featherstonehaugh.example#gui-scenario-third",
+  relayUrl: "https://relay.eu-west-1.internal.featherstonehaugh.example",
+  userId: "gui-scenario-third",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Bartholomew Fitzwilliam-Harrington",
   relayOnly: true,
 };
 
@@ -376,10 +415,13 @@ function seedLocalMode(store: StoreApi<SessionState>): void {
   }));
 }
 
-function activateRelayAccount(store: StoreApi<SessionState>, account: RelayUser = RELAY_USER): void {
+function activateRelayAccount(
+  store: StoreApi<SessionState>,
+  account: PersistedRelayAccount = RELAY_USER,
+): void {
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+  store.getState().setActiveScope({ contextId: account.accountId });
   // Mirror production: connectRelayFanout marks the now-active relay context connected.
   store.getState().setConnection("connected");
 }
@@ -2114,8 +2156,8 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
         }],
       },
     ],
-  }, RELAY_USER.relayUrl);
-  store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: "workspace-core" });
+  }, RELAY_USER.accountId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.accountId, workspaceId: "workspace-core" });
 
   const daemonProject = (projectId: string, machineId: string, path: string): ProjectInfo => ({
     ...SIDEBAR_PROJECT,
@@ -2224,7 +2266,7 @@ const shareFetch: typeof fetch = async (input, init) => {
 };
 
 interface ArchivedScenarioFixture {
-  account: RelayUser & { usk: string; recoverySecretKey: string; recoveryPublicKey: string };
+  account: PersistedRelayAccount & { usk: string; recoverySecretKey: string; recoveryPublicKey: string };
   chunkBytes: Uint8Array;
   contents: ArchiveContentsResponse;
   sessionId: string;
@@ -2710,13 +2752,57 @@ function unreadableArchiveScenario(mode: "light" | "dark"): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: mode });
   const fixture = archivedScenarioFixture();
   activateRelayAccount(store, fixture.account);
-  store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+  store.getState().patchContext(fixture.account.accountId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = "scenario-token";
   });
   // A 403 from the relay: `relayFailure` has already built a sentence with the relay's own detail
   // and the advice for that status, and the view now shows it rather than the word "unknown".
   const refusing: typeof fetch = async () => jsonResponse({ error: "not a participant in this session" }, 403);
   return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={refusing} />);
+}
+
+/**
+ * The rail's corner as a switcher, open (#194).
+ *
+ * Three accounts, **two of them on `relay.test`** - the shape the relay-keyed store could not
+ * represent at all, and the reason this scenario exists rather than one more single-account shot:
+ * joining a server means creating an account there, so a server can hold more than one of yours.
+ * What the shot is evidence of is that the two same-host rows are tellable apart (the host repeats,
+ * so the name has to carry it), that the checked row is the account the rail is scoped to, and that
+ * a long display name and a long host truncate instead of escaping the menu or the 60px rail.
+ *
+ * `switchContext` is replaced rather than mocked away: clicking a row in the e2e has to land on that
+ * account's own pinned workspace, and the real one would dial a relay that does not exist.
+ */
+function accountSwitcherScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  const seats: Array<{ account: PersistedRelayAccount; workspaceId: string; name: string }> = [
+    { account: RELAY_USER, workspaceId: "workspace-acme", name: "Acme" },
+    { account: SAME_RELAY_SECOND_USER, workspaceId: "workspace-review", name: "Review Board" },
+    { account: REGIONAL_RELAY_USER, workspaceId: "workspace-platform", name: "Platform Guild" },
+  ];
+  for (const { account, workspaceId, name } of seats) {
+    // Each account gets its own org tree and its own pin, keyed by `accountId`: two accounts on one
+    // relay sharing either is precisely the collision this change removes.
+    activateRelayAccount(store, account);
+    store.getState().setOrgTree({
+      workspaces: [{ workspaceId, name, role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+    }, account.accountId);
+    store.getState().pinWorkspace({ accountId: account.accountId, workspaceId });
+  }
+  // Back to the first account, which `activateRelayAccount` left as the third: the corner names
+  // *this* one, and the other two are what the menu has to offer.
+  store.getState().setActiveScope({ contextId: RELAY_USER.accountId, workspaceId: "workspace-acme" });
+  store.getState().setConnection("connected", undefined, RELAY_USER.accountId);
+  const scenarioController: Controller = {
+    ...controller,
+    async switchContext(scope) {
+      store.getState().setActiveScope(scope);
+      store.getState().setConnection("connected", undefined, scope.contextId);
+    },
+  };
+  return <AutoOpenMenu label="accounts">{renderApp(store, scenarioController)}</AutoOpenMenu>;
 }
 
 export const SCENARIOS: Scenario[] = [
@@ -2844,7 +2930,7 @@ export const SCENARIOS: Scenario[] = [
       seedMachines(store, [MACHINES[0]!, MACHINES[1]!].map((m) => ({ ...m, online: false })));
       // Last, and deliberately not followed by a context switch: signing out is exactly what leaves
       // the active relay context with no account behind it.
-      store.getState().removeRelayAccount(RELAY_USER.relayUrl);
+      store.getState().removeRelayAccount(RELAY_USER.accountId);
       return renderApp(store, controller);
     },
   },
@@ -3468,7 +3554,7 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const fixture = archivedScenarioFixture();
       activateRelayAccount(store, fixture.account);
-      store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+      store.getState().patchContext(fixture.account.accountId, (ctx) => {
         if (ctx.identity) ctx.identity.accessToken = "scenario-token";
       });
       const archiveFetch: typeof fetch = async (input) => {
@@ -3499,7 +3585,7 @@ export const SCENARIOS: Scenario[] = [
       const studioKey = generateSigningKeyPair();
       const laptopKey = generateSigningKeyPair();
       activateRelayAccount(store, fixture.account);
-      store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+      store.getState().patchContext(fixture.account.accountId, (ctx) => {
         if (ctx.identity) ctx.identity.accessToken = "scenario-token";
       });
       const forkFetch: typeof fetch = async (input, init) => {
@@ -4207,7 +4293,7 @@ export const SCENARIOS: Scenario[] = [
             }],
           }],
         }],
-      }, RELAY_USER.relayUrl);
+      }, RELAY_USER.accountId);
       activateRelayAccount(store, SIDE_RELAY_USER);
       store.getState().setOrgTree({
         workspaces: [{
@@ -4230,10 +4316,10 @@ export const SCENARIOS: Scenario[] = [
             }],
           }],
         }],
-      }, SIDE_RELAY_USER.relayUrl);
-      store.getState().pinWorkspace({ relayUrl: RELAY_USER.relayUrl, workspaceId: "workspace-acme" });
-      store.getState().pinWorkspace({ relayUrl: SIDE_RELAY_USER.relayUrl, workspaceId: "workspace-side" });
-      store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: "workspace-acme" });
+      }, SIDE_RELAY_USER.accountId);
+      store.getState().pinWorkspace({ accountId: RELAY_USER.accountId, workspaceId: "workspace-acme" });
+      store.getState().pinWorkspace({ accountId: SIDE_RELAY_USER.accountId, workspaceId: "workspace-side" });
+      store.getState().setActiveScope({ contextId: RELAY_USER.accountId, workspaceId: "workspace-acme" });
       const scenarioController: Controller = {
         ...controller,
         async switchContext(scope) {
@@ -4265,12 +4351,28 @@ export const SCENARIOS: Scenario[] = [
         createdAt: "2026-06-25T00:00:00.000Z",
         projects: [],
       }));
-      store.getState().setOrgTree({ workspaces }, RELAY_USER.relayUrl);
+      store.getState().setOrgTree({ workspaces }, RELAY_USER.accountId);
       for (const workspace of workspaces) {
-        store.getState().pinWorkspace({ relayUrl: RELAY_USER.relayUrl, workspaceId: workspace.workspaceId });
+        store.getState().pinWorkspace({ accountId: RELAY_USER.accountId, workspaceId: workspace.workspaceId });
       }
-      store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: workspaces[0].workspaceId });
+      store.getState().setActiveScope({ contextId: RELAY_USER.accountId, workspaceId: workspaces[0].workspaceId });
       return renderApp(store, controller);
+    },
+  },
+  {
+    id: "account-switcher",
+    title: "Account Switcher",
+    description: "The rail's corner open on three accounts, two of them on the same relay.",
+    render() {
+      return accountSwitcherScenario("light");
+    },
+  },
+  {
+    id: "account-switcher-dark",
+    title: "Account Switcher (dark)",
+    description: "The same switcher under the dark theme, where a menu's own surface tokens show.",
+    render() {
+      return accountSwitcherScenario("dark");
     },
   },
   // --- sign-in and workspaces ---------------------------------------------------------------
@@ -4970,10 +5072,15 @@ export const SCENARIOS: Scenario[] = [
 
 export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);
 
-/** Two relays, one with a pin and neither connected, for the workspace dialog. */
+/**
+ * Three accounts across two relays - two of them on `relay.test` - one pin, none connected, for the
+ * workspace dialog. The same-relay pair is there because the dialog lists *accounts*: with a
+ * relay-keyed list they collapsed into one row, and the selected-row highlight was ambiguous.
+ */
 function seedWorkspaceDialog(store: StoreApi<SessionState>): void {
   const state = store.getState();
   state.addRelayAccount({
+    accountId: "https://relay.test#u-1",
     relayUrl: "https://relay.test",
     userId: "u-1",
     publicKey: "pub-1",
@@ -4982,6 +5089,16 @@ function seedWorkspaceDialog(store: StoreApi<SessionState>): void {
     deviceId: "d1",
   });
   state.addRelayAccount({
+    accountId: "https://relay.test#u-3",
+    relayUrl: "https://relay.test",
+    userId: "u-3",
+    publicKey: "pub-3",
+    secretKey: "sec-3",
+    displayName: "Ada Lovelace (review)",
+    deviceId: "d3",
+  });
+  state.addRelayAccount({
+    accountId: "https://other.test#u-2",
     relayUrl: "https://other.test",
     userId: "u-2",
     publicKey: "pub-2",
@@ -4989,5 +5106,5 @@ function seedWorkspaceDialog(store: StoreApi<SessionState>): void {
     displayName: "Second relay",
     deviceId: "d2",
   });
-  state.pinWorkspace({ relayUrl: "https://relay.test", workspaceId: "ws-alpha" });
+  state.pinWorkspace({ accountId: "https://relay.test#u-1", workspaceId: "ws-alpha" });
 }

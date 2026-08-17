@@ -43,6 +43,7 @@ const failingFetch = vi.fn(async () => { throw new Error("no relay in a unit tes
 
 function relayAccount() {
   return {
+    accountId: "https://relay.test#u",
     relayUrl: "https://relay.test",
     userId: "u",
     publicKey: "p",
@@ -91,7 +92,7 @@ describe("ConnectionBar", () => {
     store.getState().addRelayAccount(account);
     store.getState().ensureContextForAccount(account);
 
-    for (const contextId of ["local", account.relayUrl]) {
+    for (const contextId of ["local", account.accountId]) {
       store.getState().setActiveScope({ contextId });
       const view = render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
@@ -132,7 +133,7 @@ describe("ConnectionBar", () => {
     const account = relayAccount();
     store.getState().addRelayAccount(account);
     store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.relayUrl });
+    store.getState().setActiveScope({ contextId: account.accountId });
     store.getState().setConnection("disconnected");
     const engine = fakeEngine();
     const controller = createController(store, engine, { fetchImpl: failingFetch });
@@ -174,7 +175,7 @@ describe("ConnectionBar", () => {
     const account = relayAccount();
     store.getState().addRelayAccount(account);
     store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.relayUrl });
+    store.getState().setActiveScope({ contextId: account.accountId });
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
     expect(screen.getByText(account.relayUrl)).toBeDefined();
@@ -202,8 +203,8 @@ describe("ConnectionBar", () => {
     const account = relayAccount();
     store.getState().addRelayAccount(account);
     store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.relayUrl });
-    store.getState().removeRelayAccount(account.relayUrl);
+    store.getState().setActiveScope({ contextId: account.accountId });
+    store.getState().removeRelayAccount(account.accountId);
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
     expect(screen.getByText(account.relayUrl)).toBeDefined();
@@ -221,9 +222,9 @@ describe("ConnectionBar", () => {
     const account = relayAccount();
     store.getState().addRelayAccount(account);
     store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.relayUrl });
+    store.getState().setActiveScope({ contextId: account.accountId });
     store.getState().setConnection("connected");
-    store.getState().removeRelayAccount(account.relayUrl);
+    store.getState().removeRelayAccount(account.accountId);
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
     expect(screen.getByText(account.relayUrl)).toBeDefined();

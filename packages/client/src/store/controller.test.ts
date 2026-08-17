@@ -37,6 +37,7 @@ function fakeEngine(onConnectWith?: () => void): Engine & { sent: ClientCommandM
 function relayUser() {
   const keyPair = generateSigningKeyPair();
   return {
+    accountId: "http://relay.test#u-1",
     relayUrl: "http://relay.test",
     userId: "u-1",
     publicKey: keyPair.publicKey,
@@ -48,7 +49,7 @@ function relayUser() {
 function activateRelayAccount(store: ReturnType<typeof createSessionStore>, account = relayUser()) {
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+  store.getState().setActiveScope({ contextId: account.accountId });
   return account;
 }
 
@@ -87,6 +88,7 @@ describe("controller", () => {
   it("connectRelay uses the relay transport and sends hello + session.list", async () => {
     const store = createSessionStore();
     activateRelayAccount(store, {
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -114,6 +116,7 @@ describe("controller", () => {
   it("connectActive dials the relay account's pool while a relay context is active", async () => {
     const store = createSessionStore();
     activateRelayAccount(store, {
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -136,6 +139,7 @@ describe("controller", () => {
     // A relay account that exists but is not the active context: the choice is the *active
     // context*, not "is there a relay at all".
     store.getState().addRelayAccount({
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao",
     });
     const engine = fakeEngine();
@@ -152,6 +156,7 @@ describe("controller", () => {
   it("connectRelayFanout reconciles online/offline machines and prunes removed sessions", async () => {
     const store = createSessionStore();
     activateRelayAccount(store, {
+      accountId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -597,6 +602,56 @@ describe("controller", () => {
 });
 
 /**
+ * Switching between two accounts on the same server (#194).
+ *
+ * A relay does not identify an account: joining a server means creating an account there, so two of
+ * yours can live on one host. `switchContext` resolves the identity to connect as from the scope it
+ * is handed, and while that resolution was `relayAccounts.find(a => a.relayUrl === contextId)` it
+ * returned whichever of the two happened to be first - so switching to the second account
+ * reconnected as the first, and the shell showed one identity's sessions under the other's name.
+ */
+describe("switchContext between two accounts on one relay", () => {
+  const RELAY = "http://relay.test";
+  const first = {
+    accountId: `${RELAY}#u-1`, relayUrl: RELAY, userId: "u-1",
+    publicKey: "pk-1", secretKey: "sk-1", displayName: "Yihao",
+  };
+  const second = {
+    accountId: `${RELAY}#u-2`, relayUrl: RELAY, userId: "u-2",
+    publicKey: "pk-2", secretKey: "sk-2", displayName: "Yihao (review)",
+  };
+
+  it("connects as the account switched to, not as the first one on that relay", async () => {
+    const store = createSessionStore();
+    for (const account of [first, second]) {
+      store.getState().addRelayAccount(account);
+      store.getState().ensureContextForAccount(account);
+    }
+    store.getState().setActiveScope({ contextId: first.accountId });
+    const engine = fakeEngine();
+    const controller = createController(store, engine, { reconnect: { enabled: false } });
+
+    await controller.switchContext({ contextId: second.accountId, workspaceId: "w-2" });
+
+    expect(store.getState().active).toEqual({ contextId: second.accountId, workspaceId: "w-2" });
+    // The identity the transport was *built* with is the one that was picked. It signs this client's
+    // relay auth and stamps its `client.hello`, so a wrong answer here is a wrong answer to the
+    // relay and to every other participant.
+    expect(engine.connectWithCalls).toHaveLength(1);
+    const built = engine.connectWithCalls[0] as unknown as {
+      options: { relayUrl: string; identity: { userId: string; publicKey: string }; clientHello: { name: string } };
+    };
+    expect(built.options.identity).toMatchObject({ userId: "u-2", publicKey: "pk-2" });
+    expect(built.options.clientHello.name).toBe("Yihao (review)");
+    // The relay is the same one either way - which is exactly why it cannot be what selects an account.
+    expect(built.options.relayUrl).toBe(RELAY);
+    // And it is a context of its own, still there beside the one left behind.
+    expect(store.getState().contexts.get(first.accountId)?.identity?.userId).toBe("u-1");
+    controller.dispose?.();
+  });
+});
+
+/**
  * `Controller.reconnect()` - replacing a live connection with a fresh one of the same shape.
  *
  * It exists for settings that are read when a transport is **constructed** and never again, of which
@@ -616,7 +671,7 @@ describe("controller.reconnect", () => {
     expect((engine.connectWithCalls[0] as unknown as { options: { relayOnly?: boolean } }).options.relayOnly)
       .toBeUndefined();
 
-    store.getState().setRelayOnly(account.relayUrl, true);
+    store.getState().setRelayOnly(account.accountId, true);
     await controller.reconnect();
 
     // A second transport, and it read the setting as it stands **now** - the whole point. The first
@@ -868,14 +923,14 @@ describe("connectLocal + the synthesized local machine", () => {
     store.getState().addRelayAccount(account);
     store.getState().ensureContextForAccount(account);
     const relayMachine = { machineId: "m-relay", name: "Studio", online: true, lastSeenAt: "2026-08-06T00:00:00Z", capabilities: [] };
-    store.getState().setMachines([relayMachine], account.relayUrl);
+    store.getState().setMachines([relayMachine], account.accountId);
     expect(store.getState().active.contextId).toBe("local");
     const controller = createController(store, fakeEngine());
 
     await controller.connect();
 
     expect([...store.getState().contexts.get("local")!.machines.keys()]).toEqual(["local"]);
-    expect([...store.getState().contexts.get(account.relayUrl)!.machines.values()]).toEqual([relayMachine]);
+    expect([...store.getState().contexts.get(account.accountId)!.machines.values()]).toEqual([relayMachine]);
   });
 
   it("clears the local machine and drops the empty transport error string on failure", async () => {
@@ -972,7 +1027,7 @@ describe("superseded connection attempts", () => {
     const boot = controller.switchContext({ contextId: "local" });
     await untilConnecting(store);
 
-    await controller.switchContext({ contextId: account.relayUrl });
+    await controller.switchContext({ contextId: account.accountId });
     expect(store.getState().connection).toBe("connected");
 
     // The orphaned local socket finally fails. Before the generation guard this reported its own
@@ -980,7 +1035,7 @@ describe("superseded connection attempts", () => {
     settle.reject(new Error("websocket connection error"));
     await boot;
 
-    expect(store.getState().active.contextId).toBe(account.relayUrl);
+    expect(store.getState().active.contextId).toBe(account.accountId);
     expect(store.getState().connection).toBe("connected");
   });
 
@@ -1117,7 +1172,7 @@ describe("superseded connection attempts", () => {
     deliverTree?.();
     await pending;
 
-    expect(store.getState().contexts.get(account.relayUrl)?.org?.workspaces.map((w) => w.workspaceId)).toEqual(["ws-1"]);
+    expect(store.getState().contexts.get(account.accountId)?.org?.workspaces.map((w) => w.workspaceId)).toEqual(["ws-1"]);
     expect(store.getState().contexts.get("local")?.org).toBeUndefined();
   });
 });
@@ -1178,23 +1233,23 @@ describe("store notifications per inbound event", () => {
       const account = activateRelayAccount(store);
       const engine = fakeEngine();
       const controller = createController(store, engine, { reconnect: { enabled: false } });
-      store.getState().removeRelayAccount(account.relayUrl);
+      store.getState().removeRelayAccount(account.accountId);
       return { store, engine, controller, account };
     }
 
     it("reports switching to it as a connection error rather than rejecting", async () => {
       const { store, controller, account } = signedOutRelayContext();
 
-      await expect(controller.switchContext({ contextId: account.relayUrl })).resolves.toBeUndefined();
+      await expect(controller.switchContext({ contextId: account.accountId })).resolves.toBeUndefined();
 
-      expect(store.getState().active.contextId).toBe(account.relayUrl);
+      expect(store.getState().active.contextId).toBe(account.accountId);
       expect(store.getState().connection).toBe("error");
       expect(store.getState().connectionError).toBe("no active relay context");
     });
 
     it("reports connecting to one of its machines the same way", async () => {
       const { store, controller, account } = signedOutRelayContext();
-      store.getState().setActiveScope({ contextId: account.relayUrl });
+      store.getState().setActiveScope({ contextId: account.accountId });
 
       await expect(controller.connectRelay("m-1")).resolves.toBeUndefined();
 

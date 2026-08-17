@@ -31,7 +31,7 @@ import {
   postRecoveryWrap as realPostRecoveryWrap,
   provisionRecovery as realProvisionRecovery,
 } from "./recovery.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import { deriveAccountId, type PersistedRelayAccount } from "../store/context.js";
 
 interface DeviceInfoResponse {
   deviceId: string;
@@ -151,6 +151,10 @@ export async function enrolDevice(
   if (!device.deviceId) throw new Error("device registration did not return a device id");
 
   const account: PersistedRelayAccount = {
+    // Derived from relay + user, so enrolling this device again produces the *same* account rather
+    // than a second row for one identity - `addRelayAccount` dedupes on that pair too, and both
+    // have to agree or a re-enrolment would orphan the account's pins.
+    accountId: deriveAccountId({ relayUrl: input.relayUrl, userId: input.userId }),
     relayUrl: input.relayUrl,
     userId: input.userId,
     publicKey: input.keys.publicKey,

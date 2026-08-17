@@ -14,6 +14,16 @@ import type {
 import type { TransportInfo } from "@cadre/transport/client";
 
 export type ConnectionState = "disconnected" | "connecting" | "connected" | "reconnecting" | "error";
+/**
+ * The key a context is pooled under: `"local"`, or a relay account's {@link
+ * PersistedRelayAccount.accountId}.
+ *
+ * It used to be the relay url, which made "a context" and "a relay" the same thing and put a
+ * ceiling of one account per relay on the whole client (spec decision **D3**). A person can hold
+ * several accounts on one server, so the key is the *account* now and the relay it is bound to is
+ * a field of it. Nothing here parses the id: it is opaque, and `selectActiveEndpoint` asks the
+ * account (or the context) for an address rather than reading one out of the key.
+ */
 export type ContextId = string;
 
 /**
@@ -50,6 +60,14 @@ export interface ContextIdentity {
 export interface RelayContext {
   contextId: ContextId;
   kind: "relay" | "local";
+  /**
+   * The relay this context talks to, copied from the account when the context is built.
+   *
+   * Needed because `contextId` stopped being an address: `selectActiveEndpoint` has to be able to
+   * name the relay of a context whose account has been signed out from under it, and by then there
+   * is no account left to ask. Absent on the local context, which has `daemonUrl` instead.
+   */
+  relayUrl?: string;
   identity?: ContextIdentity;
   org?: OrgTree;
   orgStale?: boolean;
@@ -90,6 +108,17 @@ export interface ActiveScope {
 }
 
 export interface PersistedRelayAccount {
+  /**
+   * This account's identity *in this client* - the key its context is pooled under, its pins are
+   * filed under, and `lastContextId` names.
+   *
+   * Opaque on purpose. The relay does not issue one yet, so {@link deriveAccountId} mints it from
+   * the pair that does identify an account - the server and the user on it - and the moment the
+   * backend hands out real ids this is where they go, with nothing else to change. What must not
+   * come back is keying on `relayUrl`: that is how two accounts on one server ended up sharing a
+   * context, an org tree and a transcript pool.
+   */
+  accountId: string;
   relayUrl: string;
   userId: string;
   publicKey: string;
@@ -103,9 +132,49 @@ export interface PersistedRelayAccount {
   relayOnly?: boolean;
 }
 
+/**
+ * A workspace pinned to the rail, under the **account** that can reach it.
+ *
+ * Per account rather than per relay: two accounts on one server are members of different
+ * workspaces, so a relay-keyed pin would show each of them the other's rail entries and switch
+ * into a workspace the active identity cannot open.
+ */
 export interface PinnedWorkspace {
-  relayUrl: string;
+  accountId: string;
   workspaceId: string;
+}
+
+/**
+ * The account id for a relay account, until the relay issues one.
+ *
+ * Derived rather than random so that it is stable across restarts and across a re-sign-in: an
+ * account *is* a user on a server, so `addRelayAccount` can recognise the same account arriving
+ * again and update it in place instead of minting a second row beside it. `#` is a separator that
+ * cannot occur in the `userId` half; it is never parsed back out.
+ */
+export function deriveAccountId(account: { relayUrl: string; userId: string }): string {
+  return `${account.relayUrl}#${account.userId}`;
+}
+
+/**
+ * Where switching to an account lands: the account, plus the workspace it left pinned.
+ *
+ * Shared by `bootConnect` and the account switcher so that restoring an account and choosing it
+ * from the menu cannot drift apart. `undefined` when no such account is persisted - the "treat an
+ * unresolvable id as absent" rule boot has always applied, and what the switcher needs when a row
+ * outlives the account behind it: a menu rendered from one snapshot and clicked after a sign-out
+ * removed that row. (Another *window* signing out is not this case and is not handled anywhere -
+ * settings are read once at construction and no `storage` event is listened for.)
+ *
+ * A missing `workspaceId` is legal, not a failure: the sidebar falls back to `org.workspaces[0]`.
+ */
+export function selectScopeForAccount(
+  state: { relayAccounts: PersistedRelayAccount[]; pinnedWorkspaces: PinnedWorkspace[] },
+  accountId: ContextId,
+): ActiveScope | undefined {
+  if (!state.relayAccounts.some((account) => account.accountId === accountId)) return undefined;
+  const workspaceId = state.pinnedWorkspaces.find((pin) => pin.accountId === accountId)?.workspaceId;
+  return workspaceId === undefined ? { contextId: accountId } : { contextId: accountId, workspaceId };
 }
 
 export interface ActiveProjection {
@@ -206,9 +275,9 @@ export interface ActiveEndpoint {
  * - **a relay context whose account was signed out.** `removeRelayAccount` drops the account and its
  *   pins but leaves the context, so a relay context can outlive its sign-in (the case
  *   `selectRequiresRelayAuth` and `RelayControls` also defend). The endpoint is still that relay -
- *   the context id *is* the relay url, since `ensureContextForAccount` keys by `relayUrl` - but the
- *   reason it will not connect is the missing account, so `signedOut` says so rather than letting
- *   the relay take the blame;
+ *   read off `RelayContext.relayUrl`, which the context keeps for exactly this moment, since the
+ *   context id is an account id and not an address - but the reason it will not connect is the
+ *   missing account, so `signedOut` says so rather than letting the relay take the blame;
  * - **an account with no pinned workspace.** The endpoint does not depend on a workspace, so this is
  *   an ordinary relay endpoint;
  * - **a context id with no context**, a store condition `projectActive` also tolerates. There is no
@@ -223,14 +292,40 @@ export function selectActiveEndpoint(state: {
   daemonUrl: string;
 }): ActiveEndpoint {
   const contextId = state.active.contextId;
-  if (state.contexts.get(contextId)?.kind !== "relay") {
+  const context = state.contexts.get(contextId);
+  if (context?.kind !== "relay") {
     return { kind: "local", url: state.daemonUrl, signedOut: false };
   }
+  const account = state.relayAccounts.find((candidate) => candidate.accountId === contextId);
   return {
     kind: "relay",
-    url: contextId,
-    signedOut: !state.relayAccounts.some((account) => account.relayUrl === contextId),
+    // The account first, then the context's own copy for a signed-out relay. The id itself is the
+    // last resort and not an address - a context built by hand (a test, a scenario) can lack a
+    // `relayUrl`, and naming the key is still better than naming nothing.
+    url: account?.relayUrl ?? context.relayUrl ?? contextId,
+    signedOut: account === undefined,
   };
+}
+
+/**
+ * The **address** of the active relay context, for the surfaces that need one rather than a label.
+ *
+ * Separate from {@link selectActiveEndpoint} because that one always answers - it falls back to the
+ * context id, which is fine for a caption and wrong for anything that will be parsed as a url or
+ * signed in to. `RelayAuthRequired` pre-fills the sign-in dialog with this, and an account id
+ * getting through there (`https://relay.test#u-1`) would be stored as a *different* relay from the
+ * one the user is already on, splitting one server into two. So: the account's relay, then the
+ * context's own copy for a relay whose account was signed out, then `undefined` - never the key.
+ */
+export function selectActiveRelayUrl(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  relayAccounts: PersistedRelayAccount[];
+}): string | undefined {
+  const context = state.contexts.get(state.active.contextId);
+  if (context?.kind !== "relay") return undefined;
+  const account = state.relayAccounts.find((candidate) => candidate.accountId === state.active.contextId);
+  return account?.relayUrl ?? context.relayUrl;
 }
 
 export function selectActiveRelayAccount(state: {
@@ -240,7 +335,7 @@ export function selectActiveRelayAccount(state: {
 }): PersistedRelayAccount | undefined {
   const context = state.contexts.get(state.active.contextId);
   if (!context || context.kind !== "relay") return undefined;
-  return state.relayAccounts.find((account) => account.relayUrl === state.active.contextId);
+  return state.relayAccounts.find((account) => account.accountId === state.active.contextId);
 }
 
 /**
@@ -313,7 +408,7 @@ export function selectRequiresRelayAuth(
   const context = state.contexts.get(state.active.contextId);
   if (!context) return false;
   if (context.kind === "relay") {
-    return !state.relayAccounts.some((account) => account.relayUrl === state.active.contextId);
+    return !state.relayAccounts.some((account) => account.accountId === state.active.contextId);
   }
   return !options.hasLocalDaemon && state.relayAccounts.length === 0;
 }

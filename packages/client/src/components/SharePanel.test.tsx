@@ -12,12 +12,13 @@ const kp = generateSigningKeyPair();
 function storeWithUser() {
   const store = createSessionStore();
   const account: PersistedRelayAccount = {
+    accountId: "http://relay.test#u-1",
     relayUrl: "http://relay.test", userId: "u-1",
     publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Owner",
   };
   store.getState().addRelayAccount(account);
   store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+  store.getState().setActiveScope({ contextId: account.accountId });
   return store;
 }
 

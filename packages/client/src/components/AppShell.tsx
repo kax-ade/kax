@@ -14,7 +14,7 @@ import { useKeybindings } from "../hooks/useKeybindings.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { createRelayRegistry } from "../relay/registry.js";
-import { selectActiveRelayAccount, selectRequiresRelayAuth } from "../store/context.js";
+import { selectActiveRelayAccount, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
 import {
   activeSessionEditorId,
@@ -70,8 +70,11 @@ export function AppShell() {
   const connection = useSessionState((s) => s.connection);
   const connectionError = useSessionState((s) => s.connectionError);
   const daemonUrl = useSessionState((s) => s.daemonUrl);
-  const activeContextId = useSessionState((s) => s.active.contextId);
   const activeContextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
+  // The relay behind the active context, and deliberately not `active.contextId`: since #194 that is
+  // an *account* id, and the overlay below feeds this straight into the sign-in dialog - which would
+  // then store `https://relay.test#u-1` as a relay of its own and split one server in two.
+  const activeRelayUrl = useSessionState(selectActiveRelayUrl);
   const layoutMode = useSessionState((s) => s.layoutMode);
   // Where a new terminal starts. `activeProjectKey` is the *registered daemon* project's id for the
   // ordinary case; anything else (an org project, a checkout, a cwd group) has no daemon project to
@@ -292,8 +295,12 @@ export function AppShell() {
     const registry = createRelayRegistry({
       relayUrl: account.relayUrl,
       identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
-      onMachines: (machines) => setMachines(machines, account.relayUrl),
-      onRegistryEvent: (event) => applyRegistryEvent(event, account.relayUrl),
+      // The relay is what the registry *connects* to; the account is what its answers belong to.
+      // Both of these take a context id, and a context is keyed by the account since #194 - passing
+      // the relay url leaves `patchContext` with nothing to patch, so the machine roster is dropped
+      // on the floor and every picker looks like a relay with no machines.
+      onMachines: (machines) => setMachines(machines, account.accountId),
+      onRegistryEvent: (event) => applyRegistryEvent(event, account.accountId),
     });
     registry.start().catch(() => undefined);
     return () => registry.stop();
@@ -349,7 +356,7 @@ export function AppShell() {
           <WorkbenchPart name="editor" ariaLabel="editor" className="h-full w-full" />
           {showRelayAuthRequired ? (
             <div className="absolute inset-0 z-10 bg-background/95">
-              <RelayAuthRequired relayUrl={activeContextKind === "relay" ? activeContextId : undefined} />
+              <RelayAuthRequired relayUrl={activeRelayUrl} />
             </div>
           ) : null}
           {showDaemonUnavailable ? (

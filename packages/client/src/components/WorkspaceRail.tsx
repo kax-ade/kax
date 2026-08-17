@@ -63,12 +63,12 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
       <div className="flex min-h-0 w-full flex-col items-center gap-3 overflow-y-auto">
         {relayAccounts.map((account) => (
           <RelayGroup
-            key={account.relayUrl}
+            key={account.accountId}
             account={account}
-            pins={pinnedWorkspaces.filter((pin) => pin.relayUrl === account.relayUrl)}
+            pins={pinnedWorkspaces.filter((pin) => pin.accountId === account.accountId)}
             active={active}
             contexts={contexts}
-            onSwitch={(pin) => void controller.switchContext({ contextId: account.relayUrl, workspaceId: pin.workspaceId })}
+            onSwitch={(pin) => void controller.switchContext({ contextId: account.accountId, workspaceId: pin.workspaceId })}
           />
         ))}
       </div>
@@ -132,17 +132,27 @@ function RelayGroup({
   contexts: Map<string, RelayContext>;
   onSwitch: (pin: PinnedWorkspace) => void;
 }) {
+  const host = relayLabel(account.relayUrl);
   return (
     <div className="flex w-full flex-col items-center gap-1">
-      <div className="max-w-full truncate px-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground">
-        {relayLabel(account.relayUrl)}
+      {/*
+        The account, not the server. Two of your accounts can live on one relay (#194), and a group
+        header showing the host would print the same three truncated characters twice with no way to
+        tell which pins belonged to which of you. The host is not lost - it is in the `title`, where
+        60px of rail can afford it.
+      */}
+      <div
+        className="max-w-full truncate px-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground"
+        title={`${account.displayName} · ${host}`}
+      >
+        {account.displayName}
       </div>
       {pins.map((pin) => {
         const name = workspaceName(contexts, pin);
-        const selected = active.contextId === account.relayUrl && active.workspaceId === pin.workspaceId;
+        const selected = active.contextId === account.accountId && active.workspaceId === pin.workspaceId;
         return (
           <RailButton
-            key={`${pin.relayUrl}:${pin.workspaceId}`}
+            key={`${pin.accountId}:${pin.workspaceId}`}
             ariaLabel={name}
             active={selected}
             onClick={() => onSwitch(pin)}
@@ -206,7 +216,7 @@ function workspaceName(
   pin: PinnedWorkspace,
 ): string {
   return contexts
-    .get(pin.relayUrl)
+    .get(pin.accountId)
     ?.org
     ?.workspaces
     .find((workspace) => workspace.workspaceId === pin.workspaceId)

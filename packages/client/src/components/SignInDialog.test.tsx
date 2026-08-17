@@ -118,6 +118,7 @@ describe("SignInDialog", () => {
     });
     const store = createSessionStore();
     store.getState().addRelayAccount({
+      accountId: "https://relay.test#u1",
       relayUrl: "https://relay.test",
       userId: "u1",
       publicKey: "old-pub",

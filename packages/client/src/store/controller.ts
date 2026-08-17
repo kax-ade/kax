@@ -786,9 +786,9 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // then render for a daemon that has no org at all, and nothing would correct it.
     try {
       const tree = await fetchOrgTree(account, fetchImpl);
-      store.getState().setOrgTree(tree, account.relayUrl);
+      store.getState().setOrgTree(tree, account.accountId);
     } catch {
-      store.getState().setOrgTree(undefined, account.relayUrl);
+      store.getState().setOrgTree(undefined, account.accountId);
     }
   }
 
@@ -1458,7 +1458,10 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   async function switchContext(scope: ActiveScope): Promise<void> {
     await disconnectEngine();
     store.getState().setActiveScope(scope);
-    const account = store.getState().relayAccounts.find((candidate) => candidate.relayUrl === scope.contextId);
+    // By account id, which is what a relay context is keyed by: matching on the relay url would
+    // hand back whichever of your accounts on that server happened to be stored first, and two
+    // accounts on one relay would take turns being each other.
+    const account = store.getState().relayAccounts.find((candidate) => candidate.accountId === scope.contextId);
     if (account) store.getState().ensureContextForAccount(account);
     await connectActive();
   }

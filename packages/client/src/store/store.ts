@@ -16,6 +16,7 @@ import type {
   WorktreeStatus,
 } from "@cadre/protocol";
 import {
+  deriveAccountId,
   emptyContext,
   projectActive,
   type ActiveScope,
@@ -323,8 +324,15 @@ export interface SessionState {
   setDaemonUrl(url: string): void;
   setUserId(userId: string): void;
   setName(name: string): void;
+  /**
+   * Persist a relay account, replacing the row for the same identity if there is one.
+   *
+   * Idempotent per *identity*, not per id - see the implementation for why an incoming
+   * `accountId` never overwrites a stored one.
+   */
   addRelayAccount(account: PersistedRelayAccount): void;
-  removeRelayAccount(relayUrl: string): void;
+  /** By {@link PersistedRelayAccount.accountId}. Drops the account's pins with it. */
+  removeRelayAccount(accountId: string): void;
   /**
    * Record the relay-only (hide-my-IP) preference for one account.
    *
@@ -340,7 +348,7 @@ export interface SessionState {
    * changing it is a reconnect, and a reconnect is the caller's to ask for and the user's to consent
    * to. See `RelayOnlySwitch`.
    */
-  setRelayOnly(relayUrl: string, relayOnly: boolean): void;
+  setRelayOnly(accountId: string, relayOnly: boolean): void;
   ensureContextForAccount(account: PersistedRelayAccount): void;
   pinWorkspace(pin: PinnedWorkspace): void;
   unpinWorkspace(pin: PinnedWorkspace): void;
@@ -386,6 +394,14 @@ interface PersistedSettings {
   activeProjectKey?: string;
 }
 
+/**
+ * The two shapes an account can have **in storage**: with an `accountId` (written by this version)
+ * or without one (written by every version that keyed a context by its relay url). Same for a pin,
+ * which used to name a `relayUrl`. `loadSettings` upgrades both on the way in; see `migrateAccounts`.
+ */
+type StoredRelayAccount = Omit<PersistedRelayAccount, "accountId"> & { accountId?: string };
+type StoredPin = { workspaceId: string; accountId?: string; relayUrl?: string };
+
 function isRelayUser(value: unknown): value is RelayUser {
   if (!value || typeof value !== "object") return false;
   const candidate = value as Record<string, unknown>;
@@ -422,8 +438,27 @@ function loadSettings(): PersistedSettings {
       workspaces?: unknown;
       legacyMigratedAt?: unknown;
     };
-    const relayAccounts = Array.isArray(parsed.relayAccounts)
-      ? parsed.relayAccounts as PersistedRelayAccount[]
+    /*
+     * Two upgrades, oldest first.
+     *
+     * `relayUser` was the single-account era: one relay, one identity, no list. It becomes a
+     * one-element list, exactly as before.
+     *
+     * The newer one is this change's: accounts had no `accountId` and pins named a `relayUrl`,
+     * because the relay url *was* the identity. Every such account gets the derived id, and every
+     * pin is rewritten to the id of the account on its relay. A pin naming a relay with no account
+     * is dropped rather than kept unresolvable - the same "treat as absent" rule `boot.ts` applies
+     * to a `lastContextId` it cannot place.
+     *
+     * Legacy data cannot contain two accounts on one relay, so "the account on this relay" is
+     * unambiguous whenever a legacy pin resolves: the version that wrote those blobs replaced by
+     * relay url (`addRelayAccount` filtered `existing.relayUrl !== account.relayUrl`), so signing in
+     * as a second user on a server *overwrote* the first and the list held at most one row per relay.
+     * Hand-edited storage could hold two; the first would then take the relay-keyed pins, which is
+     * why this is stated rather than assumed silently.
+     */
+    const storedAccounts: StoredRelayAccount[] = Array.isArray(parsed.relayAccounts)
+      ? parsed.relayAccounts as StoredRelayAccount[]
       : isRelayUser(parsed.relayUser)
         ? [{
             relayUrl: parsed.relayUser.relayUrl,
@@ -434,9 +469,50 @@ function loadSettings(): PersistedSettings {
             relayOnly: parsed.relayUser.relayOnly,
           }]
         : [];
-    const pinnedWorkspaces = Array.isArray(parsed.pinnedWorkspaces)
-      ? parsed.pinnedWorkspaces as PinnedWorkspace[]
+    let upgraded = isRelayUser(parsed.relayUser) && !Array.isArray(parsed.relayAccounts);
+    const relayAccounts: PersistedRelayAccount[] = storedAccounts.map((account) => {
+      if (account.accountId) return account as PersistedRelayAccount;
+      upgraded = true;
+      return { ...account, accountId: deriveAccountId(account) };
+    });
+    const accountIdForRelay = (relayUrl: string): string | undefined =>
+      relayAccounts.find((account) => account.relayUrl === relayUrl)?.accountId;
+
+    const storedPins: StoredPin[] = Array.isArray(parsed.pinnedWorkspaces)
+      ? parsed.pinnedWorkspaces as StoredPin[]
       : [];
+    const pinnedWorkspaces: PinnedWorkspace[] = [];
+    for (const pin of storedPins) {
+      if (pin.accountId) {
+        pinnedWorkspaces.push({ accountId: pin.accountId, workspaceId: pin.workspaceId });
+        continue;
+      }
+      upgraded = true;
+      const accountId = pin.relayUrl === undefined ? undefined : accountIdForRelay(pin.relayUrl);
+      if (accountId !== undefined) pinnedWorkspaces.push({ accountId, workspaceId: pin.workspaceId });
+    }
+
+    /*
+     * `lastContextId` went the same way. It is a context id, so a stored relay url has to be
+     * translated or the restore silently lands somewhere else on the first boot after upgrading.
+     * An id that already names an account, or `"local"`, is left alone; anything unplaceable is
+     * left alone too, because `boot.ts` ignores what it cannot resolve and a rewrite here could
+     * only turn one unresolvable value into another.
+     */
+    const storedLastContextId = parsed.lastContextId;
+    let lastContextId = storedLastContextId;
+    if (
+      storedLastContextId !== undefined
+      && storedLastContextId !== "local"
+      && !relayAccounts.some((account) => account.accountId === storedLastContextId)
+    ) {
+      const accountId = accountIdForRelay(storedLastContextId);
+      if (accountId !== undefined) {
+        lastContextId = accountId;
+        upgraded = true;
+      }
+    }
+
     const {
       pinnedWorkspaces: _parsedPinnedWorkspaces,
       relayAccounts: _parsedRelayAccounts,
@@ -450,6 +526,9 @@ function loadSettings(): PersistedSettings {
       ...persistedFields,
       relayAccounts,
       pinnedWorkspaces,
+      // After the spread: `persistedFields` still carries the *stored* one, which may be a relay
+      // url this version cannot resolve.
+      lastContextId,
       // Fixed rather than spread, and no longer merely validated: the stored value is not
       // read at all. An unknown one never was - it would leave a window that enforces
       // nothing and explains nothing, because every reader tests for `"buddy"` - and
@@ -465,7 +544,13 @@ function loadSettings(): PersistedSettings {
       // before the withdrawal is one it wants to honour.
       layoutMode: DEFAULT_LAYOUT_MODE,
     };
-    if (Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
+    /*
+     * Written back only when something was actually upgraded, so a boot that changed nothing does
+     * not touch storage. Without this the derived ids and rewritten pins would live in memory only
+     * and be re-derived on every launch - harmless while the derivation is pure, but it would go
+     * wrong the moment ids stop being derivable (a backend-issued id, a `userId` that changes).
+     */
+    if (upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
       saveSettings(settings);
     }
     return settings;
@@ -770,33 +855,62 @@ export function createSessionStore(): StoreApi<SessionState> {
     setUserId: (userId) => { set({ userId }); saveSettings(currentSettings(get)); },
     setName: (name) => { set({ name }); saveSettings(currentSettings(get)); },
     addRelayAccount: (account) => {
-      set((s) => ({ relayAccounts: [...s.relayAccounts.filter((existing) => existing.relayUrl !== account.relayUrl), account] }));
+      set((s) => {
+        /*
+         * Replaced by *who it is*, not by the id it arrives with.
+         *
+         * An account is a user on a server, so signing in again as the same person on the same
+         * relay is an update - fresh tokens, a new device id - and must not leave two rows for
+         * one identity. It keeps the **stored** `accountId` when it does: that id is what the
+         * pins and `lastContextId` point at, so honouring an incoming one would silently orphan
+         * every workspace this account had pinned. A genuinely new account on the same relay has
+         * a different `userId` and lands beside it.
+         *
+         * The identity match is tried **first**, and the id only as a fallback, because the two can
+         * disagree: an id that names one stored row while the relay/user pair names another. They
+         * cannot disagree while every id is `deriveAccountId`'s (the pair *is* the id), but they
+         * will the moment the relay issues ids - and resolving such a case by id would overwrite one
+         * person's row, and their pins, with somebody else's identity.
+         */
+        const same = s.relayAccounts.find((existing) => (
+          existing.relayUrl === account.relayUrl && existing.userId === account.userId
+        )) ?? s.relayAccounts.find((existing) => existing.accountId === account.accountId);
+        const merged = same ? { ...account, accountId: same.accountId } : account;
+        return {
+          relayAccounts: [
+            ...s.relayAccounts.filter((existing) => existing !== same),
+            merged,
+          ],
+        };
+      });
       saveSettings(currentSettings(get));
     },
-    setRelayOnly: (relayUrl, relayOnly) => {
+    setRelayOnly: (accountId, relayOnly) => {
       const current = get();
-      if (!current.relayAccounts.some((account) => account.relayUrl === relayUrl)) return;
+      if (!current.relayAccounts.some((account) => account.accountId === accountId)) return;
       set({
         relayAccounts: current.relayAccounts.map((account) => (
-          account.relayUrl === relayUrl ? { ...account, relayOnly } : account
+          account.accountId === accountId ? { ...account, relayOnly } : account
         )),
       });
       saveSettings(currentSettings(get));
-      get().patchContext(relayUrl, (ctx) => {
+      get().patchContext(accountId, (ctx) => {
         if (ctx.identity) ctx.identity = { ...ctx.identity, relayOnly };
       });
     },
-    removeRelayAccount: (relayUrl) => {
+    removeRelayAccount: (accountId) => {
       set((s) => ({
-        relayAccounts: s.relayAccounts.filter((account) => account.relayUrl !== relayUrl),
-        pinnedWorkspaces: s.pinnedWorkspaces.filter((pin) => pin.relayUrl !== relayUrl),
+        relayAccounts: s.relayAccounts.filter((account) => account.accountId !== accountId),
+        pinnedWorkspaces: s.pinnedWorkspaces.filter((pin) => pin.accountId !== accountId),
       }));
       saveSettings(currentSettings(get));
     },
     ensureContextForAccount: (account) => {
       const current = get();
-      if (current.contexts.has(account.relayUrl)) return;
-      const context = emptyContext("relay", account.relayUrl);
+      if (current.contexts.has(account.accountId)) return;
+      const context = emptyContext("relay", account.accountId);
+      // Kept on the context so a sign-out cannot leave it unable to say which relay it was for.
+      context.relayUrl = account.relayUrl;
       context.identity = {
         userId: account.userId,
         publicKey: account.publicKey,
@@ -809,18 +923,18 @@ export function createSessionStore(): StoreApi<SessionState> {
         relayOnly: account.relayOnly,
       };
       const contexts = new Map(current.contexts);
-      contexts.set(account.relayUrl, context);
+      contexts.set(account.accountId, context);
       reproject(set, contexts, current.active);
     },
     pinWorkspace: (pin) => {
-      if (!get().pinnedWorkspaces.some((existing) => existing.relayUrl === pin.relayUrl && existing.workspaceId === pin.workspaceId)) {
+      if (!get().pinnedWorkspaces.some((existing) => existing.accountId === pin.accountId && existing.workspaceId === pin.workspaceId)) {
         set((s) => ({ pinnedWorkspaces: [...s.pinnedWorkspaces, pin] }));
       }
       saveSettings(currentSettings(get));
     },
     unpinWorkspace: (pin) => {
       set((s) => ({
-        pinnedWorkspaces: s.pinnedWorkspaces.filter((existing) => !(existing.relayUrl === pin.relayUrl && existing.workspaceId === pin.workspaceId)),
+        pinnedWorkspaces: s.pinnedWorkspaces.filter((existing) => !(existing.accountId === pin.accountId && existing.workspaceId === pin.workspaceId)),
       }));
       saveSettings(currentSettings(get));
     },
