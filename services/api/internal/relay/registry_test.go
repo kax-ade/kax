@@ -424,6 +424,12 @@ func TestAMachineGoingAwayIsAnnouncedToItsAudience(t *testing.T) {
 	// A second uplink for the same machine: the first closing must not report it offline.
 	second := h.dial(t)
 	second.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+	// "There are two uplinks" is this case's precondition, and `ready` does not establish it: attach
+	// registers the uplink *after* the handshake, on this connection's own goroutine, so a first
+	// uplink whose teardown wins that race counts one uplink and announces the machine offline --
+	// exactly the event the assertion below forbids. Waited for rather than assumed; see
+	// uplinkBarrier.
+	second.uplinkBarrier("attach-second")
 
 	_ = machine.socket.CloseNow()
 	owner.expectNoEvent(300 * time.Millisecond)
