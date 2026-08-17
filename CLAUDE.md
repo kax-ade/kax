@@ -149,6 +149,14 @@ Two things this does *not* relax, because they are what makes a narrow local run
 - **Watch the run you merged.** A red `main` blocks everyone, so if your merge breaks it, fix
   forward or revert straight away rather than leaving it for whoever notices next.
 
+And one piece of housekeeping that merging quickly makes easy to skip:
+
+- **Delete the worktree once its PR is merged.** `git worktree list` shows what is still around
+  and `git worktree remove <path>` clears it (`--force` when it holds build output), followed by
+  `git worktree prune`. Leaving it costs more than disk: a merged worktree pins a dead branch,
+  keeps a whole `node_modules`/`target` tree, and reads to the next session exactly like work
+  still in progress.
+
 ## Commit conventions
 
 Commits follow [Conventional Commits](https://www.conventionalcommits.org/):
