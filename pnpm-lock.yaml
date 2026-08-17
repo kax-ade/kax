@@ -48,8 +48,6 @@ importers:
         specifier: ^1.1.0
         version: 1.1.0
 
-  packages/api: {}
-
   packages/client:
     dependencies:
       '@assistant-ui/react':
@@ -438,6 +436,8 @@ importers:
       vite:
         specifier: ^5
         version: 5.4.21(@types/node@22.20.1)
+
+  services/api: {}
 
 packages:
 

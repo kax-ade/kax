@@ -58,15 +58,18 @@ jobs:
       # about portability should not be measured on a version that changes under
       # us. The two modules declare *floors*, not pins, and they no longer agree:
       # `packages/protocol/go` is stdlib plus one validator and still floors at 1.21,
-      # while `packages/api` floors at 1.25.7 because `pressly/goose/v3` demands it.
+      # while `services/api` floors at 1.25.7 because `pressly/goose/v3` demands it.
       # This pin satisfies both and is what development uses.
-      # A glob, not a single path: there are two Go modules now (`packages/protocol/go`
-      # and `packages/api`), and either may grow a dependency. Naming one file would
-      # silently stop keying the cache on the other.
+      # A repo-wide glob, not a list of paths: there are two Go modules now
+      # (`packages/protocol/go` and `services/api`), either may grow a dependency, and
+      # one of them has already moved directory once. Naming a file - or rooting the
+      # glob at `packages/**`, as this did until `services/api` left `packages/` - stops
+      # keying the cache on whatever moved out from under it, and does so silently,
+      # because a glob that still matches the *other* module is not an error.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
-          cache-dependency-path: packages/**/go.sum
+          cache-dependency-path: '**/go.sum'
 
       - name: Install
         run: pnpm install --frozen-lockfile
@@ -127,9 +130,9 @@ jobs:
       # Split as two jobs rather than two steps so a red tick names which question failed.
       - name: Go race detector
         run: go test -race -count=1 ./...
-        working-directory: packages/api
+        working-directory: services/api
 
-  # `packages/api`'s database-backed suites, run against a real Postgres and a real Redis.
+  # `services/api`'s database-backed suites, run against a real Postgres and a real Redis.
   #
   # Until this job, almost none of them ran anywhere. `pnpm test` and the race step above
   # both leave `DATABASE_URL` and `CADRE_RELAY_REDIS_URL` unset; `internal/dbtest` and
@@ -221,13 +224,13 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      # No pnpm and no Node: `packages/api` is a Go module that builds and tests on its own.
+      # No pnpm and no Node: `services/api` is a Go module that builds and tests on its own.
       # Same Go version and same cache key as the `node` job, so the two cannot answer the
       # same question on different toolchains.
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
-          cache-dependency-path: packages/**/go.sum
+          cache-dependency-path: '**/go.sum'
 
       # `-p 1` is the command CONTRIBUTING.md tells developers to run, and CI running something
       # else is how a CI-only failure becomes unreproducible. Its stated reason is Windows
@@ -243,7 +246,7 @@ jobs:
       # containers' published ports are not listening.
       - name: Test
         shell: bash
-        working-directory: packages/api
+        working-directory: services/api
         env:
           DATABASE_URL: postgresql://cadre:cadre@127.0.0.1:5432/cadre_api_test_ci
           CADRE_RELAY_REDIS_URL: redis://127.0.0.1:6379/0
@@ -332,8 +335,8 @@ jobs:
           # human-readable log that #109-style flake triage reads.
           awk '
             $1 == "---" && $2 == "PASS:" { pending[++n] = $3; next }
-            ($1 == "ok" || $1 == "FAIL" || $1 == "?") && $2 ~ /packages\/api/ {
-              pkg = $2; sub(/^.*packages\/api\//, "", pkg)
+            ($1 == "ok" || $1 == "FAIL" || $1 == "?") && $2 ~ /services\/api/ {
+              pkg = $2; sub(/^.*services\/api\//, "", pkg)
               for (i = 1; i <= n; i++) print pkg ":" pending[i]
               n = 0
             }
@@ -474,7 +477,7 @@ jobs:
       - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
         with:
           go-version: '1.26'
-          cache-dependency-path: packages/**/go.sum
+          cache-dependency-path: '**/go.sum'
 
       # `cadre-forwarder`'s live_relay suite talks to a real Go relay. It does
       # not skip when the binary is absent — it fails, deliberately, so that a
@@ -482,7 +485,7 @@ jobs:
       # makes this job exercise the Rust/Go seam that neither language's own
       # suite covers.
       - name: Build the Go relay for the live interop suite
-        working-directory: packages/api
+        working-directory: services/api
         run: go build -o "${{ runner.temp }}/cadre-relay.exe" ./cmd/cadre-relay
 
       - name: Test
