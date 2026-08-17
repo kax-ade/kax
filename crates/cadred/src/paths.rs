@@ -111,6 +111,26 @@ pub fn read_mirror_config(state_dir: &Path) -> MirrorConfig {
     }
 }
 
+/// A scratch file **no other writer can be using**: `config.json.<pid>.<n>.tmp`.
+///
+/// Both halves are load-bearing. The pid separates two processes — a `cadre daemon mirror` in a
+/// terminal and the desktop app's own call to it are different processes writing the same state
+/// directory. The counter separates two writes within one process, which is what a GUI produces
+/// when a switch is clicked twice. Without either, the "corrupt file is impossible" guarantee
+/// [`set_mirror_enabled`] documents is false: the loser's truncated scratch is what the winner's
+/// `rename` would publish as `config.json`.
+///
+/// Not a random name: the pid and a counter are enough to be unique among live writers, and a
+/// predictable one leaves an abandoned scratch file identifiable rather than anonymous litter.
+fn scratch_path(path: &Path) -> PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let seq = NEXT.fetch_add(1, Ordering::Relaxed);
+    // `with_extension` replaces `json`, so this reads `config.json.1234.0.tmp` — the target's name
+    // with a suffix, never a different stem that a reader could mistake for a second config.
+    path.with_extension(format!("json.{}.{seq}.tmp", std::process::id()))
+}
+
 /// Set (or clear) `mirror.enabled` in `config.json`, leaving every other key alone.
 ///
 /// This is the write half of [`read_mirror_config`], and the only supported way to change the mirror
@@ -180,8 +200,10 @@ pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::R
     // document each of them read. That is a human toggling the same switch in two places at the
     // same second, and the cost is one lost keystroke rather than a corrupt file — a lock file
     // guarding a preferences file is machinery with its own failure modes (a stale lock is a
-    // setting nobody can change).
-    let scratch = path.with_extension("json.tmp");
+    // setting nobody can change). That claim depends entirely on [`scratch_path`] giving each
+    // writer its own file: a shared one puts the corruption straight back, because one writer's
+    // truncated-and-half-rewritten scratch is what the other's `rename` would publish.
+    let scratch = scratch_path(&path);
     std::fs::write(&scratch, format!("{json}\n"))?;
     if let Err(err) = std::fs::rename(&scratch, &path) {
         let _ = std::fs::remove_file(&scratch);
@@ -449,6 +471,26 @@ mod tests {
         let raw = std::fs::read_to_string(config_path(&dir)).expect("read");
         let value: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
         assert_eq!(value["somethingElse"]["keep"], serde_json::Value::Bool(true));
+    }
+
+    #[test]
+    fn no_two_writers_share_a_scratch_file() {
+        // The defect a fixed `config.json.tmp` reintroduces, and the reason the rename exists: two
+        // writers on one scratch path means B can be halfway through rewriting the file A is about
+        // to rename over `config.json`, so the target lands holding B's half-written document. The
+        // name therefore carries the process and a counter within it — the two axes a second writer
+        // can differ on.
+        let path = config_path(Path::new("C:/Users/dev/.cadre"));
+        let first = scratch_path(&path);
+        let second = scratch_path(&path);
+        assert_ne!(first, second, "two writes in one process reused a scratch path");
+        for scratch in [&first, &second] {
+            let name = scratch.file_name().expect("name").to_string_lossy().into_owned();
+            assert!(name.starts_with("config.json."), "{name}");
+            assert!(name.ends_with(".tmp"), "{name}");
+            assert!(name.contains(&std::process::id().to_string()), "no pid in {name}");
+            assert_ne!(*scratch, path, "the scratch file is the target");
+        }
     }
 
     #[test]
