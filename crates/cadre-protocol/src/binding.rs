@@ -70,7 +70,7 @@ pub type ArgsRecord = BTreeMap<String, Value>;
 /// variant stops the crate compiling until it has modes, and `vendors_match_the_artifact`
 /// asserts this array against the artifact's own `Vendor` enum, so a vendor added in zod cannot
 /// be missing here either.
-pub const VENDORS: [Vendor; 2] = [Vendor::Claude, Vendor::Codex];
+pub const VENDORS: [Vendor; 3] = [Vendor::Claude, Vendor::Codex, Vendor::Gemini];
 
 /// The vendor's spelling on the wire.
 ///
@@ -83,6 +83,7 @@ pub fn vendor_wire_name(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "claude",
         Vendor::Codex => "codex",
+        Vendor::Gemini => "gemini",
     }
 }
 
@@ -101,6 +102,7 @@ fn vendor_label(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "Claude",
         Vendor::Codex => "Codex",
+        Vendor::Gemini => "Gemini CLI",
     }
 }
 
@@ -135,12 +137,23 @@ pub fn advertises_mode(
 /// (design §5.3, measured against `codex-cli 0.147.0`). A PTY wrapper needs the native session
 /// id *before* the first byte so the daemon can claim the transcript it is about to write;
 /// `claude` hands that over with `--session-id` and Codex offers no equivalent for an
-/// interactive TUI. `acp` appears for no vendor: design §6 designs it and nothing implements it.
+/// interactive TUI.
+///
+/// **`pty` now appears for no vendor either, and that is a gate rather than a boundary** (ACP
+/// alignment design D9). The `pty` adapter holds the buggiest logic in the tree — the
+/// paste-versus-submit timing heuristic, and an approval hook that fails *open* — so Preview
+/// ships without it. `crates/cadre-adapter/src/pty/` is retained rather than deleted, and
+/// re-enabling the mode is this one match arm; that is precisely why the gate lives here rather
+/// than in a `#[cfg]` or a deletion. [`mode_refusal`] says "gated for Preview" for that reason.
+///
+/// `gemini` runs in `acp` and nothing else (D11). There is no `sdk` row for it because `sdk`
+/// names *the vendor's own Agent SDK driven as a subprocess*, which CADRE does not do for
+/// Gemini — the ACP client adapter speaks JSON-RPC to `gemini --acp` instead.
 #[must_use]
 pub fn vendor_modes(vendor: Vendor) -> &'static [SessionMode] {
     match vendor {
-        Vendor::Claude => &[SessionMode::Sdk, SessionMode::Pty],
-        Vendor::Codex => &[SessionMode::Sdk],
+        Vendor::Claude | Vendor::Codex => &[SessionMode::Sdk],
+        Vendor::Gemini => &[SessionMode::Acp],
     }
 }
 
@@ -150,16 +163,31 @@ pub fn vendor_can_run_mode(vendor: Vendor, mode: SessionMode) -> bool {
     vendor_modes(vendor).contains(&mode)
 }
 
-/// The vendors CADRE can run in a terminal — `claude` only.
+/// The vendors CADRE can run in a terminal — **none, for Preview** (D9).
 ///
 /// Derived rather than declared, exactly as the TypeScript derives it from `VENDOR_MODES`: a
-/// hand-written `[Vendor::Claude]` would be a second place to update when a terminal adapter is
-/// written for something else, and the one that gets forgotten is the one a spawn surface reads.
+/// hand-written list would be a second place to update when a terminal adapter is written for
+/// something else, and the one that gets forgotten is the one a spawn surface reads. That
+/// derivation is also what makes D9's gate a single edit — this empties itself when the `pty`
+/// rows go, and refills when they come back.
 #[must_use]
 pub fn terminal_capable_vendors() -> Vec<Vendor> {
     VENDORS
         .into_iter()
         .filter(|vendor| vendor_can_run_mode(*vendor, SessionMode::Pty))
+        .collect()
+}
+
+/// The vendors CADRE drives over the Agent Client Protocol, as opposed to a native driver.
+///
+/// Derived from [`vendor_modes`] for the same reason [`terminal_capable_vendors`] is: a
+/// hand-written list is a second place to update, and the one that gets forgotten is the one
+/// [`takeover_refusal`] reads.
+#[must_use]
+pub fn acp_vendors() -> Vec<Vendor> {
+    VENDORS
+        .into_iter()
+        .filter(|vendor| vendor_can_run_mode(*vendor, SessionMode::Acp))
         .collect()
 }
 
@@ -183,6 +211,15 @@ pub enum ModeRefusalReason {
     /// The pair exists in CADRE and *this daemon* registered nothing for it — the `node-pty`
     /// that failed to load. A property of one install; another machine may well offer it.
     NotRegisteredHere,
+    /// The conversation exists, but CADRE cannot **adopt** it: this vendor is driven over ACP,
+    /// and take-over is native-only (ACP alignment design D12).
+    ///
+    /// A third reason rather than a flavour of the first two, because it answers a different
+    /// question. Those two are about a `(vendor, mode)` *adapter*; this is about acquiring a
+    /// conversation CADRE did not start. The cause is upstream of the protocol: mirror discovery
+    /// finds sessions by tailing vendor transcript files, and an ACP agent need not write one —
+    /// so mapping take-over onto `session/load` would specify a path discovery never reaches.
+    TakeoverNotSupported,
 }
 
 impl ModeRefusalReason {
@@ -192,6 +229,7 @@ impl ModeRefusalReason {
         match self {
             Self::VendorHasNoAdapter => "vendor-has-no-adapter",
             Self::NotRegisteredHere => "not-registered-here",
+            Self::TakeoverNotSupported => "takeover-not-supported",
         }
     }
 }
@@ -223,18 +261,29 @@ pub fn mode_refusal(vendor: Vendor, mode: SessionMode, available: &[SessionMode]
         // Named as a limitation with a stated cause and a stated alternative. "No adapter" alone
         // reads as breakage, and a user who reads breakage retries, switches machines, and files
         // a bug — three things that cannot work.
+        //
+        // The `pty` arm no longer says anything per vendor, because since D9 the answer no longer
+        // varies by vendor: the mode is gated off for all of them. Codex's own separate reason for
+        // never having had one is recorded on [`vendor_modes`], where it will be needed again if
+        // the gate lifts.
         let message = if mode == SessionMode::Pty {
-            format!(
-                "CADRE has no terminal adapter for {vendor_name}, so this conversation cannot run \
-                 in a terminal — only as a chat (sdk) binding. {name} gives CADRE no way to tie \
-                 its CLI to a known conversation before the first byte, which is what owning a \
-                 terminal requires. This is a known limitation of CADRE, not a failure of this \
-                 session, and no other machine will do better."
-            )
+            "Terminal (pty) bindings are gated off for the CADRE Preview, so this conversation \
+             cannot run in a terminal — only as a chat (sdk) binding. The terminal adapter is \
+             retained rather than removed, but its paste-versus-submit timing heuristic and its \
+             fail-open approval hook are the two least trustworthy paths in CADRE, and shipping \
+             them unsupported would be worse than not shipping them. This is a product decision, \
+             not a failure of this session, and no other machine will do better."
+                .to_owned()
         } else {
+            let runnable = vendor_modes(vendor)
+                .iter()
+                .map(|mode| mode_wire_name(*mode))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let runnable = if runnable.is_empty() { "nothing".to_owned() } else { runnable };
             format!(
                 "CADRE has no {mode_name} adapter for {vendor_name}, so this conversation cannot \
-                 run in {mode_name} mode."
+                 run in {mode_name} mode. {name} runs in: {runnable}."
             )
         };
         return ModeRefusal { reason: ModeRefusalReason::VendorHasNoAdapter, message };
@@ -249,6 +298,34 @@ pub fn mode_refusal(vendor: Vendor, mode: SessionMode, available: &[SessionMode]
              may offer one."
         ),
     }
+}
+
+/// Why this conversation cannot be **taken over**, or `None` when it can be.
+///
+/// Every other refusal in this file is about starting a binding; this one is about acquiring a
+/// conversation CADRE did not start, which is a different question with a different cause — see
+/// [`ModeRefusalReason::TakeoverNotSupported`], and D12.
+///
+/// Keyed on [`acp_vendors`] rather than on a vendor literal, so a second ACP vendor inherits the
+/// refusal instead of silently reaching a code path nobody thought about for it.
+#[must_use]
+pub fn takeover_refusal(vendor: Vendor) -> Option<ModeRefusal> {
+    if !vendor_can_run_mode(vendor, SessionMode::Acp) {
+        return None;
+    }
+    let name = vendor_label(vendor);
+    let vendor_name = vendor_wire_name(vendor);
+    Some(ModeRefusal {
+        reason: ModeRefusalReason::TakeoverNotSupported,
+        message: format!(
+            "CADRE cannot take over an existing {vendor_name} conversation. {name} is driven over \
+             the Agent Client Protocol, and taking a conversation over means finding it first — \
+             which CADRE does by tailing the transcript files a vendor writes under its own home \
+             directory. An ACP agent need not write one, so there is nothing to adopt and nothing \
+             another machine will do better. Start a new {vendor_name} session instead; it will be \
+             CADRE's from the first turn."
+        ),
+    })
 }
 
 // ------------------------------------------------------- the reserved namespace
@@ -309,6 +386,20 @@ pub fn mode_refusal(vendor: Vendor, mode: SessionMode, available: &[SessionMode]
 /// Codex is empty, and that is a finding rather than an omission: its identity lives in
 /// **subcommands** (`codex resume`, `codex fork`), its interactive flag set carries none, and no
 /// adapter feeds it `cliArgs` today.
+///
+/// **Gemini's entries guard the approval gate, not conversation identity** — the `--bare` class
+/// rather than the `--session-id` class. In ACP mode a conversation is named by a `sessionId` the
+/// *agent* mints in its `session/new` reply, so there is no flag that joins one and no identity
+/// to smuggle. What there is, is a flag that stops the agent asking: `--yolo` / `-y` and
+/// `--approval-mode yolo` make Gemini CLI auto-accept, and an agent that never sends
+/// `session/request_permission` produces a CADRE session whose approval trail is empty because
+/// nothing was ever requested — indistinguishable, from outside, from one that needed no
+/// approvals.
+///
+/// **These three are read from Gemini CLI's documented flag set and are not measured**, because
+/// no `gemini` was installed on the machine where this was written. Stated rather than implied,
+/// for the same reason `--setting-sources`'s original grounds are stated: a reservation resting
+/// on an unverified reading should say so.
 #[must_use]
 pub fn reserved_cli_flags(vendor: Vendor) -> &'static [&'static str] {
     match vendor {
@@ -349,6 +440,7 @@ pub fn reserved_cli_flags(vendor: Vendor) -> &'static [&'static str] {
             "--",
         ],
         Vendor::Codex => &[],
+        Vendor::Gemini => &["--yolo", "-y", "--approval-mode"],
     }
 }
 
@@ -376,6 +468,12 @@ fn value_attaching_shorts(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "dnrw",
         Vendor::Codex => "",
+        // Here to prevent a **false** refusal rather than to enable a true one: Gemini's only
+        // reserved short is the boolean `-y`, so without this a cluster like `-pyolo` — which is
+        // `--prompt yolo` — would be scanned past the `p` and refused for the `y` it contains.
+        // `-e`, `-i`, `-m`, `-o`, `-p` are the value-taking shorts in Gemini CLI's documented
+        // help. **Documented, not measured** (no `gemini` on this machine).
+        Vendor::Gemini => "eimop",
     }
 }
 
@@ -479,6 +577,20 @@ fn is_short(entry: &str, character: char) -> bool {
 #[must_use]
 pub fn reserved_cli_flag_refusal(flag: &str, vendor: Vendor) -> String {
     let vendor_name = vendor_wire_name(vendor);
+    // Gemini's reservations are the *approval-gate* class, not the identity class, so the sentence
+    // below would be a false explanation — there is no `gemini` flag that joins an existing
+    // conversation, because in ACP mode the agent mints the session id. Naming the wrong cause is
+    // worse than naming none: it sends the reader to `args.resume`, which does not exist here.
+    if vendor == Vendor::Gemini {
+        return format!(
+            "{flag} is reserved by the daemon and cannot be passed in args.cliArgs: it turns off \
+             Gemini CLI's own permission prompting, and an agent that never asks produces a CADRE \
+             session whose approval trail is empty because nothing was ever requested — which \
+             reads exactly like a session that needed no approvals. Approvals are the daemon's to \
+             arbitrate; if you want them relaxed, relax them in CADRE where the decision is \
+             recorded against a person."
+        );
+    }
     let door = if vendor == Vendor::Claude { "resume" } else { "resumeThreadId" };
     format!(
         "{flag} is reserved by the daemon and cannot be passed in args.cliArgs: it decides which \
@@ -529,6 +641,11 @@ fn reserved_arg_values(vendor: Vendor) -> &'static [ReservedArgValue] {
     match vendor {
         Vendor::Claude => &[("persistSession", is_json_false)],
         Vendor::Codex => &[],
+        // Empty for a *third* reason, worth separating from Codex's. There is no option intake to
+        // smuggle into at all: the ACP client adapter does not spread unmodelled `args` keys into
+        // anything — it builds a `session/new` request from `cwd` and `mcpServers` and drops the
+        // rest — so the second escape hatch this table guards does not exist for it.
+        Vendor::Gemini => &[],
     }
 }
 
@@ -735,11 +852,20 @@ fn same_mcp(
 /// and Codex reads `OPENAI_BASE_URL` — so `endpoint` is a first-class binding field that
 /// materialises into `env` at spawn time rather than something callers are expected to spell per
 /// vendor.
+///
+/// **`gemini`'s variable is the weakest of the three, and it is named here with that caveat.**
+/// `GOOGLE_GEMINI_BASE_URL` is read by the `@google/genai` SDK that Gemini CLI embeds rather than
+/// by the CLI itself, and it is honoured only under API-key auth — a cached OAuth session makes
+/// the CLI reach Google's own endpoint regardless. So a `gemini` endpoint is best-effort: CADRE
+/// puts the variable in the child's environment and cannot verify the child obeyed it. Named
+/// anyway rather than dropped, because dropping it silently is the worse failure — a binding that
+/// records an endpoint nothing was ever asked to use.
 #[must_use]
 pub fn endpoint_env(vendor: Vendor, endpoint: &str) -> BTreeMap<String, String> {
     let name = match vendor {
         Vendor::Claude => "ANTHROPIC_BASE_URL",
         Vendor::Codex => "OPENAI_BASE_URL",
+        Vendor::Gemini => "GOOGLE_GEMINI_BASE_URL",
     };
     BTreeMap::from([(name.to_owned(), endpoint.to_owned())])
 }
@@ -1076,6 +1202,31 @@ mod tests {
             endpoint_env(Vendor::Codex, "https://p.test"),
             BTreeMap::from([("OPENAI_BASE_URL".to_owned(), "https://p.test".to_owned())])
         );
+        assert_eq!(
+            endpoint_env(Vendor::Gemini, "https://p.test"),
+            BTreeMap::from([("GOOGLE_GEMINI_BASE_URL".to_owned(), "https://p.test".to_owned())])
+        );
+    }
+
+    /// Gemini's reserved flags guard the **approval gate**, not conversation identity, so the
+    /// refusal must not send the reader to `args.resume` — a door that does not exist for it.
+    #[test]
+    fn a_gemini_refusal_names_the_approval_gate_rather_than_a_resume_door() {
+        let mut args = ArgsRecord::new();
+        args.insert("cliArgs".to_owned(), json!(["-y"]));
+        assert_eq!(reserved_cli_flag(Vendor::Gemini, &args), Some("-y"));
+        let refusal = reserved_cli_flag_refusal("-y", Vendor::Gemini);
+        assert!(refusal.contains("permission prompting"), "{refusal}");
+        assert!(!refusal.contains("args.resume"), "{refusal}");
+    }
+
+    /// The value-attaching table exists here to prevent a **false** refusal: `-pyolo` is
+    /// `--prompt yolo`, and a scan that did not stop at `p` would refuse it for its `y`.
+    #[test]
+    fn a_gemini_prompt_that_merely_contains_a_reserved_short_is_not_refused() {
+        let mut args = ArgsRecord::new();
+        args.insert("cliArgs".to_owned(), json!(["-pyolo"]));
+        assert_eq!(reserved_cli_flag(Vendor::Gemini, &args), None);
     }
 
     #[test]
@@ -1313,12 +1464,24 @@ mod tests {
 
     #[test]
     fn keeps_the_terminal_boundary_in_one_place() {
-        assert!(vendor_can_run_mode(Vendor::Claude, SessionMode::Pty));
+        // **D9: `pty` is gated out for Preview, and `pty/` is retained.** The mode still exists
+        // and the adapter still compiles; what changed is that no vendor advertises it, so every
+        // surface that reads this table stops offering a terminal at once.
+        assert!(!vendor_can_run_mode(Vendor::Claude, SessionMode::Pty));
         assert!(!vendor_can_run_mode(Vendor::Codex, SessionMode::Pty));
-        assert_eq!(terminal_capable_vendors(), vec![Vendor::Claude]);
-        // Both run under an SDK adapter, and neither implements `acp` (design §6).
+        assert_eq!(terminal_capable_vendors(), Vec::<Vendor>::new());
         assert!(vendor_can_run_mode(Vendor::Codex, SessionMode::Sdk));
         assert!(!vendor_can_run_mode(Vendor::Claude, SessionMode::Acp));
+    }
+
+    #[test]
+    fn gemini_runs_in_acp_and_nothing_else() {
+        // D11's first ACP batch. `sdk` names the vendor's own Agent SDK driven as a subprocess,
+        // which CADRE does not do for Gemini; the ACP client adapter is the whole driver.
+        assert_eq!(vendor_modes(Vendor::Gemini), &[SessionMode::Acp]);
+        assert!(vendor_can_run_mode(Vendor::Gemini, SessionMode::Acp));
+        assert!(!vendor_can_run_mode(Vendor::Gemini, SessionMode::Sdk));
+        assert!(!vendor_can_run_mode(Vendor::Gemini, SessionMode::Pty));
     }
 
     #[test]
@@ -1326,26 +1489,62 @@ mod tests {
         let refusal = mode_refusal(Vendor::Codex, SessionMode::Pty, &[SessionMode::Sdk]);
         assert_eq!(refusal.reason, ModeRefusalReason::VendorHasNoAdapter);
         assert_eq!(refusal.reason.as_str(), "vendor-has-no-adapter");
-        assert!(refusal.message.contains("no terminal adapter for codex"));
+        assert!(refusal.message.contains("cannot run in a terminal"));
         assert!(refusal.message.contains("chat (sdk) binding"));
         // The one thing it must not say: no daemon anywhere has this adapter.
         assert!(!refusal.message.contains("on this daemon"));
     }
 
     #[test]
-    fn says_a_missing_claude_pty_adapter_is_this_installs() {
+    fn says_a_claude_terminal_is_gated_for_preview_rather_than_absent_forever() {
+        // A gate is a product decision, so "another machine may offer one" would be a lie; but so
+        // would "no terminal adapter exists", since `pty/` is retained and the gate is one row.
         let refusal = mode_refusal(Vendor::Claude, SessionMode::Pty, &[SessionMode::Sdk]);
-        assert_eq!(refusal.reason, ModeRefusalReason::NotRegisteredHere);
-        assert_eq!(refusal.reason.as_str(), "not-registered-here");
-        assert!(refusal.message.contains("on this daemon"));
-        assert!(refusal.message.contains("another machine may offer one"));
-        assert!(refusal.message.contains("(it has: sdk for claude)"));
+        assert_eq!(refusal.reason, ModeRefusalReason::VendorHasNoAdapter);
+        assert!(refusal.message.contains("Preview"));
+        assert!(!refusal.message.contains("on this daemon"));
     }
 
     #[test]
     fn a_daemon_with_no_adapters_at_all_says_none_rather_than_nothing() {
-        let refusal = mode_refusal(Vendor::Claude, SessionMode::Pty, &[]);
+        // `sdk` rather than `pty`, now that `pty` is refused as the product's boundary before the
+        // per-daemon arm is ever reached.
+        let refusal = mode_refusal(Vendor::Claude, SessionMode::Sdk, &[]);
+        assert_eq!(refusal.reason, ModeRefusalReason::NotRegisteredHere);
         assert!(refusal.message.contains("(it has: none for claude)"));
+    }
+
+    /// **D12: mirror take-over is unsupported for ACP-vendored sessions**, refused by name.
+    ///
+    /// The cause is upstream of the protocol: discovery finds sessions by tailing vendor
+    /// transcript files, and an ACP agent need not write one.
+    #[test]
+    fn an_acp_vendor_is_refused_a_take_over_by_name() {
+        let refusal = takeover_refusal(Vendor::Gemini).expect("an ACP vendor cannot be adopted");
+        assert_eq!(refusal.reason, ModeRefusalReason::TakeoverNotSupported);
+        assert_eq!(refusal.reason.as_str(), "takeover-not-supported");
+        assert!(refusal.message.contains("gemini"));
+        assert!(refusal.message.contains("transcript"));
+    }
+
+    #[test]
+    fn the_two_native_vendors_can_still_be_taken_over() {
+        assert!(takeover_refusal(Vendor::Claude).is_none());
+        assert!(takeover_refusal(Vendor::Codex).is_none());
+    }
+
+    /// The refusal keys on the *mode table*, not on a vendor literal, so a second ACP vendor
+    /// inherits it rather than reaching a take-over path nobody considered for it.
+    #[test]
+    fn every_acp_vendor_is_refused_a_take_over() {
+        for vendor in VENDORS {
+            assert_eq!(
+                takeover_refusal(vendor).is_some(),
+                vendor_can_run_mode(vendor, SessionMode::Acp),
+                "{}",
+                vendor_wire_name(vendor)
+            );
+        }
     }
 
     #[test]
@@ -1354,7 +1553,8 @@ mod tests {
         assert_eq!(refusal.reason, ModeRefusalReason::VendorHasNoAdapter);
         assert_eq!(
             refusal.message,
-            "CADRE has no acp adapter for claude, so this conversation cannot run in acp mode."
+            "CADRE has no acp adapter for claude, so this conversation cannot run in acp mode. \
+             Claude runs in: sdk."
         );
     }
 }

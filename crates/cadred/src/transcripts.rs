@@ -34,6 +34,18 @@ use cadre_protocol::generated::Vendor;
 #[derive(Debug, Clone, Copy)]
 pub struct VendorTranscripts;
 
+/// Which on-disk transcript convention a vendor writes.
+///
+/// Narrower than `Vendor` on purpose: it names only the vendors that write a transcript CADRE can
+/// find, so the "which vendor?" question is answered **once**, at the point where "none of them"
+/// is still a legal answer. Matching on `Vendor` three times in one function would have made the
+/// two later matches invent an arm for a vendor the first one had already ruled out.
+#[derive(Debug, Clone, Copy)]
+enum Layout {
+    Claude,
+    Codex,
+}
+
 /// Claude maps a cwd to a project directory by replacing `[:\\/.]` with `-`.
 ///
 /// Example: `C:\Users\ADMIN` -> `C--Users-ADMIN` (the colon and the backslash each become a dash).
@@ -51,20 +63,26 @@ impl cadre_daemon::LocateTranscript for VendorTranscripts {
         vendor_session_id: Option<&str>,
     ) -> Option<PathBuf> {
         let target = vendor_session_id.unwrap_or(session_id);
-        let root = match vendor {
-            Vendor::Claude => crate::mirror::claude_projects_root(),
-            Vendor::Codex => crate::mirror::codex_sessions_root(),
+        // **The vendor decides whether there is anything to search at all**, which is why the
+        // root and the layout are read together rather than in three separate `match`es. An ACP
+        // vendor has neither: it is not "a layout CADRE has not learned yet", it is a vendor that
+        // need not write a transcript file, so there is no directory to walk and no filename
+        // convention to test. See D12 — this is the same fact that makes take-over unsupported.
+        let (root, layout) = match vendor {
+            Vendor::Claude => (crate::mirror::claude_projects_root(), Layout::Claude),
+            Vendor::Codex => (crate::mirror::codex_sessions_root(), Layout::Codex),
+            Vendor::Gemini => return None,
         };
         for path in jsonl_files(&root) {
             let name = path.file_name()?.to_string_lossy().into_owned();
-            match vendor {
-                Vendor::Claude if name != format!("{target}.jsonl") => continue,
-                Vendor::Codex if !name.ends_with(&format!("-{target}.jsonl")) => continue,
+            match layout {
+                Layout::Claude if name != format!("{target}.jsonl") => continue,
+                Layout::Codex if !name.ends_with(&format!("-{target}.jsonl")) => continue,
                 _ => {}
             }
-            let found = match vendor {
-                Vendor::Claude => cadre_adapter::claude_tail::locate_claude(&path).await,
-                Vendor::Codex => cadre_adapter::codex_tail::locate_codex(&path).await,
+            let found = match layout {
+                Layout::Claude => cadre_adapter::claude_tail::locate_claude(&path).await,
+                Layout::Codex => cadre_adapter::codex_tail::locate_codex(&path).await,
             };
             // The filename got us here; the *content* is what confirms it. A file named after this
             // session that does not claim to be it is not it.
@@ -87,6 +105,11 @@ impl cadre_daemon::VendorTranscriptPath for VendorTranscripts {
             // See the module docs: a Codex rollout's name embeds its creation timestamp, which a
             // restore cannot reconstruct.
             Vendor::Codex => None,
+            // A different `None` from Codex's, and worth distinguishing. Codex's is "the path
+            // exists but cannot be recomputed"; this is "there is no such path" — an ACP agent is
+            // resumed by a protocol method against a live process, not by a file a CLI rereads,
+            // so layer 3 has nothing to restore *into* rather than nowhere to put it.
+            Vendor::Gemini => None,
         }
     }
 }

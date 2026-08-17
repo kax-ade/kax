@@ -171,8 +171,16 @@ func TestDecodeUplinkMessage(t *testing.T) {
 		},
 		{
 			name: "an unknown vendor fails the whole hello",
-			raw:  `{"type":"uplink.hello","sessions":[],"capabilities":["gemini"]}`,
+			raw:  `{"type":"uplink.hello","sessions":[],"capabilities":["goose"]}`,
 			bad:  true,
+		},
+		{
+			// `gemini` joined the closed `Vendor` enum with the ACP client adapter (design D11).
+			// The relay copies the value; what matters here is that it is *known*, or a machine
+			// advertising it would be dropped from every client's machine list.
+			name: "an acp vendor is a known capability",
+			raw:  `{"type":"uplink.hello","sessions":[],"capabilities":["gemini"]}`,
+			kind: UplinkHelloKind,
 		},
 		{
 			name: "an unknown adapter mode fails the whole hello",

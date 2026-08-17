@@ -325,22 +325,27 @@ impl SqliteConversationStore {
     }
 }
 
+/// The vendor's spelling in the `conversations` table.
+///
+/// Delegates to the protocol's own table rather than restating it. This used to be a third
+/// hand-written `match` over `Vendor` — one of three in this workspace — and a vendor added to the
+/// enum compiled here only because each of them had to be edited by hand. The protocol's version
+/// is fenced against serde's renames (`wire_names_agree_with_serde`), so this inherits that fence
+/// instead of needing its own.
 fn vendor_str(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "claude",
-        Vendor::Codex => "codex",
-    }
+    cadre_protocol::binding::vendor_wire_name(vendor)
 }
 
+/// …and back. Derived from [`vendor_str`] over the protocol's own vendor list, so the two
+/// directions cannot disagree and a new vendor needs no edit here at all.
 fn parse_vendor(raw: &str) -> Result<Vendor, ConversationError> {
-    match raw {
-        "claude" => Ok(Vendor::Claude),
-        "codex" => Ok(Vendor::Codex),
-        other => Err(ConversationError::Unrecognised {
+    cadre_protocol::binding::VENDORS
+        .into_iter()
+        .find(|vendor| vendor_str(*vendor) == raw)
+        .ok_or_else(|| ConversationError::Unrecognised {
             field: "vendor",
-            value: other.to_string(),
-        }),
-    }
+            value: raw.to_string(),
+        })
 }
 
 fn mode_str(mode: SessionMode) -> &'static str {

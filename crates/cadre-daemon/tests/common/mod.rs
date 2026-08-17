@@ -199,6 +199,10 @@ pub struct HarnessOptions {
     pub contact_channel: Option<Arc<dyn cadre_daemon::ContactChannel>>,
     pub liveness: Option<Arc<dyn cadre_daemon::LivenessProbe>>,
     pub session_scoped_approvals: bool,
+    /// Answer the capability **per request**: only ids with this prefix can honour
+    /// `scope: "session"`. `None` keeps the per-session boolean, which is every agent but an ACP
+    /// one.
+    pub session_scoped_request_prefix: Option<String>,
     pub respond_permission_error: Option<String>,
     pub send_error: Option<String>,
     pub stall: Option<Arc<cadre_daemon::testing::StallGate>>,
@@ -216,6 +220,7 @@ impl Default for HarnessOptions {
             contact_channel: None,
             liveness: None,
             session_scoped_approvals: false,
+            session_scoped_request_prefix: None,
             respond_permission_error: None,
             send_error: None,
             stall: None,
@@ -237,6 +242,7 @@ impl Harness {
                 .collect(),
             keep_open: options.keep_open,
             session_scoped_approvals: options.session_scoped_approvals,
+            session_scoped_request_prefix: options.session_scoped_request_prefix.clone(),
             respond_permission_error: options.respond_permission_error.clone(),
             send_error: options.send_error.clone(),
             stall: options.stall.clone(),

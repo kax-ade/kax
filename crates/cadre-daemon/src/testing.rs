@@ -123,6 +123,9 @@ pub struct FakeSession {
     stall: Option<Arc<StallGate>>,
     vendor_session_id: Option<String>,
     session_scoped_approvals: bool,
+    /// When set, the per-*request* answer wins over the per-session boolean: only ids with this
+    /// prefix can honour `scope: "session"`. See `session_scoped_approvals_for`.
+    session_scoped_request_prefix: Option<String>,
     keep_open: bool,
 }
 
@@ -248,6 +251,18 @@ impl AgentSession for FakeSession {
         self.session_scoped_approvals
     }
 
+    /// Standing in for the real per-request rule: only a request whose id carries this prefix
+    /// offered a way to say "allow and remember". An ACP agent's answer has exactly this shape —
+    /// it depends on the option set *that* request carried — and there was no way to exercise it
+    /// from the daemon's side before, which is how the daemon's pre-check came to short-circuit
+    /// every ACP session-scoped approval.
+    fn session_scoped_approvals_for(&self, request_id: &str) -> bool {
+        match &self.session_scoped_request_prefix {
+            Some(prefix) => request_id.starts_with(prefix.as_str()),
+            None => self.session_scoped_approvals,
+        }
+    }
+
     fn can_set_model(&self) -> bool {
         self.can_set_model
     }
@@ -277,6 +292,10 @@ pub struct FakeAdapterOptions {
     /// exited, and the daemon withdraws a departed agent's questions.
     pub keep_open: bool,
     pub session_scoped_approvals: bool,
+    /// Answer the capability **per request**: only ids with this prefix can honour
+    /// `scope: "session"`. `None` keeps the per-session boolean above, which is what every agent
+    /// but an ACP one has.
+    pub session_scoped_request_prefix: Option<String>,
     pub respond_permission_error: Option<String>,
     /// Every `send` on a session this adapter starts fails with this message.
     pub send_error: Option<String>,
@@ -402,6 +421,7 @@ impl AgentAdapter for FakeAdapter {
             stall: self.options.stall.clone(),
             vendor_session_id: self.options.vendor_session_id.clone(),
             session_scoped_approvals: self.options.session_scoped_approvals,
+            session_scoped_request_prefix: self.options.session_scoped_request_prefix.clone(),
             keep_open: self.options.keep_open,
             can_set_model: self.options.can_set_model,
             live: Arc::clone(&self.live),

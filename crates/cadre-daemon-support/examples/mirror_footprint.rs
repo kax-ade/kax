@@ -84,6 +84,9 @@ impl MirrorLocator for FirstLineLocator {
                     payload.get("cwd")?.as_str()?.to_string(),
                 )
             }
+            // An ACP vendor writes no transcript to walk, so it contributes nothing to this
+            // footprint measurement — see D12.
+            Vendor::Gemini => return None,
         };
         Some(MirrorLocation {
             vendor: self.vendor,

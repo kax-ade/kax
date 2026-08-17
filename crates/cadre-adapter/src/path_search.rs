@@ -316,6 +316,130 @@ pub fn to_path(path: &str) -> PathBuf {
     PathBuf::from(path)
 }
 
+// ------------------------------------------------ resolving one vendor's program
+
+/// The three facts that distinguish one vendor's executable lookup from another's.
+///
+/// Everything else about the search — the override, the shim exclusion, the bare-spawn last
+/// resort, the wording of each diagnosis — is identical for every vendor, which is why
+/// [`resolve_vendor_command`] exists and why a second resolver should not.
+#[derive(Clone, Copy, Debug)]
+pub struct VendorCommand {
+    /// The command name, as the user installed it: `codex`, `gemini`.
+    pub command: &'static str,
+    /// The `CADRE_*_PATH` variable that overrides the search.
+    pub override_env: &'static str,
+    /// How the program is named to a person: `Codex CLI`, `Gemini CLI`.
+    pub label: &'static str,
+    /// Where to install it, for the "not found" message.
+    pub install_url: &'static str,
+}
+
+/// A resolved command plus the diagnosis to raise if the spawn fails anyway.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResolvedCommand {
+    /// `argv[0]`: an absolute path when one was found, otherwise the bare command name.
+    pub command: String,
+    /// The message to raise if the spawn cannot start [`ResolvedCommand::command`], or `None` when
+    /// a real executable was resolved and a failure therefore is not a lookup problem.
+    ///
+    /// It exists because the last resort is a *bare* spawn: resolution itself cannot fail there,
+    /// so the "nothing was found" diagnosis has to be prepared now and delivered when the OS
+    /// agrees.
+    pub lookup_failure: Option<String>,
+}
+
+/// Resolution order, most explicit first:
+///
+/// 1. The `CADRE_*_PATH` override — checked by the same rules the search enforces, so a bad value
+///    is fatal rather than skipped.
+/// 2. The command on `PATH`, resolved the way the OS would (`PATHEXT` on Windows), **excluding
+///    `.cmd`/`.bat` shims**: the result is spawned without a shell, and a batch file is not
+///    launchable that way. This is the rule an npm-distributed agent runs straight into — it
+///    installs a `.cmd` shim on Windows — so the diagnosis for that case is its own sentence
+///    rather than "not found".
+/// 3. A bare command name, letting the OS resolve it. The OS's own lookup sees things this walk
+///    deliberately does not (relative `PATH` entries, Windows app-execution aliases), so refusing
+///    here would regress an install that works.
+///
+/// # Errors
+///
+/// Only from the override branch, which is the only one that can be *wrong* rather than empty.
+pub fn resolve_vendor_command(
+    spec: VendorCommand,
+    deps: &PathSearchDeps,
+) -> std::result::Result<ResolvedCommand, String> {
+    if let Some(override_path) = deps.env.get(spec.override_env).map(|value| value.trim()) {
+        if !override_path.is_empty() {
+            return check_override(spec, override_path, deps)
+                .map(|command| ResolvedCommand { command, lookup_failure: None });
+        }
+    }
+    if let Some(on_path) = find_executable_on_path(spec.command, deps, &BATCH_SHIM_EXTENSIONS) {
+        return Ok(ResolvedCommand { command: on_path, lookup_failure: None });
+    }
+    Ok(ResolvedCommand {
+        command: spec.command.to_string(),
+        lookup_failure: Some(not_found_message(spec, deps)),
+    })
+}
+
+/// The diagnosis for a bare spawn the OS could not satisfy either, naming the problem and both
+/// fixes.
+///
+/// A shim-only `PATH` gets its own wording: "not found" would send someone to reinstall the thing
+/// they have already installed, and a bare spawn fails on a `.cmd` just as directly as on nothing
+/// at all.
+fn not_found_message(spec: VendorCommand, deps: &PathSearchDeps) -> String {
+    let VendorCommand { command, override_env, label, install_url } = spec;
+    if let Some(shim) = find_executable_on_path(command, deps, &[]) {
+        let ext = shim.rfind('.').map_or_else(String::new, |i| shim[i..].to_string());
+        return format!(
+            "The only {label} on PATH is {shim}, a shim CADRE cannot launch directly (a {ext} is \
+             not an executable image, so it cannot be spawned without a shell). Install the native \
+             build ({install_url}), or set {override_env} to the executable the shim invokes."
+        );
+    }
+    let exe = if deps.platform == Platform::Windows {
+        format!("{command}.exe")
+    } else {
+        command.to_string()
+    };
+    format!(
+        "{label} was not found on PATH (looked for {exe}). Install it ({install_url}), or set \
+         {override_env} to the full path of the executable."
+    )
+}
+
+/// The same two rules the search enforces, because the result reaches the same spawn.
+fn check_override(
+    spec: VendorCommand,
+    override_path: &str,
+    deps: &PathSearchDeps,
+) -> std::result::Result<String, String> {
+    let VendorCommand { override_env, label, .. } = spec;
+    if !is_absolute(override_path, deps.platform) {
+        return Err(format!(
+            "{override_env} must be an absolute path to the {label} executable (got \
+             {override_path})."
+        ));
+    }
+    let lower = override_path.to_lowercase();
+    if BATCH_SHIM_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
+        return Err(format!(
+            "{override_env} points at {override_path}; a batch shim cannot be spawned without a \
+             shell. Set it to the executable the shim invokes."
+        ));
+    }
+    if !(deps.is_executable)(override_path) {
+        return Err(format!(
+            "{override_env} points at {override_path}, which is not an executable file. Correct \
+             it, or unset {override_env} to search PATH instead."
+        ));
+    }
+    Ok(override_path.to_string())
+}
+
 #[cfg(test)]
 pub(crate) mod testing {
     use super::*;

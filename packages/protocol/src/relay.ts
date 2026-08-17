@@ -818,7 +818,16 @@ export const OrgRecoveryShareInfo = z.object({
 export type OrgRecoveryShareInfo = z.infer<typeof OrgRecoveryShareInfo>;
 
 // ---- archive (T2) ----
-export const ArchiveVendorSchema = z.enum(["claude", "codex"]);
+/**
+ * Which agent produced an archived transcript.
+ *
+ * Separate from {@link Vendor} on purpose — this is a *stored* value the relay keeps for the life
+ * of an archive, so it can only ever grow — but it must not fall *behind*: the daemon translates
+ * `Vendor` into this at archive time, and a vendor missing here would make that translation
+ * unrepresentable and silently cost the session its archive. `gemini` is here for that reason and
+ * no other; nothing about archival is ACP-specific.
+ */
+export const ArchiveVendorSchema = z.enum(["claude", "codex", "gemini"]);
 export type ArchiveVendor = z.infer<typeof ArchiveVendorSchema>;
 
 export const ArchiveStatusSchema = z.enum(["active", "complete", "failed"]);
