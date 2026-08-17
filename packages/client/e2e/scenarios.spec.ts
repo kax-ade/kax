@@ -903,7 +903,10 @@ test("a daemon this app started is the one case Stop is offered", async ({ page 
 
   const block = page.getByLabel("local daemon");
   await expect(block.getByLabel("daemon state")).toContainText("pid 61176, port 7878");
-  await expect(block).toContainText("node v22.14.0");
+  // The daemon's own version under its own name, and no Node: `cadred` spawns `claude`/`codex`
+  // directly, so `nodeVersion` is the sentinel and the segment is dropped. This used to read
+  // `node none (rust cadred 0.0.0)` — cadred's version inside the Node field.
+  await expect(block.getByLabel("daemon versions")).toHaveText("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
   await expect(page.getByLabel("stop daemon")).toBeVisible();
   await expect(page.getByLabel("daemon origin")).toHaveCount(0);
   // Restart travels with Stop. This daemon's protocol matches the app's, which used to be enough
