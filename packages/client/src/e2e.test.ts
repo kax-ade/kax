@@ -1,6 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { AdapterRegistry, SessionManager } from "cadred";
-import { FakeAdapter, type AgentAdapter } from "@cadre/adapter";
+import { AdapterRegistry, FakeAdapter, SessionManager, type AgentAdapter } from "cadred";
 import { TransportServer } from "@cadre/transport";
 import { createEngine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";

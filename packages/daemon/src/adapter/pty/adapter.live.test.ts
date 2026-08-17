@@ -17,7 +17,7 @@
  * never the delay that produces it. Pinning `DEFAULT_SUBMIT_DELAY_MS` here would break this file for
  * a CLI version that still works perfectly.
  *
- * Run with `CADRE_LIVE_ADAPTER=claude-pty pnpm --filter @cadre/adapter test:live`. It spends a real
+ * Run with `CADRE_LIVE_ADAPTER=claude-pty pnpm --filter cadred test:live`. It spends a real
  * API call per case, and needs a `claude` on PATH already trusted in this repo (an untrusted folder
  * opens a dialog that would swallow every keystroke).
  */

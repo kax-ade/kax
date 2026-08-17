@@ -196,7 +196,7 @@ export function sidecarPathDirs(executablePath: string, deps: CodexPathDeps): st
  * full copy of the caller's environment, which is exactly what the SDK would otherwise have built.
  *
  * One accepted difference. The SDK re-reads `process.env` on every turn; an `env` handed to the
- * constructor is captured once. `CodexSdkAdapter` builds a `Codex` per session, so the environment
+ * constructor is captured once. The (now deleted) `CodexSdkAdapter` built a `Codex` per session, so the environment
  * is frozen for that session's lifetime rather than for the process's — and only when there are
  * sidecars to carry at all, which needs a vendored-layout binary found through `PATH` or the
  * override. The SDK offers no way to add directories without supplying `env`.
@@ -257,7 +257,7 @@ export function codexSdkOptions(
  *
  * Replaying is what the Claude fix had to do, and it costs two hard-coded platform tables that
  * drift. Here it is unnecessary, and in fact impossible from this package: `@openai/codex` is a
- * dependency of the SDK rather than of `@cadre/adapter`, so under pnpm's isolated layout it is not
+ * dependency of the SDK rather than of `cadred`, so under pnpm's isolated layout it is not
  * reachable from here at all — and `@openai/codex-sdk`'s `exports` map defines no `require`
  * condition and no `./package.json` subpath, so even `createRequire(…).resolve` on the SDK itself
  * fails with `ERR_PACKAGE_PATH_NOT_EXPORTED`.

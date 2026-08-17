@@ -35,7 +35,7 @@ async function take(events: AsyncIterable<NormalizedEvent>, n: number): Promise<
  *    which forks the chain without branching the conversation. The two results
  *    even land in the reverse of the order the calls were made.
  */
-const BRANCHED_FIXTURE = fileURLToPath(new URL("../../test/fixtures/claude-branched.jsonl", import.meta.url));
+const BRANCHED_FIXTURE = fileURLToPath(new URL("../../../test/fixtures/claude-branched.jsonl", import.meta.url));
 
 /** Everything the mirror emits for a static file: the backfill plus a few polls. */
 async function drain(session: AgentSession, ms = 200): Promise<NormalizedEvent[]> {

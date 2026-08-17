@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { uptime as osUptime } from "node:os";
 import { basename } from "node:path";
-import type { AgentAdapter, AgentSession } from "@cadre/adapter";
+import type { AgentAdapter, AgentSession } from "./adapter/index.js";
 import type { ArchiveVendor, BindingSpec, ClientCommandMsg, DaemonEventMsg, McpServerConfig, ModeRefusal, PermissionWithdrawalCause, PresenceMsg, PresenceViewer, RebindTarget, RebindTier, Role, SessionErrorData, SessionOccupant, SessionEventMsg, SessionForkEvent, SessionMode, SessionRotateKeyEvent, SessionState, SessionSummary, ShareRole, SpawnArgs, SpawnTargetMsg, Vendor, Viewer } from "@cadre/protocol";
 import { endpointEnv, isTerminalReportOnly, mcpNames, modeRefusal, OUT_OF_BAND_SEQ, rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg, reservedSpawnArgRefusal, tierExceeds } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";

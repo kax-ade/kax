@@ -134,7 +134,7 @@ function runningOnMusl(): boolean {
 
 /**
  * Resolved *from the SDK's own location*, not ours: the platform package is the SDK's optional
- * dependency, and under pnpm's non-hoisted layout it is not reachable from `@cadre/adapter` at all.
+ * dependency, and under pnpm's non-hoisted layout it is not reachable from `cadred` at all.
  * In the engine bundle the first `resolve` already fails, which is the `null` this returns.
  *
  * Exported so a test can assert it really finds the workspace's binary — a stub cannot show that

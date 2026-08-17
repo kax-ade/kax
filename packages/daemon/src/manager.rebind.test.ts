@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "@cadre/adapter";
-import { AsyncEventQueue } from "@cadre/adapter";
+import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "./adapter/index.js";
+import { AsyncEventQueue } from "./adapter/index.js";
 import type { BindingSpec, DaemonEventMsg, SessionErrorData, SessionEventMsg, SessionSummary } from "@cadre/protocol";
 import { SessionMode, SessionRebind } from "@cadre/protocol";
 import { probeReporting } from "./liveness.testing.js";

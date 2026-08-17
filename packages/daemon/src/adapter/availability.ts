@@ -20,8 +20,9 @@ import { defaultCodexPathDeps, type CodexPathDeps } from "./codex-sdk/executable
  * The `claude` probe, over injectable deps so "this machine has no Claude Code" is a test rather than
  * a machine.
  *
- * Exactly the resolution `ClaudeAdapter.start()` performs — `CADRE_CLAUDE_PATH`, then `claude` on
- * `PATH` excluding batch shims, then `@anthropic-ai/claude-agent-sdk`'s bundled platform binary — so
+ * Exactly the resolution the deleted `ClaudeAdapter.start()` performed, and that
+ * `crates/cadre-adapter` performs today — `CADRE_CLAUDE_PATH`, then `claude` on `PATH` excluding
+ * batch shims, then `@anthropic-ai/claude-agent-sdk`'s bundled platform binary — so
  * an "available" here means the same spawn would have found something, and an "unavailable" carries
  * the message that spawn would have failed with.
  */

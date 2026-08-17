@@ -64,7 +64,7 @@ export interface ShellAuthorizerDeps {
    * Two checks that read one fact are one check wearing a disguise.
    */
   roleFor: (requester: ShellRequester) => Role | undefined;
-  /** Is `cadred` itself running elevated? See {@link isElevated} in `@cadre/adapter`. */
+  /** Is `cadred` itself running elevated? See {@link isElevated} in `src/adapter/pty/shell.ts`. */
   isElevated: () => boolean;
 }
 

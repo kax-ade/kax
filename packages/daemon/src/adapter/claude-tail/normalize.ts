@@ -1,12 +1,12 @@
-import { normalizeClaude } from "../claude/normalize.js";
-import { extractClaudeHumanInput } from "../mirror/human-input.js";
 import {
+  extractClaudeHumanInput,
   humanTurn,
+  normalizeClaude,
   reportUnknown,
   unclassifiedRecord,
+  type NormalizedEvent,
   type TranscriptNormalizeOptions,
-} from "../mirror/transcript.js";
-import type { NormalizedEvent } from "../types.js";
+} from "@cadre/adapter/normalize";
 
 export type { TranscriptNormalizeOptions };
 
