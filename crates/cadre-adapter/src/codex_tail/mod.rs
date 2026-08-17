@@ -116,24 +116,36 @@ impl AgentAdapter for CodexTailAdapter {
                 .unwrap_or(crate::mirror::tail::DEFAULT_POLL_MS),
         );
 
+        // The session keeps the original sink so `stop` can close it; the loop gets a clone. See
+        // `TailSession::sink`.
+        let pump = sink.clone();
         tokio::spawn(async move {
             let opts = TranscriptNormalizeOptions::raw(raw_unknown);
             loop {
-                tailer.poll().await;
-                published.store(tailer.offset(), std::sync::atomic::Ordering::Relaxed);
-                while let Some(line) = lines.try_recv() {
-                    for event in normalize_codex_rollout(&line, &opts) {
-                        sink.push(event);
-                    }
-                }
-                if sink.is_closed() {
+                if pump.is_closed() {
                     return;
                 }
+                tailer.poll().await;
+                // Read here, published after the drain and only while the sink is still open — see
+                // `claude_tail` for the argument (closing is monotonic, so "open after the batch"
+                // means every push in it landed) and for why a duplicate is preferred to a hole.
+                // It matters more here, not less: one rollout line normalizes to *several* events,
+                // so a close mid-line would otherwise publish past a line only partly delivered.
+                let read_to = tailer.offset();
+                while let Some(line) = lines.try_recv() {
+                    for event in normalize_codex_rollout(&line, &opts) {
+                        pump.push(event);
+                    }
+                }
+                if pump.is_closed() {
+                    return;
+                }
+                published.store(read_to, std::sync::atomic::Ordering::Relaxed);
                 tokio::time::sleep(poll).await;
             }
         });
 
-        Ok((Box::new(TailSession { offset }), events))
+        Ok((Box::new(TailSession { offset, sink }), events))
     }
 }
 
@@ -167,6 +179,49 @@ mod tests {
         assert_eq!(event.kind, EventKind::AssistantText);
         assert_eq!(event.data["text"], json!("done"));
         assert!(matches!(session.send("no").await, Err(AdapterError::ReadOnlySession)));
+    }
+
+    /// **The codex mirror's `stop` ends its stream too** (#229).
+    ///
+    /// The loop is a sibling of `claude_tail`'s and shares `TailSession`, so the same `stop` that
+    /// deadlocked the daemon there deadlocked it here. Fenced separately because the two loops are
+    /// copies rather than one function: an edit to one that misses the other is exactly the
+    /// regression this catches.
+    ///
+    /// The offset-ordering half of that fix is fenced by `claude_tail`'s
+    /// `a_stop_inside_a_poll_leaves_the_offset_where_the_delivered_events_end` rather than repeated
+    /// here — it needs a 1.5 s timing fixture, and the two loops publish through identical code.
+    #[tokio::test]
+    async fn stopping_a_mirror_ends_its_event_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rollout-2026-01-01-11111111-2222-3333-4444-555555555555.jsonl");
+        let body = [
+            json!({ "type": "session_meta", "payload": { "cwd": "/repo" } }),
+            json!({ "type": "event_msg", "payload": { "type": "agent_message", "message": "done" } }),
+        ]
+        .iter()
+        .map(|r| format!("{r}\n"))
+        .collect::<String>();
+        std::fs::write(&path, body).unwrap();
+        let mut opts = SpawnOptions::new("/tmp");
+        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args.insert("pollMs".into(), json!(10));
+        let (session, mut events) = CodexTailAdapter.start(opts).await.unwrap();
+        tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .expect("the mirror never replayed the rollout")
+            .expect("the stream ended before the backfill");
+
+        session.stop().await.unwrap();
+        // The receiver is deliberately still held: so is the daemon's, on the pump task it waits for.
+        let drained = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while events.recv().await.is_some() {}
+        })
+        .await;
+        assert!(
+            drained.is_ok(),
+            "stop left the stream open, so a daemon waiting for this session's pump waits forever"
+        );
     }
 
     #[tokio::test]

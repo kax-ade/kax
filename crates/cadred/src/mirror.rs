@@ -320,6 +320,137 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// **Take-over of a discovered mirror has to come back** — #229, and the fence for it.
+    ///
+    /// `SessionManager::takeover` stops the process occupying the conversation and then awakens it,
+    /// and awakening retires the mirror first: `stop` asks the tailer to stop and then waits for the
+    /// pump that drains its events (`await_pump`). The pump owns the `Events` receiver, so a tailer
+    /// whose `stop` closed nothing made that wait unsatisfiable — the receiver is dropped only when
+    /// the pump ends, and the pump ends only when the stream does. So the take-over hung there
+    /// forever, silently, *after* the occupying process had been asked to leave: the conversation
+    /// was left with nothing running it, and typing into it then blocked on the awakening gate the
+    /// hung call still held. Same deadlock by the `dead` route, where the take-over is simply an
+    /// awakening.
+    ///
+    /// This is the level it had to be caught at: `cadre-daemon`'s own take-over tests register a
+    /// mirror whose factory is a `FakeAdapter`, and a fake closes its own queue on `stop`. Only the
+    /// **real** tail adapter retains the sink, and only this crate has both it and the manager. Two
+    /// things here are doubles, each for a reason that keeps the subject in view: the occupancy, so
+    /// that no platform's process semantics decide the result (`request_stop` refuses on Windows by
+    /// design, which is why every developer run took the refusal branch and this went unseen); and
+    /// the agent it wakes *into*, so that a runner without `claude` on PATH is not the thing being
+    /// measured. The tailer being retired is the shipping one, which is the half that was broken.
+    #[tokio::test]
+    async fn taking_over_a_discovered_mirror_awakens_it_rather_than_hanging() {
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-takeover-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects").join("C--work");
+        std::fs::create_dir_all(&projects).expect("root");
+        let session_id = "11111111-2222-3333-4444-777777777777";
+        std::fs::write(
+            projects.join(format!("{session_id}.jsonl")),
+            "{\"uuid\":\"u-1\",\"parentUuid\":null,\"cwd\":\"C:/work\",\"type\":\"user\",\"message\":{\"content\":\"started outside cadre\"}}\n",
+        )
+        .expect("transcript");
+
+        // A fake in place of the `claude` the awakening resumes, and its stream stays open: a
+        // session whose agent exits at once is `dead` for the right reason and would hide this one.
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(Arc::new(crate::adapters::BridgedAdapter::new(
+            Arc::new(cadre_adapter::testing::FakeAdapter::new(
+                cadre_adapter::testing::FakeAdapterConfig {
+                    keep_open: true,
+                    ..cadre_adapter::testing::FakeAdapterConfig::default()
+                },
+            )),
+            false,
+        )) as Arc<_>);
+        let mut deps = cadre_daemon::Deps::new(Arc::new(registry));
+        // Something CADRE does not manage is executing the conversation, which is the shape the
+        // take-over exists for: `occupied`, so the command stops that process and then awakens.
+        deps.liveness = Some(cadre_daemon::testing::MutableProbe::new(Some(
+            cadre_protocol::generated::SessionOccupant {
+                kind: cadre_protocol::generated::SessionOccupantKind::Process,
+                pid: Some(4821),
+                cwd: Some("C:/work".to_string()),
+                detail: None,
+                proc_start: None,
+            },
+        )));
+        let manager = SessionManager::new(deps);
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+        assert!(manager.is_deferred_mirror(session_id), "discovery adopted nothing");
+        assert_eq!(
+            manager.state_of(session_id),
+            cadre_protocol::generated::SessionState::Occupied,
+            "the fixture did not establish the occupancy the take-over is about"
+        );
+
+        let ctx = cadre_daemon::ReplyContext {
+            connection_id: "c-1".to_string(),
+            identity: Some(cadre_protocol::generated::Viewer {
+                user_id: "u-1".to_string(),
+                name: "Alice".to_string(),
+            }),
+            binding_id: None,
+            reply: Arc::new(|_event| {}),
+        };
+        // The attach is what materialises the real tailer, and it is what a person reading the
+        // mirror has already done before they press "take over".
+        manager
+            .handle(
+                cadre_protocol::generated::ClientCommand::SessionAttach(
+                    cadre_protocol::generated::SessionAttach {
+                        r#type: cadre_protocol::generated::SessionAttach::TYPE.to_string(),
+                        session_id: session_id.to_string(),
+                        from_seq: 0,
+                    },
+                ),
+                &ctx,
+            )
+            .await;
+        assert!(!manager.is_deferred_mirror(session_id), "the tailer never materialised");
+
+        let took = tokio::time::timeout(
+            std::time::Duration::from_secs(20),
+            manager.handle(
+                cadre_protocol::generated::ClientCommand::SessionTakeover(
+                    cadre_protocol::generated::SessionTakeover {
+                        r#type: cadre_protocol::generated::SessionTakeover::TYPE.to_string(),
+                        session_id: session_id.to_string(),
+                        user_id: "u-1".to_string(),
+                        client_msg_id: "m-1".to_string(),
+                        force: false,
+                    },
+                ),
+                &ctx,
+            ),
+        )
+        .await;
+        assert!(
+            took.is_ok(),
+            "the take-over never returned: the mirror's tailer stream does not end on stop, so the \
+             pump the daemon waits for never finishes"
+        );
+        assert_eq!(
+            manager.state_of(session_id),
+            cadre_protocol::generated::SessionState::Alive,
+            "the take-over returned but the conversation is not running here"
+        );
+        let stopped =
+            tokio::time::timeout(std::time::Duration::from_secs(20), manager.stop_all()).await;
+        assert!(stopped.is_ok(), "stop_all did not return");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[tokio::test]
     async fn a_non_interactive_rollout_beside_an_interactive_one_does_not_reach_the_roster() {
         // Through the real `locate_codex`. `codex resume` hides the exec one without
