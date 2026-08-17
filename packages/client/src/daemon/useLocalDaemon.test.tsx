@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
+import type { DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import { useLocalDaemon, type LocalDaemonControls } from "./useLocalDaemon.js";
 
 const URL = "ws://127.0.0.1:7878";
@@ -39,6 +39,8 @@ function deferred<T>(): Deferred<T> {
   return { promise, resolve, reject };
 }
 
+const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" };
+
 function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
   return {
     paths: vi.fn(async () => ({ nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false })),
@@ -47,6 +49,8 @@ function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
     stop: vi.fn(async () => STOPPED),
     logs: vi.fn(async () => ["line one", "line two"]),
     reveal: vi.fn(async () => {}),
+    mirror: vi.fn(async () => MIRROR_ON),
+    setMirror: vi.fn(async (enabled: boolean) => ({ ...MIRROR_ON, enabled, explicit: true, changed: true })),
     ...overrides,
   };
 }
@@ -343,5 +347,117 @@ describe("useLocalDaemon", () => {
     await act(async () => { seen.current?.refresh(); await Promise.resolve(); });
     await flush();
     expect(daemon.status).toHaveBeenCalledTimes(2);
+  });
+
+  /**
+   * The mirror switch. `mirror.enabled` is read once, when a daemon boots, so the only honest thing
+   * this hook can offer is the setting plus whether the daemon now running predates a change to it -
+   * which is what `mirrorPending` is, and why it is keyed on the daemon's boot nonce.
+   */
+  describe("the mirror setting", () => {
+    it("reads the setting once the daemon surface is available", async () => {
+      const daemon = fakeDaemon();
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      expect(daemon.mirror).toHaveBeenCalledTimes(1);
+      expect(seen.current?.mirror).toEqual(MIRROR_ON);
+      expect(seen.current?.mirrorPending).toBe(false);
+    });
+
+    it("writes the setting and keeps what the engine read back", async () => {
+      const daemon = fakeDaemon();
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      await act(async () => { seen.current?.setMirror(false); await Promise.resolve(); });
+      await flush();
+
+      expect(daemon.setMirror).toHaveBeenCalledWith(false);
+      expect(seen.current?.mirror?.enabled).toBe(false);
+      expect(seen.current?.mirror?.explicit).toBe(true);
+    });
+
+    it("marks a change pending while the daemon that predates it is still running", async () => {
+      const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("app", true)) });
+      const { seen } = mountHook(daemon);
+      await flush();
+      expect(seen.current?.mirrorPending).toBe(false);
+
+      await act(async () => { seen.current?.setMirror(false); await Promise.resolve(); });
+      await flush();
+      expect(seen.current?.mirrorPending).toBe(true);
+
+      // Setting it back to what this daemon booted with clears it: there is nothing left to apply.
+      await act(async () => { seen.current?.setMirror(true); await Promise.resolve(); });
+      await flush();
+      expect(seen.current?.mirrorPending).toBe(false);
+    });
+
+    it("clears the pending change once a restart has produced a new daemon", async () => {
+      const secondBoot = { ...runningStatus("app", true) };
+      secondBoot.info = { ...secondBoot.info!, nonce: "a-second-boot" };
+      const daemon = fakeDaemon({
+        status: vi.fn(async () => runningStatus("app", true)),
+        stop: vi.fn(async () => STOPPED),
+        start: vi.fn(async () => secondBoot),
+      });
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      await act(async () => { seen.current?.setMirror(false); await Promise.resolve(); });
+      await flush();
+      expect(seen.current?.mirrorPending).toBe(true);
+
+      await act(async () => { seen.current?.restart(); await Promise.resolve(); });
+      await flush();
+      expect(seen.current?.mirrorPending).toBe(false);
+    });
+
+    it("never claims a change is pending while no daemon is running", async () => {
+      // Turning mirroring off before the first start is the ordinary case, and there is nothing to
+      // restart: a "restart to apply" note there would be an instruction the user cannot follow.
+      const daemon = fakeDaemon();
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      await act(async () => { seen.current?.setMirror(false); await Promise.resolve(); });
+      await flush();
+      expect(seen.current?.mirror?.enabled).toBe(false);
+      expect(seen.current?.mirrorPending).toBe(false);
+    });
+
+    it("keeps the last write asked for when two land out of order", async () => {
+      // Two clicks in quick succession, the first answering *after* the second. Applying results in
+      // completion order would leave the switch showing the value the user un-chose - and, worse,
+      // showing something other than what the file now says.
+      const slow = deferred<MirrorSetting>();
+      const fast = deferred<MirrorSetting>();
+      const answers = [slow.promise, fast.promise];
+      const daemon = fakeDaemon({ setMirror: vi.fn(async () => answers.shift()!) });
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      await act(async () => { seen.current?.setMirror(false); seen.current?.setMirror(true); });
+      fast.resolve({ ...MIRROR_ON, enabled: true, explicit: true, changed: false });
+      await flush();
+      slow.resolve({ ...MIRROR_ON, enabled: false, explicit: true, changed: true });
+      await flush();
+
+      expect(seen.current?.mirror?.enabled).toBe(true);
+    });
+
+    it("reports a refused write instead of silently keeping the old value on screen", async () => {
+      const daemon = fakeDaemon({
+        setMirror: vi.fn(async () => { throw new Error("config.json is not valid JSON"); }),
+      });
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      await act(async () => { seen.current?.setMirror(false); await Promise.resolve(); });
+      await flush();
+      expect(seen.current?.actionError).toContain("config.json");
+      expect(seen.current?.mirror?.enabled).toBe(true);
+    });
   });
 });

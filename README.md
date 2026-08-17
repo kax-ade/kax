@@ -194,6 +194,7 @@ arguments) to print it; there is no `--help`.
 | `cadre --version` | `cadre <v> (protocol <v>, node <v>)` — the line to quote in a bug report. |
 | `cadre up [--port n] [--no-mirror] [--state-dir p]` | The daemon, in the foreground. |
 | `cadre daemon start\|stop\|restart\|status\|logs` | Detached daemon lifecycle. Every verb takes `--json`; `logs` takes `--lines` and `--follow`. **Nothing supervises a daemon started this way.** |
+| `cadre daemon mirror [on\|off]` | Read or set whether the daemon adopts Claude and Codex conversations you started in your own terminal (read-only). On by default; stored in `config.json` and read when a daemon starts, so a change applies to the next one. Also a switch in the desktop app's Connection settings. |
 | `cadre daemon enable\|disable` | Register (or remove) a per-user OS-login entry, no admin rights. What it promises differs per platform, and `status` reprints which you have. |
 | `cadre login <relay-url>` | Sign in as a human: approve the device code in the browser this opens. |
 | `cadre login <relay-url> --key <auth-key>` | Enrol **this machine** into the workspace the auth key was minted for. |
