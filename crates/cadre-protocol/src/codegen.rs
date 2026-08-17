@@ -2,7 +2,8 @@
 //!
 //! # Why a generator in the crate rather than hand-written types
 //!
-//! 279 `$defs` is past the point where hand-writing is a defensible choice: the failure mode of
+//! The artifact's `$defs` count is far past the point where hand-writing is a defensible choice:
+//! the failure mode of
 //! a hand-written port is not "it does not compile", it is "one optional field out of 1100 is
 //! required, nobody notices for a year, and a peer's legitimate message is refused". A
 //! generator makes that class of drift impossible to introduce silently, and
@@ -1726,7 +1727,7 @@ fn check_default(
 /// - the deepest of the 20 `default` sites takes **2** [`fits`] frames (`AuthKeyCreateRequest`'s
 ///   `role`, `WorkspaceInviteRequest`'s `role` and three others: one `$ref` hop into a string
 ///   enum);
-/// - the deepest node anywhere in the 279 `$defs` — i.e. the most any *future* default could
+/// - the deepest node anywhere in the `$defs` — i.e. the most any *future* default could
 ///   need, wherever it were put — is **12** (`DaemonEvent`);
 /// - the document's own JSON nesting is **9**, and `serde_json` refuses outright to parse
 ///   anything nested past **127** (`recursion limit exceeded`, measured against
@@ -3201,7 +3202,7 @@ mod tests {
     /// a stack overflow aborts the process rather than returning an error anyone can read.
     ///
     /// Nothing reaches this today — the deepest of the artifact's 20 defaults takes 2 frames and
-    /// the deepest node in its 279 `$defs` is 12 — so this is a robustness fence against an
+    /// the deepest node in its `$defs` is 12 — so this is a robustness fence against an
     /// artifact no emitter writes, not a live bug. It is asserted below the crash floor rather
     /// than at it: a fence that fires only once the stack is already gone is not a fence.
     #[test]
