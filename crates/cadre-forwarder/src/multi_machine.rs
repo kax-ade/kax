@@ -880,6 +880,25 @@ impl SessionTransport for MultiMachineTransport {
         }
     }
 
+    /// True whenever **any** member says so, and true for an empty pool — the opposite bias to
+    /// [`Self::can_receive_binary`], deliberately. That one gates a capability, where a wrong
+    /// `true` hangs a read; this one gates an *attach*, where a wrong `false` is issue #181, a
+    /// spawn client that never joins the room and silently discards everything typed into it. A
+    /// needless attach costs one replay; a missing one costs the session. The empty case matters
+    /// because a caller asks this **before** it connects, when no machine has been dialled yet.
+    ///
+    /// A pool of *mixed* members would make this the wrong question — the honest answer is a
+    /// property of the member that owns the session, not of the pool. It is not asked that way
+    /// because it cannot arise: `MultiMachineTransport` exists to reach machines over a relay, its
+    /// one caller in this workspace (`cadre ps`) builds every member with
+    /// [`crate::relay_transport::RelayTransportClient`], and no pool is handed to
+    /// `session_client::run_session` at all today. A pool that could hold a loopback member would
+    /// have to answer this per session. (Raised by an independent review.)
+    fn session_events_require_attach(&self) -> bool {
+        let members = self.all_members();
+        members.is_empty() || members.iter().any(|client| client.session_events_require_attach())
+    }
+
     fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) -> bool {
         self.binary_target(header).is_some_and(|client| client.send_binary(header, payload))
     }

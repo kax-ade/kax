@@ -42,10 +42,10 @@ use cadre_archive::{ClaimOptions, HttpTransport, SessionKeyStore};
 use cadre_crypto::{generate_symmetric_key, secretbox_open, secretbox_seal, Sealed};
 use cadre_protocol::generated::{
     BinaryEnvelope, BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonProtocolMismatch,
-    FrameScope, MachineFencedEvent, MachineShareInfo, Presence, RegistrySession,
-    RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionRotateKeyEvent,
-    SessionStatus, SessionSummary, SignalMessage, UplinkHello, UplinkKeyGrant, UplinkPresence,
-    UplinkSessionUpsert, Viewer, WriterLease,
+    EventKind, FrameScope, MachineFencedEvent, MachineShareInfo, Presence, RegistrySession,
+    RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange,
+    SessionRotateKeyEvent, SessionStatus, SessionSummary, SignalMessage, UplinkHello,
+    UplinkKeyGrant, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
 };
 use cadre_relay_client::{
     event, Envelope, ReconnectPolicy, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
@@ -84,6 +84,23 @@ pub const MACHINE_SCOPE_CONNECTION_PREFIX: &str = "relay";
 /// A mark carries a session id taken from the frame, so the set's size is chosen by whoever is
 /// sending — see [`RelayForwarder::first_inbound_drop`] for why it empties rather than freezes.
 const MAX_REPORTED_DROPS: usize = 512;
+
+/// How many un-answered `session.spawn` correlations are remembered at once (issue #181).
+///
+/// One entry per spawn that has not yet produced its `session.lifecycle` or its refusal, and the
+/// window is one adapter start. A daemon that never answers — killed mid-spawn — would otherwise
+/// leave an entry per attempt forever, so the oldest are dropped once this many are outstanding.
+const MAX_PENDING_SPAWNS: usize = 256;
+
+/// How long a spawn correlation is kept before it is treated as abandoned.
+///
+/// **Deliberately longer than the client's own deadline** (`session_client`'s 60s), not shorter.
+/// The two failures are not symmetric: an entry swept too early loses the answer to a spawn that
+/// is still starting, which is the bug this whole mechanism exists to end, while an entry that
+/// outlives its client costs one targeted frame delivered to a `user:` room whose socket has gone.
+/// It is also what keeps a poisoned entry poisoned long enough to outlive the answers it is
+/// refusing — see [`RelayForwarder::remember_spawn`].
+const PENDING_SPAWN_TTL: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// What starting an uplink can fail with.
 #[derive(Debug, thiserror::Error)]
@@ -410,6 +427,9 @@ struct Inner {
     /// Cleared for a session by [`RelayForwarder::ensure_session_key`]. See
     /// [`RelayForwarder::report_inbound_drop`].
     reported_drops: Mutex<HashSet<String>>,
+    /// **Issue #181.** `requestId` → the relay-stamped sender that spawned under it, kept only
+    /// until that spawn is answered. See [`RelayForwarder::remember_spawn`].
+    pending_spawns: Mutex<HashMap<String, PendingSpawn>>,
     owned_sessions: Mutex<HashSet<String>>,
     lease: Mutex<Option<WriterLease>>,
     fenced: AtomicBool,
@@ -430,6 +450,24 @@ struct Inner {
     peer_factory: Option<Arc<dyn PeerFactory>>,
     relay_only: bool,
     channel_limit: usize,
+}
+
+/// One `session.spawn` that has been dispatched and not yet answered (issue #181).
+#[derive(Clone, Debug)]
+struct PendingSpawn {
+    /// The **relay-stamped** sender, or `None` for a **poisoned** entry — a `requestId` two
+    /// different senders claimed. Never the id inside the command: a client that named someone else
+    /// would otherwise have this daemon post that person's new session id to them.
+    ///
+    /// Poisoning rather than deleting, and that is the difference between refusing a collision and
+    /// merely postponing it: a deleted entry lets the *next* spawn under that id claim the slot,
+    /// and the first answer from either of the two already-running spawns would then be posted to
+    /// whoever claimed it. The entry stays, refusing every answer, until [`PENDING_SPAWN_TTL`]
+    /// outlives them all. (Raised by an independent review.)
+    sender: Option<String>,
+    /// When it was recorded, for the sweep. `Instant` rather than a wall clock because the only
+    /// question asked of it is "how long ago", which a clock change must not answer differently.
+    at: std::time::Instant,
 }
 
 impl RelayForwarder {
@@ -481,6 +519,7 @@ impl RelayForwarder {
                 refused: Mutex::new(HashSet::new()),
                 reassemblers: Mutex::new(HashMap::new()),
                 reported_drops: Mutex::new(HashSet::new()),
+                pending_spawns: Mutex::new(HashMap::new()),
                 owned_sessions: Mutex::new(HashSet::new()),
                 lease: Mutex::new(None),
                 fenced: AtomicBool::new(false),
@@ -721,6 +760,14 @@ impl RelayForwarder {
             Err(_) => return,
         };
         let session_id = event_session_id(&value);
+        // **Only what the gate below would drop, and that is the point.** A spawn that was
+        // *refused* names a session id this daemon minted and never started, so `owns_session` says
+        // no and the refusal — the one thing that could tell the caller what went wrong — dies
+        // here. Everything the gate lets through is mirrored at the *end* of this function instead,
+        // where the ordering it needs has already happened. See [`Self::mirror_spawn_answer`].
+        if !session_id.as_deref().is_some_and(|id| self.owns_session(id)) {
+            self.mirror_spawn_answer(event, &value);
+        }
         // A session this uplink does not own belongs to another binding's forwarder. A machine-wide
         // event with no session is forwarded only when it is a `session.list.result` — everything
         // else machine-scoped is a *reply*, and a reply is sent through the caller's own channel.
@@ -752,6 +799,27 @@ impl RelayForwarder {
             return;
         }
         self.send_event(&value, None);
+        // **Last, and the order is load-bearing.** Everything above it is what the client that
+        // adopts this session needs to have *already* received, and the uplink socket is a queue
+        // the relay drains in order:
+        //
+        // 1. the `uplink.session.upsert`, or the relay refuses the `session.join` that follows —
+        //    it authorizes a join by looking the session up in its registry, and a session created
+        //    a millisecond ago is not there until this row is;
+        // 2. `send_event`'s `ensure_session_key`, which mints the session key and publishes the
+        //    grant. The client seals its `session.attach` and its first `session.input` under that
+        //    key and drops them if it has not arrived, which would be issue #181 again one layer
+        //    down.
+        //
+        // Only then is the client told which session it got. (Issue #181.)
+        //
+        // **Stated as reasoning, because no test discriminates it.** The client's `session.attach`
+        // waits on a relay round trip (`join_session`) before its frame leaves, and on loopback
+        // that round trip is long enough for the grant to land whichever order these go out in —
+        // `live_relay.rs::what_the_spawning_terminal_types_reaches_the_daemon` passes with this
+        // call moved back above the gate. The ordering is kept because it is free and because the
+        // barrier that masks it is an accident of the attach's implementation, not a guarantee.
+        self.mirror_spawn_answer(event, &value);
     }
 
     // ---------------------------------------------------------------- connection lifecycle
@@ -1349,6 +1417,20 @@ impl RelayForwarder {
     /// test that drives it on a thread with no tokio runtime at all, where an `.await` or a
     /// `tokio::spawn` would panic rather than merely be slow.
     fn send_event(&self, value: &serde_json::Value, target_user_id: Option<&str>) {
+        self.send_event_scoped(value, target_user_id, false);
+    }
+
+    /// [`Self::send_event`], with the option of forcing **machine** scope on an event that names a
+    /// session.
+    ///
+    /// One caller sets it: [`Self::mirror_spawn_answer`]. See there for why the answer to a spawn
+    /// cannot travel under the session's own key.
+    fn send_event_scoped(
+        &self,
+        value: &serde_json::Value,
+        target_user_id: Option<&str>,
+        machine_scope: bool,
+    ) {
         // Not "is the connection up" — the client owns its own reconnect and its send is a queue
         // push that survives an outage. This is "has this uplink been started, and not stopped":
         // sealing an event for a forwarder that no longer has a client would spend the CPU and
@@ -1356,7 +1438,7 @@ impl RelayForwarder {
         if self.client().is_none() {
             return;
         }
-        let session_id = event_session_id(value);
+        let session_id = if machine_scope { None } else { event_session_id(value) };
         let key = match &session_id {
             // Everything with no session id — `session.list.result`, `daemon.protocol.mismatch`,
             // `request.cancelled`, every `fs.*` and `project.*` reply — is machine-scoped.
@@ -1765,6 +1847,10 @@ impl RelayForwarder {
                 return;
             }
         }
+        // **Before `handle`, and it has to be.** The daemon answers a spawn from inside `handle` —
+        // a refusal is emitted before it returns — so a correlation recorded afterwards would be
+        // recorded after the answer it is for had already gone past. (Issue #181.)
+        self.remember_spawn(&command, sender);
         let caller = self.caller_for(sender);
         if let ClientCommand::BinaryEnvelope(envelope) = command {
             self.dispatch_binary(envelope, sender, &caller).await;
@@ -1977,6 +2063,152 @@ impl RelayForwarder {
             &key,
         );
         key
+    }
+
+    // ---------------------------------------------------------------- issue #181: the spawner
+
+    /// Remember who spawned under this `requestId`, so its answer can be posted back to them.
+    ///
+    /// **Why anything has to be remembered at all.** The relay forwards a session's events to the
+    /// room `session:<id>`, and the only thing that joins that room is a `session.attach`. A client
+    /// that sends `session.spawn` therefore has to attach to a session whose id it can only learn
+    /// from an event delivered to the room it is not in — and until it does, every session-scoped
+    /// command it sends is dropped by `onUserFrame` with no ack and no log. That is issue #181, and
+    /// the loop is only breakable from this side.
+    ///
+    /// `requestId` is the key because it is the one correlation that survives the round trip: the
+    /// client mints it, `SessionManager::spawn` stores it against the session id it mints, and
+    /// `emit_lifecycle`/`emit_error` stamp it on whichever answer comes back. `sessionId` cannot be
+    /// the key — the whole difficulty is that the client does not know it — and "the last client to
+    /// spawn" cannot be either, which is the concurrent-spawn case.
+    ///
+    /// **A collision poisons the id rather than picking a winner.** Two different senders under one
+    /// `requestId` is not reachable by accident (`session_client` mints a v4 UUID) but it is
+    /// reachable by *choice*, and the wrong resolution posts one user's new session id to another.
+    /// Neither is answered, both time out, and the log says why. See [`PendingSpawn::sender`] for
+    /// why the entry stays behind rather than being deleted.
+    fn remember_spawn(&self, command: &ClientCommand, sender: Option<&str>) {
+        let ClientCommand::SessionSpawn(spawn) = command else { return };
+        let (Some(request_id), Some(sender)) = (spawn.request_id.as_deref(), sender) else {
+            // An unstamped spawn keeps today's behaviour exactly: nothing is remembered, nothing is
+            // mirrored, and the client is on its own. That is the pre-#181 contract, and a daemon
+            // is not entitled to invent a correlation the caller did not ask for.
+            return;
+        };
+        let mut collided = None;
+        let mut evicted = None;
+        {
+            let mut pending =
+                self.inner.pending_spawns.lock().expect("pending spawn mutex poisoned");
+            pending.retain(|_, entry| entry.at.elapsed() < PENDING_SPAWN_TTL);
+            match pending.get_mut(request_id) {
+                // Already poisoned. Refreshed so the refusal outlives every spawn that could still
+                // answer under this id, and left that way.
+                Some(entry) if entry.sender.is_none() => {
+                    entry.at = std::time::Instant::now();
+                    return;
+                }
+                Some(entry) if entry.sender.as_deref() != Some(sender) => {
+                    collided = entry.sender.take();
+                    entry.at = std::time::Instant::now();
+                }
+                // The same sender re-sending the same id: idempotent, and the timer restarts.
+                Some(entry) => {
+                    entry.at = std::time::Instant::now();
+                    return;
+                }
+                None => {
+                    if pending.len() >= MAX_PENDING_SPAWNS {
+                        // Oldest first: the newest request is the one whose client is still waiting.
+                        if let Some(oldest) =
+                            pending.iter().min_by_key(|(_, entry)| entry.at).map(|(id, _)| id.clone())
+                        {
+                            pending.remove(&oldest);
+                            evicted = Some(oldest);
+                        }
+                    }
+                    pending.insert(
+                        request_id.to_owned(),
+                        PendingSpawn {
+                            sender: Some(sender.to_owned()),
+                            at: std::time::Instant::now(),
+                        },
+                    );
+                }
+            }
+        }
+        if let Some(existing) = collided {
+            self.log(&format!(
+                "[cadred:relay] two clients spawned under one requestId ({existing} and \
+                 {sender}); neither is told which session it got, because answering either would \
+                 hand one of them the other's session. Both spawns still run, and this id answers \
+                 nobody until it expires."
+            ));
+        }
+        if let Some(evicted) = evicted {
+            // **Said out loud**, because it is a silent loss otherwise: that spawn is still running
+            // and its client will now time out being told the machine never answered. Reaching
+            // MAX_PENDING_SPAWNS at all means several hundred spawns went unanswered, which is a
+            // daemon problem this line is the first evidence of. (Raised by an independent review.)
+            self.log(&format!(
+                "[cadred:relay] {MAX_PENDING_SPAWNS} spawns are waiting for an answer, so the \
+                 oldest (requestId={evicted}) is forgotten: if that session is still starting, its \
+                 client will be told the machine never answered."
+            ));
+        }
+    }
+
+    /// Post a spawn's answer back to the client that asked for it, **targeted**.
+    ///
+    /// Two events answer a `session.spawn` and both are handled here, because either one ends the
+    /// client's wait:
+    ///
+    /// - `session.lifecycle { change: created, requestId }` — it worked, and this is the only way
+    ///   the caller learns the session id.
+    /// - `session.event { kind: error, requestId }` — it did not. `SessionManager::emit_error`
+    ///   consumes the same correlation for exactly this case, and without the mirror the refusal
+    ///   dies at [`Self::on_daemon_event`]'s ownership gate: it names a session that never started,
+    ///   so this uplink does not own it. A client would then wait out its whole deadline for an
+    ///   answer that existed and was thrown away.
+    ///
+    /// **Machine scope, not the session's.** The obvious frame is session-scoped, and it would race
+    /// its own key: the session key grant is published on the uplink a moment earlier and the client
+    /// drops any frame whose key has not landed (`relay_transport.rs::on_frame`) — losing precisely
+    /// the one event the whole mechanism exists to deliver. The machine key has no such race,
+    /// because the client has provably held it since before it sent the spawn. It widens nothing:
+    /// grants for both scopes go to the same grantee set, and the recipient is the spawner.
+    ///
+    /// Retired on the first answer, so a later lifecycle for the same session (`ended`) is an
+    /// ordinary broadcast.
+    fn mirror_spawn_answer(&self, event: &DaemonEvent, value: &serde_json::Value) {
+        let request_id = match event {
+            DaemonEvent::SessionLifecycle(lifecycle)
+                if lifecycle.change == SessionLifecycleChange::Created =>
+            {
+                lifecycle.request_id.as_deref()
+            }
+            DaemonEvent::SessionEvent(session_event)
+                if session_event.event.kind == EventKind::Error =>
+            {
+                session_event.request_id.as_deref()
+            }
+            _ => None,
+        };
+        let Some(request_id) = request_id else { return };
+        let target = {
+            let mut pending =
+                self.inner.pending_spawns.lock().expect("pending spawn mutex poisoned");
+            match pending.get(request_id) {
+                // Poisoned by a collision: left in place, because the *other* spawn's answer is
+                // still to come and must find the refusal here rather than an empty slot somebody
+                // else has since claimed.
+                Some(entry) if entry.sender.is_none() => None,
+                Some(_) => pending.remove(request_id).and_then(|entry| entry.sender),
+                None => None,
+            }
+        };
+        let Some(target) = target else { return };
+        self.send_event_scoped(value, Some(&target), true);
     }
 
     fn owns_session(&self, session_id: &str) -> bool {
