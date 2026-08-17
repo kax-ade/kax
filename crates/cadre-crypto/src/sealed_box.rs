@@ -27,11 +27,20 @@
 //!
 //! # Keys are *curve25519* keys here
 //!
-//! `box_seal` takes a curve25519 recipient public key and a curve25519 sender secret key —
-//! both produced by [`crate::convert`]. It does not take ed25519 keys and cannot detect being
-//! handed one, because every 32-byte string is a valid Montgomery u-coordinate. The low-order
-//! guard in `convert_public_key` is therefore the only place a hostile recipient key is caught,
-//! which is why it lives on the conversion rather than here.
+//! `box_seal` takes a curve25519 recipient public key and a curve25519 sender secret key — both
+//! produced by [`crate::convert`]. It does not take ed25519 keys and cannot detect being handed
+//! one, because every 32-byte string is a valid Montgomery u-coordinate.
+//!
+//! What it *can* detect, and now does, is a recipient key that cannot carry a secret. Until
+//! 2026-08-18 (issue #144 C7) the low-order guard lived only in `convert_public_key`, and this
+//! module's header said that was "the only place a hostile recipient key is caught, which is why
+//! it lives on the conversion rather than here". Every call site did reach the conversion first,
+//! so nothing was exploitable — but the property was held by convention, and the measurement is
+//! blunt: `box_seal` to the all-zero curve point returned an ordinary `Sealed`, and a stranger
+//! with no secret at all opened it by naming the all-zero point as the sender's key, since
+//! `X25519(anything, 0) = 0` on both sides. So the check moved *in* as well, identically in
+//! `@cadre/crypto`. `box_open` is not guarded: that is a read path, and refusing there could
+//! orphan data already sealed.
 
 use crypto_box::aead::generic_array::GenericArray;
 use crypto_box::aead::AeadInPlace as _;
@@ -39,8 +48,9 @@ use crypto_box::{PublicKey, SalsaBox, SecretKey};
 use rand_core::{OsRng, RngCore as _};
 
 use crate::codec::{b64_decode, b64_decode_exact, b64_encode};
+use crate::convert::is_low_order;
 use crate::secretbox::{Sealed, KEY_LEN, NONCE_LEN, TAG_LEN};
-use crate::Result;
+use crate::{CryptoError, Result};
 
 /// Build the NaCl box for a (recipient public, sender secret) pair.
 fn salsa_box(public_key_b64: &str, secret_key_b64: &str) -> Result<SalsaBox> {
@@ -59,17 +69,37 @@ fn salsa_box(public_key_b64: &str, secret_key_b64: &str) -> Result<SalsaBox> {
     ))
 }
 
+/// Refuse a recipient key whose order divides the cofactor.
+///
+/// The single choke point for the guard: every seal in this module goes through
+/// [`box_seal_with_nonce`], which calls this first. Deliberately *not* folded into
+/// [`salsa_box`], which is shared with [`box_open`] — the "public key" there is the *sender's*,
+/// and refusing on the read path would risk orphaning data already sealed.
+fn reject_low_order_recipient(recipient_curve_public_key_b64: &str) -> Result<()> {
+    let bytes = b64_decode_exact(recipient_curve_public_key_b64, "curve public key", KEY_LEN)?;
+    let mut key = [0u8; KEY_LEN];
+    key.copy_from_slice(&bytes);
+    if is_low_order(&key) {
+        return Err(CryptoError::LowOrderRecipientKey);
+    }
+    Ok(())
+}
+
 /// `boxSeal(messageB64, recipientCurvePublicKeyB64, senderCurveSecretKeyB64)` with an explicit
 /// nonce.
 ///
 /// The message arrives **base64** — in production it is a 32-byte symmetric key that the caller
 /// already holds in that form.
+///
+/// Fails with [`CryptoError::LowOrderRecipientKey`] when the recipient key cannot carry a
+/// secret; see the module header.
 pub fn box_seal_with_nonce(
     message_b64: &str,
     recipient_curve_public_key_b64: &str,
     sender_curve_secret_key_b64: &str,
     nonce: &[u8; NONCE_LEN],
 ) -> Result<Sealed> {
+    reject_low_order_recipient(recipient_curve_public_key_b64)?;
     let message = b64_decode(message_b64)?;
     let sealer = salsa_box(recipient_curve_public_key_b64, sender_curve_secret_key_b64)?;
 
@@ -173,6 +203,45 @@ mod tests {
             &convert_secret_key(&stranger.secret_key).unwrap(),
         )
         .is_none());
+    }
+
+    /// Issue #144 C7. The guard must be enforced **by the primitive**, not by the caller having
+    /// remembered `convert_public_key` — so this seals to the raw curve key directly.
+    #[test]
+    fn box_seal_itself_refuses_a_low_order_recipient_key() {
+        let sender = signing_key_pair_from_seed(&[0x21u8; 32]);
+        let sender_curve = convert_secret_key(&sender.secret_key).unwrap();
+        let session_key = b64_encode(&[0x11u8; 32]);
+
+        // What `ed2curve`/`to_montgomery` produce for the two on-curve ed25519 small-order
+        // points: y = 1 maps to u = 0, y = 0 maps to u = 1.
+        for u in [[0u8; 32], {
+            let mut one = [0u8; 32];
+            one[0] = 1;
+            one
+        }] {
+            assert_eq!(
+                box_seal(&session_key, &b64_encode(&u), &sender_curve),
+                Err(crate::CryptoError::LowOrderRecipientKey),
+            );
+        }
+    }
+
+    /// The mirror of `@cadre/crypto`'s "rejects a wrong-length recipient key before it looks at
+    /// the message". The guard has to decode the recipient key first, so the recipient length is
+    /// reported even when the message is also junk — `boxSeal` was given the same ordering so the
+    /// two implementations never name different faults for the same call.
+    #[test]
+    fn reports_a_wrong_length_recipient_key_rather_than_the_bad_message() {
+        let sender = convert_secret_key(&signing_key_pair_from_seed(&[5u8; 32]).secret_key).unwrap();
+        assert_eq!(
+            box_seal("!!!not base64!!!", &b64_encode(&[0u8; 31]), &sender),
+            Err(crate::CryptoError::bad_length("curve public key", 32, 31)),
+        );
+        assert_eq!(
+            box_seal(&b64_encode(&[0u8; 32]), &b64_encode(&[0u8; 33]), &sender),
+            Err(crate::CryptoError::bad_length("curve public key", 32, 33)),
+        );
     }
 
     #[test]

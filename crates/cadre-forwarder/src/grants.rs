@@ -8,22 +8,26 @@
 //!
 //! # The low-order-key guard
 //!
-//! [`seal_key_to`] is a three-line function and the middle line is the security property of the
-//! whole system. `cadre_crypto::box_seal` takes a **curve25519** public key and cannot detect being
-//! handed a hostile one — every 32-byte string is a valid Montgomery u-coordinate, so there is no
-//! "invalid key" for it to reject. `cadre_crypto::convert_public_key` is where a small-order point
-//! is refused (it returns `None`), and this is the production caller that converts a *remote
-//! party's* key. Drop the `None` bail and:
+//! [`seal_key_to`] converts the grantee's key before sealing, and `cadre_crypto::convert_public_key`
+//! is where a small-order point is refused (it returns `None`). Drop that `None` bail and:
 //!
-//! - a grantee whose registered public key is one of the eight small-order points gets a grant
+//! - a grantee whose registered public key is one of the eight small-order points would get a grant
 //!   sealed under a shared secret that is the identity element — i.e. a fixed, publicly derivable
-//!   key — and the session key crosses the relay effectively in clear;
+//!   key — and the session key would cross the relay effectively in clear;
 //! - nothing errors, nothing logs, and the grant looks exactly like every other grant.
 //!
-//! An independent review of `cadre-crypto` in isolation called `box_seal` the blocker. It is not:
-//! the guard is real, it is here, and it is one `?` away from being deleted by a refactor that
-//! "simplifies the Option away". That is why the bail has its own test with its own vector rather
-//! than being covered incidentally by a happy-path grant test.
+//! **This bail is no longer the last line of defence, and the history is worth keeping.** An
+//! independent review of `cadre-crypto` in isolation called `box_seal` the blocker. It was not —
+//! the guard was real and it was here — but the shape was wrong: the security property of the
+//! whole system was a fact about *this caller* rather than a property of the sealing primitive,
+//! and it was one `?` away from being deleted by a refactor that "simplifies the Option away".
+//! Issue #144 C7 moved the check inside `cadre_crypto::box_seal` (and `@cadre/crypto`'s `boxSeal`)
+//! as well, so a new call site that forgets to convert now gets a
+//! `CryptoError::LowOrderRecipientKey` instead of a box anyone can open.
+//!
+//! Keep the bail here anyway. It is what turns "this grantee's key is unusable" into *no grant
+//! published* rather than an error surfaced somewhere further out, and it still has its own test
+//! with its own vector rather than being covered incidentally by a happy-path grant test.
 //!
 //! # Epochs
 //!
@@ -101,9 +105,10 @@ pub fn seal_key_to(
     grantee_ed_public_key_b64: &str,
     sender_ed_secret_key_b64: &str,
 ) -> Option<Sealed> {
-    // THE GUARD. `box_seal` below cannot make this check — see the module docs — and this is the
-    // only production caller that converts a remote party's key. Do not replace this with a
-    // conversion whose failure is ignored, and do not "simplify" it into `unwrap_or_default`.
+    // THE GUARD. `box_seal` now makes this check too (issue #144 C7), so deleting this line no
+    // longer opens the hole — but it does turn "unusable grantee key" from *no grant published*
+    // into an error raised further out. Do not replace it with a conversion whose failure is
+    // ignored, and do not "simplify" it into `unwrap_or_default`.
     let grantee_curve = convert_public_key(grantee_ed_public_key_b64)?;
     let sender_curve = convert_secret_key(sender_ed_secret_key_b64).ok()?;
     box_seal(key_b64, &grantee_curve, &sender_curve).ok()

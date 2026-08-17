@@ -860,3 +860,86 @@ fn archive_recovers_the_owners_64_byte_secret_key_from_the_recorded_recovery_wra
     assert_eq!(b64_decode(&recovered).unwrap().len(), 64);
     assert!(open_with_recovery_code(&wrap, "ZZZZ-ZZZZ-ZZZZ-ZZZZ").is_none());
 }
+
+// ── refusals: inputs both implementations must reject (issue #144) ────────────────────────────
+//
+// The mirror of `golden-vectors.test.ts`'s "inputs that must be refused" block. Every other
+// section proves Rust can *read* what TypeScript wrote; this one proves the two refuse the same
+// things, from the same recorded bytes. Two suites asserting the same expectations from two
+// hand-written inputs would only prove that whoever wrote them meant the same thing — the shared
+// fixture is what makes it a fact about the implementations.
+
+#[test]
+fn refusal_fixture_records_a_key_that_really_is_spliced() {
+    let v = vectors();
+    let m = &v.refusals.mismatched_secret_key;
+    let key = b64_decode(&m.secret_key_b64).unwrap();
+    assert_eq!(key.len(), 64);
+    assert_eq!(hex_encode(&key[..32]), v.ed25519.seed_hex);
+    assert_eq!(b64_encode(&key[32..]), m.actual_public_key_b64);
+    assert_ne!(m.actual_public_key_b64, m.expected_public_key_b64);
+    assert_eq!(m.expected_public_key_b64, v.ed25519.public_key_b64);
+}
+
+#[test]
+fn refuses_to_sign_with_the_recorded_mismatched_secret_key() {
+    // C1. This crate always refused; the fixture is what pins `@cadre/crypto` to the same answer
+    // now that it does too.
+    let v = vectors();
+    assert_eq!(
+        sign_detached(
+            &v.ed25519.message_b64,
+            &v.refusals.mismatched_secret_key.secret_key_b64,
+        ),
+        Err(cadre_crypto::CryptoError::SecretKeyMismatch),
+    );
+}
+
+#[test]
+fn refuses_every_recorded_low_order_recipient_key_inside_box_seal_itself() {
+    // C7. Sealed to the raw curve key, so this proves the guard holds for a call site that never
+    // went through `convert_public_key` — which is the complaint.
+    let v = vectors();
+    for low_order in &v.refusals.low_order_curve_public_keys {
+        assert_eq!(
+            box_seal_with_nonce(
+                &v.box_.message_b64,
+                &low_order.key_b64,
+                &v.box_.sender_curve_secret_key_b64,
+                &nonce24(&v.box_.nonce_b64),
+            ),
+            Err(cadre_crypto::CryptoError::LowOrderRecipientKey),
+            "{}",
+            low_order.label,
+        );
+    }
+}
+
+#[test]
+fn refusal_message_text_matches_the_typescript_error_it_mirrors() {
+    // The two implementations carry the same wording so a report from either is greppable
+    // against the other. Changing one without the other is the drift this catches.
+    assert_eq!(
+        cadre_crypto::CryptoError::SecretKeyMismatch.to_string(),
+        "64-byte secret key's trailing public key does not match its seed",
+    );
+    assert_eq!(
+        cadre_crypto::CryptoError::LowOrderRecipientKey.to_string(),
+        "recipient curve25519 public key is low order and cannot carry a secret",
+    );
+}
+
+#[test]
+fn still_seals_to_the_recorded_good_recipient_key() {
+    // The negative control: the hardening must not have made a real key unusable, and the box it
+    // produces must still be the exact recorded ciphertext.
+    let v = vectors();
+    let sealed = box_seal_with_nonce(
+        &v.box_.message_b64,
+        &v.box_.recipient_curve_public_key_b64,
+        &v.box_.sender_curve_secret_key_b64,
+        &nonce24(&v.box_.nonce_b64),
+    )
+    .expect("a real recipient key still seals");
+    assert_eq!(sealed.ciphertext, v.box_.ciphertext_b64);
+}
