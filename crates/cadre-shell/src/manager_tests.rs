@@ -68,7 +68,9 @@ impl PtyChannel for NullChannel {
     fn on_data(&self, _listener: DataListener) -> Subscription {
         Subscription::new(|| {})
     }
-    fn write(&self, _data: &[u8]) {}
+    fn write(&self, _data: &[u8]) -> bool {
+        true
+    }
 }
 
 struct FakeBytes {

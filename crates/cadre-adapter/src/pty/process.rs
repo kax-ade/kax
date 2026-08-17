@@ -224,13 +224,24 @@ impl PtyChannel for PtyProcess {
         })
     }
 
-    fn write(&self, data: &[u8]) {
+    fn write(&self, data: &[u8]) -> bool {
         let mut writer = self.writer.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A write to a PTY whose child has gone is not a fault worth propagating: the session is
-        // ending, and the caller (`send`, or a viewer's keystroke) has nowhere to put the error
-        // that is better than the exit event already on its way.
-        let _ = writer.write_all(data);
-        let _ = writer.flush();
+        // **Answered, not swallowed, and issue #187 is why.** This used to discard both results on
+        // the grounds that "the session is ending, and the exit event is already on its way" — which
+        // is true of the ordinary case and is exactly what made the *other* case invisible: the
+        // slave can be closed while the child is alive, and then every write fails with `EIO`, no
+        // exit event is ever due, `stopped` stays false and the session goes on reporting `running`
+        // while nothing typed into it arrives. Whether that is worth an error is the caller's
+        // decision to take; it cannot take it without being told.
+        //
+        // **Flushed even when the write failed**, which is why this is not one `and_then` chain:
+        // `write_all` can accept a prefix before failing, and skipping the flush would leave those
+        // bytes in a buffered writer to be delivered by somebody else's later write. The answer is
+        // the conjunction, so a flush failure is a failure too — see [`PtyChannel::write`] for what
+        // `false` does and does not claim. (Raised by an independent review.)
+        let written = writer.write_all(data);
+        let flushed = writer.flush();
+        written.is_ok() && flushed.is_ok()
     }
 
     fn pause(&self) -> bool {
