@@ -40,8 +40,41 @@ export default defineConfig({
    * it was still making progress, which is the failure mode a diagnosis bound must not have: too
    * tight and it becomes the thing that breaks CI. It sits under the workflow's own step and job
    * limits (40 and 45), so the order in which the three can fire is the order that keeps evidence.
+   *
+   * That 18m45s was a **one-worker** run, which is what CI silently did until `workers` below was
+   * set; expect roughly the 8.3-minute floor now. The ceiling is deliberately left where it is —
+   * it bounds a hang, and a hang does not get shorter because the happy path did.
    */
   globalTimeout: 35 * 60_000,
+  /**
+   * **Playwright pins itself to one worker when it sees `CI`, and nothing here had overridden it.**
+   * That single line is most of the 18m45s above: a developer machine runs these files across
+   * several workers and finishes in 2.4 minutes, while CI ran all 222 tests one after another.
+   *
+   * Three, and the number comes from the floor rather than from the core count. `fullyParallel` is
+   * off (see below), so tests inside one file stay serial and the run can never beat its longest
+   * file — `workbench.spec.ts`, 8.3 of those 18.75 minutes. Two workers leave ~9.3 minutes of work
+   * on the critical path and so land just above that floor; three reach it; four cannot do better
+   * while the floor stands, and would only add contention. Raising this is pointless until
+   * `fullyParallel` lands.
+   *
+   * Local runs keep Playwright's own default (half the cores) — the `undefined` branch — because
+   * that is what has always been exercised here. Note what this does *not* change: files already
+   * run in parallel on every developer machine, so CI is only catching up to the arrangement the
+   * suite is written and tested against, not adopting a new one.
+   */
+  workers: process.env.CI ? 3 : undefined,
+  /*
+   * `fullyParallel` stays **off**, and that is a finding rather than an omission.
+   *
+   * Turning it on would split `workbench.spec.ts` across workers and remove the floor above:
+   * measured at CI-equivalent parallelism it took the suite from 3.9 to 3.0 minutes locally. It
+   * also failed `restart persistence › a tab left on the terminal view restores on the terminal
+   * view`. That test is self-contained, so the cause is more likely two same-file tests contending
+   * over the real daemon these specs drive than an ordering assumption — and until that is
+   * diagnosed rather than guessed at, flipping it trades a slow suite for an untrustworthy one.
+   * `retries` is 0 here, so one flake is a red build.
+   */
   projects: [
     {
       name: "chromium",
