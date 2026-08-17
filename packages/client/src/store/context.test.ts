@@ -1,15 +1,15 @@
 import { describe, it, expect } from "vitest";
 import type { OrgTree, SessionSummary } from "@cadre/protocol";
 import {
-  deriveAccountId,
+  deriveServerId,
   emptyContext,
   projectActive,
   selectActiveEndpoint,
   selectActiveRelayUrl,
   selectRequiresRelayAuth,
-  selectScopeForAccount,
+  selectScopeForServer,
   type ContextId,
-  type PersistedRelayAccount,
+  type JoinedServer,
   type RelayContext,
 } from "./context.js";
 
@@ -93,8 +93,8 @@ describe("relay context helpers", () => {
   });
 });
 
-const relayAccount: PersistedRelayAccount = {
-  accountId: "https://relay.test#u-1",
+const relayServer: JoinedServer = {
+  serverId: "https://relay.test#u-1",
   relayUrl: "https://relay.test",
   userId: "u-1",
   publicKey: "pk",
@@ -103,41 +103,41 @@ const relayAccount: PersistedRelayAccount = {
 };
 
 /**
- * A relay context as `ensureContextForAccount` builds one: keyed by the **account**, carrying the
+ * A relay context as `ensureContextForServer` builds one: keyed by the **server**, carrying the
  * relay as a field. Keying by the relay - what every version before #194 did - is what made two
- * accounts on one server share a single context.
+ * servers on one server share a single context.
  */
-function relayContextFor(account: PersistedRelayAccount = relayAccount): RelayContext {
-  const context = emptyContext("relay", account.accountId);
-  context.relayUrl = account.relayUrl;
+function relayContextFor(server: JoinedServer = relayServer): RelayContext {
+  const context = emptyContext("relay", server.serverId);
+  context.relayUrl = server.relayUrl;
   return context;
 }
 
 function authState(
   contexts: RelayContext[],
   activeId: ContextId,
-  relayAccounts: PersistedRelayAccount[] = [],
+  servers: JoinedServer[] = [],
 ) {
   return {
     active: { contextId: activeId },
     contexts: new Map<ContextId, RelayContext>(contexts.map((ctx) => [ctx.contextId, ctx])),
-    relayAccounts,
+    servers,
   };
 }
 
 describe("selectRequiresRelayAuth", () => {
-  it("requires auth for an active relay context with no matching account", () => {
-    const state = authState([relayContextFor()], relayAccount.accountId);
+  it("requires auth for an active relay context with no matching server", () => {
+    const state = authState([relayContextFor()], relayServer.serverId);
 
     expect(selectRequiresRelayAuth(state, { hasLocalDaemon: true })).toBe(true);
     expect(selectRequiresRelayAuth(state, { hasLocalDaemon: false })).toBe(true);
   });
 
-  it("does not require auth for an active relay context with a matching account", () => {
+  it("does not require auth for an active relay context with a matching server", () => {
     const state = authState(
       [relayContextFor()],
-      relayAccount.accountId,
-      [relayAccount],
+      relayServer.serverId,
+      [relayServer],
     );
 
     expect(selectRequiresRelayAuth(state, { hasLocalDaemon: true })).toBe(false);
@@ -151,14 +151,14 @@ describe("selectRequiresRelayAuth", () => {
   });
 
   // §7.1: this case is the ONLY thing preserving the web build's first-run login gate.
-  it("requires auth on a target without a local daemon when no account exists", () => {
+  it("requires auth on a target without a local daemon when no server exists", () => {
     const state = authState([emptyContext("local", "local")], "local");
 
     expect(selectRequiresRelayAuth(state, { hasLocalDaemon: false })).toBe(true);
   });
 
-  it("does not require auth on a target without a local daemon once an account exists", () => {
-    const state = authState([emptyContext("local", "local")], "local", [relayAccount]);
+  it("does not require auth on a target without a local daemon once an server exists", () => {
+    const state = authState([emptyContext("local", "local")], "local", [relayServer]);
 
     expect(selectRequiresRelayAuth(state, { hasLocalDaemon: false })).toBe(false);
   });
@@ -176,12 +176,12 @@ const DAEMON_URL = "ws://127.0.0.1:7878";
 function endpointState(
   contexts: RelayContext[],
   active: { contextId: ContextId; workspaceId?: string },
-  relayAccounts: PersistedRelayAccount[] = [],
+  servers: JoinedServer[] = [],
 ) {
   return {
     active,
     contexts: new Map<ContextId, RelayContext>(contexts.map((ctx) => [ctx.contextId, ctx])),
-    relayAccounts,
+    servers,
     daemonUrl: DAEMON_URL,
   };
 }
@@ -190,7 +190,7 @@ describe("selectActiveEndpoint", () => {
   it("names the daemon url for the local context", () => {
     const state = endpointState([emptyContext("local", "local")], { contextId: "local" });
 
-    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, notJoined: false });
   });
 
   // The bug: a relay workspace has nothing to do with a local daemon, so naming `daemonUrl` there
@@ -198,51 +198,51 @@ describe("selectActiveEndpoint", () => {
   it("names the relay, not the daemon url, for an active relay context", () => {
     const state = endpointState(
       [emptyContext("local", "local"), relayContextFor()],
-      { contextId: relayAccount.accountId, workspaceId: "w-1" },
-      [relayAccount],
+      { contextId: relayServer.serverId, workspaceId: "w-1" },
+      [relayServer],
     );
 
-    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayAccount.relayUrl, signedOut: false });
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayServer.relayUrl, notJoined: false });
   });
 
-  // An account with no workspace pinned yet: the rail offers `+` and nothing to pick, and the
+  // An server with no workspace pinned yet: the rail offers `+` and nothing to pick, and the
   // endpoint is that relay all the same - it does not depend on a workspace.
-  it("names the relay for an account with no pinned workspace", () => {
+  it("names the relay for an server with no pinned workspace", () => {
     const state = endpointState(
       [relayContextFor()],
-      { contextId: relayAccount.accountId },
-      [relayAccount],
+      { contextId: relayServer.serverId },
+      [relayServer],
     );
 
-    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayAccount.relayUrl, signedOut: false });
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayServer.relayUrl, notJoined: false });
   });
 
   /**
-   * `removeRelayAccount` drops the account and its pins but leaves the context behind, so a relay
-   * context can outlive its sign-in. The endpoint is still that relay - naming the daemon url here
-   * would be the same misdirect - but the reason it cannot connect is the missing account, which
-   * `signedOut` carries rather than leaving the reader to blame the relay.
+   * `removeServer` drops the server and its pins but leaves the context behind, so a relay
+   * context can outlive the membership. The endpoint is still that relay - naming the daemon url here
+   * would be the same misdirect - but the reason it cannot connect is the missing membership, which
+   * `notJoined` carries rather than leaving the reader to blame the relay.
    *
-   * With the account gone there is nothing left holding the address *except* the context's own
-   * `relayUrl`: the context id is an opaque account id since #194, so a bar that fell back to the
+   * With the server gone there is nothing left holding the address *except* the context's own
+   * `relayUrl`: the context id is an opaque server id since #194, so a bar that fell back to the
    * key would print `https://relay.test#u-1` at a reader as if it were somewhere to connect.
    */
-  it("names the relay and reports the sign-out for an orphaned relay context", () => {
+  it("names the relay and reports that you are not joined for an orphaned relay context", () => {
     const state = endpointState(
       [relayContextFor()],
-      { contextId: relayAccount.accountId },
+      { contextId: relayServer.serverId },
       [],
     );
 
-    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayAccount.relayUrl, signedOut: true });
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "relay", url: relayServer.relayUrl, notJoined: true });
   });
 
-  // A relay account exists but the user is looking at the local context: the local endpoint, and no
-  // sign-out claim about an account that is signed in.
-  it("names the daemon url for the local context even when a relay account exists", () => {
-    const state = endpointState([emptyContext("local", "local")], { contextId: "local" }, [relayAccount]);
+  // A relay server exists but the user is looking at the local context: the local endpoint, and no
+  // claim that you are not joined to a server you are on.
+  it("names the daemon url for the local context even when a relay server exists", () => {
+    const state = endpointState([emptyContext("local", "local")], { contextId: "local" }, [relayServer]);
 
-    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, notJoined: false });
   });
 
   /**
@@ -254,13 +254,13 @@ describe("selectActiveEndpoint", () => {
   it("names the daemon url for a missing context, whatever its id looks like", () => {
     const state = endpointState([], { contextId: "https://gone.test" });
 
-    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, notJoined: false });
   });
 
   it("falls back to the daemon url for a missing local context", () => {
     const state = endpointState([], { contextId: "local" });
 
-    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, signedOut: false });
+    expect(selectActiveEndpoint(state)).toEqual({ kind: "local", url: DAEMON_URL, notJoined: false });
   });
 });
 
@@ -268,30 +268,30 @@ describe("selectActiveEndpoint", () => {
  * The address half of the same question, for callers that will *use* the value rather than print it.
  *
  * `selectActiveEndpoint` always answers something, falling back to the context id - fine for a
- * caption, wrong for `RelayAuthRequired`, which pre-fills the sign-in dialog with this. An account id
+ * caption, wrong for `RelayAuthRequired`, which pre-fills the sign-in dialog with this. An server id
  * reaching that field (`https://relay.test#u-1`) would be persisted as a relay in its own right, so
- * one server would become two and the account the user re-signed into would not be the one the app
+ * one server would become two and the server the user re-signed into would not be the one the app
  * was already showing.
  */
 describe("selectActiveRelayUrl", () => {
-  it("names the account's relay for an active relay context", () => {
-    const state = endpointState([relayContextFor()], { contextId: relayAccount.accountId }, [relayAccount]);
+  it("names the server's relay for an active relay context", () => {
+    const state = endpointState([relayContextFor()], { contextId: relayServer.serverId }, [relayServer]);
 
-    expect(selectActiveRelayUrl(state)).toBe(relayAccount.relayUrl);
+    expect(selectActiveRelayUrl(state)).toBe(relayServer.relayUrl);
     // The thing that must never come back: the key is not an address.
-    expect(selectActiveRelayUrl(state)).not.toBe(relayAccount.accountId);
+    expect(selectActiveRelayUrl(state)).not.toBe(relayServer.serverId);
   });
 
-  // The account is gone, the context is not (`removeRelayAccount` leaves it) - and this is exactly
+  // The server is gone, the context is not (`removeServer` leaves it) - and this is exactly
   // when the overlay renders, so the relay has to come off the context's own copy.
-  it("falls back to the context's relay for a signed-out account", () => {
-    const state = endpointState([relayContextFor()], { contextId: relayAccount.accountId }, []);
+  it("falls back to the context's relay for a signed-out server", () => {
+    const state = endpointState([relayContextFor()], { contextId: relayServer.serverId }, []);
 
-    expect(selectActiveRelayUrl(state)).toBe(relayAccount.relayUrl);
+    expect(selectActiveRelayUrl(state)).toBe(relayServer.relayUrl);
   });
 
   it("names nothing for the local context or a missing one", () => {
-    expect(selectActiveRelayUrl(endpointState([emptyContext("local", "local")], { contextId: "local" }, [relayAccount])))
+    expect(selectActiveRelayUrl(endpointState([emptyContext("local", "local")], { contextId: "local" }, [relayServer])))
       .toBeUndefined();
     expect(selectActiveRelayUrl(endpointState([], { contextId: "https://gone.test" }))).toBeUndefined();
   });
@@ -306,60 +306,60 @@ describe("selectActiveRelayUrl", () => {
   });
 });
 
-describe("deriveAccountId", () => {
-  // Deterministic, so signing in again as the same person on the same relay lands on the account
+describe("deriveServerId", () => {
+  // Deterministic, so signing in again as the same person on the same relay lands on the server
   // that is already there - keeping its pins and its place in `lastContextId` - instead of minting
   // a second row for one identity.
   it("is stable for one identity on one relay", () => {
-    expect(deriveAccountId({ relayUrl: "https://relay.test", userId: "u-1" }))
-      .toBe(deriveAccountId({ relayUrl: "https://relay.test", userId: "u-1" }));
+    expect(deriveServerId({ relayUrl: "https://relay.test", userId: "u-1" }))
+      .toBe(deriveServerId({ relayUrl: "https://relay.test", userId: "u-1" }));
   });
 
-  // The point of #194: the relay no longer identifies an account, so two of your accounts on one
+  // The point of #194: the relay no longer identifies an server, so two of your servers on one
   // server are two keys and therefore two contexts.
   it("separates two users on one relay, and one user on two relays", () => {
-    const a = deriveAccountId({ relayUrl: "https://relay.test", userId: "u-1" });
-    const b = deriveAccountId({ relayUrl: "https://relay.test", userId: "u-2" });
-    const c = deriveAccountId({ relayUrl: "https://other.test", userId: "u-1" });
+    const a = deriveServerId({ relayUrl: "https://relay.test", userId: "u-1" });
+    const b = deriveServerId({ relayUrl: "https://relay.test", userId: "u-2" });
+    const c = deriveServerId({ relayUrl: "https://other.test", userId: "u-1" });
 
     expect(new Set([a, b, c]).size).toBe(3);
   });
 });
 
 /**
- * The one resolution `bootConnect` and the account switcher share. They had a copy each of "the
- * account plus its pinned workspace", which is a pair that can drift: a restart would land on a
- * different workspace from the one switching to that account picks.
+ * The one resolution `bootConnect` and the server switcher share. They had a copy each of "the
+ * server plus its pinned workspace", which is a pair that can drift: a restart would land on a
+ * different workspace from the one switching to that server picks.
  */
-describe("selectScopeForAccount", () => {
-  const second: PersistedRelayAccount = { ...relayAccount, accountId: "https://relay.test#u-2", userId: "u-2" };
+describe("selectScopeForServer", () => {
+  const second: JoinedServer = { ...relayServer, serverId: "https://relay.test#u-2", userId: "u-2" };
 
-  it("pairs the account with its own pinned workspace", () => {
-    const scope = selectScopeForAccount(
+  it("pairs the server with its own pinned workspace", () => {
+    const scope = selectScopeForServer(
       {
-        relayAccounts: [relayAccount, second],
-        // Both accounts live on one relay, so a pin resolved by relay could hand over either.
+        servers: [relayServer, second],
+        // Both servers live on one relay, so a pin resolved by relay could hand over either.
         pinnedWorkspaces: [
-          { accountId: second.accountId, workspaceId: "w-2" },
-          { accountId: relayAccount.accountId, workspaceId: "w-1" },
+          { serverId: second.serverId, workspaceId: "w-2" },
+          { serverId: relayServer.serverId, workspaceId: "w-1" },
         ],
       },
-      second.accountId,
+      second.serverId,
     );
 
-    expect(scope).toEqual({ contextId: second.accountId, workspaceId: "w-2" });
+    expect(scope).toEqual({ contextId: second.serverId, workspaceId: "w-2" });
   });
 
   // Legal, not an error: the sidebar falls back to `org.workspaces[0]`, and a `workspaceId: undefined`
   // in the scope would be a *pinned* workspace that does not exist.
-  it("omits the workspace for an account with no pin", () => {
-    const scope = selectScopeForAccount({ relayAccounts: [relayAccount], pinnedWorkspaces: [] }, relayAccount.accountId);
+  it("omits the workspace for an server with no pin", () => {
+    const scope = selectScopeForServer({ servers: [relayServer], pinnedWorkspaces: [] }, relayServer.serverId);
 
-    expect(scope).toEqual({ contextId: relayAccount.accountId });
+    expect(scope).toEqual({ contextId: relayServer.serverId });
     expect(scope && "workspaceId" in scope).toBe(false);
   });
 
-  it("resolves nothing for an account that is not persisted", () => {
-    expect(selectScopeForAccount({ relayAccounts: [], pinnedWorkspaces: [] }, relayAccount.accountId)).toBeUndefined();
+  it("resolves nothing for an server that is not persisted", () => {
+    expect(selectScopeForServer({ servers: [], pinnedWorkspaces: [] }, relayServer.serverId)).toBeUndefined();
   });
 });

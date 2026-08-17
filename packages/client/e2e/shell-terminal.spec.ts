@@ -149,7 +149,7 @@ async function boot(page: Page, options: BootOptions = {}): Promise<void> {
     name: "Boot User",
     themeId: "quiet-editorial",
     themeMode: "dark",
-    relayAccounts: [],
+    servers: [],
     pinnedWorkspaces: [],
   };
   await page.addInitScript(

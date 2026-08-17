@@ -1,7 +1,7 @@
 import { useState } from "react";
 import type { TransportInfo } from "@cadre/transport/client";
 import { useController, useSessionState } from "../react/context.js";
-import { selectActiveRelayAccount, type ConnectionState } from "../store/context.js";
+import { selectActiveServer, type ConnectionState } from "../store/context.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
@@ -14,14 +14,14 @@ import { Switch } from "./ui/switch.js";
  * ## The defect this replaces
  *
  * Two surfaces (Settings and the Relay popover) rendered the same switch, and both did the same two
- * things: write `relayOnly` onto the persisted account, and call `ensureContextForAccount`. Neither
+ * things: write `relayOnly` onto the persisted server, and call `ensureContextForServer`. Neither
  * did anything to the connection that was already up. The flag reaches WebRTC exactly once, when a
  * transport is **constructed** - `connectRelayFanout` / `connectRelay` pass `relayOnly` into
  * `MultiMachineTransport` / `RelayTransportClient`, which hold it in `this.options` and hand it to
  * every peer they build, where it becomes `iceTransportPolicy: "relay"`. A live peer connection is
  * never renegotiated for it, and re-establishing inside the same transport re-reads the same captured
  * option - so switching it on mid-session left host candidates flowing to peers exactly as before,
- * with nothing on screen saying so. `ensureContextForAccount` did not even update the context, since
+ * with nothing on screen saying so. `ensureContextForServer` did not even update the context, since
  * it returns early for a context that already exists.
  *
  * ## The rule, and why it is asymmetric
@@ -120,7 +120,7 @@ export function relayOnlyStatus(
  */
 export function RelayOnlySwitch({ id }: { id: string }) {
   const controller = useController();
-  const account = useSessionState(selectActiveRelayAccount);
+  const server = useSessionState(selectActiveServer);
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
   const setRelayOnly = useSessionState((s) => s.setRelayOnly);
@@ -133,15 +133,15 @@ export function RelayOnlySwitch({ id }: { id: string }) {
   );
   const [asking, setAsking] = useState(false);
 
-  if (!account) return null;
+  if (!server) return null;
 
-  const setting = account.relayOnly ?? false;
+  const setting = server.relayOnly ?? false;
   const status = relayOnlyStatus(setting, connection, transportMode);
   const connected = connection === "connected";
 
   function apply(next: boolean) {
-    if (!account) return;
-    setRelayOnly(account.accountId, next);
+    if (!server) return;
+    setRelayOnly(server.serverId, next);
   }
 
   return (

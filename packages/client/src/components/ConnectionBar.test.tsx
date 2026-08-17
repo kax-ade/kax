@@ -15,7 +15,7 @@ function stubController(): Controller {
  * An engine that records **which kind of dial** it was asked for.
  *
  * That is the whole question the Connect button gets wrong: `connect(url)` is the direct socket to
- * `daemonUrl`, and `connectWith(transport)` is a relay transport built for the active account. A
+ * `daemonUrl`, and `connectWith(transport)` is a relay transport built for the active server. A
  * stubbed controller could only assert which method name the button called; this asserts what the
  * press would actually open.
  */
@@ -41,9 +41,9 @@ function fakeEngine(): Engine & { directDials: string[]; connectWithCalls: Sessi
 /** Never reached in these tests except by `refreshOrgTree`, which swallows the failure. */
 const failingFetch = vi.fn(async () => { throw new Error("no relay in a unit test"); }) as unknown as typeof fetch;
 
-function relayAccount() {
+function relayServer() {
   return {
-    accountId: "https://relay.test#u",
+    serverId: "https://relay.test#u",
     relayUrl: "https://relay.test",
     userId: "u",
     publicKey: "p",
@@ -88,11 +88,11 @@ describe("ConnectionBar", () => {
    */
   it("names the status region without asserting a transport, in either context", () => {
     const store = createSessionStore();
-    const account = relayAccount();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
+    const server = relayServer();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
 
-    for (const contextId of ["local", account.accountId]) {
+    for (const contextId of ["local", server.serverId]) {
       store.getState().setActiveScope({ contextId });
       const view = render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
@@ -106,7 +106,7 @@ describe("ConnectionBar", () => {
   });
 
   // §4.3/D5: relay-only chrome is absent, not disabled, when there is nothing to act on.
-  it("hides the Relay popover while no relay account exists", () => {
+  it("hides the Relay popover while no relay server exists", () => {
     const store = createSessionStore();
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
@@ -115,9 +115,9 @@ describe("ConnectionBar", () => {
     expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
   });
 
-  it("shows the Relay popover once a relay account exists", () => {
+  it("shows the Relay popover once a relay server exists", () => {
     const store = createSessionStore();
-    store.getState().addRelayAccount(relayAccount());
+    store.getState().addServer(relayServer());
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
     expect(screen.getByRole("button", { name: "Relay" })).toBeDefined();
@@ -128,12 +128,12 @@ describe("ConnectionBar", () => {
    * workspace let the relay pool go and connected a local daemon underneath it - the relay context
    * would then report "connected" over another machine's sessions.
    */
-  it("dials the relay account, not the local daemon, while a relay workspace is active", async () => {
+  it("dials the relay server, not the local daemon, while a relay workspace is active", async () => {
     const store = createSessionStore();
-    const account = relayAccount();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.accountId });
+    const server = relayServer();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
     store.getState().setConnection("disconnected");
     const engine = fakeEngine();
     const controller = createController(store, engine, { fetchImpl: failingFetch });
@@ -172,62 +172,62 @@ describe("ConnectionBar", () => {
    */
   it("names the relay, not the daemon url, while a relay workspace is active", () => {
     const store = createSessionStore();
-    const account = relayAccount();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.accountId });
+    const server = relayServer();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
-    expect(screen.getByText(account.relayUrl)).toBeDefined();
+    expect(screen.getByText(server.relayUrl)).toBeDefined();
     expect(screen.queryByText("ws://127.0.0.1:7878")).toBeNull();
   });
 
-  it("keeps naming the daemon url while the local context is active, relay account or not", () => {
+  it("keeps naming the daemon url while the local context is active, relay server or not", () => {
     const store = createSessionStore();
-    store.getState().addRelayAccount(relayAccount());
+    store.getState().addServer(relayServer());
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
     expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
     expect(screen.queryByText("https://relay.test")).toBeNull();
-    expect(screen.queryByText("signed out")).toBeNull();
+    expect(screen.queryByText("not joined")).toBeNull();
   });
 
   /**
-   * Signing out drops the account and its pins but leaves the context (`removeRelayAccount`), and
+   * Signing out drops the server and its pins but leaves the context (`removeServer`), and
    * `ConnectionBar` sits outside `AppShell`'s login gate - so this state is on screen. Naming the
    * relay is still right; blaming the relay for a connection that fails because nobody is signed in
-   * would be the same misdirect one layer down, so the sign-out is said out loud.
+   * would be the same misdirect one layer down, so the missing membership is said out loud.
    */
-  it("names the relay and says signed out once its account is gone", () => {
+  it("names the relay and says not joined once its server is gone", () => {
     const store = createSessionStore();
-    const account = relayAccount();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.accountId });
-    store.getState().removeRelayAccount(account.accountId);
+    const server = relayServer();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().removeServer(server.serverId);
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
-    expect(screen.getByText(account.relayUrl)).toBeDefined();
+    expect(screen.getByText(server.relayUrl)).toBeDefined();
     expect(screen.queryByText("ws://127.0.0.1:7878")).toBeNull();
-    expect(screen.getByText("signed out")).toBeDefined();
+    expect(screen.getByText("not joined")).toBeDefined();
   });
 
   /**
    * The marker says *why this endpoint cannot be reached*, so it has nothing to say about one that
-   * has been: "Connected ... signed out" is a header contradicting itself, which is the failure this
+   * has been: "Connected ... not joined" is a header contradicting itself, which is the failure this
    * change exists to remove rather than relocate.
    */
-  it("does not call a live connection signed out", () => {
+  it("does not call a live connection not joined", () => {
     const store = createSessionStore();
-    const account = relayAccount();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.accountId });
+    const server = relayServer();
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
     store.getState().setConnection("connected");
-    store.getState().removeRelayAccount(account.accountId);
+    store.getState().removeServer(server.serverId);
     render(<AppProvider value={{ store, controller: stubController() }}><ConnectionBar /></AppProvider>);
 
-    expect(screen.getByText(account.relayUrl)).toBeDefined();
-    expect(screen.queryByText("signed out")).toBeNull();
+    expect(screen.getByText(server.relayUrl)).toBeDefined();
+    expect(screen.queryByText("not joined")).toBeNull();
   });
 });

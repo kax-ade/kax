@@ -29,11 +29,11 @@ const webPlatform: Platform = {
 };
 
 const RELAY_URL = "http://relay.test";
-/** What `deriveAccountId` produces for this account: contexts are keyed by it, not by the relay. */
-const ACCOUNT_ID = `${RELAY_URL}#u-1`;
+/** What `deriveServerId` produces for this server: contexts are keyed by it, not by the relay. */
+const SERVER_ID = `${RELAY_URL}#u-1`;
 
 const RELAY_USER = {
-  accountId: ACCOUNT_ID,
+  serverId: SERVER_ID,
   relayUrl: RELAY_URL,
   userId: "u-1",
   publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
@@ -112,11 +112,11 @@ function orgTree(): OrgTree {
 
 function relayStore(): ReturnType<typeof createSessionStore> {
   const store = createSessionStore();
-  store.getState().addRelayAccount(RELAY_USER);
-  store.getState().ensureContextForAccount(RELAY_USER);
-  store.getState().setActiveScope({ contextId: ACCOUNT_ID, workspaceId: "ws-1" });
-  machines(store, ACCOUNT_ID);
-  store.getState().setOrgTree(orgTree(), ACCOUNT_ID);
+  store.getState().addServer(RELAY_USER);
+  store.getState().ensureContextForServer(RELAY_USER);
+  store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId: "ws-1" });
+  machines(store, SERVER_ID);
+  store.getState().setOrgTree(orgTree(), SERVER_ID);
   store.getState().applyEvent({
     type: "project.list.result",
     projects: [project(), project({ projectId: "p-2", machineId: "m-2", path: "D:/work/cadre" })],
@@ -193,7 +193,7 @@ describe("share", () => {
     expect(await screen.findByRole("dialog")).toBeDefined();
   });
 
-  // §4.2.2: sharing is a relay operation. In a local context there is no account and no registry,
+  // §4.2.2: sharing is a relay operation. In a local context there is no server and no registry,
   // so the affordance is absent rather than failing on click.
   it("is absent in a local context", async () => {
     const user = userEvent.setup();
@@ -297,10 +297,10 @@ describe("org creation", () => {
   it("still offers new workspace to a relay user with no writable workspace", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
-    store.getState().addRelayAccount(RELAY_USER);
-    store.getState().ensureContextForAccount(RELAY_USER);
-    store.getState().setActiveScope({ contextId: ACCOUNT_ID });
-    store.getState().setOrgTree({ workspaces: [] }, ACCOUNT_ID);
+    store.getState().addServer(RELAY_USER);
+    store.getState().ensureContextForServer(RELAY_USER);
+    store.getState().setActiveScope({ contextId: SERVER_ID });
+    store.getState().setOrgTree({ workspaces: [] }, SERVER_ID);
     renderSwitcher(store);
 
     const trigger = screen.getByLabelText("active project");

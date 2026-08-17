@@ -8,7 +8,7 @@ import { SignInDialog } from "./SignInDialog.js";
 import type { Credentials } from "./signin/CredentialsStep.js";
 
 /**
- * These cover the two orderings that are the difference between a working account and a
+ * These cover the two orderings that are the difference between a working server and a
  * locked-out one. Both were wrong in the first version of this component and neither was
  * caught by a screenshot, because both look identical on screen.
  */
@@ -75,7 +75,7 @@ function renderDialog(props: Partial<Parameters<typeof SignInDialog>[0]> = {}) {
 
 async function signIn(): Promise<void> {
   const { fireEvent } = await import("@testing-library/react");
-  fireEvent.change(screen.getByLabelText("relay url"), { target: { value: "https://relay.test" } });
+  fireEvent.change(screen.getByLabelText("invite link or address"), { target: { value: "https://relay.test" } });
   fireEvent.click(screen.getByRole("button", { name: "Continue" }));
   await waitFor(() => expect(screen.getByLabelText("email")).toBeDefined());
   fireEvent.change(screen.getByLabelText("email"), { target: { value: "ada@example.com" } });
@@ -84,10 +84,10 @@ async function signIn(): Promise<void> {
 }
 
 describe("SignInDialog", () => {
-  it("saves the account before showing the one-time recovery code", async () => {
+  it("saves the server before showing the one-time recovery code", async () => {
     /*
      * The relay has already committed the provisioning by the time this screen appears. If the
-     * account is only written down after "I saved it", closing the dialog here loses the device
+     * server is only written down after "I saved it", closing the dialog here loses the device
      * key and the USK while the server still believes recovery is set up -- so the next sign-in
      * asks for a code that was never recorded. A dismissed dialog must not be able to do that.
      */
@@ -105,9 +105,9 @@ describe("SignInDialog", () => {
   it("hands the enrolment chain the key material this device already holds", async () => {
     /*
      * Without this the "already provisioned, and this device has the USK" branch is unreachable
-     * in production: re-authenticating an account whose token merely expired would demand the
+     * in production: re-authenticating an server whose token merely expired would demand the
      * recovery code from someone who has lost nothing, and "Continue without recovery" would
-     * then persist an account with the USK dropped.
+     * then persist an server with the USK dropped.
      */
     const deps = enrolmentDeps({
       getRecoveryStatus: vi.fn(async () => ({
@@ -117,8 +117,8 @@ describe("SignInDialog", () => {
       })),
     });
     const store = createSessionStore();
-    store.getState().addRelayAccount({
-      accountId: "https://relay.test#u1",
+    store.getState().addServer({
+      serverId: "https://relay.test#u1",
       relayUrl: "https://relay.test",
       userId: "u1",
       publicKey: "old-pub",

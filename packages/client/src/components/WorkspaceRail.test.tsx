@@ -3,7 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { OrgTree } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
-import { emptyContext, type PersistedRelayAccount } from "../store/context.js";
+import { emptyContext, type JoinedServer } from "../store/context.js";
 import { createSessionStore } from "../store/store.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 
@@ -15,144 +15,165 @@ function controllerWithSpy() {
   };
 }
 
-function seedRelay(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount, org: OrgTree) {
-  // Keyed by the account with the relay as a field, which is what `ensureContextForAccount` builds:
-  // keying by the relay would give two accounts on one server a single shared context.
-  const context = emptyContext("relay", account.accountId);
-  context.relayUrl = account.relayUrl;
+/**
+ * Joins a server. `org` is what the relay said you have there; omit it for a server that is known
+ * but not connected, which is the state the rail's pin fallback exists for.
+ */
+function seedServer(
+  store: ReturnType<typeof createSessionStore>,
+  server: JoinedServer,
+  org?: OrgTree,
+) {
+  // Keyed by the membership with the relay as a field, which is what `ensureContextForServer`
+  // builds: keying by the relay would give two identities on one server a single shared context.
+  const context = emptyContext("relay", server.serverId);
+  context.relayUrl = server.relayUrl;
   context.identity = {
-    userId: account.userId,
-    publicKey: account.publicKey,
-    secretKey: account.secretKey,
-    displayName: account.displayName,
-    relayOnly: account.relayOnly,
+    userId: server.userId,
+    publicKey: server.publicKey,
+    secretKey: server.secretKey,
+    displayName: server.displayName,
+    relayOnly: server.relayOnly,
   };
-  context.org = org;
-  store.getState().addRelayAccount(account);
+  if (org) context.org = org;
+  store.getState().addServer(server);
   store.getState().upsertContext(context);
 }
+
+function orgWith(...workspaces: { workspaceId: string; name: string }[]): OrgTree {
+  return {
+    workspaces: workspaces.map(({ workspaceId, name }) => ({
+      workspaceId,
+      name,
+      role: "owner" as const,
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [],
+    })),
+  };
+}
+
+const ALPHA: JoinedServer = {
+  serverId: "wss://a.example#u-a",
+  relayUrl: "wss://a.example",
+  userId: "u-a",
+  publicKey: "pk-a",
+  secretKey: "sk-a",
+  displayName: "Ada",
+};
+
+const BETA: JoinedServer = {
+  serverId: "wss://b.example#u-b",
+  relayUrl: "wss://b.example",
+  userId: "u-b",
+  publicKey: "pk-b",
+  secretKey: "sk-b",
+  displayName: "Bo",
+};
 
 describe("WorkspaceRail", () => {
   beforeEach(() => localStorage.clear());
 
-  it("renders relay-grouped pins and switches to the clicked workspace", () => {
+  /**
+   * The rail answers "what is on the server I am looking at". Not "everything I ever pinned"
+   * (which is what the pin-stacked rail answered, so a workspace the server offered you was
+   * invisible until you pinned it), and not every server at once - the other server's workspaces
+   * are not places you can go from here.
+   */
+  it("lists the active server's workspaces, and only that server's", () => {
     const store = createSessionStore();
-    const accountA = {
-      accountId: "wss://a.example#u-a",
-      relayUrl: "wss://a.example",
-      userId: "u-a",
-      publicKey: "pk-a",
-      secretKey: "sk-a",
-      displayName: "Ada",
-    };
-    const accountB = {
-      accountId: "wss://b.example#u-b",
-      relayUrl: "wss://b.example",
-      userId: "u-b",
-      publicKey: "pk-b",
-      secretKey: "sk-b",
-      displayName: "Bo",
-    };
-    seedRelay(store, accountA, {
-      workspaces: [{ workspaceId: "w-a", name: "Alpha Team", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
-    });
-    seedRelay(store, accountB, {
-      workspaces: [{ workspaceId: "w-b", name: "Beta Ops", role: "member", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
-    });
-    store.getState().pinWorkspace({ accountId: accountA.accountId, workspaceId: "w-a" });
-    store.getState().pinWorkspace({ accountId: accountB.accountId, workspaceId: "w-b" });
-    store.getState().setActiveScope({ contextId: accountA.accountId, workspaceId: "w-a" });
-    const { controller, switchContext } = controllerWithSpy();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    seedServer(store, BETA, orgWith({ workspaceId: "w-b", name: "Beta Ops" }));
+    store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
+    const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
     expect(screen.getByRole("button", { name: "local workspace" })).toBeDefined();
-    // The group label names the *account*, with the host in the tooltip: the host alone cannot
-    // label a group once a server holds two of your accounts (#194).
-    expect(screen.getByText("Ada").getAttribute("title")).toBe("Ada · a.example");
-    expect(screen.getByText("Bo").getAttribute("title")).toBe("Bo · b.example");
     expect(screen.getByRole("button", { name: "Alpha Team" }).getAttribute("aria-current")).toBe("true");
-    expect(screen.getByRole("button", { name: "Beta Ops" })).toBeDefined();
-
-    fireEvent.click(screen.getByRole("button", { name: "Beta Ops" }));
-
-    expect(switchContext).toHaveBeenCalledWith({ contextId: accountB.accountId, workspaceId: "w-b" });
+    // Joined, connected, and holding a workspace - and still absent, because it is not here.
+    expect(screen.queryByRole("button", { name: "Beta Ops" })).toBeNull();
   });
 
   /**
-   * The case the relay-keyed store could not represent at all (#194): joining a server means
-   * creating an account there, so a server can hold more than one of yours. Both have to appear,
-   * each with its own pins, and clicking one must switch to *that* account.
+   * Every workspace the server shows you, pinned or not: the roster is the source, so a workspace
+   * someone else added you to appears without any action of yours. Clicking one stays on this
+   * server - a workspace icon is a workspace, never a context switch in disguise.
    */
-  it("keeps two accounts on one relay apart, with their own pins", () => {
+  it("lists an unpinned workspace and switches within the active server", () => {
     const store = createSessionStore();
-    const first = {
-      accountId: "wss://a.example#u-1",
-      relayUrl: "wss://a.example",
-      userId: "u-1",
-      publicKey: "pk-1",
-      secretKey: "sk-1",
-      displayName: "Ada",
-    };
-    const second = {
-      accountId: "wss://a.example#u-2",
-      relayUrl: "wss://a.example",
-      userId: "u-2",
-      publicKey: "pk-2",
-      secretKey: "sk-2",
-      displayName: "Ada (review)",
-    };
-    seedRelay(store, first, {
-      workspaces: [{ workspaceId: "w-1", name: "Alpha Team", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
-    });
-    seedRelay(store, second, {
-      workspaces: [{ workspaceId: "w-2", name: "Review Board", role: "member", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
-    });
-    store.getState().pinWorkspace({ accountId: first.accountId, workspaceId: "w-1" });
-    store.getState().pinWorkspace({ accountId: second.accountId, workspaceId: "w-2" });
-    store.getState().setActiveScope({ contextId: first.accountId, workspaceId: "w-1" });
+    seedServer(store, ALPHA, orgWith(
+      { workspaceId: "w-a", name: "Alpha Team" },
+      { workspaceId: "w-x", name: "Extra Crew" },
+    ));
+    store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "w-a" });
+    store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
     const { controller, switchContext } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
-    // Two groups, same host, told apart by name - and neither has borrowed the other's pin.
-    expect(screen.getByText("Ada")).toBeDefined();
-    expect(screen.getByText("Ada (review)")).toBeDefined();
-    expect(screen.getByRole("button", { name: "Alpha Team" }).getAttribute("aria-current")).toBe("true");
-    expect(screen.getByRole("button", { name: "Review Board" }).getAttribute("aria-current")).toBe("false");
+    const unpinned = screen.getByRole("button", { name: "Extra Crew" });
+    expect(unpinned.getAttribute("aria-current")).toBe("false");
 
-    fireEvent.click(screen.getByRole("button", { name: "Review Board" }));
+    fireEvent.click(unpinned);
 
-    expect(switchContext).toHaveBeenCalledWith({ contextId: second.accountId, workspaceId: "w-2" });
+    expect(switchContext).toHaveBeenCalledWith({ contextId: ALPHA.serverId, workspaceId: "w-x" });
   });
 
   /**
-   * The shape the rail promises (§4.1/D4): Local first, `+` last, and nothing between them that
-   * is not somewhere to go. Read off the DOM in order rather than asserted one control at a time,
-   * because "each is present" is exactly what the old rail satisfied while putting a pane toggle
-   * at the top of the stack.
+   * No roster to read while the connection is down, and an empty rail would be indistinguishable
+   * from a server with no workspaces - so the pins stand in, named by id because the names live in
+   * the roster we do not have. This is the *only* thing pins are for now.
    */
-  it("orders the stack Local first, pinned workspaces between, add last", () => {
+  it("falls back to the active server's pins while it is disconnected", () => {
     const store = createSessionStore();
-    const account = {
-      accountId: "wss://a.example#u-a",
-      relayUrl: "wss://a.example",
-      userId: "u-a",
-      publicKey: "pk-a",
-      secretKey: "sk-a",
-      displayName: "A",
-    };
-    seedRelay(store, account, {
-      workspaces: [{ workspaceId: "w-a", name: "Alpha Team", role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
-    });
-    store.getState().pinWorkspace({ accountId: account.accountId, workspaceId: "w-a" });
+    seedServer(store, ALPHA);
+    seedServer(store, BETA);
+    store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "w-a" });
+    store.getState().pinWorkspace({ serverId: BETA.serverId, workspaceId: "w-b" });
+    store.getState().setActiveScope({ contextId: ALPHA.serverId });
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByRole("button", { name: "w-a" })).toBeDefined();
+    // The other server's pin is not borrowed, which is what a rail keyed by relay url rather than
+    // by membership would have done to two identities on one host (#194).
+    expect(screen.queryByRole("button", { name: "w-b" })).toBeNull();
+  });
+
+  // Local is the one daemon on this machine and has no workspaces of its own, so the stack there is
+  // Local and `+`. Notably not the pins of whichever server you last visited.
+  it("shows no workspaces on the local context", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "w-a" });
+    store.getState().setActiveScope({ contextId: "local" });
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByRole("button", { name: "Alpha Team" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "w-a" })).toBeNull();
+    expect(screen.getByRole("button", { name: "local workspace" }).getAttribute("aria-current")).toBe("true");
+  });
+
+  /**
+   * The shape the rail promises (§4.1/D4): Local first, `+` after the workspaces, and nothing
+   * between them that is not somewhere to go. Read off the DOM in order rather than asserted one
+   * control at a time, because "each is present" is exactly what the old rail satisfied while
+   * putting a pane toggle at the top of the stack.
+   */
+  it("orders the stack Local first, the server's workspaces between, add last", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
     const rail = screen.getByRole("navigation", { name: "workspaces" });
     const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
-    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "accounts", "open settings"]);
+    expect(labels).toEqual(["local workspace", "Alpha Team", "add workspace", "servers", "open settings"]);
   });
 
   // Every icon is a workspace: the Chats pane toggle that used to sit above Local is gone, and
@@ -168,40 +189,23 @@ describe("WorkspaceRail", () => {
     expect(rail.querySelector("[aria-pressed]")).toBeNull();
   });
 
-  // §4.3/D6: relay chrome is absent (not disabled) with no account. The `+` is the exception and
-  // the point of this change - it is the single relay entry point, so it may never be gated on
-  // the very account it exists to go and get.
-  it("keeps the add button with no relay account, and shows no account menu", () => {
+  /**
+   * The state every new user is in, and the bug this round started from: the corner used to render
+   * only once you had joined something, so a local-only user had no way onto a server and no hint
+   * that servers existed. Both ways in are present and neither is gated on having arrived already.
+   */
+  it("keeps both ways in with no servers joined", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
     expect(screen.getByRole("button", { name: "add workspace" })).toBeDefined();
-    expect(screen.queryByRole("button", { name: "sign in" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "accounts" })).toBeNull();
+    expect(screen.getByRole("button", { name: "servers" })).toBeDefined();
     expect(screen.getByRole("button", { name: "local workspace" })).toBeDefined();
   });
 
-  it("adds the account menu once an account exists", () => {
-    const store = createSessionStore();
-    seedRelay(store, {
-      accountId: "wss://a.example#u-a",
-      relayUrl: "wss://a.example",
-      userId: "u-a",
-      publicKey: "pk-a",
-      secretKey: "sk-a",
-      displayName: "A",
-    }, { workspaces: [] });
-    const { controller } = controllerWithSpy();
-
-    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
-
-    expect(screen.getByRole("button", { name: "add workspace" })).toBeDefined();
-    expect(screen.getByRole("button", { name: "accounts" })).toBeDefined();
-  });
-
-  it("the add button opens a dialog that offers a relay when there is no account", () => {
+  it("the add button opens a dialog that leads to a server when there is none", () => {
     const store = createSessionStore();
     const { controller } = controllerWithSpy();
 
@@ -210,12 +214,11 @@ describe("WorkspaceRail", () => {
 
     fireEvent.click(screen.getByRole("button", { name: "add workspace" }));
 
-    // "Workspaces", not the `aria-label` the dialog also carries: Radix points
+    // "Add a workspace", not the `aria-label` the dialog also carries: Radix points
     // `aria-labelledby` at `DialogTitle`, and a labelledby wins over a label.
-    expect(screen.getByRole("dialog", { name: "Workspaces" })).toBeDefined();
-    // The dialog leads somewhere rather than presenting an empty pair of panes. It no longer
-    // opens *straight* onto a sign-in form -- the relay list holds "Add a relay...", which is
-    // one press away and keeps the two panes explicable when you do have accounts.
-    expect(screen.getByRole("button", { name: /add a relay/i })).toBeDefined();
+    expect(screen.getByRole("dialog", { name: "Add a workspace" })).toBeDefined();
+    // A dead end that says so and offers the way out, rather than two empty panes: `+` is where
+    // someone presses expecting a workspace, and workspaces live on a server.
+    expect(screen.getByRole("button", { name: /join a server/i })).toBeDefined();
   });
 });

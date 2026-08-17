@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Copy } from "lucide-react";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { recoverWithCode } from "../../relay/enrolment.js";
-import type { PersistedRelayAccount } from "../../store/context.js";
+import type { JoinedServer } from "../../store/context.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -72,17 +72,17 @@ export function ShowRecoveryCode({
 }
 
 export function RecoverWithCode({
-  account,
+  server,
   token,
   status,
   onRecovered,
   onSkipped,
   fetchImpl,
 }: {
-  account: PersistedRelayAccount;
+  server: JoinedServer;
   token: string;
   status?: RecoveryStatusResponse;
-  onRecovered: (account: PersistedRelayAccount) => void;
+  onRecovered: (server: JoinedServer) => void;
   onSkipped: () => void;
   fetchImpl?: typeof fetch;
 }) {
@@ -104,7 +104,7 @@ export function RecoverWithCode({
     setBusy(true);
     setProblem("");
     try {
-      const unlocked = await recoverWithCode(account, token, trimmed, status, undefined, fetchImpl);
+      const unlocked = await recoverWithCode(server, token, trimmed, status, undefined, fetchImpl);
       if (!live.current) return;
       // Null is a wrong code, which is an ordinary thing for a person to do rather than an
       // error to render as a stack of relay wording.

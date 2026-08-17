@@ -35,9 +35,9 @@ export function ConnectionSettings() {
       <LocalDaemonSettings />
 
       {/*
-        §4.3: the switch mutates one specific relay account, so it renders nothing when there is none
+        §4.3: the switch mutates one specific server, so it renders nothing when there is none
         and nothing while a local context is active. That gate lives inside `RelayOnlySwitch` (it
-        returns null without an active relay account) rather than being restated here, so the two
+        returns null without an active server) rather than being restated here, so the two
         surfaces that mount it cannot come to disagree about when it applies. The daemon URL, display
         name and status line are local mode's own settings and stay unconditional.
       */}

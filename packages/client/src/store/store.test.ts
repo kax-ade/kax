@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
-import { emptyContext, selectActiveRelayAccount } from "./context.js";
+import { emptyContext, selectActiveServer } from "./context.js";
 import { createSessionStore } from "./store.js";
 // The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
 // produces rather than only the map behind it.
@@ -429,21 +429,21 @@ describe("relay state", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("selects the active relay account and applies registry events", () => {
+  it("selects the active relay server and applies registry events", () => {
     const store = createSessionStore();
-    const account = {
-      accountId: "http://relay.test#u-1",
+    const server = {
+      serverId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
       secretKey: "sk",
       displayName: "Yihao",
     };
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.accountId });
-    expect(selectActiveRelayAccount(store.getState())?.userId).toBe("u-1");
-    expect(store.getState().contexts.get(account.accountId)?.kind).toBe("relay");
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    expect(selectActiveServer(store.getState())?.userId).toBe("u-1");
+    expect(store.getState().contexts.get(server.serverId)?.kind).toBe("relay");
 
     store.getState().setMachines([{ machineId: "m-1", name: "dev-box", online: true, lastSeenAt: new Date().toISOString(), capabilities: [] }]);
     store.getState().applyRegistryEvent({ type: "registry.machine.offline", machineId: "m-1" });
@@ -460,9 +460,9 @@ describe("multi-relay settings", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
 
-  it("persists relayAccounts and pinnedWorkspaces across stores", () => {
-    const account = {
-      accountId: "https://relay.test#u-1",
+  it("persists servers and pinnedWorkspaces across stores", () => {
+    const server = {
+      serverId: "https://relay.test#u-1",
       relayUrl: "https://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -470,18 +470,18 @@ describe("multi-relay settings", () => {
       displayName: "Yihao",
       relayOnly: true,
     };
-    const pin = { accountId: account.accountId, workspaceId: "w-1" };
+    const pin = { serverId: server.serverId, workspaceId: "w-1" };
 
     const store = createSessionStore();
-    store.getState().addRelayAccount(account);
+    store.getState().addServer(server);
     store.getState().pinWorkspace(pin);
 
     const restored = createSessionStore();
-    expect(restored.getState().relayAccounts).toEqual([account]);
+    expect(restored.getState().servers).toEqual([server]);
     expect(restored.getState().pinnedWorkspaces).toEqual([pin]);
   });
 
-  it("migrates a legacy relayUser into relayAccounts[0]", () => {
+  it("migrates a legacy relayUser into servers[0]", () => {
     const legacy = {
       relayUrl: "https://relay.test",
       userId: "u-1",
@@ -494,23 +494,123 @@ describe("multi-relay settings", () => {
 
     const store = createSessionStore();
 
-    // The upgraded row carries the derived `accountId`, which is what a context is keyed by now.
-    const migrated = { ...legacy, accountId: "https://relay.test#u-1" };
-    expect(store.getState().relayAccounts).toEqual([migrated]);
+    // The upgraded row carries the derived `serverId`, which is what a context is keyed by now.
+    const migrated = { ...legacy, serverId: "https://relay.test#u-1" };
+    expect(store.getState().servers).toEqual([migrated]);
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
-    expect(persisted.relayAccounts).toEqual([migrated]);
+    expect(persisted.servers).toEqual([migrated]);
     expect(persisted.relayUser).toBeUndefined();
   });
 
   /**
-   * The upgrade every install that predates #194 arrives with: accounts keyed by nothing, pins
-   * naming a `relayUrl`, and a `lastContextId` that *is* a relay url. All three have to land on the
-   * same derived account id, or a restart puts the user somewhere they have never been - a pin with
-   * no group in the rail, and a boot that falls back to the local daemon.
+   * The #194-era blob: the list under `relayAccounts`, its rows keyed by `accountId`. There is no
+   * account any more - the local workspace needs no identity at all - so the key becomes `servers`
+   * and the field `serverId`. The *value* carries over untouched, because an `accountId` was already
+   * `relayUrl#userId`, which is what `deriveServerId` still mints; a re-derivation here would be a
+   * no-op today and a silent data loss the moment the backend issues opaque ids.
+   *
+   * Both pin shapes appear in one blob because they can: an install could hold pins written before
+   * and after #194. The `accountId`-keyed pin carries over as-is, the older `relayUrl`-keyed one is
+   * rewritten to the id of the row on that relay.
    */
-  it("migrates legacy accounts, pins and lastContextId onto derived account ids", () => {
+  it("migrates relayAccounts into servers, keeping ids and both pin shapes", () => {
     localStorage.setItem("cadre.settings", JSON.stringify({
       relayAccounts: [
+        // Two identities on one server, which is the case #194 introduced the id for.
+        { accountId: "https://relay.test#u-1", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk1", secretKey: "sk1", displayName: "Yihao" },
+        { accountId: "https://relay.test#u-2", relayUrl: "https://relay.test", userId: "u-2", publicKey: "pk2", secretKey: "sk2", displayName: "Yihao (review)" },
+        { accountId: "https://other.test#u-3", relayUrl: "https://other.test", userId: "u-3", publicKey: "pk3", secretKey: "sk3", displayName: "Ada" },
+      ],
+      pinnedWorkspaces: [
+        { accountId: "https://relay.test#u-2", workspaceId: "w-2" },
+        { relayUrl: "https://other.test", workspaceId: "w-3" },
+      ],
+      lastContextId: "https://relay.test#u-2",
+    }));
+
+    const state = createSessionStore().getState();
+
+    expect(state.servers).toEqual([
+      { serverId: "https://relay.test#u-1", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk1", secretKey: "sk1", displayName: "Yihao" },
+      { serverId: "https://relay.test#u-2", relayUrl: "https://relay.test", userId: "u-2", publicKey: "pk2", secretKey: "sk2", displayName: "Yihao (review)" },
+      { serverId: "https://other.test#u-3", relayUrl: "https://other.test", userId: "u-3", publicKey: "pk3", secretKey: "sk3", displayName: "Ada" },
+    ]);
+    expect(state.pinnedWorkspaces).toEqual([
+      { serverId: "https://relay.test#u-2", workspaceId: "w-2" },
+      { serverId: "https://other.test#u-3", workspaceId: "w-3" },
+    ]);
+    // An `accountId` *is* a context id, so this one needed no translation to keep resolving.
+    expect(state.lastContextId).toBe("https://relay.test#u-2");
+
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(persisted.servers).toEqual(state.servers);
+    // Retired, not left beside `servers`: two lists in storage is one that gets read and one that
+    // silently rots, and the next join would write only to the new one.
+    expect(persisted.relayAccounts).toBeUndefined();
+  });
+
+  /**
+   * The state this machine is actually in, and the reason the empty case is not a shortcut: an
+   * install that has never joined a server still has `"relayAccounts":[]`. Nothing moves, but the
+   * key has to go, or every later boot re-reads a name this version does not write.
+   */
+  it("retires an empty relayAccounts list", () => {
+    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    localStorage.setItem("cadre.settings", JSON.stringify({ relayAccounts: [], pinnedWorkspaces: [] }));
+    setItem.mockClear();
+
+    const state = createSessionStore().getState();
+
+    expect(state.servers).toEqual([]);
+    expect(setItem).toHaveBeenCalledTimes(1);
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(persisted.relayAccounts).toBeUndefined();
+    expect(persisted.servers).toEqual([]);
+    setItem.mockRestore();
+  });
+
+  /**
+   * A blob holding **both** keys, which no version of this app writes: `saveSettings` replaces the
+   * whole file and each version writes only its own name for the list, so this is hand-edited
+   * storage or the residue of some future partial writer.
+   *
+   * It merges rather than picking a winner. `servers` is newer and goes first, but a membership only
+   * the old key knows about carries a secret key that exists nowhere else, and dropping it to honour
+   * a key that never mentioned it would lock the user out of that server with no way back. The rows
+   * are matched by identity - relay plus user, `addServer`'s own rule - so a membership named under
+   * both keys stays one row, under the newer key's id.
+   */
+  it("merges a stale relayAccounts list into servers instead of dropping it", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      servers: [
+        { serverId: "opaque-new", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
+      ],
+      relayAccounts: [
+        // The same membership under its old name: one row, and the id `servers` gave it.
+        { accountId: "https://relay.test#u-1", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
+        { accountId: "https://stale.test#u-9", relayUrl: "https://stale.test", userId: "u-9", publicKey: "pk9", secretKey: "sk9", displayName: "Stale" },
+      ],
+      pinnedWorkspaces: [{ accountId: "https://stale.test#u-9", workspaceId: "w-9" }],
+    }));
+
+    const state = createSessionStore().getState();
+
+    expect(state.servers.map((server) => server.serverId)).toEqual(["opaque-new", "https://stale.test#u-9"]);
+    expect(state.pinnedWorkspaces).toEqual([{ serverId: "https://stale.test#u-9", workspaceId: "w-9" }]);
+    // And the key goes, so the next boot has one list to read rather than two.
+    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+    expect(persisted.relayAccounts).toBeUndefined();
+  });
+
+  /**
+   * The upgrade every install that predates #194 arrives with: servers keyed by nothing, pins
+   * naming a `relayUrl`, and a `lastContextId` that *is* a relay url. All three have to land on the
+   * same derived server id, or a restart puts the user somewhere they have never been - a pin with
+   * no group in the rail, and a boot that falls back to the local daemon.
+   */
+  it("migrates legacy servers, pins and lastContextId onto derived server ids", () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      servers: [
         { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
         { relayUrl: "https://other.test", userId: "u-2", publicKey: "pk2", secretKey: "sk2", displayName: "Ada" },
       ],
@@ -523,35 +623,35 @@ describe("multi-relay settings", () => {
 
     const state = createSessionStore().getState();
 
-    expect(state.relayAccounts.map((account) => account.accountId))
+    expect(state.servers.map((server) => server.serverId))
       .toEqual(["https://relay.test#u-1", "https://other.test#u-2"]);
     expect(state.pinnedWorkspaces).toEqual([
-      { accountId: "https://relay.test#u-1", workspaceId: "w-1" },
-      { accountId: "https://other.test#u-2", workspaceId: "w-2" },
+      { serverId: "https://relay.test#u-1", workspaceId: "w-1" },
+      { serverId: "https://other.test#u-2", workspaceId: "w-2" },
     ]);
     expect(state.lastContextId).toBe("https://other.test#u-2");
 
     // Written back, so the next load is not a second migration of the same blob.
     const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as {
-      relayAccounts: { accountId: string }[];
+      servers: { serverId: string }[];
       pinnedWorkspaces: unknown[];
       lastContextId: string;
     };
-    expect(persisted.relayAccounts.map((account) => account.accountId))
+    expect(persisted.servers.map((server) => server.serverId))
       .toEqual(["https://relay.test#u-1", "https://other.test#u-2"]);
     expect(persisted.pinnedWorkspaces).toEqual([
-      { accountId: "https://relay.test#u-1", workspaceId: "w-1" },
-      { accountId: "https://other.test#u-2", workspaceId: "w-2" },
+      { serverId: "https://relay.test#u-1", workspaceId: "w-1" },
+      { serverId: "https://other.test#u-2", workspaceId: "w-2" },
     ]);
     expect(persisted.lastContextId).toBe("https://other.test#u-2");
   });
 
   // Dropped rather than kept pointing at nothing - the same "treat as absent" rule `bootConnect`
-  // applies to a `lastContextId` whose account is gone. A pin the rail cannot group is a workspace
+  // applies to a `lastContextId` whose server is gone. A pin the rail cannot group is a workspace
   // nobody can reach and nobody can unpin.
-  it("drops a legacy pin whose relay has no account", () => {
+  it("drops a legacy pin whose relay has no server", () => {
     localStorage.setItem("cadre.settings", JSON.stringify({
-      relayAccounts: [
+      servers: [
         { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
       ],
       pinnedWorkspaces: [
@@ -563,7 +663,7 @@ describe("multi-relay settings", () => {
 
     const state = createSessionStore().getState();
 
-    expect(state.pinnedWorkspaces).toEqual([{ accountId: "https://relay.test#u-1", workspaceId: "w-1" }]);
+    expect(state.pinnedWorkspaces).toEqual([{ serverId: "https://relay.test#u-1", workspaceId: "w-1" }]);
     // Left as it was: unresolvable, and `bootConnect` already treats an unmatched id as absent.
     expect(state.lastContextId).toBe("https://signed-out.test");
   });
@@ -579,10 +679,10 @@ describe("multi-relay settings", () => {
   it("leaves an already-migrated blob untouched", () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     const settings = {
-      relayAccounts: [
-        { accountId: "acct-opaque", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
+      servers: [
+        { serverId: "acct-opaque", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
       ],
-      pinnedWorkspaces: [{ accountId: "acct-opaque", workspaceId: "w-1" }],
+      pinnedWorkspaces: [{ serverId: "acct-opaque", workspaceId: "w-1" }],
       lastContextId: "acct-opaque",
     };
     localStorage.setItem("cadre.settings", JSON.stringify(settings));
@@ -591,8 +691,8 @@ describe("multi-relay settings", () => {
     const state = createSessionStore().getState();
 
     // The stored id is preserved verbatim, not re-derived: it is opaque, and the backend will hand
-    // out ids that `deriveAccountId` would never produce.
-    expect(state.relayAccounts).toEqual(settings.relayAccounts);
+    // out ids that `deriveServerId` would never produce.
+    expect(state.servers).toEqual(settings.servers);
     expect(state.pinnedWorkspaces).toEqual(settings.pinnedWorkspaces);
     expect(state.lastContextId).toBe("acct-opaque");
     expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}")).toEqual(settings);
@@ -605,7 +705,7 @@ describe("multi-relay settings", () => {
   it("writes back a blob it upgraded", () => {
     const setItem = vi.spyOn(Storage.prototype, "setItem");
     localStorage.setItem("cadre.settings", JSON.stringify({
-      relayAccounts: [
+      servers: [
         { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
       ],
       pinnedWorkspaces: [],
@@ -615,79 +715,79 @@ describe("multi-relay settings", () => {
     createSessionStore();
 
     expect(setItem).toHaveBeenCalledTimes(1);
-    const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as { relayAccounts: { accountId: string }[] };
-    expect(written.relayAccounts[0]?.accountId).toBe("https://relay.test#u-1");
+    const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as { servers: { serverId: string }[] };
+    expect(written.servers[0]?.serverId).toBe("https://relay.test#u-1");
     setItem.mockRestore();
   });
 
   /**
-   * Signing in again as someone you already are: an update, not a new account. It has to keep the
+   * Signing in again as someone you already are: an update, not a new server. It has to keep the
    * **stored** id, because that id is what the pins and `lastContextId` point at - honouring the
    * incoming one would leave the row intact and every pinned workspace orphaned.
    */
-  it("addRelayAccount replaces the same user on the same relay, keeping the stored id", () => {
+  it("addServer replaces the same user on the same relay, keeping the stored id", () => {
     const store = createSessionStore();
     const stored = {
-      accountId: "acct-opaque",
+      serverId: "acct-opaque",
       relayUrl: "https://relay.test",
       userId: "u-1",
       publicKey: "pk",
       secretKey: "sk",
       displayName: "Yihao",
     };
-    store.getState().addRelayAccount(stored);
-    store.getState().pinWorkspace({ accountId: stored.accountId, workspaceId: "w-1" });
+    store.getState().addServer(stored);
+    store.getState().pinWorkspace({ serverId: stored.serverId, workspaceId: "w-1" });
 
     // A re-sign-in: same person, same relay, fresh keys, and an id derived rather than remembered.
-    store.getState().addRelayAccount({
+    store.getState().addServer({
       ...stored,
-      accountId: "https://relay.test#u-1",
+      serverId: "https://relay.test#u-1",
       publicKey: "pk-2",
       secretKey: "sk-2",
       displayName: "Yihao Yang",
     });
 
-    expect(store.getState().relayAccounts).toEqual([
+    expect(store.getState().servers).toEqual([
       { ...stored, publicKey: "pk-2", secretKey: "sk-2", displayName: "Yihao Yang" },
     ]);
-    expect(store.getState().pinnedWorkspaces).toEqual([{ accountId: "acct-opaque", workspaceId: "w-1" }]);
+    expect(store.getState().pinnedWorkspaces).toEqual([{ serverId: "acct-opaque", workspaceId: "w-1" }]);
   });
 
   /**
    * When the id and the identity name *different* stored rows, the identity wins.
    *
-   * They cannot disagree while every id comes from `deriveAccountId` - the relay/user pair *is* the
+   * They cannot disagree while every id comes from `deriveServerId` - the relay/user pair *is* the
    * id - so this is about the ids the relay will hand out. Resolving by id first would overwrite the
    * row for `u-1`, and every workspace `u-1` had pinned, with `u-2`'s keys and name, while `u-2`'s own
    * row sat untouched beside it: one identity in two rows, and one row holding somebody else's pins.
    */
-  it("addRelayAccount resolves an id/identity disagreement by identity", () => {
+  it("addServer resolves an id/identity disagreement by identity", () => {
     const store = createSessionStore();
     const base = { relayUrl: "https://relay.test", publicKey: "pk", secretKey: "sk" };
-    store.getState().addRelayAccount({ ...base, accountId: "acct-1", userId: "u-1", displayName: "Yihao" });
-    store.getState().addRelayAccount({ ...base, accountId: "acct-2", userId: "u-2", displayName: "Wei" });
-    store.getState().pinWorkspace({ accountId: "acct-1", workspaceId: "w-1" });
+    store.getState().addServer({ ...base, serverId: "acct-1", userId: "u-1", displayName: "Yihao" });
+    store.getState().addServer({ ...base, serverId: "acct-2", userId: "u-2", displayName: "Wei" });
+    store.getState().pinWorkspace({ serverId: "acct-1", workspaceId: "w-1" });
 
     // `u-2` signing in again, arriving with the id that belongs to `u-1`'s row.
-    store.getState().addRelayAccount({ ...base, accountId: "acct-1", userId: "u-2", displayName: "Wei Zhang" });
+    store.getState().addServer({ ...base, serverId: "acct-1", userId: "u-2", displayName: "Wei Zhang" });
 
-    const accounts = store.getState().relayAccounts;
-    expect(accounts.map((account) => [account.accountId, account.userId]))
+    const servers = store.getState().servers;
+    expect(servers.map((server) => [server.serverId, server.userId]))
       .toEqual([["acct-1", "u-1"], ["acct-2", "u-2"]]);
-    expect(accounts.find((account) => account.accountId === "acct-2")?.displayName).toBe("Wei Zhang");
-    expect(accounts.find((account) => account.accountId === "acct-1")?.displayName).toBe("Yihao");
-    expect(store.getState().pinnedWorkspaces).toEqual([{ accountId: "acct-1", workspaceId: "w-1" }]);
+    expect(servers.find((server) => server.serverId === "acct-2")?.displayName).toBe("Wei Zhang");
+    expect(servers.find((server) => server.serverId === "acct-1")?.displayName).toBe("Yihao");
+    expect(store.getState().pinnedWorkspaces).toEqual([{ serverId: "acct-1", workspaceId: "w-1" }]);
   });
 
-  // The other half of the dedupe: a different person on the same server is a different account,
+  // The other half of the dedupe: a different person on the same server is a different server,
   // which is the whole shape #194 exists to support.
-  it("addRelayAccount keeps a second user on the same relay beside the first", () => {
+  it("addServer keeps a second user on the same relay beside the first", () => {
     const store = createSessionStore();
     const base = { relayUrl: "https://relay.test", publicKey: "pk", secretKey: "sk", displayName: "Yihao" };
-    store.getState().addRelayAccount({ ...base, accountId: "https://relay.test#u-1", userId: "u-1" });
-    store.getState().addRelayAccount({ ...base, accountId: "https://relay.test#u-2", userId: "u-2" });
+    store.getState().addServer({ ...base, serverId: "https://relay.test#u-1", userId: "u-1" });
+    store.getState().addServer({ ...base, serverId: "https://relay.test#u-2", userId: "u-2" });
 
-    expect(store.getState().relayAccounts.map((a) => a.accountId))
+    expect(store.getState().servers.map((a) => a.serverId))
       .toEqual(["https://relay.test#u-1", "https://relay.test#u-2"]);
   });
 });
@@ -741,10 +841,10 @@ describe("context pool + active projection", () => {
     expect(store.getState().sessions.get("s-1")).toBe(summary);
   });
 
-  it("ensureContextForAccount builds the context from the account's identity", () => {
+  it("ensureContextForServer builds the context from the server's identity", () => {
     const store = createSessionStore();
-    const account = {
-      accountId: "https://relay.test#u-1",
+    const server = {
+      serverId: "https://relay.test#u-1",
       relayUrl: "https://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -753,78 +853,78 @@ describe("context pool + active projection", () => {
       deviceId: "d-1",
     };
 
-    store.getState().ensureContextForAccount(account);
+    store.getState().ensureContextForServer(server);
 
-    const context = store.getState().contexts.get(account.accountId);
+    const context = store.getState().contexts.get(server.serverId);
     expect(context?.kind).toBe("relay");
     expect(context?.identity).toMatchObject({ userId: "u-1", publicKey: "pk", secretKey: "sk", deviceId: "d-1" });
     // The relay is a field of the context now, not its key: `selectActiveEndpoint` has nowhere else
-    // to read the address from once the account behind a context is signed out.
+    // to read the address from once the server behind a context is signed out.
     expect(context?.relayUrl).toBe("https://relay.test");
   });
 
   /**
-   * The defect #194 is really about. Joining a server means creating an account there, so a server
-   * can hold two of yours - and while contexts were keyed by relay url the second account resolved
+   * The defect #194 is really about. Joining a server means creating an server there, so a server
+   * can hold two of yours - and while contexts were keyed by relay url the second server resolved
    * to the *first* one's context: one org tree, one session roster, one transcript pool for two
    * identities, each overwriting the other's.
    */
-  it("gives two accounts on one relay two contexts", () => {
+  it("gives two servers on one relay two contexts", () => {
     const store = createSessionStore();
     const base = { relayUrl: "https://relay.test", publicKey: "pk", secretKey: "sk", displayName: "Yihao" };
-    const first = { ...base, accountId: "https://relay.test#u-1", userId: "u-1" };
-    const second = { ...base, accountId: "https://relay.test#u-2", userId: "u-2" };
+    const first = { ...base, serverId: "https://relay.test#u-1", userId: "u-1" };
+    const second = { ...base, serverId: "https://relay.test#u-2", userId: "u-2" };
 
-    store.getState().ensureContextForAccount(first);
-    store.getState().ensureContextForAccount(second);
+    store.getState().ensureContextForServer(first);
+    store.getState().ensureContextForServer(second);
 
     const contexts = store.getState().contexts;
-    expect(contexts.get(first.accountId)?.identity?.userId).toBe("u-1");
-    expect(contexts.get(second.accountId)?.identity?.userId).toBe("u-2");
-    expect(contexts.get(first.accountId)).not.toBe(contexts.get(second.accountId));
+    expect(contexts.get(first.serverId)?.identity?.userId).toBe("u-1");
+    expect(contexts.get(second.serverId)?.identity?.userId).toBe("u-2");
+    expect(contexts.get(first.serverId)).not.toBe(contexts.get(second.serverId));
 
     // And they hold their own state: a session on one is not a session on the other. Asserted on
     // both sides, because `patchContext` returns early for a key it cannot find - so "the second
     // context is empty" is also what a patch that reached *nothing* looks like.
-    store.getState().patchContext(first.accountId, (ctx) => { ctx.sessions.set(summary.sessionId, summary); });
-    expect(store.getState().contexts.get(first.accountId)?.sessions.get(summary.sessionId)).toBe(summary);
-    expect(store.getState().contexts.get(second.accountId)?.sessions.size).toBe(0);
+    store.getState().patchContext(first.serverId, (ctx) => { ctx.sessions.set(summary.sessionId, summary); });
+    expect(store.getState().contexts.get(first.serverId)?.sessions.get(summary.sessionId)).toBe(summary);
+    expect(store.getState().contexts.get(second.serverId)?.sessions.size).toBe(0);
   });
 
   /**
    * "Ensure", not "create": the second call must be a no-op on an existing context.
    *
-   * `requireActiveRelayAccount` calls this on the way into **every** relay command, so without the
+   * `requireActiveServer` calls this on the way into **every** relay command, so without the
    * early return each one silently swaps a fresh `emptyContext` in for the live one. What goes
    * with it is not cosmetic: the `accessToken` the login flow put on the identity (the persisted
-   * account has no token - it is minted at runtime), and every session, machine, project and
+   * server has no token - it is minted at runtime), and every session, machine, project and
    * transcript the connection has accumulated. The symptom is a re-authentication, or an empty
    * chat list, at whatever moment the user next used a workspace action.
    *
    * Nothing else covered this, in either direction.
    */
-  it("ensureContextForAccount leaves a live context alone, tokens and all", () => {
+  it("ensureContextForServer leaves a live context alone, tokens and all", () => {
     const store = createSessionStore();
-    const account = {
-      accountId: "https://relay.test#u-1",
+    const server = {
+      serverId: "https://relay.test#u-1",
       relayUrl: "https://relay.test",
       userId: "u-1",
       publicKey: "pk",
       secretKey: "sk",
       displayName: "Yihao",
     };
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
-    // The state a connected relay context holds and the persisted account does not.
-    store.getState().patchContext(account.accountId, (ctx) => {
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    // The state a connected relay context holds and the persisted server does not.
+    store.getState().patchContext(server.serverId, (ctx) => {
       ctx.identity!.accessToken = "tok-1";
       ctx.connection = "connected";
       ctx.sessions.set(summary.sessionId, summary);
     });
 
-    store.getState().ensureContextForAccount(account);
+    store.getState().ensureContextForServer(server);
 
-    const after = store.getState().contexts.get(account.accountId)!;
+    const after = store.getState().contexts.get(server.serverId)!;
     expect(after.identity?.accessToken).toBe("tok-1");
     expect(after.connection).toBe("connected");
     expect(after.sessions.get("s-1")).toBe(summary);
@@ -1108,10 +1208,10 @@ describe("lastContextId persistence", () => {
     return JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
   }
 
-  // What is persisted is the *account* id, not the relay: two accounts on one server are two
+  // What is persisted is the *server* id, not the relay: two servers on one server are two
   // contexts, so a relay url could not say which of them to restore.
-  const account = {
-    accountId: "https://relay.test#u",
+  const server = {
+    serverId: "https://relay.test#u",
     relayUrl: "https://relay.test",
     userId: "u",
     publicKey: "p",
@@ -1125,25 +1225,25 @@ describe("lastContextId persistence", () => {
 
   it("setActiveScope persists the context id into cadre.settings", () => {
     const store = createSessionStore();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
 
-    store.getState().setActiveScope({ contextId: account.accountId, workspaceId: "w-1" });
+    store.getState().setActiveScope({ contextId: server.serverId, workspaceId: "w-1" });
 
-    expect(store.getState().lastContextId).toBe(account.accountId);
-    expect(persisted().lastContextId).toBe(account.accountId);
+    expect(store.getState().lastContextId).toBe(server.serverId);
+    expect(persisted().lastContextId).toBe(server.serverId);
     // Only the context id is persisted; the workspace is re-derived from pins.
     expect(persisted().workspaceId).toBeUndefined();
-    expect(createSessionStore().getState().lastContextId).toBe(account.accountId);
+    expect(createSessionStore().getState().lastContextId).toBe(server.serverId);
   });
 
   it("removeContext of the active context persists the 'local' fallback", () => {
     const store = createSessionStore();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
-    store.getState().setActiveScope({ contextId: account.accountId });
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
 
-    store.getState().removeContext(account.accountId);
+    store.getState().removeContext(server.serverId);
 
     expect(store.getState().active.contextId).toBe("local");
     expect(store.getState().lastContextId).toBe("local");
@@ -1152,11 +1252,11 @@ describe("lastContextId persistence", () => {
 
   it("removeContext of a non-active context leaves lastContextId alone", () => {
     const store = createSessionStore();
-    store.getState().addRelayAccount(account);
-    store.getState().ensureContextForAccount(account);
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
     store.getState().setActiveScope({ contextId: "local" });
 
-    store.getState().removeContext(account.accountId);
+    store.getState().removeContext(server.serverId);
 
     expect(store.getState().lastContextId).toBe("local");
   });

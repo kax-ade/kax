@@ -20,7 +20,7 @@ import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "
 import type { Engine } from "../engine/engine.js";
 import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js";
 import type { SendFailure, SessionState } from "./store.js";
-import { selectActiveRelayAccount, type ActiveScope } from "./context.js";
+import { selectActiveServer, type ActiveScope } from "./context.js";
 import {
   createCheckout as createRelayCheckout,
   createOrgProject as createRelayOrgProject,
@@ -775,28 +775,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   }
 
   async function refreshOrgTree(): Promise<void> {
-    const account = selectActiveRelayAccount(store.getState());
-    if (!account) {
+    const server = selectActiveServer(store.getState());
+    if (!server) {
       store.getState().setOrgTree(undefined);
       return;
     }
-    // Addressed to the account that asked, not to whatever is in front when the fetch lands.
+    // Addressed to the server that asked, not to whatever is in front when the fetch lands.
     // `setOrgTree` defaults to the *current* active context, so a context switch during the
     // request filed a relay's workspaces under the local context - where the org sidebar would
     // then render for a daemon that has no org at all, and nothing would correct it.
     try {
-      const tree = await fetchOrgTree(account, fetchImpl);
-      store.getState().setOrgTree(tree, account.accountId);
+      const tree = await fetchOrgTree(server, fetchImpl);
+      store.getState().setOrgTree(tree, server.serverId);
     } catch {
-      store.getState().setOrgTree(undefined, account.accountId);
+      store.getState().setOrgTree(undefined, server.serverId);
     }
   }
 
-  function requireActiveRelayAccount() {
-    const account = selectActiveRelayAccount(store.getState());
-    if (!account) throw new Error("no active relay context");
-    store.getState().ensureContextForAccount(account);
-    return account;
+  function requireActiveServer() {
+    const server = selectActiveServer(store.getState());
+    if (!server) throw new Error("no active relay context");
+    store.getState().ensureContextForServer(server);
+    return server;
   }
 
   interface Pending<T> { resolve: (value: T) => void; reject: (err: Error) => void; timer: ReturnType<typeof setTimeout>; }
@@ -1275,24 +1275,24 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     const isCurrent = beginConnectAttempt();
     store.getState().setConnection("connecting");
     try {
-      // Inside the try, not before it. `requireActiveRelayAccount` throws when there is no relay
+      // Inside the try, not before it. `requireActiveServer` throws when there is no relay
       // context, and outside the try that throw escapes every caller - all of which are `void`ed -
       // so `switchContext` left the app disconnected, on the new scope, showing no error and making
       // no attempt. It is a connection failure like any other and belongs in `setConnection`.
-      const account = requireActiveRelayAccount();
+      const server = requireActiveServer();
       await engine.connectWith(new RelayTransportClient({
-        relayUrl: account.relayUrl,
+        relayUrl: server.relayUrl,
         machineId,
-        identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
+        identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
-        relayOnly: account.relayOnly,
+        relayOnly: server.relayOnly,
       }));
       if (!isCurrent()) return;
       connectSucceeded(() => connectRelayMachine(machineId));
       store.getState().setConnection("connected");
       store.getState().setTransportMode(engine.transportInfo());
-      engine.send({ type: "client.hello", userId: account.userId, name: account.displayName });
+      engine.send({ type: "client.hello", userId: server.userId, name: server.displayName });
       engine.send({ type: "session.list" });
       engine.send({ type: "project.list" });
       void refreshOrgTree();
@@ -1308,15 +1308,15 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     try {
       // Inside the try - see `connectRelayMachine`. This is the path `switchContext` takes when a
       // workspace is clicked, so the escaping throw was the one a user actually met.
-      const account = requireActiveRelayAccount();
+      const server = requireActiveServer();
       disposeFanoutReconciler();
       const pool = new MultiMachineTransport({
-        relayUrl: account.relayUrl,
-        identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
-        clientHello: { userId: account.userId, name: account.displayName },
+        relayUrl: server.relayUrl,
+        identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+        clientHello: { userId: server.userId, name: server.displayName },
         fetchImpl,
         peerFactory: typeof RTCPeerConnection === "undefined" ? undefined : createBrowserPeer,
-        relayOnly: account.relayOnly,
+        relayOnly: server.relayOnly,
       });
       fanoutTransport = pool;
       await engine.connectWith(pool);
@@ -1458,11 +1458,11 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
   async function switchContext(scope: ActiveScope): Promise<void> {
     await disconnectEngine();
     store.getState().setActiveScope(scope);
-    // By account id, which is what a relay context is keyed by: matching on the relay url would
-    // hand back whichever of your accounts on that server happened to be stored first, and two
-    // accounts on one relay would take turns being each other.
-    const account = store.getState().relayAccounts.find((candidate) => candidate.accountId === scope.contextId);
-    if (account) store.getState().ensureContextForAccount(account);
+    // By server id, which is what a relay context is keyed by: matching on the relay url would
+    // hand back whichever of your identities on that server happened to be stored first, and two
+    // identities on one relay would take turns being each other.
+    const server = store.getState().servers.find((candidate) => candidate.serverId === scope.contextId);
+    if (server) store.getState().ensureContextForServer(server);
     await connectActive();
   }
 
@@ -1799,31 +1799,31 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       });
     },
     async createWorkspace(name) {
-      const account = requireActiveRelayAccount();
-      const workspace = await createRelayOrgWorkspace(account, { name }, fetchImpl);
+      const server = requireActiveServer();
+      const workspace = await createRelayOrgWorkspace(server, { name }, fetchImpl);
       await refreshOrgTree();
       return workspace;
     },
     async joinWorkspace(code) {
-      const account = requireActiveRelayAccount();
-      await consumeWorkspaceInvite(account, code, fetchImpl);
+      const server = requireActiveServer();
+      await consumeWorkspaceInvite(server, code, fetchImpl);
       await refreshOrgTree();
     },
     async createOrgProject(workspaceId, name) {
-      const account = requireActiveRelayAccount();
-      const project = await createRelayOrgProject(account, workspaceId, { name }, fetchImpl);
+      const server = requireActiveServer();
+      const project = await createRelayOrgProject(server, workspaceId, { name }, fetchImpl);
       await refreshOrgTree();
       return project;
     },
     async createCheckout(projectId, body) {
-      const account = requireActiveRelayAccount();
-      const checkout = await createRelayCheckout(account, projectId, body, fetchImpl);
+      const server = requireActiveServer();
+      const checkout = await createRelayCheckout(server, projectId, body, fetchImpl);
       await refreshOrgTree();
       return checkout;
     },
     async deleteCheckout(checkoutId) {
-      const account = requireActiveRelayAccount();
-      await deleteRelayCheckout(account, checkoutId, fetchImpl);
+      const server = requireActiveServer();
+      await deleteRelayCheckout(server, checkoutId, fetchImpl);
       await refreshOrgTree();
     },
     dispose() {

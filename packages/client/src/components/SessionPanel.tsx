@@ -235,9 +235,9 @@ export function SessionPanel({
   // deliberately: it is not something the agent said, and a synthetic transcript line would be
   // indistinguishable from one after a reload.
   // The id the daemon knows this client by, so presence, the turn lock and the transcript all
-  // agree on who "I" am. In a relay context that is the relay account, not the per-install local
+  // agree on who "I" am. In a relay context that is the server identity, not the per-install local
   // id - which is what `client.hello` announces there, and what a shared session stamps a turn
-  // with. It collapses to the local id whenever there is no relay account.
+  // with. It collapses to the local id whenever there is no server.
   const userId = useSessionState(selectViewerUserId);
   const myUserId = userId;
   /**

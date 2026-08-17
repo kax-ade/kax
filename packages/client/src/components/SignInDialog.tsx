@@ -4,14 +4,14 @@ import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { enrolDevice, type EnrolmentDeps } from "../relay/enrolment.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import type { JoinedServer } from "../store/context.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { CredentialsStep, type Credentials } from "./signin/CredentialsStep.js";
 import { RelayStep } from "./signin/RelayStep.js";
 import { RecoverWithCode, ShowRecoveryCode } from "./signin/RecoveryStep.js";
 
 /**
- * Adding a relay account: pick a relay, prove who you are, enrol this device.
+ * Joining a server: name it, prove who you are, enrol this device.
  *
  * Replaces `LoginPanel` and `LoginDialog`. The device flow it used is gone from the desktop
  * (the server keeps `/auth/device/*`; its return as a QR flow is its own issue), and what
@@ -24,8 +24,8 @@ type Step =
   | { kind: "relay" }
   | { kind: "credentials"; relayUrl: string }
   | { kind: "enrolling" }
-  | { kind: "show-code"; account: PersistedRelayAccount; recoveryCode: string }
-  | { kind: "recover"; account: PersistedRelayAccount; token: string; status: RecoveryStatusResponse }
+  | { kind: "show-code"; server: JoinedServer; recoveryCode: string }
+  | { kind: "recover"; server: JoinedServer; token: string; status: RecoveryStatusResponse }
   | { kind: "failed"; detail: string };
 
 export function SignInDialog({
@@ -36,27 +36,35 @@ export function SignInDialog({
   altchaDeps,
   enrolmentDeps,
   initialRelayUrl,
+  officialRelayUrl,
 }: {
   onClose: () => void;
-  onSignedIn: (account: PersistedRelayAccount) => void;
+  onSignedIn: (server: JoinedServer) => void;
   /**
-   * Save an account that is not finished being set up yet.
+   * Save a server that is not finished being set up yet.
    *
    * Distinct from `onSignedIn`, which also selects the relay and closes the dialog. This one
    * only writes it down, so that key material minted on the server is never live there and
    * absent here. Defaults to `onSignedIn` for callers that do not care.
    */
-  onPersist?: (account: PersistedRelayAccount) => void;
+  onPersist?: (server: JoinedServer) => void;
   fetchImpl?: typeof fetch;
   altchaDeps?: AltchaDeps;
   enrolmentDeps?: EnrolmentDeps;
   /** Pre-fills step one. Used when re-authenticating a relay that is already known. */
   initialRelayUrl?: string;
+  /**
+   * Handed straight to {@link RelayStep} — see the note on its own prop. Only scenarios and tests
+   * pass it, and it is threaded through here rather than only there so that the *dialog* the corner
+   * actually opens can be photographed offering the public server: a development build has no
+   * official relay, so the state nearly every real user meets first is otherwise invisible.
+   */
+  officialRelayUrl?: string;
 }) {
   const [step, setStep] = useState<Step>({ kind: "relay" });
-  const knownAccounts = useSessionState((s) => s.relayAccounts);
-  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
-  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
+  const knownServers = useSessionState((s) => s.servers);
+  const addServer = useSessionState((s) => s.addServer);
+  const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
 
   /*
    * Saving is not completing, and the default must not conflate them.
@@ -64,11 +72,11 @@ export function SignInDialog({
    * `persist` runs unconditionally, including after the dialog is dismissed (see `enrol`), so
    * defaulting it to `onSignedIn` would make a cancelled sign-in select the relay and close
    * the dialog anyway -- exactly what the `live` guard exists to prevent. The default writes
-   * the account to the store and nothing else.
+   * the server to the store and nothing else.
    */
-  const persist = onPersist ?? ((account: PersistedRelayAccount) => {
-    addRelayAccount(account);
-    ensureContextForAccount(account);
+  const persist = onPersist ?? ((server: JoinedServer) => {
+    addServer(server);
+    ensureContextForServer(server);
   });
 
   /**
@@ -83,7 +91,7 @@ export function SignInDialog({
    * The original reason was a device-flow poll that could not be told to stop. That flow is
    * gone, and the guard outlives it: `enrol` is still four awaits (login, device registration,
    * recovery status, provisioning), any of which can land after the user has dismissed the
-   * dialog and walked away. Without it, cancelling still adds the account and switches context.
+   * dialog and walked away. Without it, cancelling still adds the server and switches context.
    */
   const live = useRef(true);
   useEffect(() => () => { live.current = false; }, []);
@@ -100,17 +108,17 @@ export function SignInDialog({
       // secret half never leaves this machine.
       const keys = generateSigningKeyPair();
       /*
-       * Key material this machine already holds for the same account on the same relay.
+       * Key material this machine already holds for the same identity on the same relay.
        *
        * Without it `enrolDevice` always takes the "this device holds nothing" branch, so
        * re-authenticating a relay whose token merely expired would demand the recovery code
        * from someone who has never lost anything -- and "Continue without recovery" would then
-       * write an account with the USK dropped, turning an ordinary re-login into the loss it
+       * write a server row with the USK dropped, turning an ordinary re-login into the loss it
        * was trying to avoid. Matched on relay *and* user, because signing in as somebody else
        * on the same relay must not inherit their keys.
        */
-      const existing = knownAccounts.find(
-        (account) => account.relayUrl === relayUrl && account.userId === credentials.userId,
+      const existing = knownServers.find(
+        (server) => server.relayUrl === relayUrl && server.userId === credentials.userId,
       );
       const result = await enrolDevice(
         {
@@ -129,7 +137,7 @@ export function SignInDialog({
       );
 
       /*
-       * Write the account down **unconditionally**, before the guard, and this ordering has
+       * Write the server down **unconditionally**, before the guard, and this ordering has
        * been wrong twice in opposite directions.
        *
        * By the time `enrolDevice` returns, the relay has committed everything: the device is
@@ -143,28 +151,28 @@ export function SignInDialog({
        * material whenever the dialog closed during the final await -- a narrower window with
        * an identical outcome. So the guard cannot cover this line. It covers what follows:
        * selecting the relay and completing the sign-in are the parts the user cancelled, and
-       * they are the parts that are safe to skip. An account persisted and not selected is a
-       * row in settings they can sign out of; material the server has and the client does not
+       * they are the parts that are safe to skip. A server persisted and not selected is a
+       * row in settings they can leave; material the relay has and the client does not
        * is unrecoverable.
        */
-      persist(result.account);
+      persist(result.server);
 
       if (result.kind === "show-recovery-code") {
         if (!live.current) return;
-        setStep({ kind: "show-code", account: result.account, recoveryCode: result.recoveryCode });
+        setStep({ kind: "show-code", server: result.server, recoveryCode: result.recoveryCode });
         return;
       }
       if (!live.current) return;
       if (result.kind === "needs-recovery-code") {
         setStep({
           kind: "recover",
-          account: result.account,
+          server: result.server,
           token: result.token,
           status: result.status,
         });
         return;
       }
-      onSignedIn(result.account);
+      onSignedIn(result.server);
     } catch (err) {
       if (!live.current) return;
       setStep({ kind: "failed", detail: err instanceof Error ? err.message : String(err) });
@@ -173,7 +181,7 @@ export function SignInDialog({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto" aria-label="add a relay">
+      <DialogContent className="max-h-[90vh] overflow-y-auto" aria-label="join a server">
         <DialogHeader>
           <DialogTitle>{titleFor(step)}</DialogTitle>
         </DialogHeader>
@@ -182,6 +190,7 @@ export function SignInDialog({
           <RelayStep
             fetchImpl={fetchImpl}
             initialUrl={initialRelayUrl}
+            officialRelayUrl={officialRelayUrl}
             onResolved={(relayUrl) => setStep({ kind: "credentials", relayUrl })}
           />
         ) : null}
@@ -205,18 +214,18 @@ export function SignInDialog({
         {step.kind === "show-code" ? (
           <ShowRecoveryCode
             recoveryCode={step.recoveryCode}
-            onAcknowledged={() => onSignedIn(step.account)}
+            onAcknowledged={() => onSignedIn(step.server)}
           />
         ) : null}
 
         {step.kind === "recover" ? (
           <RecoverWithCode
-            account={step.account}
+            server={step.server}
             token={step.token}
             status={step.status}
             fetchImpl={fetchImpl}
-            onRecovered={(account) => onSignedIn(account)}
-            onSkipped={() => onSignedIn(step.account)}
+            onRecovered={(server) => onSignedIn(server)}
+            onSkipped={() => onSignedIn(step.server)}
           />
         ) : null}
 
@@ -240,7 +249,7 @@ export function SignInDialog({
 function titleFor(step: Step): string {
   switch (step.kind) {
     case "relay":
-      return "Add a relay";
+      return "Join a server";
     case "credentials":
       return "Sign in";
     case "enrolling":

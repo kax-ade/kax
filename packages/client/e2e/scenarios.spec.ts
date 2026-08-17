@@ -411,20 +411,20 @@ test("relay picker shows machine capability chips", async ({ page }) => {
   await expect(page.getByText("codex").first()).toBeVisible();
 });
 
-// #40: with no *active* relay account this popover used to render a relay-URL / invite-code /
+// #40: with no *active* server this popover used to render a relay-URL / invite-code /
 // display-name join form that POSTed to `/enroll/user` - a route the relay does not serve, so the
 // only reachable outcome was `enroll failed (404)`. Asserted in a real browser because the form's
 // absence is the fix, and the state is reachable in the shipping app: `ConnectionBar` mounts
-// `RelayControls` whenever any account exists, so a signed-in user viewing the local context sees
-// exactly this.
+// `RelayControls` whenever any server is joined, so a user on one who is viewing the local context
+// sees exactly this.
 test("relay controls name the working path instead of offering a dead join form", async ({ page }) => {
   await gotoScenario(page, "relay-controls-no-workspace");
 
-  await expect(page.getByText("No relay account for this workspace")).toBeVisible();
+  await expect(page.getByText("No server for this workspace")).toBeVisible();
   await expect(page.getByText(/pick or add one in the sidebar/i)).toBeVisible();
-  // Signed in already - repeating the rail's sign-in advice here would be its own lie. Matched
+  // On a server already - repeating the corner's join advice here would be its own lie. Matched
   // case-insensitively so a lowercase rewording cannot slip past the assertion.
-  await expect(page.getByText(/sign in/i)).toHaveCount(0);
+  await expect(page.getByText(/join a server/i)).toHaveCount(0);
 
   await expect(page.getByPlaceholder("invite code")).toHaveCount(0);
   await expect(page.getByPlaceholder("relay url")).toHaveCount(0);
@@ -443,7 +443,9 @@ test("relay controls name the working path instead of offering a dead join form"
 test("the relay step offers the dev relay this build was served with", async ({ page }) => {
   await gotoScenario(page, "signin-relay-step-dev-default");
 
-  const official = page.getByLabel("use the official relay");
+  // Renamed with the model: the official relay is "the public server" to a reader, and this radio
+  // is the same control the pre-server-model test reached by its old label.
+  const official = page.getByLabel("join the public server");
   // The regression is the *absence* of this control, and these two assertions catch it whatever
   // URL the build carries: an empty define hides the radio rather than showing it blank.
   await expect(official).toBeVisible();
@@ -467,57 +469,85 @@ test("the relay step offers the dev relay this build was served with", async ({ 
   await expect(page.getByText(expected, { exact: true })).toBeVisible();
 });
 
-test("relay controls name the rail sign-in when no account exists", async ({ page }) => {
+test("relay controls name the rail's join when no server is joined", async ({ page }) => {
   await gotoScenario(page, "relay-controls-signed-out");
-  await expect(page.getByText(/sign in from the foot of the sidebar/i)).toBeVisible();
+  await expect(page.getByText(/not on a server/i)).toBeVisible();
+  // The corner, not the foot of the sidebar: the footer's "Sign in" is gone and the one door onto a
+  // server is the rail's server button, so advice naming anything else sends the reader nowhere.
+  await expect(page.getByText(/join a server from the corner of the rail/i)).toBeVisible();
   await expect(page.getByRole("button", { name: "Join" })).toHaveCount(0);
 });
 
-test("workspace rail switches between pinned relay workspaces", async ({ page }) => {
+/**
+ * The rail answers "what is on the server I am looking at". The scenario joins two servers and
+ * connects both, so the second one's workspace exists, is reachable, and still must not be in the
+ * stack: it is not a place you can go from here, and a rail that offered it would switch servers
+ * under a control that looks like a workspace.
+ */
+test("the workspace rail lists the active server's workspaces and no other server's", async ({ page }) => {
   await gotoScenario(page, "workspace-rail");
-  await expect(page.getByRole("button", { name: "local workspace" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Acme" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Side" })).toBeVisible();
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  await expect(rail.getByRole("button", { name: "local workspace" })).toBeVisible();
+  await expect(rail.getByRole("button", { name: "Acme" })).toHaveAttribute("aria-current", "true");
+  await expect(rail.getByRole("button", { name: "Side" })).toHaveCount(0);
+});
 
-  await page.getByRole("button", { name: "Side" }).click();
+/**
+ * The other half of that claim, and the point of the whole round: the corner is what changes which
+ * server the rail is showing, and the stack has to swap wholesale when it does. Both directions are
+ * asserted - the new server's workspace arrives *and* the old one leaves - because a rail that
+ * accumulated both would pass an "is it visible" check while showing two servers at once.
+ */
+test("switching servers swaps the rail to that server's workspaces", async ({ page }) => {
+  await gotoScenario(page, "workspace-rail");
+  const rail = page.getByRole("navigation", { name: "workspaces" });
+  // By attribute rather than by role: Radix's menu is modal, so once it is open the trigger is
+  // `aria-hidden` and unreachable through the a11y tree.
+  const corner = page.locator('button[aria-label="servers"]');
+  await corner.click();
 
-  // The switcher is scoped to the active workspace, so switching workspace re-scopes the window.
+  await page.getByRole("menuitemradio", { name: "switch to side-relay.test (as Side Scenario User)" }).click();
+
+  await expect(rail.getByRole("button", { name: "Side" })).toHaveAttribute("aria-current", "true");
+  await expect(rail.getByRole("button", { name: "Acme" })).toHaveCount(0);
+  // The window went with it: switching server lands on that membership's own pinned workspace, so
+  // the scope the rest of the shell reads has moved too.
   await expect(page.getByLabel("active project")).toContainText("Side Project");
 });
 
 /**
  * The other half of the layout contract, and the half the overflow scenario cannot see: with only
- * a couple of pins, `+` must stay against the last of them rather than drift to the foot of the
- * rail. A `flex-1` on the pin column is all it takes - the column eats the free space and delivers
- * `+` next to Settings, where it reads as app chrome instead of the end of the workspace list.
- * Invisible in an overflowing rail, where the column is full height either way.
+ * a workspace or two, `+` must stay against the last of them rather than drift to the foot of the
+ * rail. A `flex-1` on the workspace column is all it takes - the column eats the free space and
+ * delivers `+` next to Settings, where it reads as app chrome instead of the end of the workspace
+ * list. Invisible in an overflowing rail, where the column is full height either way.
  */
-test("a rail with room to spare keeps `+` against the last pin", async ({ page }) => {
+test("a rail with room to spare keeps `+` against the last workspace", async ({ page }) => {
   await gotoScenario(page, "workspace-rail");
   const rail = page.getByRole("navigation", { name: "workspaces" });
-  const lastPin = rail.getByRole("button", { name: "Side" });
+  const lastWorkspace = rail.getByRole("button", { name: "Acme" });
   const add = rail.getByRole("button", { name: "add workspace" });
   const settings = rail.getByRole("button", { name: "open settings" });
 
   const [pinBox, addBox, settingsBox] = await Promise.all([
-    lastPin.boundingBox(), add.boundingBox(), settings.boundingBox(),
+    lastWorkspace.boundingBox(), add.boundingBox(), settings.boundingBox(),
   ]);
 
-  expect(addBox!.y - (pinBox!.y + pinBox!.height), "`+` drifted away from the last pin")
+  expect(addBox!.y - (pinBox!.y + pinBox!.height), "`+` drifted away from the last workspace")
     .toBeLessThan(24);
   expect(settingsBox!.y - (addBox!.y + addBox!.height), "`+` sank to the footer")
     .toBeGreaterThan(100);
 });
 
 /**
- * The rail's layout contract, which only exists once there are more pins than fit: `+` is the end
- * of the workspace list, so it has to sit under the pins and stay there while they scroll, and the
- * account/settings footer has to stay pinned to the floor beneath it. Geometry is the assertion
- * because the defect this guards is geometric - `+` lived *inside* the scroll region and slid out
- * of reach, and a `flex-1` on the pin column later shoved it down beside Settings. Both render
- * fine with any number of pins that happen to fit, which is why the scenario overflows on purpose.
+ * The rail's layout contract, which only exists once one server holds more workspaces than fit: `+`
+ * is the end of the workspace list, so it has to sit under them and stay there while they scroll,
+ * and the server/settings footer has to stay pinned to the floor beneath it. Geometry is the
+ * assertion because the defect this guards is geometric - `+` lived *inside* the scroll region and
+ * slid out of reach, and a `flex-1` on the workspace column later shoved it down beside Settings.
+ * Both render fine with any number that happen to fit, which is why the scenario overflows on purpose.
  */
-test("an overflowing rail scrolls its pins under a fixed `+` and footer", async ({ page }) => {
+test("an overflowing rail scrolls its workspaces under a fixed `+` and footer", async ({ page }) => {
   await gotoScenario(page, "workspace-rail-overflow");
   const rail = page.getByRole("navigation", { name: "workspaces" });
   const pins = rail.locator("div.overflow-y-auto");
@@ -526,14 +556,14 @@ test("an overflowing rail scrolls its pins under a fixed `+` and footer", async 
 
   await expect(add).toBeVisible();
   const overflow = await pins.evaluate((el) => el.scrollHeight - el.clientHeight);
-  expect(overflow, "the scenario's pins all fit, so it proves nothing about overflow").toBeGreaterThan(0);
+  expect(overflow, "the scenario's workspaces all fit, so it proves nothing about overflow").toBeGreaterThan(0);
 
   const box = async (locator: typeof add) => (await locator.boundingBox())!;
   const [railBox, pinsBox, addBox, settingsBox] = await Promise.all([
     box(rail), box(pins), box(add), box(settings),
   ]);
 
-  expect(addBox.y, "`+` overlaps the pin column instead of following it")
+  expect(addBox.y, "`+` overlaps the workspace column instead of following it")
     .toBeGreaterThanOrEqual(pinsBox.y + pinsBox.height - 1);
   expect(settingsBox.y, "the footer is not below `+`").toBeGreaterThan(addBox.y + addBox.height);
   expect(
@@ -541,48 +571,51 @@ test("an overflowing rail scrolls its pins under a fixed `+` and footer", async 
     "the footer floated off the bottom of the rail",
   ).toBeLessThan(20);
 
-  // The pins move; `+` does not. Anything else means it is still riding the scroll region.
+  // The workspaces move; `+` does not. Anything else means it is still riding the scroll region.
   await pins.evaluate((el) => { el.scrollTop = el.scrollHeight; });
-  const firstPin = rail.getByRole("button", { name: "Team 1", exact: true });
+  const firstWorkspace = rail.getByRole("button", { name: "Team 1", exact: true });
   await expect
-    .poll(async () => (await firstPin.boundingBox())!.y, { message: "the pin column did not scroll" })
+    .poll(async () => (await firstWorkspace.boundingBox())!.y, { message: "the workspace column did not scroll" })
     .toBeLessThan(pinsBox.y);
-  expect((await add.boundingBox())!.y, "`+` scrolled away with the pins").toBeCloseTo(addBox.y, 0);
+  expect((await add.boundingBox())!.y, "`+` scrolled away with the workspaces").toBeCloseTo(addBox.y, 0);
 });
 
 /**
- * The switcher, on the case that motivated it (#194): two of your accounts on one server. Before
- * contexts were keyed by account, `relay.test` named one identity, so the second account was
- * unreachable - the row could not exist, and selecting it would have reconnected as the first.
+ * The switcher, on the case that motivated it (#194): two of your identities on one server. Before
+ * contexts were keyed by membership, `relay.test` named one identity, so the second was unreachable
+ * - the row could not exist, and selecting it would have reconnected as the first. It survives the
+ * rename because a server is a membership, not a host: two rows can share a `relayUrl`.
  *
  * The assertion is what the *window* is scoped to afterwards, not what the menu said: the corner's
- * initial and tooltip come from the active context's account, and the pin marked `aria-current` in
- * the rail comes from the new scope's workspace. Both have to move together, or the shell is
- * showing one account's workspaces under another's name.
+ * initial and tooltip come from the active context's membership, and the workspace marked
+ * `aria-current` in the rail comes from the new scope. Both have to move together, or the shell is
+ * showing one identity's workspaces under another's name.
  */
-test("the switcher moves between two accounts on the same server", async ({ page }) => {
-  await gotoScenario(page, "account-switcher");
+test("the switcher moves between two identities on the same server", async ({ page }) => {
+  await gotoScenario(page, "server-switcher");
   // Located by attribute rather than by role: Radix's menu is modal, so while it is open everything
   // outside it - the trigger included - is `aria-hidden` and unreachable through the a11y tree.
-  const corner = page.locator('button[aria-label="accounts"]');
+  const corner = page.locator('button[aria-label="servers"]');
   await expect(corner).toHaveText("S");
 
-  const mine = page.getByRole("menuitemradio", { name: "switch to Scenario User (relay.test)" });
-  const theirs = page.getByRole("menuitemradio", { name: "switch to Wilhelmina Featherstonehaugh (relay.test)" });
-  // Same host on both rows, so the name is what tells them apart - and the current one is announced
-  // as checked rather than only coloured.
+  // Host first on both rows, because a row names a server now - so the host is what repeats here and
+  // the identity under it is what tells the two apart.
+  const mine = page.getByRole("menuitemradio", { name: "switch to relay.test (as Scenario User)" });
+  const theirs = page.getByRole("menuitemradio", { name: "switch to relay.test (as Wilhelmina Featherstonehaugh)" });
+  // The current one is announced as checked rather than only coloured.
   await expect(mine).toHaveAttribute("aria-checked", "true");
   await expect(theirs).toHaveAttribute("aria-checked", "false");
 
   await theirs.click();
 
-  // Who you are now, both halves of it.
+  // Where you are now, both halves of it.
   await expect(corner).toHaveText("W");
-  await expect(corner).toHaveAttribute("title", "Wilhelmina Featherstonehaugh · relay.test");
-  // And where you are now: that account's own pinned workspace, not the one you came from.
+  await expect(corner).toHaveAttribute("title", "relay.test · Wilhelmina Featherstonehaugh");
+  // And what is on offer there: that membership's own workspace, and *not* the one you came from -
+  // gone from the stack rather than merely unselected, because the rail lists one server at a time.
   const rail = page.getByRole("navigation", { name: "workspaces" });
   await expect(rail.getByRole("button", { name: "Review Board" })).toHaveAttribute("aria-current", "true");
-  await expect(rail.getByRole("button", { name: "Acme" })).toHaveAttribute("aria-current", "false");
+  await expect(rail.getByRole("button", { name: "Acme" })).toHaveCount(0);
 });
 
 test("multi-human presence shows viewer and turn state", async ({ page }) => {
@@ -729,7 +762,7 @@ test("two humans in one session are drawn on opposite sides, the agent with neit
   expect(narrowAgent.width).toBeLessThanOrEqual(narrowBox.width * 0.85);
 });
 
-test("local boot is usable with no relay account and no login gate", async ({ page }) => {
+test("local boot is usable with no server joined and no login gate", async ({ page }) => {
   await gotoScenario(page, "local-boot");
 
   // The gate is open: no login overlay, and the editor part is mounted.
@@ -748,15 +781,18 @@ test("local boot is usable with no relay account and no login gate", async ({ pa
 
   await expect(page.getByLabel("transport")).toContainText("Direct");
 
-  // Relay chrome is absent; exactly one relay entry point remains, and it is the rail's `+`.
+  // The popover that acts on a server is absent, because there is no server to act on. The two ways
+  // *onto* one are not: the corner and `+` both render at zero servers, which is the defect this
+  // round started from - they used to appear only once you had arrived, so nobody could.
   await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
-  await expect(page.getByRole("button", { name: "accounts" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "sign in" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "servers" })).toBeVisible();
   await expect(page.getByRole("button", { name: "add workspace" })).toBeVisible();
 
   // §7.2: local mode's endpoint is the daemon, and the bar keeps naming it.
   await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toBeVisible();
-  await expect(connectionBar(page).getByText("signed out", { exact: true })).toHaveCount(0);
+  // Nor does the bar call the local context unjoined: there is nothing to join to run it.
+  await expect(connectionBar(page).getByText("not joined", { exact: true })).toHaveCount(0);
 });
 
 /**
@@ -770,22 +806,22 @@ test("a relay workspace's bar names the relay, not the local daemon", async ({ p
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
   await expect(connectionBar(page).getByText("http://relay.test", { exact: true })).toBeVisible();
   await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
-  // The account is signed in here - the relay was simply never dialled - so nothing says otherwise.
-  await expect(connectionBar(page).getByText("signed out", { exact: true })).toHaveCount(0);
+  // The server is joined here - the relay was simply never dialled - so nothing says otherwise.
+  await expect(connectionBar(page).getByText("not joined", { exact: true })).toHaveCount(0);
 });
 
 /**
- * Signing out leaves the relay context behind (`removeRelayAccount` drops the account and its pins,
+ * Leaving a server leaves its context behind (`removeServer` drops the membership and its pins,
  * not the context), and this bar is outside the login gate. Naming the daemon here would be the
  * original bug; naming the relay alone would read as a relay that is down.
  */
-test("a relay context with no account names the relay and says signed out", async ({ page }) => {
+test("a relay context whose server is gone names the relay and says not joined", async ({ page }) => {
   await gotoScenario(page, "relay-signed-out");
 
   await expect(connectionBar(page).getByText("http://relay.test", { exact: true })).toBeVisible();
   await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
-  await expect(connectionBar(page).getByText("signed out", { exact: true })).toBeVisible();
-  // The relay popover is gone with the account (D5), so the bar carries the whole diagnosis.
+  await expect(connectionBar(page).getByText("not joined", { exact: true })).toBeVisible();
+  // The relay popover is gone with the membership (D5), so the bar carries the whole diagnosis.
   await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
 });
 
@@ -827,15 +863,15 @@ test("a failed connect shows the reason verbatim and no cadre up hint", async ({
  * The one door, over a working local shell.
  *
  * The dialog opening is not the assertion; a `+` that opened an empty box would be the
- * first-run dead end this replaced. What matters is that a user with no account finds
+ * first-run dead end this replaced. What matters is that a user on no server finds
  * something to press.
  */
 test("the rail's add button opens the workspace dialog with a way forward", async ({ page }) => {
   await gotoScenario(page, "local-sign-in-modal");
 
-  const dialog = page.getByRole("dialog", { name: "Workspaces" });
+  const dialog = page.getByRole("dialog", { name: "Add a workspace" });
   await expect(dialog).toBeVisible();
-  await expect(dialog.getByRole("button", { name: /add a relay/i })).toBeVisible();
+  await expect(dialog.getByRole("button", { name: /join a server/i })).toBeVisible();
 });
 
 /*

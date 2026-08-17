@@ -14,7 +14,7 @@ import { useKeybindings } from "../hooks/useKeybindings.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { createRelayRegistry } from "../relay/registry.js";
-import { selectActiveRelayAccount, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
+import { selectActiveServer, selectActiveRelayUrl, selectRequiresRelayAuth } from "../store/context.js";
 import { PortalOutlet } from "../workbench/portals.js";
 import {
   activeSessionEditorId,
@@ -63,8 +63,8 @@ export function AppShell() {
   }, []);
   const activeId = useSessionState((s) => s.activeSessionId);
   const keybindings = useSessionState((s) => s.keybindings);
-  // `account` stays for the (correctly relay-scoped) registry effect below.
-  const account = useSessionState(selectActiveRelayAccount);
+  // `server` stays for the (correctly relay-scoped) registry effect below.
+  const server = useSessionState(selectActiveServer);
   const setMachines = useSessionState((s) => s.setMachines);
   const applyRegistryEvent = useSessionState((s) => s.applyRegistryEvent);
   const connection = useSessionState((s) => s.connection);
@@ -72,7 +72,7 @@ export function AppShell() {
   const daemonUrl = useSessionState((s) => s.daemonUrl);
   const activeContextKind = useSessionState((s) => s.contexts.get(s.active.contextId)?.kind);
   // The relay behind the active context, and deliberately not `active.contextId`: since #194 that is
-  // an *account* id, and the overlay below feeds this straight into the sign-in dialog - which would
+  // a *server* id, and the overlay below feeds this straight into the sign-in dialog - which would
   // then store `https://relay.test#u-1` as a relay of its own and split one server in two.
   const activeRelayUrl = useSessionState(selectActiveRelayUrl);
   const layoutMode = useSessionState((s) => s.layoutMode);
@@ -82,7 +82,7 @@ export function AppShell() {
   const shellProjectId = useSessionState((s) => (s.activeProjectKey !== undefined && s.projects.has(s.activeProjectKey)
     ? s.activeProjectKey
     : undefined));
-  // D1: gate on "does this context need a login", never on "is there an active relay account" -
+  // D1: gate on "does this context need a login", never on "is there an active server" -
   // the latter is undefined by construction in a local context and pinned the overlay open.
   const requiresRelayAuth = useSessionState((s) => selectRequiresRelayAuth(s, { hasLocalDaemon: platform.hasLocalDaemon }));
   const showRelayAuthRequired = requiresRelayAuth && !isScenarioPage();
@@ -291,20 +291,20 @@ export function AppShell() {
   }, [workbenchStarted]);
 
   useEffect(() => {
-    if (!account) return;
+    if (!server) return;
     const registry = createRelayRegistry({
-      relayUrl: account.relayUrl,
-      identity: { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey },
-      // The relay is what the registry *connects* to; the account is what its answers belong to.
-      // Both of these take a context id, and a context is keyed by the account since #194 - passing
+      relayUrl: server.relayUrl,
+      identity: { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey },
+      // The relay is what the registry *connects* to; the server is what its answers belong to.
+      // Both of these take a context id, and a context is keyed by the server since #194 - passing
       // the relay url leaves `patchContext` with nothing to patch, so the machine roster is dropped
       // on the floor and every picker looks like a relay with no machines.
-      onMachines: (machines) => setMachines(machines, account.accountId),
-      onRegistryEvent: (event) => applyRegistryEvent(event, account.accountId),
+      onMachines: (machines) => setMachines(machines, server.serverId),
+      onRegistryEvent: (event) => applyRegistryEvent(event, server.serverId),
     });
     registry.start().catch(() => undefined);
     return () => registry.stop();
-  }, [account, setMachines, applyRegistryEvent]);
+  }, [server, setMachines, applyRegistryEvent]);
 
   return (
     // `data-layout-mode` is what the buddy column colours in `styles.css` hang off. An attribute

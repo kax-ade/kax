@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import type { JoinedServer } from "../store/context.js";
 import { ShareDialog } from "./ShareDialog.js";
 
 function noop(): Controller {
@@ -16,17 +16,17 @@ type FetchArgs = [input: RequestInfo | URL, init?: RequestInit];
 
 function seedRelayUser(store: ReturnType<typeof createSessionStore>) {
   const keyPair = generateSigningKeyPair();
-  const account: PersistedRelayAccount = {
-    accountId: "http://relay.test#u-me",
+  const server: JoinedServer = {
+    serverId: "http://relay.test#u-me",
     relayUrl: "http://relay.test",
     userId: "u-me",
     publicKey: keyPair.publicKey,
     secretKey: keyPair.secretKey,
     displayName: "Me",
   };
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.accountId });
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
+  store.getState().setActiveScope({ contextId: server.serverId });
 }
 
 describe("ShareDialog", () => {

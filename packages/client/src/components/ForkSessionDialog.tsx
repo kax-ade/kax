@@ -6,7 +6,7 @@ import type { ArchiveForkRequest, KeyGrant } from "@cadre/protocol";
 import { unwrapArchiveSessionKey, type DecryptInputs } from "../crypto/archive-reader.js";
 import { forkArchive, getArchiveContents, postKeyGrant } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
-import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
+import { selectActiveServer, type JoinedServer } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
@@ -31,7 +31,7 @@ export interface ForkSessionDialogProps {
   newSessionId?: () => string;
 }
 
-type ForkAccount = PersistedRelayAccount & { accessToken?: string };
+type ForkServer = JoinedServer & { accessToken?: string };
 
 export function ForkSessionDialog({
   sessionId,
@@ -42,7 +42,7 @@ export function ForkSessionDialog({
   fetchImpl = fetch,
   newSessionId: makeNewSessionId = defaultNewSessionId,
 }: ForkSessionDialogProps) {
-  const account = useSessionState(selectForkAccount);
+  const server = useSessionState(selectForkServer);
   const [targetMachineId, setTargetMachineId] = useState(targetMachines[0]?.machineId ?? "");
   const [cwdInput, setCwdInput] = useState(cwd ?? "");
   const [busy, setBusy] = useState(false);
@@ -64,42 +64,42 @@ export function ForkSessionDialog({
   );
 
   async function submit(): Promise<void> {
-    if (!account || !targetMachine || busy) return;
+    if (!server || !targetMachine || busy) return;
     setBusy(true);
     setError(undefined);
     setSuccessSessionId(undefined);
 
     try {
-      const token = account.accessToken ?? await relayAuthenticate(
-        account.relayUrl,
-        account.publicKey,
-        account.secretKey,
+      const token = server.accessToken ?? await relayAuthenticate(
+        server.relayUrl,
+        server.publicKey,
+        server.secretKey,
         fetchImpl,
       );
-      const contents = await getArchiveContents(account.relayUrl, token, sessionId, fetchImpl);
-      const sessionKey = unwrapArchiveSessionKey(contents, localKeyInputs(account));
+      const contents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
+      const sessionKey = unwrapArchiveSessionKey(contents, localKeyInputs(server));
       const targetPublicKey = convertPublicKey(targetMachine.publicKey);
       if (targetPublicKey === null) throw new Error("invalid target machine key");
-      const senderSecretKey = convertSecretKey(account.secretKey);
+      const senderSecretKey = convertSecretKey(server.secretKey);
       const newId = makeNewSessionId();
       const sealed = boxSeal(sessionKey, targetPublicKey, senderSecretKey);
       const grant: KeyGrant = {
         scope: "session",
         machineId: targetMachine.machineId,
         sessionId: newId,
-        granteeUserId: account.userId,
+        granteeUserId: server.userId,
         boxedKey: sealed.ciphertext,
         nonce: sealed.nonce,
-        senderPublicKey: account.publicKey,
+        senderPublicKey: server.publicKey,
       };
-      await postKeyGrant(account.relayUrl, token, grant, fetchImpl);
+      await postKeyGrant(server.relayUrl, token, grant, fetchImpl);
       const trimmedCwd = cwdInput.trim();
       const forkBody: ArchiveForkRequest = {
         targetMachineId: targetMachine.machineId,
         newSessionId: newId,
         ...(trimmedCwd.length > 0 ? { cwd: trimmedCwd } : {}),
       };
-      await forkArchive(account.relayUrl, token, sessionId, forkBody, fetchImpl);
+      await forkArchive(server.relayUrl, token, sessionId, forkBody, fetchImpl);
       setSuccessSessionId(newId);
       onForked?.(newId);
     } catch (err) {
@@ -146,7 +146,7 @@ export function ForkSessionDialog({
             />
           </div>
 
-          <Button disabled={busy || !account || !targetMachine} aria-busy={busy} onClick={() => void submit()}>
+          <Button disabled={busy || !server || !targetMachine} aria-busy={busy} onClick={() => void submit()}>
             <GitFork aria-hidden className="h-4 w-4" />
             {busy ? "Forking" : "Fork"}
           </Button>
@@ -166,19 +166,19 @@ function defaultNewSessionId(): string {
   return `session-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
-function localKeyInputs(account: ForkAccount): DecryptInputs {
+function localKeyInputs(server: ForkServer): DecryptInputs {
   const out: DecryptInputs = {};
-  const usk = account.usk ?? account.recoverySecretKey;
+  const usk = server.usk ?? server.recoverySecretKey;
   if (usk !== undefined) out.uskB64 = usk;
-  out.deviceSecretKeyB64 = account.secretKey;
+  out.deviceSecretKeyB64 = server.secretKey;
   return out;
 }
 
-function selectForkAccount(state: SessionState): ForkAccount | undefined {
-  const account = selectActiveRelayAccount(state);
-  if (!account) return undefined;
+function selectForkServer(state: SessionState): ForkServer | undefined {
+  const server = selectActiveServer(state);
+  if (!server) return undefined;
   const identity = state.contexts.get(state.active.contextId)?.identity;
-  const out: ForkAccount = { ...account };
+  const out: ForkServer = { ...server };
   if (identity?.accessToken !== undefined) out.accessToken = identity.accessToken;
   if (out.usk === undefined && identity?.usk !== undefined) out.usk = identity.usk;
   if (out.recoverySecretKey === undefined && identity?.recoverySecretKey !== undefined) {

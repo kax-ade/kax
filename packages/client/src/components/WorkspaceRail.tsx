@@ -3,8 +3,8 @@ import { Monitor, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
-import type { ActiveScope, PersistedRelayAccount, PinnedWorkspace, RelayContext } from "../store/context.js";
-import { AccountMenu } from "./AccountMenu.js";
+import type { ContextId, PinnedWorkspace, RelayContext } from "../store/context.js";
+import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 
 /**
@@ -14,27 +14,37 @@ import { WorkspaceDialog } from "./WorkspaceDialog.js";
 export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }) {
   const platform = usePlatform();
   const controller = useController();
-  const relayAccounts = useSessionState((s) => s.relayAccounts);
   const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
   const contexts = useSessionState((s) => s.contexts);
   const active = useSessionState((s) => s.active);
   const [addOpen, setAddOpen] = useState(false);
   const localActive = active.contextId === "local";
-  // Gated on the account list, not on the *active* account, so a signed-in user merely viewing
-  // the local context keeps their relay affordances.
-  const hasRelayAccount = relayAccounts.length > 0;
+  // Local has no workspaces of its own - it is the one daemon on this machine - so the rail there is
+  // Local, then `+`, and `+` is what leads to a server.
+  const workspaces = localActive ? [] : workspacesOn(contexts, pinnedWorkspaces, active.contextId);
 
   /*
-    Every icon in the stack is a workspace, and the stack reads top to bottom exactly as
-    `docs/superpowers/specs/2026-06-26-multi-relay-workspaces-design.md` §4.1 lays it out:
-    Local, then each relay's pinned workspaces under a small relay label, then `+`. The
-    Discord model, which is what a rail of round avatars sets a person up to expect - so the
-    one thing that must never appear in it is a control that is not a place to go.
+    Every icon in the stack is a workspace, and the stack reads top to bottom: Local, then the
+    workspaces of the server the corner is showing, then `+`. The Discord model, which is what a
+    rail of round avatars sets a person up to expect - so the one thing that must never appear in
+    it is a control that is not a place to go.
 
-    That is why the Chats section toggle is gone rather than moved. It sat *above* Local, so
-    the first icon in a column of workspaces was not one; and there is nothing left for it to
-    do that VS Code does not already offer, since the view is registered
-    `canToggleVisibility: true` and therefore appears in the sidebar's own view context menu.
+    That is why the Chats section toggle is gone rather than moved. It sat *above* Local, so the
+    first icon in a column of workspaces was not one; and there is nothing left for it to do that
+    VS Code does not already offer, since the view is registered `canToggleVisibility: true` and
+    therefore appears in the sidebar's own view context menu.
+
+    **This diverges from `docs/superpowers/specs/2026-06-26-multi-relay-workspaces-design.md` §4.1**,
+    which stacks every relay's pinned workspaces at once under a per-relay label. Two reasons it
+    could not stay. A rail listing another server's workspaces while you are connected to this one
+    offers places you cannot go from here - clicking one is a context switch dressed as a workspace
+    tab, and the rest of the shell (the connection bar, the machine roster, sharing) belongs to the
+    server you are actually on. And pins made the rail answer "everything I ever pinned" rather
+    than "what is on this server", so a workspace the server offers you was invisible until you had
+    pinned it - which is precisely the thing a new joiner has not done.
+
+    So: one server on screen at a time, named by the corner below, listing what that server says
+    you have (`org.workspaces`). Pins survive as the offline fallback only - see `workspacesOn`.
   */
   return (
     <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs">
@@ -54,34 +64,35 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
       ) : null}
 
       {/*
-        Shrinks but never grows, which is what keeps `+` against the last pin rather than
+        Shrinks but never grows, which is what keeps `+` against the last workspace rather than
         stranded at the foot of the rail: with `flex-1` this column ate the free space and
         pushed the button down beside Settings, reading as another piece of app chrome
-        instead of the end of the workspace list. Only when the pins overflow does it take
+        instead of the end of the workspace list. Only when the list overflows does it take
         the height back and scroll, and `min-h-0` is what allows that inside a flex column.
       */}
-      <div className="flex min-h-0 w-full flex-col items-center gap-3 overflow-y-auto">
-        {relayAccounts.map((account) => (
-          <RelayGroup
-            key={account.accountId}
-            account={account}
-            pins={pinnedWorkspaces.filter((pin) => pin.accountId === account.accountId)}
-            active={active}
-            contexts={contexts}
-            onSwitch={(pin) => void controller.switchContext({ contextId: account.accountId, workspaceId: pin.workspaceId })}
-          />
+      <div className="flex min-h-0 w-full flex-col items-center gap-1 overflow-y-auto">
+        {workspaces.map((workspace) => (
+          <RailButton
+            key={workspace.workspaceId}
+            ariaLabel={workspace.name}
+            active={active.workspaceId === workspace.workspaceId}
+            onClick={() => void controller.switchContext({
+              contextId: active.contextId,
+              workspaceId: workspace.workspaceId,
+            })}
+          >
+            <span className="text-[11px] font-semibold">{initials(workspace.name)}</span>
+          </RailButton>
         ))}
       </div>
 
       {/*
-        Outside the scrolling column above, so "last" survives a rail with more pins than fit:
-        inside it, `+` scrolled away with them and the one control that is supposed to be
+        Outside the scrolling column above, so "last" survives a rail with more workspaces than
+        fit: inside it, `+` scrolled away with them and the one control that is supposed to be
         permanently reachable was the first to leave.
 
-        Ungated, and that is the whole relay entry point - there is no footer "Sign in" any
-        more. `WorkspaceDialog` opens with "Add a relay..." as the only available action when
-        there is no account, so the same button reads as "add a workspace" whether or not you
-        have signed in yet, which is the promise a `+` at the foot of a workspace list makes.
+        `+` acts on the server the rail is showing: join a workspace with an invite code, or
+        create one there. Joining a *server* is the corner's job, below.
       */}
       <div className="flex w-full shrink-0 flex-col items-center pt-3">
         <button
@@ -100,11 +111,15 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
       {addOpen ? <WorkspaceDialog onClose={() => setAddOpen(false)} /> : null}
 
       {/* Pinned to the foot of the rail, separated from the workspaces above it: settings is a
-          global app action, not a workspace or an account. It replaced a full-width labeled
-          button in the sidebar footer, which spent a row of the sidebar on something opened once. */}
+          global app action, not a workspace or a server. It replaced a full-width labeled
+          button in the sidebar footer, which spent a row of the sidebar on something opened once.
+
+          The server corner is **ungated**. It used to render only once you had joined something,
+          which hid the one way in from every user who had not - a local-only user had no way to
+          reach a server and no hint that servers existed. */}
       <div className="mt-auto flex w-full flex-col items-center pt-2">
-        {hasRelayAccount ? <AccountMenu /> : null}
-        {hasRelayAccount ? <div className="my-1.5 h-px w-8 bg-accent" /> : null}
+        <ServerMenu />
+        <div className="my-1.5 h-px w-8 bg-accent" />
         <button
           type="button"
           aria-label="open settings"
@@ -119,50 +134,25 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   );
 }
 
-function RelayGroup({
-  account,
-  pins,
-  active,
-  contexts,
-  onSwitch,
-}: {
-  account: PersistedRelayAccount;
-  pins: PinnedWorkspace[];
-  active: ActiveScope;
-  contexts: Map<string, RelayContext>;
-  onSwitch: (pin: PinnedWorkspace) => void;
-}) {
-  const host = relayLabel(account.relayUrl);
-  return (
-    <div className="flex w-full flex-col items-center gap-1">
-      {/*
-        The account, not the server. Two of your accounts can live on one relay (#194), and a group
-        header showing the host would print the same three truncated characters twice with no way to
-        tell which pins belonged to which of you. The host is not lost - it is in the `title`, where
-        60px of rail can afford it.
-      */}
-      <div
-        className="max-w-full truncate px-1 text-[9px] font-semibold uppercase tracking-wide text-muted-foreground"
-        title={`${account.displayName} · ${host}`}
-      >
-        {account.displayName}
-      </div>
-      {pins.map((pin) => {
-        const name = workspaceName(contexts, pin);
-        const selected = active.contextId === account.accountId && active.workspaceId === pin.workspaceId;
-        return (
-          <RailButton
-            key={`${pin.accountId}:${pin.workspaceId}`}
-            ariaLabel={name}
-            active={selected}
-            onClick={() => onSwitch(pin)}
-          >
-            <span className="text-[11px] font-semibold">{initials(name)}</span>
-          </RailButton>
-        );
-      })}
-    </div>
-  );
+/**
+ * What the active server says you have, or the last thing this machine knew.
+ *
+ * `org.workspaces` is the answer whenever the context is connected. Until then there is no roster
+ * to read, and a rail that showed nothing would be indistinguishable from a server with no
+ * workspaces - so a disconnected server falls back to its pins, named by id because the names live
+ * in the roster we do not have. Same fallback, and the same reasoning, as `WorkspaceDialog` used
+ * for its relay list.
+ */
+function workspacesOn(
+  contexts: Map<string, RelayContext>,
+  pinnedWorkspaces: PinnedWorkspace[],
+  contextId: ContextId,
+): { workspaceId: string; name: string }[] {
+  const org = contexts.get(contextId)?.org;
+  if (org) return org.workspaces.map((w) => ({ workspaceId: w.workspaceId, name: w.name }));
+  return pinnedWorkspaces
+    .filter((pin) => pin.serverId === contextId)
+    .map((pin) => ({ workspaceId: pin.workspaceId, name: pin.workspaceId }));
 }
 
 function RailButton({
@@ -201,26 +191,6 @@ function RailButton({
       </button>
     </div>
   );
-}
-
-function relayLabel(relayUrl: string): string {
-  try {
-    return new URL(relayUrl).host;
-  } catch {
-    return relayUrl;
-  }
-}
-
-function workspaceName(
-  contexts: Map<string, RelayContext>,
-  pin: PinnedWorkspace,
-): string {
-  return contexts
-    .get(pin.accountId)
-    ?.org
-    ?.workspaces
-    .find((workspace) => workspace.workspaceId === pin.workspaceId)
-    ?.name ?? pin.workspaceId;
 }
 
 function initials(name: string): string {

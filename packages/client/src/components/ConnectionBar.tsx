@@ -39,10 +39,10 @@ export function ConnectionBar() {
   // `ActiveEndpoint` object would be a fresh reference on every store update, re-rendering the bar
   // for every session event.
   const url = useSessionState((s) => selectActiveEndpoint(s).url);
-  const signedOut = useSessionState((s) => selectActiveEndpoint(s).signedOut);
-  // D5: RelayControls can only act on a relay account; with none it degenerates into a bare
-  // join form that duplicates the rail's single sign-in entry point (D6). Hide it instead.
-  const hasRelayAccount = useSessionState((s) => s.relayAccounts.length > 0);
+  const notJoined = useSessionState((s) => selectActiveEndpoint(s).notJoined);
+  // D5: RelayControls can only act on a joined server; with none it degenerates into a bare
+  // join form that duplicates the rail's single entry point (D6). Hide it instead.
+  const hasServer = useSessionState((s) => s.servers.length > 0);
   const transportMode = useSessionState((s) => s.transportMode);
   const transportLabel = transportMode?.mode === "p2p" ? "P2P" : transportMode?.mode === "relay" ? "Relay" : "Direct";
 
@@ -74,16 +74,16 @@ export function ConnectionBar() {
         </span>
       </span>
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
-      {/* Signing out leaves the relay context behind (`removeRelayAccount`), and this bar sits
+      {/* Leaving a server leaves the relay context behind (`removeServer`), and this bar sits
           outside `AppShell`'s login gate - so the endpoint above would otherwise stand alone next to
           a connection that can never come up, and read as the relay being at fault.
 
           Only while that connection is down. This says *why the endpoint cannot be reached*, and a
-          live one has been reached; "Connected ... signed out" would be a header contradicting
+          live one has been reached; "Connected ... not joined" would be a header contradicting
           itself, which is the failure this whole change is about. */}
-      {signedOut && connection !== "connected" ? (
-        <span className="text-xs text-warn" title="No relay account for this endpoint. Sign in from the foot of the sidebar.">
-          signed out
+      {notJoined && connection !== "connected" ? (
+        <span className="text-xs text-warn" title="You are not on a server for this endpoint. Join one from the corner of the rail.">
+          not joined
         </span>
       ) : null}
       {connection === "connected" && transportMode ? (
@@ -93,7 +93,7 @@ export function ConnectionBar() {
         </span>
       ) : null}
       <div className="ml-auto flex items-center gap-2">
-        {hasRelayAccount ? <RelayControls /> : null}
+        {hasServer ? <RelayControls /> : null}
         {connection === "connected" ? (
           <Button variant="outline" size="sm" onClick={() => void controller.disconnect()}>
             Disconnect
