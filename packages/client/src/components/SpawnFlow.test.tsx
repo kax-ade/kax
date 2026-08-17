@@ -410,15 +410,17 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
   });
 
   /**
-   * **The vendor with no other explanation on screen.**
+   * **The refusal following the vendor select.**
    *
-   * For `claude` the interface note above already says the machine cannot run it, so a reader who
-   * looks up finds an answer. For `codex` that note is the *vendor* sentence - "Only Claude can run
-   * in a terminal" - which is about terminals and says nothing about whether this machine has Codex.
-   * So the case a user reaches by switching the select is the one where a disabled button with no
-   * sentence beside it would be completely unexplained.
+   * The interface note above says the machine cannot run the vendor for `claude` and for `codex` alike
+   * now, and that is a change: `codex` used to get the *vendor* sentence there ("Only Claude can run in
+   * a terminal"), which was about terminals and said nothing about whether this machine had Codex - so
+   * the note at the button had to carry the whole reason itself. D9 emptied the vendor table,
+   * `cli-missing` was ungated to keep the daemon's sentence on screen at all, and both vendors now
+   * reach it. What still has to hold is that the reason is reachable *from the button* and that the
+   * daemon's paragraph appears exactly once.
    */
-  it("follows the vendor select, and explains the refusal the interface note cannot", async () => {
+  it("follows the vendor select, and points at the note that explains the refusal", async () => {
     const user = userEvent.setup();
     const controller = renderOn(row({
       capabilities: ["claude"],
@@ -437,19 +439,29 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
     expect(button.disabled).toBe(true);
     const note = screen.getByRole("note", { name: "spawn unavailable, no usable cli" });
     expect(note.textContent).toMatch(/Studio Workstation cannot run Codex/i);
-    // The whole reason, here, because nothing else on screen carries it: Codex's interface note is
-    // the vendor sentence about terminals, and no note anywhere else mentions the CLI.
-    expect(note.textContent).toContain("Codex CLI was not found on PATH");
-    expect(screen.queryByRole("note", { name: "terminal unavailable, no usable cli" })).toBeNull();
+    /*
+      The daemon's paragraph is on screen once, in the interface note, and the button points at it.
+      This used to assert the opposite arrangement - the whole reason *here*, and no interface note at
+      all - which was right while `codex` could not reach the `cli-missing` arm. What the assertion
+      protects is unchanged and is why it is two-sided: one copy of the paragraph, and a screen reader
+      that follows only the disabled button still hears the fix.
+    */
+    const above = screen.getByRole("note", { name: "terminal unavailable, no usable cli" });
+    expect(above.textContent).toContain("Codex CLI was not found on PATH");
+    expect(note.textContent).not.toContain("Codex CLI was not found on PATH");
+    expect(button.getAttribute("aria-describedby")).toBe(`${note.id} ${above.id}`);
     fireEvent.click(button);
     expect(controller.spawnTo).not.toHaveBeenCalled();
   });
 
   /**
    * The same vendor across a relay, where the daemon's sentence does not travel - so the fallback has
-   * to name the executable and the variable itself. Its own test because this is the one combination
-   * in which nothing else on the surface says anything at all: `codex` gets no `cli-missing`
-   * interface note, and a remote machine sends no `unavailable`.
+   * to name the executable and the variable itself, from facts the resolvers own rather than from a
+   * search this client did not perform.
+   *
+   * It reads that fallback off the interface note now rather than off the button's, for the reason
+   * given two tests up: with `cli-missing` ungated, `codex` reaches the same arm `claude` does, and the
+   * cause belongs to whichever note is carrying it - once.
    */
   it("names the codex executable and its path variable when no reason crossed the relay", async () => {
     const user = userEvent.setup();
@@ -459,10 +471,11 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
     await user.click(await screen.findByText("codex"));
 
     expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(true);
-    const note = screen.getByRole("note", { name: "spawn unavailable, no usable cli" });
-    expect(note.textContent).toMatch(/Studio Workstation cannot run Codex/i);
-    expect(note.textContent).toMatch(/codex/);
-    expect(note.textContent).toMatch(/CADRE_CODEX_PATH/);
+    expect(screen.getByRole("note", { name: "spawn unavailable, no usable cli" }).textContent)
+      .toMatch(/Studio Workstation cannot run Codex/i);
+    const above = screen.getByRole("note", { name: "terminal unavailable, no usable cli" });
+    expect(above.textContent).toMatch(/codex/);
+    expect(above.textContent).toMatch(/CADRE_CODEX_PATH/);
   });
 
   /**

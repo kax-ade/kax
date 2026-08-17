@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import { useShallow } from "zustand/react/shallow";
-import { terminalAvailability } from "../SpawnModeChoice.js";
+import { TERMINAL_GATED_NOTE, terminalAvailability } from "../SpawnModeChoice.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { SendFailureNotice } from "../SendFailureNotice.js";
 import { TerminalFocusHint, useTerminalFocusEscape } from "./focusEscape.js";
@@ -539,7 +539,15 @@ export function TerminalView({
                     ? `This machine cannot run ${vendor} at all, so nothing will attach a terminal here - or a chat. ${terminal.detail ?? `CADRE found no usable ${vendor} CLI on it - install it there, or point CADRE at the executable.`}`
                     : terminal.reason === "no-pty-adapter"
                       ? `This machine can run ${vendor}, but its daemon advertises no ${vendor} terminal adapter - usually because node-pty failed to load there - so it will not attach a terminal. Another machine may still offer one.`
-                      : `CADRE has no terminal adapter for ${vendor}, so this conversation can only be run as a chat binding - here or on any other machine. Nothing will attach a terminal to it.`
+                      /*
+                        D9's Preview gate, shared with the pane's standing note and the spawn dialog
+                        rather than spelled a third time here. This arm used to say "CADRE has no
+                        terminal adapter for {vendor}", which was written when it meant Codex alone and
+                        reads as a permanent boundary of the product; the adapter exists, and the
+                        reader of *this* pane is the one who asked for a terminal, so the sentence they
+                        get has to say that nothing is broken and nowhere else is better.
+                      */
+                      : TERMINAL_GATED_NOTE
                   : state !== undefined && state !== "alive"
                     // No binding, therefore no mode - the case that used to print "the agent is in
                     // mirror mode", which named a mode that was really the absence of one.

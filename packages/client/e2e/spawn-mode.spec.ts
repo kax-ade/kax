@@ -241,6 +241,17 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
       keepOpen: true,
       pty: { output: `${TERMINAL_BYTES}\r\n` },
     },
+    /*
+      **The advertisement is required now, and D9 is why.** `pty` is gated out of `VENDOR_MODES` for
+      Preview, so the client's own table offers a terminal to nobody and the Terminal radio is disabled
+      without a machine that says otherwise. The fake registers a real pty adapter under `pty:` above,
+      so this pair is a true statement about *this* daemon rather than a fiction - and it is exactly
+      what a build with the gate lifted advertises.
+    */
+    advertise: daemonInfoAdvertising([
+      { vendor: "claude", mode: "sdk" },
+      { vendor: "claude", mode: "pty" },
+    ]),
   });
   await openSpawnDialog(page);
 
@@ -340,6 +351,14 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
 test("codex is offered no terminal, and still spawns as a chat session", async ({ page }) => {
   await bootAgainstRealDaemon(page, {
     fake: { vendor: "codex", scripted: [{ kind: "assistant_text", data: { text: CODEX_LINE } }], keepOpen: true },
+    // Claude's terminal is advertised so the radio starts enabled and the *switch* to codex is what
+    // disables it, which is the behaviour under test. Without it D9 disables the radio for both vendors
+    // and this test would pass without ever exercising the vendor reconciliation.
+    advertise: daemonInfoAdvertising([
+      { vendor: "claude", mode: "sdk" },
+      { vendor: "claude", mode: "pty" },
+      { vendor: "codex", mode: "sdk" },
+    ]),
   });
   await openSpawnDialog(page);
 
@@ -347,10 +366,11 @@ test("codex is offered no terminal, and still spawns as a chat session", async (
   await page.getByRole("combobox", { name: "vendor" }).click();
   await page.getByRole("option", { name: "codex" }).click();
 
-  // Visible, disabled, and explained - not silently missing.
+  // Visible, disabled, and explained - not silently missing. The sentence is the Preview gate now
+  // rather than "Only Claude can run in a terminal": D9 made that false of Claude as well.
   await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
-  await expect(page.getByRole("note", { name: "terminal unavailable for vendor" }))
-    .toContainText("Only Claude can run in a terminal");
+  await expect(page.getByRole("note", { name: "terminal unavailable, no adapter" }))
+    .toContainText("gated off for the CADRE Preview");
   // The selection **follows** rather than being ignored at send time, so the control and the outgoing
   // args cannot disagree in the render the user clicks Spawn in.
   await expect(page.getByRole("radio", { name: "Chat", exact: true })).toHaveAttribute("aria-checked", "true");
@@ -372,19 +392,19 @@ test("codex is offered no terminal, and still spawns as a chat session", async (
 });
 
 /**
- * The per-machine half, which no constant could ever answer.
+ * **What a Preview build shows for a healthy machine, and what it must not show.**
  *
- * `claude` has a PTY adapter *in the codebase*; whether it loaded **on this machine** is a different
- * question, and before `adapters` the client could not ask it - a PTY layer that failed to load left a
- * daemon that looks identical to a healthy one in a `Vendor[]`, so the dialog offered Terminal and the
- * user found out from a refusal *after* committing to the choice.
+ * This test asserted the per-machine half no constant could answer: a daemon advertising `claude` in
+ * `sdk` only is the shape a failed `node-pty` load really produces, and the dialog named *the machine*
+ * rather than the vendor because "Only Claude can run in a terminal" over a Claude spawn would be
+ * false. D9 gated `pty` out of `VENDOR_MODES` for Preview, which makes that arm unreachable - it needs
+ * a terminal-capable vendor - and makes the *other* sentence false as well.
  *
- * Here the daemon advertises `claude` in `sdk` only - the shape such an install really produces - and
- * the assertion is that the shipping bundle disables the option up front and names the *machine*, not
- * the vendor. Saying "Only Claude can run in a terminal" over a Claude spawn would be false, which is
- * why the two sentences are distinct.
+ * So the subject moved to the thing that would now go wrong: this machine resolved the CLI, so nothing
+ * on screen may blame `node-pty` or send the reader to a different machine. Both are what the reader
+ * would act on, and both would waste their time while the gate stands.
  */
-test("a daemon that advertises no pty adapter disables Terminal, and blames the machine", async ({ page }) => {
+test("a healthy machine is told the mode is gated, not that node-pty failed", async ({ page }) => {
   await bootAgainstRealDaemon(page, {
     advertise: daemonInfoAdvertising([
       { vendor: "claude", mode: "sdk" },
@@ -394,10 +414,11 @@ test("a daemon that advertises no pty adapter disables Terminal, and blames the 
   await openSpawnDialog(page);
 
   await expect(page.getByRole("radio", { name: "Terminal + chat" })).toBeDisabled();
-  const note = page.getByRole("note", { name: "terminal unavailable on machine" });
-  await expect(note).toContainText("This machine can run Claude, but not in a terminal");
-  await expect(note).toContainText("node-pty");
-  await expect(page.getByRole("note", { name: "terminal unavailable for vendor" })).toHaveCount(0);
+  const note = page.getByRole("note", { name: "terminal unavailable, no adapter" });
+  await expect(note).toContainText("gated off for the CADRE Preview");
+  await expect(note).toContainText("no other machine running this build will differ");
+  await expect(note).not.toContainText("node-pty");
+  await expect(page.getByRole("note", { name: "terminal unavailable on machine" })).toHaveCount(0);
 
   // ...and the spawn that follows is an ordinary chat session, with no `mode` on the wire at all.
   await page.getByRole("button", { name: /^Spawn$/ }).click();
@@ -465,7 +486,10 @@ test("a daemon that cannot find the CLI names the CLI, and never node-pty", asyn
   // ...and the diagnosis that would have sent them to a native module is gone.
   await expect(note).not.toContainText("node-pty");
   await expect(page.getByRole("note", { name: "terminal unavailable on machine" })).toHaveCount(0);
-  await expect(page.getByRole("note", { name: "terminal unavailable for vendor" })).toHaveCount(0);
+  // ...and the Preview gate is not what is said either, which is a claim D9 made worth asserting: the
+  // gate arm used to outrank `cli-missing`, so this reader was shown a paragraph about a product
+  // decision while their actual problem was an install the daemon had already diagnosed.
+  await expect(page.getByRole("note", { name: "terminal unavailable, no adapter" })).toHaveCount(0);
 
   /*
     ...and the button underneath it agrees, which it did not until #77.
