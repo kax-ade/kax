@@ -26,6 +26,7 @@ package orgsink
 import (
 	"context"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/org"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/relay"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
 )
@@ -86,9 +87,29 @@ func (s *Sink) Share(_ context.Context, share server.MachineShare) {
 			UserID:      share.UserID,
 			Role:        share.Role,
 			PublicKey:   share.PublicKey,
+			Devices:     toRelayDevices(share.Devices),
 			DisplayName: share.DisplayName,
 		},
 	})
+}
+
+// toRelayDevices copies the grantee's live device set across the vocabulary boundary.
+//
+// The one place `org.DeviceKey` and `relay.DeviceKey` meet, and the reason they are allowed to be
+// two declarations: the packages become two binaries and neither may import the other's server
+// surface, so a member added to one and not the other stops *this* function compiling rather than
+// travelling as a silently dropped field. A nil set copies to nil -- the fan-out never emits for a
+// user who has none (see writeWorkspaceMember), so nil here means the caller built the value wrong,
+// and inventing an empty slice would hide that behind a well-formed frame.
+func toRelayDevices(devices []org.DeviceKey) []relay.DeviceKey {
+	if devices == nil {
+		return nil
+	}
+	out := make([]relay.DeviceKey, 0, len(devices))
+	for _, device := range devices {
+		out = append(out, relay.DeviceKey{DeviceID: device.DeviceID, PublicKey: device.PublicKey})
+	}
+	return out
 }
 
 // ShareRevoked is the retraction half, and it is an event rather than an omission for the reason

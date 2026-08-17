@@ -3,6 +3,7 @@ package org
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 )
@@ -366,24 +367,65 @@ func (s *Session) ListMachinesInWorkspace(ctx context.Context, workspaceID strin
 	return out, nil
 }
 
+// DeviceKey is one live device of a user: the id a key grant for it is keyed by, and the public key
+// a daemon boxes a scope key against.
+//
+// Deliberately a second declaration of `relay.DeviceKey` rather than an import. The two packages
+// already carry two copies of the query below for the reasons on `relay.PostgresStore.FindUser`
+// (the read-only handle, and the fixture seam), and orgsink is the one place that translates
+// between them -- which is exactly where a drift in either would show up as a compile error.
+type DeviceKey struct {
+	DeviceID  string `json:"deviceId,omitempty"`
+	PublicKey string `json:"publicKey"`
+}
+
 // DirectoryUser is a user as the member routes and `GET /users` see them.
 //
-// `PublicKey` is the user's **first live device's** key, which is what `toUser`
-// (`store-prisma.ts:739`) joins: `devices where revokedAt is null, oldest first, take 1`. It is the
-// key a daemon needs to talk to this person, and the member routes skip the `share` fan-out
-// entirely when it is empty -- so reporting "" for a user who has a device would silently stop
-// telling daemons about them, and reporting a revoked device's key would hand a daemon a
-// credential that has been retired.
+// `Devices` is **every** live device the user holds, oldest first -- `devices where revokedAt is
+// null`, with no `take 1`. It used to be the first one only, which is what `toUser`
+// (`store-prisma.ts:739`) joined, and issue #180 is what that cost: `cadre login` mints a device
+// keypair per machine, so a member signed in on two machines had the `share` fan-out name one key
+// and their other machine could open nothing sealed from it.
+//
+// The member routes skip the `share` fan-out entirely when the set is empty -- so reporting none
+// for a user who has a device would silently stop telling daemons about them, and reporting a
+// revoked device would hand a daemon a credential that has been retired.
 type DirectoryUser struct {
 	ID          string
 	DisplayName string
-	PublicKey   string
+	Devices     []DeviceKey
 }
 
+// PublicKey is the oldest live device's key, or `""` when there is none -- what this type carried
+// as a field before the set arrived, and what the wire's `publicKey` member still carries for a
+// daemon that predates `devices`.
+func (u DirectoryUser) PublicKey() string {
+	if len(u.Devices) == 0 {
+		return ""
+	}
+	return u.Devices[0].PublicKey
+}
+
+// directoryUserColumns is `relay`'s, clause for clause; see the comment there for why each one is
+// load-bearing, why the ordering carries an id tiebreak, and why a row with an empty `id` or
+// `publicKey` is filtered rather than served as a device nobody can encrypt for.
 const directoryUserColumns = `u."id", u."displayName", COALESCE((
-	SELECT d."publicKey" FROM public."Device" d
+	SELECT json_agg(json_build_object('deviceId', d."id", 'publicKey', d."publicKey")
+	                ORDER BY d."createdAt" ASC, d."id" ASC)
+	  FROM public."Device" d
 	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL
-	 ORDER BY d."createdAt" ASC LIMIT 1), '')`
+	   AND d."id" <> '' AND d."publicKey" <> ''), '[]')`
+
+// scanDeviceKeys decodes that third column. A malformed value is an error rather than an empty set,
+// because an empty set reads as "this person has no key" -- which makes the member routes skip
+// their `share` fan-out, i.e. a decode bug would present as a silent revocation.
+func scanDeviceKeys(raw []byte, userID string) ([]DeviceKey, error) {
+	var devices []DeviceKey
+	if err := json.Unmarshal(raw, &devices); err != nil {
+		return nil, fmt.Errorf("org: reading the devices of user %q: %w", userID, err)
+	}
+	return devices, nil
+}
 
 // FindUserByID reads one directory user on the write transaction.
 //
@@ -391,14 +433,18 @@ const directoryUserColumns = `u."id", u."displayName", COALESCE((
 // It runs on the write transaction because the row it proves is the row the membership will name.
 func (s *Session) FindUserByID(ctx context.Context, userID string) (DirectoryUser, error) {
 	var user DirectoryUser
+	var devices []byte
 	err := s.tx.QueryRowContext(ctx,
 		`SELECT `+directoryUserColumns+` FROM public."User" u WHERE u."id" = $1`, userID).
-		Scan(&user.ID, &user.DisplayName, &user.PublicKey)
+		Scan(&user.ID, &user.DisplayName, &devices)
 	if errors.Is(err, sql.ErrNoRows) {
 		return DirectoryUser{}, fmt.Errorf("%w: no user %q", ErrNotFound, userID)
 	}
 	if err != nil {
 		return DirectoryUser{}, fmt.Errorf("org: reading a user: %w", err)
+	}
+	if user.Devices, err = scanDeviceKeys(devices, userID); err != nil {
+		return DirectoryUser{}, err
 	}
 	return user, nil
 }
@@ -434,9 +480,14 @@ func (r *Repository) ListUsersVisibleTo(ctx context.Context, userID string) ([]D
 	var out []DirectoryUser
 	for rows.Next() {
 		var user DirectoryUser
-		if err := rows.Scan(&user.ID, &user.DisplayName, &user.PublicKey); err != nil {
+		var devices []byte
+		if err := rows.Scan(&user.ID, &user.DisplayName, &devices); err != nil {
 			_ = rows.Close()
 			return nil, fmt.Errorf("org: reading a user: %w", err)
+		}
+		if user.Devices, err = scanDeviceKeys(devices, user.ID); err != nil {
+			_ = rows.Close()
+			return nil, err
 		}
 		out = append(out, user)
 	}
