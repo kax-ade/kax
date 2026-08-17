@@ -541,11 +541,23 @@ fn codex_spawn_error(
     // A `--machine` spawn names a directory on the *far* machine, so this is what a client on one
     // host sees after naming a path shaped for another — and "Check the installation" sent them to
     // the wrong place entirely.
-    if !cwd.is_empty() && !std::path::Path::new(cwd).is_dir() {
-        return format!(
-            "Could not start the Codex CLI: the working directory {cwd} does not exist on this \
-             machine."
-        );
+    // `metadata`, not `is_dir`: the latter answers `false` for a cwd that is a *file* and for a
+    // `stat` it could not perform at all, so it would report "does not exist" about a path that is
+    // there. Only the two cases this can establish are claimed; anything else falls through to the
+    // diagnoses below, which is where it was before. (Raised by an independent review.)
+    if !cwd.is_empty() {
+        let problem = match std::fs::metadata(cwd) {
+            Ok(found) if found.is_dir() => None,
+            Ok(_) => Some("is not a directory"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some("does not exist"),
+            Err(_) => None,
+        };
+        if let Some(problem) = problem {
+            return format!(
+                "Could not start the Codex CLI: the working directory {cwd} {problem} on this \
+                 machine."
+            );
+        }
     }
     if let Some(prepared) = &resolved.lookup_failure {
         if error.kind() == std::io::ErrorKind::NotFound
@@ -1103,12 +1115,14 @@ mod tests {
         };
         let error = std::io::Error::from(std::io::ErrorKind::NotFound);
 
-        let message = codex_spawn_error(&error, &resolved, "/cadre-no-such-directory-9f3a");
+        let missing = std::env::temp_dir().join("cadre-no-such-directory-9f3a").join("nested");
+        assert!(!missing.exists(), "fixture must not exist: {}", missing.display());
+        let missing = missing.to_string_lossy().into_owned();
 
-        assert!(
-            message.contains("/cadre-no-such-directory-9f3a"),
-            "the directory must be named: {message}"
-        );
+        let message = codex_spawn_error(&error, &resolved, &missing);
+
+        assert!(message.contains(&missing), "the directory must be named: {message}");
+        assert!(message.contains("does not exist"), "{message}");
         assert!(
             !message.contains("Check the installation") && !message.contains("was not found"),
             "and the installation must not be blamed: {message}"
@@ -1130,5 +1144,24 @@ mod tests {
         let message = codex_spawn_error(&error, &resolved, &here.to_string_lossy());
 
         assert_eq!(message, "Codex CLI was not found on PATH.");
+    }
+
+    /// A cwd that *is* there but is a file is a different mistake, and "does not exist" would be a
+    /// second false sentence in place of the first. (Raised by an independent review.)
+    #[test]
+    fn a_working_directory_that_is_a_file_says_so_rather_than_claiming_it_is_absent() {
+        let resolved = CodexAppServerCommand {
+            command: "/usr/bin/codex".to_owned(),
+            lookup_failure: Some("Codex CLI was not found on PATH.".to_owned()),
+            path_dirs: Vec::new(),
+        };
+        let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+        // This source file, which is certainly a file and certainly not a directory.
+        let a_file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/codex_app_server/adapter.rs");
+
+        let message = codex_spawn_error(&error, &resolved, a_file);
+
+        assert!(message.contains("is not a directory"), "{message}");
+        assert!(!message.contains("does not exist"), "{message}");
     }
 }

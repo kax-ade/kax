@@ -2064,12 +2064,12 @@ fn fake_child_sleeper() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
-/// A directory that does not exist, spelled once so the assertions and the fixture cannot drift.
-const MISSING_CWD: &str = if cfg!(windows) {
-    "C:\\cadre-no-such-directory-9f3a\\nested"
-} else {
-    "/cadre-no-such-directory-9f3a/nested"
-};
+/// A directory that does not exist, under the platform's temporary directory rather than at a fixed
+/// absolute path: a hard-coded `/cadre-...` is a fixture that another process could create out from
+/// under the test. (Raised by an independent review.)
+fn missing_cwd() -> std::path::PathBuf {
+    std::env::temp_dir().join("cadre-no-such-directory-9f3a").join("nested")
+}
 
 /// **A working directory that does not exist must not be reported as a missing executable.**
 ///
@@ -2086,20 +2086,21 @@ const MISSING_CWD: &str = if cfg!(windows) {
 #[tokio::test]
 async fn a_missing_working_directory_is_named_rather_than_the_executable() {
     let real_executable = std::env::current_exe().expect("this test binary has a path");
-    let missing = std::path::Path::new(MISSING_CWD);
+    let missing = missing_cwd();
     assert!(!missing.exists(), "the fixture directory must not exist: {}", missing.display());
 
     let err = cadre_claude_sdk::Session::spawn(
-        cadre_claude_sdk::ClaudeOptions::new(&real_executable).cwd(missing),
+        cadre_claude_sdk::ClaudeOptions::new(&real_executable).cwd(&missing),
     )
     .await
     .expect_err("a spawn into a directory that does not exist must fail");
 
     let message = err.to_string();
     assert!(
-        message.contains(MISSING_CWD),
+        message.contains(&missing.to_string_lossy().into_owned()),
         "the message must name the working directory: {message}"
     );
+    assert!(message.contains("does not exist"), "{message}");
     assert!(
         !message.contains("executable"),
         "and must not blame the executable, which exists: {message}"
@@ -2123,4 +2124,20 @@ async fn a_bad_executable_in_a_real_directory_still_blames_the_executable() {
         message.contains("executable"),
         "a present cwd leaves the executable as the fault: {message}"
     );
+}
+
+/// The other half of the same distinction: a cwd that is a file must not be called absent.
+#[tokio::test]
+async fn a_working_directory_that_is_a_file_is_not_called_missing() {
+    let real_executable = std::env::current_exe().expect("this test binary has a path");
+
+    let err = cadre_claude_sdk::Session::spawn(
+        cadre_claude_sdk::ClaudeOptions::new(&real_executable).cwd(&real_executable),
+    )
+    .await
+    .expect_err("a spawn whose cwd is a file must fail");
+
+    let message = err.to_string();
+    assert!(message.contains("is not a directory"), "{message}");
+    assert!(!message.contains("does not exist"), "{message}");
 }

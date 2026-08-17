@@ -98,7 +98,7 @@ use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::sync::{mpsc, oneshot, watch};
 
-use crate::error::{ClaudeError, Result};
+use crate::error::{ClaudeError, CwdProblem, Result};
 use crate::options::ClaudeOptions;
 use crate::permission::{PermissionCancelReason, PermissionKey, PermissionResult};
 use crate::wire::{
@@ -545,12 +545,32 @@ impl std::fmt::Debug for Session {
 /// directory is therefore checked, and only on the failure path: a spawn that works pays for no
 /// extra filesystem call, and one that has already failed can afford a `stat`.
 ///
-/// A race is possible — a directory removed between the failed spawn and this check reads as the
-/// executable's fault — and is the right way round. The alternative is telling somebody their
-/// working directory is missing when it is there.
+/// `metadata` rather than `is_dir`, because `is_dir` collapses every reason it could not answer into
+/// `false`: a cwd that is a *file*, and a `stat` refused for permissions, would both have been
+/// reported as "does not exist". Only the two cases this can actually establish are claimed; anything
+/// else leaves the executable as the reported fault, which is the diagnosis this replaces and so is no
+/// worse than before. (Raised by an independent review.)
+///
+/// A race is possible in both directions and neither is guarded: a directory removed between the
+/// failed spawn and this check is blamed when the executable may have been at fault, and one created
+/// in that window lets the executable be blamed instead. The window is the microseconds after a
+/// failure that has already happened. (An earlier comment here claimed the first case fell the other
+/// way. It does not.)
+///
+/// One case is deliberately *not* claimed: a directory that exists but cannot be entered. `stat`
+/// succeeds on it while `chdir` fails with `EACCES`, so this returns the executable's message carrying
+/// "Permission denied" — still not the whole truth, but not the false claim that the path is absent,
+/// and telling the two apart needs more than a `stat`.
 fn spawn_failure(options: &ClaudeOptions, source: std::io::Error) -> ClaudeError {
-    match &options.cwd {
-        Some(cwd) if !cwd.is_dir() => ClaudeError::SpawnCwd { cwd: cwd.clone(), source },
+    let problem = options.cwd.as_ref().and_then(|cwd| match std::fs::metadata(cwd) {
+        Ok(found) if found.is_dir() => None,
+        Ok(_) => Some(CwdProblem::NotADirectory),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(CwdProblem::Missing),
+        // Could not tell. Say nothing new rather than something wrong.
+        Err(_) => None,
+    });
+    match (options.cwd.as_ref(), problem) {
+        (Some(cwd), Some(problem)) => ClaudeError::SpawnCwd { cwd: cwd.clone(), problem, source },
         _ => ClaudeError::Spawn { path: options.executable.clone(), source },
     }
 }
