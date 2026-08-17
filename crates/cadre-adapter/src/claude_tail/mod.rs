@@ -29,12 +29,16 @@ use crate::types::{
 pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     let session_id = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
     let first = first_line(path).await?;
-    let cwd = serde_json::from_str::<serde_json::Value>(&first)
-        .ok()?
-        .get("cwd")?
-        .as_str()
-        .filter(|c| !c.is_empty())?
-        .to_string();
+    let record = serde_json::from_str::<serde_json::Value>(&first).ok()?;
+    // Claude Code 2.1.x writes Task-tool subagent transcripts to
+    // `<session>/subagents/agent-*.jsonl`, every record flagged (see `thread::ClaudeThread`).
+    // They carry a `cwd`, so the check below would adopt them — and they are not sessions:
+    // `claude --resume` never offers one, and the id derived from the filename stem
+    // ("agent-…") is not one it accepts, so a take-over of one could not succeed.
+    if record.get("isSidechain") == Some(&serde_json::json!(true)) {
+        return None;
+    }
+    let cwd = record.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
     Some(MirrorLocation {
         vendor: Vendor::Claude,
         session_id: session_id.clone(),
@@ -268,5 +272,25 @@ mod tests {
         let empty = dir.path().join("empty.jsonl");
         std::fs::write(&empty, "").unwrap();
         assert!(locate_claude(&empty).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_subagent_transcript_is_not_a_session() {
+        // `<session>/subagents/agent-*.jsonl` carries a cwd, so only the sidechain flag
+        // separates it from a real transcript.
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-a1d1f8561a527f516.jsonl");
+        std::fs::write(&path, "{\"isSidechain\":true,\"cwd\":\"/repo\",\"type\":\"user\"}\n")
+            .unwrap();
+        assert!(locate_claude(&path).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_transcript_marked_not_a_sidechain_is_still_located() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("abc-123.jsonl");
+        std::fs::write(&path, "{\"isSidechain\":false,\"cwd\":\"/repo\",\"type\":\"user\"}\n")
+            .unwrap();
+        assert_eq!(locate_claude(&path).await.unwrap().session_id, "abc-123");
     }
 }

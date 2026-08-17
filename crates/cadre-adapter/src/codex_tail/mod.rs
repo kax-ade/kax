@@ -42,7 +42,25 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
     if record.get("type") != Some(&serde_json::json!("session_meta")) {
         return None;
     }
-    let cwd = record.get("payload")?.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
+    let payload = record.get("payload")?;
+    // CADRE's own sessions are never hidden. `codex app-server` takes `originator` from the
+    // `clientInfo.name` of the initialize request and the app-server adapter sends "cadre", so
+    // this already holds; it is stated so the property survives an adapter that moves to an
+    // exec-shaped transport, where the rule below would otherwise swallow it.
+    if payload.get("originator").and_then(|v| v.as_str()) != Some("cadre") {
+        // Not a human at a prompt: `codex resume` hides these unless asked with
+        // --include-non-interactive. A **reject**-list rather than an accept-list, so a
+        // rollout whose `source` is unrecognised or absent stays visible — files written
+        // before the field existed keep working, and a future mode is not silently dropped.
+        // `cli` is the TUI and `vscode` is app-server; both are kept.
+        if payload.get("thread_source").and_then(|v| v.as_str()) == Some("subagent") {
+            return None;
+        }
+        if matches!(payload.get("source").and_then(|v| v.as_str()), Some("exec" | "mcp")) {
+            return None;
+        }
+    }
+    let cwd = payload.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
     Some(MirrorLocation {
         vendor: Vendor::Codex,
         session_id: session_id.clone(),
@@ -173,5 +191,41 @@ mod tests {
         std::fs::write(&wrong_name, "{\"type\":\"session_meta\",\"payload\":{\"cwd\":\"/r\"}}\n")
             .unwrap();
         assert!(locate_codex(&wrong_name).await.is_none());
+    }
+
+    /// A rollout whose `session_meta` payload carries `extra` alongside a cwd.
+    async fn located(extra: &str) -> Option<MirrorLocation> {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(
+            &path,
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"cwd\":\"/repo\",{extra}}}}}\n"),
+        )
+        .unwrap();
+        locate_codex(&path).await
+    }
+
+    #[tokio::test]
+    async fn non_interactive_rollouts_are_not_sessions() {
+        // `codex resume` hides all three unless asked with --include-non-interactive.
+        assert!(located("\"thread_source\":\"subagent\"").await.is_none());
+        assert!(located("\"originator\":\"codex_exec\",\"source\":\"exec\"").await.is_none());
+        assert!(located("\"originator\":\"codex_cli_rs\",\"source\":\"mcp\"").await.is_none());
+    }
+
+    #[tokio::test]
+    async fn interactive_and_unrecognised_rollouts_are_located() {
+        // `vscode` is what `codex app-server` writes; the bare originator is a rollout from
+        // before these fields existed. A reject-list keeps both.
+        assert!(located("\"originator\":\"codex-tui\",\"source\":\"cli\"").await.is_some());
+        assert!(located("\"source\":\"vscode\"").await.is_some());
+        assert!(located("\"originator\":\"codex-tui\"").await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_cadre_spawned_rollout_survives_the_non_interactive_rule() {
+        assert!(located("\"originator\":\"cadre\",\"source\":\"exec\"").await.is_some());
     }
 }
