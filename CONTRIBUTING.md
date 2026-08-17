@@ -140,22 +140,20 @@ table below say where it lives.
 
 ### Where it is declared
 
-Two files, because two toolchains read them and neither can read the other.
+Three files, because three toolchains read them and none can read another's.
 
 | File | Read by |
 | --- | --- |
 | `packages/client/src-tauri/tauri.conf.json` → `version` | the Tauri bundler (installer + `.exe` metadata) and `getVersion()` in the webview |
 | `packages/client/src-tauri/Cargo.toml` → `[package] version` | `cargo`; also Tauri's fallback if the config ever loses its `version` |
+| `crates/Cargo.toml` → `[workspace.package] version` | every Rust crate via `version.workspace = true`, and so `CADRE_VERSION` → `cadre --version` and `daemon.info` |
 
-**The `cadre` binary is not yet one of them, and says so.** `CADRE_VERSION` in
-`crates/cadred/src/lib.rs` is `env!("CARGO_PKG_VERSION")`, which is `0.0.0` for
-every crate in that workspace, so `cadre --version` and `daemon.info` report
-`0.0.0` rather than the product version. That is deliberate for the port — a
-daemon that claimed `0.1.x` because a string had been copied would be worse
-than one that admits it is a pre-release — and it is the open item the retired
-`packages/cli/src/version.ts` used to cover. Wiring the crate workspace's
-version to the two files above, and restoring a drift test over all three, is
-the fix; until then the third row of this table is a gap rather than a check.
+The third row was a gap until #179. `packages/cli/src/version.ts` used to be the
+declaration the shipped CLI reported; deleting that package left the Rust
+workspace's unset `0.0.0` as what `cadre --version` printed, which made every
+bug report quote the same non-build. It now carries the product version like the
+other two, and the drift test in `packages/client/src-tauri/src/paths.rs` — the
+only code that can read both workspaces — fails if any of the three disagree.
 
 The web build and the scenario harness get it from `vite.config.ts`, which
 *reads* `tauri.conf.json` rather than restating it — so there is nothing extra
@@ -168,11 +166,9 @@ while adding nine more files that can silently fall out of step. If you find
 yourself wanting one of them to carry the version, that means something started
 reading it: wire it to `CADRE_VERSION` instead.
 
-**`crates/` follows the same rule**, and needs no fourth entry in the table above: the Cargo
-workspace pins `version = "0.0.0"` once in `[workspace.package]` and every crate inherits it
-with `version.workspace = true`. Nothing packages those binaries yet, so no user-visible
-version comes from them. When the Rust daemon does ship, it takes `CADRE_VERSION`'s value —
-add it to the table then, not before.
+**`crates/` needs no per-crate bump**: the workspace pins the version once in
+`[workspace.package]` and every crate inherits it with `version.workspace = true`, which is why
+the table's third row names the workspace manifest and not a crate.
 
 `PROTOCOL_VERSION` in `packages/protocol/src/version.ts` is **not** the product
 version and is not bumped alongside it. It is a wire-compatibility number with
@@ -180,12 +176,14 @@ its own rules (DESIGN.md §8); changing it refuses connections between peers.
 
 ### Bumping it
 
-1. Edit the two files above to the same value.
+1. Edit the three files above to the same value.
 2. Run the gates that read them:
    ```sh
    pnpm --filter @cadre/client test      # the vite define, and Settings -> About
    cd packages/client/src-tauri && cargo test   # the drift + MSI-shape guard
    ```
+   The drift guard reads `crates/Cargo.toml` through `include_str!`, so it is that one
+   `cargo test` that catches all three — there is no separate gate to run under `crates/`.
 3. Commit as `chore(desktop): release <version>`.
 
 Nothing here runs `tauri build`, so the Windows-installer constraint below is
@@ -208,7 +206,8 @@ the fields at `255.255.65535`, which the same test enforces.
 
 ### Reading it back
 
-- `cadre --version` → `cadre <version> (protocol <version>, node <version>)`
+- `cadre --version` → `cadre <version> (protocol <version>, <os> native)` — the third
+  field names the platform the binary was built for; there is no Node under it
 - Desktop app → **Settings → About**
 - A running daemon → `cadre daemon status`, or the **Local daemon** block in
   Settings → Connection

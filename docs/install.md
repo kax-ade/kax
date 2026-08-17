@@ -111,13 +111,14 @@ $ cargo build --manifest-path crates/Cargo.toml -p cadre-cli
 $ CADRE_REPO=$(pwd)
 $ cadre() { "$CADRE_REPO/crates/target/debug/cadre" "$@"; }
 $ cadre --version
-cadre 0.0.0 (protocol 0.1.0, node v26.2.0)
+cadre 0.1.0 (protocol 0.1.0, linux native)
 ```
 
 `crates/target/debug/cadre` is also the first place the desktop app looks in a checkout, so
-building it once serves both. The `0.0.0` is not a typo — see
-[CONTRIBUTING](../CONTRIBUTING.md#where-it-is-declared) for why the binary does not yet
-carry the product version.
+building it once serves both. The third field names the platform the binary was built for
+rather than a `node` version, because there is no Node under it; the first is the product
+version, which is held equal to the desktop app's and the installer's — see
+[CONTRIBUTING](../CONTRIBUTING.md#where-it-is-declared).
 
 That `--version` line is what to quote in a bug report — it is the whole point of the
 command.

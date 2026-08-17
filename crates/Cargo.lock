@@ -306,7 +306,7 @@ checksum = "fc652a48c352aef3ea3aed32080501cf3ef6ed5da78602a020c991775b0aff04"
 
 [[package]]
 name = "cadre-adapter"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "cadre-claude-sdk",
@@ -324,7 +324,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-archive"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -340,7 +340,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-claude-sdk"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -351,7 +351,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-cli"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -377,7 +377,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-crypto"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "argon2",
  "base64",
@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-daemon"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -416,7 +416,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-daemon-support"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "cadre-protocol",
@@ -436,7 +436,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-forwarder"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-fs"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "bytes",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-protocol"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "jsonschema",
  "serde",
@@ -482,7 +482,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-relay-client"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -503,7 +503,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-shell"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "cadre-adapter",
@@ -520,7 +520,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-transport"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "base64",
  "bytes",
@@ -542,7 +542,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-vcs"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "cadre-protocol",
@@ -555,7 +555,7 @@ dependencies = [
 
 [[package]]
 name = "cadre-webrtc"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",
@@ -572,7 +572,7 @@ dependencies = [
 
 [[package]]
 name = "cadred"
-version = "0.0.0"
+version = "0.1.0"
 dependencies = [
  "async-trait",
  "base64",

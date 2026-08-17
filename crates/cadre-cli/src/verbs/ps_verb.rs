@@ -26,7 +26,7 @@ use cadre_forwarder::rest::RelayRest;
 use cadre_transport::SessionTransport;
 use cadre_protocol::generated::{ClientHello, DaemonEvent};
 
-use super::ps::{format_ps_roster, PsSessions};
+use super::ps::{format_ps_json, format_ps_roster, PsSessions};
 use super::relay_rest::fetch_machines;
 use crate::errors::{DaemonControlErrorKind, Failure};
 
@@ -142,6 +142,11 @@ async fn ps(relay_url_override: Option<&str>, json: bool) -> Result<(), Failure>
         // starts while it runs belongs to the next one.
         if let DaemonEvent::SessionListResult(result) = event {
             let mut held = collector.lock().expect("ps sessions");
+            // Before the summaries, and unconditionally: a machine that answers with an empty list
+            // leaves nothing behind otherwise, and `--json` reports "answered with none" and
+            // "never answered" as different facts (`answered`). The text cannot tell them apart
+            // and does not try.
+            held.mark_answered(machine_id);
             for summary in &result.sessions {
                 held.add(machine_id, summary.clone());
             }
@@ -161,18 +166,14 @@ async fn ps(relay_url_override: Option<&str>, json: bool) -> Result<(), Failure>
     }
     tokio::time::sleep(Duration::from_millis(PS_GRACE_MS)).await;
 
-    let lines = {
-        let held = sessions.lock().expect("ps sessions");
-        format_ps_roster(&machines, &held)
-    };
+    // Two renderings of the same collected state, and only the one that was asked for is built.
+    // `--json` used to print `format_ps_roster`'s lines inside a JSON array, which handed a script
+    // the human format and a nesting it had to recover from leading spaces (#189).
+    let held = sessions.lock().expect("ps sessions");
     if json {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&lines)
-                .unwrap_or_else(|err| format!("{{\"error\":\"{err}\"}}"))
-        );
+        println!("{}", format_ps_json(&machines, &held));
     } else {
-        for line in lines {
+        for line in format_ps_roster(&machines, &held) {
             println!("{line}");
         }
     }
