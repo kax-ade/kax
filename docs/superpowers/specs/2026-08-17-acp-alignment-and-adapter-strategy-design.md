@@ -27,9 +27,8 @@ machine is `0.147`.
 
 Two measurements taken while scoping:
 
-- **A live defect.** `packages/adapter/src/codex-app-server/adapter.ts:122` and
-  `crates/cadre-adapter/src/codex_app_server/adapter.rs:256` answer every
-  `item/*/requestApproval` with `{decision: …}`. Correct for
+- **A live defect.** `crates/cadre-adapter/src/codex_app_server/adapter.rs:256`
+  answers every `item/*/requestApproval` with `{decision: …}`. Correct for
   `item/commandExecution/*` and `item/fileChange/*`; **wrong** for
   `item/permissions/requestApproval`, whose 0.147 response schema
   (`PermissionsRequestApprovalResponse`) requires `permissions` and defines no
@@ -301,7 +300,7 @@ and both A and B depend on it.
 
 | Spec | Contents | Depends on |
 |---|---|---|
-| **A — drift hardening** | Version probes for both CLIs; Codex schema conformance gate; fix `item/permissions/requestApproval` in TS and Rust; support the Codex `cancel` decision **as a provider-local response value**; correct stale docs (§9) | P0 |
+| **A — drift hardening** | Version probes for both CLIs; Codex schema conformance gate; fix `item/permissions/requestApproval` in `crates/cadre-adapter` (**Rust only** — see §9); support the Codex `cancel` decision **as a provider-local response value**; correct stale docs (§9) | P0 |
 | **B — ACP-aligned contract** | §3a adoption; §3b CADRE-native additions incl. the lifecycle state machine; §3c conventions; the D7 projection with its exhaustive and negative tests; separate adapter *operations* from *events*; Apache provenance procedure (§4) if any porting is done | P0 |
 | **C — ACP client adapter** | New crate on `agent-client-protocol` (v1); spawn each agent by its own command, reusing CADRE's existing executable resolution (which already knows a `.cmd` shim on `PATH` cannot be spawned directly); the `gemini` `Vendor` entry (D11); an ACP-vendor take-over refusal (D12); gate PTY out (D9); interoperability matrix and `initialize` failure policy (D5) | B's adapter contract |
 | **D — mirror toggle** | Settings toggle; keep default on (D10) | — |
@@ -380,9 +379,26 @@ agent is spawned by its own command name; an npm-distributed agent installs a
 
 ## 9. Corrections to existing documentation
 
-- `CLAUDE.md` lists `packages/cli` as "what users actually run today".
-  `packages/cli` **no longer exists**; `dev:daemon` runs `cargo run -p cadre-cli`
-  and Tauri bundles `binaries/cadre` (`tauri.conf.json:22`).
+**Withdrawn.** An earlier revision of this section claimed `CLAUDE.md` still
+described `packages/cli` as "what users actually run today". That was read from an
+uncommitted working copy; `origin/main`'s `CLAUDE.md` had already been corrected.
+Recorded rather than deleted because the stale text is still present in some
+working trees, and a future reader who finds it should know `main` is right.
+
+**Where the Codex driver actually lives (as of `origin/main` f9602fd).** The
+TypeScript Codex app-server driver has been **retired**, which narrows Spec A:
+
+- `packages/adapter/src/` is now only the browser-side normalizers — `claude/`,
+  `codex-tail/`, `mirror/`, `normalize.ts`, `types.ts`.
+- `packages/daemon/src/adapter/codex-app-server/` retains only `executable.ts`
+  and its test; there is no `adapter.ts`, `client.ts` or `protocol.ts`.
+- A repo-wide grep for the `item/` discriminator returns a **single** hit:
+  `crates/cadre-adapter/src/codex_app_server/adapter.rs:256`.
+
+So the §1 defect has one live implementation, not two, and Spec A's fix is
+Rust-only. Specs and notes written before this was checked carry the old
+`packages/adapter/src/codex-app-server/…` paths; treat those as dead.
+
 - `2026-08-08-…-design.md:105` states `codex-acp` "is already a Rust binary".
   **No longer true** — it is Node (`bin: dist/index.js`) and no `codex-acp` crate
   exists.
