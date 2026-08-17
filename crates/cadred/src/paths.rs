@@ -111,6 +111,85 @@ pub fn read_mirror_config(state_dir: &Path) -> MirrorConfig {
     }
 }
 
+/// Set (or clear) `mirror.enabled` in `config.json`, leaving every other key alone.
+///
+/// This is the write half of [`read_mirror_config`], and the only supported way to change the mirror
+/// switch other than editing the file by hand — which is what the desktop toggle and
+/// `cadre daemon mirror` both call. Three rules it holds, each of them a defect avoided:
+///
+/// - **It patches, it does not re-serialise.** Writing a `MirrorConfig` over the file would reset
+///   every tuning key the caller did not name and drop unrelated top-level sections. So the document
+///   is parsed as `serde_json::Value` and one key is replaced.
+/// - **`None` removes the key** rather than writing `null`. Absence is the spelling that means "the
+///   default", and the default is mirroring *on*.
+/// - **An unparseable file is refused, never overwritten.** `read_mirror_config` ignores a broken
+///   file so the daemon still boots; a write must not silently delete what the user was writing.
+///
+/// The file is not secret (no key material has ever lived in it), so it is written with the ordinary
+/// mode rather than through `write_private_json`'s `0o600`.
+///
+/// # Errors
+///
+/// `InvalidData` when the existing file is not a JSON object, or its `mirror` key is not one; the
+/// underlying `io::Error` when the directory or the file cannot be written.
+pub fn set_mirror_enabled(state_dir: &Path, enabled: Option<bool>) -> std::io::Result<PathBuf> {
+    let path = config_path(state_dir);
+    let invalid = |what: &str| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("{} {what}; fix it by hand and try again", path.display()),
+        )
+    };
+    let mut document = match std::fs::read_to_string(&path) {
+        Ok(raw) if raw.trim().is_empty() => serde_json::Value::Object(serde_json::Map::new()),
+        Ok(raw) => serde_json::from_str::<serde_json::Value>(&raw)
+            .map_err(|err| invalid(&format!("is not valid JSON ({err})")))?,
+        // A missing file is the ordinary first write, not a failure. Anything else (a directory in
+        // the way, a permission problem) is reported rather than papered over with an empty document
+        // that the write below would then put on disk.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            serde_json::Value::Object(serde_json::Map::new())
+        }
+        Err(err) => return Err(err),
+    };
+    let root = document.as_object_mut().ok_or_else(|| invalid("is not a JSON object"))?;
+    let mirror = root
+        .entry("mirror")
+        .or_insert_with(|| serde_json::Value::Object(serde_json::Map::new()));
+    let section = mirror
+        .as_object_mut()
+        .ok_or_else(|| invalid("has a `mirror` key that is not an object"))?;
+    match enabled {
+        Some(value) => {
+            section.insert("enabled".to_string(), serde_json::Value::Bool(value));
+        }
+        None => {
+            section.remove("enabled");
+        }
+    }
+    std::fs::create_dir_all(state_dir)?;
+    let json = serde_json::to_string_pretty(&document)
+        .map_err(|err| std::io::Error::new(std::io::ErrorKind::InvalidData, err))?;
+    // Written to a sibling and **renamed over** the target rather than truncated in place. A write
+    // interrupted by a crash or a full disk would otherwise leave a half-written `config.json`,
+    // which the next daemon boot reads as "invalid — use the defaults", silently discarding every
+    // setting in it. `rename` within one directory replaces atomically on both platforms this ships
+    // on. A trailing newline, because this is a file people open in an editor.
+    //
+    // What this does **not** do is lock: two writers racing still means last-write-wins on the
+    // document each of them read. That is a human toggling the same switch in two places at the
+    // same second, and the cost is one lost keystroke rather than a corrupt file — a lock file
+    // guarding a preferences file is machinery with its own failure modes (a stale lock is a
+    // setting nobody can change).
+    let scratch = path.with_extension("json.tmp");
+    std::fs::write(&scratch, format!("{json}\n"))?;
+    if let Err(err) = std::fs::rename(&scratch, &path) {
+        let _ = std::fs::remove_file(&scratch);
+        return Err(err);
+    }
+    Ok(path)
+}
+
 impl MirrorConfig {
     /// Apply this file's overrides to `cadre-daemon-support`'s tuning defaults.
     ///
@@ -337,6 +416,89 @@ mod tests {
         assert_eq!(tuning.idle, defaults.idle);
         assert_eq!(tuning.poll, defaults.poll);
         assert_eq!(tuning.backfill_bytes, defaults.backfill_bytes);
+    }
+
+    #[test]
+    fn writing_the_mirror_switch_creates_the_file_and_reads_back() {
+        let dir = temp_dir("write-mirror-new");
+        let path = set_mirror_enabled(&dir, Some(false)).expect("write");
+        assert_eq!(path, config_path(&dir));
+        assert_eq!(read_mirror_config(&dir).enabled, Some(false));
+        set_mirror_enabled(&dir, Some(true)).expect("write again");
+        assert_eq!(read_mirror_config(&dir).enabled, Some(true));
+    }
+
+    #[test]
+    fn writing_the_mirror_switch_keeps_every_other_key_in_the_file() {
+        // The defect this exists to prevent: a UI toggle that serialises `MirrorConfig` over the
+        // file would reset `freshnessHours`, `maxLiveMirrors` and anything a later version adds to
+        // `null`, and would drop unrelated top-level sections outright. So the write is a *patch* of
+        // the parsed document, not a re-serialisation of the section this crate happens to know.
+        let dir = temp_dir("write-mirror-preserve");
+        std::fs::write(
+            config_path(&dir),
+            r#"{"mirror":{"freshnessHours":2,"rescanMs":5000},"somethingElse":{"keep":true}}"#,
+        )
+        .expect("write");
+        set_mirror_enabled(&dir, Some(false)).expect("patch");
+
+        let config = read_mirror_config(&dir);
+        assert_eq!(config.enabled, Some(false));
+        assert_eq!(config.freshness_hours, Some(2.0));
+        assert_eq!(config.rescan_ms, Some(5000));
+        let raw = std::fs::read_to_string(config_path(&dir)).expect("read");
+        let value: serde_json::Value = serde_json::from_str(&raw).expect("valid json");
+        assert_eq!(value["somethingElse"]["keep"], serde_json::Value::Bool(true));
+    }
+
+    #[test]
+    fn the_write_lands_whole_and_leaves_no_scratch_file_behind() {
+        // The write goes to a sibling temp file and is *renamed* over the target, so a crash or a
+        // full disk leaves the old config intact rather than a half-written one — `config.json` is
+        // read at every daemon boot, and a truncated one would read as "no configuration at all".
+        // What a test can check afterwards is that the rename happened and took the scratch file
+        // with it; the crash itself is not something this suite can stage, so atomicity rests on
+        // `rename` rather than on a test here.
+        let dir = temp_dir("write-mirror-atomic");
+        set_mirror_enabled(&dir, Some(false)).expect("write");
+        assert_eq!(read_mirror_config(&dir).enabled, Some(false), "the scratch file was never renamed");
+        let names: Vec<String> = std::fs::read_dir(&dir)
+            .expect("read dir")
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(names, vec!["config.json".to_string()], "a scratch file survived");
+    }
+
+    #[test]
+    fn clearing_the_mirror_switch_removes_the_key_rather_than_writing_null() {
+        // Back to the default, which is *on*. `null` would parse as `Some(None)` in some readers and
+        // as an error in others; absence is the one spelling every reader already agrees on.
+        let dir = temp_dir("write-mirror-clear");
+        set_mirror_enabled(&dir, Some(false)).expect("write");
+        set_mirror_enabled(&dir, None).expect("clear");
+        assert_eq!(read_mirror_config(&dir).enabled, None);
+        let raw = std::fs::read_to_string(config_path(&dir)).expect("read");
+        assert!(!raw.contains("enabled"), "the key survived as a literal: {raw}");
+    }
+
+    #[test]
+    fn an_invalid_config_file_is_refused_by_the_writer_rather_than_overwritten() {
+        // `read_mirror_config` ignores a broken file because a daemon must still boot. A *write* has
+        // the opposite duty: overwriting would silently destroy whatever the user was trying to
+        // express, so the toggle reports that the file needs fixing by hand.
+        let dir = temp_dir("write-mirror-invalid");
+        std::fs::write(config_path(&dir), "{ not json").expect("write");
+        let err = set_mirror_enabled(&dir, Some(false)).expect_err("must refuse");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        assert_eq!(std::fs::read_to_string(config_path(&dir)).expect("read"), "{ not json");
+    }
+
+    #[test]
+    fn a_non_object_mirror_section_is_refused_rather_than_replaced() {
+        let dir = temp_dir("write-mirror-scalar");
+        std::fs::write(config_path(&dir), r#"{"mirror":"on"}"#).expect("write");
+        assert!(set_mirror_enabled(&dir, Some(false)).is_err());
     }
 
     #[test]
