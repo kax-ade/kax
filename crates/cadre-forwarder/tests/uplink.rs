@@ -1050,6 +1050,97 @@ async fn an_inbound_session_frame_without_a_session_id_is_reported() {
         .await;
 }
 
+/// A command from a sender this daemon refused at `client.hello` is **named**, and issue #187 is
+/// why.
+///
+/// The sixth drop on this path, and the only one that *latches*: `refused` is set by an
+/// incompatible hello and cleared by nothing but a compatible one, so every command that sender
+/// sends disappears for the life of the daemon -- across reconnects, across fresh attaches, with
+/// the session still reporting `running`. The mismatch event went out once, at hello, and #186
+/// left this return bare, so the log had nothing to say about the twenty-fifth dropped
+/// `session.input`.
+#[tokio::test]
+async fn a_command_from_a_refused_sender_is_reported() {
+    let h = harness("m-drop-refused", vec![summary("s-1")], |options| {
+        options.protocol_version = Some("0.1.0".to_owned());
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-drop-refused",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"A","protocolVersion":"0.2.0"}),
+        Some("u-a"),
+    );
+    deliver(&h, "m-drop-refused", &key, session_list(), Some("u-a"));
+
+    let line =
+        wait_for_log(&h, "the refused-sender drop", |line| line.contains("refused-sender")).await;
+    assert!(line.contains("u-a"), "the line must name the sender: {line}");
+    assert!(h.host.commands().is_empty(), "the command must still be refused");
+}
+
+/// Two refused senders are two lines, and a sender let back in and refused again is named twice.
+///
+/// The mark for this drop is keyed on the *sender*, not on the scope, because the line names one:
+/// a scope-wide mark would let the first refused user's report stand for a second who is silently
+/// losing every command. And it is cleared by the compatible hello that lifts the refusal, so a
+/// report is suppressed only while the condition that caused it still holds — the invariant the
+/// no-key mark already keeps. (Both raised by an independent review.)
+#[tokio::test]
+async fn each_refused_sender_is_named_and_a_re_refusal_is_named_again() {
+    let h = harness("m-drop-refused-2", vec![summary("s-1")], |options| {
+        options.protocol_version = Some("0.1.0".to_owned());
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+    let refuse = |user: &str| {
+        serde_json::json!({"type":"client.hello","userId":user,"name":user,"protocolVersion":"0.2.0"})
+    };
+    let drops_for = |user: &str| {
+        h.logs
+            .lock()
+            .expect("log mutex")
+            .iter()
+            .filter(|line| line.contains("refused-sender") && line.contains(user))
+            .count()
+    };
+
+    deliver(&h, "m-drop-refused-2", &key, refuse("u-a"), Some("u-a"));
+    deliver(&h, "m-drop-refused-2", &key, session_list(), Some("u-a"));
+    wait_for_log(&h, "u-a's drop", |line| line.contains("refused-sender") && line.contains("u-a"))
+        .await;
+
+    deliver(&h, "m-drop-refused-2", &key, refuse("u-b"), Some("u-b"));
+    deliver(&h, "m-drop-refused-2", &key, session_list(), Some("u-b"));
+    wait_for_log(&h, "u-b's drop", |line| line.contains("refused-sender") && line.contains("u-b"))
+        .await;
+    assert_eq!(drops_for("u-a"), 1, "u-b's drop must be its own line, not u-a's repeated");
+
+    // Let u-a back in, then refuse them again: the second refusal is news, not a repeat.
+    deliver(
+        &h,
+        "m-drop-refused-2",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"A","protocolVersion":"0.1.0"}),
+        Some("u-a"),
+    );
+    deliver(&h, "m-drop-refused-2", &key, refuse("u-a"), Some("u-a"));
+    deliver(&h, "m-drop-refused-2", &key, session_list(), Some("u-a"));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    while drops_for("u-a") < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "a re-refused sender must be reported again rather than suppressed by the first mark"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// A frame addressed to **another machine** is reported too.
 ///
 /// The one drop on this path that a first draft of the fix left silent, on the grounds that it

@@ -1560,7 +1560,7 @@ impl RelayForwarder {
         reason: InboundDrop,
         detail: &str,
     ) {
-        if !self.first_inbound_drop(frame, reason) {
+        if !self.first_inbound_drop(frame, sender, reason) {
             return;
         }
         self.log(&format!(
@@ -1594,8 +1594,13 @@ impl RelayForwarder {
     /// genuine drop forever, which is the failure this whole function exists to end, and the cost of
     /// emptying is that a line already reported may be reported once more. (Raised by an independent
     /// review.)
-    fn first_inbound_drop(&self, frame: &RelayFrame, reason: InboundDrop) -> bool {
-        let key = Self::drop_key(frame, reason);
+    fn first_inbound_drop(
+        &self,
+        frame: &RelayFrame,
+        sender: Option<&str>,
+        reason: InboundDrop,
+    ) -> bool {
+        let key = Self::drop_key(frame, sender, reason);
         let first = {
             let mut reported = self.inner.reported_drops.lock().expect("reported drop mutex poisoned");
             if reported.len() >= MAX_REPORTED_DROPS && !reported.contains(&key) {
@@ -1615,12 +1620,20 @@ impl RelayForwarder {
 
     /// The mark one (scope, reason) pair is remembered under. `machine` cannot collide with a
     /// session id, which is a cuid.
-    fn drop_key(frame: &RelayFrame, reason: InboundDrop) -> String {
+    fn drop_key(frame: &RelayFrame, sender: Option<&str>, reason: InboundDrop) -> String {
         // One mark for the whole reason, not one per session: a frame for another machine says
         // nothing about a session of this one, and keying it per session would let a stream of
         // invented ids turn one fact into a stream of lines.
         if reason == InboundDrop::WrongMachine {
             return "wrong-machine".to_owned();
+        }
+        // The one reason that is a fact about a *sender* rather than about a scope. Keyed per
+        // sender because the line names one: with a scope-wide mark, the first refused user's
+        // report would stand for a second refused user who is silently losing every command, and
+        // the log would name the wrong person. Bounded by the same cap as the rest. (Raised by an
+        // independent review.)
+        if reason == InboundDrop::RefusedSender {
+            return format!("refused-sender:{}", sender.unwrap_or_default());
         }
         match frame.scope {
             FrameScope::Machine => format!("machine/{}", reason.as_str()),
@@ -1736,6 +1749,19 @@ impl RelayForwarder {
         }
         if let Some(sender) = sender {
             if self.inner.refused.lock().expect("refused mutex poisoned").contains(sender) {
+                // **The sixth drop, and the one #186 did not reach.** It is the only one that
+                // *latches*: the mark is set by an incompatible `client.hello` and cleared by
+                // nothing but a compatible one, so a refused sender's every command disappears for
+                // as long as the process lives, across reconnects and re-attaches alike. The
+                // mismatch event went out once, at hello, to a client that may have been a
+                // different `cadre attach` half an hour ago -- which leaves a session that accepts
+                // nothing from one person and everything from another, with an empty log.
+                self.report_inbound_drop(
+                    frame,
+                    Some(sender),
+                    InboundDrop::RefusedSender,
+                    "this daemon refused that sender's `client.hello` as protocol-incompatible, so                      its commands are not served. It must reconnect with a compatible client",
+                );
                 return;
             }
         }
@@ -1780,6 +1806,16 @@ impl RelayForwarder {
         match sender {
             Some(sender) => {
                 self.inner.refused.lock().expect("refused mutex poisoned").remove(sender);
+                // ...and forget that their drops were reported, so a sender who is refused, comes
+                // back compatible, and is refused again is named the second time too. The same
+                // invariant `ensure_session_key` keeps for the no-key mark: a report is suppressed
+                // only while the condition that caused it still holds. (Raised by an independent
+                // review.)
+                self.inner
+                    .reported_drops
+                    .lock()
+                    .expect("reported drop mutex poisoned")
+                    .remove(&format!("refused-sender:{sender}"));
                 // The **relay-verified** id wins over the one inside the hello. A client that
                 // claims someone else's userId here is answered as itself.
                 self.inner.identities.lock().expect("identities mutex poisoned").insert(
@@ -2005,6 +2041,8 @@ enum InboundDrop {
     Unopenable,
     /// It opened, and the plaintext is not a `ClientCommand`.
     NotCommand,
+    /// It opened into a command, from a sender this daemon refused at `client.hello`.
+    RefusedSender,
 }
 
 impl InboundDrop {
@@ -2015,6 +2053,7 @@ impl InboundDrop {
             Self::NoKey => "no-session-key",
             Self::Unopenable => "unopenable",
             Self::NotCommand => "not-a-command",
+            Self::RefusedSender => "refused-sender",
         }
     }
 }

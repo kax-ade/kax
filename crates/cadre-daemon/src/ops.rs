@@ -853,7 +853,29 @@ impl SessionManager {
             match next {
                 Next::Done => {}
                 Next::Deliver(agent) => {
-                    let _ = agent.send(&command.text).await;
+                    // **Issue #187 is the `let _` this replaces.** One `Result` stands between a
+                    // keystroke and the agent, and discarding it made every refusal an adapter can
+                    // raise into a message that simply evaporates: the session stays `running`, the
+                    // process stays alive, replay keeps working, a sibling session is unaffected,
+                    // and the person who typed it is told nothing. The PTY adapter's own type-ahead
+                    // cap calls itself "refused loudly, which is the whole subject of the defect
+                    // this split fixed" -- and it was not loud anywhere, because it was thrown away
+                    // here.
+                    //
+                    // Answered to the sender rather than broadcast, and carrying the
+                    // `clientMsgId`, exactly as the observer and turn refusals above are: a
+                    // refusal that cannot be tied to a message is one the client cannot hand the
+                    // typed draft back for.
+                    if let Err(err) = agent.send(&command.text).await {
+                        self.inner.with_state(|state| {
+                            state.reply_error(
+                                ctx,
+                                &session_id,
+                                &format!("the agent did not accept your message: {err}"),
+                                Some(&msg_id),
+                            );
+                        });
+                    }
                 }
                 Next::Awaken => {
                     self.awaken(&session_id, ctx, None).await;
