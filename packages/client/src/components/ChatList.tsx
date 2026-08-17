@@ -60,6 +60,9 @@ export function ChatList({
 }) {
   const { entries, hosts } = useChatListModel();
   const transcripts = useSessionState((s) => s.transcripts);
+  // Not derivable from `transcripts`: whether an event is a witness to activity depends on the state
+  // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
+  const liveEventAt = useSessionState((s) => s.liveEventAt);
   const activeSessionId = useSessionState((s) => s.activeSessionId);
   /**
    * Whether the emptiness below is a fact or an absence of facts.
@@ -119,7 +122,7 @@ export function ChatList({
                   key={session.sessionId}
                   session={session}
                   title={sessionTitle(session, transcripts)}
-                  when={relativeTime(lastActivityAt(session, transcripts), now)}
+                  when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
                   active={session.sessionId === activeSessionId}
                   onOpenSession={onOpenSession}
                 />

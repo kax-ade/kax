@@ -432,6 +432,7 @@ function scenarioScope(state: SessionState | undefined): ReturnType<typeof explo
       sessions: [...(state?.sessions.values() ?? [])],
       projects: [...(state?.projects.values() ?? [])],
       transcripts: state?.transcripts ?? new Map(),
+      liveEventAt: state?.liveEventAt ?? new Map(),
       activeKey: state?.activeProjectKey,
       org: state?.org,
       workspaceId: state?.active.workspaceId,
@@ -2031,6 +2032,27 @@ function seedSidebar(store: StoreApi<SessionState>): void {
     { kind: "assistant_text", data: { text: "Running it against the packaged binary now." }, ts: minutesAgo(0) },
     { kind: "status", data: { phase: "idle" }, ts: minutesAgo(0) },
   ]);
+  /**
+   * The same mirror one step further on: attached to, and then **taken over**, so a binding of ours
+   * is executing it now (#206).
+   *
+   * Seeded in that order on purpose - occupied, replay, then the lifecycle that makes it `alive` -
+   * because the order is the whole point. The replay is still in the store, still carrying the
+   * tailer's "now" stamps, and take-over-in-place emits nothing of its own to correct it. The row
+   * must read 34m ago and stay between the 18m and the 190m one; reading "just now" at the top of the
+   * list is the bug.
+   */
+  const takenOver = inCadre("chat-taken-over", {
+    vendor: "codex", tracked: false, state: "occupied",
+    startedAt: minutesAgo(88), modifiedAt: minutesAgo(34), lastSeq: 2, worktreeId: "wt-sidebar",
+  });
+  seedSession(store, takenOver);
+  seedTranscript(store, "chat-taken-over", [
+    { kind: "status", data: { phase: "spawned" }, ts: minutesAgo(0) },
+    { kind: "user_message", data: { userId: "mirror", name: "Them", text: "Trim the archive manifest" }, ts: minutesAgo(0) },
+    { kind: "assistant_text", data: { text: "Dropping the per-chunk copy of the epoch table." }, ts: minutesAgo(0) },
+  ]);
+  seedSession(store, { ...takenOver, state: "alive" });
   seedSession(store, inCadre("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
   // Same checkout path, other machine: the project spans hosts, which is what the host headings
   // in the chat list are for.

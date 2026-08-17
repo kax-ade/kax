@@ -182,6 +182,8 @@ export interface SessionState {
   worktreeFiles: Map<string, FileStatusEntry[]>;
   machines: Map<string, MachineRow>;
   transcripts: Map<string, SessionEventMsg[]>;
+  /** See {@link RelayContext.liveEventAt} - which of the held events are witnesses to activity. */
+  liveEventAt: Map<string, string>;
   presence: Map<string, PresenceViewer[]>;
   /**
    * `takenFrom` is present only on a forced hand-over, and only until the next `turn` event
@@ -507,6 +509,44 @@ function sameTransportInfo(a: TransportInfo | undefined, b: TransportInfo | unde
   return a.mode === b.mode && a.relayOnly === b.relayOnly;
 }
 
+/**
+ * An ISO timestamp as milliseconds, with anything unparseable and anything absent reading as the
+ * epoch - so a malformed `ts` can never displace a watermark that parses.
+ */
+function epoch(iso: string | undefined): number {
+  if (iso === undefined) return 0;
+  const parsed = Date.parse(iso);
+  return Number.isNaN(parsed) ? 0 : parsed;
+}
+
+/**
+ * Which sessions in an incoming roster snapshot have to give up their `liveEventAt` watermark.
+ *
+ * A watermark is a claim that an event arrived while a binding of ours was executing the
+ * conversation. The roster is what that claim was made against, so a snapshot saying the session is
+ * **not** alive is also a statement that the claim was made against a state that turned out to be
+ * wrong - a roster the remote machine had already moved on from, which relay lag can deliver in
+ * either order. Without this the mis-recorded value was permanent: nothing else clears the map, and
+ * transcripts survive a reconnect.
+ *
+ * Retracting is free, never merely a downgrade, because *this very message carries the replacement*.
+ * A snapshot's `modifiedAt` already includes every event the daemon emitted while the session was
+ * alive (`on_emitted` advances the two together), so dropping the watermark falls back to a value
+ * that is at least as fresh as anything an honest witness could have contributed.
+ *
+ * Returns the ids to delete rather than deleting through the draft, so a roster refresh that
+ * retracts nothing does not touch - and therefore does not copy and republish - the map.
+ */
+function retractable(
+  context: RelayContext | undefined,
+  incoming: readonly SessionSummary[],
+): string[] {
+  if (!context || context.liveEventAt.size === 0) return [];
+  return incoming
+    .filter((summary) => summary.state !== "alive" && context.liveEventAt.has(summary.sessionId))
+    .map((summary) => summary.sessionId);
+}
+
 function insertBySeq(list: SessionEventMsg[], event: SessionEventMsg): SessionEventMsg[] {
   // The ordinary case, and the only one on a live stream: an event newer than everything held.
   // The list is kept sorted, so a `seq` above the last one cannot duplicate an existing entry and
@@ -572,7 +612,7 @@ function forgetPtyStateForNonPty(
 
 /**
  * The context fields that are Maps, and therefore the ones `patchContext` would otherwise copy
- * nine at a time. Declared once so the draft's lazy copying and its materialization cannot drift.
+ * ten at a time. Declared once so the draft's lazy copying and its materialization cannot drift.
  */
 const CONTEXT_MAPS = [
   "sessions",
@@ -584,6 +624,7 @@ const CONTEXT_MAPS = [
   "presence",
   "turns",
   "transcripts",
+  "liveEventAt",
 ] as const satisfies readonly (keyof RelayContext)[];
 
 function reproject(
@@ -886,6 +927,7 @@ export function createSessionStore(): StoreApi<SessionState> {
         for (const sessionId of droppedSessionIds) {
           ctx.sessions.delete(sessionId);
           ctx.transcripts.delete(sessionId);
+          ctx.liveEventAt.delete(sessionId);
           ctx.presence.delete(sessionId);
           ctx.turns.delete(sessionId);
         }
@@ -949,16 +991,22 @@ export function createSessionStore(): StoreApi<SessionState> {
     applyEvent: (event, contextId) => {
       switch (event.type) {
         case "session.list.result": {
-          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+          const target = contextId ?? get().active.contextId;
+          const retract = retractable(get().contexts.get(target), event.sessions);
+          get().patchContext(target, (ctx) => {
             for (const s of event.sessions) ctx.sessions.set(s.sessionId, s);
+            for (const sessionId of retract) ctx.liveEventAt.delete(sessionId);
           });
           const dropped = forgetPtyStateForNonPty(get(), event.sessions);
           if (dropped) set(dropped);
           break;
         }
         case "session.lifecycle": {
-          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+          const target = contextId ?? get().active.contextId;
+          const retract = retractable(get().contexts.get(target), [event.summary]);
+          get().patchContext(target, (ctx) => {
             ctx.sessions.set(event.sessionId, event.summary);
+            for (const sessionId of retract) ctx.liveEventAt.delete(sessionId);
           });
           const dropped = forgetPtyStateForNonPty(get(), [event.summary]);
           if (dropped) set(dropped);
@@ -1025,9 +1073,43 @@ export function createSessionStore(): StoreApi<SessionState> {
           break;
         }
         case "session.event": {
-          get().patchContext(contextId ?? get().active.contextId, (ctx) => {
+          const target = contextId ?? get().active.contextId;
+          /**
+           * The event's provenance, decided *here* - at arrival - and never re-decided.
+           *
+           * Read off the un-proxied context on purpose: `patchContext`'s draft copies a Map the
+           * moment it is touched, so reading the roster through it would publish a new `sessions`
+           * identity for every streamed token.
+           */
+          const held = get().contexts.get(target);
+          const summary = held?.sessions.get(event.sessionId);
+          const watermark = held?.liveEventAt.get(event.sessionId);
+          /**
+           * Two conditions, and both are needed.
+           *
+           * `alive` excludes what a tailer reads: a mirror's lines are stamped at *read* time, so a
+           * tail that is running now produces events claiming "now" for a conversation nobody has
+           * touched in a week.
+           *
+           * `seq > lastSeq` excludes what the roster has already accounted for, which is what makes
+           * a **first attach** safe. `cadred` sets `last_seq` and advances `modified_at` in the same
+           * step (`crates/cadre-daemon/src/state.rs`, `on_emitted`) and only advances it while the
+           * session is alive. So for any summary the client holds, an event at or below its
+           * `lastSeq` is either (a) one the daemon emitted while alive, and therefore already folded
+           * into that summary's `modifiedAt`, or (b) one it refused to fold in, i.e. a reader stamp.
+           * Ignoring the whole class is lossless in case (a) and required in case (b) - which is why
+           * a fresh client attaching from seq 0 to an *already taken-over* mirror cannot be talked
+           * into dating the row from the replay it receives.
+           */
+          const witness = summary?.state === "alive" && event.seq > summary.lastSeq;
+          get().patchContext(target, (ctx) => {
             const current = ctx.transcripts.get(event.sessionId) ?? [];
-            ctx.transcripts.set(event.sessionId, insertBySeq(current, event));
+            const next = insertBySeq(current, event);
+            // Already held, so this is a re-delivered replay - a reconnect re-attaches from the last
+            // seq held, inclusive - and its provenance was settled the first time it arrived.
+            if (next === current) return;
+            ctx.transcripts.set(event.sessionId, next);
+            if (witness && epoch(event.ts) > epoch(watermark)) ctx.liveEventAt.set(event.sessionId, event.ts);
           });
           break;
         }
