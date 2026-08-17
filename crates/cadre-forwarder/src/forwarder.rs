@@ -79,6 +79,12 @@ use crate::rest::{RelayRest, RelayRestError};
 /// never collide, which is why the unstamped one has no third segment.
 pub const MACHINE_SCOPE_CONNECTION_PREFIX: &str = "relay";
 
+/// How many inbound-drop marks are remembered before the set is emptied and starts again.
+///
+/// A mark carries a session id taken from the frame, so the set's size is chosen by whoever is
+/// sending — see [`RelayForwarder::first_inbound_drop`] for why it empties rather than freezes.
+const MAX_REPORTED_DROPS: usize = 512;
+
 /// What starting an uplink can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum ForwarderError {
@@ -399,6 +405,11 @@ struct Inner {
     /// §7.11: one reassembler per sender, because a chunk group id is only unique within the peer
     /// that minted it.
     reassemblers: Mutex<HashMap<String, BinaryChunkReassembler>>,
+    /// Which (scope, reason) pairs on the **inbound** path have already been reported, so a client
+    /// that cannot be understood at all logs once per scope per reason rather than once per frame.
+    /// Cleared for a session by [`RelayForwarder::ensure_session_key`]. See
+    /// [`RelayForwarder::report_inbound_drop`].
+    reported_drops: Mutex<HashSet<String>>,
     owned_sessions: Mutex<HashSet<String>>,
     lease: Mutex<Option<WriterLease>>,
     fenced: AtomicBool,
@@ -469,6 +480,7 @@ impl RelayForwarder {
                 legacy_identity: Mutex::new(None),
                 refused: Mutex::new(HashSet::new()),
                 reassemblers: Mutex::new(HashMap::new()),
+                reported_drops: Mutex::new(HashSet::new()),
                 owned_sessions: Mutex::new(HashSet::new()),
                 lease: Mutex::new(None),
                 fenced: AtomicBool::new(false),
@@ -1523,27 +1535,200 @@ impl RelayForwarder {
 
     // ---------------------------------------------------------------- inbound
 
+    /// Say out loud that an inbound frame was discarded, at most once per scope per reason.
+    ///
+    /// **Issue #183 is why this exists.** Every one of the drops it reports was a bare `return`,
+    /// and a client whose commands land nowhere is indistinguishable from an agent that is thinking
+    /// — the user cannot tell whether their input evaporated. The same class of silence hid #177
+    /// and #180 until the equivalent client-side drops in [`crate::relay_transport`] were made
+    /// loud, which is where this line's shape and its rate limiting both come from.
+    ///
+    /// **Rate-limited, because this is the daemon's hot path.** A client sealing under a key this
+    /// daemon does not hold sends *every* frame into the same drop, so a line per frame is a log
+    /// that grows with the session's traffic — the defect the fix would introduce. The mark is per
+    /// (scope, reason): a session whose key is missing and a session whose key does not open are
+    /// different faults with different answers, and one must not suppress the other. It is cleared
+    /// for a session by [`Self::ensure_session_key`], so a key that arrives and is later lost is
+    /// reported again rather than silenced for the life of the process.
+    ///
+    /// The sender is named because on one uplink it is the only thing separating "this user cannot
+    /// reach the machine" from "the machine is down for everyone".
+    fn report_inbound_drop(
+        &self,
+        frame: &RelayFrame,
+        sender: Option<&str>,
+        reason: InboundDrop,
+        detail: &str,
+    ) {
+        if !self.first_inbound_drop(frame, reason) {
+            return;
+        }
+        self.log(&format!(
+            "[cadred:relay] dropped an inbound {scope}-scope frame from {sender}{session}: \
+             {detail}. Further {reason} drops on this scope are not repeated.",
+            scope = describe_scope(frame.scope),
+            // Both bounded: the session id is the sender's own string, and the stamped user id is
+            // the relay's but still arrives over a socket.
+            sender = sender
+                .map_or_else(|| "an unstamped client".to_owned(), describe_payload_id),
+            session = frame
+                .session_id
+                .as_deref()
+                .map_or_else(String::new, |id| format!(" session={}", describe_payload_id(id))),
+            reason = reason.as_str(),
+        ));
+    }
+
+    /// Whether this (scope, reason) pair is newly reported. Records it either way.
+    ///
+    /// The re-check mirrors [`crate::relay_transport::RelayTransportClient::first_miss_for`] and is
+    /// there for the same reason: the key read that decided this was a miss released its lock
+    /// before this call, so [`Self::ensure_session_key`] can mint one in between and clear a mark
+    /// that does not exist yet — leaving the mark written here to suppress the *next* genuine drop,
+    /// which is the silence this logging exists to end.
+    ///
+    /// **The mark set is capped**, and that is not tidiness: a session id in a mark comes from the
+    /// *frame*, so any client the relay lets speak to this machine can mint marks by naming session
+    /// ids that do not exist. Unbounded, that is remote-controlled memory growth introduced by a
+    /// logging change. Full, the set is emptied rather than frozen — freezing would silence the next
+    /// genuine drop forever, which is the failure this whole function exists to end, and the cost of
+    /// emptying is that a line already reported may be reported once more. (Raised by an independent
+    /// review.)
+    fn first_inbound_drop(&self, frame: &RelayFrame, reason: InboundDrop) -> bool {
+        let key = Self::drop_key(frame, reason);
+        let first = {
+            let mut reported = self.inner.reported_drops.lock().expect("reported drop mutex poisoned");
+            if reported.len() >= MAX_REPORTED_DROPS && !reported.contains(&key) {
+                reported.clear();
+            }
+            reported.insert(key)
+        };
+        if reason == InboundDrop::NoKey {
+            if let Some(session_id) = frame.session_id.as_deref() {
+                if self.inner.keys.get(session_id).is_some() {
+                    self.clear_reported_drops(session_id);
+                }
+            }
+        }
+        first
+    }
+
+    /// The mark one (scope, reason) pair is remembered under. `machine` cannot collide with a
+    /// session id, which is a cuid.
+    fn drop_key(frame: &RelayFrame, reason: InboundDrop) -> String {
+        // One mark for the whole reason, not one per session: a frame for another machine says
+        // nothing about a session of this one, and keying it per session would let a stream of
+        // invented ids turn one fact into a stream of lines.
+        if reason == InboundDrop::WrongMachine {
+            return "wrong-machine".to_owned();
+        }
+        match frame.scope {
+            FrameScope::Machine => format!("machine/{}", reason.as_str()),
+            FrameScope::Session => {
+                format!("session:{}/{}", frame.session_id.as_deref().unwrap_or_default(), reason.as_str())
+            }
+        }
+    }
+
+    /// Forget every drop reported for one session, so the next one is said out loud again.
+    fn clear_reported_drops(&self, session_id: &str) {
+        let prefix = format!("session:{session_id}/");
+        self.inner
+            .reported_drops
+            .lock()
+            .expect("reported drop mutex poisoned")
+            .retain(|key| !key.starts_with(&prefix));
+    }
+
     async fn dispatch_frame(&self, frame: &RelayFrame, sender: Option<&str>) {
         if frame.machine_id != self.inner.machine_id {
+            // Reported like the rest, and for the same reason: on the relay this cannot happen
+            // without a routing defect, and on a WebRTC channel it is a peer addressing somebody
+            // else's machine through this one — both of which are worth one line and neither of
+            // which has ever produced any. See [`Self::dispatch_channel_frame`], which relies on
+            // this check rather than repeating it. (Raised by an independent review.)
+            self.report_inbound_drop(
+                frame,
+                sender,
+                InboundDrop::WrongMachine,
+                &format!(
+                    "it names machine={}, which is not this one",
+                    describe_payload_id(&frame.machine_id)
+                ),
+            );
             return;
         }
         let key = match frame.scope {
             FrameScope::Machine => self.machine_key(),
             FrameScope::Session => {
-                let Some(session_id) = frame.session_id.as_deref() else { return };
+                let Some(session_id) = frame.session_id.as_deref() else {
+                    self.report_inbound_drop(
+                        frame,
+                        sender,
+                        InboundDrop::NoSessionId,
+                        "it is session-scoped and carries no sessionId, so there is no key to open \
+                         it with",
+                    );
+                    return;
+                };
                 // `get`, never `ensure`: a frame for a session this daemon holds no key for is not
                 // an invitation to mint one — the sender could not have sealed it under a key that
                 // does not exist, so this is either a stale frame or a probe.
-                let Some(key) = self.inner.keys.get(session_id) else { return };
+                let Some(key) = self.inner.keys.get(session_id) else {
+                    self.report_inbound_drop(
+                        frame,
+                        sender,
+                        InboundDrop::NoKey,
+                        "this daemon holds no key for that session. Either the session ended and \
+                         its key was dropped, or the frame names a session this daemon never ran",
+                    );
+                    return;
+                };
                 key
             }
         };
         let sealed =
             Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() };
-        let Some(plain) = secretbox_open(&sealed, &key) else { return };
-        let Ok(json) = serde_json::from_str::<serde_json::Value>(&plain) else { return };
+        let Some(plain) = secretbox_open(&sealed, &key) else {
+            self.report_inbound_drop(
+                frame,
+                sender,
+                InboundDrop::Unopenable,
+                "the scope key this daemon holds does not open it. The sender sealed it under a \
+                 different key — a grant it has not replaced yet, or a key this daemon rotated \
+                 after the grant it holds was published",
+            );
+            return;
+        };
+        let json = match serde_json::from_str::<serde_json::Value>(&plain) {
+            Ok(json) => json,
+            Err(err) => {
+                // The plaintext is never logged: it opened under this scope's key, so it is a
+                // client's own traffic, and a parse failure is described by where it failed rather
+                // than by what it said.
+                self.report_inbound_drop(
+                    frame,
+                    sender,
+                    InboundDrop::NotCommand,
+                    &format!("it opened but its plaintext is not JSON ({err})"),
+                );
+                return;
+            }
+        };
         // Zero-trust boundary: a payload that is not a command is dropped, never raised.
-        let Ok(command) = serde_json::from_value::<ClientCommand>(json) else { return };
+        let payload_type = describe_payload_type(&json);
+        let Ok(command) = serde_json::from_value::<ClientCommand>(json) else {
+            self.report_inbound_drop(
+                frame,
+                sender,
+                InboundDrop::NotCommand,
+                &format!(
+                    "it opened but {payload_type} is not a command this daemon serves. A client \
+                     newer than this daemon, or a payload that is not a client command at all"
+                ),
+            );
+            return;
+        };
 
         if let ClientCommand::ClientHello(hello) = &command {
             self.on_client_hello(hello, sender);
@@ -1745,6 +1930,9 @@ impl RelayForwarder {
             return existing;
         }
         let key = self.inner.keys.ensure(session_id);
+        // The condition every drop reported for this session described has just changed. See
+        // [`Self::report_inbound_drop`]: a mark left standing would silence the next genuine drop.
+        self.clear_reported_drops(session_id);
         self.publish_grant(
             &GrantScope::Session {
                 session_id: session_id.to_owned(),
@@ -1798,6 +1986,71 @@ impl RelayForwarder {
     fn log(&self, line: &str) {
         (self.inner.log)(line);
     }
+}
+
+/// Why an inbound frame was discarded, and the mark its report is rate-limited under.
+///
+/// A closed set rather than a free string because the set is what the rate limit is keyed on: two
+/// spellings of "no key" would each get their own line, and a typo would double the log on the
+/// hottest path in the daemon.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum InboundDrop {
+    /// Addressed to a machine that is not this one.
+    WrongMachine,
+    /// Session-scoped with no `sessionId` — there is no key to look up.
+    NoSessionId,
+    /// This daemon holds no key for the session the frame names.
+    NoKey,
+    /// The key this daemon holds does not open the frame.
+    Unopenable,
+    /// It opened, and the plaintext is not a `ClientCommand`.
+    NotCommand,
+}
+
+impl InboundDrop {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::WrongMachine => "wrong-machine",
+            Self::NoSessionId => "missing-session-id",
+            Self::NoKey => "no-session-key",
+            Self::Unopenable => "unopenable",
+            Self::NotCommand => "not-a-command",
+        }
+    }
+}
+
+/// One scope, as a log line spells it.
+fn describe_scope(scope: FrameScope) -> &'static str {
+    match scope {
+        FrameScope::Machine => "machine",
+        FrameScope::Session => "session",
+    }
+}
+
+/// How a log line names a payload that is not a command.
+///
+/// Only the `type` member, and **truncated**: everything else in there is the client's own traffic
+/// — prompt text, file contents — and a diagnostic that pasted it into the daemon log would turn a
+/// dropped frame into a disclosure. The cap bounds a `type` a peer chose, which is the one field
+/// here an attacker controls; without it a megabyte-long string is a megabyte-long log line.
+fn describe_payload_type(value: &serde_json::Value) -> String {
+    let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) else {
+        return "a payload with no `type`".to_owned();
+    };
+    format!("`{}`", describe_payload_id(kind))
+}
+
+/// One untrusted identifier, bounded, for a log line.
+///
+/// Every string a drop report quotes comes off the wire, and a log line whose length a peer chooses
+/// is a peer that can fill a disk one frame at a time.
+fn describe_payload_id(raw: &str) -> String {
+    const MAX: usize = 64;
+    let mut truncated: String = raw.chars().take(MAX).collect();
+    if truncated.chars().count() < raw.chars().count() {
+        truncated.push('…');
+    }
+    truncated
 }
 
 /// `sessionId` off an already-serialised event.

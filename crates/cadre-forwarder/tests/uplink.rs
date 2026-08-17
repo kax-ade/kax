@@ -21,6 +21,12 @@
 //! | `an_oversized_reply_is_split_rather_than_closing_the_uplink` | `send_chunked` returns `false` | red |
 //! | `an_unsplittable_oversized_reply_is_dropped_and_logged` | the `MAX_FRAME_BYTES` refusal removed | red |
 //! | `a_session_less_reply_is_machine_scoped` | a session-less reply sealed under a key stored at `""` and scoped `session` | red |
+//! | `an_inbound_frame_for_an_unknown_session_is_reported` | the whole `report_inbound_drop` change reverted to `HEAD` | red |
+//! | `an_inbound_frame_the_key_does_not_open_is_reported` | as above | red |
+//! | `an_inbound_payload_that_is_not_a_command_is_reported` | as above | red |
+//! | `inbound_plaintext_that_is_not_json_is_reported` | as above | red |
+//! | `an_inbound_session_frame_without_a_session_id_is_reported` | as above | red |
+//! | `repeated_inbound_drops_are_reported_once_per_scope_and_reason` | as above | red |
 //!
 //! **A false green found and answered.** `a_binary_frame_reaches_the_bulk_path` survived keying the
 //! reassembler map on `""` instead of on the sender — it asserts attribution, which comes from
@@ -38,7 +44,7 @@ use cadre_webrtc::chunking::{
     MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK,
 };
 
-use common::{deliver, harness, machine_key, open_frame, summary};
+use common::{deliver, deliver_sealed, harness, machine_key, open_frame, summary, wait_for_log};
 
 fn session_list() -> serde_json::Value {
     serde_json::json!({ "type": "session.list" })
@@ -920,6 +926,268 @@ async fn the_uplink_subscribes_itself_to_the_daemons_broadcast() {
         h.host.broadcast(&list_result()),
         0,
         "stop() must drop the subscription it took in start()"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// #183: the inbound path says what it discarded
+// ---------------------------------------------------------------------------------------------
+
+/// A session-scoped frame for a session this daemon holds no key for is **named**, not swallowed.
+///
+/// The whole of issue #183 is that this drop is indistinguishable from an agent that is thinking:
+/// a user's `session.input` evaporates with empty stderr on the client and nothing in the daemon
+/// log. The line has to carry the session id and the sender, because on one uplink those are the
+/// only two things that separate "this user cannot reach the machine" from "the machine is down".
+#[tokio::test]
+async fn an_inbound_frame_for_an_unknown_session_is_reported() {
+    let h = harness("m-drop-nokey", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let stranger = cadre_crypto::generate_symmetric_key();
+
+    deliver_sealed(
+        &h,
+        "m-drop-nokey",
+        "session",
+        Some("s-gone"),
+        &stranger,
+        &serde_json::json!({ "type": "session.input", "sessionId": "s-gone", "text": "hi" })
+            .to_string(),
+        Some("u-a"),
+    );
+
+    let line = wait_for_log(&h, "the no-session-key drop", |line| {
+        line.contains("no-session-key")
+    })
+    .await;
+    assert!(line.contains("s-gone"), "the line must name the session: {line}");
+    assert!(line.contains("u-a"), "the line must name the sender: {line}");
+    assert!(line.contains("session-scope"), "the line must name the scope: {line}");
+}
+
+/// A frame the daemon's own key will not open is named too — the shape a key rotation the sender
+/// has not caught up with produces, and the one an attach race would produce.
+#[tokio::test]
+async fn an_inbound_frame_the_key_does_not_open_is_reported() {
+    let h = harness("m-drop-unopenable", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.keys.get("s-1").expect("the uplink minted a key for the session it owns");
+    let wrong = cadre_crypto::generate_symmetric_key();
+
+    deliver_sealed(
+        &h,
+        "m-drop-unopenable",
+        "session",
+        Some("s-1"),
+        &wrong,
+        &serde_json::json!({ "type": "session.input", "sessionId": "s-1", "text": "hi" })
+            .to_string(),
+        Some("u-a"),
+    );
+
+    let line =
+        wait_for_log(&h, "the unopenable drop", |line| line.contains("unopenable")).await;
+    assert!(line.contains("s-1"), "the line must name the session: {line}");
+    assert!(line.contains("u-a"), "the line must name the sender: {line}");
+}
+
+/// A payload that opens and is not a command names the **type** it carried, and nothing else from
+/// inside it: that plaintext is a client's own traffic and the daemon log is not the place for it.
+#[tokio::test]
+async fn an_inbound_payload_that_is_not_a_command_is_reported() {
+    let h = harness("m-drop-noncommand", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-drop-noncommand",
+        &key,
+        serde_json::json!({ "type": "session.from-the-future", "secret": "do-not-log-me" }),
+        Some("u-a"),
+    );
+
+    let line =
+        wait_for_log(&h, "the not-a-command drop", |line| line.contains("not-a-command")).await;
+    assert!(line.contains("session.from-the-future"), "the line must name the type: {line}");
+    assert!(
+        !line.contains("do-not-log-me"),
+        "the line must not paste the client's payload into the log: {line}"
+    );
+}
+
+/// Plaintext that opens and is not JSON at all is reported, and is reported as such.
+#[tokio::test]
+async fn inbound_plaintext_that_is_not_json_is_reported() {
+    let h = harness("m-drop-nonjson", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver_sealed(&h, "m-drop-nonjson", "machine", None, &key, "not json at all", Some("u-a"));
+
+    let line = wait_for_log(&h, "the non-JSON drop", |line| line.contains("not-a-command")).await;
+    assert!(line.contains("not JSON"), "the line must say where it failed: {line}");
+}
+
+/// A session-scoped frame with no `sessionId` has no key to look up, and says so.
+#[tokio::test]
+async fn an_inbound_session_frame_without_a_session_id_is_reported() {
+    let h = harness("m-drop-nosid", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let stranger = cadre_crypto::generate_symmetric_key();
+
+    deliver_sealed(
+        &h,
+        "m-drop-nosid",
+        "session",
+        None,
+        &stranger,
+        &serde_json::json!({ "type": "daemon.info" }).to_string(),
+        Some("u-a"),
+    );
+
+    wait_for_log(&h, "the missing-session-id drop", |line| line.contains("missing-session-id"))
+        .await;
+}
+
+/// A frame addressed to **another machine** is reported too.
+///
+/// The one drop on this path that a first draft of the fix left silent, on the grounds that it
+/// cannot happen over the relay. It can happen over a WebRTC channel — a peer addressing somebody
+/// else's machine through this one — and "cannot happen" is precisely the class of event a log line
+/// is for. (Raised by an independent review.)
+#[tokio::test]
+async fn an_inbound_frame_for_another_machine_is_reported() {
+    let h = harness("m-mine", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    // Addressed to a machine that is not this one, and sealed under a key that *would* have opened
+    // it — so the report cannot be the key check firing early.
+    deliver(
+        &h,
+        "m-somebody-elses",
+        &key,
+        serde_json::json!({ "type": "session.list" }),
+        Some("u-a"),
+    );
+
+    let line = wait_for_log(&h, "the wrong-machine drop", |line| line.contains("wrong-machine"))
+        .await;
+    assert!(line.contains("m-somebody-elses"), "the line must name the machine: {line}");
+}
+
+/// **The mark set is capped**, so a peer cannot grow the daemon's memory by naming session ids that
+/// do not exist — a rate limiter keyed on attacker-chosen strings is remote-controlled allocation
+/// introduced by a logging change. Full, it empties: the alternative, freezing, silences the next
+/// genuine drop forever. (Raised by an independent review.)
+/// The **observable** consequence of the cap, chosen so the test cannot pass without it: a mark set
+/// that emptied reports a session it has already reported once more, and one that grew for ever
+/// stays silent about it.
+#[tokio::test]
+async fn the_inbound_drop_marks_do_not_grow_without_bound() {
+    let h = harness("m-drop-cap", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let stranger = cadre_crypto::generate_symmetric_key();
+    let input = |session_id: &str| {
+        serde_json::json!({ "type": "session.input", "sessionId": session_id, "text": "x" })
+            .to_string()
+    };
+    let send = |session_id: &str| {
+        deliver_sealed(
+            &h,
+            "m-drop-cap",
+            "session",
+            Some(session_id),
+            &stranger,
+            &input(session_id),
+            Some("u-a"),
+        );
+    };
+
+    send("s-first");
+    wait_for_log(&h, "the first invented session's drop", |line| line.contains("s-first")).await;
+
+    // More invented sessions than the cap, each one a fresh mark — memory a peer chose.
+    for index in 0..600 {
+        send(&format!("s-invented-{index}"));
+    }
+    wait_for_log(&h, "the last invented session's drop", |line| {
+        line.contains("s-invented-599")
+    })
+    .await;
+
+    send("s-first");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let repeated = h
+            .logs
+            .lock()
+            .expect("log mutex")
+            .iter()
+            .filter(|line| line.contains("s-first"))
+            .count();
+        if repeated >= 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the mark set never emptied: 600 sessions' marks were all still held, so a peer \
+             choosing session ids chooses this daemon's memory"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
+/// **The rate limit, which is the other half of the fix.** A client sealing under a key this daemon
+/// does not hold sends every frame into the same drop; a line per frame would be a log that grows
+/// with the session's traffic — the defect the diagnostic would introduce.
+///
+/// The two reasons are asserted apart in the same run because they are different faults with
+/// different answers: a mark shared between them would let a missing key silence an unopenable one.
+#[tokio::test]
+async fn repeated_inbound_drops_are_reported_once_per_scope_and_reason() {
+    let h = harness("m-drop-once", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let stranger = cadre_crypto::generate_symmetric_key();
+    let input = serde_json::json!({ "type": "session.input", "sessionId": "s-gone", "text": "hi" })
+        .to_string();
+
+    for _ in 0..5 {
+        deliver_sealed(
+            &h,
+            "m-drop-once",
+            "session",
+            Some("s-gone"),
+            &stranger,
+            &input,
+            Some("u-a"),
+        );
+    }
+    // A frame for a session the daemon *does* hold a key for, sealed wrong: a second reason on a
+    // second scope, and it must not be suppressed by the five above.
+    deliver_sealed(
+        &h,
+        "m-drop-once",
+        "session",
+        Some("s-1"),
+        &stranger,
+        &serde_json::json!({ "type": "session.input", "sessionId": "s-1", "text": "hi" })
+            .to_string(),
+        Some("u-a"),
+    );
+
+    wait_for_log(&h, "the unopenable drop that follows the five", |line| {
+        line.contains("unopenable")
+    })
+    .await;
+    let lines = h.logs.lock().expect("log mutex").clone();
+    let missing: Vec<&String> =
+        lines.iter().filter(|line| line.contains("no-session-key")).collect();
+    assert_eq!(
+        missing.len(),
+        1,
+        "five frames into the same drop must log once, not five times: {missing:?}"
     );
 }
 

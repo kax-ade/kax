@@ -1327,3 +1327,147 @@ async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
     forwarder.stop().await;
     cadre_archive::revoke_writer_lease(MACHINE);
 }
+
+// ---------------------------------------------------------------------------------------------
+// #183: `cadre attach`, then the first `session.input`
+// ---------------------------------------------------------------------------------------------
+
+/// **The reproduction for issue #183**, with the real relay in the loop because the drop is the
+/// relay's.
+///
+/// `cadre attach` sends, in this order and with nothing awaited between them: `client.hello`,
+/// `session.attach`, then whatever the user types as `session.input`. The last two are
+/// **session-scoped**, and the relay forwards a session-scoped frame only from a client that is in
+/// that session's room (`server.go`'s `onUserFrame`: `if !s.hub.in(conn, frame.Room(…)) return`).
+/// The room is joined inside the task `send(SessionAttach)` spawns — so a session-scoped command
+/// sent before that join completes is discarded by the relay with no line anywhere: not on the
+/// client, which believes it sent, and not on the daemon, which never saw it.
+///
+/// The test asserts the property the user is entitled to — *the first input reaches the daemon* —
+/// rather than the mechanism, so it stays honest if the fix moves.
+#[tokio::test]
+async fn the_first_input_after_an_attach_reaches_the_daemon() {
+    use cadre_forwarder::relay_transport::{
+        RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    };
+    use cadre_protocol::generated::{ClientCommand, ClientHello, SessionAttach, SessionInput};
+    use cadre_transport::session_transport::SessionTransport as _;
+
+    let binary = relay_or_skip!("the_first_input_after_an_attach_reaches_the_daemon");
+    let relay = Relay::start(&binary, "live-attach").await;
+
+    let owner = generate_signing_key_pair();
+    let machine = generate_signing_key_pair();
+
+    // ---- the machine's side: a daemon that has been up a while, holding the session.
+    let host = TestHost::new(vec![summary(SESSION)]);
+    let fence_dir = common::TempDir::new_public("live-attach-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut forwarder_options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-attach",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            // One device: this case is about a room join, and the pre-#180 owner shape keeps it
+            // that way.
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    forwarder_options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-attach".to_owned()),
+    });
+    forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(forwarder_options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    // ---- the human's side: exactly what `cadre attach` builds.
+    let mut options = RelayTransportClientOptions::new(
+        relay.http_url(),
+        MACHINE,
+        RelayIdentity {
+            user_id: OWNER.to_owned(),
+            public_key: owner.public_key.clone(),
+            secret_key: owner.secret_key.clone(),
+        },
+        Arc::new(ClientRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            origin: relay.http_url(),
+        }) as Arc<dyn HttpTransport>,
+    );
+    options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
+    let client = RelayTransportClient::new(options);
+    client.connect().await.expect("the transport connects to the real relay");
+
+    // The session key really is in hand before a byte of input is sent, which is what makes this a
+    // test of the *room* race and not of a key still in flight: `session_client.rs` sends the attach
+    // the moment `connect()` returns, and `connect()` awaits the grant fetch.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while keys.get(SESSION).is_none() || !client.has_machine_key() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the grants never reached this client through the real relay"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // ---- `session_client.rs::drive`, in its order, with nothing awaited between the sends.
+    client.send(&ClientCommand::ClientHello(ClientHello {
+        name: "cli".to_owned(),
+        protocol_version: None,
+        token: None,
+        r#type: ClientHello::TYPE.to_owned(),
+        user_id: OWNER.to_owned(),
+    }));
+    client.send(&ClientCommand::SessionAttach(SessionAttach {
+        from_seq: 0,
+        session_id: SESSION.to_owned(),
+        r#type: SessionAttach::TYPE.to_owned(),
+    }));
+    client.send(&ClientCommand::SessionInput(SessionInput {
+        client_msg_id: format!("{OWNER}-0"),
+        session_id: SESSION.to_owned(),
+        text: "the first thing the user types".to_owned(),
+        r#type: SessionInput::TYPE.to_owned(),
+        user_id: OWNER.to_owned(),
+    }));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let commands = host.commands();
+        if commands.iter().any(|command| matches!(command, ClientCommand::SessionInput(_))) {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the first session.input after an attach never reached the daemon; it saw {:?}",
+            commands
+                .iter()
+                .map(|command| serde_json::to_value(command)
+                    .ok()
+                    .and_then(|value| {
+                        value.get("type").and_then(|kind| kind.as_str()).map(str::to_owned)
+                    })
+                    .unwrap_or_default())
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    forwarder.stop().await;
+    client.close().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
+}

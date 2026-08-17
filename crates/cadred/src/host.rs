@@ -99,6 +99,9 @@ pub struct DaemonHost {
     info: InfoFn,
     request_shutdown: Arc<dyn Fn() + Send + Sync>,
     now: Arc<dyn Fn() -> String + Send + Sync>,
+    /// Which relay binding a session started over the **local** socket belongs to. See
+    /// [`DaemonHost::with_default_binding`] — issue #184.
+    default_binding_id: Option<String>,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -135,7 +138,37 @@ impl DaemonHost {
             info,
             request_shutdown,
             now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
+            default_binding_id: None,
         }
+    }
+
+    /// Attribute sessions spawned over the **local socket** to this relay binding.
+    ///
+    /// **Issue #184 is this method.** A local socket belongs to no relay binding, so every session
+    /// started by `cadre spawn` without `--machine` or by `cadre run` was recorded with no binding
+    /// at all — and [`cadre_forwarder::ManagerHost::list_sessions`] lists only the sessions bound to
+    /// *its* binding. So no uplink owned the session: it was absent from the hello snapshot, its
+    /// `session.lifecycle` was dropped by the forwarder's ownership filter instead of becoming a
+    /// registry upsert, and the relay therefore had no row for it. `cadre ps` showed it anyway,
+    /// because `session.list` is answered from the manager's *whole* summary table — so `ps` listed
+    /// a session `cadre attach` then said did not exist.
+    ///
+    /// Registering it is the fix rather than teaching `attach` to fall back on `session.list`,
+    /// because the registry row is not only how `attach` finds the machine: the relay resolves a
+    /// `session.join` through `FindSession` (`server.go`'s `onRoom`), and a client that cannot join
+    /// the room has every session-scoped frame dropped. A CLI-side fallback would have found the
+    /// machine and then failed silently at the room — which is the class of defect #183 was.
+    ///
+    /// **The default binding, not every binding.** A session belongs to one uplink; publishing it
+    /// from all of them would have two daemons' worth of grants and upserts for one session. The
+    /// first binding is the same choice mirror discovery already makes for a *discovered* session
+    /// (`crate::daemon`), so a locally spawned session and a discovered one land in the same place.
+    /// With more than one binding configured the other relays still do not see it, and that is a
+    /// stated limit: which relay a local spawn belongs to is a question `cadre spawn` does not ask.
+    #[must_use]
+    pub fn with_default_binding(mut self, binding_id: Option<String>) -> Self {
+        self.default_binding_id = binding_id;
+        self
     }
 
     /// Answer `fs.*`, `request.cancel` and inbound binary frames.
@@ -166,14 +199,21 @@ impl DaemonHost {
 ///
 /// `identity` is *self-asserted* on this transport and the daemon knows it (design §3a): the relay
 /// stamps its own, and `ReplyContext::identity` here is whatever `client.hello` claimed.
-/// `binding_id` is `None` because a local socket belongs to no relay binding — which is what makes
-/// a locally-spawned session invisible to every uplink's roster until it is bound to one.
-fn daemon_context(ctx: &Arc<ReplyContext>) -> cadre_daemon::ReplyContext {
+///
+/// `binding_id` is the daemon's **default** binding rather than `None`. A local socket belongs to no
+/// relay binding, and carrying that literally is what made a locally-spawned session invisible to
+/// every uplink's roster — and therefore absent from the relay registry that `cadre attach` resolves
+/// through, while `cadre ps` listed it (issue #184). It is `None` only when no binding is
+/// configured, which is a daemon with no relay at all. See [`DaemonHost::with_default_binding`].
+fn daemon_context(
+    ctx: &Arc<ReplyContext>,
+    default_binding_id: Option<&str>,
+) -> cadre_daemon::ReplyContext {
     let for_reply = Arc::clone(ctx);
     cadre_daemon::ReplyContext {
         connection_id: ctx.connection_id().to_string(),
         identity: ctx.identity().map(|id| Viewer { user_id: id.user_id, name: id.name }),
-        binding_id: None,
+        binding_id: default_binding_id.map(str::to_owned),
         reply: Arc::new(move |event: DaemonEvent| for_reply.reply(&event)),
     }
 }
@@ -323,7 +363,7 @@ impl SessionHost for DaemonHost {
             command
         };
         let manager = self.manager.clone();
-        let daemon_ctx = daemon_context(ctx);
+        let daemon_ctx = daemon_context(ctx, self.default_binding_id.as_deref());
         tokio::spawn(async move {
             manager.handle(command, &daemon_ctx).await;
         });
@@ -490,6 +530,94 @@ mod tests {
             &ctx,
         );
         assert_eq!(*ordering.lock().unwrap(), vec!["ack", "shutdown"]);
+    }
+
+    /// **Issue #184.** A command that arrives on the local socket is attributed to the daemon's
+    /// default relay binding, so a session it spawns is one an uplink owns.
+    ///
+    /// This was `binding_id: None`, and the session that resulted belonged to no binding — which
+    /// `cadre ps` never noticed (`session.list` is answered from the whole summary table) and
+    /// `cadre attach` could not survive (it resolves through the relay registry, which only ever
+    /// hears about sessions an uplink owns).
+    #[test]
+    fn a_local_socket_command_is_attributed_to_the_default_binding() {
+        let channel = Arc::new(Collector::default());
+        let ctx = Arc::new(ReplyContext::new(
+            "c1".into(),
+            true,
+            Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+
+        assert_eq!(
+            daemon_context(&ctx, Some("b-1")).binding_id.as_deref(),
+            Some("b-1"),
+            "a local spawn must belong to the binding whose uplink will advertise it"
+        );
+        // A daemon with no relay configured has no binding to name, and inventing one would file
+        // every session under a binding no forwarder answers for.
+        assert_eq!(daemon_context(&ctx, None).binding_id, None);
+    }
+
+    /// The consequence the attribution buys, at the seam it is bought for: a bound session is one
+    /// the uplink advertises and therefore one the relay's registry learns about; an unbound one is
+    /// invisible to every uplink while still being listed by `session.list`.
+    ///
+    /// `register_deferred_mirror` is the real registration path (mirror discovery's), used here
+    /// because it is the one that records a session with a binding and **no agent process** — the
+    /// question under test is which sessions an uplink owns, not what runs them.
+    #[tokio::test]
+    async fn only_a_bound_session_is_advertised_by_that_bindings_uplink() {
+        use cadre_protocol::generated::Vendor;
+
+        let registry = Arc::new(crate::adapters::create_adapter_registry());
+        let manager = SessionManager::new(cadre_daemon::Deps::new(registry));
+        let factory: cadre_daemon::MirrorFactory = Arc::new(|_start_offset| {
+            Box::pin(async { Err(cadre_daemon::adapter::AgentError::new("not materialised here")) })
+        });
+
+        manager.register_deferred_mirror(
+            "s-bound",
+            "m-1",
+            Vendor::Claude,
+            "C:/work",
+            Arc::clone(&factory),
+            None,
+            Some("b-1".to_owned()),
+            None,
+        );
+        manager.register_deferred_mirror(
+            "s-unbound",
+            "m-1",
+            Vendor::Claude,
+            "C:/work",
+            factory,
+            None,
+            // What every local-socket spawn used to record.
+            None,
+            None,
+        );
+
+        let listed: Vec<String> = manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|summary| summary.session_id)
+            .collect();
+        assert!(
+            listed.contains(&"s-bound".to_owned()) && listed.contains(&"s-unbound".to_owned()),
+            "`session.list` — what `cadre ps` prints — shows both: {listed:?}"
+        );
+
+        let uplink = cadre_forwarder::ManagerHost::new(manager, "b-1".to_owned());
+        let advertised: Vec<String> = cadre_forwarder::ForwarderHost::list_sessions(&uplink)
+            .into_iter()
+            .map(|summary| summary.session_id)
+            .collect();
+        assert_eq!(
+            advertised,
+            vec!["s-bound".to_owned()],
+            "an uplink advertises its own binding's sessions, and an unbound session is owned by \
+             no uplink at all — which is why it never reaches the relay registry"
+        );
     }
 
     #[test]
