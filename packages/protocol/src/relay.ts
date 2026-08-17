@@ -309,6 +309,21 @@ export const KeyGrant = z.object({
   machineId: MachineId,
   sessionId: SessionId.optional(), // present iff scope=session
   granteeUserId: UserId,
+  /**
+   * Which of the grantee's **devices** this box was sealed for.
+   *
+   * Every `cadre login` mints a fresh device keypair, so one human signed in on a laptop and a
+   * desktop holds two unrelated private keys and a single box reaches exactly one of them (issue
+   * #180). A machine therefore seals one grant per live device and stamps each with the device it
+   * is addressed to; the relay's `KeyGrant` primary key carries this column, so the two rows sit
+   * beside each other instead of the second silently replacing the first.
+   *
+   * Optional, and absent is **not** the same as empty: a daemon predating per-device grants omits
+   * it, and the relay stores that as the `""` row every grant written before #180 occupies. A
+   * grantee opens whichever grant its own secret key unboxes, so it never has to know its own
+   * device id to use this.
+   */
+  granteeDeviceId: z.string().min(1).optional(),
   boxedKey: z.string().min(1),
   nonce: z.string().min(1),
   /** Machine ed25519 public key (b64) the grantee unboxes against. Relay-asserted in 0b; client-side pinning is a deferred follow-up. */
@@ -339,10 +354,33 @@ export const SessionLeave = z.object({ type: z.literal("session.leave"), session
 export const RoomRequest = z.discriminatedUnion("type", [MachineJoin, SessionJoin, SessionLeave]);
 export type RoomRequest = z.infer<typeof RoomRequest>;
 
-/** GET /machines/:id/owner — the daemon's grant target. */
+/**
+ * One live device of a grantee: the id a {@link KeyGrant} for it is stamped with, and the ed25519
+ * public key (b64) a machine boxes a scope key against.
+ *
+ * `deviceId` is optional because the relay omits it for a device it has no id for — the fixture
+ * relay's one-device shorthand — and because a peer predating issue #180 sends neither member. A
+ * device with no id is still sealed to; it simply lands on the legacy `""` grant row.
+ */
+export const DeviceKey = z.object({
+  deviceId: z.string().min(1).optional(),
+  publicKey: z.string().min(1),
+});
+export type DeviceKey = z.infer<typeof DeviceKey>;
+
+/**
+ * GET /machines/:id/owner — the daemon's grant target.
+ *
+ * `devices` is **every** live device the owner holds, oldest first; `publicKey` is the oldest of
+ * them. Both, because the fix for issue #180 has to be additive in each direction: a daemon that
+ * predates `devices` reads the scalar and reaches the owner's first machine as it always did, and a
+ * relay that predates it sends no `devices` at all, so a daemon that seals per device must fall
+ * back to the scalar rather than sealing to nobody.
+ */
 export const MachineOwnerResponse = z.object({
   userId: UserId,
-  publicKey: z.string().min(1), // owner ed25519 (b64)
+  publicKey: z.string().min(1), // owner ed25519 (b64), the oldest live device
+  devices: z.array(DeviceKey).optional(),
   displayName: z.string(),
 });
 export type MachineOwnerResponse = z.infer<typeof MachineOwnerResponse>;
@@ -354,12 +392,20 @@ export type ShareRole = z.infer<typeof ShareRole>;
 export const ShareCreateRequest = z.object({ userId: UserId, role: ShareRole });
 export type ShareCreateRequest = z.infer<typeof ShareCreateRequest>;
 
-/** Shares listing entry / `share` uplink event payload. publicKey is relay-asserted (spec §7). */
+/**
+ * Shares listing entry / `share` uplink event payload. publicKey is relay-asserted (spec §7).
+ *
+ * `devices` carries the sharee's whole live device set, for {@link MachineOwnerResponse}'s reason:
+ * one human with two signed-in machines has two device keypairs, and a daemon sealing to
+ * `publicKey` alone reaches whichever one they signed into first (issue #180). `publicKey` stays as
+ * the oldest of the set so an unaware daemon behaves exactly as it did.
+ */
 export const MachineShareInfo = z.object({
   machineId: MachineId,
   userId: UserId,
   role: ShareRole,
   publicKey: z.string().min(1),
+  devices: z.array(DeviceKey).optional(),
   displayName: z.string(),
 });
 export type MachineShareInfo = z.infer<typeof MachineShareInfo>;
