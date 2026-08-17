@@ -133,12 +133,74 @@ describe("transcript rendering", () => {
       evt(2, "error", { message: "boom" }),
       evt(3, "permission_request", { requestId: "r-1", tool: "Bash" }),
       evt(4, "approval_resolved", { requestId: "r-1", userId: "u-1", name: "Ada", decision: "allow" }),
+      evt(5, "plan", { entries: [{ content: "read the spec", priority: "medium", status: "pending" }] }),
     ]);
     expect(screen.getByText("[status] session started")).toBeDefined();
     expect(screen.getByText("raw tail line")).toBeDefined();
     expect(screen.getByText("[error] boom")).toBeDefined();
     expect(screen.getByText("[permission] Bash")).toBeDefined();
     expect(screen.getByText("Ada approved: r-1")).toBeDefined();
+    expect(screen.getByText("[plan] 0/1")).toBeDefined();
+  });
+
+  /**
+   * ACP reasoning (#231) renders as the reasoning the mirror already renders: `agent_thought_chunk`
+   * becomes the `status { phase: "thinking" }` part above, so the SDK path and the transcript path
+   * are indistinguishable on screen instead of drawing the same thought two ways.
+   */
+  it("renders a streamed thought as one thinking block rather than one row per chunk", () => {
+    mount([
+      evt(0, "agent_thought_chunk", { text: "two designs, " }),
+      evt(1, "agent_thought_chunk", { text: "and the second is cheaper" }),
+    ]);
+    expect(screen.getByText(/two designs, and the second is cheaper/)).toBeDefined();
+    // One marker, not one per chunk.
+    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(1);
+  });
+
+  /**
+   * A plan is scanned, not read, so it is a checklist with the marks aligned rather than the
+   * JSON disclosure a long status detail gets. An unrecognised status draws `[?]`: `PlanEntryStatus`
+   * is an open enum on the wire, and coercing an unknown state to `pending` would be a guess.
+   */
+  it("draws a plan as an aligned checklist, marking a status it does not recognise", () => {
+    mount([
+      evt(0, "plan", {
+        entries: [
+          { content: "read the spec", priority: "medium", status: "completed" },
+          { content: "write the code", priority: "high", status: "in_progress" },
+          { content: "ship it", priority: "low", status: "from-a-newer-daemon" },
+        ],
+      }),
+    ]);
+    expect(screen.getByText("[plan] 1/3")).toBeDefined();
+    expect(screen.getByText("[x] read the spec")).toBeDefined();
+    // High priority is the one thing pulled out of an entry; medium and low say nothing.
+    expect(screen.getByText("[~] write the code (high)")).toBeDefined();
+    expect(screen.getByText("[?] ship it")).toBeDefined();
+  });
+
+  it("says a plan was cleared rather than drawing an empty checklist", () => {
+    mount([evt(0, "plan", { entries: [] })]);
+    expect(screen.getByText("[plan] cleared")).toBeDefined();
+  });
+
+  /**
+   * Occupancy renders as one status row per turn, not one per update. A meter on the session header
+   * is the better home and is still unbuilt, so this is the interim answer rather than the final one
+   * - but a level that restates itself must not stack up, which is what this pins.
+   */
+  it("shows one occupancy row for a burst of usage updates, not one each", () => {
+    mount([
+      evt(0, "assistant_text", { text: "hello world" }),
+      evt(1, "usage_update", { used: 12000, size: 200000 }),
+      evt(2, "usage_update", { used: 13500, size: 200000 }),
+      evt(3, "usage_update", { used: 14800, size: 200000 }),
+    ]);
+    expect(screen.getByText("hello world")).toBeDefined();
+    expect(screen.getByText(/context 14800\/200000 tokens/)).toBeDefined();
+    // The superseded readings are gone, not stacked above it.
+    expect(screen.queryByText(/12000|13500/)).toBeNull();
   });
 
   /**

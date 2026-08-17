@@ -15,10 +15,14 @@ import type { ThreadMessageLike } from "@assistant-ui/react";
  *   `[call-with-result, text]`. Today's transcript shows the result where it arrived.
  * - **Whitespace-only `assistant_text` disappears.** `fromThreadMessageLike` drops a text part
  *   whose text does not `trim()`; the current renderer emits a (blank) row for it.
+ * - **Three kinds emit fewer messages than events.** A run of `agent_thought_chunk` is one entry, and
+ *   `plan` and `usage_update` each fold onto the turn's first one, because a plan and an occupancy
+ *   reading are complete every time they are sent. So message count does not track event count -
+ *   which `tool_result` folding already made true, and these make true per turn.
  * - **Every `data-*` part needs a renderer.** `status`, `transcript_line`, `error`,
- *   `permission_request` and `approval_resolved` carry no visible text of their own, and neither
- *   does `user_message` attribution: the phase that mounts this must register a component per
- *   `DATA_PART` entry and read `metadata.custom.author`, or those lines render as nothing.
+ *   `permission_request`, `approval_resolved` and `plan` carry no visible text of their own, and
+ *   neither does `user_message` attribution: the phase that mounts this must register a component
+ *   per `DATA_PART` entry and read `metadata.custom.author`, or those lines render as nothing.
  */
 
 /**
@@ -52,6 +56,7 @@ export const DATA_PART = {
   permissionRequest: "data-cadre-permission-request",
   approvalResolved: "data-cadre-approval-resolved",
   permissionWithdrawn: "data-cadre-permission-withdrawn",
+  plan: "data-cadre-plan",
   unknown: "data-cadre-unknown",
 } as const;
 
@@ -81,7 +86,28 @@ export type CadreApprovalResolvedData = {
  * has to stay able to say "nobody decided this", and the moment it carries an identity it cannot.
  */
 export type CadrePermissionWithdrawnData = { requestId: string; cause: string; reason: string };
+
+/**
+ * One task in the agent's plan (protocol `PlanEntry`).
+ *
+ * `status` and `priority` are typed as bare strings rather than as the protocol's unions on
+ * purpose: both are `openEnum`s on the wire, so a member this build has never heard of is an
+ * *expected* value and not a violation. A renderer must therefore degrade on an unknown one rather
+ * than switch exhaustively over three.
+ */
+export type CadrePlanEntry = { content: string; status: string; priority: string };
+/** A whole plan. Always complete - see the `plan` case for why it replaces rather than appends. */
+export type CadrePlanData = { entries: CadrePlanEntry[] };
 export type CadreUnknownData = { kind: string; data: unknown };
+
+/**
+ * The `status.phase` reasoning is filed under.
+ *
+ * Named because two paths have to agree on it: `claude_tail`/`codex_tail` have emitted
+ * `status { phase: "thinking", detail }` for a thinking block since the mirror shipped, and the
+ * `agent_thought_chunk` case below deliberately produces the same thing.
+ */
+export const THINKING_PHASE = "thinking";
 
 /** Author of a `user_message`; multi-human attribution has no first-class concept (§8.1). */
 export type CadreAuthor = { userId: string; name: string };
@@ -194,6 +220,30 @@ function str(value: unknown, fallback = ""): string {
   return value === undefined || value === null ? fallback : String(value);
 }
 
+/**
+ * `plan.entries` coerced to a shape the renderer can draw without guarding every field.
+ *
+ * Coerced rather than passed through, for the same reason every other case here runs its fields
+ * through {@link str}: `event.data` is `z.unknown()` on the wire, so a malformed entry is
+ * reachable, and a renderer that has to defend itself against one is a renderer that will forget
+ * to. A missing `status` becomes `pending` and a missing `priority` becomes `medium` - both are
+ * required in the protocol, so an absent one is a bug upstream, and these are the two values that
+ * make the row read as "not started, unremarkable" rather than inventing urgency or completion.
+ *
+ * Takes an array, deliberately: a non-array `entries` is not a plan and the caller has to notice
+ * that rather than have it coerced away here. See the `plan` case.
+ */
+function planEntries(value: readonly unknown[]): CadrePlanEntry[] {
+  return value.map((raw) => {
+    const entry = typeof raw === "object" && raw !== null ? (raw as Record<string, unknown>) : {};
+    return {
+      content: str(entry.content),
+      status: str(entry.status, "pending"),
+      priority: str(entry.priority, "medium"),
+    };
+  });
+}
+
 function assistantMessage(id: string, content: ThreadMessageLike["content"]): ThreadMessageLike {
   return { role: "assistant", id, content };
 }
@@ -244,6 +294,20 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
   let runId = 0;
 
   /**
+   * The three things that supersede themselves rather than accumulate, held open while they can
+   * still absorb the next event of their kind. Each is an object already pushed onto `out`, mutated
+   * in place - the same relocation the `tool_result` case does onto its `tool_call` part, and safe
+   * for the same reason: every message here is built fresh inside this call, so nothing a previous
+   * call (or `createMessageMemo`) is still holding can be reached from here.
+   *
+   * Reasoning accumulates (a chunk is a fragment of one block); a plan and a usage report replace
+   * (each is complete on its own). Hence one appends to `detail` and the other two overwrite.
+   */
+  let openThought: CadreStatusData | undefined;
+  let openPlan: CadrePlanData | undefined;
+  let openUsage: CadreStatusData | undefined;
+
+  /**
    * Picks the call a result belongs to, oldest-first within each tier so that
    * call/result/call/result keeps its pairing when a wire id repeats:
    *
@@ -269,6 +333,11 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
     const { kind } = event.event;
     const d = dataOf(event);
     const id = (): string => makeId(sessionId, event.seq, usedIds);
+
+    // Anything at all closes the open reasoning block: text, a tool call, a status, the next turn.
+    // Reasoning resumed after the agent did something is a *second* thought, and gluing it onto the
+    // first would produce a paragraph the model never wrote in one piece.
+    if (kind !== "agent_thought_chunk") openThought = undefined;
 
     switch (kind) {
       case "assistant_text": {
@@ -362,6 +431,10 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
           metadata: { custom },
         });
         runId += 1;
+        // A new turn is a new plan and a fresh occupancy reading: see those cases for why both folds
+        // are scoped to a turn.
+        openPlan = undefined;
+        openUsage = undefined;
         break;
       }
 
@@ -451,50 +524,147 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
             detail,
           } satisfies CadreStatusData),
         );
+        // A rebind closes the plan and usage folds, and it is a *sharper* boundary than the user turn
+        // that closes them below. A T1 rebind restarts the agent process, so the context window the
+        // old one was filling is gone and the next reading describes a fresh window; a T0 switch
+        // changes which model is answering, so the plan after it belongs to a different agent.
+        // Folding across it would write the successor's numbers into a row sitting *above* this
+        // line - a transcript showing an agent's occupancy before the restart that created it.
+        openPlan = undefined;
+        openUsage = undefined;
         break;
       }
 
       case "agent_thought_chunk": {
-        // A status line rather than assistant text. The text *is* the model's own reasoning, and
-        // pushing it through `assistantMessage` would render it as the answer — a reader scrolling
-        // back could not tell what the agent concluded from what it merely considered, which is a
-        // worse failure than showing it plainly. `phase` names the activity, the reasoning rides in
-        // `detail`, and a part that styles thinking properly is still to be designed.
-        out.push(
-          dataMessage(id(), DATA_PART.status, {
-            phase: "thinking",
-            detail: { text: str(d.text) },
-          } satisfies CadreStatusData),
-        );
+        // A status line rather than assistant text, and #236 put the reason better than an earlier
+        // draft of this comment did, so it is kept verbatim: the text *is* the model's own
+        // reasoning, and pushing it through `assistantMessage` would render it as the answer - a
+        // reader scrolling back could not tell what the agent concluded from what it merely
+        // considered, which is a worse failure than showing it plainly.
+        //
+        // Which status: the one that already renders reasoning. `claude_tail` and `codex_tail` have
+        // emitted `status { phase: "thinking", detail }` for a thinking block since the mirror
+        // shipped, so this emits exactly that and the two paths become indistinguishable on screen.
+        // That is the point rather than a saving: the SDK path used to *discard* reasoning and the
+        // transcript path *disguised* it, so a part of its own would draw one kind of content two
+        // ways depending on how CADRE happened to be watching the agent.
+        //
+        // `detail` is the **bare string**, not #236's `{ text }` wrapper. `StatusPart` renders a
+        // string detail as prose (inline when short, in a disclosure when long) and anything else
+        // through `prettyJson`, so the wrapper renders a thought as `{"text": "…"}` in a code block.
+        // The wrapper was the safer shape for a change that added no renderer; with the rendering
+        // decided, the string is what makes SDK reasoning look like tail reasoning.
+        //
+        // **A contiguous run of chunks is one entry.** The event is a *chunk*: a streaming turn
+        // emits dozens, and one scrollback row each would shred a paragraph across a column of
+        // `[status] thinking` markers - measured on `origin/main`, where four chunks produce four
+        // rows. Appending to the open run keeps the block whole, and the run keeps its *first*
+        // chunk's id - what the library itself does to a chunked message, and what stops every
+        // arriving token from re-keying the row under the reader.
+        //
+        // The id of a folded row therefore follows the *earliest* event in the fold, so a late,
+        // lower-`seq` member re-keys it (one remount of one row, on out-of-order delivery only).
+        // Accepted rather than overlooked: it is inherent to folding, `tool_result` folding onto its
+        // call has the same property, and the alternative - keying on the newest member - would
+        // re-key the row on *every* streamed chunk instead of on a rare insertion.
+        //
+        // Zero-length chunks are appended like any other, deliberately: an emitter that opens a
+        // stream with an empty chunk should still get a row, because the alternative is a thought
+        // that appears only once its second chunk lands.
+        const text = str(d.text);
+        if (openThought) {
+          openThought.detail = `${str(openThought.detail)}${text}`;
+          break;
+        }
+        openThought = { phase: THINKING_PHASE, detail: text };
+        out.push(dataMessage(id(), DATA_PART.status, openThought));
         break;
       }
 
       case "plan": {
-        // The count is the summary because it is the question a reader has scrolling past ("how
-        // much is left?"); the entries ride in the disclosure. A first-class checklist that updates
-        // in place is the right rendering and is not this change.
-        const entries = Array.isArray(d.entries) ? d.entries : [];
-        out.push(
-          dataMessage(id(), DATA_PART.status, {
-            phase: entries.length === 1 ? "plan: 1 step" : `plan: ${entries.length} steps`,
-            detail: { entries },
-          } satisfies CadreStatusData),
-        );
+        // The first-class checklist that updates in place, which #236 named as the right rendering
+        // and deferred. Its other judgement is kept: **the count is the summary**, because "how much
+        // is left?" is the question a reader has scrolling past. It moved into `PlanPart`, where it
+        // can be `[plan] 1/3` - completed over total, which is the same question answered better
+        // than a bare step count can answer it.
+        //
+        // A plan is a **replacement, never a delta** - the protocol says so, down to "an empty
+        // `entries` means the plan is now empty, not that nothing changed". So a re-sent plan
+        // supersedes the one before it instead of joining it: it is folded onto the row the turn's
+        // first plan created, the same relocation `tool_result` does onto its `tool_call` above.
+        //
+        // Appending was the alternative and it is the wrong one twice over. It fills the scrollback
+        // with near-identical checklists, one per status flip on one entry - measured on
+        // `origin/main`, where four plan updates produce four rows whose summaries are *character
+        // for character identical* ("plan: 2 steps" four times), the differences being invisible
+        // inside the disclosures. And it leaves a reader who follows the protocol's own rule - hold
+        // the latest, discard the rest - scrolling to the last of them to learn what the plan is.
+        //
+        // Scoped to a turn, not to the session: `openPlan` is cleared at the `user_message`
+        // boundary, so each turn's plan is drawn where that turn announced it. Folding across a
+        // whole session would park a plan assembled at event 900 up beside the spawn banner.
+        //
+        // A payload whose `entries` is not a list is **not a plan**, and folding it would be the
+        // one genuinely dishonest thing this case could do: coerced to `[]` - which is what
+        // `Array.isArray(d.entries) ? d.entries : []` does on `origin/main`, measured as
+        // `plan: 0 steps` - it renders as "the plan is now empty", so a malformed event upstream
+        // would tell a reader the agent abandoned its plan. It degrades to the `unknown` part
+        // instead - which is exactly what that part is for - and the last good plan is left
+        // standing rather than retracted by a bug. `entries: []` still means what the protocol says
+        // it means, because that *is* a list.
+        if (!Array.isArray(d.entries)) {
+          const data: CadreUnknownData = { kind, data: event.event.data };
+          out.push(dataMessage(id(), DATA_PART.unknown, data));
+          break;
+        }
+        const entries = planEntries(d.entries);
+        if (openPlan) {
+          openPlan.entries = entries;
+          break;
+        }
+        openPlan = { entries };
+        out.push(dataMessage(id(), DATA_PART.plan, openPlan));
         break;
       }
 
       case "usage_update": {
-        // Occupancy, not a token breakdown: ACP v1 carries `used`/`size` and an optional cost and
-        // nothing finer, so this says what is known rather than implying an accounting it does not
-        // have. Cost only when the vendor sent one - a missing price is not zero.
+        // #236's row, folded. An earlier version of this branch emitted **nothing**, on the argument
+        // that occupancy is a property of the session rather than scrollback content and belongs in
+        // a context meter on `SessionHeader`. That argument is still true and is still not a reason
+        // to render nothing: the meter does not exist, nobody is committed to building it, and
+        // "invisible until someone builds a header" is a worse answer than an imperfect visible one.
+        // A surface that does not exist is not a rendering.
+        //
+        // So the row stays, with #236's wording and its rule intact: occupancy, not a token
+        // breakdown, because ACP v1 carries `used`/`size` and an optional cost and nothing finer, so
+        // this says what is known rather than implying an accounting it does not have.
+        //
+        // What changes is the *count* of rows. A usage update is a **level**, not an occurrence, so
+        // every one restates the same two numbers and appending each is the same defect the `plan`
+        // case above avoids - three updates, three rows on `origin/main`, differing in the third
+        // digit. It folds onto the turn's first one instead. This matters more than it looks: no
+        // adapter emits `usage_update` yet, so nothing fixes how often one will arrive, and a fold
+        // is the only shape that is right whether the emitter sends one per turn or one per token.
+        //
+        // **Cost only when the vendor sent one - a missing price is not zero** (#236's rule, and the
+        // sharpest thing in it). Kept exactly as #236 wrote it, and deliberately *not* extended: an
+        // earlier draft of this branch carried the last quoted cost forward across updates that
+        // stopped quoting one, reasoning that `UsageCost` is cumulative so silence cannot mean free.
+        // That reasoning is sound and the shape it produced is not - the row becomes one JSON object
+        // mixing `used`/`size` from this update with a `cost` from an older one, with nothing saying
+        // so, which is exactly the misreading #236's rule exists to prevent. Since no adapter emits
+        // `usage_update` yet, an intermittent-cost emitter is speculation, and replacement is the
+        // rule everywhere else in this case. A row therefore reports what its own update reported.
         const detail: Record<string, unknown> = { used: d.used, size: d.size };
         if (d.cost !== undefined) detail.cost = d.cost;
-        out.push(
-          dataMessage(id(), DATA_PART.status, {
-            phase: `context ${str(d.used, "?")}/${str(d.size, "?")} tokens`,
-            detail,
-          } satisfies CadreStatusData),
-        );
+        const phase = `context ${str(d.used, "?")}/${str(d.size, "?")} tokens`;
+        if (openUsage) {
+          openUsage.phase = phase;
+          openUsage.detail = detail;
+          break;
+        }
+        openUsage = { phase, detail };
+        out.push(dataMessage(id(), DATA_PART.status, openUsage));
         break;
       }
 
