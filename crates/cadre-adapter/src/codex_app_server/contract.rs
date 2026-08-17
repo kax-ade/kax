@@ -24,7 +24,11 @@
 //!    [`KNOWN_DIVERGENCES`] entry being removed.
 //! 3. **`tests/codex_contract.rs::the_installed_codex_still_matches_the_snapshot`** — `#[ignore]`d,
 //!    runs the real generator, and is **the only thing here that can notice the vendor moving.**
-//!    Say that out loud rather than letting a green suite imply more than it proves.
+//!    Say that out loud rather than letting a green suite imply more than it proves. It is
+//!    `#[ignore]`d because it needs a `codex` install, *not* because nothing runs it:
+//!    `.github/workflows/vendor-drift.yml` runs it weekly against `@openai/codex@latest`. So a green
+//!    `cargo test` still proves only mechanism 2, and the answer to "has the vendor moved" now has
+//!    somewhere to arrive from without a human remembering to ask.
 //!
 //! # The six parameters §6 of the design left open
 //!
@@ -39,12 +43,15 @@
 //!    already in the repository. The checked-in snapshot is that reproduction, so CI compares
 //!    against it directly and the gate needs no network, no npm, and no vendor CLI.
 //!
-//!    The cost is stated plainly: **CI cannot notice the vendor moving.** Only
-//!    `tests/codex_contract.rs::the_installed_codex_still_matches_the_snapshot` can, and it runs on
-//!    a developer machine. A scheduled job installing `@openai/codex@latest` and running that
-//!    `#[ignore]`d test is the natural next step and is deliberately not added here, because it
-//!    could not be verified in this change and a CI job that silently does not run is worse than a
-//!    documented manual one.
+//!    The cost was stated plainly and has since been paid down: the **pull-request** gate cannot
+//!    notice the vendor moving, and only
+//!    `tests/codex_contract.rs::the_installed_codex_still_matches_the_snapshot` can. That test is no
+//!    longer developer-machine-only — `.github/workflows/vendor-drift.yml` installs
+//!    `@openai/codex@latest` weekly and runs it, which was named here as the natural next step and
+//!    withheld until it could be verified. It has been: the generator needs no credential and no
+//!    network, `@openai/codex@latest` was `0.147.0` when the job was written, and the job asserts
+//!    each check reported `1 passed` so that a renamed test is red rather than quietly absent.
+//!    See issue #146.
 //!
 //! 2. **Schema normalisation.** Six rules, spelled out on `tests/codex_contract.rs::extract`:
 //!    resolve `$ref` rather than compare it; treat `oneOf`/`anyOf` as alternatives and `allOf` as a

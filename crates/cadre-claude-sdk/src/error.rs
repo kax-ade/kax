@@ -33,8 +33,14 @@ pub enum ClaudeError {
     ///
     /// **This is how an unsupported operation surfaces**, and the reason it is a distinct variant
     /// rather than a generic failure. The measured text for a subtype the build does not know is
-    /// `Unsupported control request subtype: <name>`; [`ClaudeError::is_unsupported`] matches it,
-    /// so `set_model` on an older build becomes a report rather than a no-op.
+    /// `<`[`crate::wire::UNSUPPORTED_SUBTYPE_MARKER`]`>: <name>`;
+    /// [`ClaudeError::is_unsupported`] matches it, so `set_model` on an older build becomes a
+    /// report rather than a no-op.
+    ///
+    /// `message` is the CLI's own text, carried through verbatim rather than mapped onto a message
+    /// of ours. That is deliberate: when the vendor rewords the marker, `is_unsupported` stops
+    /// recognising it, and the only thing that makes the resulting report diagnosable is the new
+    /// wording appearing in it.
     #[error("Claude Code refused the {subtype} control request: {message}")]
     ControlRequestFailed { subtype: String, message: String },
 
@@ -88,10 +94,18 @@ impl ClaudeError {
     /// list. It is still better than the alternatives: treating every control error as
     /// "unsupported" would report a transient failure as a missing capability, and treating none
     /// as unsupported would put us back to the silent no-op the daemon's contract forbids.
+    ///
+    /// The string itself is [`crate::wire::UNSUPPORTED_SUBTYPE_MARKER`], which is where the reword
+    /// risk is documented and where a reword is applied. **A `false` here does not mean "not
+    /// unsupported"**; it means the message did not carry that marker, which covers both a
+    /// genuinely transient failure and a build that has reworded the marker. Nothing on the wire
+    /// distinguishes the two, so a caller must not read `false` as proof of a working capability —
+    /// the reason the message is always reported verbatim (see [`Self::ControlRequestFailed`]'s
+    /// `Display`) is that the vendor's own text is the only evidence a bug report can carry.
     pub fn is_unsupported(&self) -> bool {
         match self {
             ClaudeError::ControlRequestFailed { message, .. } => {
-                message.contains("Unsupported control request subtype")
+                message.contains(crate::wire::UNSUPPORTED_SUBTYPE_MARKER)
             }
             _ => false,
         }
