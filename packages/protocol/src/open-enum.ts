@@ -113,6 +113,8 @@ export const OPEN_ENUM_EXPORTS = [
   "ModeRefusalReason",
   "PlanEntryPriority",
   "PlanEntryStatus",
+  "SessionActivityState",
+  "StopReason",
   "ToolCallStatus",
   "ToolKind",
 ] as const;

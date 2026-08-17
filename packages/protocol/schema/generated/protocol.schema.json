@@ -1823,7 +1823,8 @@
         "binding_changed",
         "plan",
         "agent_thought_chunk",
-        "usage_update"
+        "usage_update",
+        "state_update"
       ]
     },
     "FileEntryStatus": {
@@ -4548,6 +4549,15 @@
         }
       ]
     },
+    "SessionActivityState": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "running",
+        "requires_action",
+        "idle"
+      ]
+    },
     "SessionAttach": {
       "type": "object",
       "properties": {
@@ -5856,6 +5866,36 @@
         "projectId"
       ],
       "additionalProperties": true
+    },
+    "StateUpdateData": {
+      "type": "object",
+      "properties": {
+        "state": {
+          "$ref": "#/$defs/SessionActivityState"
+        },
+        "stopReason": {
+          "$ref": "#/$defs/StopReason"
+        }
+      },
+      "required": [
+        "state"
+      ],
+      "additionalProperties": true
+    },
+    "StopReason": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "end_turn",
+        "max_tokens",
+        "max_turn_requests",
+        "refusal",
+        "cancelled",
+        "_error",
+        "_exited",
+        "_stopped",
+        "_rebound"
+      ]
     },
     "TerminalId": {
       "type": "string",

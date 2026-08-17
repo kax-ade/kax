@@ -117,7 +117,9 @@ pub fn domain(kind: EventKind) -> Domain {
             session_update: "agent_message_chunk",
             loses: &[
                 "message identity — v1's `messageId` groups chunks into a message and CADRE \
-                 mints none, so every chunk projects as its own message (Spec B2)",
+                 mints none, so every chunk projects as its own message. Still true after \
+                 Spec B2: §3b scopes identity in only if the lifecycle needs it, and the \
+                 lifecycle is per session and reads no message, so B2 did not mint one",
                 "non-text content — CADRE's `assistant_text` is `{text}`, so v1's image, audio \
                  and embedded-resource content blocks are unreachable rather than lost",
             ],
@@ -218,9 +220,24 @@ pub fn domain(kind: EventKind) -> Domain {
             why: "A vendor lifecycle aside — `phase: init`, `result`, `compact_summary`. v1's \
                   `current_mode_update` and `session_info_update` are about session \
                   configuration and metadata, not about where a turn is, and mapping onto \
-                  either would assert something the phase does not say. The genuine home for \
-                  this is the `state_update` idea taken from v2, which §3b makes CADRE-native \
-                  and `_meta`-only, and which is Spec B2's.",
+                  either would assert something the phase does not say. Where a turn *is* now \
+                  has its own kind, `state_update`, which is excluded for its own reasons \
+                  below; a `status` stays an aside and is not promoted into one.",
+        },
+        EventKind::StateUpdate => Domain::Excluded {
+            reason: ExclusionReason::NoV1Equivalent,
+            why: "Where the agent's foreground work is (§3b). This is the one CADRE kind whose \
+                  absence from v1 is *documented upstream*: ACP's own issue #554 is that v1 has \
+                  no protocol-level signal that a turn's updates have all been delivered, and \
+                  v2 answers it with a `state_update` session update that v1 does not have. So \
+                  there is no v1 discriminant to project onto, and inventing one would put a \
+                  variant on the wire that no conforming v1 peer can parse. §3b's stated route \
+                  is `_meta` — and this projection models `_meta` on no variant, so today the \
+                  state reaches an external v1 peer by no route at all. Either way the rule is \
+                  the same one §3b sets and §8 keeps: a conforming v1 peer may ignore `_meta` \
+                  entirely, so **no CADRE behaviour may depend on an external peer honouring \
+                  it**. Nothing does: the state machine (`crate::lifecycle`) is driven by \
+                  CADRE's own events and operations and never reads a peer's answer.",
         },
         EventKind::Error => Domain::Excluded {
             reason: ExclusionReason::ElsewhereInAcp,
@@ -560,6 +577,7 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
         // silently produce nothing.
         EventKind::PermissionRequest
         | EventKind::Status
+        | EventKind::StateUpdate
         | EventKind::Error
         | EventKind::TranscriptLine
         | EventKind::ApprovalResolved
@@ -641,7 +659,7 @@ mod tests {
         let members = artifact["$defs"]["EventKind"]["enum"]
             .as_array()
             .expect("EventKind is a string enum in the artifact");
-        assert_eq!(members.len(), 14, "the vocabulary changed; classify the new kinds");
+        assert_eq!(members.len(), 15, "the vocabulary changed; classify the new kinds");
 
         let mut projected = Vec::new();
         let mut excluded = Vec::new();
@@ -687,6 +705,7 @@ mod tests {
                 "approval_resolved",
                 "permission_withdrawn",
                 "binding_changed",
+                "state_update",
             ]
         );
     }
@@ -758,10 +777,16 @@ mod tests {
             json!({ "message": "the CLI exited 1", "denied": "vendor-has-no-adapter" }),
             // `transcript_line`: whatever the vendor wrote, verbatim.
             json!({ "line": "{\"type\":\"assistant\"}", "text": "raw" }),
+            // `state_update`, as `crate::lifecycle` emits it — both the settling shape and the
+            // one that carries no reason, since only the first has a field a projection could
+            // be tempted to read.
+            json!({ "state": "idle", "stopReason": "end_turn" }),
+            json!({ "state": "running" }),
         ];
         for kind in [
             EventKind::PermissionRequest,
             EventKind::Status,
+            EventKind::StateUpdate,
             EventKind::Error,
             EventKind::TranscriptLine,
             EventKind::ApprovalResolved,
