@@ -171,23 +171,53 @@ pub async fn run_login(args: &LoginArgs) -> u8 {
 
 async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
-    let user = cadred::paths::read_user_config(&config_dir);
-    let signed_in_here =
-        user.as_ref().is_some_and(|user| same_relay(&user.relay_url, url));
-    if !signed_in_here && !machine_only {
+    // Any account on the relay being enrolled into, not "the one identity this machine had".
+    // `read_user_config` could only ever answer about one relay, so enrolling into a second relay
+    // you were signed in to still refused; with `accounts/` the question is answerable.
+    cadred::paths::migrate_user_config(&config_dir);
+    let accounts = cadred::paths::read_accounts(&config_dir);
+    let on_this_relay: Vec<&cadred::paths::Account> =
+        accounts.iter().filter(|account| same_relay(&account.relay_url, url)).collect();
+    // Several accounts on the relay being enrolled into: refuse rather than take the first by id.
+    // Enrolment spends an auth key and stamps the binding, so guessing here would put the machine
+    // in a workspace as an identity the operator did not choose — and `--machine-only` is the
+    // documented way to enrol without naming one.
+    if on_this_relay.len() > 1 && !machine_only {
         eprintln!(
             "{}",
-            not_signed_in_to_enroll(url, user.as_ref().map(|user| user.relay_url.as_str()))
+            cadred::paths::AccountRefusal::AmbiguousRelay {
+                relay_url: url.to_string(),
+                account_ids: on_this_relay.iter().map(|a| a.account_id.clone()).collect(),
+            }
+        );
+        return 1;
+    }
+    let user = on_this_relay.first().map(|account| (*account).clone());
+    let signed_in_here = user.is_some();
+    if !signed_in_here && !machine_only {
+        // The refusal names *a* relay this machine is signed in to, as it always did. With several
+        // it names the first by account id, which is stable rather than arbitrary.
+        eprintln!(
+            "{}",
+            not_signed_in_to_enroll(url, accounts.first().map(|account| account.relay_url.as_str()))
         );
         return 1;
     }
 
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());
+    // Which account the binding records as its owner. Empty for `--machine-only` even when somebody
+    // *is* signed in on this relay: the flag says "enrol the machine, not me", and stamping the
+    // account would contradict the `user_token` that is withheld on the same condition.
+    let account_id = if machine_only {
+        String::new()
+    } else {
+        user.as_ref().map(|user| user.account_id.clone()).unwrap_or_default()
+    };
     let user_token = if signed_in_here && !machine_only {
         // `signedInHere` implies a user, which is how the TypeScript reads `user.publicKey` here
         // without a null check.
-        let Some(user) = user else { return report_error("user.json disappeared mid-login") };
+        let Some(user) = user else { return report_error("the account disappeared mid-login") };
         match cadre_forwarder::rest::RelayRest::new(
             // `parsed.url.replace(/\/$/, "")` — the enrolment call strips the slash itself, but
             // the authentication that precedes it is given the stripped URL explicitly.
@@ -213,6 +243,7 @@ async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool
         name: name.to_string(),
         config_dir,
         user_token,
+        account_id,
         http,
     })
     .await;

@@ -673,6 +673,7 @@ mod tests {
             secret_key: "sk".into(),
             workspace_id: "w1".into(),
             binding_id: "b1".into(),
+            account_id: String::new(),
         }
     }
 
