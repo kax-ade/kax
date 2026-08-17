@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionState, SessionSummary, Presence, PresenceViewer, stateFromLegacyClass, takeoverKind } from "./events.js";
+import { SessionEvent, EventKind, DaemonEvent, OUT_OF_BAND_SEQ, SessionState, SessionSummary, Presence, PresenceViewer, SessionActivityState, StateUpdateData, StopReason, stateFromLegacyClass, takeoverKind } from "./events.js";
+import { openEnumMembers } from "./open-enum.js";
 
 describe("EventKind", () => {
   it("accepts known kinds and rejects others", () => {
@@ -226,5 +227,78 @@ describe("presence verified flag (0c)", () => {
     expect(PresenceViewer.parse(relay)).toEqual(relay);
     const msg = { type: "presence", sessionId: "s-1", viewers: [legacy, relay] };
     expect(Presence.parse(msg)).toEqual(msg);
+  });
+});
+
+/**
+ * §3b's lifecycle vocabulary. Modelled on ACP v2's `state_update` and verified against
+ * `schema/v2/schema.json` (blob `de043e9…`, repo HEAD `7b160ae…`) rather than from the design's
+ * prose: v2 puts `stopReason` on the **idle** variant alone, and reserves `_`-prefixed values for
+ * implementation-specific extensions — which is where CADRE's four causes live.
+ */
+describe("state_update", () => {
+  it("is a kind of its own rather than a status phase", () => {
+    expect(EventKind.safeParse("state_update").success).toBe(true);
+  });
+
+  it("carries a state, and a stop reason only when it settles", () => {
+    expect(StateUpdateData.parse({ state: "running" })).toEqual({ state: "running" });
+    expect(StateUpdateData.parse({ state: "requires_action" })).toEqual({ state: "requires_action" });
+    expect(StateUpdateData.parse({ state: "idle", stopReason: "end_turn" }))
+      .toEqual({ state: "idle", stopReason: "end_turn" });
+  });
+
+  /**
+   * Both taxonomies are open, per §3c — and this is not decoration. v2's own `StateUpdate` has an
+   * `other` arm for "custom or future session state" and its `StopReason` has one too, so a peer
+   * speaking a later variant of the idea is a case the protocol already anticipates.
+   */
+  it("preserves a state and a stop reason this build does not know", () => {
+    expect(StateUpdateData.parse({ state: "_compacting", stopReason: "_disk_full" }))
+      .toEqual({ state: "_compacting", stopReason: "_disk_full" });
+  });
+
+  it("refuses a state that is not a non-empty string", () => {
+    expect(StateUpdateData.safeParse({}).success).toBe(false);
+    expect(StateUpdateData.safeParse({ state: "" }).success).toBe(false);
+    expect(StateUpdateData.safeParse({ state: 7 }).success).toBe(false);
+  });
+
+  /**
+   * **The invariant the schema does not carry, asserted so the tolerance is a decision rather
+   * than an accident.** An independent review noticed that the test above only parses valid
+   * examples, so nothing recorded what the schema does with the two shapes CADRE never emits: a
+   * reason on a state that is not a stop, and an idle without one. It accepts both.
+   *
+   * Left accepting them, deliberately. Rejecting would need a cross-field `.refine()`, and this
+   * package's refinements are documented as **not surviving into the JSON Schema artifact** — so
+   * the Rust and Go peers would not enforce it and the three languages would disagree about which
+   * messages are legal, which is a worse defect than a field a reader can ignore. The obligation
+   * is therefore enforced at the emitter, where one implementation can carry it:
+   * `crates/cadre-protocol/src/lifecycle.rs` never produces either shape, and
+   * `every_idle_edge_carries_a_reason_and_no_other_edge_does` is the fence.
+   */
+  it("tolerates the two shapes CADRE never emits, because a refinement would not reach every peer", () => {
+    expect(StateUpdateData.parse({ state: "running", stopReason: "end_turn" }))
+      .toEqual({ state: "running", stopReason: "end_turn" });
+    expect(StateUpdateData.parse({ state: "idle" })).toEqual({ state: "idle" });
+  });
+
+  /**
+   * The four CADRE-native reasons are `_`-prefixed and v2's five are not, which is exactly the
+   * split §3c asks for: our extensions cannot collide with a value ACP standardises later.
+   */
+  it("knows v2's five stop reasons and namespaces its own", () => {
+    const members = openEnumMembers(StopReason);
+    expect(members).toEqual([
+      "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled",
+      "_error", "_exited", "_stopped", "_rebound",
+    ]);
+    for (const member of members!.slice(5)) expect(member.startsWith("_")).toBe(true);
+    for (const member of members!.slice(0, 5)) expect(member.startsWith("_")).toBe(false);
+  });
+
+  it("knows v2's three states", () => {
+    expect(openEnumMembers(SessionActivityState)).toEqual(["running", "requires_action", "idle"]);
   });
 });

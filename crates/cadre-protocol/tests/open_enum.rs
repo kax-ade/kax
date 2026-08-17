@@ -167,5 +167,6 @@ fn the_two_forward_compatibility_mechanisms_stay_disjoint() {
         );
     }
     assert!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.contains(&"ToolKind"));
-    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 7);
+    // 7 at #231, plus `SessionActivityState` and `StopReason` from §3b's lifecycle.
+    assert_eq!(cadre_protocol::generated::PRESERVING_ENUM_DEFS.len(), 9);
 }
