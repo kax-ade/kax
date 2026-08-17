@@ -2,11 +2,11 @@ import { useEffect, useMemo, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { relayAuthenticate } from "@cadre/transport/client";
 import type { NormalizedEvent } from "@cadre/adapter/normalize";
-import type { SessionEventMsg } from "@cadre/protocol";
+import type { ArchiveContentsResponse, SessionEventMsg } from "@cadre/protocol";
 import { ReadOnlyTranscript } from "./transcript/Transcript.js";
 import { RecoveryCeremonyDialog } from "./RecoveryCeremonyDialog.js";
 import { Button } from "./ui/button.js";
-import { ArchiveReadError, readArchive } from "../crypto/archive-reader.js";
+import { ArchiveReadError, hasOrgUnwrap, orgSecretOpensArchive, readArchive } from "../crypto/archive-reader.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
 import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
@@ -67,6 +67,11 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   // secret, which no persisted account holds. The ceremony below supplies it.
   const [orgSecretKeyB64, setOrgSecretKeyB64] = useState<string>();
   const [ceremonyOpen, setCeremonyOpen] = useState(false);
+  // Kept so the ceremony can check its reconstruction against this archive's own org wrap
+  // (issue #143). Without a check a mistyped share yields a key that opens nothing and the user is
+  // told the *archive* is corrupt; checking against `archive.orgRecoveryPublicKey` instead would
+  // be worse, since that is the workspace's current key and this archive may predate a rotation.
+  const [contents, setContents] = useState<ArchiveContentsResponse>();
 
   const keyInputs = useMemo(
     () => ({ ...loadLocalKeys(account), ...(orgSecretKeyB64 !== undefined ? { orgSecretKeyB64 } : {}) }),
@@ -85,8 +90,9 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
 
       try {
         const token = account.accessToken ?? await relayAuthenticate(account.relayUrl, account.publicKey, account.secretKey, fetchImpl);
-        const contents = await getArchiveContents(account.relayUrl, token, sessionId, fetchImpl);
-        const result = await readArchive(contents, { ...keyInputs, fetchImpl });
+        const archiveContents = await getArchiveContents(account.relayUrl, token, sessionId, fetchImpl);
+        if (!cancelled) setContents(archiveContents);
+        const result = await readArchive(archiveContents, { ...keyInputs, fetchImpl });
         if (!cancelled) setState({ status: "ok", events: toSessionEventMsgs(sessionId, result.events) });
       } catch (err) {
         if (cancelled) return;
@@ -115,14 +121,20 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
       <div role="alert" className="space-y-2 p-3 text-sm text-muted-foreground">
         <div className="font-medium text-foreground">Cannot open this archive</div>
         <div>{state.message}</div>
-        {state.reason === "no-unwrap-secret" && orgSecretKeyB64 === undefined ? (
+        {/*
+          * An archive with no org wrap has no quorum that opens it, so the offer would be a dead
+          * end - and the wrap is also what the ceremony checks its result against, so the button
+          * and the check appear together.
+          */}
+        {state.reason === "no-unwrap-secret" && orgSecretKeyB64 === undefined && contents !== undefined && hasOrgUnwrap(contents) ? (
           <Button type="button" variant="outline" size="sm" onClick={() => setCeremonyOpen(true)}>
             Recover with org key
           </Button>
         ) : null}
-        {ceremonyOpen ? (
+        {ceremonyOpen && contents !== undefined ? (
           <RecoveryCeremonyDialog
             flow="org-key"
+            check={(secretB64) => orgSecretOpensArchive(contents, secretB64)}
             onRecovered={(secretB64) => {
               setCeremonyOpen(false);
               setOrgSecretKeyB64(secretB64); // retries the read via keyInputs

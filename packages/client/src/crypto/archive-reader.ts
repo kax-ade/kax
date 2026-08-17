@@ -107,6 +107,39 @@ function normalizeArchive(vendor: ArchiveContentsResponse["archive"]["vendor"], 
   return events;
 }
 
+/** Does this archive carry org wraps at all, i.e. is a break-glass quorum any use on it? */
+export function hasOrgUnwrap(contents: ArchiveContentsResponse): boolean {
+  return contents.unwraps.some((unwrap) => unwrap.kind === "org");
+}
+
+/**
+ * The integrity check for an org-recovery ceremony (issue #143): does the reconstructed secret
+ * actually open *this archive's* org wrap?
+ *
+ * The obvious check — compare against `archive.orgRecoveryPublicKey` — is wrong here, and wrong in
+ * the direction that locks people out. That field is the workspace's **current** org key, resolved
+ * live by the relay (`services/api/internal/relay/archive_routes.go`, `decorate`), while an archive
+ * stays wrapped to the generation that was current when it was written — and `RecoveryConfigPanel`
+ * mints a *new* org key every time org recovery is saved. So a correct quorum for an older
+ * generation would fail a public-key comparison even though it opens the archive perfectly.
+ *
+ * The wrap itself has no such ambiguity: `box` is authenticated, so opening it is proof the secret
+ * is the right one, generation and all. `some` rather than `every` because a long archive can span
+ * an org rotation, with later epochs wrapped to a newer key; opening any epoch is enough to say the
+ * shares were good, and `readArchive` reports the epochs this key cannot reach on its own terms.
+ */
+export function orgSecretOpensArchive(contents: ArchiveContentsResponse, orgSecretKeyB64: string): boolean {
+  return contents.unwraps.some((unwrap) => {
+    if (unwrap.kind !== "org") return false;
+    try {
+      unwrapSessionKey(unwrap, { orgSecretKeyB64 });
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 export function unwrapArchiveSessionKey(contents: ArchiveContentsResponse, inputs: DecryptInputs): string {
   const keys = unwrapArchiveSessionKeys(contents, inputs);
   const first = [...keys.entries()].sort(([a], [b]) => a - b)[0];

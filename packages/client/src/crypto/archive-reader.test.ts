@@ -15,7 +15,14 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 import { buildProvisioning } from "./recovery.js";
-import { ArchiveReadError, readArchive, unwrapArchiveSessionKey, unwrapArchiveSessionKeys } from "./archive-reader.js";
+import {
+  ArchiveReadError,
+  hasOrgUnwrap,
+  orgSecretOpensArchive,
+  readArchive,
+  unwrapArchiveSessionKey,
+  unwrapArchiveSessionKeys,
+} from "./archive-reader.js";
 
 const claudeJsonl = `${JSON.stringify({
   type: "assistant",
@@ -350,5 +357,77 @@ describe("org recovery unwraps (mechanism C)", () => {
     // A device or user secret must not be silently tried against an org wrap.
     expect(() => unwrapArchiveSessionKeys(contents, { deviceSecretKeyB64: orgKey.secretKey }))
       .toThrow(/org unwrap requires orgSecretKeyB64/);
+  });
+
+  // Issue #143: the org ceremony authenticates its reconstruction here, against the archive's own
+  // wrap. `box` carries a MAC, so opening it is proof the key is right - and unlike the archive's
+  // `orgRecoveryPublicKey`, it does not go stale when the workspace rotates its org key.
+  describe("orgSecretOpensArchive", () => {
+    function orgContents(sessionKey: string, orgPublicKey: string, workspaceKey = orgPublicKey): ArchiveContentsResponse {
+      return {
+        archive: { ...archiveBase("claude"), orgRecoveryPublicKey: workspaceKey },
+        chunks: [],
+        unwraps: [orgWrap(sessionKey, orgPublicKey)],
+        urlTtlSeconds: 60,
+      };
+    }
+
+    it("accepts the secret that opens the wrap and refuses any other", () => {
+      const orgKey = generateSigningKeyPair();
+      const other = generateSigningKeyPair();
+      const contents = orgContents(generateSymmetricKey(), orgKey.publicKey);
+
+      expect(orgSecretOpensArchive(contents, orgKey.secretKey)).toBe(true);
+      expect(orgSecretOpensArchive(contents, other.secretKey)).toBe(false);
+      // What a quorum short of the threshold hands back: 64 bytes of the right shape.
+      expect(orgSecretOpensArchive(contents, b64(new Uint8Array(64)))).toBe(false);
+    });
+
+    it("still accepts an archive written under a previous org key generation", () => {
+      const oldGeneration = generateSigningKeyPair();
+      const currentGeneration = generateSigningKeyPair();
+      // The archive keeps the generation it was written under; `archive.orgRecoveryPublicKey` is
+      // the workspace's *current* key, which the relay resolves live. Checking the reconstruction
+      // against that field would reject the only quorum that can open this archive.
+      const contents = orgContents(generateSymmetricKey(), oldGeneration.publicKey, currentGeneration.publicKey);
+
+      expect(orgSecretOpensArchive(contents, oldGeneration.secretKey)).toBe(true);
+      expect(orgSecretOpensArchive(contents, currentGeneration.secretKey)).toBe(false);
+    });
+
+    it("accepts a quorum that opens one epoch of an archive that spans an org rotation", () => {
+      const oldGeneration = generateSigningKeyPair();
+      const newGeneration = generateSigningKeyPair();
+      const contents: ArchiveContentsResponse = {
+        archive: { ...archiveBase("claude"), orgRecoveryPublicKey: newGeneration.publicKey, currentKeyId: 1 },
+        chunks: [],
+        unwraps: [
+          orgWrap(generateSymmetricKey(), oldGeneration.publicKey, 0),
+          orgWrap(generateSymmetricKey(), newGeneration.publicKey, 1),
+        ],
+        urlTtlSeconds: 60,
+      };
+
+      // Deliberately `some`, not `every`: each generation's quorum opens its own epochs, so
+      // demanding all of them would call a correct reconstruction corrupt. Whether the *whole*
+      // archive is readable is `readArchive`'s answer to give, per epoch, and not this check's.
+      expect(orgSecretOpensArchive(contents, oldGeneration.secretKey)).toBe(true);
+      expect(orgSecretOpensArchive(contents, newGeneration.secretKey)).toBe(true);
+      expect(orgSecretOpensArchive(contents, generateSigningKeyPair().secretKey)).toBe(false);
+    });
+
+    it("refuses an archive with no org wrap at all, and hasOrgUnwrap says so first", () => {
+      const orgKey = generateSigningKeyPair();
+      const contents: ArchiveContentsResponse = {
+        archive: archiveBase("claude"),
+        chunks: [],
+        unwraps: [],
+        urlTtlSeconds: 60,
+      };
+
+      expect(hasOrgUnwrap(contents)).toBe(false);
+      expect(orgSecretOpensArchive(contents, orgKey.secretKey)).toBe(false);
+      expect(hasOrgUnwrap(orgContents(generateSymmetricKey(), orgKey.publicKey))).toBe(true);
+    });
   });
 });
