@@ -876,6 +876,63 @@ pub fn deliver(harness: &Harness, machine_id: &str, key: &str, command: serde_js
     harness.relay.push("frame", frame);
 }
 
+/// Deliver one frame with the scope, session id and **plaintext** a test chooses.
+///
+/// [`deliver`] cannot express any of the three: it is machine-scoped, and it serialises a JSON
+/// value, so a payload that is not JSON at all — one of the inbound drops issue #183 is about — has
+/// no way to reach the daemon through it.
+pub fn deliver_sealed(
+    harness: &Harness,
+    machine_id: &str,
+    scope: &str,
+    session_id: Option<&str>,
+    key: &str,
+    plaintext: &str,
+    sender: Option<&str>,
+) {
+    let sealed = cadre_crypto::secretbox_seal(plaintext, key).expect("seal");
+    let mut frame = serde_json::json!({
+        "type": "relay.frame",
+        "scope": scope,
+        "machineId": machine_id,
+        "nonce": sealed.nonce,
+        "ciphertext": sealed.ciphertext,
+    });
+    if let Some(session_id) = session_id {
+        frame["sessionId"] = serde_json::Value::String(session_id.to_owned());
+    }
+    if let Some(sender) = sender {
+        frame["senderUserId"] = serde_json::Value::String(sender.to_owned());
+    }
+    harness.relay.push("frame", frame);
+}
+
+/// Block until a log line matching `matches` is recorded, or fail loudly with everything that was.
+pub async fn wait_for_log(
+    harness: &Harness,
+    what: &str,
+    matches: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(line) = harness
+            .logs
+            .lock()
+            .expect("log mutex")
+            .iter()
+            .find(|line| matches(line))
+            .cloned()
+        {
+            return line;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let seen = harness.logs.lock().expect("log mutex").join("\n  ");
+            panic!("timed out waiting for {what}; the daemon logged:\n  {seen}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// Open a sealed frame the machine sent.
 pub fn open_frame(frame: &RelayFrame, key: &str) -> serde_json::Value {
     let plain = cadre_crypto::secretbox_open(
