@@ -457,9 +457,13 @@ test("the relay step offers the dev relay this build was served with", async ({ 
    * Derived rather than hardcoded because the env var is the supported override: a distribution
    * that sets CADRE_OFFICIAL_RELAY_URL and then runs the suite would otherwise fail this test for
    * doing exactly what it is meant to do. Unset -- every run today -- this is the dev server's
-   * fallback, deploy/docker-compose.dev.yml's relay on 8790.
+   * own proxied origin.
+   *
+   * Port 3000 even though the scenarios server listens on 3100, and that is not a bug: the define
+   * is baked from `server.port`, so it names the origin `pnpm dev` serves, which is the origin a
+   * developer signs in against. Nothing signs in here -- these scenarios stub fetch.
    */
-  const expected = process.env.CADRE_OFFICIAL_RELAY_URL || "http://localhost:8790";
+  const expected = process.env.CADRE_OFFICIAL_RELAY_URL || "http://localhost:3000";
   await expect(page.getByText(expected, { exact: true })).toBeVisible();
 });
 

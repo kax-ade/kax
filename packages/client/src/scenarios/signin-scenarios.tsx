@@ -213,7 +213,7 @@ export const signInScenarioDescriptions: Record<string, string> = {
   "signin-relay-step": "Official relay or a typed URL; the probe runs before any password is asked for.",
   "signin-relay-step-self-hosted": "CADRE_OFFICIAL_RELAY_URL unset: the option is hidden, not shown pointing at nothing.",
   "signin-relay-step-dev-default":
-    "No prop, so this is the build-time define: a dev server offers the local relay on 8790.",
+    "No prop, so this is the build-time define: a dev server offers its own proxied origin.",
   "signin-relay-not-cadre": "Something answered and it was not a relay - a different sentence from 'unreachable'.",
   "signin-relay-unreachable": "Nothing answered. The remedy is the address or the network, not the app.",
   "signin-credentials": "Email and password, with the create-account tab alongside.",

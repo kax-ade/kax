@@ -34,12 +34,13 @@ async function defineFor(mode: string, command: "serve" | "build"): Promise<unkn
 }
 
 describe("the relay offered as official", () => {
-  it("is the local dev relay when vite is serving in development", async () => {
-    // `pnpm dev`, and therefore `tauri dev` (its beforeDevCommand is that script).
-    // deploy/docker-compose.dev.yml publishes the relay on 8790. Without this the first step of
-    // sign-in is one radio and an empty box, so every developer retypes the same address to
-    // reach the stack they already have running.
-    await expect(defineFor("development", "serve")).resolves.toBe("http://localhost:8790");
+  it("is the dev server's own origin when vite is serving in development", async () => {
+    // `pnpm dev`, and therefore `tauri dev` (its beforeDevCommand is that script). The dev
+    // server's own origin rather than a service port, because `server.proxy` path-splits there
+    // to cadre-api and cadre-relay the way caddy does -- devGateway.test.ts holds that table to
+    // the Caddyfile's. Naming either service directly cannot work: 8790 serves no `/version` and
+    // neither service emits CORS headers, so the fetch is refused before it reaches Go.
+    await expect(defineFor("development", "serve")).resolves.toBe("http://localhost:3000");
   });
 
   it("is empty in a release build, so no shipped app points at localhost", async () => {
@@ -52,9 +53,10 @@ describe("the relay offered as official", () => {
 
   it("is empty in a build that merely calls itself development", async () => {
     // `vite build --mode development` is an artifact, not a dev server, and an artifact that
-    // preselects a port on the user's own machine is one any local process can answer -- with the
-    // right `/version` body it is then handed the password. The mode alone cannot tell the two
-    // apart, so the command has to be part of the test.
+    // preselects a loopback origin is one any local process can answer -- with the right
+    // `/version` body it is then handed the password. Worse here than for a service port: the
+    // origin is the *app's own*, which in a packaged app is served by Tauri and has no proxy
+    // behind it at all. The mode alone cannot tell the two apart, so the command is in the test.
     await expect(defineFor("development", "build")).resolves.toBe("");
   });
 
