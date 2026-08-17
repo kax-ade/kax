@@ -661,6 +661,33 @@ mod tests {
         assert_eq!(pty.id(), "claude-pty");
     }
 
+    /// The same property for the **other** driver: a `pty` fake takes `claude-pty`'s slot, and
+    /// leaves the `sdk` one alone.
+    ///
+    /// Asserted here rather than only in `cadre-adapter` because the id table lives in two places —
+    /// `registrations()` above and `default_adapter_id_for` — and the failure they can produce
+    /// together is silent: a fake registered under an id nothing resolves to would leave the
+    /// **real** `claude-pty` in place, so a GUI spec asking for a terminal would launch a real
+    /// `claude` and fail somewhere else entirely.
+    #[test]
+    fn a_pty_fake_replaces_the_pty_driver_and_leaves_the_sdk_one_alone() {
+        let mut registry = create_adapter_registry();
+        let before = registry.supported_adapters().len();
+        let fake = ad::testing::FakeAdapter::new(ad::testing::FakeAdapterConfig {
+            pty: Some(ad::testing::FakePtyConfig { output: "ready".into(), pid: None }),
+            ..Default::default()
+        });
+        registry.register(Arc::new(BridgedAdapter::new(Arc::new(fake), false)));
+        let pty = registry
+            .resolve_for_mode(Vendor::Claude, SessionMode::Pty, None)
+            .expect("resolved by mode");
+        assert_eq!(pty.id(), "claude-pty");
+        assert!(pty.probe().is_none(), "a pty spawn resolved to the real driver, not the fake");
+        let sdk = registry.resolve(Vendor::Claude, None).expect("the sdk driver survives");
+        assert!(sdk.probe().is_some(), "the pty fake displaced the sdk driver as well");
+        assert_eq!(registry.supported_adapters().len(), before, "a new (vendor, mode) pair appeared");
+    }
+
     #[test]
     fn the_registry_advertises_both_vendors_and_the_pty_mode() {
         let registry = create_adapter_registry();

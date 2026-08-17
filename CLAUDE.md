@@ -9,22 +9,19 @@ the schema source of truth. The top-level directory names the language of what s
 `services/` is Go, `crates/` is Rust, `packages/` is TypeScript. Two things inside
 `packages/` are not TypeScript and are meant not to be — `packages/protocol/go` (the Go
 conformance runner for the emitted schema artifacts) and `packages/client/src-tauri` (the
-Rust Tauri shell) — but neither ships on its own. Two of the three languages are settled; one
-is mid-flight, so check which tree you are in before assuming:
+Rust Tauri shell) — but neither ships on its own. All three languages are settled now: the
+TypeScript relay, CLI and daemon have each been deleted in turn, so what remains under
+`packages/` is the front end, the schema, and the two libraries the webview still needs.
 
 - **`services/api/`** — Go. Both server binaries. Settled; the TypeScript relay was deleted.
   It lived at `packages/api` until 2026-08-17, which is why older commits and specs say so.
-- **`crates/`** — Rust. A fifteen-crate workspace porting the daemon. Compiled and tested in
-  CI (`cd crates && cargo test --workspace --locked --no-fail-fast`) but **not packaged** —
-  no installer ships it, and the port is out of scope for Preview.
-- **`packages/daemon/`** — TypeScript, and **on its way out**. Superseded by `crates/cadred`;
-  what keeps it alive is the GUI E2E suites, which still stand up the in-process TypeScript
-  `SessionManager`. Its `src/adapter/` subtree is the old `packages/adapter` — the PTY, shell,
-  transcript-tail and fake adapters — relocated there because it had no other consumer. Nothing
-  new belongs in either; both die when those suites move onto the out-of-process Rust daemon.
+- **`crates/`** — Rust. A fifteen-crate workspace: the daemon (`cadred`, `cadre-daemon`), the
+  CLI (`cadre-cli`), the vendor drivers, and the shell/fs/vcs/archive/webrtc subsystems. This is
+  what ships; the desktop app bundles the `cadre` binary as a sidecar. Tested with
+  `cd crates && cargo test --workspace --locked --no-fail-fast`.
 - **`packages/adapter/`** — TypeScript, and **permanent** for the same reason `transport` and
-  `crypto` are. It is now *only* the two normalizers a browser executes
-  (`normalizeClaude`, `normalizeCodexRollout`) and the pure helpers they are built from, because
+  `crypto` are. It is *only* the two normalizers a browser executes (`normalizeClaude`,
+  `normalizeCodexRollout`) and the pure helpers they are built from, because
   `packages/client/src/crypto/archive-reader.ts` decrypts an archived session **in the page**
   with the viewer's own key and has to render it — the archive is end-to-end encrypted, so no
   server can normalize it, and there is no Rust in a plain browser tab. The vendor drivers that
@@ -37,8 +34,11 @@ is mid-flight, so check which tree you are in before assuming:
   Rust twins. The client also runs in a plain browser where no Rust exists in the page, so
   these are the client half of the wire. Deleting them "to finish the port" breaks browser mode.
 
-Two name traps: the package named `cadred` in `package.json` is `packages/daemon`, the
-**TypeScript** daemon — not `crates/cadred`. And `@cadre/api` is Go, not TypeScript.
+The GUI's daemon-backed suites drive the **real `cadre` binary** out of process
+(`packages/client/src/test-support/rust-daemon.ts`), so `pnpm test` and the Playwright e2e run
+need `cargo` on PATH. They build it on demand and fail loudly without it rather than skipping.
+
+One name trap left: `@cadre/api` (now `services/api`) is Go, not TypeScript.
 
 ## Working on the GUI (view + test it)
 

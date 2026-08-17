@@ -313,6 +313,30 @@ export default defineConfig(({ mode, command }) => {
       exclude: ["e2e/**", "dist/**", "node_modules/**"],
       setupFiles: ["./vitest.setup.ts"],
       environmentMatchGlobs: [["**/e2e.test.ts", "node"]],
+      /**
+       * Build the `cadre` binary the daemon-backed suites drive, once, before any worker starts.
+       * See `src/test-support/global-setup.ts` for why this may not happen inside a test.
+       */
+      globalSetup: ["./src/test-support/global-setup.ts"],
+      /**
+       * **A test file is a process, not a thread**, and that is a containment decision.
+       *
+       * Seven of these files start a real daemon and open real sockets. Under the default `threads`
+       * pool one leaked handle keeps the whole run's event loop alive: every test passes, and then
+       * `vitest run` never returns — which on CI is a job cancelled by the workflow with its log
+       * discarded rather than a failure anybody can read. A forked child is *killed* when its file is
+       * done, so the worst a leak can cost is the file it happened in.
+       *
+       * Measured rather than assumed, because process startup per file is the obvious objection:
+       * 127 files take 8.87 s under `forks` against 8.41 s under `threads` on this machine. Half a
+       * second, for a suite whose subjects are processes.
+       */
+      pool: "forks",
+      /**
+       * The teardown budget, stated rather than defaulted: 10 s is the ceiling on how long a leaked
+       * handle may delay the *end* of a file before vitest gives up on it and says so.
+       */
+      teardownTimeout: 10_000,
     },
   };
 });

@@ -1,81 +1,86 @@
+/**
+ * The GUI against a **real `cadred`** — the Rust binary, in its own process, over a real socket.
+ *
+ * This used to build the daemon in-process (`new SessionManager({ registry })` with a JavaScript
+ * `FakeAdapter`) and read `fake.sent` off the object afterwards. The shipping daemon is no longer a
+ * library in this workspace, so the agent is scripted through `CADRE_FAKE_ADAPTER` and what it
+ * received is read back from the observation file it appends to. Everything above the socket — the
+ * engine, the store, the controller — is unchanged and is still the shipping code.
+ */
 import { describe, it, expect, afterEach } from "vitest";
-import { AdapterRegistry, FakeAdapter, SessionManager, type AgentAdapter } from "cadred";
-import { TransportServer } from "@cadre/transport";
+import { DAEMON_TEST_TIMEOUT_MS, startDaemon, waitFor, type RunningDaemon } from "./test-support/rust-daemon.js";
 import { createEngine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
 import { createController } from "./store/controller.js";
 
-async function waitFor(cond: () => boolean, ms = 1500): Promise<void> {
-  const start = Date.now();
-  while (!cond()) {
-    if (Date.now() - start > ms) throw new Error("waitFor timeout");
-    await new Promise((r) => setTimeout(r, 5));
-  }
-}
-
-let server: TransportServer | undefined;
+let daemon: RunningDaemon | undefined;
 let engine: ReturnType<typeof createEngine> | undefined;
 afterEach(async () => {
   await engine?.disconnect();
   engine = undefined;
-  await server?.stop();
-  server = undefined;
+  await daemon?.stop();
+  daemon = undefined;
 });
 
 describe("GUI end-to-end through a real daemon", () => {
   it("spawns, replays on attach, sends input, and approves", async () => {
-    const fake = new FakeAdapter({
-      scripted: [
-        { kind: "assistant_text", data: { text: "pong" } },
-        { kind: "permission_request", data: { requestId: "r-1", tool: "Bash", input: {} } },
-      ],
-      // Kept alive across the approval round-trip: a stream that closes in the same tick as the
-      // request is a CLI that exited holding it, and the daemon withdraws a departed agent's
-      // questions rather than letting a decision be recorded against nothing.
-      keepOpen: true,
+    daemon = await startDaemon({
+      fake: {
+        scripted: [
+          { kind: "assistant_text", data: { text: "pong" } },
+          { kind: "permission_request", data: { requestId: "r-1", tool: "Bash", input: {} } },
+        ],
+        // Kept alive across the approval round-trip: a stream that closes in the same tick as the
+        // request is a CLI that exited holding it, and the daemon withdraws a departed agent's
+        // questions rather than letting a decision be recorded against nothing.
+        keepOpen: true,
+      },
     });
-    // FakeAdapter has id "fake"; wrap it so the registry resolves it via the
-    // default "claude" vendor id used by controller.spawn("gui", "claude", ...).
-    const asClaudeAdapter: AgentAdapter = {
-      id: "claude",
-      vendor: fake.vendor,
-      capabilities: fake.capabilities,
-      start: (opts) => fake.start(opts),
-    };
-    const registry = new AdapterRegistry();
-    registry.register(asClaudeAdapter);
-    const manager = new SessionManager({ registry });
-    server = new TransportServer(manager);
-    await server.start();
+    const observed = daemon;
 
     const store = createSessionStore();
-    store.getState().setDaemonUrl(`ws://127.0.0.1:${server.port}`);
+    store.getState().setDaemonUrl(daemon.url);
+    // Named, so the decision the agent receives can be asserted **whole**. Left anonymous, the
+    // daemon stamps an `anon-<connection>` identity and the only assertable fields would be the
+    // ones this client sent — which is the half that cannot be wrong.
+    store.getState().setUserId("u-solo");
+    store.getState().setName("Solo");
     engine = createEngine();
     const controller = createController(store, engine);
 
     await controller.connect();
-    controller.spawn("gui", "claude", ".");
+    // No adapter is named, and the fake registers under the vendor's *default* id — so this spawn
+    // resolves to it exactly as the wrapped `{ id: "claude", … }` used to, and the real driver is
+    // gone from the registry rather than waiting behind it.
+    controller.spawn("local", "claude", process.cwd());
 
     // lifecycle created -> exactly one session appears
-    await waitFor(() => store.getState().sessions.size === 1);
+    await waitFor(() => store.getState().sessions.size === 1, "no session was ever created");
     const sessionId = [...store.getState().sessions.keys()][0];
 
     // attach + replay populates the transcript with the scripted assistant text
     controller.openSession(sessionId);
-    await waitFor(() =>
-      (store.getState().transcripts.get(sessionId) ?? []).some(
-        (e) => e.event.kind === "assistant_text",
-      ),
+    await waitFor(
+      () => (store.getState().transcripts.get(sessionId) ?? []).some((e) => e.event.kind === "assistant_text"),
+      "the scripted assistant_text never reached the transcript",
     );
 
     // approve the pending permission request
     controller.decide(sessionId, "r-1", "allow");
-    await waitFor(() => fake.decisions.length === 1);
-    expect(fake.decisions[0]).toEqual({ requestId: "r-1", decision: "allow", scope: "once" });
+    await waitFor(() => observed.decisions().length === 1, "the agent never received a decision");
+    expect(observed.decisions()[0]).toEqual({
+      requestId: "r-1",
+      decision: "allow",
+      scope: "once",
+      by: { userId: "u-solo", name: "Solo" },
+    });
 
     // send input reaches the adapter
     controller.sendInput(sessionId, "hello");
-    await waitFor(() => fake.sent.includes("hello"));
-    expect(fake.sent).toContain("hello");
-  });
+    await waitFor(() => observed.sent().includes("hello"), "the input never reached the agent");
+    expect(observed.sent()).toContain("hello");
+    // The budget is for the *process*: a cold daemon start and a cargo no-op sit inside it, and
+    // vitest's 5 s default would kill the test before any `waitFor` could say what it was waiting
+    // for — turning every daemon-side regression into an unlabelled timeout.
+  }, DAEMON_TEST_TIMEOUT_MS);
 });

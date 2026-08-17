@@ -18,14 +18,14 @@ A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.
 > migration spec is
 > [2026-08-16-delete-the-typescript-relay](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md).
 >
-> **Machine side, 2026-08-17: the daemon is being ported to Rust.** `crates/` is a fifteen-crate
-> Cargo workspace — `cadred` (composition root), `cadre-daemon`, `cadre-adapter`,
-> `cadre-protocol`, `cadre-transport`, `cadre-crypto`, and the shell/fs/vcs/archive/webrtc
-> subsystems — compiled and tested in CI. It is **not packaged**: the installer still bundles the
-> TypeScript engine from `packages/cli`, so what users run is `packages/daemon`. The port is
-> explicitly out of scope for Preview. §4.1, §4.5 and §12 describe both target and shipping
-> state. The `cadre` CLI has no Rust crate yet. Note the name collision: the package named
-> `cadred` in `package.json` is `packages/daemon`, the TypeScript daemon — not `crates/cadred`.
+> **Machine side, 2026-08-17: the daemon is Rust, and the TypeScript one is deleted.** `crates/`
+> is a fifteen-crate Cargo workspace — `cadred` (composition root), `cadre-cli`, `cadre-daemon`,
+> `cadre-adapter`, `cadre-protocol`, `cadre-transport`, `cadre-crypto`, and the
+> shell/fs/vcs/archive/webrtc subsystems. The desktop app runs the `cadre` binary as a bundled
+> sidecar, and `packages/cli` and `packages/daemon` are both gone. The name collision this note
+> used to warn about is gone with them: `cadred` now means `crates/cadred` and nothing else.
+> §4.1, §4.5 and §12 describe the shipping state; passages that still speak of a TypeScript
+> daemon as current are stale rather than a second implementation.
 
 ## 1. Vision & Scope
 
@@ -145,11 +145,11 @@ A long-running per-machine process. Responsibilities:
 - Terminate peer connections from authorized clients; stream session events out and accept input in.
 - Enforce local permission/approval prompts and route them to humans (§7).
 
-**Language: Rust (target), TypeScript/Node (shipping).** The original choice was TypeScript/Node — first-class Claude Agent SDK, matching clay/Happy, with Python a viable alternative (Omnara precedent). That is what `packages/daemon` is and what users run today.
+**Language: Rust.** The original choice was TypeScript/Node — first-class Claude Agent SDK, matching clay/Happy, with Python a viable alternative (Omnara precedent). It shipped for a year as `packages/daemon` and has been deleted.
 
-The port to Rust (`crates/cadred`, `crates/cadre-daemon`) is underway. The argument is distribution, not performance: a Node daemon obliges every user to have Node ≥ 22 on their machine, because no runtime is bundled (§4.4's engine resolution, and the `CADRE_NODE` escape hatch, exist only to manage that). A self-contained binary deletes the requirement and the class of support burden that comes with it. The Agent SDK access that motivated TypeScript is preserved through `crates/cadre-claude-sdk`.
+The argument for the port was distribution, not performance: a Node daemon obliged every user to have Node ≥ 22 on their machine, because no runtime was bundled (§4.4's engine resolution, and the `CADRE_NODE` escape hatch, existed only to manage that). A self-contained binary deletes the requirement and the class of support burden that came with it. The Agent SDK access that motivated TypeScript is preserved through `crates/cadre-claude-sdk`.
 
-Not yet packaged: CI compiles and tests `crates/`, but the installer still bundles the TypeScript engine, and the port is out of scope for Preview. Treat `crates/` as the target and `packages/` as production until that changes.
+`crates/cadred` is the composition root and `crates/cadre-daemon` the session core; the desktop app bundles the `cadre` binary as a sidecar and starts it.
 
 ### 4.2 Agent Adapter Layer ("Adapter") — the "A" in CADRE
 
@@ -410,8 +410,8 @@ This posture has been revised twice. The original was TS-first everywhere, with 
 
 | Layer | Choice | Rationale |
 | --- | --- | --- |
-| Daemon (cadred) | **Rust** (`crates/cadred`), porting TypeScript / Node (`packages/daemon`) | A self-contained binary retires the "user must have Node ≥ 22" requirement. TS chosen originally for the first-class Claude Agent SDK; matches clay/Happy |
-| CLI (cadre) | TypeScript / Node (`packages/cli`) — Rust port underway on a branch | No `cadre-cli` crate on `main` yet; `packages/cli` is what ships |
+| Daemon (cadred) | **Rust** (`crates/cadred`); the TypeScript / Node original is deleted | A self-contained binary retires the "user must have Node ≥ 22" requirement. TS chosen originally for the first-class Claude Agent SDK; matches clay/Happy |
+| CLI (cadre) | **Rust** (`crates/cadre-cli`); the TypeScript / Node original is deleted | One binary is both the CLI and the daemon, and the desktop app bundles it as a sidecar |
 | Adapter | Claude Agent SDK + Codex app-server, normalized | clay's YOKE pattern; cleaner than CLI-wrapping. Ported to `cadre-adapter` / `cadre-claude-sdk` |
 | Read-only mirror | Node — chokidar (tail JSONL) + node-pty (PTY) | Lives in the daemon. `portable-pty` at the Rust port |
 | API (cadre-api) | **Go** + Postgres (goose) + Redis | Identity, accounts, org model. Owns the schema and the signing key |
