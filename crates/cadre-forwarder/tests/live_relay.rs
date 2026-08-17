@@ -1706,3 +1706,238 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
     client.close().await;
     cadre_archive::revoke_writer_lease(MACHINE);
 }
+
+
+/// **A spawn that closes the moment it adopts still delivers what it was given.**
+///
+/// The measured case, from a real two-machine relay: `echo prompt | cadre spawn --machine other`.
+/// stdin is already at EOF by the time the session exists, so the run adopts, flushes the prompt and
+/// returns inside the same millisecond — and `run_session`'s `finally` closes the transport. The
+/// prompt is in the join gate at that moment, because `session.attach` opens the gate synchronously
+/// and only the spawned join task can drain it, so a close that tore the connection down discarded
+/// it. The run then exited **0**, having delivered nothing: a false success, which is worse than the
+/// refusal it replaced.
+///
+/// The same property as `what_the_spawning_terminal_types_reaches_the_daemon`, then, but with the
+/// close racing the join instead of a terminal politely staying open. The close is issued from inside
+/// the event handler, immediately after the two sends, so it is queued before the join can settle —
+/// which is precisely the ordering a piped run produces.
+#[tokio::test]
+async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
+    use cadre_forwarder::relay_transport::{
+        RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    };
+    use cadre_protocol::generated::{
+        ClientCommand, ClientHello, DaemonEvent, SessionAttach, SessionInput, SessionLifecycle,
+        SessionLifecycleChange, SessionSpawn, SpawnArgs, Vendor,
+    };
+    use cadre_transport::session_transport::SessionTransport as _;
+
+    const SPAWNED: &str = "s-spawned-then-closed";
+    const REQUEST: &str = "spawn-live-pipe";
+
+    let binary = relay_or_skip!("a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt");
+    let relay = Relay::start(&binary, "live-spawn-pipe").await;
+
+    let owner = generate_signing_key_pair();
+    let machine = generate_signing_key_pair();
+
+    let host = TestHost::new(vec![]);
+    let fence_dir = common::TempDir::new_public("live-spawn-pipe-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut forwarder_options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-spawn-pipe",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    forwarder_options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-spawn-pipe".to_owned()),
+    });
+    forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(forwarder_options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    let mut options = RelayTransportClientOptions::new(
+        relay.http_url(),
+        MACHINE,
+        RelayIdentity {
+            user_id: OWNER.to_owned(),
+            public_key: owner.public_key.clone(),
+            secret_key: owner.secret_key.clone(),
+        },
+        Arc::new(ClientRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            origin: relay.http_url(),
+        }) as Arc<dyn HttpTransport>,
+    );
+    options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
+    let client = RelayTransportClient::new(options);
+
+    // `run_session`'s closed-pipe path: adopt, attach, flush the buffered line — and then return,
+    // which closes the transport. The close is spawned rather than awaited because the handler is
+    // synchronous, and queued from here it lands ahead of the join's own completion.
+    let driver = Arc::clone(&client);
+    // `notify_one`, not `notify_waiters`: the waiter below is constructed after the lifecycle is
+    // broadcast, so a close that finishes first must leave a permit behind rather than shout into an
+    // empty room. (Raised by an independent review.)
+    let closed = Arc::new(tokio::sync::Notify::new());
+    let closed_signal = Arc::clone(&closed);
+    let attached: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let adopted = Arc::clone(&attached);
+    let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
+        let DaemonEvent::SessionLifecycle(lifecycle) = event else { return };
+        if lifecycle.change != SessionLifecycleChange::Created
+            || lifecycle.request_id.as_deref() != Some(REQUEST)
+        {
+            return;
+        }
+        let mut seen = adopted.lock().expect("adopted mutex");
+        if seen.is_some() {
+            return;
+        }
+        *seen = Some(lifecycle.session_id.clone());
+        driver.send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: lifecycle.session_id.clone(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
+        driver.send(&ClientCommand::SessionInput(SessionInput {
+            client_msg_id: format!("{OWNER}-0"),
+            session_id: lifecycle.session_id.clone(),
+            text: "what the piped terminal typed".to_owned(),
+            r#type: SessionInput::TYPE.to_owned(),
+            user_id: OWNER.to_owned(),
+        }));
+        // **The precondition, asserted rather than hoped for.** `send(SessionAttach)` opens the gate
+        // synchronously and the `session.input` above was put into it on this same stack, with no
+        // await in between — so the prompt is held *now*, and the close spawned below is therefore
+        // racing a join that has not settled. Without this the test could pass on a relay that acked
+        // the join first, which would make it pass against the old code too. (Raised by an
+        // independent review.)
+        assert!(
+            driver.held_frame_count() > 0,
+            "the join gate must still be holding the prompt when close is issued, or this test is \
+             not exercising the drain"
+        );
+        let closer = Arc::clone(&driver);
+        let done = Arc::clone(&closed_signal);
+        tokio::spawn(async move {
+            closer.close().await;
+            done.notify_one();
+        });
+    }));
+    client.connect().await.expect("the transport connects to the real relay");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !client.has_machine_key() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the machine key grant never reached this client through the real relay"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client.send(&ClientCommand::ClientHello(ClientHello {
+        name: "cli".to_owned(),
+        protocol_version: None,
+        token: None,
+        r#type: ClientHello::TYPE.to_owned(),
+        user_id: OWNER.to_owned(),
+    }));
+    client.send(&ClientCommand::SessionSpawn(SessionSpawn {
+        args: SpawnArgs {
+            adapter_id: None,
+            cols: None,
+            endpoint: None,
+            env: None,
+            mcp_servers: None,
+            mode: None,
+            model: None,
+            rows: None,
+            extra: std::collections::BTreeMap::new(),
+        },
+        conversation_id: None,
+        cwd: Some("C:/work".to_owned()),
+        machine_id: "cli".to_owned(),
+        request_id: Some(REQUEST.to_owned()),
+        target: None,
+        r#type: SessionSpawn::TYPE.to_owned(),
+        vendor: Vendor::Claude,
+    }));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if host.commands().iter().any(|command| matches!(command, ClientCommand::SessionSpawn(_)))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the session.spawn never reached the daemon through the real relay"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.sessions.lock().expect("sessions mutex").push(summary(SPAWNED));
+    host.broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
+        change: SessionLifecycleChange::Created,
+        request_id: Some(REQUEST.to_owned()),
+        session_id: SPAWNED.to_owned(),
+        summary: summary(SPAWNED),
+        r#type: SessionLifecycle::TYPE.to_owned(),
+    }));
+
+    // The close has to have happened for this to be a test of anything: without it the input would
+    // be delivered by the ordinary path and the gate would never be asked to survive a teardown.
+    tokio::time::timeout(Duration::from_secs(20), closed.notified())
+        .await
+        .expect("the transport must actually close");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let delivered = host.commands().into_iter().find_map(|command| match command {
+            ClientCommand::SessionInput(input) => Some(input),
+            _ => None,
+        });
+        if let Some(input) = delivered {
+            assert_eq!(input.session_id, SPAWNED);
+            assert_eq!(input.text, "what the piped terminal typed");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the piped prompt never reached the daemon: the close discarded what the join gate was \
+             holding. It adopted {:?}; the daemon saw {:?}",
+            attached.lock().expect("adopted mutex").clone(),
+            host.commands()
+                .iter()
+                .map(|command| serde_json::to_value(command)
+                    .ok()
+                    .and_then(|value| {
+                        value.get("type").and_then(|kind| kind.as_str()).map(str::to_owned)
+                    })
+                    .unwrap_or_default())
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    forwarder.stop().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
+}
