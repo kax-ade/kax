@@ -1050,6 +1050,95 @@ async fn an_inbound_session_frame_without_a_session_id_is_reported() {
         .await;
 }
 
+/// A frame addressed to **another machine** is reported too.
+///
+/// The one drop on this path that a first draft of the fix left silent, on the grounds that it
+/// cannot happen over the relay. It can happen over a WebRTC channel — a peer addressing somebody
+/// else's machine through this one — and "cannot happen" is precisely the class of event a log line
+/// is for. (Raised by an independent review.)
+#[tokio::test]
+async fn an_inbound_frame_for_another_machine_is_reported() {
+    let h = harness("m-mine", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    // Addressed to a machine that is not this one, and sealed under a key that *would* have opened
+    // it — so the report cannot be the key check firing early.
+    deliver(
+        &h,
+        "m-somebody-elses",
+        &key,
+        serde_json::json!({ "type": "session.list" }),
+        Some("u-a"),
+    );
+
+    let line = wait_for_log(&h, "the wrong-machine drop", |line| line.contains("wrong-machine"))
+        .await;
+    assert!(line.contains("m-somebody-elses"), "the line must name the machine: {line}");
+}
+
+/// **The mark set is capped**, so a peer cannot grow the daemon's memory by naming session ids that
+/// do not exist — a rate limiter keyed on attacker-chosen strings is remote-controlled allocation
+/// introduced by a logging change. Full, it empties: the alternative, freezing, silences the next
+/// genuine drop forever. (Raised by an independent review.)
+/// The **observable** consequence of the cap, chosen so the test cannot pass without it: a mark set
+/// that emptied reports a session it has already reported once more, and one that grew for ever
+/// stays silent about it.
+#[tokio::test]
+async fn the_inbound_drop_marks_do_not_grow_without_bound() {
+    let h = harness("m-drop-cap", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let stranger = cadre_crypto::generate_symmetric_key();
+    let input = |session_id: &str| {
+        serde_json::json!({ "type": "session.input", "sessionId": session_id, "text": "x" })
+            .to_string()
+    };
+    let send = |session_id: &str| {
+        deliver_sealed(
+            &h,
+            "m-drop-cap",
+            "session",
+            Some(session_id),
+            &stranger,
+            &input(session_id),
+            Some("u-a"),
+        );
+    };
+
+    send("s-first");
+    wait_for_log(&h, "the first invented session's drop", |line| line.contains("s-first")).await;
+
+    // More invented sessions than the cap, each one a fresh mark — memory a peer chose.
+    for index in 0..600 {
+        send(&format!("s-invented-{index}"));
+    }
+    wait_for_log(&h, "the last invented session's drop", |line| {
+        line.contains("s-invented-599")
+    })
+    .await;
+
+    send("s-first");
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let repeated = h
+            .logs
+            .lock()
+            .expect("log mutex")
+            .iter()
+            .filter(|line| line.contains("s-first"))
+            .count();
+        if repeated >= 2 {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the mark set never emptied: 600 sessions' marks were all still held, so a peer \
+             choosing session ids chooses this daemon's memory"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+}
+
 /// **The rate limit, which is the other half of the fix.** A client sealing under a key this daemon
 /// does not hold sends every frame into the same drop; a line per frame would be a log that grows
 /// with the session's traffic — the defect the diagnostic would introduce.

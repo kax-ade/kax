@@ -276,10 +276,28 @@ struct Inner {
     /// One reassembler for the whole transport, because a chunk group id is only unique within the
     /// sender that minted it and there is exactly one sender on the far side of this socket.
     reassembler: Mutex<BinaryChunkReassembler>,
-    /// Sessions whose room join is in flight, and the session-scoped frames waiting on it. An entry
-    /// exists only between [`SessionTransport::send`]'s `SessionAttach` and the join settling. See
+    /// Sessions whose room join is in flight, and what is waiting on it. An entry exists only
+    /// between [`SessionTransport::send`]'s `SessionAttach` and the join settling. See
     /// [`RelayTransportClient::hold_until_joined`] — issue #183.
-    joining: Mutex<HashMap<String, Vec<Value>>>,
+    joining: Mutex<HashMap<String, Held>>,
+}
+
+/// What is waiting on one session's room join.
+#[derive(Default)]
+struct Held {
+    /// The session-scoped frames, in the order they were sent.
+    frames: Vec<Value>,
+    /// Whether the overflow above [`MAX_HELD_FRAMES`] has already been reported for this session.
+    overflowed: bool,
+    /// A `session.detach` arrived while the join was still in flight, so its `room{session.leave}`
+    /// is owed after the flush rather than sent now.
+    ///
+    /// Sending it now is what the pre-gate code did and it is wrong in both interleavings: a leave
+    /// that reaches the relay *before* the join is a no-op against a room this client is not in yet,
+    /// and the join that follows then re-adds it as a relay viewer nobody will retire — a ghost in
+    /// the session's presence list, which is the exact failure `onRoom`'s idempotence guard was
+    /// added for. (Raised by an independent review.)
+    leave_after_flush: bool,
 }
 
 impl std::fmt::Debug for Inner {
@@ -457,32 +475,73 @@ impl RelayTransportClient {
         let Some(session_id) = session_id else { return false };
         let mut joining = self.inner.joining.lock().expect("joining mutex poisoned");
         let Some(held) = joining.get_mut(&session_id) else { return false };
-        if held.len() >= MAX_HELD_FRAMES {
+        if held.frames.len() >= MAX_HELD_FRAMES {
             // The gate closes a window bounded by one relay ack timeout, so a caller that produced
             // this many frames inside it is not the case it exists for. Sent rather than discarded:
             // the room may already be joined by the time it arrives, and a frame with a chance is
-            // better than one with none. Loud either way — an unbounded hold would be this fix
-            // trading a silent drop for silent memory growth.
+            // better than one with none. **It also overtakes what is still held**, which is the
+            // second thing this line has to say — the alternative to admitting that is an unbounded
+            // hold, which trades one silent loss for silent memory growth.
+            //
+            // Once per session: an overflow is by definition a burst, and a line per frame in a
+            // burst is the log spam this whole change is trying not to become. (Raised by an
+            // independent review.)
+            let first = !std::mem::replace(&mut held.overflowed, true);
             drop(joining);
-            self.log(&format!(
-                "[cadre:relay] session={session_id}'s room join is still in flight and \
-                 {MAX_HELD_FRAMES} frames are already waiting on it; sending this one anyway. If \
-                 the relay has not admitted this client to the room it will be discarded there."
-            ));
+            if first {
+                self.log(&format!(
+                    "[cadre:relay] session={session_id}'s room join is still in flight and \
+                     {MAX_HELD_FRAMES} frames are already waiting on it; this one and any that \
+                     follow are sent immediately, ahead of what is held and possibly into a room \
+                     this client has not been admitted to. Further overflow on this session is not \
+                     repeated."
+                ));
+            }
             return false;
         }
-        held.push(value.clone());
+        held.frames.push(value.clone());
         true
     }
 
     /// Open the gate for `session_id` and emit everything that waited, in the order it was sent.
     ///
-    /// Removing the entry and draining it under one lock is what makes the hand-off atomic: a frame
-    /// sent after the removal goes straight out, and it was sent after everything drained here.
+    /// **The lock is held across the drain**, and that is what makes the hand-off atomic. Removing
+    /// the entry first and emitting afterwards leaves a window in which a concurrent
+    /// [`SessionTransport::send`] finds no gate and puts a *newer* frame on the wire ahead of the
+    /// held ones — reordering a user's input, which is the ordering guarantee this whole gate
+    /// exists to keep. Nothing under the lock awaits: [`Self::emit_frame_now`] is a seal plus a
+    /// queue push. (Raised by an independent review.)
+    ///
+    /// A frame that does not leave is **reported**. `emit_frame_now` answers `false` when the
+    /// uplink is gone — a disconnect between the join and this flush — and a fix for a silent drop
+    /// that discarded held frames in silence would be no fix at all.
     fn flush_joined(&self, session_id: &str) {
-        let held = self.inner.joining.lock().expect("joining mutex poisoned").remove(session_id);
-        for value in held.unwrap_or_default() {
-            self.emit_frame_now(&value);
+        let mut joining = self.inner.joining.lock().expect("joining mutex poisoned");
+        let Some(held) = joining.remove(session_id) else { return };
+        let mut lost = 0usize;
+        for value in &held.frames {
+            if !self.emit_frame_now(value) {
+                lost += 1;
+            }
+        }
+        drop(joining);
+        if lost > 0 {
+            self.log(&format!(
+                "[cadre:relay] {lost} of {total} commands held for session={session_id}'s room \
+                 join did not leave: the relay connection went away while the join was in flight. \
+                 They are lost, and whatever was typed has to be sent again.",
+                total = held.frames.len(),
+            ));
+        }
+        if held.leave_after_flush {
+            // The detach that arrived mid-join. Its frame has just gone out; the room membership it
+            // ends goes with it, and only now — a leave sent earlier would have been a no-op against
+            // a room the join below it had not yet entered.
+            let Some(client) = self.client() else { return };
+            let session_id = session_id.to_owned();
+            tokio::spawn(async move {
+                let _ = client.leave_session(session_id).await;
+            });
         }
     }
 
@@ -1251,20 +1310,57 @@ impl SessionTransport for RelayTransportClient {
                 // client's ack timeout and answers `Err` rather than hanging, so the gate opens on
                 // every outcome. A fix that stranded a user's input on a denied join would be a
                 // worse failure than the one it replaced.
-                let _ = client.join_session(session_id.clone()).await;
+                //
+                // **But it is said out loud**, and that is the half a first draft of this fix left
+                // out: everything released after a refused join goes to a room the relay will not
+                // forward it from, so without this line the release is the same silent loss #183 is
+                // about, merely moved. (Raised by an independent review.)
+                let joined = client.join_session(session_id.clone()).await;
+                if !matches!(joined, Ok(true)) {
+                    me.log(&format!(
+                        "[cadre:relay] the relay did not admit this client to session={session_id}'s \
+                         room ({outcome}). The attach and anything typed before it settled are sent \
+                         anyway and will be discarded by the relay: it forwards a session-scoped \
+                         frame only from a member of that room. Check that the session still exists \
+                         and that this account may read it.",
+                        outcome = match &joined {
+                            Ok(_) => "denied".to_owned(),
+                            Err(err) => format!("{err}"),
+                        },
+                    ));
+                }
                 me.emit_frame_now(&value);
                 me.flush_joined(&session_id);
             });
             return;
         }
-        self.emit_frame(&value);
         if let ClientCommand::SessionDetach(detach) = command {
-            let Some(client) = self.client() else { return };
             let session_id = detach.session_id.clone();
+            // Owed rather than sent when a join for this session is still in flight — see
+            // [`Held::leave_after_flush`]. Recorded **before** the frame is emitted, because
+            // `emit_frame` may hold that frame under the same lock and the two decisions have to
+            // agree about whether a gate exists.
+            let deferred = {
+                let mut joining = self.inner.joining.lock().expect("joining mutex poisoned");
+                match joining.get_mut(&session_id) {
+                    Some(held) => {
+                        held.leave_after_flush = true;
+                        true
+                    }
+                    None => false,
+                }
+            };
+            self.emit_frame(&value);
+            if deferred {
+                return;
+            }
+            let Some(client) = self.client() else { return };
             tokio::spawn(async move {
                 let _ = client.leave_session(session_id).await;
             });
+            return;
         }
+        self.emit_frame(&value);
     }
 
     fn on_event(&self, handler: EventHandler) -> Subscription {

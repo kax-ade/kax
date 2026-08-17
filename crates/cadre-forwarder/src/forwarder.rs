@@ -79,6 +79,12 @@ use crate::rest::{RelayRest, RelayRestError};
 /// never collide, which is why the unstamped one has no third segment.
 pub const MACHINE_SCOPE_CONNECTION_PREFIX: &str = "relay";
 
+/// How many inbound-drop marks are remembered before the set is emptied and starts again.
+///
+/// A mark carries a session id taken from the frame, so the set's size is chosen by whoever is
+/// sending — see [`RelayForwarder::first_inbound_drop`] for why it empties rather than freezes.
+const MAX_REPORTED_DROPS: usize = 512;
+
 /// What starting an uplink can fail with.
 #[derive(Debug, thiserror::Error)]
 pub enum ForwarderError {
@@ -1561,11 +1567,14 @@ impl RelayForwarder {
             "[cadred:relay] dropped an inbound {scope}-scope frame from {sender}{session}: \
              {detail}. Further {reason} drops on this scope are not repeated.",
             scope = describe_scope(frame.scope),
-            sender = sender.unwrap_or("an unstamped client"),
+            // Both bounded: the session id is the sender's own string, and the stamped user id is
+            // the relay's but still arrives over a socket.
+            sender = sender
+                .map_or_else(|| "an unstamped client".to_owned(), describe_payload_id),
             session = frame
                 .session_id
                 .as_deref()
-                .map_or_else(String::new, |id| format!(" session={id}")),
+                .map_or_else(String::new, |id| format!(" session={}", describe_payload_id(id))),
             reason = reason.as_str(),
         ));
     }
@@ -1577,10 +1586,23 @@ impl RelayForwarder {
     /// before this call, so [`Self::ensure_session_key`] can mint one in between and clear a mark
     /// that does not exist yet — leaving the mark written here to suppress the *next* genuine drop,
     /// which is the silence this logging exists to end.
+    ///
+    /// **The mark set is capped**, and that is not tidiness: a session id in a mark comes from the
+    /// *frame*, so any client the relay lets speak to this machine can mint marks by naming session
+    /// ids that do not exist. Unbounded, that is remote-controlled memory growth introduced by a
+    /// logging change. Full, the set is emptied rather than frozen — freezing would silence the next
+    /// genuine drop forever, which is the failure this whole function exists to end, and the cost of
+    /// emptying is that a line already reported may be reported once more. (Raised by an independent
+    /// review.)
     fn first_inbound_drop(&self, frame: &RelayFrame, reason: InboundDrop) -> bool {
         let key = Self::drop_key(frame, reason);
-        let first =
-            self.inner.reported_drops.lock().expect("reported drop mutex poisoned").insert(key);
+        let first = {
+            let mut reported = self.inner.reported_drops.lock().expect("reported drop mutex poisoned");
+            if reported.len() >= MAX_REPORTED_DROPS && !reported.contains(&key) {
+                reported.clear();
+            }
+            reported.insert(key)
+        };
         if reason == InboundDrop::NoKey {
             if let Some(session_id) = frame.session_id.as_deref() {
                 if self.inner.keys.get(session_id).is_some() {
@@ -1594,6 +1616,12 @@ impl RelayForwarder {
     /// The mark one (scope, reason) pair is remembered under. `machine` cannot collide with a
     /// session id, which is a cuid.
     fn drop_key(frame: &RelayFrame, reason: InboundDrop) -> String {
+        // One mark for the whole reason, not one per session: a frame for another machine says
+        // nothing about a session of this one, and keying it per session would let a stream of
+        // invented ids turn one fact into a stream of lines.
+        if reason == InboundDrop::WrongMachine {
+            return "wrong-machine".to_owned();
+        }
         match frame.scope {
             FrameScope::Machine => format!("machine/{}", reason.as_str()),
             FrameScope::Session => {
@@ -1614,6 +1642,20 @@ impl RelayForwarder {
 
     async fn dispatch_frame(&self, frame: &RelayFrame, sender: Option<&str>) {
         if frame.machine_id != self.inner.machine_id {
+            // Reported like the rest, and for the same reason: on the relay this cannot happen
+            // without a routing defect, and on a WebRTC channel it is a peer addressing somebody
+            // else's machine through this one — both of which are worth one line and neither of
+            // which has ever produced any. See [`Self::dispatch_channel_frame`], which relies on
+            // this check rather than repeating it. (Raised by an independent review.)
+            self.report_inbound_drop(
+                frame,
+                sender,
+                InboundDrop::WrongMachine,
+                &format!(
+                    "it names machine={}, which is not this one",
+                    describe_payload_id(&frame.machine_id)
+                ),
+            );
             return;
         }
         let key = match frame.scope {
@@ -1953,6 +1995,8 @@ impl RelayForwarder {
 /// hottest path in the daemon.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum InboundDrop {
+    /// Addressed to a machine that is not this one.
+    WrongMachine,
     /// Session-scoped with no `sessionId` — there is no key to look up.
     NoSessionId,
     /// This daemon holds no key for the session the frame names.
@@ -1966,6 +2010,7 @@ enum InboundDrop {
 impl InboundDrop {
     fn as_str(self) -> &'static str {
         match self {
+            Self::WrongMachine => "wrong-machine",
             Self::NoSessionId => "missing-session-id",
             Self::NoKey => "no-session-key",
             Self::Unopenable => "unopenable",
@@ -1989,15 +2034,23 @@ fn describe_scope(scope: FrameScope) -> &'static str {
 /// dropped frame into a disclosure. The cap bounds a `type` a peer chose, which is the one field
 /// here an attacker controls; without it a megabyte-long string is a megabyte-long log line.
 fn describe_payload_type(value: &serde_json::Value) -> String {
-    const MAX: usize = 64;
     let Some(kind) = value.get("type").and_then(serde_json::Value::as_str) else {
         return "a payload with no `type`".to_owned();
     };
-    let mut truncated: String = kind.chars().take(MAX).collect();
-    if truncated.chars().count() < kind.chars().count() {
+    format!("`{}`", describe_payload_id(kind))
+}
+
+/// One untrusted identifier, bounded, for a log line.
+///
+/// Every string a drop report quotes comes off the wire, and a log line whose length a peer chooses
+/// is a peer that can fill a disk one frame at a time.
+fn describe_payload_id(raw: &str) -> String {
+    const MAX: usize = 64;
+    let mut truncated: String = raw.chars().take(MAX).collect();
+    if truncated.chars().count() < raw.chars().count() {
         truncated.push('…');
     }
-    format!("`{truncated}`")
+    truncated
 }
 
 /// `sessionId` off an already-serialised event.
