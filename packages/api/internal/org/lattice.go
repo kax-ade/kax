@@ -375,7 +375,7 @@ func (s *Session) ListMachinesInWorkspace(ctx context.Context, workspaceID strin
 // (the read-only handle, and the fixture seam), and orgsink is the one place that translates
 // between them -- which is exactly where a drift in either would show up as a compile error.
 type DeviceKey struct {
-	DeviceID  string `json:"deviceId"`
+	DeviceID  string `json:"deviceId,omitempty"`
 	PublicKey string `json:"publicKey"`
 }
 
@@ -407,12 +407,14 @@ func (u DirectoryUser) PublicKey() string {
 }
 
 // directoryUserColumns is `relay`'s, clause for clause; see the comment there for why each one is
-// load-bearing and why the ordering carries an id tiebreak.
+// load-bearing, why the ordering carries an id tiebreak, and why a row with an empty `id` or
+// `publicKey` is filtered rather than served as a device nobody can encrypt for.
 const directoryUserColumns = `u."id", u."displayName", COALESCE((
 	SELECT json_agg(json_build_object('deviceId', d."id", 'publicKey', d."publicKey")
 	                ORDER BY d."createdAt" ASC, d."id" ASC)
 	  FROM public."Device" d
-	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL), '[]')`
+	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL
+	   AND d."id" <> '' AND d."publicKey" <> ''), '[]')`
 
 // scanDeviceKeys decodes that third column. A malformed value is an error rather than an empty set,
 // because an empty set reads as "this person has no key" -- which makes the member routes skip

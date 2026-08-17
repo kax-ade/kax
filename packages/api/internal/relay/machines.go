@@ -499,10 +499,24 @@ func (m *MachineRoutes) putKeyGrant(w http.ResponseWriter, r *http.Request, prin
 // it away would break the single-device case to fix the two-device one.
 //
 // **This route is a pull, and that bounds what the fix reaches.** A daemon reads it when it
-// connects and seeds its owner grantee from the answer, so an owner who enrols a *new* device is
-// not sealed to until that daemon reconnects. The sharee half has no such gap -- the share sweep
-// re-derives and re-announces within a tick (sharesweep.go) -- but nothing pushes an owner change,
-// and inventing an event for it is a protocol change and a daemon change rather than a relay one.
+// connects and seeds its owner grantee from the answer, so a change to the owner's device set does
+// not reach a connected daemon until it reconnects. Both directions:
+//
+//   - an **enrolled** device is not sealed to, so the owner's new machine stays dark;
+//   - a **revoked** device stays in the daemon's set, so it keeps sealing to a credential that was
+//     deliberately retired.
+//
+// The second is the worse of the two and is *not new*: before the device set existed this route
+// served one key with exactly the same staleness, and revoking that device left the daemon sealing
+// to it until reconnect in precisely the same way. The sharee half has no such gap -- the share
+// sweep re-derives and re-announces within a tick, in both directions, because it diffs the whole
+// device set (sharesweep.go) -- but nothing pushes an owner change, and inventing an event for it
+// is a protocol change and a daemon change rather than a relay one. Raised by an independent
+// review; recorded here rather than fixed because the fix does not live in this package.
+//
+// Note also what a revoked device does *not* stop being able to do: open a grant sealed to it
+// before the revocation. Revocation retires a credential for authentication; it cannot reach into
+// a box already sealed, and the relay could not open one to re-seal it if it wanted to.
 type machineOwnerResponse struct {
 	UserID      string      `json:"userId"`
 	PublicKey   string      `json:"publicKey"`

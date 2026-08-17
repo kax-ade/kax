@@ -4,14 +4,17 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/base64"
+	"encoding/json"
 	"log/slog"
 	"net/http"
 	"testing"
+	"time"
 
 	"golang.org/x/crypto/nacl/box"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/tokens"
 )
 
 // One human, two machines: issue #180.
@@ -246,6 +249,113 @@ func TestAKeyGrantCarriesTheGranteeDeviceFromTheWire(t *testing.T) {
 	}
 }
 
+// A legacy grant and two per-device grants coexist on one machine.
+//
+// The compatibility case. Every grant written before #180 holds `granteeDeviceId = ”`, and the new
+// per-device rows must sit *beside* those rather than replacing them or hiding them: a grantee that
+// lost its pre-existing grant would lose access to everything sealed under it, which is the same
+// silent revocation the fix is about, arriving from the other direction.
+func TestALegacyGrantSurvivesBesideThePerDeviceOnes(t *testing.T) {
+	dsn := dbtest.FreshDatabase(t, "legacy_grant_coexists")
+	dbtest.CreateIdentityTables(t, dsn)
+	dbtest.CreateRecoveryTables(t, dsn)
+	dbtest.CreateRelayTables(t, dsn)
+	dbtest.SeedUser(t, dsn, "u-owner", "Owner", "")
+	dbtest.SeedMachine(t, dsn, "m-1", "pk-m-1", "dev-box", "u-owner", "")
+	// The row a daemon that predates per-device grants left behind.
+	dbtest.SeedKeyGrant(t, dsn, "m-1", "machine", "", "u-owner", 0, "legacy-boxed", "legacy-n", "legacy-pk")
+
+	ctx := relayTestContext(t)
+	database, err := db.Open(ctx, db.Config{URL: dsn, Schema: "api"})
+	if err != nil {
+		t.Fatalf("db.Open: %v", err)
+	}
+	t.Cleanup(func() { _ = database.Close() })
+	_, registry := NewPostgresStores(database)
+	archives := NewPostgresArchiveStore(database)
+
+	for _, deviceID := range []string{"d-laptop", "d-desktop"} {
+		if err := registry.UpsertKeyGrant(ctx, "m-1", KeyGrant{
+			Scope: "machine", MachineID: "m-1", GranteeUserID: "u-owner",
+			GranteeDeviceID: deviceID, BoxedKey: "boxed-" + deviceID, Nonce: "n",
+			SenderPubKey: "pk",
+		}); err != nil {
+			t.Fatalf("UpsertKeyGrant for %q: %v", deviceID, err)
+		}
+	}
+
+	grants, err := archives.ListKeyGrants(ctx, "m-1", "u-owner")
+	if err != nil {
+		t.Fatalf("ListKeyGrants: %v", err)
+	}
+	if len(grants) != 3 {
+		t.Fatalf("a legacy grant plus two per-device ones read back as %d rows: %+v",
+			len(grants), grants)
+	}
+	// The order is `keyId, granteeDeviceId` -- all three are at epoch 0, so the legacy `""` sorts
+	// first. Asserted because the body is what `GET /machines/{id}/keys` serves and clients diff it.
+	want := []string{"", "d-desktop", "d-laptop"}
+	for i, deviceID := range want {
+		if grants[i].GranteeDeviceID != deviceID {
+			t.Errorf("grant %d is for device %q, want %q", i, grants[i].GranteeDeviceID, deviceID)
+		}
+	}
+	legacy, ok := grantFor(grants, "")
+	if !ok || legacy.BoxedKey != "legacy-boxed" {
+		t.Errorf("the pre-existing grant did not survive: %+v", grants)
+	}
+}
+
+// `granteeDeviceId` survives the real uplink handler and the real fan-out, not just the decoder.
+//
+// The store-level cases above call UpsertKeyGrant directly, so they would still pass if the uplink
+// handler parsed the member and then dropped it, or if the `key.grant` event it emits to the
+// grantee serialised without it. This drives an actual socket. Raised by an independent review.
+func TestTheUplinkCarriesTheGranteeDeviceThroughToTheGrantee(t *testing.T) {
+	t.Parallel()
+
+	h := newHarness(t, testFixture(), nil)
+	owner := h.dial(t)
+	owner.hello(h.token(t, tokens.KindUser, testOwner), "h-owner")
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h-machine")
+
+	// The same scope key, boxed twice: one grant per device of one user.
+	for _, deviceID := range []string{"d-laptop", "d-desktop"} {
+		machine.sendJSON("uplink", "", keyGrantPayload(map[string]any{
+			"scope": "machine", "machineId": testMachine, "granteeUserId": testOwner,
+			"granteeDeviceId": deviceID, "boxedKey": "boxed-" + deviceID, "nonce": "n",
+			"senderPublicKey": "pk",
+		}))
+	}
+
+	seen := map[string]string{}
+	for range 2 {
+		envelope := owner.next(2 * time.Second)
+		if envelope.Type != "key.grant" {
+			t.Fatalf("expected key.grant, got %+v", envelope)
+		}
+		var received keyGrantEvent
+		if err := json.Unmarshal(envelope.Data, &received); err != nil {
+			t.Fatalf("cannot read the key.grant payload %s: %v", envelope.Data, err)
+		}
+		if received.Grant.GranteeDeviceID == "" {
+			t.Fatalf("the key.grant reached the grantee with no granteeDeviceId (%s), so a client "+
+				"cannot tell which of its devices the box is for", envelope.Data)
+		}
+		seen[received.Grant.GranteeDeviceID] = received.Grant.BoxedKey
+	}
+	if seen["d-laptop"] != "boxed-d-laptop" || seen["d-desktop"] != "boxed-d-desktop" {
+		t.Fatalf("the grantee received %+v, want one grant per device with its own box", seen)
+	}
+
+	// And both are stored, rather than the second replacing the first on the way through.
+	stored := h.registry(t).listKeyGrants(testMachine, testOwner)
+	if len(stored) != 2 {
+		t.Fatalf("two per-device grants were stored as %d: %+v", len(stored), stored)
+	}
+}
+
 // The two directory surfaces a daemon reads carry the whole device set.
 //
 // `/owner` is where a daemon seeds its owner grantee and `share` is where it learns about everyone
@@ -288,16 +398,24 @@ func TestTheDaemonFacingDirectoryCarriesEveryDevice(t *testing.T) {
 			owner.PublicKey)
 	}
 
-	shares, err := computeMachineShares(context.Background(), store, testMachine)
-	if err != nil {
-		t.Fatalf("computeMachineShares: %v", err)
+	// Over HTTP, decoded from the body the route actually wrote: a struct assertion would pass
+	// even if `devices` never reached the wire.
+	listed := harness.call(t, http.MethodGet, "/machines/"+testMachine+"/shares", testOwner, nil)
+	if listed.Status != http.StatusOK {
+		t.Fatalf("the shares route answered %d", listed.Status)
 	}
+	var shares []MachineShareInfo
+	listed.json(t, &shares)
 	admin, ok := shareFor(shares, testAdmin)
 	if !ok {
 		t.Fatalf("the derived share set does not mention the admin: %+v", shares)
 	}
 	if len(admin.Devices) != 2 || admin.Devices[1].PublicKey != "pk-admin-2" {
 		t.Errorf("the admin's share carries %+v, want both of their live devices", admin.Devices)
+	}
+	if admin.Devices[1].DeviceID != "d-admin-desktop" {
+		t.Errorf("the admin's second device arrived as %+v, want its id -- without one a machine "+
+			"cannot address a grant to it", admin.Devices[1])
 	}
 	if admin.PublicKey != "pk-admin" {
 		t.Errorf("the admin's share publicKey = %q, want the oldest live device's", admin.PublicKey)

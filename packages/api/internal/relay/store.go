@@ -111,8 +111,17 @@ type WorkspaceMember struct {
 // `granteeDeviceId`, so a machine sealing one grant per device needs a *distinct* id per grant or
 // the second write lands on the first one's row and silently replaces it -- which is the same
 // silence issue #180 describes, moved one layer down.
+//
+// `omitempty` on the id, and it is not cosmetic. `""` is the *legacy* device -- the one a fixture's
+// single-key shorthand stands for -- and `DecodeKeyGrant` refuses an explicitly empty
+// `granteeDeviceId` because the schema's minimum length is 1. So a device advertised with
+// `"deviceId": ""` would be one a client could not send a grant for at all; omitting the member
+// says "this device has no id, seal it the legacy way", which is a shape the decoder accepts and
+// which lands on the row every pre-#180 grant occupies. Raised by an independent review.
+//
+// Postgres never produces one: directoryUserColumns filters `d."id" <> ”`.
 type DeviceKey struct {
-	DeviceID  string `json:"deviceId"`
+	DeviceID  string `json:"deviceId,omitempty"`
 	PublicKey string `json:"publicKey"`
 }
 
@@ -136,6 +145,11 @@ type User struct {
 	// Devices is ordered oldest first, and the order is load-bearing twice: PublicKey reads
 	// element zero, and the share sweep diffs whole share values, so an unstable order would make
 	// every tick look like a change and re-announce the fleet.
+	//
+	// **The caller owns it.** A Store implementation must hand back storage it will not touch
+	// again: the sweep keeps one derivation as its snapshot and compares the next against it, and a
+	// store that mutated the array in place would move both sides together, so the change would
+	// compare equal and the re-seal would never be sent.
 	Devices []DeviceKey
 }
 

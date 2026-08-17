@@ -87,7 +87,7 @@ func TestTheThreeDecisionsCrossIntact(t *testing.T) {
 	sink.Org(ctx, server.OrgEvent{Change: "member.changed", WorkspaceID: "w1"}, []string{"u1", "u2"})
 	sink.Share(ctx, server.MachineShare{
 		MachineID: "m1", UserID: "u1", Role: "observer", PublicKey: "pk1",
-		Devices: []org.DeviceKey{{DeviceID: "d1", PublicKey: "pk1"}, {DeviceID: "d2", PublicKey: "pk2"}},
+		Devices:     []org.DeviceKey{{DeviceID: "d1", PublicKey: "pk1"}, {DeviceID: "d2", PublicKey: "pk2"}},
 		DisplayName: "One",
 	})
 	sink.ShareRevoked(ctx, "m2", "u2")
@@ -119,7 +119,7 @@ func TestTheThreeDecisionsCrossIntact(t *testing.T) {
 	// the one hop that translates between the two packages' vocabularies.
 	if !reflect.DeepEqual(*share.Share, relay.MachineShareInfo{
 		MachineID: "m1", UserID: "u1", Role: "observer", PublicKey: "pk1",
-		Devices: []relay.DeviceKey{{DeviceID: "d1", PublicKey: "pk1"}, {DeviceID: "d2", PublicKey: "pk2"}},
+		Devices:     []relay.DeviceKey{{DeviceID: "d1", PublicKey: "pk1"}, {DeviceID: "d2", PublicKey: "pk2"}},
 		DisplayName: "One",
 	}) {
 		t.Errorf("the share payload is %+v", share.Share)

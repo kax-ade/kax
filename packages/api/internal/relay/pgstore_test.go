@@ -284,6 +284,14 @@ func TestTheDirectoryJoinTakesEveryLiveDeviceKey(t *testing.T) {
 		`UPDATE public."Device" SET "createdAt" = $2 WHERE "id" = $1`,
 		"d-old", time.Now().UTC().Add(-time.Hour))
 	dbtest.SeedDevice(t, dsn, "d-dead", "u-revoked", "pk-dead", "desktop", "dead", true)
+	// A device row whose columns are empty. `NOT NULL` permits `''` on both, so this is a legal
+	// row, and it must be filtered rather than served: before the device *set* existed the
+	// COALESCE'd scalar made such a row read as "no key" and every caller dropped the user, and a
+	// `len(Devices) > 0` test would otherwise publish a device nobody can encrypt for. Not
+	// reachable through the routes, which is why it is seeded directly here.
+	execRelayFixture(t, dsn,
+		`INSERT INTO public."Device" ("id", "userId", "publicKey", "kind", "name")
+		 VALUES ('', 'u-none', '', 'desktop', 'blank')`)
 
 	many, err := store.FindUser(ctx, "u-many")
 	if err != nil {
@@ -318,6 +326,41 @@ func TestTheDirectoryJoinTakesEveryLiveDeviceKey(t *testing.T) {
 
 	if _, err := store.FindUser(ctx, "u-nobody"); !errors.Is(err, ErrNotFound) {
 		t.Errorf("an unknown user gave %v, want ErrNotFound", err)
+	}
+}
+
+// Two devices enrolled in the same millisecond come back in a fixed order.
+//
+// `Device.createdAt` is `timestamp(3)`, so two `cadre login`s in one millisecond is a real
+// collision rather than a theoretical one, and with `ORDER BY "createdAt" ASC` alone the plan
+// chooses. That is not merely untidy: `publicKey` reports element zero, so an older daemon would be
+// told a different key on different reads, and the share sweep diffs the whole value, so the fleet
+// would be re-announced on every tick forever. The case above cannot catch it -- its two devices
+// have deliberately different timestamps -- which is why this one exists. Raised by an independent
+// review.
+func TestTheDirectoryJoinOrdersDevicesTotally(t *testing.T) {
+	store, _, dsn, ctx := newTestPostgresStores(t, "directory_order")
+	dbtest.SeedUser(t, dsn, "u-tied", "Tied", "")
+	// Seeded in the order that makes an unstable plan most likely to disagree with the answer:
+	// the id that must come *second* is inserted first.
+	dbtest.SeedDevice(t, dsn, "d-2", "u-tied", "pk-2", "desktop", "second", false)
+	dbtest.SeedDevice(t, dsn, "d-1", "u-tied", "pk-1", "desktop", "first", false)
+	sameInstant := time.Now().UTC().Truncate(time.Millisecond)
+	execRelayFixture(t, dsn,
+		`UPDATE public."Device" SET "createdAt" = $1 WHERE "userId" = 'u-tied'`, sameInstant)
+
+	for attempt := range 5 {
+		user, err := store.FindUser(ctx, "u-tied")
+		if err != nil {
+			t.Fatalf("FindUser: %v", err)
+		}
+		if !reflect.DeepEqual(user.Devices, []DeviceKey{
+			{DeviceID: "d-1", PublicKey: "pk-1"},
+			{DeviceID: "d-2", PublicKey: "pk-2"},
+		}) {
+			t.Fatalf("read %d returned %+v, want the id tiebreak to order two devices enrolled in "+
+				"the same millisecond", attempt, user.Devices)
+		}
 	}
 }
 

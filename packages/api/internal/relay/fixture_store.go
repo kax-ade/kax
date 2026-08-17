@@ -84,9 +84,17 @@ type FixtureUser struct {
 }
 
 // deviceKeys is the fixture's device set, with the one-device shorthand expanded.
+//
+// A **copy**, never the document's own slice. Store's contract is that a caller owns what it is
+// handed (see User.Devices), and the share sweep is why that matters: it keeps the previous
+// derivation as its snapshot and diffs the next one against it, so if both shared one backing array
+// an in-place edit would move the held value and the new one together, reflect.DeepEqual would
+// report no change, and the re-seal a device enrolment is supposed to trigger would never be
+// announced. The Postgres store gets this for free -- json.Unmarshal allocates per call -- and this
+// one had to be told. Raised by an independent review.
 func (u FixtureUser) deviceKeys() []DeviceKey {
 	if len(u.Devices) > 0 {
-		return u.Devices
+		return append([]DeviceKey(nil), u.Devices...)
 	}
 	if u.PublicKey == "" {
 		return nil

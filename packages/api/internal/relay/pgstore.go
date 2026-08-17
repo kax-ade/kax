@@ -210,11 +210,27 @@ func (s *PostgresStore) FindUserDisplayName(ctx context.Context, userID string) 
 // COALESCE to `[]` rather than scanning a NULL, because "no live device" and "a user with an empty
 // device set" are the same state to every caller here -- both mean this person cannot be encrypted
 // for -- and one spelling of that is easier to keep right than two.
+//
+// # The two `<> ''` clauses replace a guard the old shape had for free
+//
+// `Device.publicKey` and `Device.id` are `NOT NULL` and neither has a non-empty check, so `”` is a
+// legal row. The `LIMIT 1` version COALESCEd the *scalar*, and every caller then tested
+// `publicKey == ""` -- so an empty-keyed device read as "this person has no key" and was dropped.
+// Testing `len(Devices) > 0` instead would have let such a row through as a *present* device with
+// an empty key, which is a 200 on `/owner` carrying `publicKey: ""` against a
+// `z.string().min(1)` schema, and a `share` frame naming somebody no daemon can encrypt for. Not
+// reachable through the routes today (`POST /auth/devices` refuses an empty key, and so does the
+// device-code approval), and filtered anyway, because the old code did not depend on that and this
+// should not either. Raised by an independent review.
+//
+// An empty `id` is filtered for a second reason: `""` is the *legacy* `granteeDeviceId`, so a
+// device advertised under it would put its grant on the row every pre-#180 grant already occupies.
 const directoryUserColumns = `u."id", u."displayName", COALESCE((
 	SELECT json_agg(json_build_object('deviceId', d."id", 'publicKey', d."publicKey")
 	                ORDER BY d."createdAt" ASC, d."id" ASC)
 	  FROM public."Device" d
-	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL), '[]')`
+	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL
+	   AND d."id" <> '' AND d."publicKey" <> ''), '[]')`
 
 // scanDeviceKeys decodes what directoryUserColumns' third column carries.
 //

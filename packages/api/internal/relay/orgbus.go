@@ -134,6 +134,16 @@ type OrgEvent struct {
 // So the rule for anything writing this struct is: set both, from the same read. A `publicKey` that
 // is not `Devices[0].PublicKey` is a daemon and its older self disagreeing about who they are
 // talking to.
+//
+// # What `Devices` tells a daemon that it did not know before
+//
+// How many machines this person is signed in on, each device's opaque id, and -- because the sweep
+// re-announces on a change -- roughly when they enrol or retire one. That is a real widening of the
+// metadata a daemon sees, and it is accepted rather than overlooked: a machine that must seal one
+// box per device has to be given each device's key, the keys are themselves correlatable across
+// machines, and the id is what makes the resulting grants addressable rather than collide on one
+// row. The audience is unchanged -- this frame goes to the uplink of a machine the user already
+// holds a role on. Raised by an independent review.
 type MachineShareInfo struct {
 	MachineID   string      `json:"machineId"`
 	UserID      string      `json:"userId"`
