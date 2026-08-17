@@ -1121,3 +1121,44 @@ async fn a_full_sweep_forgets_a_refusal_for_a_path_it_no_longer_sees() {
     f.discovery.scan_once().await;
     assert_eq!(locate.calls.load(Ordering::SeqCst), 2, "a re-created path must be reconsidered");
 }
+
+/// A half-written first line parses to nothing, so `locate` refuses it. If the rest of that line
+/// lands inside the same millisecond the mtime does not move — keyed on mtime alone the file would
+/// stay invisible while it sat still. Size is the second half of the key.
+#[tokio::test]
+async fn a_refused_path_that_grew_without_its_mtime_moving_is_reconsidered() {
+    let root = TempDir::new("cadre-disc");
+    let path = root.write(Path::new("growing.jsonl"), "{\"cwd\":\"/home/me/pr".to_string());
+    let pinned = 1_700_000_000_000;
+    set_mtime(&path, pinned);
+    let locate = Arc::new(RefusingLocator::default());
+    let counted = Arc::clone(&locate);
+    let root_path = root.path().to_path_buf();
+    let f = build(
+        move |adapter| {
+            vec![MirrorSource {
+                vendor: Vendor::Claude,
+                roots: vec![root_path],
+                locate: counted as Arc<dyn MirrorLocator>,
+                adapter,
+            }]
+        },
+        None,
+        MirrorTuning::default(),
+        // Inside the freshness window of the pinned mtime, so the refusal is memoised rather than
+        // skipped as stale.
+        Some(fixed_clock(pinned + 1000)),
+    );
+
+    f.discovery.scan_once().await;
+    assert_eq!(locate.calls.load(Ordering::SeqCst), 1);
+
+    std::fs::write(&path, "{\"cwd\":\"/home/me/proj\",\"type\":\"user\"}\n").unwrap();
+    set_mtime(&path, pinned); // the completing write, with the mtime pinned back
+    f.discovery.scan_once().await;
+    assert_eq!(
+        locate.calls.load(Ordering::SeqCst),
+        2,
+        "a file that grew was not reconsidered -- the memo key is missing size"
+    );
+}

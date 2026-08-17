@@ -154,11 +154,18 @@ Filter in `locate()`. Not in the directory walk, not in the manager, not in the 
 **Codex** — evaluate against the `session_meta` payload:
 
 ```
+reject if thread_source == "subagent"    // unconditional
 keep   if originator == "cadre"          // CADRE never hides its own sessions
-reject if thread_source == "subagent"
 reject if source == "exec" or "mcp"
 keep   otherwise                          // cli, vscode, unknown, absent
 ```
+
+**The subagent check is unconditional, and the ordering matters.** A subagent thread inherits
+its parent's originator — the §1.2 table shows subagent rows under *every* originator — so a
+CADRE session that spawns one produces `originator: "cadre"` on an agent-generated rollout.
+Putting the keep-list first would reintroduce precisely the bug this document is about, for
+CADRE's own sessions. The originator exception is about the **transport** CADRE drives, not
+about what kind of thread it is. (Found by Codex review; the first draft had it wrong.)
 
 The Codex rule is deliberately **allowlist-negative**: it rejects only positively identified
 non-interactive markers and keeps anything unrecognized. Two reasons, both concrete. Rollouts
@@ -206,13 +213,20 @@ re-parsed on every 15-second sweep and on every watcher event. Today the 51 fres
 files are adopted once; after this change they would be rejected repeatedly. The fix must not
 trade a roster bug for a steady-state I/O bug.
 
-**Add a rejection memo to `MirrorDiscovery`:** `rejected: Map<path, mtimeMs>`. `visit()`
-skips a path whose recorded mtime still matches; any mtime change clears the entry and the
-file is reconsidered.
+**Add a rejection memo to `MirrorDiscovery`:** `rejected: Map<path, {mtimeMs, size}>`.
+`visit()` skips a path whose recorded mtime **and size** both still match; any change to
+either clears the entry and the file is reconsidered.
 
-Keyed on mtime rather than a bare `Set` for two reasons: a file that legitimately changes
+Keyed on a pair rather than a bare `Set` for two reasons: a file that legitimately changes
 shape must not stay suppressed forever, and a memo that can never release an entry is a
 second unbounded structure alongside `claimedPaths`.
+
+**Size is in the key because mtime alone cannot see a completing write.** A transcript whose
+first line is half-written parses to nothing, so `locate()` refuses it; if the rest of that
+line lands inside the same millisecond, the mtime does not move. Before the memo the next
+sweep simply retried and adopted it. Keyed on mtime alone it would stay invisible for as long
+as the file then sat still — trading a roster bug for a rarer, worse one. (Found by Codex
+review.)
 
 Placement and lifetime, stated precisely because both are easy to get subtly wrong:
 
@@ -222,10 +236,14 @@ Placement and lifetime, stated precisely because both are easy to get subtly wro
   falls through.
 - The entry is written in `adopt()` at the point `locate()` returns null — the one place that
   knows a rejection happened.
-- Pruning happens in `scanOnce()`: a full sweep records which paths it visited and deletes
-  memo entries for paths it did not, which covers both deletion and falling out of the
-  freshness window. `scanPaths()` (the watcher path) must **not** prune, because it visits a
-  subset by definition.
+- Pruning happens in `scanOnce()`, on two conditions: the path was not seen by the sweep (it
+  is gone), **or** its recorded mtime is now outside the freshness window. The second is what
+  actually bounds the map. Paths enter `seen` before `visit()` evaluates freshness, so a
+  seen-only prune would retain every refused file that still exists on disk, not just the
+  fresh ones — and a stale path costs nothing to forget, because `visit()` returns at the
+  freshness check before it would ever consult the memo. `scanPaths()` (the watcher path)
+  must **not** prune, because it visits a subset by definition. (Second condition found by
+  Codex review.)
 
 ---
 
@@ -243,6 +261,12 @@ Each new test below must be observed failing before the change and passing after
 - Codex: `thread_source: "subagent"` rejected; `source: "exec"` rejected; `source: "mcp"` rejected.
 - Codex: `source: "cli"` accepted; `source: "vscode"` accepted; a payload with neither field accepted.
 - Codex: `originator: "cadre"` accepted **even with** `source: "exec"` (the keep-list overrides).
+- Codex: `originator: "cadre"` **with** `thread_source: "subagent"` is still rejected.
+- Both: a first line of bare `null` is refused, not thrown on. `JSON.parse("null")` succeeds
+  and the field access that follows throws — outside the `try`, so it would reject the whole
+  sweep rather than one file. Rust needs no guard (`Value::Null.get(..)` is `None`) but gets
+  the same test for parity. This was a live defect in the Codex locator before this change.
+- Discovery: a refused path that grows without its mtime moving is reconsidered.
 
 **Discovery:**
 

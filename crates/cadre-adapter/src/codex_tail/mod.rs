@@ -43,6 +43,12 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
         return None;
     }
     let payload = record.get("payload")?;
+    // Unconditional: a subagent thread inherits its parent's originator, so a CADRE session that
+    // spawns one produces `originator: "cadre"` on an agent-generated rollout. The exception below
+    // is about the *transport* CADRE drives, not about what kind of thread this is.
+    if payload.get("thread_source").and_then(|v| v.as_str()) == Some("subagent") {
+        return None;
+    }
     // CADRE's own sessions are never hidden. `codex app-server` takes `originator` from the
     // `clientInfo.name` of the initialize request and the app-server adapter sends "cadre", so
     // this already holds; it is stated so the property survives an adapter that moves to an
@@ -53,9 +59,6 @@ pub async fn locate_codex(path: &std::path::Path) -> Option<MirrorLocation> {
         // rollout whose `source` is unrecognised or absent stays visible — files written
         // before the field existed keep working, and a future mode is not silently dropped.
         // `cli` is the TUI and `vscode` is app-server; both are kept.
-        if payload.get("thread_source").and_then(|v| v.as_str()) == Some("subagent") {
-            return None;
-        }
         if matches!(payload.get("source").and_then(|v| v.as_str()), Some("exec" | "mcp")) {
             return None;
         }
@@ -227,5 +230,24 @@ mod tests {
     #[tokio::test]
     async fn a_cadre_spawned_rollout_survives_the_non_interactive_rule() {
         assert!(located("\"originator\":\"cadre\",\"source\":\"exec\"").await.is_some());
+    }
+
+    /// The originator exception covers the transport, not the thread kind: a subagent inherits its
+    /// parent's originator, so a CADRE session that spawns one must not put it back in the roster.
+    #[tokio::test]
+    async fn a_cadre_originated_subagent_thread_is_still_refused() {
+        assert!(located("\"originator\":\"cadre\",\"thread_source\":\"subagent\"").await.is_none());
+    }
+
+    /// Parity with the TypeScript, which had to grow an explicit guard: `JSON.parse("null")`
+    /// succeeds there and field access on it throws, where `Value::Null.get(..)` is just `None`.
+    #[tokio::test]
+    async fn a_first_line_that_is_a_bare_json_null_is_refused_not_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir
+            .path()
+            .join("rollout-2026-01-01T00-00-00-11111111-2222-3333-4444-555555555555.jsonl");
+        std::fs::write(&path, "null\n").unwrap();
+        assert!(locate_codex(&path).await.is_none());
     }
 }

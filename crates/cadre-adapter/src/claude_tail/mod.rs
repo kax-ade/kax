@@ -285,6 +285,16 @@ mod tests {
         assert!(locate_claude(&path).await.is_none());
     }
 
+    /// Parity with the TypeScript, which had to grow an explicit guard: `JSON.parse("null")`
+    /// succeeds there and field access on it throws, where `Value::Null.get(..)` is just `None`.
+    #[tokio::test]
+    async fn a_first_line_that_is_a_bare_json_null_is_refused_not_a_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("weird.jsonl");
+        std::fs::write(&path, "null\n").unwrap();
+        assert!(locate_claude(&path).await.is_none());
+    }
+
     #[tokio::test]
     async fn a_transcript_marked_not_a_sidechain_is_still_located() {
         let dir = tempfile::tempdir().unwrap();

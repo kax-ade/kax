@@ -38,6 +38,16 @@ describe("locateClaude", () => {
     expect(await locateClaude(path)).toBeNull();
   });
 
+  // `JSON.parse("null")` succeeds, so a bare null reaches the field access. Before the sidechain
+  // check the access sat inside the try and was caught; a throw here would reject the whole sweep.
+  it("returns null rather than throwing when the first line is a bare JSON null", async () => {
+    const d = await mkdtemp(join(tmpdir(), "cadre-loc-"));
+    dirs.push(d);
+    const path = join(d, "weird.jsonl");
+    await writeFile(path, "null\n");
+    expect(await locateClaude(path)).toBeNull();
+  });
+
   it("locates a transcript whose first line says it is not a sidechain", async () => {
     const d = await mkdtemp(join(tmpdir(), "cadre-loc-"));
     dirs.push(d);

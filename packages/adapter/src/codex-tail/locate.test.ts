@@ -69,4 +69,17 @@ describe("locateCodex", () => {
     const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, meta({ originator: "cadre", source: "exec" }));
     expect(await locateCodex(p)).not.toBeNull();
   });
+
+  // The originator exception covers the *transport*, not the thread kind. A subagent thread
+  // inherits its parent's originator (measured: every originator has subagent rows), so a CADRE
+  // session that spawns one would otherwise put it straight back in the roster.
+  it("returns null for a CADRE-originated subagent thread", async () => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, meta({ originator: "cadre", thread_source: "subagent" }));
+    expect(await locateCodex(p)).toBeNull();
+  });
+
+  it("returns null rather than throwing when the first line is a bare JSON null", async () => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, "null\n");
+    expect(await locateCodex(p)).toBeNull();
+  });
 });

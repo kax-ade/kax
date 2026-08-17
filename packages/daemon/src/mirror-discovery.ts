@@ -83,12 +83,16 @@ export class MirrorDiscovery {
   // Paths whose stem is claimed (CADRE spawned it, or it was awakened/taken over). Never evicted:
   // a transcript path is stable for a session's lifetime and takeover claims persist.
   private readonly claimedPaths = new Set<string>();
-  // Paths locate() refused, keyed to the mtime it refused at. Re-checked only when the file
-  // changes, and pruned by a full sweep that no longer sees the path. Without it every refused
-  // file is re-opened and re-parsed on each sweep -- and on a machine that uses subagents the
-  // refused files outnumber the adopted ones, so this is the difference between a bounded cost
-  // and a permanent one. Bounded by what a sweep sees, unlike claimedPaths.
-  private readonly rejected = new Map<string, number>();
+  // Paths locate() refused, keyed to the mtime *and size* it refused at. Re-checked whenever
+  // either moves, and dropped by a full sweep once the path is gone or has aged out of the
+  // freshness window. Without it every refused file is re-opened and re-parsed on each sweep --
+  // and on a machine that uses subagents the refused files outnumber the adopted ones.
+  //
+  // Size is in the key because mtime alone is not enough to see a completing write: a transcript
+  // whose first line is half-written parses to nothing, and if the rest of that line lands inside
+  // the same millisecond the mtime does not move. Before the memo the next sweep retried and
+  // adopted it; keyed on mtime alone it would stay invisible for as long as the file sat still.
+  private readonly rejected = new Map<string, { mtimeMs: number; size: number }>();
   private readonly freshnessMs: number;
   private readonly idleMs: number;
   private readonly pollMs: number;
@@ -132,11 +136,15 @@ export class MirrorDiscovery {
           }
         }
       }
-      // A full sweep is authoritative about what exists, so it is the one place that can retire
-      // a refusal: drop entries for paths it did not see, which covers both a deleted file and
-      // one that fell out of the freshness window. scanPaths() must never do this - it visits a
-      // subset by definition, and would forget every refusal outside the watcher's report.
-      for (const path of this.rejected.keys()) if (!seen.has(path)) this.rejected.delete(path);
+      // A full sweep is authoritative about what exists, so it is the one place that can retire a
+      // refusal. Two reasons to drop one: the path is gone, or it has aged past the freshness
+      // window, where visit() returns before adopt() and so would never consult the memo again.
+      // Dropping the stale ones is what actually bounds this map by the freshness window rather
+      // than by every file the daemon has ever refused. scanPaths() must never prune - it visits
+      // a subset by definition, and would forget every refusal outside the watcher's report.
+      for (const [path, at] of this.rejected) {
+        if (!seen.has(path) || now - at.mtimeMs > this.freshnessMs) this.rejected.delete(path);
+      }
     } finally {
       this.scanning = false;
     }
@@ -199,7 +207,7 @@ export class MirrorDiscovery {
     // Refused before, and unchanged since: locate() would read the same bytes to the same answer.
     const refusedAt = this.rejected.get(path);
     if (refusedAt !== undefined) {
-      if (refusedAt === info.mtimeMs) return;
+      if (refusedAt.mtimeMs === info.mtimeMs && refusedAt.size === info.size) return;
       this.rejected.delete(path);
     }
     if (now - info.mtimeMs > this.freshnessMs) return; // stale
@@ -288,7 +296,7 @@ export class MirrorDiscovery {
   private async adopt(source: MirrorSource, path: string, size: number, modifiedMs: number, now: number): Promise<void> {
     const loc = await source.locate(path);
     if (!loc) {
-      this.rejected.set(path, modifiedMs);
+      this.rejected.set(path, { mtimeMs: modifiedMs, size });
       return;
     }
     if (this.tracked.has(path)) return;

@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from "vitest";
-import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile } from "node:fs/promises";
+import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
@@ -670,6 +670,44 @@ describe("MirrorDiscovery deferred adoption", () => {
     await utimes(path, later, later);
     await disc.scanOnce();
     expect(calls).toBe(2);
+    await disc.stop();
+  });
+
+  /**
+   * A half-written first line parses to nothing, so locate() refuses it. If the rest of that line
+   * lands inside the same millisecond the mtime does not move — and keyed on mtime alone the file
+   * would stay invisible for as long as it then sat still. Size is the second half of the key.
+   */
+  it("reconsiders a refused path that grew without its mtime moving", async () => {
+    const root = await tmpRoot();
+    const path = join(root, "growing.jsonl");
+    // A whole second, so utimes reproduces it exactly: mtimeMs can carry sub-millisecond
+    // precision that a Date round-trip loses, and this test is meaningless unless both scans
+    // observe the *identical* mtime.
+    const pinned = new Date(Math.floor(Date.now() / 1000) * 1000);
+    await writeFile(path, '{"cwd":"/home/me/pr');       // truncated: unparseable
+    await utimes(path, pinned, pinned);
+    const { mgr } = makeManager();
+    const { source } = countingSource("claude", [root]);
+    let calls = 0;
+    const counted: MirrorSource = { ...source, locate: async (p) => { calls += 1; return source.locate(p); } };
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [counted] });
+
+    await disc.scanOnce();
+    expect(calls).toBe(1);
+    expect(mgr.listSessionSummaries()).toEqual([]);
+    const refusedAt = await stat(path);
+
+    await writeFile(path, JSON.stringify({ type: "user", cwd: "/home/me/proj" }) + "\n");
+    await utimes(path, pinned, pinned); // the completing write, with the mtime pinned back
+    const now = await stat(path);
+    expect(now.mtimeMs).toBe(refusedAt.mtimeMs);        // the premise: only the size moved
+    expect(now.size).not.toBe(refusedAt.size);
+
+    await disc.scanOnce();
+    await flush();
+    expect(calls).toBe(2);
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["growing"]);
     await disc.stop();
   });
 

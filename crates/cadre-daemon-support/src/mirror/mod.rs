@@ -327,12 +327,17 @@ struct State {
     /// evicted**: a transcript path is stable for a session's lifetime and takeover claims
     /// persist. This is half of the footprint design's §3.4; see the module docs for the size.
     claimed_paths: HashSet<PathBuf>,
-    /// Paths `locate` refused, keyed to the mtime it refused at. Re-checked only when the file
-    /// changes, and pruned by a full sweep that no longer sees the path — so unlike
-    /// `claimed_paths` this one is bounded by what a sweep sees. Without it every refused file is
-    /// re-opened and re-parsed on each sweep, and once the agent-session rules are in place the
-    /// refused files outnumber the adopted ones.
-    rejected: HashMap<PathBuf, i64>,
+    /// Paths `locate` refused, keyed to the `(mtime, size)` it refused at. Re-checked whenever
+    /// either moves, and dropped by a full sweep once the path is gone or has aged out of the
+    /// freshness window — so unlike `claimed_paths` this one is bounded. Without it every refused
+    /// file is re-opened and re-parsed on each sweep, and once the agent-session rules are in
+    /// place the refused files outnumber the adopted ones.
+    ///
+    /// Size is in the key because mtime alone cannot see a completing write: a transcript whose
+    /// first line is half-written parses to nothing, and if the rest of that line lands inside the
+    /// same millisecond the mtime does not move. Before the memo the next sweep retried and
+    /// adopted it; keyed on mtime alone it would stay invisible while the file sat still.
+    rejected: HashMap<PathBuf, (i64, u64)>,
 }
 
 /// Discovers transcripts under each vendor source's roots and registers each into the manager.
@@ -402,15 +407,22 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 }
             }
         }
-        // A full sweep is authoritative about what exists, so it is the one place that can retire
-        // a refusal: drop entries for paths it did not see, which covers both a deleted file and
-        // one that fell out of the freshness window. `scan_paths` must never do this — it visits a
-        // subset by definition, and would forget every refusal outside the watcher's report.
+        // A full sweep is authoritative about what exists, so it is the one place that can retire a
+        // refusal. Two reasons to drop one: the path is gone, or it has aged past the freshness
+        // window, where `visit` returns before `adopt` and so would never consult the memo again.
+        // Dropping the stale ones is what actually bounds this map by the freshness window rather
+        // than by every file the daemon has ever refused. `scan_paths` must never prune — it
+        // visits a subset by definition, and would forget every refusal outside the watcher's
+        // report.
+        let freshness_ms =
+            i64::try_from(self.opts.tuning.freshness.as_millis()).unwrap_or(i64::MAX);
         self.state
             .lock()
             .expect("mirror state")
             .rejected
-            .retain(|path, _| seen.contains(path));
+            .retain(|path, &mut (mtime, _)| {
+                seen.contains(path) && now - mtime <= freshness_ms
+            });
     }
 
     /// Handle exactly the paths a watcher reported, with no `readdir` sweep. A full sweep costs
@@ -560,7 +572,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         {
             let mut state = self.state.lock().expect("mirror state");
             match state.rejected.get(path) {
-                Some(&at) if at == info.modified_ms => return,
+                Some(&at) if at == (info.modified_ms, info.size) => return,
                 Some(_) => {
                     state.rejected.remove(path);
                 }
@@ -590,7 +602,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 .lock()
                 .expect("mirror state")
                 .rejected
-                .insert(path.to_path_buf(), modified_ms);
+                .insert(path.to_path_buf(), (modified_ms, size));
             return;
         };
         {

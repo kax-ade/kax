@@ -31,19 +31,26 @@ export async function locateCodex(path: string): Promise<MirrorLocation | null> 
   const sessionId = m[1];
   const first = await firstLine(path);
   if (!first) return null;
-  let rec: {
-    type?: unknown;
-    payload?: { cwd?: unknown; originator?: unknown; source?: unknown; thread_source?: unknown };
-  };
+  let parsed: unknown;
   try {
-    rec = JSON.parse(first);
+    parsed = JSON.parse(first);
   } catch {
     return null;
   }
+  // `JSON.parse` succeeds on `null`, `3` and `"x"`, and field access on those throws — which would
+  // reject the whole sweep rather than this one file.
+  if (typeof parsed !== "object" || parsed === null) return null;
+  const rec = parsed as {
+    type?: unknown;
+    payload?: { cwd?: unknown; originator?: unknown; source?: unknown; thread_source?: unknown };
+  };
   if (rec.type !== "session_meta") return null;
   const payload = rec.payload;
+  // Unconditional: a subagent thread inherits its parent's originator, so a CADRE session that
+  // spawns one produces `originator: "cadre"` on an agent-generated rollout. The exception below
+  // is about the *transport* CADRE drives, not about what kind of thread this is.
+  if (payload?.thread_source === "subagent") return null;
   if (payload?.originator !== CADRE_ORIGINATOR) {
-    if (payload?.thread_source === "subagent") return null;
     if (typeof payload?.source === "string" && NON_INTERACTIVE_SOURCES.has(payload.source)) return null;
   }
   const cwd = payload?.cwd;
