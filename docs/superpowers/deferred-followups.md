@@ -660,6 +660,38 @@ rejected:
     - `roots.ts` folding on the **UI host's** OS rather than the addressed machine's - is a separate,
     still-documented one and only affects root deduplication, never editor identity.
 
+### From retiring the TypeScript daemon
+
+- [ ] **A live-PTY GUI suite against the Rust daemon.** `packages/client/e2e/pty-live-sync.spec.ts`
+  was deleted when `packages/daemon` was, and it is the only coverage loss of that change. It drove
+  the **TypeScript** `SessionManager` and the **TypeScript** `ClaudePtyAdapter` in the test process,
+  against a real `claude` under a real `node-pty` — and both of those halves are exactly what the
+  Rust port retired, so there was nothing left for it to be pointed at.
+  - **What it covered, and what still does.** Nine cases over the seam between a PTY's bytes and the
+    vendor's own JSONL transcript (design §3.1): one process behind two views; a chat turn landing
+    once and in order with the tailer as its only writer; a message over the CLI's paste threshold
+    being submitted rather than left in the editor; typing refused while another connection holds
+    the turn; opening the terminal view *not* claiming the keyboard; a pty binding with no
+    transcript explaining itself; and three approval cases (Allow runs the tool, Deny tells the
+    model who refused, an expired request withdraws itself). The Rust daemon has its own pty adapter
+    and its own tests for the daemon half; **the client half of these nine is uncovered.**
+  - **Why not migrated with the other ten suites.** Two of its fixtures are constructor arguments of
+    the TypeScript manager with no out-of-process spelling — `vendorTranscriptPath` omitted (the
+    reachable configuration behind defect #93) and a compressed `approvalDeadlineMs` (the whole of
+    the expiry case). And it may not be re-pointed at the scriptable fake: the file's own header says
+    every other terminal gate fakes the agent and that none of them can see these properties,
+    because they are properties of a seam only a real CLI has. A fake-backed rewrite would be the
+    weakened version rather than the migration.
+  - **Fix sketch:** a new spec driving `cadre up` with **no** `CADRE_FAKE_ADAPTER`, spawning
+    `mode: "pty"` so the shipping `ClaudePtyAdapter` launches a real `claude`; the adapter spy's
+    facts (cols/rows/pid) come off `pty.snapshot` and the roster off `session.list`. The two fixtures
+    above need daemon-side expression first — the most likely shape being a transcript-path override
+    and an approval-deadline override on the pty adapter's own configuration, not new test-only
+    environment variables.
+  - **Not a CI regression:** the suite was in neither `pnpm test` nor
+    `pnpm --filter @cadre/client test:e2e`, and it spends real API calls, so it only ever ran when
+    somebody ran it by hand.
+
 ## Out of this list (tracked elsewhere)
 
 Intentional scope owned by a later phase or by an explicit spec out-of-scope — not deferred bugs.

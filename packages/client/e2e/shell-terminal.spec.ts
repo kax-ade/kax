@@ -7,20 +7,29 @@
  * terminal. A scenario that seeds `shells` into the store proves nothing about whether pressing a
  * button in the shipped window reaches a shell.
  *
- * Nothing is faked below the panel. The daemon is a real `ShellManager` behind a real
- * `TransportServer`; the shell is a real `cmd.exe`/`sh` under a real PTY; the bytes travel over a
- * real WebSocket and are rendered by real xterm.js. The one thing supplied by the test is the role
- * resolver, which is where the daemon's composition root would put the machine's share table.
+ * **Nothing here is faked at all now.** The daemon is `cadre up` in its own process with a state
+ * directory and a home of its own; the shell is a real `cmd.exe`/`sh` under a real PTY; the bytes
+ * travel over a real WebSocket and are rendered by real xterm.js. The one thing this file used to
+ * supply — the role resolver, standing in for the machine's share table — is gone with the
+ * in-process daemon, and one test went with it; see the note where it used to be.
  */
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { ShellManager } from "cadred";
-import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
-import type { ClientCommandMsg, DaemonEventMsg, Role } from "@cadre/protocol";
-import { homedir } from "node:os";
+import { control, startDaemon, type DaemonControl, type RunningDaemon } from "../src/test-support/rust-daemon.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 
 let dist: DistServer;
+
+test.beforeAll(async () => {
+  dist = await startDistServer();
+});
+
+test.afterAll(async () => {
+  await dist.close();
+});
+
+let daemon: RunningDaemon | undefined;
+let ctl: DaemonControl | undefined;
 
 /**
  * **The question a missing tab has to answer: did the shell never spawn, or did the spawn's news
@@ -31,73 +40,32 @@ let dist: DistServer;
  * explanations have completely different fixes and the failure as reported cannot tell them apart,
  * so the spec records the evidence that can and attaches it to any failing test.
  *
- * The daemon here is real, which is what makes this cheap: every `shell.*` frame in either direction
- * crosses this file. Read together with `ShellManager.count`, the journal is the discriminator -
+ * It used to journal every `shell.*` frame in either direction, which was cheap when the daemon was
+ * an object in this process. Across a socket the equivalent evidence is asked for rather than
+ * observed, and it discriminates the same three cases:
  *
- * - no `shell.open` inbound → the client never sent it (a dropped send, a socket that was not up);
- * - `shell.open` in, `shell.error` out → the daemon refused it, **and the message says why**;
- * - `shell.open` in, `shell.opened` out, `count: 1`, no tab → the shell exists and the panel did not
- *   hear about it, which is a client-side delivery or render problem and nothing to do with ConPTY.
+ * - the daemon holds **no** terminal and the page shows no refusal → the open never arrived, so the
+ *   client never sent it (a dropped send, a socket that was not up);
+ * - the daemon holds no terminal and the page **does** show a refusal → the daemon refused it, and
+ *   the message on screen says why;
+ * - the daemon holds a terminal and there is no tab → the shell exists and the panel did not hear
+ *   about it, which is a client-side delivery or render problem and nothing to do with ConPTY.
  *
  * The mechanism found for #66 was the second of those (an open that overtook `client.hello` arrived
- * with no identity and was refused `no-identity`, permanently). This stays regardless: it costs one
- * array per test and it is the only thing that will make a *different* recurrence legible.
+ * with no identity and was refused `no-identity`, permanently).
  */
-interface Frame {
-  /** Milliseconds since the daemon for this test started, so the order and the gaps are both visible. */
-  at: number;
-  direction: "in" | "out";
-  type: string;
-  /** The part of the frame worth reading: a refusal's text, a terminal id. */
-  detail?: string;
-}
-
-let frames: Frame[] = [];
-let daemonStartedAt = Date.now();
-
-function record(direction: "in" | "out", type: string, detail?: string): void {
-  frames.push({ at: Date.now() - daemonStartedAt, direction, type, ...(detail === undefined ? {} : { detail }) });
-}
-
-function detailOf(message: ClientCommandMsg | DaemonEventMsg): string | undefined {
-  if ("message" in message && typeof message.message === "string") return message.message;
-  if ("terminal" in message && message.terminal !== undefined) return message.terminal.terminalId;
-  if ("terminals" in message && Array.isArray(message.terminals)) return `${message.terminals.length} terminal(s)`;
-  if ("terminalId" in message && typeof message.terminalId === "string") return message.terminalId;
-  // `target` is a union across the protocol - only the shell arm carries a terminal id, and this
-  // journal only ever sees `shell.*` frames.
-  if ("target" in message && message.target !== undefined && "terminalId" in message.target) {
-    return message.target.terminalId;
+async function daemonTerminals(): Promise<string> {
+  if (ctl === undefined) return "(no control connection)";
+  const before = ctl.events().length;
+  ctl.send({ type: "shell.list" });
+  const deadline = Date.now() + 5_000;
+  while (Date.now() < deadline) {
+    const answer = ctl.events().slice(before).find((e) => e.type === "shell.list.result");
+    if (answer !== undefined) return `${(answer.terminals as unknown[] | undefined)?.length ?? 0}`;
+    await new Promise((r) => setTimeout(r, 50));
   }
-  return undefined;
+  return "(shell.list went unanswered)";
 }
-
-/**
- * The same context, with its replies journaled.
- *
- * `Object.create` rather than a spread: `TransportServer` assigns `ctx.identity` on the *original*
- * object when a `client.hello` arrives, and a copied one would freeze whatever identity happened to
- * be there when this command was dispatched - which is precisely the fact under investigation.
- */
-function journaled(ctx: ReplyContext): ReplyContext {
-  const spy: ReplyContext = Object.create(ctx) as ReplyContext;
-  spy.reply = (event: DaemonEventMsg) => {
-    if (event.type.startsWith("shell.")) record("out", event.type, detailOf(event));
-    ctx.reply(event);
-  };
-  return spy;
-}
-
-test.beforeAll(async () => {
-  dist = await startDistServer();
-});
-
-test.afterAll(async () => {
-  await dist.close();
-});
-
-let shells: ShellManager | undefined;
-let daemon: TransportServer | undefined;
 
 /**
  * What the panel is showing, read from the page rather than inferred.
@@ -126,61 +94,26 @@ async function panelState(page: Page): Promise<string[]> {
 }
 
 test.afterEach(async ({ page }, testInfo) => {
-  // Before the teardown: `stopAll` retires every terminal, so a count taken after it is always zero
-  // and says nothing about what the daemon held when the assertion failed.
+  // Before the teardown: shutting the daemon down retires every terminal, so a count taken after it
+  // is always zero and says nothing about what the daemon held when the assertion failed.
   if (testInfo.status !== testInfo.expectedStatus) {
     const report = [
-      `daemon: ${shells?.count ?? "(no ShellManager)"} live terminal(s) at failure`,
+      `daemon: ${await daemonTerminals()} live terminal(s) at failure`,
       ...(await panelState(page)),
-      `shell frames (ms since the daemon started), ${frames.length} in total:`,
-      ...(frames.length === 0
-        ? ["  (none - no shell command ever reached the daemon)"]
-        : frames.map((f) => `  ${String(f.at).padStart(6)} ${f.direction === "in" ? "->" : "<-"} ${f.type}${f.detail === undefined ? "" : ` ${f.detail}`}`)),
+      "daemon output:",
+      ...(daemon?.output() ?? "(the daemon never started)").split("\n").map((line) => `  ${line}`),
     ].join("\n");
     await testInfo.attach("shell-terminal-diagnosis", { body: `${report}\n`, contentType: "text/plain" });
     process.stderr.write(`[cadre] ${testInfo.title}:\n${report}\n`);
   }
-  // Every shell this spec opened dies here, whatever the assertions did. §5's contract, applied to
-  // the test process for the same reason it applies to the daemon.
-  await shells?.stopAll();
+  ctl?.close();
+  ctl = undefined;
+  // Every shell this spec opened dies here, whatever the assertions did. §5's contract, and the
+  // reason the teardown is a `daemon.shutdown` rather than a kill: a terminated daemon leaves its
+  // ConPTY children running.
   await daemon?.stop();
-  shells = undefined;
   daemon = undefined;
 });
-
-/**
- * A daemon that answers `shell.*` and nothing else.
- *
- * `session.list` is answered with an empty roster because the client asks for one on connect and
- * treats silence as a connection that is not working; everything else is dropped, which is what a
- * daemon does with a command it does not implement.
- */
-function shellOnlyHost(manager: ShellManager): SessionHost {
-  const handlers = new Set<(event: DaemonEventMsg) => void>();
-  return {
-    handle(command: ClientCommandMsg, ctx: ReplyContext) {
-      if (command.type === "session.list") {
-        ctx.reply({ type: "session.list.result", sessions: [] });
-        return;
-      }
-      if (command.type === "project.list") {
-        ctx.reply({ type: "project.list.result", projects: [] });
-        return;
-      }
-      if (command.type.startsWith("shell.")) {
-        record("in", command.type, detailOf(command));
-        manager.handle(command, journaled(ctx));
-      }
-    },
-    onEvent(handler) {
-      handlers.add(handler);
-      return () => handlers.delete(handler);
-    },
-    onDisconnect(connectionId) {
-      manager.onDisconnect(connectionId);
-    },
-  };
-}
 
 interface BootOptions {
   /**
@@ -204,18 +137,14 @@ interface BootOptions {
 /** How long the socket is held short of `open`. Long enough that first paint cannot lose the race. */
 const HANDSHAKE_HOLD_MS = 250;
 
-async function boot(
-  page: Page,
-  roleFor: () => Role | undefined = () => "owner",
-  options: BootOptions = {},
-): Promise<void> {
-  frames = [];
-  daemonStartedAt = Date.now();
-  shells = new ShellManager({ roleFor, isElevated: () => false, defaultCwd: () => homedir() });
-  daemon = new TransportServer(shellOnlyHost(shells));
-  await daemon.start();
+async function boot(page: Page, options: BootOptions = {}): Promise<void> {
+  // The daemon is a process now, and its first start pays for a `cargo build` no-op as well. See
+  // the same note in `terminal-entry.spec.ts`.
+  test.setTimeout(180_000);
+  daemon = await startDaemon();
+  ctl = await control(daemon.url, "diagnostics", "Diagnostics");
   const settings = {
-    daemonUrl: `ws://127.0.0.1:${daemon.port}`,
+    daemonUrl: daemon.url,
     userId: "boot-user",
     name: "Boot User",
     themeId: "quiet-editorial",
@@ -282,7 +211,7 @@ async function boot(
 
 /** Everything xterm has rendered in the panel. */
 async function screen(page: Page): Promise<string> {
-  return (await page.locator(".xterm-rows").first().innerText()).replace(/ /g, " ");
+  return (await page.locator(".xterm-rows").first().innerText()).replace(/ /g, " ");
 }
 
 test("a user can find a terminal, run a command in it, and read the answer", async ({ page }) => {
@@ -323,7 +252,7 @@ test("a user can find a terminal, run a command in it, and read the answer", asy
  * path, which is the same as not running.
  */
 test("a terminal asked for before the socket opens is not lost", async ({ page }) => {
-  await boot(page, () => "owner", { pressNewTerminalDuringHandshake: true });
+  await boot(page, { pressNewTerminalDuringHandshake: true });
 
   await expect(page.locator("[data-terminal-tab]")).toHaveCount(1, { timeout: 20_000 });
   // The refusal an unidentified open produced, said out loud rather than inferred from the count -
@@ -357,20 +286,29 @@ test("several terminals at once, each with its own screen", async ({ page }) => 
   await expect.poll(() => screen(page), { timeout: 20_000 }).not.toContain("SECONDONLY");
 });
 
-test("a caller whose role is not owner is refused, and told why on screen", async ({ page }) => {
-  // The refusal a client cannot argue with: the role is the daemon's answer, and the panel's only
-  // job is to say so - a terminal renders no transcript for it to land in.
-  //
-  // Worth knowing which operation is refused here: the panel asks `shell.list` on connect, and that
-  // is refused too, so the notice is already up before the click. That is the feature rather than a
-  // weakness of the test - refusing only `shell.open` and leaving `list` reachable is the bypass
-  // §4 names, so a build that authorized only `open` would still fail the `toHaveCount(0)` below.
-  await boot(page, () => "collaborator");
-  await page.getByLabel("terminals").click();
-  await page.getByLabel("new terminal").click();
-  await expect(page.getByLabel("terminal refused")).toContainText("role does not permit", { timeout: 20_000 });
-  await expect(page.locator("[data-terminal-tab]")).toHaveCount(0);
-});
+/**
+ * **Deleted with the in-process daemon: "a caller whose role is not owner is refused, and told why
+ * on screen".**
+ *
+ * It worked by handing the `ShellManager` a `roleFor` that answered `collaborator`. There is no
+ * such seam across a socket, and the shipping daemon cannot be made to produce that refusal here:
+ * `cadred::shell::create_shell_manager` resolves a role with `local_owner_role_resolver`, which
+ * answers `owner` for **every** connection that did not arrive over a relay uplink — and the
+ * transport binds loopback only, so a local test connection is an owner by construction. The only
+ * caller who can be refused for role is a relay principal, which needs a relay.
+ *
+ * The claim is therefore split across the two suites that can still make it, and neither of them
+ * joins the halves:
+ *
+ * - the daemon refuses a non-owner and with which message —
+ *   `crates/cadre-shell/src/manager_tests.rs`, `…role does not permit a terminal on this machine`;
+ * - the panel renders a `shell.error` where a person will see it —
+ *   `src/components/shell/ShellPanel.test.tsx`, `terminal refused`.
+ *
+ * Recorded rather than quietly dropped: what is genuinely no longer covered is that the daemon's
+ * refusal *reaches* that panel, and the way to get it back is a relay-authenticated e2e, not a
+ * weaker version of this test.
+ */
 
 test("a terminal survives a reload, because ownership is by principal and not by connection", async ({ page }) => {
   await boot(page);

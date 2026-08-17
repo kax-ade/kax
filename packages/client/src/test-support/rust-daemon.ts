@@ -69,6 +69,13 @@ export interface FakeAdapterOptions {
   respondPermissionError?: string;
   sessionScopedApprovals?: boolean;
   vendor?: "claude" | "codex";
+  /**
+   * Stand in for the **pty** driver rather than the sdk one, with a terminal that prints `output`
+   * and reports `pid`.
+   *
+   * One fake serves one mode, so a test that needs both an sdk and a pty agent starts two daemons.
+   */
+  pty?: { output?: string; pid?: number };
 }
 
 export interface DaemonOptions {
@@ -88,7 +95,7 @@ export interface DaemonOptions {
 
 /** One line of the fake adapter's observation file. */
 export type FakeObservation =
-  | { type: "start"; seq: number; cwd: string }
+  | { type: "start"; seq: number; cwd: string; cols?: number; rows?: number }
   | { type: "sent"; seq: number; text: string }
   | { type: "decision"; seq: number; requestId: string; decision: string; scope: string; by?: { userId: string; name: string } | null }
   | { type: "decisionRefused"; seq: number; requestId: string; decision: string; scope: string; error: string }
@@ -197,6 +204,9 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       ...(options.fake.respondPermissionError === undefined ? {} : { respondPermissionError: options.fake.respondPermissionError }),
       ...(options.fake.sessionScopedApprovals === undefined ? {} : { sessionScopedApprovals: options.fake.sessionScopedApprovals }),
       ...(options.fake.vendor === undefined ? {} : { vendor: options.fake.vendor }),
+      ...(options.fake.pty === undefined
+        ? {}
+        : { pty: { output: options.fake.pty.output ?? "", ...(options.fake.pty.pid === undefined ? {} : { pid: options.fake.pty.pid }) } }),
       observations: observationsPath,
     };
     const configPath = join(root, "fake-adapter.json");
@@ -329,4 +339,219 @@ export async function waitFor(condition: () => boolean, message = "waitFor timeo
     if (Date.now() - start > ms) throw new Error(message);
     await new Promise((r) => setTimeout(r, 10));
   }
+}
+
+/* ------------------------------------------------------------------ *
+ * Driving the daemon from the *test* rather than from the app
+ * ------------------------------------------------------------------ */
+
+/**
+ * A second connection, for the things a Playwright spec used to do by calling a method on the
+ * `SessionManager` it had built — `listSessionSummaries()`, `session.rename`, seeding a spawn.
+ *
+ * Deliberately **not** the app's own connection. These specs assert on what the daemon believes
+ * against what the page shows, and reading both out of the page would collapse the two into one
+ * claim.
+ */
+export interface DaemonControl {
+  send(command: Record<string, unknown>): void;
+  /** Every event this connection has received, newest last. */
+  events(): Record<string, unknown>[];
+  /** The daemon's roster, re-asked each time. */
+  sessions(): Promise<Record<string, unknown>[]>;
+  close(): void;
+}
+
+/** Connect a control channel and say hello, so the daemon has an identity for it. */
+export async function control(url: string, userId = "control", name = "Control"): Promise<DaemonControl> {
+  const socket = new WebSocket(url);
+  const seen: Record<string, unknown>[] = [];
+  socket.addEventListener("message", (event: MessageEvent) => {
+    seen.push(JSON.parse(String(event.data)) as Record<string, unknown>);
+  });
+  await new Promise<void>((done, fail) => {
+    const give = setTimeout(() => fail(new Error(`could not open a control connection to ${url}`)), 20_000);
+    socket.addEventListener("open", () => {
+      clearTimeout(give);
+      done();
+    });
+    socket.addEventListener("error", () => {
+      clearTimeout(give);
+      fail(new Error(`could not open a control connection to ${url}`));
+    });
+  });
+  socket.send(JSON.stringify({ type: "client.hello", userId, name }));
+  return {
+    send: (command) => socket.send(JSON.stringify(command)),
+    events: () => [...seen],
+    async sessions() {
+      const before = seen.length;
+      socket.send(JSON.stringify({ type: "session.list" }));
+      await waitFor(
+        () => seen.slice(before).some((e) => e.type === "session.list.result"),
+        "the daemon never answered session.list",
+      );
+      const result = [...seen].reverse().find((e) => e.type === "session.list.result")!;
+      return (result.sessions ?? []) as Record<string, unknown>[];
+    },
+    close: () => socket.close(),
+  };
+}
+
+/**
+ * Write a Claude transcript into a daemon's home, where mirror discovery will find it.
+ *
+ * The shape is the one `locate_claude` requires and no more: the file's stem is the conversation's
+ * native id, and the **first line** must carry a non-empty `cwd` — that is the whole of how a
+ * discovered conversation says where it is running. The rest of the lines are ordinary transcript
+ * records, normalized by the same code that reads a real one.
+ *
+ * @returns the native session id, which is also what a liveness registry entry must join on.
+ */
+export function writeClaudeTranscript(home: string, options: { sessionId: string; cwd: string; assistantText: string }): string {
+  const dir = join(home, ".claude", "projects", options.cwd.replace(/[:\\/.]/g, "-"));
+  mkdirSync(dir, { recursive: true });
+  const lines = [
+    { uuid: "u-1", parentUuid: null, type: "user", cwd: options.cwd, message: { content: "started outside cadre" } },
+    {
+      uuid: "u-2",
+      parentUuid: "u-1",
+      type: "assistant",
+      cwd: options.cwd,
+      message: { id: "m-1", content: [{ type: "text", text: options.assistantText }] },
+    },
+  ];
+  writeFileSync(join(dir, `${options.sessionId}.jsonl`), `${lines.map((l) => JSON.stringify(l)).join("\n")}\n`);
+  return options.sessionId;
+}
+
+/**
+ * Publish a `~/.claude/sessions/<pid>.json` entry, which is how a daemon learns that something it
+ * does not manage is executing a conversation.
+ *
+ * **The pid has to be a process that exists**, because the probe tests it: an entry naming a dead
+ * one is skipped, and the conversation reads `dead` — the opposite of what an occupancy test needs.
+ * `startedAt` is left off deliberately; the probe reads its absence as "cannot rule this out on
+ * boot time", which is what a fabricated entry should say rather than a timestamp it invented.
+ */
+export function writeLivenessEntry(home: string, entry: { pid: number; sessionId: string; cwd: string }): void {
+  const dir = join(home, ".claude", "sessions");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${entry.pid}.json`), JSON.stringify({ pid: entry.pid, sessionId: entry.sessionId, cwd: entry.cwd }));
+}
+
+/**
+ * A daemon with one kind of answer rewritten on the way out.
+ *
+ * Some things a daemon says are facts about **the machine it is running on** — which vendors it
+ * found on `PATH`, which `(vendor, mode)` pairs it can serve, why it cannot serve one. A spec about
+ * how the *client* reacts to those answers cannot get them by choosing a machine, and a daemon knob
+ * for it would be a production switch that exists only to lie. So the substitution happens on the
+ * wire, one message type wide, and everything else reaches the real daemon untouched.
+ *
+ * `rewrite` receives each daemon-to-client message and returns the one to deliver, or `null` to
+ * deliver nothing — which is how a daemon **older than the field** is modelled: it answers the
+ * command with silence rather than with an empty advertisement.
+ *
+ * Binary frames pass through unread.
+ */
+export interface InterceptingProxy {
+  url: string;
+  /**
+   * Every command the client put on the wire, in order.
+   *
+   * The **request** rather than its effect, and the difference is not academic: an assertion that a
+   * chat spawn produced an `sdk` session cannot distinguish "no mode was sent" from "a mode was sent
+   * and the daemon happened to resolve the same adapter". Only the args say which.
+   */
+  commands(): Record<string, unknown>[];
+  close(): Promise<void>;
+}
+
+export async function interceptingProxy(
+  target: string,
+  rewrite: (message: Record<string, unknown>) => Record<string, unknown> | null = (m) => m,
+): Promise<InterceptingProxy> {
+  // Imported here rather than at module scope: `ws` is a devDependency, and the suites that never
+  // proxy anything should not need it resolvable.
+  const { WebSocketServer, WebSocket: NodeWebSocket } = await import("ws");
+  const server = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+  await new Promise<void>((ready) => server.once("listening", ready));
+  const sockets = new Set<{ close(): void }>();
+  const commands: Record<string, unknown>[] = [];
+
+  server.on("connection", (downstream) => {
+    const upstream = new NodeWebSocket(target);
+    sockets.add(downstream);
+    sockets.add(upstream);
+    const queued: { data: Buffer; isBinary: boolean }[] = [];
+    let live = false;
+    upstream.on("open", () => {
+      live = true;
+      for (const frame of queued.splice(0)) upstream.send(frame.data, { binary: frame.isBinary });
+    });
+    downstream.on("message", (data: Buffer, isBinary: boolean) => {
+      if (!isBinary) commands.push(JSON.parse(data.toString()) as Record<string, unknown>);
+      // The flag travels with the frame: `ws` sends a Buffer as *binary* unless told otherwise, and
+      // a text command replayed as bytes is dropped by the daemon's frame decoder.
+      if (live) upstream.send(data, { binary: isBinary });
+      else queued.push({ data, isBinary });
+    });
+    upstream.on("message", (data: Buffer, isBinary: boolean) => {
+      if (isBinary) {
+        downstream.send(data, { binary: true });
+        return;
+      }
+      const replacement = rewrite(JSON.parse(data.toString()) as Record<string, unknown>);
+      if (replacement !== null) downstream.send(JSON.stringify(replacement));
+    });
+    const bothDown = () => {
+      downstream.close();
+      upstream.close();
+    };
+    downstream.on("close", bothDown);
+    upstream.on("close", bothDown);
+    upstream.on("error", bothDown);
+  });
+
+  const address = server.address();
+  const port = typeof address === "object" && address !== null ? address.port : 0;
+  return {
+    url: `ws://127.0.0.1:${port}`,
+    commands: () => [...commands],
+    async close() {
+      for (const socket of sockets) socket.close();
+      await new Promise<void>((done) => server.close(() => done()));
+    },
+  };
+}
+
+/**
+ * A process that exists and does nothing, so a liveness entry can name a real pid.
+ *
+ * It may be killed by the daemon rather than by the caller — that is what a take-over does — so
+ * `stop` tolerates a process that is already gone.
+ */
+export function idleProcess(): { pid: number; alive(): boolean; stop(): void } {
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const pid = child.pid ?? 0;
+  return {
+    pid,
+    alive() {
+      if (pid === 0) return false;
+      try {
+        process.kill(pid, 0);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    stop() {
+      try {
+        child.kill();
+      } catch {
+        // Already gone: the daemon stopped it, which is the case worth not failing on.
+      }
+    },
+  };
 }
