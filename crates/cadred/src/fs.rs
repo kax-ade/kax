@@ -310,6 +310,20 @@ impl ForwarderHost for RelayFsHost {
         self.inner.list_sessions()
     }
 
+    /// Passed through. `fs.*` has no broadcast of its own — every filesystem answer goes back down
+    /// the requesting caller's channel — so the daemon's stream is the wrapped host's, whole.
+    ///
+    /// Forwarding rather than answering `Subscription::noop()` is the difference between issue #177
+    /// being fixed and being moved one layer out: this wrapper is what `cadred` actually hands the
+    /// uplink, so a `noop` here silences the session manager just as completely as never
+    /// subscribing did.
+    fn subscribe_events(
+        &self,
+        handler: cadre_transport::host::EventHandler,
+    ) -> cadre_transport::host::Subscription {
+        self.inner.subscribe_events(handler)
+    }
+
     fn handle<'a>(
         &'a self,
         command: cadre_protocol::generated::ClientCommand,
@@ -703,11 +717,22 @@ mod tests {
         passed: Mutex<Vec<String>>,
         bulk: Mutex<Vec<String>>,
         binary: bool,
+        /// How many times the wrapper passed a broadcast subscription through. See issue #177.
+        subscribed: Mutex<usize>,
     }
 
     impl ForwarderHost for InnerHost {
         fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
             Vec::new()
+        }
+
+        /// Counted rather than ignored, so `RelayFsHost` forwarding the subscription is assertable.
+        fn subscribe_events(
+            &self,
+            _handler: cadre_transport::host::EventHandler,
+        ) -> cadre_transport::host::Subscription {
+            *self.subscribed.lock().unwrap() += 1;
+            cadre_transport::host::Subscription::noop()
         }
 
         fn handle<'a>(
@@ -907,6 +932,17 @@ mod tests {
         )
         .await;
         assert_eq!(*inner.passed.lock().unwrap(), vec!["session.list".to_string()]);
+
+        // The daemon's **broadcast** goes through too, and it is asserted here rather than assumed
+        // from `handle` above because the two travel different paths: a command is a request with an
+        // answer, and a broadcast has no requester at all. Issue #177 is what happens when only the
+        // first one is wired — every request is answered and nothing is ever announced.
+        drop(host.subscribe_events(Arc::new(|_| {})));
+        assert_eq!(
+            *inner.subscribed.lock().unwrap(),
+            1,
+            "RelayFsHost must pass the daemon's broadcast subscription down, not swallow it"
+        );
 
         // `request.cancel` is the exception, and it is not a filesystem decision: `FsManager` owns
         // the daemon's only `RequestRegistry` and `SessionManager` does not answer this command at

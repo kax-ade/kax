@@ -15,8 +15,8 @@
  *   launching the real `claude` on PATH under real `node-pty`;
  * - the real `SessionManager`, including `withTranscriptPath`, `applyBinding`, the turn lease and the
  *   §7.2 R2 no-echo rule;
- * - the **production** `vendorTranscriptPath` from `packages/cli/src/host.ts`, imported rather than
- *   copied, so a change to Claude's on-disk layout breaks this the way it breaks the daemon;
+ * - `vendorTranscriptPath`, kept in step with the daemon's own (see the note on the local copy
+ *   below);
  * - the shipping entry (`src/main.tsx`) from the built bundle, over a real WebSocket.
  *
  * Only two things are stubbed, neither under test: `resolveTarget` (one line, so no `ProjectManager`
@@ -26,8 +26,9 @@
  * word, which is also what makes the assertions stable.
  */
 import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { fileURLToPath } from "node:url";
-import { resolve } from "node:path";
+import { join, resolve } from "node:path";
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
 import { AdapterRegistry, SessionManager } from "cadred";
@@ -35,10 +36,28 @@ import { ClaudePtyAdapter } from "@cadre/adapter";
 import type { AgentAdapter, AgentSession, SpawnOptions } from "@cadre/adapter";
 import { TransportClient, TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
 import { isTerminalReportOnly } from "@cadre/protocol";
-import type { ClientCommandMsg, ProjectInfo, SessionSummary } from "@cadre/protocol";
-// The daemon's own answer to "where does Claude keep this session's transcript", not a copy of it.
-import { vendorTranscriptPath } from "../../cli/src/host.js";
+import type { ClientCommandMsg, ProjectInfo, SessionSummary, Vendor } from "@cadre/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";
+
+/**
+ * Where Claude keeps a session's transcript: `~/.claude/projects/<mangled cwd>/<sessionId>.jsonl`,
+ * the cwd mangled by replacing every `[:\\/.]` with `-`.
+ *
+ * This used to be imported from `packages/cli/src/host.ts` — the daemon's own production answer,
+ * deliberately not a copy — so that a change to Claude's on-disk layout broke this spec the way it
+ * broke the daemon. That package is gone: the shipping daemon is now Rust, and the same rule lives
+ * in `crates/cadred/src/transcripts.rs` (`claude_project_hash_for`), which TypeScript cannot import.
+ *
+ * So it is a copy, and the coupling it used to have is genuinely lost. Recorded rather than papered
+ * over: if Claude changes its layout, the Rust side is what must be fixed and this line is what
+ * will keep this spec passing against the old shape. The `SessionManager` under test here is still
+ * the TypeScript one from `packages/daemon`, which takes this as an injected dependency, so nothing
+ * production reads it either way.
+ */
+function vendorTranscriptPath(vendor: Vendor, nativeSessionId: string, cwd: string): string | undefined {
+  if (vendor !== "claude") return undefined;
+  return join(homedir(), ".claude", "projects", cwd.replace(/[:\\/.]/g, "-"), `${nativeSessionId}.jsonl`);
+}
 
 let dist: DistServer;
 

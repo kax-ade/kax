@@ -89,6 +89,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use cadre_protocol::generated::{BinaryEnvelope, BinaryFrameHeader};
 use cadre_transport::binary_frame::{
     decode_binary_frame, encode_binary_frame, to_binary_envelope, BinaryFrame,
+    BINARY_FRAME_PREFIX_BYTES, MAX_HEADER_BYTES,
 };
 
 /// The SCTP message ceiling both ends size themselves against. See the module comment.
@@ -107,6 +108,19 @@ pub const CHUNK_PAYLOAD_BYTES: usize = 128 * 1024;
 /// `seq`/`final` are the transport's.
 pub const TRANSPORT_CHUNK: &str = "transport.chunk";
 
+/// The wrapper's `type` for a **text** frame that has been split (§7.14).
+///
+/// A text command or event is not a binary frame, so it has no header to carry down into the
+/// carriers. It is given one: its UTF-8 JSON becomes the payload of a `transport.text` frame, and
+/// that frame is then split by [`chunk_binary_frame`] exactly as a bulk one is. The carriers are
+/// ordinary [`TRANSPORT_CHUNK`]s — one scheme, one reassembler, one set of memory caps — and the
+/// wrapper is what tells the far side that the bytes it just rebuilt are a message rather than a
+/// payload.
+///
+/// A separate type rather than a flag on the carrier because the carrier is the *transport's*
+/// envelope and stays uniform: the reassembler joins bytes and never inspects what they mean.
+pub const TRANSPORT_TEXT: &str = "transport.text";
+
 /// Highest chunk index accepted.
 ///
 /// A frame claiming a two-billion `seq` would otherwise be a one-message denial of service.
@@ -122,6 +136,27 @@ pub const TRANSPORT_CHUNK: &str = "transport.chunk";
 /// chunks would be an 8 GiB message the message cap stops first) but it is a real asymmetry
 /// between the two halves of this module and it is not written down anywhere else.
 pub const MAX_CHUNK_SEQ: i64 = 65_535;
+
+/// Ceiling on one reassembled message, when the receiver states no other.
+///
+/// `FsManager` streams 1 MiB frames, so this is eight of the largest thing the protocol asks for.
+pub const DEFAULT_MAX_MESSAGE_BYTES: usize = 8 * 1024 * 1024;
+
+/// The most JSON one [`chunk_text_frame`] group may carry.
+///
+/// Derived from what the *receiver* will accept rather than chosen: a group is charged its payload
+/// plus [`CHUNK_OVERHEAD_BYTES`] per chunk against [`DEFAULT_MAX_MESSAGE_BYTES`], so a sender that
+/// ignored the accounting would spend several MB building a group the far side refuses on its last
+/// chunk. This is the cheap early-out; [`chunk_text_frame`] also checks the exact charge against
+/// the group it actually built, because an unusually large routing scope shrinks the chunk and
+/// multiplies the per-chunk overhead.
+///
+/// The subtracted terms are the widest each can be: 64 chunks of overhead at the default width, the
+/// frame prefix, and a full `MAX_HEADER_BYTES` wrapper header (a real one is ~120 bytes).
+pub const MAX_CHUNKED_TEXT_BYTES: usize = DEFAULT_MAX_MESSAGE_BYTES
+    - DEFAULT_MAX_MESSAGE_BYTES.div_ceil(CHUNK_PAYLOAD_BYTES) * CHUNK_OVERHEAD_BYTES
+    - BINARY_FRAME_PREFIX_BYTES
+    - MAX_HEADER_BYTES;
 
 /// How many drops one reassembler will report before it goes quiet.
 ///
@@ -226,6 +261,12 @@ pub fn is_transport_chunk(header: &BinaryFrameHeader) -> bool {
     header.r#type == TRANSPORT_CHUNK
 }
 
+/// True for the wrapper [`chunk_text_frame`] builds: the rebuilt bytes are a text message.
+#[must_use]
+pub fn is_transport_text(header: &BinaryFrameHeader) -> bool {
+    header.r#type == TRANSPORT_TEXT
+}
+
 /* ------------------------------------------------------------------ *
  * Sender
  * ------------------------------------------------------------------ */
@@ -244,13 +285,15 @@ static GROUP_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// `Relaxed` is the right ordering: the only requirement is that no two calls return the same
 /// number, which `fetch_add` gives on its own. Nothing is published through this counter.
 fn next_group_id() -> String {
+    format!("chk-{}-{}", sender_prefix(), to_base36(GROUP_COUNTER.fetch_add(1, Ordering::Relaxed) + 1))
+}
+
+/// The per-process prefix both id generators share, so two senders on one channel cannot collide
+/// by counting. Drawn once; `Math.random()` in the TypeScript, a v4 UUID's low 32 bits here.
+fn sender_prefix() -> &'static str {
     use std::sync::OnceLock;
     static PREFIX: OnceLock<String> = OnceLock::new();
-    let prefix = PREFIX.get_or_init(|| {
-        let bits = u64::from(uuid::Uuid::new_v4().as_fields().0);
-        to_base36(bits)
-    });
-    format!("chk-{prefix}-{}", to_base36(GROUP_COUNTER.fetch_add(1, Ordering::Relaxed) + 1))
+    PREFIX.get_or_init(|| to_base36(u64::from(uuid::Uuid::new_v4().as_fields().0)))
 }
 
 /// `Number.prototype.toString(36)`, for the group id's counter.
@@ -429,6 +472,119 @@ pub fn chunk_binary_frame(
     Some(out)
 }
 
+/// Per-process text-group counter, separate from [`GROUP_COUNTER`] as the TypeScript's is.
+static TEXT_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A fresh text-wrapper id: `txt-<per-process prefix>-<counter, base 36>`.
+///
+/// The prefix is the same per-process one [`next_group_id`] draws, and the counter is a second one,
+/// exactly as the TypeScript keeps `groupCounter` and `textCounter` apart. Neither the prefix nor
+/// the `txt-` marker is a wire concern — the far end treats the wrapper's `requestId` as an opaque
+/// group key — so the *format* is not fenced by a vector, only its uniqueness.
+fn next_text_id() -> String {
+    format!("txt-{}-{}", sender_prefix(), to_base36(TEXT_COUNTER.fetch_add(1, Ordering::Relaxed) + 1))
+}
+
+/// Split an oversized **text** frame — a `session.event`, a command — into the same carriers
+/// (§7.14).
+///
+/// `json` is the serialized message, *not* the sealed `RelayFrame` around it: each carrier is
+/// sealed on its own way out, so what travels is the message's own bytes. They become the payload
+/// of a [`TRANSPORT_TEXT`] wrapper frame, and that frame is split by [`chunk_binary_frame`], so
+/// everything §7.11 established — the budget derived from the routing scope, the never-nested rule,
+/// the receiver's caps and its per-chunk charge — applies unchanged. The far side rebuilds the
+/// wrapper, reads its payload back with [`text_from_frame`] and dispatches the message.
+///
+/// `machine_id`/`session_id` are the scope the carriers must carry: the relay picks a room from
+/// `sessionId` and both ends pick the sealing key from it, so a session-scoped message must name
+/// its session on every chunk or the pieces would be sealed with the wrong key and routed to the
+/// wrong room.
+///
+/// **Callers use it only where the frame would otherwise be dropped** — over the relay's own frame
+/// budget, never merely over the data channel's 256 KiB. A text frame between those two numbers
+/// crosses the socket floor whole today, and chunking it would stop it reaching a peer that
+/// predates this.
+///
+/// # Returns `None`
+///
+/// When the message cannot be moved this way, and the caller does what it did before: over
+/// [`MAX_CHUNKED_TEXT_BYTES`], a routing scope that leaves no room for a payload, or a group whose
+/// exact charge still exceeds what a default receiver accepts. The last is decided **after** the
+/// group is built, because the chunk width is [`chunk_binary_frame`]'s to choose and re-deriving it
+/// here would be a second copy of the budget to disagree with the first.
+#[must_use]
+pub fn chunk_text_frame(
+    json: &str,
+    machine_id: Option<&str>,
+    session_id: Option<&str>,
+    options: &ChunkOptions,
+) -> Option<Vec<BinaryEnvelope>> {
+    // Measured before the encode, not after: the string is already the largest thing in memory on
+    // this path, and a message that is going to be refused should not be copied first.
+    if utf8_byte_length(json) > MAX_CHUNKED_TEXT_BYTES {
+        return None;
+    }
+    let payload = json.as_bytes();
+    let header = BinaryFrameHeader {
+        r#type: TRANSPORT_TEXT.to_owned(),
+        request_id: next_text_id(),
+        machine_id: machine_id.map(str::to_owned),
+        session_id: session_id.map(str::to_owned),
+        seq: None,
+        r#final: None,
+        cols: None,
+        rows: None,
+        content_type: None,
+        error: None,
+        truncated: None,
+    };
+    let chunks = chunk_binary_frame(&header, payload, options)?;
+    // The charge a default receiver will apply, computed exactly rather than assumed: the encoded
+    // wrapper's bytes plus the per-chunk floor. A group over this is refused on arrival, so sending
+    // it would be several MB spent to lose them.
+    let encoded = BINARY_FRAME_PREFIX_BYTES
+        + serde_json::to_string(&header).map_or(usize::MAX, |json| json.len())
+        + payload.len();
+    if encoded.saturating_add(chunks.len().saturating_mul(CHUNK_OVERHEAD_BYTES))
+        > DEFAULT_MAX_MESSAGE_BYTES
+    {
+        return None;
+    }
+    Some(chunks)
+}
+
+/// The text a [`TRANSPORT_TEXT`] frame carries, or `None` if it is not one or its payload is not
+/// valid UTF-8.
+///
+/// The caller still has to parse and validate what comes back — this is a decoder, not a boundary.
+///
+/// The TypeScript uses a `fatal: true` `TextDecoder` here rather than the lossy default, "so that a
+/// group that rebuilds into invalid UTF-8 is refused rather than silently repaired into a string
+/// that then fails to parse for a reason nobody can trace back to the bytes". `String::from_utf8`
+/// is that same refusal; `String::from_utf8_lossy` would be the defect.
+///
+/// # One measured divergence from `TextDecoder`, stated rather than engineered around
+///
+/// A WHATWG `TextDecoder("utf-8")` defaults to `ignoreBOM: false`, which means it **strips** a
+/// leading `EF BB BF` — `fatal: true` does not change that. `String::from_utf8` keeps it, so a
+/// group whose bytes begin with a BOM decodes to a string starting `U+FEFF`, which the caller's
+/// `serde_json` then refuses. The TypeScript would have parsed it.
+///
+/// Unreachable for anything this workspace sends: the payload is `JSON.stringify` /
+/// `serde_json::to_string` output, which never begins with a BOM. It is reachable only from a peer
+/// that deliberately prepends one, and for that peer this port is **stricter** — the direction this
+/// codebase has been bitten by twice, which is why it is written down rather than left to be
+/// rediscovered. Stripping it here was rejected: it would make the decoder accept a byte sequence
+/// no sender in this system produces, to match a browser quirk, at the cost of a decoder that does
+/// something other than decode.
+#[must_use]
+pub fn text_from_frame(frame: &BinaryFrame) -> Option<String> {
+    if !is_transport_text(&frame.header) {
+        return None;
+    }
+    String::from_utf8(frame.payload.to_vec()).ok()
+}
+
 /* ------------------------------------------------------------------ *
  * Reassembler
  * ------------------------------------------------------------------ */
@@ -581,7 +737,7 @@ impl BinaryChunkReassembler {
     pub fn new(limits: &ChunkReassemblerLimits) -> Self {
         Self {
             groups: HashMap::new(),
-            max_message_bytes: positive_limit(limits.max_message_bytes, 8 * 1024 * 1024),
+            max_message_bytes: positive_limit(limits.max_message_bytes, DEFAULT_MAX_MESSAGE_BYTES),
             max_total_bytes: positive_limit(limits.max_total_bytes, 16 * 1024 * 1024),
             max_groups: positive_limit(limits.max_groups, 16),
             #[allow(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]

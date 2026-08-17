@@ -861,6 +861,69 @@ async fn a_host_can_own_its_caller_and_answer_after_handle_returned() {
 }
 
 // ---------------------------------------------------------------------------------------------
+// #177: the uplink subscribes itself to the daemon
+// ---------------------------------------------------------------------------------------------
+
+/// `start()` takes the daemon's broadcast, and a broadcast event leaves the machine sealed.
+///
+/// **This is issue #177.** `on_daemon_event` was a public method left for a composition root to
+/// drive, `cadred` never drove it, and the whole broadcast half of the uplink was dead in the
+/// shipped daemon: no `status: spawned`, no `agent_text`, no `session.lifecycle` upsert. Only the
+/// *reply* half — an `attach` replay, a `session.list.result` — travels the caller's own channel, so
+/// the daemon looked alive from every angle a black-box probe could see, and `cadre spawn --machine`
+/// exited 0 with nothing to show.
+///
+/// The assertion is deliberately in two halves. `broadcast()` returning `1` pins the wiring itself,
+/// which is the thing that was missing; the sealed frame pins that the wiring reaches the wire, so
+/// a `subscribe_events` that registered a handler doing nothing would not pass either.
+#[tokio::test]
+async fn the_uplink_subscribes_itself_to_the_daemons_broadcast() {
+    let h = harness("m-broadcast", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let before = recorded.frames().len();
+
+    let heard = h.host.broadcast(&DaemonEvent::SessionEvent(
+        cadre_protocol::generated::SessionEvent {
+            event: cadre_protocol::generated::SessionEventEvent {
+                data: Some(serde_json::json!({ "phase": "spawned" })),
+                kind: cadre_protocol::generated::EventKind::Status,
+            },
+            request_id: None,
+            seq: 1,
+            session_id: "s-1".to_owned(),
+            ts: "T".to_owned(),
+            r#type: cadre_protocol::generated::SessionEvent::TYPE.to_owned(),
+        },
+    ));
+    assert_eq!(heard, 1, "start() must have subscribed the uplink to the daemon's broadcast");
+
+    let recorded =
+        h.relay.wait_for("the broadcast event on the wire", |r| r.frames().len() > before).await;
+    let frame = &recorded.frames()[before];
+    assert_eq!(frame.scope, FrameScope::Session);
+    assert_eq!(frame.session_id.as_deref(), Some("s-1"));
+    // Straight from the store the uplink and the archiver share, which is the key the grant for
+    // `s-1` carries — see `tests/manager.rs` for the test that ties the two together.
+    let session_key = h.keys.get("s-1").expect("the uplink minted a key for the session it owns");
+    let opened = open_frame(frame, &session_key);
+    assert_eq!(opened["type"], "session.event");
+    assert_eq!(opened["event"]["data"]["phase"], "spawned");
+    assert_eq!(
+        frame.target_user_id, None,
+        "a broadcast goes to the session's room, not to one caller"
+    );
+
+    // ...and `stop()` hands it back, so a torn-down uplink is not still holding the daemon's
+    // handler list open.
+    h.forwarder.stop().await;
+    assert_eq!(
+        h.host.broadcast(&list_result()),
+        0,
+        "stop() must drop the subscription it took in start()"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
 // helpers
 // ---------------------------------------------------------------------------------------------
 

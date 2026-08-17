@@ -5,17 +5,19 @@
  * great deal and misses the entire packaging layer, which is where a whole class of defect lives and
  * *only* lives: the assets are embedded in the executable and served over Tauri's custom protocol,
  * not from disk; the Content-Security-Policy arrives as a response header carrying Tauri's own
- * nonces rather than as the meta tag a static server would send; the engine is a `bundle.resources`
- * payload beside the binary rather than a path walked up to from `target/`; and `resource_dir()` is
- * canonicalised, which on Windows means verbatim. `csp.spec.ts` says as much in its own words - "a
- * real Tauri window is the only way to prove it".
+ * nonces rather than as the meta tag a static server would send; the `cadre` binary is a
+ * `bundle.externalBin` sidecar beside the executable rather than a path walked up to from `target/`;
+ * and `resource_dir()` is canonicalised, which on Windows means verbatim. `csp.spec.ts` says as much
+ * in its own words - "a real Tauri window is the only way to prove it".
  *
  * It was worth writing. The first run found that the installed app could not run its engine at all:
  * `resource_dir()` handed back `\\?\C:\Users\…\Gear Cadre`, Node parsed `\\?\C:` as a UNC host and
  * share, and every `cadre_exec` died with `EISDIR: illegal operation on a directory, lstat 'C:'`
  * before the engine evaluated a byte. Nothing else could have caught it: a dev build never calls
  * `resource_dir()`. `paths::without_verbatim_prefix` is the fix and `paths.rs` unit-tests the
- * rewrite; this file is what proves the whole chain works in the artifact a user installs.
+ * rewrite; this file is what proves the whole chain works in the artifact a user installs. The
+ * engine that found it has since been deleted, and the same rewrite now guards the sidecar that
+ * replaced it.
  *
  * ### How it drives a Tauri window
  *
@@ -479,27 +481,32 @@ const violationsOn = (target: Page) => target.evaluate(() => window.__packagedVi
 // ---------------------------------------------------------------------------
 
 /**
- * The engine, resolved and *run* from where the installer put it.
+ * The `cadre` binary, resolved and *run* from where the installer put it.
  *
- * This is the assertion that had never been made anywhere: `bundle.resources` maps
- * `packages/cli/dist-engine` to `engine/`, `paths.rs` says the app opens `engine/cadre.js`, and both
- * halves were true while the app was still unable to start it. `daemon status --json` is the same
- * command the window already polls every 10 s, so what passes here is what the app does unprompted.
+ * `bundle.externalBin` declares `binaries/cadre`, Tauri installs it beside the app executable with
+ * the target triple stripped, and `resolve_native_cli` looks there first. Each of those is checked
+ * by `paths.rs`'s drift guards on every PR; only a real install exercises the strip-and-place step
+ * in between, and only this test runs what lands. It is the whole path now — the Node engine that
+ * used to stand behind it is gone, so an installation that fails here is one that does nothing at
+ * all.
+ *
+ * `daemon status --json` is the same command the window already polls every 10 s, so what passes
+ * here is what the app does unprompted.
  */
-test("the installed app resolves the packaged engine and can actually run it", async () => {
+test("the installed app resolves the packaged CLI and can actually run it", async () => {
   const paths = (await page.evaluate(() =>
     window.__TAURI_INTERNALS__!.invoke("cadre_paths"),
-  )) as { engineEntry: string | null; stateDir: string; isDev: boolean };
+  )) as { nativeCli: string | null; stateDir: string; isDev: boolean };
 
   expect(paths.isDev, "an installed app must not take the repository-checkout branch").toBe(false);
-  expect(paths.engineEntry, "the packaged engine was not found beside the installed app").not.toBeNull();
-  // Separator-agnostic: `BUNDLED_ENGINE_ENTRY` is written with a forward slash in `paths.rs` and
-  // Windows accepts either, so the entry legitimately comes back mixed. What matters is the tail.
-  expect(paths.engineEntry!.replace(/\\/g, "/").endsWith("engine/cadre.js")).toBe(true);
-  expect(existsSync(paths.engineEntry!)).toBe(true);
-  // The regression this file was written for. Node cannot open a verbatim path, so an entry that
-  // still carries the prefix is an app that cannot run its own engine.
-  expect(paths.engineEntry!.startsWith("\\\\?\\")).toBe(false);
+  expect(paths.nativeCli, "the packaged CLI was not found beside the installed app").not.toBeNull();
+  // Separator-agnostic: the resolver joins with the platform separator onto a resource dir Windows
+  // hands back with backslashes, so the path legitimately comes back mixed. The tail is the claim.
+  expect(paths.nativeCli!.replace(/\\/g, "/").endsWith("/cadre.exe")).toBe(true);
+  expect(existsSync(paths.nativeCli!)).toBe(true);
+  // The regression this file was written for, inherited by the sidecar: a verbatim path is not one
+  // `Command` can spawn, so an entry that still carries the prefix is an app that runs nothing.
+  expect(paths.nativeCli!.startsWith("\\\\?\\")).toBe(false);
   expect(paths.stateDir).toBe(stateDir);
 
   const result = (await page.evaluate(() =>
@@ -509,14 +516,13 @@ test("the installed app resolves the packaged engine and can actually run it", a
     }),
   )) as { code: number | null; stdout: string; stderr: string; timedOut: boolean };
 
-  expect(result.timedOut, "the packaged engine did not finish in 60 s").toBe(false);
-  // A failure to *load* the bundle shows up here and nowhere else; naming it makes the diagnosis
-  // immediate instead of leaving an empty stdout to explain.
-  expect(result.stderr, `the packaged engine failed to start: ${result.stderr}`).not.toMatch(
-    /Cannot find module|ERR_MODULE_NOT_FOUND|EISDIR|MODULE_NOT_FOUND/,
+  expect(result.timedOut, "the packaged CLI did not finish in 60 s").toBe(false);
+  // A zero-byte placeholder sidecar, or one that cannot load, shows up here and nowhere else.
+  expect(result.stderr, `the packaged CLI failed to start: ${result.stderr}`).not.toMatch(
+    /is not recognized|cannot be run|Access is denied|not a valid Win32 application/i,
   );
   // Whether a daemon happens to be running on this machine is not this test's business; that the
-  // engine produced a parseable `--json` body is. Only a bundle that loaded can do that.
+  // CLI produced a parseable `--json` body is. Only a binary that ran can do that.
   const status = JSON.parse(result.stdout) as { state?: unknown };
   expect(typeof status.state).toBe("string");
 });

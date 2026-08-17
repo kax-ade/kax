@@ -32,6 +32,7 @@ use cadre_protocol::generated::{
     ClientCommand, Presence, Role, SessionForkEvent, SessionRotateKeyEvent, SessionSummary,
     ShareRole, SignalMessage,
 };
+use cadre_transport::host::{EventHandler, Subscription};
 use cadre_transport::BinaryFrameMessage;
 
 use crate::forwarder::Caller;
@@ -56,6 +57,32 @@ pub trait ForwarderHost: Send + Sync {
     /// `fs.writeFile` answers long after this future resolves — clones it. See [`Caller`] for what
     /// that costs and why the borrow was not widened to an `Arc<Caller>` for everybody.
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()>;
+
+    /// Subscribe the uplink to the daemon's **broadcast** event stream.
+    ///
+    /// # This method has no default body, and that is the whole of issue #177
+    ///
+    /// `forwarder.ts` takes `onEvent` as a *required* option and subscribes to it inside `start()`,
+    /// so a composition root cannot build an uplink that is not wired to the daemon. The first port
+    /// of this file made [`crate::forwarder::RelayForwarder::on_daemon_event`] a public method for
+    /// the embedder to drive instead — and `cadred` never drove it. Every reply that travels the
+    /// *caller's* channel (an `attach` replay, a `session.list.result`) kept working, so nothing
+    /// looked broken; every **broadcast** event — the `status: spawned` a `cadre spawn --machine`
+    /// waits for, every `agent_text` after it, and the `session.lifecycle` that becomes the relay's
+    /// registry upsert — was produced by the daemon and delivered to nobody. The symptom was a
+    /// cross-machine spawn that exited 0, printed nothing and left no session in `cadre ps`.
+    ///
+    /// So this is required rather than defaulted: a host that has no broadcast must say so by
+    /// returning [`Subscription::noop`], in a body somebody wrote on purpose. A default body here
+    /// would restore the exact hole, because the way that hole is reached is by nobody thinking
+    /// about it.
+    ///
+    /// The handler **runs inside the daemon's own event delivery** — see the module docs and
+    /// [`Self::list_sessions`] — so an implementation must deliver synchronously and must not hold a
+    /// lock the emitting path wants.
+    ///
+    /// Dropping the returned [`Subscription`] unsubscribes.
+    fn subscribe_events(&self, handler: EventHandler) -> Subscription;
 
     /// Whether this host has an inbound bulk path at all.
     ///
@@ -201,6 +228,16 @@ impl ForwarderHost for ManagerHost {
 
     fn handle<'a>(&'a self, command: ClientCommand, caller: &'a Caller) -> BoxFuture<'a, ()> {
         Box::pin(async move { self.manager.handle(command, caller.ctx()).await })
+    }
+
+    /// `manager.onEvent` — the option `forwarder.ts` requires, restored as a method.
+    ///
+    /// The manager hands its subscribers an **owned** event (it fans one out to many, and the
+    /// handlers outlive the call), while [`EventHandler`] borrows. Bridging by reference is what
+    /// keeps the uplink's own path allocation-free.
+    fn subscribe_events(&self, handler: EventHandler) -> Subscription {
+        let unsubscribe = self.manager.on_event(move |event| handler(&event));
+        Subscription::new(unsubscribe)
     }
 
     fn list_local_presence(&self) -> Vec<Presence> {

@@ -13,6 +13,46 @@ describe("DaemonUnavailable", () => {
     expect(screen.getByLabelText("retry daemon connection")).toBeDefined();
   });
 
+  // The web build has no local process to manage, so the terminal is not a worse answer there - it
+  // is the only one, and an "Open settings" button would lead to a section that renders nothing.
+  it("keeps the terminal hint where the app cannot manage a daemon", () => {
+    render(
+      <DaemonUnavailable
+        variant="no-daemon"
+        url="ws://127.0.0.1:7878"
+        onRetry={vi.fn()}
+        canManageDaemon={false}
+        onOpenSettings={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("cadre up")).toBeDefined();
+    expect(screen.queryByLabelText("open daemon settings")).toBeNull();
+  });
+
+  // The contradiction this removes: `cadre up` sent the user to a terminal while a Start button
+  // this app owns sat in the row underneath it.
+  it("routes into settings instead of a terminal where the app can manage a daemon", () => {
+    const onOpenSettings = vi.fn();
+    render(
+      <DaemonUnavailable
+        variant="no-daemon"
+        url="ws://127.0.0.1:7878"
+        onRetry={vi.fn()}
+        canManageDaemon
+        onOpenSettings={onOpenSettings}
+      />,
+    );
+
+    expect(screen.queryByText("cadre up")).toBeNull();
+    expect(screen.getByText(/Settings under/)).toBeDefined();
+    fireEvent.click(screen.getByLabelText("open daemon settings"));
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    // Still the same panel: the URL that was tried, and Retry.
+    expect(screen.getByText("ws://127.0.0.1:7878")).toBeDefined();
+    expect(screen.getByLabelText("retry daemon connection")).toBeDefined();
+  });
+
   it("failed shows the reason verbatim and never suggests starting another daemon", () => {
     render(
       <DaemonUnavailable

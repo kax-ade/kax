@@ -47,6 +47,7 @@
 //! absent: if `cadred` exists, so does its PTY support. The probe is not "skipped", it is
 //! *answered at compile time* — which is the same class of win as `runtime.json` disappearing.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use cadre_adapter as ad;
@@ -318,13 +319,147 @@ impl dm::PtyChannel for BridgedPty {
 /// Registration **order matters**: `AdapterRegistry::resolve_for_mode` documents that with several
 /// candidates for one `(vendor, mode)`, registration order decides. `claude` before `claude-pty`
 /// keeps the SDK adapter the default for `claude/sdk`, and `claude-pty` is the only `claude/pty`.
+///
+/// The scriptable fake goes on **last and only when asked for** — see
+/// [`fake_adapter_registration`]. It registers under the id it is replacing, and `register` has
+/// `Map.set` semantics, so it takes the real driver's slot rather than queueing behind it.
 #[must_use]
 pub fn create_adapter_registry() -> dm::AdapterRegistry {
     let mut registry = dm::AdapterRegistry::new();
     for adapter in registrations() {
         registry.register(Arc::new(adapter));
     }
+    if let Some(fake) = fake_adapter_registration() {
+        registry.register(Arc::new(fake));
+    }
     registry
+}
+
+/// Whether this build will honour `CADRE_FAKE_ADAPTER` at all.
+///
+/// # Why there are two gates and not one
+///
+/// The fake adapter fabricates agent output. A daemon that used one without being told to would be
+/// lying to a real user — reporting an assistant turn nobody's model produced, and recording an
+/// approval decision against a process that does not exist. Two things therefore have to be true
+/// before one is registered:
+///
+/// 1. **`CADRE_FAKE_ADAPTER` names a config file.** Nothing is registered without it, and the
+///    variable's name is not one anything else sets.
+/// 2. **This build permits it.** `debug_assertions` (a `cargo run` / `cargo test` build) or the
+///    explicit, default-off `fake-adapter` feature.
+///
+/// The second gate is the one worth arguing about, because the first already makes an accident
+/// implausible. It is here because the two mistakes are not the same size. An env var is *ambient*
+/// — inherited by every child, carried by a `launchd` plist or a systemd unit, set once in a shell
+/// profile and forgotten — and the daemon it reaches is the long-lived background one a user
+/// actually works in. A compile-time fence cannot be inherited: the release binary a user installs
+/// has no code path to a fabricating adapter, whatever its environment says, and that is a property
+/// an env-var check alone cannot offer.
+///
+/// It costs the harness one flag. A test driving a **release** daemon builds it with
+/// `--features fake-adapter`; a test driving a debug one (`cargo run -p cadre-cli -- daemon start`)
+/// needs nothing.
+///
+/// When the variable is set and the build refuses, the refusal is **printed and the real adapters
+/// are kept**. Not a fatal error, because the user whose daemon inherited a stray variable must
+/// still get a working daemon; loud, because the operator who meant it needs to know why their
+/// scripted events never arrived.
+///
+/// # The objection to `debug_assertions`, and why it is not enough to move the line
+///
+/// Review raised it and it is a fair reading: `debug_assertions` is on for *every* developer
+/// build, not only for tests, so the population most likely to have `CADRE_FAKE_ADAPTER` in a
+/// shell profile — the people writing the harness — is also the population whose daily
+/// `cargo run … up` would honour it. On that population the second gate does nothing.
+///
+/// It is kept anyway, because the failure it would prevent there is not the failure this gate is
+/// about. A CADRE *user* runs an installed release binary, and for them the fence is absolute: no
+/// environment can reach a fabricating adapter. A CADRE *developer* whose debug daemon picked up a
+/// stray variable gets a banner at boot and then an agent that answers `pong` to everything —
+/// obviously broken within one turn, not silently wrong for a week. Requiring the feature in debug
+/// too would trade that for a worse failure in the common case: a harness that forgets the flag
+/// runs its suite against whatever vendor CLI is installed, which fails for reasons that have
+/// nothing to do with the code under test.
+///
+/// **One real limitation, stated because the banner is the mitigation above.** `cadre daemon start`
+/// detaches with `stderr` on `Stdio::null()`, so a *detached* daemon's banner goes nowhere. It is
+/// visible on `cadre up` (foreground) and in a harness that starts the daemon itself. Putting it in
+/// `daemon.log` would need the state dir, which this function does not have.
+const FAKE_ADAPTER_PERMITTED: bool = cfg!(debug_assertions) || cfg!(feature = "fake-adapter");
+
+/// What a build should do about a `CADRE_FAKE_ADAPTER` value.
+///
+/// Split out from [`fake_adapter_registration`] so the gate is testable without a process-global
+/// environment: a rule enforced only on a path that reads `std::env` is a rule whose tests race
+/// each other.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FakeAdapterRequest {
+    /// Not asked for. The overwhelmingly common case, and the only one a real user reaches.
+    Absent,
+    /// Asked for, by a build that may not. Carries the value, for the message.
+    Refused(std::ffi::OsString),
+    /// Asked for and permitted: load this config.
+    Load(PathBuf),
+}
+
+/// The gate, as a function of its two inputs. An empty value counts as absent — `FOO=` is how a
+/// shell unsets a variable it cannot remove, and reading it as "load the config at `""`" would turn
+/// an unset into a crash.
+#[must_use]
+pub fn classify_fake_adapter_request(
+    value: Option<&std::ffi::OsStr>,
+    permitted: bool,
+) -> FakeAdapterRequest {
+    match value {
+        None => FakeAdapterRequest::Absent,
+        Some(value) if value.is_empty() => FakeAdapterRequest::Absent,
+        Some(value) if !permitted => FakeAdapterRequest::Refused(value.to_os_string()),
+        Some(value) => FakeAdapterRequest::Load(PathBuf::from(value)),
+    }
+}
+
+/// The scriptable double, when this daemon was told to run one.
+///
+/// # Panics
+///
+/// When the variable is set, the build permits it, and the config cannot be loaded — a missing
+/// file, a syntax error, an unknown key, an `EventKind` this protocol does not have. That is fatal
+/// on purpose and it is the *opposite* of the refusal above: someone asked for a fake and the
+/// daemon cannot give them one, so carrying on with the real drivers would run a test against
+/// whatever vendor CLI happens to be installed on the machine — a suite that passes or fails for
+/// reasons that have nothing to do with the code under test. The panic message carries the loader's
+/// own sentence, which names the file and the mistake.
+#[must_use]
+pub fn fake_adapter_registration() -> Option<BridgedAdapter> {
+    let requested = std::env::var_os(ad::testing::FAKE_ADAPTER_ENV);
+    match classify_fake_adapter_request(requested.as_deref(), FAKE_ADAPTER_PERMITTED) {
+        FakeAdapterRequest::Absent => None,
+        FakeAdapterRequest::Refused(value) => {
+            eprintln!(
+                "cadred: {}={} was ignored — this build does not permit a fake adapter. \
+                 Use a debug build, or rebuild cadred with --features fake-adapter.",
+                ad::testing::FAKE_ADAPTER_ENV,
+                value.to_string_lossy()
+            );
+            None
+        }
+        FakeAdapterRequest::Load(path) => match ad::testing::FakeAdapterConfig::load(&path) {
+            Ok(config) => {
+                let fake = ad::testing::FakeAdapter::new(config);
+                eprintln!(
+                    "cadred: registering the scripted fake adapter as {:?} — this daemon fabricates \
+                     agent output and must not be used for real work.",
+                    ad::AgentAdapter::id(&fake)
+                );
+                // `false`: the fake has no `set_model`, so claiming in-place model change would
+                // make a T0 rebind report success and change nothing. Same reasoning as the table
+                // above, and the same direction of error.
+                Some(BridgedAdapter::new(Arc::new(fake), false))
+            }
+            Err(why) => panic!("cadred: {} is set but {why}", ad::testing::FAKE_ADAPTER_ENV),
+        },
+    }
 }
 
 /// The registration table, as concrete types so a test can read the flags back off it.
@@ -462,6 +597,68 @@ mod tests {
         assert!(!dm::AgentSession::can_set_model(&session));
         dm::AgentSession::set_model(&session, "opus").await.expect("delegated");
         assert_eq!(*inner.seen.lock().unwrap(), vec!["model:opus"]);
+    }
+
+    #[test]
+    fn the_gate_refuses_everything_but_a_named_config_in_a_permitting_build() {
+        use std::ffi::OsStr;
+        // The only shape that loads anything.
+        assert_eq!(
+            classify_fake_adapter_request(Some(OsStr::new("/tmp/fake.json")), true),
+            FakeAdapterRequest::Load(PathBuf::from("/tmp/fake.json"))
+        );
+        // Unset, and the `FOO=` spelling of unset. Neither may become a path.
+        assert_eq!(classify_fake_adapter_request(None, true), FakeAdapterRequest::Absent);
+        assert_eq!(classify_fake_adapter_request(Some(OsStr::new("")), true), FakeAdapterRequest::Absent);
+        // Set, in a build that may not fabricate: refused, and the value survives for the message.
+        assert_eq!(
+            classify_fake_adapter_request(Some(OsStr::new("/tmp/fake.json")), false),
+            FakeAdapterRequest::Refused("/tmp/fake.json".into())
+        );
+        // …and an empty value is *absent* rather than refused even then, so a stray `FOO=` on a
+        // release daemon prints nothing.
+        assert_eq!(classify_fake_adapter_request(Some(OsStr::new("")), false), FakeAdapterRequest::Absent);
+    }
+
+    #[test]
+    fn a_registry_built_without_the_variable_holds_only_the_real_drivers() {
+        // The fence on the gate's default: `create_adapter_registry` is what every `cadre up`
+        // calls, and the fake must not be in it. Asserted through `supported_adapters` because the
+        // fake would replace `claude` in place — a count would not notice.
+        let registry = create_adapter_registry();
+        assert!(
+            std::env::var_os(ad::testing::FAKE_ADAPTER_ENV).is_none(),
+            "this test asserts the *unset* behaviour and the variable is set"
+        );
+        let claude = registry.resolve(Vendor::Claude, None).expect("a default claude adapter");
+        assert!(
+            claude.probe().is_some(),
+            "the default claude adapter answers a probe; a fake reports `None` (nothing to probe)"
+        );
+    }
+
+    #[test]
+    fn the_fake_takes_the_id_a_default_spawn_resolves_to() {
+        // The property the whole design rests on: a `session.spawn` naming no adapter must land on
+        // the fake, and the real driver must be *gone* rather than reachable by name. That is what
+        // taking the vendor's default id buys, given `register`'s `Map.set` semantics.
+        let mut registry = create_adapter_registry();
+        let before = registry.supported_adapters().len();
+        let fake = ad::testing::FakeAdapter::new(ad::testing::FakeAdapterConfig::default());
+        registry.register(Arc::new(BridgedAdapter::new(Arc::new(fake), false)));
+        let resolved = registry.resolve(Vendor::Claude, None).expect("resolved by default id");
+        assert_eq!(resolved.id(), "claude");
+        assert!(resolved.probe().is_none(), "the fake was not the adapter a default spawn resolved to");
+        // Replaced in place: no new `(vendor, mode)` appeared, and `claude/pty` is untouched.
+        assert_eq!(registry.supported_adapters().len(), before);
+        let by_mode = registry
+            .resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None)
+            .expect("resolved by mode");
+        assert!(by_mode.probe().is_none(), "a mode-resolved sdk spawn found the real driver");
+        let pty = registry
+            .resolve_for_mode(Vendor::Claude, SessionMode::Pty, None)
+            .expect("the pty adapter survives");
+        assert_eq!(pty.id(), "claude-pty");
     }
 
     #[test]

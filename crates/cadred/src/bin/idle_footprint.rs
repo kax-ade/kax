@@ -1,9 +1,14 @@
 //! Measure an idle `cadred`'s private memory, from outside the process.
 //!
 //! ```text
-//! cargo build --release -p cadred
+//! cargo build --release -p cadre-cli
 //! cargo run --release -p cadred --bin idle_footprint
 //! ```
+//!
+//! The daemon it measures is the `cadre` binary running `cadre up`, because after the CLI port
+//! there is no separate `cadred` executable — the daemon is a library this sampler's sibling
+//! binary composes. The measurement is unchanged in kind: the same `start_daemon`, in a process of
+//! its own, weighed from outside.
 //!
 //! # Why this exists
 //!
@@ -54,7 +59,7 @@ fn main() {
     let exe = std::env::args().nth(1).map_or_else(default_daemon_path, PathBuf::from);
     if !exe.exists() {
         eprintln!(
-            "no cadred at {}. Build it first:\n    cargo build --release -p cadred",
+            "no cadre at {}. Build it first:\n    cargo build --release -p cadre-cli",
             exe.display()
         );
         std::process::exit(2);
@@ -92,25 +97,25 @@ fn main() {
 
     let mut child = std::process::Command::new(&exe)
         // Port 0: never contend with a daemon the developer is already running.
-        .args(["--port", "0"])
+        .args(["up", "--port", "0"])
         .env("CADRE_CONFIG_DIR", &state_dir)
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::inherit())
         .spawn()
-        .expect("spawn cadred");
+        .expect("spawn cadre up");
 
     let stdout = child.stdout.take().expect("stdout");
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
         for line in std::io::BufReader::new(stdout).lines().map_while(Result::ok) {
-            println!("[cadred] {line}");
+            println!("[cadre] {line}");
             let _ = tx.send(line);
         }
     });
     // The daemon prints its URL once the port is answering, so this is "up", not "spawned".
     let Ok(banner) = rx.recv_timeout(Duration::from_secs(30)) else {
         let _ = child.kill();
-        eprintln!("cadred never reported a listening URL");
+        eprintln!("cadre up never reported a listening URL");
         std::process::exit(1);
     };
     let url = banner.rsplit(' ').next().expect("a url on the banner").to_string();
@@ -263,11 +268,13 @@ struct Sample {
 }
 
 fn default_daemon_path() -> PathBuf {
-    // This binary is built beside `cadred` in the same profile directory, so "the daemon next to
-    // me" is the right default and keeps a release sampler from measuring a debug daemon.
+    // This binary is built beside `cadre` in the same profile directory, so "the daemon next to
+    // me" is the right default and keeps a release sampler from measuring a debug daemon. It is a
+    // *sibling package*'s binary now rather than this one's, which cargo does not express as a
+    // dependency — hence the existence check above, and the build line it prints.
     let mut path = std::env::current_exe().expect("current exe");
     path.pop();
-    path.join(if cfg!(windows) { "cadred.exe" } else { "cadred" })
+    path.join(if cfg!(windows) { "cadre.exe" } else { "cadre" })
 }
 
 fn home_dir() -> PathBuf {

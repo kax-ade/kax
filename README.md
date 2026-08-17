@@ -91,7 +91,7 @@ installer bundles it yet.
 | `@cadre/adapter` | Three agent adapters behind one interface: Claude (Agent SDK), Codex (codex-sdk), Codex (app-server) — each normalizing into protocol events. Ported to `cadre-adapter`. |
 | `cadred` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. Note the name: this package is `packages/daemon`, the **TypeScript** daemon. Being ported to `crates/cadred`. |
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, `RelayTransportClient` (E2E-encrypted relay mode with a WebRTC data path, Phase 4), and `MultiMachineTransport` (Phase 5 — pools one relay client per machine for cross-machine fan-out). |
-| `cadre` | The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. This is `packages/cli`, and it also builds the engine the desktop app bundles. [Full surface below](#the-cli). |
+| `cadre-cli` | **Rust, not TypeScript** (`crates/cadre-cli`). The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. The TypeScript `cadre` package it was ported from was deleted once the port was complete. [Full surface below](#the-cli). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker with cross-machine fan-out + capability-filtered spawn, over the same protocol/transport. |
 | `@cadre/api` | **Go, not TypeScript.** Two binaries and the whole server side: `cadre-api` (identity, accounts, tokens, devices, recovery, workspaces, projects, members, invites, auth keys, enrolment) and `cadre-relay` (the `/relay/v1` raw-WebSocket ingress, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, presence, and the archive control plane). Self-host stack in `deploy/`. |
 | `@cadre/web` | The browser sign-in surface the gateway serves: `/login`, `/register`, `/verify`, and the `cadre login` device-approval page at `/device`. Seven files of React; it imports nothing and talks to `cadre-api` over same-origin fetch. |
@@ -114,16 +114,18 @@ is a standalone crate outside it). Built and tested in CI — `cargo test --work
 | `cadre-crypto` | `packages/crypto`'s daemon half. |
 | `cadre-shell`, `cadre-fs`, `cadre-vcs`, `cadre-archive`, `cadre-daemon-support` | The corresponding subsystems in `packages/daemon`. |
 
-No `cadre-cli` crate has landed on `main` yet, so `packages/cli` is the CLI that ships. Its
-Rust port is underway on a branch.
+`crates/cadre-cli` **is** the CLI that ships. The TypeScript `packages/cli` it was ported from
+has been deleted, and the desktop app runs the Rust binary as a bundled sidecar.
 
 ## Getting started
 
-**Node.js 22 or newer is a requirement today, not just a build dependency.** No runtime is
-bundled: the desktop app runs its engine on the Node it finds on your machine (`CADRE_NODE`,
-then `PATH`, then the usual version-manager locations), and refuses with a named version and
-an override rather than starting on anything older. Set `CADRE_NODE` to an absolute path to a
-`node` executable to pin one.
+**Node.js 22 or newer is a requirement today, not just a build dependency** — though no longer
+for CADRE itself. The desktop app and the CLI are native binaries now; what still needs Node is
+the **agent adapters** they spawn, the Claude Agent SDK among them. The runtime is not bundled:
+CADRE takes the Node it finds on your machine (`CADRE_NODE`, then `PATH`, then the usual
+version-manager locations), and refuses with a named version and an override rather than
+starting on anything older. Set `CADRE_NODE` to an absolute path to a `node` executable to pin
+one.
 
 > Retiring this requirement is the point of the Rust port: a self-contained `cadred` binary
 > needs no Node on the user's machine. Until `crates/` is packaged, the requirement stands.
@@ -150,11 +152,15 @@ Run the engine locally (two terminals):
 
 ```bash
 # terminal 1 — start the daemon
-node packages/cli/dist/bin.js up                 # ws://127.0.0.1:7878
+cargo run --manifest-path crates/Cargo.toml -p cadre-cli -- up   # ws://127.0.0.1:7878
 
 # terminal 2 — spawn a session and drive it over stdin
-node packages/cli/dist/bin.js spawn --vendor claude --permissions prompt
+cargo run --manifest-path crates/Cargo.toml -p cadre-cli --   spawn --vendor claude --permissions prompt
 ```
+
+`pnpm dev:daemon` is the first line by another name. Build it once with
+`cargo build --manifest-path crates/Cargo.toml -p cadre-cli` and
+`crates/target/debug/cadre` is the binary the desktop app also resolves.
 
 Or drive the same daemon from the desktop GUI:
 
@@ -167,9 +173,10 @@ Spawning a real session needs the corresponding agent CLI/SDK and credentials in
 
 ## The CLI
 
-`cadre` is the whole control surface, and it carries the engine the desktop app spawns.
-This table mirrors the usage text in `packages/cli/src/cli.ts` — run any unrecognised
-command (or `cadre` with no arguments) to print it; there is no `--help`.
+`cadre` is the whole control surface, and it is the binary the desktop app spawns —
+packaged as a Tauri sidecar, with nothing behind it. This table mirrors the usage text in
+`crates/cadre-cli/src/usage.rs` — run any unrecognised command (or `cadre` with no
+arguments) to print it; there is no `--help`.
 
 | Command | What it does |
 | --- | --- |

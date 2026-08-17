@@ -7,12 +7,16 @@ const URL = "ws://127.0.0.1:7878";
 
 const STOPPED: DaemonStatus = { state: "stopped", url: URL, canStart: true };
 
+/** One daemon boot, as the engine reports it. Shared so a start and the poll that follows agree. */
+const NONCE = "49eb288d80e6422d90b7e47b6e6402dc";
+
 function runningStatus(startedBy: "app" | "cli" | "foreground" = "app", canStop = true): DaemonStatus {
   return {
     state: "running",
     url: URL,
     canStop,
     info: {
+      nonce: NONCE,
       pid: 61176,
       port: 7878,
       stateDir: "C:/Users/dev/.cadre",
@@ -37,7 +41,7 @@ function deferred<T>(): Deferred<T> {
 
 function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
   return {
-    paths: vi.fn(async () => ({ engineEntry: "C:/app/engine/cadre.js", stateDir: "C:/Users/dev/.cadre", isDev: false })),
+    paths: vi.fn(async () => ({ nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false })),
     status: vi.fn(async () => STOPPED),
     start: vi.fn(async () => runningStatus()),
     stop: vi.fn(async () => STOPPED),
@@ -102,6 +106,45 @@ describe("useLocalDaemon", () => {
     await act(async () => { vi.advanceTimersByTime(10_000); });
     await flush();
     expect(daemon.status).toHaveBeenCalledTimes(4);
+  });
+
+  /**
+   * The two statuses here are what the real engine returns, measured: `daemon start` answers
+   * `canStop: true`, and a `daemon status` moments later answers `false` for the same daemon —
+   * because the engine decides it from a `startedHere` set that dies with each one-shot process.
+   * The app session outlives them, so the right it was granted has to survive the poll. Without
+   * that, Stop and Restart appeared on start and disappeared ten seconds later.
+   */
+  it("keeps the stop rights a start earned when the next poll disowns the daemon", async () => {
+    const daemon = fakeDaemon({
+      start: vi.fn(async () => runningStatus("cli", true)),
+      status: vi.fn(async () => runningStatus("cli", false)),
+    });
+    const { seen } = mountHook(daemon);
+    await flush();
+
+    await act(async () => { seen.current?.start(); });
+    await flush();
+    expect(seen.current?.status?.canStop).toBe(true);
+
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    await flush();
+    expect(daemon.status).toHaveBeenCalled();
+    expect(seen.current?.status?.state).toBe("running");
+    expect(seen.current?.status?.canStop).toBe(true);
+  });
+
+  /** The other half of the rule: a daemon this session never started stays untouchable. */
+  it("does not adopt a daemon it merely found running", async () => {
+    const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("cli", false)) });
+    const { seen } = mountHook(daemon);
+    await flush();
+
+    expect(seen.current?.status?.canStop).toBe(false);
+
+    await act(async () => { vi.advanceTimersByTime(10_000); });
+    await flush();
+    expect(seen.current?.status?.canStop).toBe(false);
   });
 
   it("does not fire the poll while a start is in flight", async () => {

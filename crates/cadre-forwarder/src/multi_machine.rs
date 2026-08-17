@@ -4,15 +4,29 @@
 //! client drive sessions across many machines: the app holds a single transport, and this decides
 //! which member each command is for.
 //!
-//! # The member type is injected, and that is a stated gap rather than a design choice
+//! # The member type is injected, and it stays injected
 //!
 //! The TypeScript defaults `clientFactory` to `new RelayTransportClient(...)` — the *client-side*
-//! relay transport, `packages/transport/src/relay-client.ts`. That file is not ported anywhere in
-//! this workspace: it is a socket.io client, and its replacement on the raw-WebSocket seam would
-//! be the client-side mirror of `crate::forwarder` (unwrapping `KeyGrant`s rather than publishing
-//! them, and pinning the machine key). So [`MultiMachineTransportOptions::client_factory`] is
-//! **required** here. A default that built something plausible would be the guess this workspace's
-//! manifests keep refusing to commit.
+//! relay transport, `packages/transport/src/relay-client.ts`. When this module landed that file was
+//! not ported anywhere in this workspace, and [`MultiMachineTransportOptions::client_factory`] was
+//! made **required** rather than defaulted because a plausible-looking default would have been a
+//! guess.
+//!
+//! It is ported now — [`crate::relay_transport::RelayTransportClient`], the client-side mirror of
+//! [`crate::forwarder`] on the raw-WebSocket seam — so a caller writes
+//!
+//! ```ignore
+//! MultiMachineTransportOptions::new(move |machine_id| {
+//!     RelayTransportClient::new(RelayTransportClientOptions::new(
+//!         relay_url.clone(), machine_id, identity.clone(), Arc::clone(&http),
+//!     )) as Arc<dyn SessionTransport>
+//! })
+//! ```
+//!
+//! **The field stays required**, and that is a decision rather than an oversight: a default would
+//! have to invent a relay URL, an identity and an HTTP transport — three things only the caller
+//! knows, and the identity is a secret key. What the port removes is the *reason* the requirement
+//! was uncomfortable, not the requirement.
 //!
 //! # Three rules that are easy to get subtly wrong
 //!
@@ -152,10 +166,17 @@ impl std::fmt::Debug for Member {
 #[derive(Default)]
 struct Handlers {
     events: Vec<(u64, EventHandler)>,
+    /// [`MultiMachineTransport::on_machine_event`]'s subscribers — the same stream as `events`,
+    /// carrying the machine the event arrived from.
+    attributed: Vec<(u64, AttributedEventHandler)>,
     binary: Vec<(u64, BinaryHandler)>,
     close: Vec<(u64, CloseHandler)>,
     dial: Vec<(u64, DialHandler)>,
 }
+
+/// An event, and the machine the pool heard it from. See
+/// [`MultiMachineTransport::on_machine_event`].
+pub type AttributedEventHandler = Arc<dyn Fn(&str, &DaemonEvent) + Send + Sync>;
 
 struct State {
     members: HashMap<String, Member>,
@@ -327,6 +348,31 @@ impl MultiMachineTransport {
             self.state.lock().expect("pool mutex poisoned").members.keys().cloned().collect();
         machines.sort();
         machines
+    }
+
+    /// Every event, with the machine it arrived from.
+    ///
+    /// **The pool's attribution, never the payload's, and it travels *with* the event.**
+    /// `SessionSummary.machineId` carries whatever the client that spawned the session put in its
+    /// `session.spawn` — `cadre spawn` sends the literal `"cli"` in both implementations — so it
+    /// names the asker, not the host. A subscriber that needs to know which machine spoke must not
+    /// read that field, and must not look the answer up separately either: a second lookup is a
+    /// second lock acquisition that a concurrent `remove_machine` can invalidate, and its "not
+    /// found" branch has to invent something. Here there is nothing to invent — the subscription
+    /// this event arrived on is bound to exactly one machine, and that id is the first argument.
+    ///
+    /// [`SessionTransport::on_event`] stays for subscribers that do not care.
+    pub fn on_machine_event(
+        &self,
+        handler: impl Fn(&str, &DaemonEvent) + Send + Sync + 'static,
+    ) -> Subscription {
+        let id = self.next_handler_id.fetch_add(1, Ordering::Relaxed);
+        self.handlers
+            .lock()
+            .expect("handler mutex poisoned")
+            .attributed
+            .push((id, Arc::new(handler)));
+        self.unsubscriber(id, |handlers| &mut handlers.attributed)
     }
 
     /// Why this machine is not in the pool, or `None` when nothing is wrong with it.
@@ -567,16 +613,18 @@ impl MultiMachineTransport {
                 }
             }
         }
-        let handlers: Vec<_> = self
-            .handlers
-            .lock()
-            .expect("handler mutex poisoned")
-            .events
-            .iter()
-            .map(|(_, handler)| Arc::clone(handler))
-            .collect();
+        let (handlers, attributed) = {
+            let held = self.handlers.lock().expect("handler mutex poisoned");
+            (
+                held.events.iter().map(|(_, handler)| Arc::clone(handler)).collect::<Vec<_>>(),
+                held.attributed.iter().map(|(_, handler)| Arc::clone(handler)).collect::<Vec<_>>(),
+            )
+        };
         for handler in handlers {
             handler(event);
+        }
+        for handler in attributed {
+            handler(machine_id, event);
         }
     }
 

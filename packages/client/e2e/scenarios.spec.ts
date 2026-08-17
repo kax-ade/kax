@@ -718,7 +718,12 @@ test("a relay context with no account names the relay and says signed out", asyn
   await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
 });
 
-test("no daemon reachable shows the url, the cadre up hint and a retry", async ({ page }) => {
+/**
+ * The scenario has no `localDaemon` at all - the web build, and any host with no local process to
+ * manage. `cadre up` is not the lesser advice there, it is the only advice that works, so it stays
+ * and no Settings route is offered: that section renders nothing without a daemon to manage.
+ */
+test("no daemon reachable, and none this app can manage, keeps the cadre up hint", async ({ page }) => {
   await gotoScenario(page, "local-daemon-unreachable");
 
   const panel = page.getByLabel("daemon unavailable");
@@ -728,6 +733,9 @@ test("no daemon reachable shows the url, the cadre up hint and a retry", async (
   await expect(url).toBeVisible();
   await expect(url).toHaveClass(/font-mono/);
   await expect(panel.getByText("cadre up")).toBeVisible();
+  await expect(panel.getByLabel("open daemon settings")).toHaveCount(0);
+  // And nothing opened itself over it: there is nothing in Settings to act on here.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 
   // Not a login problem, and the rail stays interactive outside the overlay.
   await expect(page.getByLabel("relay sign-in required")).toHaveCount(0);
@@ -775,19 +783,56 @@ test("local connection settings keep local fields and drop the relay toggle", as
   await expect(page.getByLabel("relay-only (hide IP from peers)")).toHaveCount(0);
 });
 
+/**
+ * The scenario dismisses the Settings dialog the app opened itself, so this is the panel a user
+ * sees after closing it.
+ *
+ * The seam is still additive - Retry is the panel's own - but the terminal hint is gone: where this
+ * app can start a daemon, `cadre up` sent the user away from the Start button in the same row.
+ */
 test("a stopped daemon offers Start in the panel's actions seam", async ({ page }) => {
   await gotoScenario(page, "daemon-stopped");
 
   const panel = page.getByLabel("daemon unavailable");
   await expect(panel).toBeVisible();
-  // The seam is additive: Retry and the cadre up hint the panel owns are both still there.
   await expect(panel.getByLabel("retry daemon connection")).toBeVisible();
-  await expect(panel.getByText("cadre up")).toBeVisible();
+  await expect(panel.getByText("cadre up")).toHaveCount(0);
+  await expect(panel.getByLabel("open daemon settings")).toBeVisible();
 
   const start = panel.getByLabel("start daemon");
   await expect(start).toBeVisible();
   await expect(start).toBeEnabled();
   await expect(start).toHaveText("Start daemon");
+});
+
+/**
+ * The first half of the request this shipped for: a daemonless launch lands in Settings, not in a
+ * terminal. Nothing is clicked to reach this state - the scenario only renders the app.
+ *
+ * The second half is the guard. `daemonNeedsSettings` is re-derived on every 10 s probe and on
+ * every Retry, so without the once-per-session ref the dialog would reappear over a user who
+ * closed it - which is why closing it and then pressing Retry is part of this test rather than a
+ * separate one.
+ */
+test("a daemonless launch opens settings once, and does not reopen it", async ({ page }) => {
+  await gotoScenario(page, "daemon-opens-settings");
+
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  // On Connection, where the local daemon lives - not on the dialog's own default section.
+  await expect(dialog.getByLabel("local daemon")).toBeVisible();
+  await expect(dialog.getByLabel("daemon state")).toContainText("nothing is listening");
+  await expect(dialog.getByLabel("start daemon")).toBeVisible();
+
+  await page.getByLabel("close settings").click();
+  await expect(dialog).toHaveCount(0);
+
+  const panel = page.getByLabel("daemon unavailable");
+  await expect(panel).toBeVisible();
+  await page.getByLabel("retry daemon connection").click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  // Closed stays closed, and the way back is the button - not the app deciding again.
+  await expect(panel.getByLabel("open daemon settings")).toBeVisible();
 });
 
 test("a start in flight disables the button and says so", async ({ page }) => {
@@ -825,6 +870,9 @@ test("a port held by a stranger names it and offers a port change, never a start
   await expect(page.getByLabel("daemon failure")).toContainText("in use by pid 4216 (node.exe)");
   await expect(page.getByLabel("change daemon port")).toBeVisible();
   await expect(page.getByLabel("start daemon")).toHaveCount(0);
+  // And Settings did not open itself over the diagnosis: this panel is the only thing that names
+  // the offender, carries the log affordances and offers the port change.
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });
 
 test("a crash on start shows the log tail inline with the log affordances", async ({ page }) => {
@@ -858,6 +906,10 @@ test("a daemon this app started is the one case Stop is offered", async ({ page 
   await expect(block).toContainText("node v22.14.0");
   await expect(page.getByLabel("stop daemon")).toBeVisible();
   await expect(page.getByLabel("daemon origin")).toHaveCount(0);
+  // Restart travels with Stop. This daemon's protocol matches the app's, which used to be enough
+  // to hide the button entirely - the only way to reach a restart was to have a mismatched daemon.
+  await expect(page.getByLabel("restart daemon")).toBeVisible();
+  await expect(page.getByLabel("daemon protocol skew")).toHaveCount(0);
 });
 
 test("protocol skew warns and offers Restart while keeping the connection", async ({ page }) => {

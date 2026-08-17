@@ -18,7 +18,7 @@
     "test": "pnpm -r --workspace-concurrency=1 test",
     "typecheck": "pnpm -r typecheck",
     "lint": "pnpm -r lint",
-    "dev:daemon": "tsx watch --tsconfig packages/cli/tsconfig.dev.json packages/cli/src/bin.ts up",
+    "dev:daemon": "cargo run --manifest-path crates/Cargo.toml -p cadre-cli -- up",
     "dev:gui": "pnpm --filter @cadre/client tauri dev",
     "dev:gui:web": "pnpm --filter @cadre/client dev"
   },

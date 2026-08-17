@@ -119,6 +119,21 @@ pub enum ClientError {
         /// The certificate/trust/proxy failure, as rustls or this crate's policy described it.
         detail: String,
     },
+    /// The far side answered and said no, for a reason that is not a socket fault.
+    ///
+    /// Added for [`crate::SessionTransport`] implementations that connect through something other
+    /// than a bare WebSocket dial — the relay transport authenticates over REST, joins a room, and
+    /// fetches key grants before it is usable, and every one of those can refuse a connection that
+    /// TCP and TLS both completed. Folding those into [`Self::Connect`] would mean inventing a
+    /// `tungstenite::Error` for "the relay denied `machine.join`", which reads as a protocol fault
+    /// in this client rather than a decision the relay made.
+    #[error("connection to {url} was refused: {detail}")]
+    Refused {
+        /// What was being connected to — a relay origin, not necessarily a WebSocket URL.
+        url: String,
+        /// What refused it, and why.
+        detail: String,
+    },
 }
 
 /// Options for [`TransportClient`].

@@ -35,6 +35,12 @@ async-trait = "0.1"
 uuid = { version = "1", features = ["v4", "serde"] }
 chrono = { version = "0.4", features = ["serde"] }
 
+# The argument parser, for `cadre-cli` and nowhere else. `cadred`'s manifest refused it for four
+# flags and made the refusal conditional on "the surface that justifies it"; the full verb surface
+# is that surface. Default features are off so the pin cannot quietly re-acquire `color`,
+# `suggestions` (`strsim`) or `wrap_help` (`terminal_size`) — see that crate's manifest.
+clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
+
 # Crypto — chosen to match what `@cadre/crypto` actually uses (tweetnacl + ed2curve +
 # hash-wasm + shamir-secret-sharing), not to a general-purpose wishlist.
 ed25519-dalek = { version = "2", features = ["rand_core"] }

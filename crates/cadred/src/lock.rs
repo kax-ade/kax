@@ -196,14 +196,29 @@ async fn classify_holder_with(
     }
     // Alive but silent. Starting up, or wedged — the grace window is the only thing that tells
     // them apart, and it errs towards "live" for exactly as long as a boot can take.
-    let started = chrono::DateTime::parse_from_rfc3339(&record.started_at)
-        .map(|t| t.timestamp_millis())
-        .unwrap_or(0);
-    let now = chrono::Utc::now().timestamp_millis();
-    if now - started < STALE_GRACE_MS {
-        HolderState::Live
-    } else {
+    //
+    // **An unparseable `startedAt` is `Live`, permanently.** That is `classifyLockHolder`'s
+    // behaviour and it is reproduced deliberately: `LockRecordSchema` types the field as
+    // `z.string().min(1)`, *not* a timestamp, so the record parses, `Date.parse` yields `NaN`, and
+    // `!Number.isFinite(age)` returns `"live"` (`lock.ts:133-134`; measured in
+    // `docs/superpowers/notes/2026-08-16-cli-zod-serde-parity.md` §1). The consequence is real and
+    // is the TypeScript's: a state directory whose lock carries a garbage timestamp is unstartable
+    // until the file is deleted. Treating it as stale instead would be the *other* failure — a
+    // Rust daemon that reaps a lock the Node daemon is still honouring, on a machine where both
+    // exist, which is every machine until PR 7.
+    //
+    // One narrower divergence, in the safe direction and named rather than hidden: `Date.parse`
+    // accepts formats RFC 3339 does not (`"2026-08-16"`, `"Aug 16 2026"`). Those are `Live` here
+    // and datable there. Only a hand-edited lock can contain one — the daemon writes RFC 3339 —
+    // and "refuse to steal" is the right answer to a file nobody can date.
+    let Ok(started) = chrono::DateTime::parse_from_rfc3339(&record.started_at) else {
+        return HolderState::Live;
+    };
+    let age = chrono::Utc::now().timestamp_millis() - started.timestamp_millis();
+    if age > STALE_GRACE_MS {
         HolderState::Stale
+    } else {
+        HolderState::Live
     }
 }
 
@@ -407,6 +422,25 @@ mod tests {
         assert_eq!(
             classify_holder_with(&record(1, 7878, old), &FixedProbe(true), never_answers).await,
             HolderState::Stale
+        );
+    }
+
+    #[tokio::test]
+    async fn a_record_whose_started_at_cannot_be_dated_parses_and_counts_as_live() {
+        // `startedAt` is `z.string().min(1)`, not a timestamp, so the record itself must survive —
+        // a decode stricter than the original would return `None`, which `acquire` treats as stale
+        // and **reaps**, silently stealing a lock the Node daemon is still honouring.
+        let planted = r#"{"schema":1,"pid":1,"port":7878,"nonce":"n","startedAt":"not-a-date","startedBy":"foreground","token":"t"}"#;
+        let record: LockRecord = serde_json::from_str(planted).expect("the record must still parse");
+        assert_eq!(record.started_at, "not-a-date");
+
+        // …and the branch it feeds is the TypeScript's: undatable means live, not stale, however
+        // long ago it was written.
+        let state = classify_holder_with(&record, &FixedProbe(true), never_answers).await;
+        assert_eq!(
+            state,
+            HolderState::Live,
+            "an unparseable startedAt is permanently live, as `classifyLockHolder` is"
         );
     }
 

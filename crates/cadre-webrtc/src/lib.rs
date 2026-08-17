@@ -74,10 +74,11 @@ pub mod peer;
 pub mod types;
 
 pub use chunking::{
-    chunk_binary_frame, exceeds_message_limit, frame_may_exceed, is_transport_chunk,
-    utf8_byte_length, BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits,
-    SealedFrameShape, CHUNK_PAYLOAD_BYTES, DROP_REPORT_BUDGET, MAX_CHUNK_SEQ,
-    MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK,
+    chunk_binary_frame, chunk_text_frame, exceeds_message_limit, frame_may_exceed,
+    is_transport_chunk, is_transport_text, text_from_frame, utf8_byte_length,
+    BinaryChunkReassembler, ChunkOptions, ChunkReassemblerLimits, SealedFrameShape,
+    CHUNK_PAYLOAD_BYTES, DEFAULT_MAX_MESSAGE_BYTES, DROP_REPORT_BUDGET, MAX_CHUNKED_TEXT_BYTES,
+    MAX_CHUNK_SEQ, MAX_DATACHANNEL_MESSAGE_BYTES, TRANSPORT_CHUNK, TRANSPORT_TEXT,
 };
 pub use data_path::{ActiveDataPath, WebRtcDataPath, WebRtcDataPathOptions};
 pub use peer::{usable_ice_servers, WebRtcRsPeer, WebRtcRsPeerFactory};

@@ -1891,32 +1891,44 @@ function workbenchScenario(
  * Clicks a button in the rendered app by aria-label as soon as it mounts, and keeps the
  * scenario marked loading until it has, so screenshots are never captured pre-click. Needed
  * because `App` is lazy-loaded behind `Suspense`.
+ *
+ * `label` may be a *sequence*, each step waiting for its own button before clicking it. That is
+ * what a daemonless launch needs: `AppShell` opens Settings by itself there, so a scenario about
+ * the panel underneath has to dismiss the dialog first and only then press the control it is
+ * about. Two nested `AutoClickByLabel`s would race - both effects run in the same commit - so the
+ * ordering lives here, where each step's wait is the previous step's proof.
  */
-function AutoClickByLabel({ label, children }: { label: string; children: ReactNode }) {
+function AutoClickByLabel({ label, children }: { label: string | string[]; children: ReactNode }) {
   const [done, setDone] = useState(false);
   const marker = useRef<HTMLDivElement>(null);
+  // A stable key for the effect: the array literal a caller writes is a new object every render.
+  // Joined on a newline, which no aria-label in this app contains, so the split below is exact.
+  const labels = Array.isArray(label) ? label.join("\n") : label;
 
   useLayoutEffect(() => {
     let cancelled = false;
     const alive = (): boolean => !cancelled;
-    const button = (): HTMLButtonElement | null =>
-      document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`);
+    const button = (name: string): HTMLButtonElement | null =>
+      document.querySelector<HTMLButtonElement>(`button[aria-label="${name}"]`);
 
     async function run(): Promise<void> {
-      // `label` is the scenario's own declaration of the control it is about, so the button is
-      // reachable wherever this is rendered - and a label that never mounts is a broken scenario,
-      // which is worth a named failure rather than a screenshot of the screen before the click.
-      if (!(await settleWhen(marker, () => unless(button() !== null, `the "${label}" button to mount`), alive))) return;
-      button()!.click();
-      // A fixed beat for the click's own effect rather than a poll: what the click produces differs
-      // per scenario, and `markReady` waits for React to commit it afterwards regardless.
-      await sleep(60);
-      if (!cancelled) setDone(true);
+      for (const name of labels.split("\n")) {
+        // Each label is the scenario's own declaration of a control it is about, so the button is
+        // reachable wherever this is rendered - and a label that never mounts is a broken scenario,
+        // which is worth a named failure rather than a screenshot of the screen before the click.
+        if (!(await settleWhen(marker, () => unless(button(name) !== null, `the "${name}" button to mount`), alive))) return;
+        button(name)!.click();
+        // A fixed beat for the click's own effect rather than a poll: what the click produces
+        // differs per scenario, and `markReady` waits for React to commit it afterwards regardless.
+        await sleep(60);
+        if (cancelled) return;
+      }
+      setDone(true);
     }
 
     void run();
     return () => { cancelled = true; };
-  }, [label]);
+  }, [labels]);
 
   return (
     <>
@@ -2302,7 +2314,7 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
   };
   return {
     async paths() {
-      return { engineEntry: "C:/Program Files/CADRE/engine/cadre.js", stateDir: DAEMON_STATE_DIR, isDev: false };
+      return { nativeCli: "C:/Program Files/CADRE/cadre.exe", stateDir: DAEMON_STATE_DIR, isDev: false };
     },
     status: () => answer("status"),
     start: () => answer("start"),
@@ -4485,9 +4497,40 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    id: "daemon-opens-settings",
+    title: "Daemon Missing - Settings opens itself",
+    description:
+      "The launch a user actually meets with no daemon running: the app opens Settings on "
+      + "Connection by itself, where the daemon on this machine is started and managed. Nothing was "
+      + "clicked to get here.",
+    render() {
+      const { store, controller } = daemonPanelContext();
+      const daemon = scenarioDaemon({ state: "stopped", url: DAEMON_URL, canStart: true }, {
+        start: async () => {
+          window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), "start"];
+          return daemonRunning("app", true);
+        },
+      });
+      // Retry is part of what this scenario is for - it re-derives the condition that opened the
+      // dialog, which is what the once-per-session guard has to survive - so the dial is counted
+      // and swallowed, leaving the store in `error` and the panel on screen. A real connect would
+      // move the store to `connecting` and take the panel away mid-assertion.
+      const scenarioController: Controller = {
+        ...controller,
+        async connect() {
+          window.__cadreConnectCalls = (window.__cadreConnectCalls ?? 0) + 1;
+        },
+      };
+      return renderApp(store, scenarioController, daemon);
+    },
+  },
+  {
     id: "daemon-stopped",
     title: "Daemon Stopped (Start button)",
-    description: "Nothing is listening and the app can start one: the Start daemon button in the panel's actions seam.",
+    description:
+      "The panel behind the Settings dialog the app opened itself - dismissed here, which is the "
+      + "one gesture between a user and this screen. No `cadre up`: this app owns a daemon it can "
+      + "start, so the seam's Start button and a route back into Settings are the whole answer.",
     render() {
       const { store, controller } = daemonPanelContext();
       // Start succeeds, so the interaction test can also prove the reconnect that follows it.
@@ -4497,7 +4540,9 @@ export const SCENARIOS: Scenario[] = [
           return daemonRunning("app", true);
         },
       });
-      return renderApp(store, controller, daemon);
+      return (
+        <AutoClickByLabel label="close settings">{renderApp(store, controller, daemon)}</AutoClickByLabel>
+      );
     },
   },
   {
@@ -4510,8 +4555,12 @@ export const SCENARIOS: Scenario[] = [
         // A start that never settles, which is exactly what the in-flight state looks like.
         start: () => new Promise<DaemonStatus>(() => {}),
       });
+      // Settings first: the app opens it on a daemonless launch, and this scenario is about the
+      // panel's button, which would otherwise be one of two identically labelled ones on screen.
       return (
-        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
+        <AutoClickByLabel label={["close settings", "start daemon"]}>
+          {renderApp(store, controller, daemon)}
+        </AutoClickByLabel>
       );
     },
   },
@@ -4531,7 +4580,9 @@ export const SCENARIOS: Scenario[] = [
         },
       });
       return (
-        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
+        <AutoClickByLabel label={["close settings", "start daemon"]}>
+          {renderApp(store, controller, daemon)}
+        </AutoClickByLabel>
       );
     },
   },
@@ -4597,7 +4648,9 @@ export const SCENARIOS: Scenario[] = [
         },
       });
       return (
-        <AutoClickByLabel label="start daemon">{renderApp(store, controller, daemon)}</AutoClickByLabel>
+        <AutoClickByLabel label={["close settings", "start daemon"]}>
+          {renderApp(store, controller, daemon)}
+        </AutoClickByLabel>
       );
     },
   },

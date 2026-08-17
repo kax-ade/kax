@@ -37,6 +37,16 @@ license.workspace = true
 publish.workspace = true
 description = "CADRE's daemon: the composition root that wires the adapters, the session manager, the local transport and the relay uplink into one process."
 
+[features]
+# Let a **release** build honour `CADRE_FAKE_ADAPTER` and register the scripted fake adapter.
+#
+# Off by default and never enabled by another crate in this workspace, which is the whole point:
+# an installed `cadre` has no code path to an adapter that fabricates agent output, whatever its
+# environment says. A debug build permits the variable without this flag (`debug_assertions`), so
+# `cargo run` / `cargo test` harnesses need it only when they drive a `--release` daemon. The
+# reasoning in full is on `adapters::FAKE_ADAPTER_PERMITTED`.
+fake-adapter = []
+
 [dependencies]
 cadre-adapter = { path = "../cadre-adapter" }
 cadre-archive = { path = "../cadre-archive" }

@@ -121,7 +121,7 @@ directory name — and the Rust port shares its scope with the TypeScript it rep
 | `packages/crypto/` | `crypto` | E2E primitives |
 | `packages/api/` | `api`, `relay` | **Go.** `cadre-api` (identity, accounts, org) and `cadre-relay` (signaling, registry, presence, archives) — §4.3. Use the scope of the binary you touched |
 | `packages/web/` | `web` | Browser sign-in pages: `/login`, `/register`, `/verify`, `/device` |
-| `packages/cli/` | `cli` | `cadre` CLI (§4.5) |
+| `crates/cadre-cli/` | `cli` | `cadre` CLI (§4.5) — Rust; the TypeScript one is retired |
 | `packages/client/` | **`desktop`** | Tauri GUI (§4.4) |
 | — | `security` | Auth, keys, roles, audit (§10) |
 | — | `docs` | DESIGN.md, specs, guides |
@@ -140,24 +140,31 @@ table below say where it lives.
 
 ### Where it is declared
 
-Three files, because three toolchains read it and none of them can read the
-others. `packages/cli/src/version.test.ts` fails if they disagree, so a partial
-bump is caught at the gate rather than in a bug report.
+Two files, because two toolchains read them and neither can read the other.
 
 | File | Read by |
 | --- | --- |
 | `packages/client/src-tauri/tauri.conf.json` → `version` | the Tauri bundler (installer + `.exe` metadata) and `getVersion()` in the webview |
 | `packages/client/src-tauri/Cargo.toml` → `[package] version` | `cargo`; also Tauri's fallback if the config ever loses its `version` |
-| `packages/cli/src/version.ts` → `CADRE_VERSION` | the engine: `daemon.info`, `cadre --version`, `cadre daemon status`, and `dist-engine/version.json` |
+
+**The `cadre` binary is not yet one of them, and says so.** `CADRE_VERSION` in
+`crates/cadred/src/lib.rs` is `env!("CARGO_PKG_VERSION")`, which is `0.0.0` for
+every crate in that workspace, so `cadre --version` and `daemon.info` report
+`0.0.0` rather than the product version. That is deliberate for the port — a
+daemon that claimed `0.1.x` because a string had been copied would be worse
+than one that admits it is a pre-release — and it is the open item the retired
+`packages/cli/src/version.ts` used to cover. Wiring the crate workspace's
+version to the two files above, and restoring a drift test over all three, is
+the fix; until then the third row of this table is a gap rather than a check.
 
 The web build and the scenario harness get it from `vite.config.ts`, which
 *reads* `tauri.conf.json` rather than restating it — so there is nothing extra
 to bump there.
 
-**The ten `package.json` files stay at `0.0.0`, deliberately.** All are
+**The nine `package.json` files stay at `0.0.0`, deliberately.** All are
 `private`, none is published, every cross-reference is `workspace:*`, and no
 code reads their version — so bumping them changes nothing a user can observe
-while adding ten more files that can silently fall out of step. If you find
+while adding nine more files that can silently fall out of step. If you find
 yourself wanting one of them to carry the version, that means something started
 reading it: wire it to `CADRE_VERSION` instead.
 
@@ -173,12 +180,11 @@ its own rules (DESIGN.md §8); changing it refuses connections between peers.
 
 ### Bumping it
 
-1. Edit the three files above to the same value.
+1. Edit the two files above to the same value.
 2. Run the gates that read them:
    ```sh
-   pnpm --filter cadre test              # the drift + MSI-shape guard, and `cadre --version`
    pnpm --filter @cadre/client test      # the vite define, and Settings -> About
-   cd packages/client/src-tauri && cargo test
+   cd packages/client/src-tauri && cargo test   # the drift + MSI-shape guard
    ```
 3. Commit as `chore(desktop): release <version>`.
 
