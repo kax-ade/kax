@@ -44,6 +44,12 @@ use crate::types::{
     SpawnOptions,
 };
 
+/// How long `stop()` lets its courtesy interrupt run before closing the child anyway.
+///
+/// Deliberately unrelated to [`cadre_claude_sdk::DEFAULT_CONTROL_TIMEOUT`]: that bound is for a
+/// caller who needs the answer, and `stop()` discards it. See `ClaudeSdkSession::stop`.
+const STOP_INTERRUPT_GRACE: std::time::Duration = std::time::Duration::from_secs(2);
+
 /// The process-wide `claude` probe for one **spawn method**.
 ///
 /// One probe per (executable, spawn method) rather than per executable: availability is a property
@@ -357,7 +363,14 @@ impl AgentSession for ClaudeSdkSession {
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
-        let _ = self.session.interrupt().await;
+        // **The courtesy interrupt gets its own, much shorter bound.** `interrupt()` is bounded by
+        // the SDK now (`ClaudeOptions::control_timeout`, 120 s), which is sized for an operation
+        // whose answer a caller actually needs — and this caller does not: the very next line closes
+        // the child's stdin and then kills it. Inheriting 120 s here would make every stop of a
+        // wedged session wait two minutes to discard a value it never reads, which is the shape of
+        // #229 (a `stop()` that hangs) with a number attached instead of an infinity. Two seconds is
+        // an interrupt the CLI answers in milliseconds when it is answering at all.
+        let _ = tokio::time::timeout(STOP_INTERRUPT_GRACE, self.session.interrupt()).await;
         self.session.close().await?;
         Ok(())
     }

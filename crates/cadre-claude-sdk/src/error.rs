@@ -51,6 +51,39 @@ pub enum ClaudeError {
     #[error("the Claude Code process ended before answering the {subtype} control request")]
     ControlRequestAbandoned { subtype: String },
 
+    /// The child stayed alive and never answered a control request within
+    /// [`ClaudeOptions::control_timeout`](crate::ClaudeOptions::control_timeout).
+    ///
+    /// The one outcome the other two cannot express: [`ClaudeError::ControlRequestAbandoned`] needs
+    /// the session to end and [`ClaudeError::ControlRequestFailed`] needs the CLI to answer, and the
+    /// case this covers is neither — a live child that says nothing, or that says something
+    /// unattributable (a `control_response` carrying no `request_id`, a line truncated mid-write).
+    /// Before this variant existed that was a permanent silent hang in whatever awaited it.
+    ///
+    /// **It reports an unanswered request, not an undone one.** Nothing here retracts the frame:
+    /// it was queued before the clock started and may be written, and acted on, after this error is
+    /// returned. So a caller must treat the operation as *indeterminate* — a timed-out `set_model`
+    /// may yet change the model — and must not read it as "the request did not happen". Retracting
+    /// it is not on offer: the protocol's only withdrawal frame, `control_cancel_request`, is
+    /// modelled here in the inbound direction only (the CLI withdrawing its *own* ask), and nothing
+    /// in this crate's recordings shows the binary accepting one from a client.
+    ///
+    /// **Everything it carries is there to be read in a log.** The subtype says which operation
+    /// stalled, the `request_id` is the string to grep the transcript for, and `after` is the bound
+    /// actually applied rather than the one a reader assumes is the default. The class this is
+    /// sized against is #187 — a session that stayed silent while every status surface said it was
+    /// running — where the expensive part was not the fix but working out *what* had gone quiet.
+    #[error(
+        "Claude Code did not answer the {subtype} control request (request_id {request_id}) \
+         within {}s",
+        .after.as_secs_f32()
+    )]
+    ControlRequestTimedOut {
+        subtype: String,
+        request_id: String,
+        after: std::time::Duration,
+    },
+
     /// A permission answer arrived for an id that is not pending.
     ///
     /// Expected, not exceptional: the CLI cancels requests (`control_cancel_request`), and a human
