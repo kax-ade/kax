@@ -327,8 +327,18 @@ pub fn combine_shares(share_bytes_b64: &[String]) -> Result<String> {
 //    refusing. The share format carries no threshold, so it *cannot* know. `@cadre/crypto`'s
 //    `combineShares` doc comment used to read as though it were checked ("Combine threshold or
 //    more shares"); both doc comments now say plainly that it is not (issue #100 A3), and the
-//    TypeScript suite pins the flipped-bit case. Adding a real check is a format change,
-//    tracked separately.
+//    TypeScript suite pins the flipped-bit case.
+//    **Resolved at the recovery layer, not here (issue #143).** Both flows reconstruct a 64-byte
+//    ed25519 secret key that the recovering client can authenticate against something it already
+//    holds, so `packages/client/src/crypto/shamir.ts` takes the check as an argument and refuses
+//    a reconstruction that fails it — which catches (1), (2) and a share from the wrong set
+//    alike, needs no new bytes, and keeps shares already in guardians' hands valid. Which check
+//    depends on what is unambiguous: guardian recovery compares the re-derived public key with
+//    the user's recovery public key, while archive org recovery opens the archive's own org wrap,
+//    because `ArchiveInfo.orgRecoveryPublicKey` is the workspace's *current* key and an archive
+//    keeps the generation it was written under. Nothing here changes: this crate has no recovery
+//    call site — it only splits and combines — and the primitive stays unauthenticated on
+//    purpose. Naming the *individual* bad share still needs a format change, still declined.
 // 3. The GF(256) table lookups are secret-index-dependent, so `combine` is not constant time.
 //    Reconstruction happens on the recovering user's own device with their own shares, so the
 //    exposure is limited, but it is not nothing.

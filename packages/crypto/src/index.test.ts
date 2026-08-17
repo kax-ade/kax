@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   b64, b64decode, utf8ToBytes, bytesToUtf8,
-  generateSigningKeyPair, signDetached, verifyDetached,
+  generateSigningKeyPair, signDetached, verifyDetached, signingKeyMatchesPublicKey,
   convertPublicKey, convertSecretKey,
   generateSymmetricKey, splitShares, combineShares,
   secretboxSeal, secretboxOpen, boxSeal, boxOpen,
@@ -54,6 +54,43 @@ describe("Shamir secret sharing", () => {
     } catch (error) {
       expect(error).toBeInstanceOf(Error);
     }
+  });
+});
+
+describe("signingKeyMatchesPublicKey", () => {
+  it("accepts a key pair's own halves and refuses a foreign public key", () => {
+    const a = generateSigningKeyPair();
+    const b = generateSigningKeyPair();
+    expect(signingKeyMatchesPublicKey(a.secretKey, a.publicKey)).toBe(true);
+    expect(signingKeyMatchesPublicKey(a.secretKey, b.publicKey)).toBe(false);
+  });
+
+  it("catches corruption in the seed half, which the copied public half hides", () => {
+    const a = generateSigningKeyPair();
+    const bytes = b64decode(a.secretKey);
+    bytes[0] = (bytes[0] as number) ^ 0x01;
+    // The trailing 32 bytes are untouched and still equal `a.publicKey`, so a check that only
+    // compared them - or that trusted `nacl.sign.keyPair.fromSecretKey`, which copies rather than
+    // derives - would pass this key. Re-deriving from the seed is what refuses it.
+    expect(b64(bytes.subarray(32))).toBe(a.publicKey);
+    expect(signingKeyMatchesPublicKey(b64(bytes), a.publicKey)).toBe(false);
+  });
+
+  it("catches corruption in the trailing public half", () => {
+    const a = generateSigningKeyPair();
+    const bytes = b64decode(a.secretKey);
+    bytes[40] = (bytes[40] as number) ^ 0x01;
+    expect(signingKeyMatchesPublicKey(b64(bytes), a.publicKey)).toBe(false);
+  });
+
+  it("returns false rather than throwing on garbage, a bare seed, or a wrong-length key", () => {
+    const a = generateSigningKeyPair();
+    expect(signingKeyMatchesPublicKey("!!!", a.publicKey)).toBe(false);
+    expect(signingKeyMatchesPublicKey(a.secretKey, "!!!")).toBe(false);
+    // A 32-byte seed is refused rather than derived from, matching `cadre-crypto`.
+    expect(signingKeyMatchesPublicKey(b64(b64decode(a.secretKey).subarray(0, 32)), a.publicKey)).toBe(false);
+    expect(signingKeyMatchesPublicKey(b64(new Uint8Array(65)), a.publicKey)).toBe(false);
+    expect(signingKeyMatchesPublicKey(a.secretKey, b64(new Uint8Array(31)))).toBe(false);
   });
 });
 
