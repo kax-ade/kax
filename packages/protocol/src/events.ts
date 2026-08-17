@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
 import {
@@ -40,6 +41,37 @@ export const EventKind = z.enum([
    * someone reading the conversation later, not just to whoever had a view open at the time.
    */
   "binding_changed",
+  /**
+   * The agent's execution plan, in full — see {@link PlanData}. Adopted from ACP v1's `plan`
+   * session update, and the reason it is adopted rather than invented is that CADRE modelled plan
+   * mode **nowhere**: both vendors emit plan updates and both were discarded at the adapter.
+   *
+   * A **replacement**, never a delta: an emitter sends every entry with its current status and a
+   * reader replaces whatever it held. That is ACP's rule and it is the one worth keeping — a plan
+   * delta needs entry identity, which neither vendor supplies reliably.
+   */
+  "plan",
+  /**
+   * A chunk of the agent's own reasoning — see {@link AgentThoughtChunkData}. ACP v1
+   * `agent_thought_chunk`.
+   *
+   * Reasoning was previously **discarded** on the SDK path (`claude/normalize.rs` drops
+   * `thinking` blocks) and **disguised** on the transcript path, where `claude_tail` promotes it to
+   * a `status` with `phase: "thinking"`. A status is an aside about the session; reasoning is
+   * content the model produced, and a renderer that cannot tell them apart cannot offer to hide
+   * one without hiding the other.
+   */
+  "agent_thought_chunk",
+  /**
+   * Context-window and cost reporting — see {@link UsageUpdateData}. ACP v1 `usage_update`.
+   *
+   * Deliberately as poor as ACP v1's, and that is a decision rather than an oversight: v1 carries
+   * `used`/`size` plus an optional cost and has **no input/output/cache breakdown** at all
+   * (`PromptResponse.usage` is unstable-only). Modelling a richer shape here would make the
+   * projection lossy in the one direction D7 cares about, and both vendors' richer numbers can
+   * ride in `_meta` when a consumer needs them.
+   */
+  "usage_update",
 ]);
 export type EventKind = z.infer<typeof EventKind>;
 
@@ -92,22 +124,27 @@ export type SessionEventMsg = z.infer<typeof SessionEvent>;
 /**
  * The `data` of a `session.event` whose kind is `error`.
  *
- * A TypeScript shape rather than a zod schema, deliberately: `SessionEvent.event.data` is
- * `z.unknown()` because adapters normalize vendor payloads through it, and narrowing it here would
- * reject a payload some adapter already emits. What this buys is that the daemon and the client stop
- * casting the same anonymous object at both ends of the wire.
+ * **Now a zod schema, and the change is the point.** It was a bare TypeScript interface because
+ * `SessionEvent.event.data` is `z.unknown()` and narrowing `denied` to a closed enum would have
+ * rejected a payload some adapter already emits. That reasoning was right about the hazard and
+ * wrong about the fix: the shape it produced is invisible to every non-TypeScript peer and to the
+ * emitted artifact, so the daemon and the client agreed by convention and nothing checked them.
+ * With {@link openEnum} the tolerance is in the parser instead — `denied` accepts a reason this
+ * build has never heard of and hands it back verbatim — so the schema can exist without the
+ * rejection it was avoiding.
  *
  * `denied` is the same idea as `FsError.denied` (`fs.ts`): a **refusal** carries a machine-readable
  * reason beside the sentence, so a surface can decide how to render it without matching on English.
  * Absent means the daemon did not classify it — a failure, or an older daemon — and a reader must
  * fall back to `message`, never treat the absence as a reason of its own. An unrecognised value
- * reads as "refused, reason unspecified", which is what keeps the list additive.
- * {@link ModeRefusalReason} is the one set of values in use today.
+ * reads as "refused, reason unspecified". {@link ModeRefusalReason} is the one set of values in use
+ * today, and is the open enum this field carries.
  */
-export interface SessionErrorData {
-  message: string;
-  denied?: string;
-}
+export const SessionErrorData = z.object({
+  message: z.string(),
+  denied: ModeRefusalReason.optional(),
+});
+export type SessionErrorData = z.infer<typeof SessionErrorData>;
 
 export const SessionStatus = z.enum(["running", "ended", "error"]);
 export type SessionStatus = z.infer<typeof SessionStatus>;
@@ -347,13 +384,33 @@ export const PresenceViewer = Viewer.extend({
 export type PresenceViewer = z.infer<typeof PresenceViewer>;
 
 /**
+ * What one removed span of a user turn was. The vendors add injected forms faster than this schema
+ * ships, so it is an {@link openEnum}: a client that cannot name a kind still parses the event and
+ * can say *how much* was injected. The members are `crates/cadre-adapter/src/mirror/human_input.rs`'s
+ * `InjectionKind::as_str`, which is the only producer.
+ */
+export const InjectedSpanKind = openEnum([
+  /** A `<system-reminder>` block the CLI appended to the turn. */
+  "system_reminder",
+  /** A background-agent completion notice. */
+  "task_notification",
+  /** The CLI's own caveat preceding local command output. */
+  "local_command_caveat",
+  /** The captured stdout of a local command run from the prompt. */
+  "local_command_stdout",
+  /** The `[Request interrupted by user]` marker. */
+  "interrupted",
+  /** An `AGENTS.md` / `CLAUDE.md` dump folded into the turn. */
+  "agents_instructions",
+]);
+export type InjectedSpanKind = z.infer<typeof InjectedSpanKind>;
+
+/**
  * One span of non-human material removed from a user turn's payload: an agent-completion notice, a
- * `<system-reminder>`, an AGENTS.md dump. `kind` is deliberately a free string rather than an enum
- * — the vendors add injected forms faster than this schema ships, and a client that cannot name a
- * kind should still be able to say *how much* was injected instead of failing to parse the event.
+ * `<system-reminder>`, an AGENTS.md dump.
  */
 export const InjectedSpan = z.object({
-  kind: z.string().min(1),
+  kind: InjectedSpanKind,
   chars: z.number().int().nonnegative(),
 });
 export type InjectedSpan = z.infer<typeof InjectedSpan>;
@@ -448,6 +505,137 @@ export const PermissionWithdrawnData = z.object({
   reason: z.string(),
 });
 export type PermissionWithdrawnData = z.infer<typeof PermissionWithdrawnData>;
+
+/* ------------------------------------------------------------------ *
+ * The agent-activity vocabulary adopted from ACP v1
+ *
+ * Four payloads and four taxonomies, reimplemented from `schema/v1/schema.json` (blob
+ * `a01db81…`) rather than ported from the Apache-2.0 SDK — the schema is the normative
+ * artifact, and reimplementing avoids the notice/licence obligations §4 of the design sets
+ * out for a port.
+ *
+ * **These shape the adapter boundary; `@cadre/protocol` stays authoritative on the wire**
+ * (D6). Nothing here replaces identity, leases, presence, share roles or fan-out, and none
+ * of those has an ACP equivalent. What the alignment buys is that the agent-activity subset
+ * — the part an external ACP peer could ever consume — projects onto v1 `SessionUpdate`
+ * without a translation table full of judgement calls. The projection itself, with its
+ * closed domain and loss rules, is `crates/cadre-protocol/src/acp.rs`.
+ *
+ * Every taxonomy is an {@link openEnum}: ACP marks `ToolKind` and `ToolCallStatus` fields
+ * `x-deserialize-default-on-error`, i.e. tolerance is the protocol's own policy, and a
+ * closed decode here would refuse a value the source protocol expects peers to survive.
+ * ------------------------------------------------------------------ */
+
+/**
+ * What a tool call *is*, for choosing an icon and a progress treatment. ACP v1 `ToolKind`,
+ * whose own description calls it a hint — so a renderer must not branch on it for anything
+ * load-bearing, and `other` is the schema's stated default.
+ */
+export const ToolKind = openEnum([
+  "read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other",
+]);
+export type ToolKind = z.infer<typeof ToolKind>;
+
+/**
+ * Where a tool call is in its lifecycle. ACP v1 `ToolCallStatus`.
+ *
+ * `pending` covers both "input is still streaming" and "waiting for approval", which is ACP's
+ * conflation and is kept rather than fixed: CADRE tells those apart by whether a
+ * `permission_request` is outstanding, and inventing a fifth value here would put a
+ * CADRE-only member into a taxonomy whose whole purpose is to be the shared one.
+ */
+export const ToolCallStatus = openEnum(["pending", "in_progress", "completed", "failed"]);
+export type ToolCallStatus = z.infer<typeof ToolCallStatus>;
+
+/** How far along one plan entry is. ACP v1 `PlanEntryStatus`. */
+export const PlanEntryStatus = openEnum(["pending", "in_progress", "completed"]);
+export type PlanEntryStatus = z.infer<typeof PlanEntryStatus>;
+
+/** How important one plan entry is. ACP v1 `PlanEntryPriority`. */
+export const PlanEntryPriority = openEnum(["high", "medium", "low"]);
+export type PlanEntryPriority = z.infer<typeof PlanEntryPriority>;
+
+/** One task in the agent's plan. ACP v1 `PlanEntry`; all three fields are required there too. */
+export const PlanEntry = z.object({
+  /** Human-readable description of what this task aims to accomplish. */
+  content: z.string(),
+  priority: PlanEntryPriority,
+  status: PlanEntryStatus,
+});
+export type PlanEntry = z.infer<typeof PlanEntry>;
+
+/**
+ * The `data` of a `plan` event — the agent's whole execution plan.
+ *
+ * **Complete every time.** ACP requires an agent to send every entry with its current status
+ * and a client to replace what it held, and CADRE keeps that rule: an empty `entries` means
+ * *the plan is now empty*, not *nothing changed*.
+ */
+export const PlanData = z.object({
+  entries: z.array(PlanEntry),
+});
+export type PlanData = z.infer<typeof PlanData>;
+
+/**
+ * The `data` of an `agent_thought_chunk` event — a piece of the model's own reasoning.
+ *
+ * Text only. ACP's chunk carries a full `ContentBlock` (text, image, audio, embedded
+ * resource), and narrowing to text is a deliberate loss recorded in the projection's loss
+ * rules: no vendor CADRE drives emits non-text reasoning, and modelling four content shapes
+ * to represent one would be schema nobody produces.
+ */
+export const AgentThoughtChunkData = z.object({
+  text: z.string(),
+});
+export type AgentThoughtChunkData = z.infer<typeof AgentThoughtChunkData>;
+
+/** Cumulative session cost. ACP v1 `Cost`; `currency` is an ISO 4217 code. */
+export const UsageCost = z.object({
+  amount: z.number(),
+  currency: z.string().min(1),
+});
+export type UsageCost = z.infer<typeof UsageCost>;
+
+/**
+ * The `data` of a `usage_update` event — context window occupancy, and cost when known.
+ *
+ * As poor as ACP v1's, on purpose (see {@link EventKind}): `used`/`size` and an optional
+ * cost, with **no input/output/cache-token breakdown**. A vendor that reports more should put
+ * it where a richer consumer can find it rather than widening this shape, because widening it
+ * is what makes the projection lossy.
+ */
+export const UsageUpdateData = z.object({
+  /** Tokens currently in context. */
+  used: z.number().int().nonnegative(),
+  /** Total context window size in tokens. */
+  size: z.number().int().nonnegative(),
+  cost: UsageCost.optional(),
+});
+export type UsageUpdateData = z.infer<typeof UsageUpdateData>;
+
+/**
+ * The ACP-aligned subset of a `tool_call` event's payload.
+ *
+ * **A description of `event.data`, not a narrowing of it.** `SessionEvent.event.data` stays
+ * `z.unknown()` (adapters normalise vendor payloads through it), so this schema types the
+ * fields every adapter agrees on plus the two taxonomies adopted here. The vendor's own
+ * `input` and `output` deliberately do not appear: they are arbitrary JSON including explicit
+ * `null`, and a schema that claimed to describe them would be describing nothing.
+ *
+ * `name` is CADRE's and has no ACP counterpart — ACP has only `title`, a human-readable
+ * sentence. Keeping both is what lets the projection fill `title` without inventing prose:
+ * `title` when the adapter set one, else `name`.
+ */
+export const ToolCallData = z.object({
+  toolCallId: z.string().min(1),
+  /** The vendor's tool name, verbatim — `"Bash"`, `"Read"`, `"shell"`. */
+  name: z.string().min(1),
+  /** Human-readable description of what the tool is doing. ACP `ToolCall.title`. */
+  title: z.string().optional(),
+  kind: ToolKind.optional(),
+  status: ToolCallStatus.optional(),
+});
+export type ToolCallData = z.infer<typeof ToolCallData>;
 
 export const Presence = z.object({
   type: z.literal("presence"),

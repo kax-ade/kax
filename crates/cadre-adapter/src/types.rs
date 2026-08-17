@@ -280,6 +280,64 @@ pub trait AgentSession: Send + Sync + std::fmt::Debug {
         by: Option<&ApprovalDecider>,
     ) -> Result<(), AdapterError>;
 
+    /// Is this session able to honour `capability`? See [`crate::contract`] for the split this
+    /// belongs to.
+    ///
+    /// **A default method on this trait rather than a blanket impl of a separate extension
+    /// trait, and the difference is not stylistic.** A blanket
+    /// `impl<T: AgentSession> AgentOperations for T` would occupy the impl for *every* session,
+    /// and Rust's coherence rules would then forbid an individual adapter from writing its own
+    /// — so the one thing this method exists to make possible, an ACP adapter answering
+    /// `SessionScopedApprovals` per request, would have been impossible by construction. (Found
+    /// by an independent review of the first version, which had exactly that shape.)
+    ///
+    /// The default answers per session, from the capabilities the trait already exposes.
+    fn supports(&self, capability: crate::contract::SessionCapability<'_>) -> bool {
+        match capability {
+            // The `request_id` is deliberately unused *here*: a per-request answer needs the
+            // pending-request state a driver keeps, which is why this is overridable.
+            crate::contract::SessionCapability::SessionScopedApprovals { .. } => {
+                self.session_scoped_approvals()
+            }
+            // Presence *is* the advertisement (see this module's header), so this reads the
+            // channel rather than a boolean that could disagree with the running process.
+            crate::contract::SessionCapability::Terminal => self.pty().is_some(),
+        }
+    }
+
+    /// Perform an [`crate::contract::AgentOperation`], refusing first if the session cannot
+    /// honour it.
+    ///
+    /// **Not the only route to these verbs, and it does not try to be.** The five methods above
+    /// stay public and the daemon calls them directly, gating `scope: session` one round trip
+    /// earlier (`crates/cadre-daemon/src/ops.rs`) so a client learns of a refusal without
+    /// waiting for the agent. What this adds is a single place where an operation can be held,
+    /// logged and refused as *data* — which is what a driver that receives operations over a
+    /// connection, rather than as five separate calls, needs to build on.
+    async fn apply(
+        &self,
+        operation: crate::contract::AgentOperation<'_>,
+    ) -> Result<(), AdapterError> {
+        let spec = operation.spec();
+        if let Some(capability) = spec.capability {
+            if !self.supports(capability) {
+                return Err(crate::contract::unsupported(spec.name, capability));
+            }
+        }
+        match operation {
+            crate::contract::AgentOperation::Send { text } => self.send(text).await,
+            crate::contract::AgentOperation::RespondPermission {
+                request_id,
+                allow,
+                scope,
+                by,
+            } => self.respond_permission(request_id, allow, scope, by).await,
+            crate::contract::AgentOperation::Interrupt => self.interrupt().await,
+            crate::contract::AgentOperation::SetModel { model } => self.set_model(model).await,
+            crate::contract::AgentOperation::Stop => self.stop().await,
+        }
+    }
+
     /// End the session.
     async fn stop(&self) -> Result<(), AdapterError>;
 

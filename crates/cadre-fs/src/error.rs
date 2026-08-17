@@ -75,7 +75,7 @@ pub fn fs_denial(reason: FsDenialReason, path: Option<&str>, code: &str) -> FsEr
     FsError {
         code: code.to_string(),
         message: reason.message().to_string(),
-        denied: Some(reason.as_str().to_string()),
+        denied: Some(reason.as_str().to_owned().into()),
         path: path.map(str::to_string),
         errno: None,
         syscall: None,
@@ -214,7 +214,7 @@ mod tests {
         // absent". `EACCES` plus a `denied` reason is what makes that true.
         let e = denial(FsDenialReason::OutsideRoots, "/x");
         assert_eq!(e.code, "EACCES");
-        assert_eq!(e.denied.as_deref(), Some("outside-roots"));
+        assert_eq!(e.denied.as_ref().map(cadre_protocol::generated::FsDenialReason::as_str), Some("outside-roots"));
         assert_ne!(e.code, "ENOENT");
     }
 
