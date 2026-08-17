@@ -536,6 +536,23 @@ export const DaemonBindingInfo = z.object({
 });
 export type DaemonBindingInfoMsg = z.infer<typeof DaemonBindingInfo>;
 
+/**
+ * {@link DaemonInfoResult.nodeVersion} for a daemon that spawns no Node.
+ *
+ * A sentinel rather than an absent field: `nodeVersion` has been **required** since protocol
+ * 0.1.0, so omitting it would make a new daemon's `daemon.info.result` fail
+ * {@link DaemonEvent}'s decode on any client built before this change — and that message is the
+ * one a client most needs when the two halves are mismatched. Readers hide the segment instead;
+ * an older reader shows `node none`, which is legible rather than broken.
+ *
+ * Readers should match it as a **prefix**: `cadred` answered `none (rust cadred <version>)` before
+ * this became a sentinel, and a client adopts whatever daemon is already running. No Node version
+ * begins with `none`, so nothing real is suppressed.
+ *
+ * Mirrored by `DAEMON_NODE_VERSION_NONE` in `crates/cadre-protocol/src/lib.rs`.
+ */
+export const DAEMON_NODE_VERSION_NONE = "none";
+
 export const DaemonInfoResult = z.object({
   type: z.literal("daemon.info.result"),
   pid: z.number().int().nonnegative(),
@@ -549,8 +566,20 @@ export const DaemonInfoResult = z.object({
    * the OS has since recycled, so the crash-recovery rule has a tie-breaker (§7.6).
    */
   nonce: z.string().min(1),
+  /** The **running daemon's** own version — what a client renders as `cadred <version>`. */
   cadreVersion: z.string().min(1),
   protocolVersion: z.string().min(1),
+  /**
+   * The Node interpreter this daemon spawns **Node-based adapters** with, or
+   * {@link DAEMON_NODE_VERSION_NONE} when it spawns none. Never the daemon's own runtime:
+   * `cadreVersion` is that, and a daemon that answers this with anything about itself is lying
+   * about a field a reader prints as `node …`.
+   *
+   * `cadred` is a static Rust binary that launches the `claude` and `codex` executables directly,
+   * so it resolves no interpreter and sends the sentinel. It used to send
+   * `"none (rust cadred 0.0.0)"` — its own version, in the Node field — which is what made the
+   * desktop app read `node none (rust cadred 0.0.0)`.
+   */
   nodeVersion: z.string().min(1),
   /** Gates exactly one thing: whether a client offers Stop. Otherwise display copy (§7.5). */
   /**
