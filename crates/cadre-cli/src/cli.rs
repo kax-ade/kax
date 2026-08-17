@@ -112,6 +112,8 @@ pub enum Command {
     Invite(InviteArgs),
     /// List the workspaces you belong to, or create one.
     Workspaces(WorkspacesArgs),
+    /// List this machine's relay bindings.
+    Bindings,
 }
 
 /// `cadre login <relay-url> [--name <display-name>]`, and its `--key` form.
@@ -403,7 +405,12 @@ impl Command {
             | Self::Login(_)
             | Self::Pair(_)
             | Self::Invite(_)
-            | Self::Workspaces(_) => None,
+            | Self::Workspaces(_)
+            // Reads `~/.cadre/bindings/` and nothing else. Grouped with the relay verbs rather than
+            // the daemon ones because it takes no `--state-dir`: `CADRE_CONFIG_DIR` is the only way
+            // to point it elsewhere, which is what `login` — the thing that writes what this reads —
+            // already honours.
+            | Self::Bindings => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
@@ -455,6 +462,7 @@ pub async fn run(command: Command) -> u8 {
         Command::Pair(_) => crate::verbs::login_verb::run_pair(),
         Command::Invite(args) => crate::verbs::enroll_verb::run_invite(&args).await,
         Command::Workspaces(args) => crate::verbs::enroll_verb::run_workspaces(&args).await,
+        Command::Bindings => crate::verbs::enroll_verb::run_bindings(),
     }
 }
 
@@ -646,6 +654,23 @@ fn pretty<T: serde::Serialize>(value: &T) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// The verb is wired into clap at all. Every other assertion about `cadre bindings` is on its
+    /// formatter, which would keep passing with the subcommand deleted — and a subcommand that does
+    /// not parse is exactly the failure this whole change is fixing. (Raised by an independent
+    /// review.)
+    #[test]
+    fn bindings_parses_as_its_own_verb_and_takes_no_arguments() {
+        let Command::Bindings = Cli::try_parse_from(["cadre", "bindings"]).expect("parses").command
+        else {
+            panic!("`cadre bindings` must parse as Command::Bindings");
+        };
+        assert!(
+            Cli::try_parse_from(["cadre", "bindings", "extra"]).is_err(),
+            "it takes no positional argument"
+        );
+    }
+
     use super::*;
     use clap::CommandFactory as _;
 

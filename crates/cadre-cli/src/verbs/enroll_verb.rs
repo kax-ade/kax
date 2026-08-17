@@ -456,8 +456,137 @@ async fn run_parsed(parsed: &EnrollmentCommand) -> u8 {
     }
 }
 
+/// `cadre bindings` — every relay this machine is enrolled with.
+///
+/// Restores a command that `docs/install.md` has been telling people to run since before the Rust
+/// port, in a walkthrough whose other steps are verified against a live relay: step 6b prints its
+/// expected output and then says "a `bindings` line naming your relay means the daemon is dialling
+/// out to it". Until now it answered `error: unrecognized subcommand 'bindings'`, which is where the
+/// setup path visibly broke. `README.md`'s command table promised it too.
+///
+/// The line is `cli.ts`'s, field for field and two spaces between:
+/// `${bindingId}  ${relayUrl}  ${workspaceId}  ${machineId}`. Note the order — the workspace before
+/// the machine — because it is the order the doc's example was written from, and the daemon's own
+/// `bindings` status line spells the pair the other way round (`machineId@relayUrl`). Neither is
+/// wrong; they are different lines, and this one is the one a reader is comparing against.
+///
+/// **The keys are not printed**, which is the one thing this must never do: a binding file carries
+/// `secretKey`, and §7.3's rule for `daemon.info` — ids and URLs only — is the same rule here.
+///
+/// With no bindings, **stdout stays empty** as the TypeScript's did, and the sentence a human wants
+/// goes to stderr. A first draft put it on stdout, which was the wrong trade twice over: it broke the
+/// one-line-per-binding shape that a script carried over from the TypeScript CLI parses, and it
+/// asserted "(none)" on the very channel that had just failed to enumerate anything — including when
+/// `read_bindings` skipped files it could not parse, where "none exist" is false. stderr is where a
+/// diagnostic belongs, and it answers "did the enrolment take?" without claiming to be data.
+/// (Raised by an independent review.)
+///
+/// The legacy case needs nothing here: `read_bindings` already prints its own line for a
+/// `relay.json` with no `bindings/` directory, naming the directory and saying to re-run
+/// `cadre login`. Adding a second sentence about it would be this verb guessing at a state the layer
+/// below it has already described.
+pub fn run_bindings() -> u8 {
+    let config_dir = cadred::paths::default_config_dir();
+    let bindings = cadred::paths::read_bindings(&config_dir);
+    if bindings.is_empty() {
+        eprintln!(
+            "no relay bindings in {} — enrol this machine with `cadre login <relay-url> --key \
+             <auth-key>`",
+            config_dir.display()
+        );
+        return 0;
+    }
+    for line in binding_lines(&bindings) {
+        println!("{line}");
+    }
+    0
+}
+
+/// The lines [`run_bindings`] prints, separated from the reading so the format can be asserted
+/// without a home directory: `default_config_dir` resolves `CADRE_CONFIG_DIR`, and a test that set
+/// it would be racing every other test in the binary for one process-wide variable.
+fn binding_lines(bindings: &[cadred::paths::Binding]) -> Vec<String> {
+    bindings
+        .iter()
+        .map(|binding| {
+            format!(
+                "{}  {}  {}  {}",
+                binding.binding_id, binding.relay_url, binding.workspace_id, binding.machine_id
+            )
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
+
+    fn binding(id: &str, relay: &str, workspace: &str, machine: &str) -> cadred::paths::Binding {
+        cadred::paths::Binding {
+            binding_id: id.to_string(),
+            relay_url: relay.to_string(),
+            machine_id: machine.to_string(),
+            public_key: "pk".to_string(),
+            secret_key: "sk-must-never-be-printed".to_string(),
+            workspace_id: workspace.to_string(),
+            account_id: String::new(),
+        }
+    }
+
+    /// The field order is `docs/install.md`'s, which is what a reader compares their own output
+    /// against: binding, relay, **workspace, machine** — the workspace before the machine, unlike the
+    /// daemon's `machineId@relayUrl` status line. Two spaces, as `cli.ts` printed it.
+    #[test]
+    fn a_binding_prints_its_id_relay_workspace_and_machine_in_that_order() {
+        let lines = binding_lines(&[binding(
+            "7d5c485b3b89",
+            "http://10.121.15.110:8799",
+            "cmsxn5v050005gd2nwjj0gxts",
+            "cmsxn6jue0007o41aetza1vay",
+        )]);
+
+        let expected = [
+            "7d5c485b3b89",
+            "http://10.121.15.110:8799",
+            "cmsxn5v050005gd2nwjj0gxts",
+            "cmsxn6jue0007o41aetza1vay",
+        ]
+        .join("  ");
+        assert_eq!(lines, vec![expected]);
+    }
+
+    /// **The secret key must never reach stdout.** A binding file carries one, and §7.3's rule for
+    /// `daemon.info` — ids and URLs only — is the same rule for a command a user pastes into a chat
+    /// window when asking for help.
+    #[test]
+    fn the_secret_key_is_never_printed() {
+        let lines = binding_lines(&[binding("b", "http://relay.test", "w", "m")]);
+        assert!(
+            !lines.iter().any(|line| line.contains("sk-must-never-be-printed")),
+            "{lines:?}"
+        );
+        assert!(!lines.iter().any(|line| line.contains("pk")), "nor the public key: {lines:?}");
+    }
+
+    /// **Nothing on stdout for no bindings**, as `cli.ts` had it. The sentence a human wants is on
+    /// stderr instead — see [`run_bindings`] — so a script that parses every stdout line as a binding
+    /// still sees exactly none. (Raised by an independent review.)
+    #[test]
+    fn no_bindings_puts_nothing_on_stdout() {
+        assert_eq!(binding_lines(&[]), Vec::<String>::new());
+    }
+
+    /// Every binding, not just the first: a machine may be enrolled with several relays, which is the
+    /// whole reason `bindings/` is a directory rather than one `relay.json`.
+    #[test]
+    fn every_binding_gets_a_line() {
+        let lines = binding_lines(&[
+            binding("b1", "http://one.test", "w1", "m1"),
+            binding("b2", "http://two.test", "w2", "m2"),
+        ]);
+        assert_eq!(lines.len(), 2);
+        assert!(lines[0].contains("one.test") && lines[1].contains("two.test"), "{lines:?}");
+    }
+
     use super::*;
     use async_trait::async_trait;
     use cadre_archive::{HttpRequest, HttpResponse, HttpTransport};
