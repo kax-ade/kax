@@ -201,8 +201,9 @@ impl crate::types::PtyChannel for FakePtyChannel {
         })
     }
 
-    fn write(&self, data: &[u8]) {
+    fn write(&self, data: &[u8]) -> bool {
         self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(data);
+        true
     }
 
     fn resize(&self, cols: u16, rows: u16) -> bool {

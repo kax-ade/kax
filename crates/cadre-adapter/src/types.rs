@@ -171,7 +171,27 @@ pub trait PtyChannel: Send + Sync + std::fmt::Debug {
     /// Subscribe to terminal output. Dropping the [`Subscription`] unsubscribes.
     fn on_data(&self, listener: DataListener) -> Subscription;
     /// Keystrokes for the terminal. Raw bytes: a client may send a partial UTF-8 sequence.
-    fn write(&self, data: &[u8]);
+    ///
+    /// **`false` means these bytes were not all delivered, and issue #187 is why it is not `()`.** A
+    /// write to a PTY master fails — `EIO` once the slave is closed, and every later write fails the
+    /// same way — so "the write failed" is a *latching* condition, not a hiccup: it holds for the
+    /// rest of the session's life while nothing else in the daemon changes. With no return value the
+    /// only caller that has somewhere to put the answer ([`AgentSession::send`]) could not see it, so
+    /// a `session.input` that was never typed was reported to the person who typed it as delivered.
+    /// The `Ok(())`/`Err` split that fix added stops one step short of the write itself unless this
+    /// says so.
+    ///
+    /// **It is emphatically not "nothing arrived".** A byte stream has no transaction: a write can
+    /// accept a prefix and then fail, so a caller must treat `false` as *this write is not confirmed*
+    /// and must not tell anybody the terminal is unchanged. Retrying is therefore not free — it can
+    /// duplicate the prefix that did land — which is why the one caller that reports this
+    /// ([`AgentSession::send`]) reports it to a human and retries nothing itself. (Raised by an
+    /// independent review.)
+    ///
+    /// Not `#[must_use]`: a terminal view's keystrokes travel `pty.input`, which is fire-and-forget
+    /// by design and has no reply to carry an answer, so requiring one there would spread `let _ =`
+    /// rather than remove one.
+    fn write(&self, data: &[u8]) -> bool;
 
     /// Stop reading the PTY master, so the child blocks on its next write.
     ///
