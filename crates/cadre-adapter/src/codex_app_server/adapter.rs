@@ -512,7 +512,7 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     let mut child = command.spawn().map_err(|err| {
         // A spawn failure is reported asynchronously in Node, long after resolution returned; here
         // it is synchronous, so the prepared diagnosis is raised at the one place that has it.
-        AdapterError::Unavailable(codex_spawn_error(&err, &resolved))
+        AdapterError::Unavailable(codex_spawn_error(&err, &resolved, &opts.cwd))
     })?;
 
     let stdin = child.stdin.take().ok_or_else(|| {
@@ -527,7 +527,38 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
 }
 
 /// A child-process failure turned into something the operator can act on.
-fn codex_spawn_error(error: &std::io::Error, resolved: &CodexAppServerCommand) -> String {
+fn codex_spawn_error(
+    error: &std::io::Error,
+    resolved: &CodexAppServerCommand,
+    cwd: &str,
+) -> String {
+    // **Asked before the lookup failure**, because a working directory that does not exist produces
+    // `NotFound` on POSIX — the same kind a missing executable does — and would otherwise be answered
+    // with the prepared "install Codex" diagnosis for a Codex that is installed. `Command::spawn`
+    // attributes a directory it could not enter to the program; only a `stat` can tell the two apart,
+    // and this path has already failed so it can afford one.
+    //
+    // A `--machine` spawn names a directory on the *far* machine, so this is what a client on one
+    // host sees after naming a path shaped for another — and "Check the installation" sent them to
+    // the wrong place entirely.
+    // `metadata`, not `is_dir`: the latter answers `false` for a cwd that is a *file* and for a
+    // `stat` it could not perform at all, so it would report "does not exist" about a path that is
+    // there. Only the two cases this can establish are claimed; anything else falls through to the
+    // diagnoses below, which is where it was before. (Raised by an independent review.)
+    if !cwd.is_empty() {
+        let problem = match std::fs::metadata(cwd) {
+            Ok(found) if found.is_dir() => None,
+            Ok(_) => Some("is not a directory"),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some("does not exist"),
+            Err(_) => None,
+        };
+        if let Some(problem) = problem {
+            return format!(
+                "Could not start the Codex CLI: the working directory {cwd} {problem} on this \
+                 machine."
+            );
+        }
+    }
     if let Some(prepared) = &resolved.lookup_failure {
         if error.kind() == std::io::ErrorKind::NotFound
             || error.kind() == std::io::ErrorKind::InvalidInput
@@ -1069,5 +1100,68 @@ mod tests {
         let (transport, session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
         session.stop().await.unwrap();
         assert!(transport.was_closed());
+    }
+
+    /// A working directory that does not exist must not be answered with "Check the installation",
+    /// nor with the prepared "install Codex" diagnosis. Both send the reader to the wrong place, and
+    /// the prepared one is the likelier of the two to fire: a missing cwd raises `NotFound` on POSIX,
+    /// which is the same error kind a missing executable raises.
+    #[test]
+    fn a_missing_working_directory_is_named_rather_than_the_installation() {
+        let resolved = CodexAppServerCommand {
+            command: "/usr/bin/codex".to_owned(),
+            lookup_failure: Some("Codex CLI was not found on PATH.".to_owned()),
+            path_dirs: Vec::new(),
+        };
+        let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+
+        let missing = std::env::temp_dir().join("cadre-no-such-directory-9f3a").join("nested");
+        assert!(!missing.exists(), "fixture must not exist: {}", missing.display());
+        let missing = missing.to_string_lossy().into_owned();
+
+        let message = codex_spawn_error(&error, &resolved, &missing);
+
+        assert!(message.contains(&missing), "the directory must be named: {message}");
+        assert!(message.contains("does not exist"), "{message}");
+        assert!(
+            !message.contains("Check the installation") && !message.contains("was not found"),
+            "and the installation must not be blamed: {message}"
+        );
+    }
+
+    /// The control: with the directory present, a `NotFound` really is the executable, and the
+    /// prepared diagnosis is the right answer. Without this the check could fire unconditionally.
+    #[test]
+    fn a_present_working_directory_leaves_the_prepared_diagnosis_alone() {
+        let resolved = CodexAppServerCommand {
+            command: "/usr/bin/codex".to_owned(),
+            lookup_failure: Some("Codex CLI was not found on PATH.".to_owned()),
+            path_dirs: Vec::new(),
+        };
+        let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let here = std::env::current_dir().expect("a cwd");
+
+        let message = codex_spawn_error(&error, &resolved, &here.to_string_lossy());
+
+        assert_eq!(message, "Codex CLI was not found on PATH.");
+    }
+
+    /// A cwd that *is* there but is a file is a different mistake, and "does not exist" would be a
+    /// second false sentence in place of the first. (Raised by an independent review.)
+    #[test]
+    fn a_working_directory_that_is_a_file_says_so_rather_than_claiming_it_is_absent() {
+        let resolved = CodexAppServerCommand {
+            command: "/usr/bin/codex".to_owned(),
+            lookup_failure: Some("Codex CLI was not found on PATH.".to_owned()),
+            path_dirs: Vec::new(),
+        };
+        let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+        // This source file, which is certainly a file and certainly not a directory.
+        let a_file = concat!(env!("CARGO_MANIFEST_DIR"), "/src/codex_app_server/adapter.rs");
+
+        let message = codex_spawn_error(&error, &resolved, a_file);
+
+        assert!(message.contains("is not a directory"), "{message}");
+        assert!(!message.contains("does not exist"), "{message}");
     }
 }
