@@ -36,7 +36,7 @@ use tokio::sync::Mutex;
 use super::executable::resolve_claude_executable;
 use super::normalize::normalize_sdk_message;
 use crate::availability::{AdapterAvailability, AvailabilityProbe};
-use crate::path_search::PathSearchDeps;
+use crate::path_search::{PathSearchDeps, SpawnVia};
 use crate::queue::{self, EventSink, Events};
 use crate::version::VersionProbe;
 use crate::types::{
@@ -44,15 +44,25 @@ use crate::types::{
     SpawnOptions,
 };
 
-/// The process-wide `claude` probe, shared by every adapter that spawns it.
+/// The process-wide `claude` probe for one **spawn method**.
 ///
-/// One probe per **executable**, not per adapter: availability is a property of the program, and
-/// the SDK adapter and the PTY adapter drive the same one. Sharing it is both the honest model and
-/// the cheap one — one `PATH` walk and one memo for a vendor however many adapters are registered.
+/// One probe per (executable, spawn method) rather than per executable: availability is a property
+/// of the program *and* of how the asking adapter would start it, and those two answers genuinely
+/// differ. On a Windows machine whose only Claude Code came from npm, `claude/sdk` is available and
+/// `claude/pty` is not — see [`SpawnVia`] for the measurement. Keying the memo on the spawn method
+/// is what stops one adapter's answer being reported for the other; within a method it is still one
+/// `PATH` walk and one memo however many adapters share it.
 #[must_use]
-pub fn claude_availability() -> &'static AvailabilityProbe {
-    static PROBE: std::sync::OnceLock<AvailabilityProbe> = std::sync::OnceLock::new();
-    PROBE.get_or_init(|| AvailabilityProbe::new(|| resolve_claude_executable(&PathSearchDeps::host())))
+pub fn claude_availability(via: SpawnVia) -> &'static AvailabilityProbe {
+    static STD_PROCESS: std::sync::OnceLock<AvailabilityProbe> = std::sync::OnceLock::new();
+    static PORTABLE_PTY: std::sync::OnceLock<AvailabilityProbe> = std::sync::OnceLock::new();
+    let cell = match via {
+        SpawnVia::StdProcess => &STD_PROCESS,
+        SpawnVia::PortablePty => &PORTABLE_PTY,
+    };
+    cell.get_or_init(|| {
+        AvailabilityProbe::new(move || resolve_claude_executable(&PathSearchDeps::host(), via))
+    })
 }
 
 #[derive(Debug, Default)]
@@ -117,7 +127,7 @@ impl AgentAdapter for ClaudeAdapter {
     }
 
     fn probe(&self) -> Option<AdapterAvailability> {
-        Some(claude_availability().check())
+        Some(claude_availability(SpawnVia::StdProcess).check())
     }
 
     async fn start(
@@ -130,7 +140,7 @@ impl AgentAdapter for ClaudeAdapter {
             Some(path) => path.to_string(),
             None => match &self.executable {
                 Some(path) => path.clone(),
-                None => resolve_claude_executable(&PathSearchDeps::host())
+                None => resolve_claude_executable(&PathSearchDeps::host(), SpawnVia::StdProcess)
                     .map_err(AdapterError::Unavailable)?,
             },
         };

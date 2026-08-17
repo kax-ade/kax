@@ -4,7 +4,8 @@ use std::collections::BTreeMap;
 
 use crate::availability::AvailabilityProbe;
 use crate::path_search::{
-    basename, dirname, resolve_vendor_command, PathSearchDeps, Platform, VendorCommand,
+    basename, dirname, resolve_vendor_command, PathSearchDeps, Platform, SpawnVia,
+    VendorCommand,
 };
 
 /// The override. Same variable the `codex-sdk` driver honoured, so an override set because `codex`
@@ -66,7 +67,10 @@ pub const CODEX: VendorCommand = VendorCommand {
 pub fn resolve_codex_app_server_command(
     deps: &PathSearchDeps,
 ) -> Result<CodexAppServerCommand, String> {
-    let resolved = resolve_vendor_command(CODEX, deps)?;
+    // `codex app-server` is driven over stdio, always: `spawn_app_server` builds a
+    // `tokio::process::Command`. The spawn method is a fact about this driver rather than a choice
+    // a caller makes, so it is named here and not in the signature.
+    let resolved = resolve_vendor_command(CODEX, deps, SpawnVia::StdProcess)?;
     let path_dirs = if resolved.lookup_failure.is_none() {
         sidecar_path_dirs(&resolved.command, deps)
     } else {
@@ -210,14 +214,16 @@ mod tests {
         assert!(resolved.lookup_failure.unwrap().contains("was not found on PATH"));
     }
 
+    /// Codex CLI is npm-distributed too (`npm i -g @openai/codex`), so on Windows the only `codex`
+    /// may be a `.cmd` shim. `codex app-server` is spawned through `tokio::process::Command`, which
+    /// runs one — so this resolves rather than preparing a diagnosis. See
+    /// [`crate::path_search::SpawnVia`] for the measurement that decides it.
     #[test]
-    fn a_shim_only_path_prepares_the_shim_wording_rather_than_not_found() {
+    fn an_npm_shim_resolves_because_the_app_server_is_a_stdio_spawn() {
         let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\codex.cmd"]);
         let resolved = resolve_codex_app_server_command(&deps).unwrap();
-        assert_eq!(resolved.command, "codex");
-        let reason = resolved.lookup_failure.unwrap();
-        assert!(reason.contains(r"C:\npm\codex.cmd"), "{reason}");
-        assert!(reason.contains(".cmd"), "{reason}");
+        assert_eq!(resolved.command, r"C:\npm\codex.cmd");
+        assert_eq!(resolved.lookup_failure, None);
     }
 
     #[test]

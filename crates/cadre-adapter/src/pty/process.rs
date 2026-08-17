@@ -84,6 +84,7 @@ use std::sync::{Arc, Condvar, Mutex};
 
 use portable_pty::{CommandBuilder, PtySize};
 
+use crate::path_search::{Platform, SpawnVia};
 use crate::types::{DataListener, PtyChannel, Subscription};
 
 /// One subscriber to the byte stream. Aliased because the type appears in three places and
@@ -273,14 +274,44 @@ impl PtyChannel for PtyProcess {
     }
 }
 
+/// The refusal a batch shim gets here, or `None` when `file` is fine to launch on `platform`.
+///
+/// # Why this is checked at the spawn and not only at the resolver
+///
+/// [`crate::path_search::SpawnVia`] already keeps a `.cmd` away from this function by refusing to
+/// resolve one for a `portable-pty` caller — but that is a value a call site passes, and a call
+/// site can pass the wrong one. The consequence of getting it wrong is not a failed spawn: it is
+/// `cmd.exe` executing part of an argument (CVE-2024-24576), because
+/// `portable_pty::CommandBuilder` quotes by the ordinary `argv` rules while Windows starts a
+/// `.bat`/`.cmd` by handing the whole command line to `cmd.exe`. A hazard whose failure mode is
+/// silent execution belongs at the layer that owns it, so this is the fence and the resolver is the
+/// good error message.
+///
+/// Takes `platform` rather than reading the host's, so both answers are assertable from either box
+/// — the same reason [`crate::path_search`] injects everything it reads.
+#[must_use]
+pub fn batch_shim_refusal(file: &str, platform: Platform) -> Option<String> {
+    SpawnVia::PortablePty.refuses_path(file, platform).then(|| {
+        format!(
+            "{file} is a batch shim, and a PTY spawn cannot start one safely: Windows runs a \
+             .cmd/.bat by handing the command line to cmd.exe, which re-parses the quoting \
+             (CVE-2024-24576). Resolve the executable it invokes instead."
+        )
+    })
+}
+
 /// Launch a program under a PTY.
 ///
 /// # Errors
 ///
-/// A PTY that could not be allocated, or a program that could not be started. Both must reach the
-/// caller before a session exists: [`crate::pty::ClaudePtyAdapter::start`] has an approval token
-/// live at this point and retires it on failure.
+/// A PTY that could not be allocated, a program that could not be started, or a
+/// [`batch_shim_refusal`]. All must reach the caller before a session exists:
+/// [`crate::pty::ClaudePtyAdapter::start`] has an approval token live at this point and retires it
+/// on failure.
 pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error> {
+    if let Some(refusal) = batch_shim_refusal(&options.file, Platform::host()) {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, refusal));
+    }
     let system = portable_pty::native_pty_system();
     let size = PtySize { rows: options.rows, cols: options.cols, pixel_width: 0, pixel_height: 0 };
     let pair = system
@@ -415,6 +446,32 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The fence, asserted for **both** platforms from whichever one is running the suite: a
+    /// `.cmd` handed to a PTY spawn on Windows is refused with the reason, and the same name on
+    /// POSIX is an ordinary program with no `cmd.exe` anywhere to re-parse it.
+    #[test]
+    fn a_batch_shim_is_refused_at_the_pty_spawn_on_windows_only() {
+        let refusal = batch_shim_refusal(r"C:\npm\gemini.cmd", Platform::Windows)
+            .expect("a Windows PTY spawn refuses a shim");
+        assert!(refusal.contains(r"C:\npm\gemini.cmd"), "{refusal}");
+        assert!(refusal.contains("cmd.exe"), "{refusal}");
+        assert!(refusal.contains("CVE-2024-24576"), "{refusal}");
+        assert_eq!(batch_shim_refusal(r"C:\p\claude.exe", Platform::Windows), None);
+        assert_eq!(batch_shim_refusal("/opt/agent/gemini.cmd", Platform::Posix), None);
+    }
+
+    /// …and the fence is wired into the spawn rather than only tested as a function. Windows-gated
+    /// deliberately: on POSIX there is nothing to refuse, which the test above already asserts.
+    #[cfg(windows)]
+    #[test]
+    fn spawn_pty_refuses_a_shim_before_it_reaches_portable_pty() {
+        let mut options = echo();
+        options.file = r"C:\npm\gemini.cmd".to_string();
+        let err = spawn_pty(&options).expect_err("the fence must fire");
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
+        assert!(err.to_string().contains("CVE-2024-24576"), "{err}");
+    }
 
     /// A program every platform has, that writes something and exits.
     fn echo() -> SpawnPtyOptions {
