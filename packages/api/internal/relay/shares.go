@@ -98,7 +98,8 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 			put(MachineShareInfo{
 				MachineID: machineID, UserID: member.UserID,
 				Role:        string(toDaemonShareRole(member.Role)),
-				PublicKey:   user.PublicKey,
+				PublicKey:   user.PublicKey(),
+				Devices:     user.Devices,
 				DisplayName: user.DisplayName,
 			})
 		}
@@ -122,7 +123,7 @@ func computeMachineShares(ctx context.Context, store Store, machineID string) ([
 		// grant. TypeScript passes `s.role` straight through for the same reason.
 		put(MachineShareInfo{
 			MachineID: machineID, UserID: share.UserID, Role: string(share.Role),
-			PublicKey: user.PublicKey, DisplayName: user.DisplayName,
+			PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
 		})
 	}
 	return shares, nil
@@ -142,7 +143,7 @@ func lookupShareUser(ctx context.Context, store Store, userID string) (User, boo
 	if err != nil {
 		return User{}, false, fmt.Errorf("relay: reading the identity behind a machine share: %w", err)
 	}
-	if user.PublicKey == "" {
+	if len(user.Devices) == 0 {
 		return User{}, false, nil
 	}
 	return user, true, nil

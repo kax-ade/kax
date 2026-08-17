@@ -45,14 +45,20 @@ type FixtureRegistryStore struct {
 // shareKey is `Share`'s primary key.
 type shareKey struct{ machineID, userID string }
 
-// keyGrantKey is `KeyGrant`'s primary key. `granteeDeviceId` is absent because this relay only ever
-// writes `”` for it; see PostgresRegistryStore.UpsertKeyGrant.
+// keyGrantKey is `KeyGrant`'s primary key, all six columns.
+//
+// `granteeDeviceID` used to be left out, on the grounds that the relay only ever wrote `""` for it.
+// It is in now for the same reason `keyID` is: a machine seals one grant per live device (issue
+// #180), and a fixture keyed on anything narrower would let the two collapse into one row here
+// while Postgres kept them apart -- so the conformance suite would pass a store bug that silently
+// drops one of a user's two signed-in machines.
 type keyGrantKey struct {
-	machineID     string
-	scope         string
-	sessionID     string
-	granteeUserID string
-	keyID         int
+	machineID       string
+	scope           string
+	sessionID       string
+	granteeUserID   string
+	granteeDeviceID string
+	keyID           int
 }
 
 func newFixtureRegistryStore(fixture Fixture) *FixtureRegistryStore {
@@ -230,7 +236,8 @@ func (s *FixtureRegistryStore) UpsertKeyGrant(_ context.Context, machineID strin
 	defer s.mu.Unlock()
 	s.grants[keyGrantKey{
 		machineID: grant.MachineID, scope: grant.Scope, sessionID: grant.Session(),
-		granteeUserID: grant.GranteeUserID, keyID: grant.Epoch(),
+		granteeUserID: grant.GranteeUserID, granteeDeviceID: grant.GranteeDeviceID,
+		keyID: grant.Epoch(),
 	}] = grant
 	return nil
 }
@@ -250,7 +257,20 @@ func (s *FixtureRegistryStore) listKeyGrants(machineID, granteeUserID string) []
 			grants = append(grants, grant)
 		}
 	}
-	sort.Slice(grants, func(i, j int) bool { return grants[i].Epoch() < grants[j].Epoch() })
+	// Epoch first, then device: the same total order PostgresArchiveStore.ListKeyGrants returns, so
+	// a fixture relay and a Postgres one serve `GET /machines/{id}/keys` in the same sequence.
+	sort.Slice(grants, func(i, j int) bool {
+		if grants[i].Epoch() != grants[j].Epoch() {
+			return grants[i].Epoch() < grants[j].Epoch()
+		}
+		if grants[i].GranteeDeviceID != grants[j].GranteeDeviceID {
+			return grants[i].GranteeDeviceID < grants[j].GranteeDeviceID
+		}
+		if grants[i].Scope != grants[j].Scope {
+			return grants[i].Scope < grants[j].Scope
+		}
+		return grants[i].Session() < grants[j].Session()
+	})
 	return grants
 }
 

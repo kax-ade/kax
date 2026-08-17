@@ -188,12 +188,18 @@ const (
 )
 
 // MachineShare is `MachineShareInfo`: what a daemon is told about who may talk to it.
+//
+// `Devices` is every live device the user holds and `PublicKey` is the oldest of them. Both are
+// set, from one read: a daemon that predates issue #180's fix reads only the scalar, and one that
+// has the fix seals a box per device. See relay.MachineShareInfo for why neither member is
+// redundant.
 type MachineShare struct {
-	MachineID   string `json:"machineId"`
-	UserID      string `json:"userId"`
-	Role        string `json:"role"`
-	PublicKey   string `json:"publicKey"`
-	DisplayName string `json:"displayName"`
+	MachineID   string          `json:"machineId"`
+	UserID      string          `json:"userId"`
+	Role        string          `json:"role"`
+	PublicKey   string          `json:"publicKey"`
+	Devices     []org.DeviceKey `json:"devices"`
+	DisplayName string          `json:"displayName"`
 }
 
 // registerOrg mounts the group.

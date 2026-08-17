@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"log/slog"
+	"reflect"
 	"sync/atomic"
 	"time"
 )
@@ -119,14 +120,38 @@ type OrgEvent struct {
 }
 
 // MachineShareInfo is the `share` frame's payload: what a daemon is told about who may talk to it,
-// at what role, and with which key.
+// at what role, and with which keys.
+//
+// # Two key members, and neither one is redundant
+//
+// `Devices` is every live device this user holds (issue #180: a human signed in on two machines has
+// two device keypairs, and a machine that seals to one of them is unreachable from the other).
+// `PublicKey` is the *oldest* of those, which is exactly what this member carried before -- kept
+// because `MachineShareInfo.publicKey` is `z.string().min(1)` in the shared schema and a daemon
+// that predates `devices` reads that member and nothing else. Dropping it would take the fleet from
+// "one device works" to "none do".
+//
+// So the rule for anything writing this struct is: set both, from the same read. A `publicKey` that
+// is not `Devices[0].PublicKey` is a daemon and its older self disagreeing about who they are
+// talking to.
 type MachineShareInfo struct {
-	MachineID   string `json:"machineId"`
-	UserID      string `json:"userId"`
-	Role        string `json:"role"`
-	PublicKey   string `json:"publicKey"`
-	DisplayName string `json:"displayName"`
+	MachineID   string      `json:"machineId"`
+	UserID      string      `json:"userId"`
+	Role        string      `json:"role"`
+	PublicKey   string      `json:"publicKey"`
+	Devices     []DeviceKey `json:"devices"`
+	DisplayName string      `json:"displayName"`
 }
+
+// sameShare reports whether two announcements say the same thing.
+//
+// This exists because MachineShareInfo stopped being comparable when `Devices` arrived, and the
+// share sweep's diff was `held == share`. The property that `==` gave -- *the whole value is
+// compared, so this cannot silently start ignoring a member somebody adds to the struct* -- is the
+// reason the sweep works at all, and reflect.DeepEqual is the one replacement that keeps it. A
+// hand-written field-by-field comparison is the version that quietly stops noticing a new member,
+// which is the failure the sweep exists to catch.
+func sameShare(a, b MachineShareInfo) bool { return reflect.DeepEqual(a, b) }
 
 // ShareRevoked is the retraction half.
 //

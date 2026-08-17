@@ -255,12 +255,19 @@ func (w *ShareWatcher) sweepMachine(ctx context.Context, machineID string) (gran
 	w.mu.Unlock()
 
 	for _, share := range shares {
-		// The whole value is compared, not the role: `publicKey` moves when somebody enrols a new
-		// device and `displayName` moves when they rename themselves, and a daemon holding the old
-		// key seals session material the grantee cannot open. MachineShareInfo is comparable, so
-		// this cannot silently start ignoring a member somebody adds to it.
+		// The whole value is compared, not the role: `displayName` moves when somebody renames
+		// themselves, and `devices` moves when they enrol or revoke one -- a daemon holding the old
+		// set seals session material a device the user is actually holding cannot open. See
+		// sameShare for why this is not `==` any more and why the replacement had to be a whole-value
+		// comparison rather than a field list.
+		//
+		// **This is also the re-seal path for a device enrolled after a grant was sealed.** Nothing
+		// emits an event when a `Device` row appears, so the newly enrolled device is dark until
+		// something re-announces the share -- and this loop is that something, within one tick,
+		// because the enlarged device set is a diff. (The owner's own new device is not covered:
+		// `GET /machines/{id}/owner` is a pull, so a daemon picks that up at its next reconnect.)
 		if seen {
-			if held, ok := previous[share.UserID]; ok && held == share {
+			if held, ok := previous[share.UserID]; ok && sameShare(held, share) {
 				continue
 			}
 		}

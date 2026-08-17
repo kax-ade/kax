@@ -177,6 +177,28 @@ are identical to the socket.io event of the same name:
 `fenced` and `revoked` are followed by a close. The relay writes the event before closing, so a
 client that reads until the close sees why.
 
+### 4.4 One human, many devices
+
+Every `cadre login` mints a fresh device keypair, so a person signed in on a laptop and a desktop
+holds two unrelated private keys. Three members carry that, and all three are **additive** — a
+client that ignores them behaves exactly as it did before:
+
+| where | member | meaning |
+|---|---|---|
+| `share` payload, `GET /machines/{id}/shares`, `GET /machines/{id}/owner` | `devices` | `[{deviceId, publicKey}]`, every **live** (unrevoked) device, oldest first |
+| the same payloads | `publicKey` | unchanged: the *oldest* live device's key, for a client that predates `devices` |
+| `uplink.key.grant` / `key.grant` | `granteeDeviceId` | which of the grantee's devices this box was sealed for; part of the grant's identity, so one box per device coexist. Absent means the pre-multi-device row |
+
+A machine that seals to `publicKey` alone reaches whichever machine its grantee signed in on first,
+and nothing else — issue #180. A machine that seals one box per entry in `devices`, stamping each
+with that entry's `deviceId`, reaches all of them. `GET /machines/{id}/keys` returns every grant for
+the calling **user**, across devices, because the relay cannot tell which device is asking; the
+caller finds the one its own private key opens.
+
+A device enrolled after a grant was sealed is picked up by the relay's share sweep within one tick
+(it diffs the whole share value, and the device set is part of it). A *machine owner's* new device
+is the exception: `GET /machines/{id}/owner` is a pull, so a daemon sees it at its next reconnect.
+
 ## 5. Acks
 
 socket.io's `room` request replies through an ack callback. Raw WebSocket has no callbacks, so the

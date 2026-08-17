@@ -3,6 +3,7 @@ package relay
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -187,20 +188,48 @@ func (s *PostgresStore) FindUserDisplayName(ctx context.Context, userID string) 
 	return displayName, nil
 }
 
-// directoryUserColumns joins a user to their first live device's public key.
+// directoryUserColumns joins a user to **every** live device they hold, oldest first.
 //
-// The `ORDER BY "createdAt" ASC LIMIT 1` over unrevoked devices is `toUser`'s Prisma `include`
-// (`store-prisma.ts:739`), and each clause of it is load-bearing: dropping `revokedAt IS NULL` hands
-// a daemon a retired credential, and dropping the ordering makes which key a grantee is boxed
-// against depend on the plan.
+// It was `ORDER BY "createdAt" ASC LIMIT 1` -- `toUser`'s Prisma `include` (`store-prisma.ts:739`),
+// the oldest live device and nothing else. Issue #180 is what the `LIMIT 1` cost: `cadre login`
+// mints a fresh device keypair per machine, so a user signed in twice had every grant sealed to
+// their first machine and the second could open none of them, silently. The clause that is *not*
+// dropped is `revokedAt IS NULL`: publishing a retired device's key hands a daemon a credential
+// that was deliberately taken away, and unlike the ordering that is a security property rather
+// than a determinism one.
 //
-// COALESCE to `”` rather than scanning a `sql.NullString`, because "no live device" and "a device
-// with an empty key" are the same state to every caller here -- both mean this person cannot be
-// encrypted for -- and one spelling of that is easier to keep right than two.
+// The ordering is `createdAt ASC, id ASC` rather than `createdAt ASC` alone. Two devices enrolled
+// in the same millisecond -- `timestamp(3)`, so that is a real collision, not a theoretical one --
+// would otherwise come back in whatever order the plan chose, and the share sweep diffs the whole
+// value: an unstable order would announce a change on every tick forever.
+//
+// Aggregated in SQL rather than read with a second query per user, because `ListUsersVisibleTo`'s
+// shape is a directory of everyone the caller shares a workspace with; a per-row round trip there
+// is an N+1 on the busiest read in the org plane.
+//
+// COALESCE to `[]` rather than scanning a NULL, because "no live device" and "a user with an empty
+// device set" are the same state to every caller here -- both mean this person cannot be encrypted
+// for -- and one spelling of that is easier to keep right than two.
 const directoryUserColumns = `u."id", u."displayName", COALESCE((
-	SELECT d."publicKey" FROM public."Device" d
-	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL
-	 ORDER BY d."createdAt" ASC LIMIT 1), '')`
+	SELECT json_agg(json_build_object('deviceId', d."id", 'publicKey', d."publicKey")
+	                ORDER BY d."createdAt" ASC, d."id" ASC)
+	  FROM public."Device" d
+	 WHERE d."userId" = u."id" AND d."revokedAt" IS NULL), '[]')`
+
+// scanDeviceKeys decodes what directoryUserColumns' third column carries.
+//
+// A decode failure is an error rather than an empty set, and that is the whole reason this is a
+// function. `[]` reads to every caller as "this person has no key", which is a *revocation*: the
+// share fan-out drops them and the sweep announces `share.revoked` to every daemon that knew them.
+// Turning malformed JSON into that would revoke a live user because a driver changed how it hands
+// back a `json` column.
+func scanDeviceKeys(raw []byte, userID string) ([]DeviceKey, error) {
+	var devices []DeviceKey
+	if err := json.Unmarshal(raw, &devices); err != nil {
+		return nil, fmt.Errorf("relay: reading the devices of user %q: %w", userID, err)
+	}
+	return devices, nil
+}
 
 // FindUser reads the directory row a derived share carries.
 //
@@ -225,15 +254,19 @@ const directoryUserColumns = `u."id", u."displayName", COALESCE((
 // worth paying an architectural cost to prevent.
 func (s *PostgresStore) FindUser(ctx context.Context, userID string) (User, error) {
 	var user User
+	var devices []byte
 	err := s.reader.queryRow(ctx,
 		`SELECT `+directoryUserColumns+` FROM public."User" u WHERE u."id" = $1`,
 		userID,
-	).Scan(&user.ID, &user.DisplayName, &user.PublicKey)
+	).Scan(&user.ID, &user.DisplayName, &devices)
 	if errors.Is(err, sql.ErrNoRows) {
 		return User{}, fmt.Errorf("%w: user %q", ErrNotFound, userID)
 	}
 	if err != nil {
 		return User{}, fmt.Errorf("relay: reading user %q: %w", userID, err)
+	}
+	if user.Devices, err = scanDeviceKeys(devices, userID); err != nil {
+		return User{}, err
 	}
 	return user, nil
 }

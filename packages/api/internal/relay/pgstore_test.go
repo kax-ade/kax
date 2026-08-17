@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"reflect"
 	"testing"
 	"time"
 
@@ -263,12 +264,14 @@ func execRelayFixture(t *testing.T, dsn, statement string, args ...any) {
 	}
 }
 
-// FindUser's join is the one a daemon's ability to encrypt depends on: the *first live* device.
+// FindUser's join is the one a daemon's ability to encrypt depends on: **every live** device.
 //
-// Both clauses are asserted, because each fails silently in its own way. Without `revokedAt IS NULL`
-// a daemon is handed a retired credential; without the ordering, which key a grantee is boxed
-// against depends on the plan.
-func TestTheDirectoryJoinTakesTheFirstLiveDeviceKey(t *testing.T) {
+// Three clauses are asserted, because each fails silently in its own way. Without
+// `revokedAt IS NULL` a daemon is handed a retired credential; without the ordering, which key
+// `publicKey` reports depends on the plan; and with the `LIMIT 1` this join used to carry, a user
+// signed in on two machines has every grant sealed to the first one and the second can open
+// nothing -- issue #180, whose whole symptom is silence.
+func TestTheDirectoryJoinTakesEveryLiveDeviceKey(t *testing.T) {
 	store, _, dsn, ctx := newTestPostgresStores(t, "directory_join")
 	dbtest.SeedUser(t, dsn, "u-many", "Many", "")
 	dbtest.SeedUser(t, dsn, "u-revoked", "Revoked", "")
@@ -276,33 +279,41 @@ func TestTheDirectoryJoinTakesTheFirstLiveDeviceKey(t *testing.T) {
 
 	dbtest.SeedDevice(t, dsn, "d-new", "u-many", "pk-new", "desktop", "new", false)
 	dbtest.SeedDevice(t, dsn, "d-old", "u-many", "pk-old", "desktop", "old", false)
+	dbtest.SeedDevice(t, dsn, "d-gone", "u-many", "pk-gone", "desktop", "gone", true)
 	execRelayFixture(t, dsn,
 		`UPDATE public."Device" SET "createdAt" = $2 WHERE "id" = $1`,
 		"d-old", time.Now().UTC().Add(-time.Hour))
 	dbtest.SeedDevice(t, dsn, "d-dead", "u-revoked", "pk-dead", "desktop", "dead", true)
 
-	oldest, err := store.FindUser(ctx, "u-many")
+	many, err := store.FindUser(ctx, "u-many")
 	if err != nil {
 		t.Fatalf("FindUser: %v", err)
 	}
-	if oldest.PublicKey != "pk-old" || oldest.DisplayName != "Many" {
-		t.Errorf("user = %+v, want the oldest live device's key", oldest)
+	if !reflect.DeepEqual(many.Devices, []DeviceKey{
+		{DeviceID: "d-old", PublicKey: "pk-old"},
+		{DeviceID: "d-new", PublicKey: "pk-new"},
+	}) {
+		t.Errorf("devices = %+v, want both live ones oldest first and not the revoked one",
+			many.Devices)
+	}
+	if many.PublicKey() != "pk-old" || many.DisplayName != "Many" {
+		t.Errorf("user = %+v, want the oldest live device's key", many)
 	}
 
 	revoked, err := store.FindUser(ctx, "u-revoked")
 	if err != nil {
 		t.Fatalf("FindUser: %v", err)
 	}
-	if revoked.PublicKey != "" {
-		t.Errorf("a revoked device's key was published: %q", revoked.PublicKey)
+	if len(revoked.Devices) != 0 {
+		t.Errorf("a revoked device was published: %+v", revoked.Devices)
 	}
 
 	none, err := store.FindUser(ctx, "u-none")
 	if err != nil {
 		t.Fatalf("FindUser: %v", err)
 	}
-	if none.PublicKey != "" {
-		t.Errorf("a user with no device reported key %q", none.PublicKey)
+	if len(none.Devices) != 0 || none.PublicKey() != "" {
+		t.Errorf("a user with no device reported %+v", none.Devices)
 	}
 
 	if _, err := store.FindUser(ctx, "u-nobody"); !errors.Is(err, ErrNotFound) {

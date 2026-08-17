@@ -432,11 +432,15 @@ func scanFence(machineID string, row *sql.Row) (MachineFence, error) {
 // and an upsert that dropped `keyId` from the target would leave exactly one grant per (scope,
 // session, grantee) and revoke the rest without a word.
 //
-// `granteeDeviceId` is written as `”` and never anything else, matching `store-prisma.ts`: the
-// column exists for a per-device grant nothing issues yet, and it is part of the key, so a value
-// invented here would put the row somewhere no reader looks. Same for an absent `sessionId` and an
-// absent `keyId`, which are `”` and `0` -- the column defaults, spelled by KeyGrant.Session and
-// KeyGrant.Epoch so the INSERT and the ON CONFLICT cannot disagree about them.
+// `granteeDeviceId` is the grant's own, and that is issue #180's storage half. It used to be
+// written as `”` and never anything else -- the column existed for a per-device grant nothing
+// issued -- which meant a machine sealing one box per live device wrote both onto the *same* row
+// and the second silently replaced the first. Now it is part of the identity it was always declared
+// to be part of, so one user's two signed-in machines hold two grants side by side. `""` remains a
+// legal value and is what every pre-existing row, and every daemon that predates the member,
+// occupies. Same for an absent `sessionId` and an absent `keyId`, which are `”` and `0` -- the
+// column defaults, spelled by KeyGrant.Session and KeyGrant.Epoch so the INSERT and the ON CONFLICT
+// cannot disagree about them.
 func (s *PostgresRegistryStore) UpsertKeyGrant(ctx context.Context, machineID string, grant KeyGrant) error {
 	// The containment, before the statement rather than inside it. A `WHERE` could not express it:
 	// there is no row to filter, only two ids to compare, and doing it here means a mismatch costs
@@ -449,13 +453,14 @@ func (s *PostgresRegistryStore) UpsertKeyGrant(ctx context.Context, machineID st
 		`INSERT INTO public."KeyGrant"
 		   ("machineId", "scope", "sessionId", "granteeUserId", "granteeDeviceId", "keyId",
 		    "boxedKey", "nonce", "senderPublicKey")
-		 VALUES ($1, $2, $3, $4, '', $5, $6, $7, $8)
+		 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 		 ON CONFLICT ("machineId", "scope", "sessionId", "granteeUserId", "granteeDeviceId", "keyId")
 		 DO UPDATE SET
 		   "boxedKey" = EXCLUDED."boxedKey",
 		   "nonce" = EXCLUDED."nonce",
 		   "senderPublicKey" = EXCLUDED."senderPublicKey"`,
-		grant.MachineID, grant.Scope, grant.Session(), grant.GranteeUserID, grant.Epoch(),
+		grant.MachineID, grant.Scope, grant.Session(), grant.GranteeUserID,
+		grant.GranteeDeviceID, grant.Epoch(),
 		grant.BoxedKey, grant.Nonce, grant.SenderPubKey,
 	)
 	if err != nil {

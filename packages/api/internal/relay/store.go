@@ -104,18 +104,52 @@ type WorkspaceMember struct {
 	Role   Role
 }
 
+// DeviceKey is one live device of a user: the id a grant for it is keyed by, and the public key a
+// daemon boxes a scope key against.
+//
+// Both halves travel, and the id is the load-bearing one. `KeyGrant`'s primary key includes
+// `granteeDeviceId`, so a machine sealing one grant per device needs a *distinct* id per grant or
+// the second write lands on the first one's row and silently replaces it -- which is the same
+// silence issue #180 describes, moved one layer down.
+type DeviceKey struct {
+	DeviceID  string `json:"deviceId"`
+	PublicKey string `json:"publicKey"`
+}
+
 // User is the directory row a share carries to a daemon.
 //
-// `PublicKey` is the user's **first live device's** key -- `devices where revokedAt is null, oldest
-// first, take 1`, which is `toUser` (`store-prisma.ts:739`) and org.DirectoryUser. It is the key a
-// daemon boxes a session key against, and it is empty for a user who has never enrolled a device.
+// # Every live device, not the first one
+//
+// `Devices` is `devices where revokedAt is null, oldest first` -- the *whole* set. It used to be
+// `take 1`, which is what `toUser` (`store-prisma.ts:739`) joined, and issue #180 is what that
+// costs: every `cadre login` mints a fresh device keypair, so a human signed in on a laptop and a
+// desktop had every grant sealed to whichever machine they signed into first, and the other one
+// held a private key that opened nothing. The set is empty for a user who has never enrolled a
+// device.
+//
 // Empty is not an error and is not substituted: computeMachineShares drops such a user, because
 // `MachineShareInfo.publicKey` is `z.string().min(1)` and a daemon told about somebody it cannot
 // encrypt for has been told nothing usable.
 type User struct {
 	ID          string
 	DisplayName string
-	PublicKey   string
+	// Devices is ordered oldest first, and the order is load-bearing twice: PublicKey reads
+	// element zero, and the share sweep diffs whole share values, so an unstable order would make
+	// every tick look like a change and re-announce the fleet.
+	Devices []DeviceKey
+}
+
+// PublicKey is the oldest live device's key, or `""` when there is none.
+//
+// A method rather than a field, so that adding the set could not leave a call site reading a stale
+// scalar: every existing reader had to be visited by the compiler. It is still what the wire's
+// `publicKey` carries, because a daemon that predates `devices` reads that member and nothing else
+// -- see MachineShareInfo.
+func (u User) PublicKey() string {
+	if len(u.Devices) == 0 {
+		return ""
+	}
+	return u.Devices[0].PublicKey
 }
 
 // Store is everything the room lattice reads. Read-only by construction: there is no method

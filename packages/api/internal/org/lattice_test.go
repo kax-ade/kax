@@ -3,6 +3,7 @@ package org
 import (
 	"context"
 	"errors"
+	"reflect"
 	"testing"
 
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/dbtest"
@@ -211,24 +212,35 @@ func TestListUsersVisibleToIsScopedToSharedWorkspaces(t *testing.T) {
 	}
 }
 
-// TestFindUserByIDCarriesTheFirstLiveDevicesKey is what the `share` fan-out needs.
+// TestFindUserByIDCarriesEveryLiveDevicesKey is what the `share` fan-out needs.
 //
-// `listUsers`/`findUserById` join the user's first live device, and the workspace-member routes skip
-// the fan-out entirely for a user with no `publicKey`. A port that reported an empty key for a user
-// who has one would silently stop telling daemons about them.
-func TestFindUserByIDCarriesTheFirstLiveDevicesKey(t *testing.T) {
+// `findUserById` joins the user's live devices, and the workspace-member routes skip the fan-out
+// entirely for a user with none. Three things fail here, each silently in its own way: reporting no
+// key for a user who has one stops telling daemons about them, reporting a revoked device's key
+// hands a daemon a retired credential, and reporting only the *first* live device is issue #180 --
+// a member signed in on two machines gets sealed to one of them.
+func TestFindUserByIDCarriesEveryLiveDevicesKey(t *testing.T) {
 	f := newFixture(t, "org_finduser")
 	latticeWorld(t, f)
 	dbtest.SeedDevice(t, f.dsn, "d_revoked", "u_admin", "pk-revoked", "cli", "old", true)
 	dbtest.SeedDevice(t, f.dsn, "d_live", "u_admin", "pk-live", "cli", "laptop", false)
+	dbtest.SeedDevice(t, f.dsn, "d_second", "u_admin", "pk-second", "cli", "desktop", false)
 
 	f.write(t, func(ctx context.Context, session *Session) error {
 		user, err := session.FindUserByID(ctx, "u_admin")
 		if err != nil {
 			return err
 		}
-		if user.PublicKey != "pk-live" {
-			t.Errorf("the user's public key is %q, want the live device's pk-live", user.PublicKey)
+		if !reflect.DeepEqual(user.Devices, []DeviceKey{
+			{DeviceID: "d_live", PublicKey: "pk-live"},
+			{DeviceID: "d_second", PublicKey: "pk-second"},
+		}) {
+			t.Errorf("the user's devices are %+v, want both live ones and not the revoked one",
+				user.Devices)
+		}
+		if user.PublicKey() != "pk-live" {
+			t.Errorf("the user's public key is %q, want the oldest live device's pk-live",
+				user.PublicKey())
 		}
 		if user.DisplayName != "u_admin" {
 			t.Errorf("the display name is %q, want u_admin", user.DisplayName)
@@ -237,8 +249,8 @@ func TestFindUserByIDCarriesTheFirstLiveDevicesKey(t *testing.T) {
 		if err != nil {
 			return err
 		}
-		if keyless.PublicKey != "" {
-			t.Errorf("a user with no device reported the key %q, want none", keyless.PublicKey)
+		if len(keyless.Devices) != 0 || keyless.PublicKey() != "" {
+			t.Errorf("a user with no device reported %+v, want none", keyless.Devices)
 		}
 		if _, err := session.FindUserByID(ctx, "nobody"); !errors.Is(err, ErrNotFound) {
 			t.Errorf("an unknown user returned %v, want ErrNotFound", err)

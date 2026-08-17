@@ -2,10 +2,12 @@ package orgsink
 
 import (
 	"context"
+	"reflect"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/org"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/relay"
 	"github.com/AlayaCapybara/gear-cadre/packages/api/internal/server"
 )
@@ -84,34 +86,41 @@ func TestTheThreeDecisionsCrossIntact(t *testing.T) {
 
 	sink.Org(ctx, server.OrgEvent{Change: "member.changed", WorkspaceID: "w1"}, []string{"u1", "u2"})
 	sink.Share(ctx, server.MachineShare{
-		MachineID: "m1", UserID: "u1", Role: "observer", PublicKey: "pk1", DisplayName: "One",
+		MachineID: "m1", UserID: "u1", Role: "observer", PublicKey: "pk1",
+		Devices: []org.DeviceKey{{DeviceID: "d1", PublicKey: "pk1"}, {DeviceID: "d2", PublicKey: "pk2"}},
+		DisplayName: "One",
 	})
 	sink.ShareRevoked(ctx, "m2", "u2")
 
 	published := waitFor(t, bus, 3)
 
-	org := published[0]
-	if org.Kind != relay.OrgKindOrg || org.Event == nil {
-		t.Fatalf("the first message is %+v, want an org event", org)
+	orgMsg := published[0]
+	if orgMsg.Kind != relay.OrgKindOrg || orgMsg.Event == nil {
+		t.Fatalf("the first message is %+v, want an org event", orgMsg)
 	}
 	// `type` is part of the payload the client parses, and the api's OrgEvent does not carry it --
 	// so the sink is what supplies it, and a client would silently reject the frame without it.
-	if org.Event.Type != "org" {
-		t.Errorf(`the org payload's type is %q, want "org"`, org.Event.Type)
+	if orgMsg.Event.Type != "org" {
+		t.Errorf(`the org payload's type is %q, want "org"`, orgMsg.Event.Type)
 	}
-	if org.Event.Change != "member.changed" || org.Event.WorkspaceID != "w1" {
-		t.Errorf("the org payload is %+v", org.Event)
+	if orgMsg.Event.Change != "member.changed" || orgMsg.Event.WorkspaceID != "w1" {
+		t.Errorf("the org payload is %+v", orgMsg.Event)
 	}
-	if len(org.UserIDs) != 2 || org.UserIDs[0] != "u1" || org.UserIDs[1] != "u2" {
-		t.Errorf("the audience is %v, want [u1 u2] -- who may learn this is itself a decision", org.UserIDs)
+	if len(orgMsg.UserIDs) != 2 || orgMsg.UserIDs[0] != "u1" || orgMsg.UserIDs[1] != "u2" {
+		t.Errorf("the audience is %v, want [u1 u2] -- who may learn this is itself a decision", orgMsg.UserIDs)
 	}
 
 	share := published[1]
 	if share.Kind != relay.OrgKindShare || share.Share == nil {
 		t.Fatalf("the second message is %+v, want a share", share)
 	}
-	if *share.Share != (relay.MachineShareInfo{
-		MachineID: "m1", UserID: "u1", Role: "observer", PublicKey: "pk1", DisplayName: "One",
+	// Every member, including the device set: a share that crossed with `devices` dropped would
+	// leave a daemon sealing to the grantee's oldest device only, which is issue #180 restored by
+	// the one hop that translates between the two packages' vocabularies.
+	if !reflect.DeepEqual(*share.Share, relay.MachineShareInfo{
+		MachineID: "m1", UserID: "u1", Role: "observer", PublicKey: "pk1",
+		Devices: []relay.DeviceKey{{DeviceID: "d1", PublicKey: "pk1"}, {DeviceID: "d2", PublicKey: "pk2"}},
+		DisplayName: "One",
 	}) {
 		t.Errorf("the share payload is %+v", share.Share)
 	}
