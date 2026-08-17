@@ -104,11 +104,21 @@ pub async fn run_spawn(args: &SpawnArgs) -> u8 {
     let client: Arc<dyn SessionTransport> = match args.machine.as_deref() {
         Some(machine_id) => {
             let config_dir = cadred::paths::default_config_dir();
-            let Some(user) = cadred::paths::read_user_config(&config_dir) else {
-                eprintln!("{NOT_LOGGED_IN}");
-                return 1;
+            // `None`, not `args.url`: `--url` is the *daemon* socket here, not a relay, so it
+            // must not be read as an account selector. A machine with several accounts therefore
+            // spawns as the active one.
+            let user = match cadred::paths::resolve_account(&config_dir, None) {
+                Ok(account) => account,
+                Err(cadred::paths::AccountRefusal::NotSignedIn) => {
+                    eprintln!("{NOT_LOGGED_IN}");
+                    return 1;
+                }
+                Err(refusal) => {
+                    eprintln!("{refusal}");
+                    return 1;
+                }
             };
-            // The relay recorded in `user.json`, never `--url`: `--url` is the *daemon* socket and
+            // The relay recorded on the account, never `--url`: `--url` is the *daemon* socket and
             // a `--machine` spawn does not dial one. `cli.ts:1319` reads `user.relayUrl` for the
             // same reason.
             RelayTransportClient::new(RelayTransportClientOptions {

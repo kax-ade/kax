@@ -51,9 +51,16 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
     };
 
     let config_dir = cadred::paths::default_config_dir();
-    let Some(user) = cadred::paths::read_user_config(&config_dir) else {
-        eprintln!("{NOT_LOGGED_IN}");
-        return 1;
+    let user = match cadred::paths::resolve_account(&config_dir, args.url.as_deref()) {
+        Ok(account) => account,
+        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
+            eprintln!("{NOT_LOGGED_IN}");
+            return 1;
+        }
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return 1;
+        }
     };
     let relay_url = args.url.clone().unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn cadre_archive::HttpTransport> =
