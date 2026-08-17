@@ -675,6 +675,45 @@ async fn an_observer_cannot_awaken_a_dead_conversation() {
     assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
 }
 
+/// **Issue #187.** An adapter that refuses to deliver a message says so to the person who typed it.
+///
+/// `session.input`'s last step was `let _ = agent.send(&text).await` -- the one `Result` on the
+/// whole path from a keystroke to the agent, thrown away. Every refusal an adapter can raise
+/// therefore ended the message in silence: the PTY adapter's own type-ahead cap documents itself
+/// as "refused loudly, which is the whole subject of the defect this split fixed", and the daemon
+/// unmade that. The session stays `running`, the agent process stays alive, history replay keeps
+/// working, a sibling session is unaffected, and the sender sees nothing at all -- which is
+/// exactly the shape issue #187 was reported in, and the reason it took four attaches over
+/// twenty-five minutes to conclude anything.
+///
+/// The `clientMsgId` echo is half the fix rather than a detail: without it the client is told
+/// something failed but not *which* message, so the draft it is holding cannot be handed back.
+#[tokio::test]
+async fn an_agent_that_refuses_a_message_does_not_swallow_it() {
+    let h = Harness::build(HarnessOptions {
+        send_error: Some("16 messages are already waiting to be typed into this terminal".into()),
+        ..HarnessOptions::default()
+    });
+    h.spawn(&quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+    let replies = Sink::new();
+    h.manager.handle(input("s-1", "hello"), &ctx("c-1", Some(("u-1", "Alice")), &replies)).await;
+
+    assert!(
+        replies.error_text().contains("already waiting to be typed"),
+        "the adapter's refusal must reach the sender: {}",
+        replies.error_text()
+    );
+    let answered: Vec<Option<String>> = replies
+        .session_events(EventKind::Error)
+        .into_iter()
+        .map(|event| event.request_id)
+        .collect();
+    assert!(
+        answered.contains(&Some("m-1".to_string())),
+        "the refusal must name the message it refused, or no draft can be handed back: {answered:?}"
+    );
+}
+
 /// An `occupied` conversation is unwritable, and the refusal names the process so a client can offer
 /// take-over rather than a shrug.
 #[tokio::test]

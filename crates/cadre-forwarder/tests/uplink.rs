@@ -1050,6 +1050,39 @@ async fn an_inbound_session_frame_without_a_session_id_is_reported() {
         .await;
 }
 
+/// A command from a sender this daemon refused at `client.hello` is **named**, and issue #187 is
+/// why.
+///
+/// The sixth drop on this path, and the only one that *latches*: `refused` is set by an
+/// incompatible hello and cleared by nothing but a compatible one, so every command that sender
+/// sends disappears for the life of the daemon -- across reconnects, across fresh attaches, with
+/// the session still reporting `running`. The mismatch event went out once, at hello, and #186
+/// left this return bare, so the log had nothing to say about the twenty-fifth dropped
+/// `session.input`.
+#[tokio::test]
+async fn a_command_from_a_refused_sender_is_reported() {
+    let h = harness("m-drop-refused", vec![summary("s-1")], |options| {
+        options.protocol_version = Some("0.1.0".to_owned());
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver(
+        &h,
+        "m-drop-refused",
+        &key,
+        serde_json::json!({"type":"client.hello","userId":"u-a","name":"A","protocolVersion":"0.2.0"}),
+        Some("u-a"),
+    );
+    deliver(&h, "m-drop-refused", &key, session_list(), Some("u-a"));
+
+    let line =
+        wait_for_log(&h, "the refused-sender drop", |line| line.contains("refused-sender")).await;
+    assert!(line.contains("u-a"), "the line must name the sender: {line}");
+    assert!(h.host.commands().is_empty(), "the command must still be refused");
+}
+
 /// A frame addressed to **another machine** is reported too.
 ///
 /// The one drop on this path that a first draft of the fix left silent, on the grounds that it

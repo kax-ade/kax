@@ -1736,6 +1736,19 @@ impl RelayForwarder {
         }
         if let Some(sender) = sender {
             if self.inner.refused.lock().expect("refused mutex poisoned").contains(sender) {
+                // **The sixth drop, and the one #186 did not reach.** It is the only one that
+                // *latches*: the mark is set by an incompatible `client.hello` and cleared by
+                // nothing but a compatible one, so a refused sender's every command disappears for
+                // as long as the process lives, across reconnects and re-attaches alike. The
+                // mismatch event went out once, at hello, to a client that may have been a
+                // different `cadre attach` half an hour ago -- which leaves a session that accepts
+                // nothing from one person and everything from another, with an empty log.
+                self.report_inbound_drop(
+                    frame,
+                    Some(sender),
+                    InboundDrop::RefusedSender,
+                    "this daemon refused that sender's `client.hello` as protocol-incompatible, so                      its commands are not served. It must reconnect with a compatible client",
+                );
                 return;
             }
         }
@@ -2005,6 +2018,8 @@ enum InboundDrop {
     Unopenable,
     /// It opened, and the plaintext is not a `ClientCommand`.
     NotCommand,
+    /// It opened into a command, from a sender this daemon refused at `client.hello`.
+    RefusedSender,
 }
 
 impl InboundDrop {
@@ -2015,6 +2030,7 @@ impl InboundDrop {
             Self::NoKey => "no-session-key",
             Self::Unopenable => "unopenable",
             Self::NotCommand => "not-a-command",
+            Self::RefusedSender => "refused-sender",
         }
     }
 }
