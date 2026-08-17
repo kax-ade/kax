@@ -706,7 +706,14 @@ impl RelayTransportClient {
     /// (`grant.senderPublicKey !== pinned`). A pinned key written with different base64 padding
     /// would therefore be refused by both implementations alike, which is the parity that matters:
     /// a Rust port that normalised first would accept a grant the TypeScript refuses.
-    fn accept_grant(&self, grant: &KeyGrant) {
+    ///
+    /// **Returns whether a key came out of it.** The caller needs that because a grant that will
+    /// not open is no longer, on its own, a diagnosis: since issue #180 a machine seals one box per
+    /// live device of a grantee and `GET /machines/{id}/keys` serves every one of them -- the relay
+    /// cannot tell which device is asking -- so a human signed in on two machines receives their
+    /// *other* machine's box in every batch, and it will never open. Which box is which is only
+    /// decidable over the whole batch: see [`Self::fetch_grants`].
+    fn accept_grant(&self, grant: &KeyGrant) -> bool {
         if let Some(pinned) = &self.inner.pinned {
             if grant.sender_public_key != *pinned {
                 // Loud, not silent. Every other drop in this file is an ordinary race — a grant
@@ -725,7 +732,7 @@ impl RelayTransportClient {
                         .as_deref()
                         .map_or_else(String::new, |id| format!(" session={id}")),
                 ));
-                return;
+                return false;
             }
         }
         let Some(sender_curve) = convert_public_key(&grant.sender_public_key) else {
@@ -735,51 +742,25 @@ impl RelayTransportClient {
                 describe_scope(grant.scope),
                 grant.machine_id,
             ));
-            return;
+            return false;
         };
         let Ok(recipient_curve) = convert_secret_key(&self.inner.identity.secret_key) else {
             self.log(
                 "[cadre:relay] this client's own secret key will not convert to curve25519; no key \
                  grant can be opened. Re-run `cadre login`.",
             );
-            return;
+            return false;
         };
         let sealed = Sealed { nonce: grant.nonce.clone(), ciphertext: grant.boxed_key.clone() };
         let Some(key) = box_open(&sealed, &sender_curve, &recipient_curve) else {
-            // **Loud, and issue #177 is why.** This was a bare `else { return }`, and a grant that
-            // will not open is the one failure that looks *exactly* like a machine that is offline:
-            // no key, so every command is dropped upstream and every reply is dropped downstream,
-            // with nothing anywhere naming the cause. It is also not a race — retrying opens
-            // nothing — so unlike the pin refusal above there is no reason to wait for a second
-            // opinion before saying so.
-            //
-            // **Except for a grant stamped with a device id, which is not addressed to us.** Since
-            // issue #180 a machine seals one box per live device of a grantee, and
-            // `GET /machines/{id}/keys` serves every one of them because the relay cannot tell
-            // which device is asking. So a user signed in on two machines receives their *other*
-            // machine's box on every fetch and every push, and it will never open — that is the
-            // fix working, not a fault, and saying so once per grant would make the ordinary
-            // two-device setup log a scary line about its own identity on every reconnect.
-            // Nothing is lost by staying quiet: the loud report for "this client can open no key
-            // at all" lives on the *frame* path ([`Self::emit_frame`]'s first-miss line), which
-            // fires on the condition that actually hurts rather than on one box out of a set. A
-            // grant with no device id is the one-box-per-user case, where a failure to open really
-            // does mean this client's identity is not the one the machine sealed to, and stays
-            // loud.
-            if grant.grantee_device_id.is_some() {
-                return;
-            }
-            self.log(&format!(
-                "[cadre:relay] could not open a {} key grant for machine={}{}: it is sealed to \
-                 grantee={} and this client's identity cannot unbox it. That device's public key \
-                 is not the one the machine sealed to — check that this machine's `cadre login` \
-                 identity is the one the relay serves for this user.",
-                describe_scope(grant.scope),
-                grant.machine_id,
-                grant.session_id.as_deref().map_or_else(String::new, |id| format!(" session={id}")),
-                grant.grantee_user_id,
-            ));
-            return;
+            // Not reported here, and that is the change issue #180 forced. The caller decides:
+            // [`Self::fetch_grants`] reports a scope only when *nothing* in the batch opened it,
+            // and a live push reports only an unstamped grant, which is the one-box-per-user case
+            // where a failure to open really does mean this client's identity is not the one the
+            // machine sealed to. Reporting here would make the ordinary two-device setup log an
+            // alarm about its own identity on every reconnect, once per foreign box, and train the
+            // reader to ignore the line that matters.
+            return false;
         };
         match grant.scope {
             FrameScope::Machine => {
@@ -797,6 +778,26 @@ impl RelayTransportClient {
                 }
             }
         }
+        true
+    }
+
+    /// The **#177 line**: this grant will not open, and nothing else in its batch did either.
+    ///
+    /// A grant that will not open is the one failure that looks exactly like a machine that is
+    /// offline: no key, so every command is dropped upstream and every reply is dropped downstream,
+    /// with nothing anywhere naming the cause. It is not a race either -- retrying opens nothing --
+    /// so unlike the pin refusal there is no reason to wait for a second opinion.
+    fn report_unopenable(&self, grant: &KeyGrant) {
+        self.log(&format!(
+            "[cadre:relay] could not open a {} key grant for machine={}{}: it is sealed to \
+             grantee={} and this client's identity cannot unbox it. That device's public key \
+             is not the one the machine sealed to — check that this machine's `cadre login` \
+             identity is the one the relay serves for this user.",
+            describe_scope(grant.scope),
+            grant.machine_id,
+            grant.session_id.as_deref().map_or_else(String::new, |id| format!(" session={id}")),
+            grant.grantee_user_id,
+        ));
     }
 
     /// Forget that this scope's missing key was reported, so a key that arrives and is later lost
@@ -822,8 +823,32 @@ impl RelayTransportClient {
                 return;
             }
         };
+        // **Per scope, over the whole batch.** A user signed in on two machines is served both
+        // machines' boxes here, so one failure per scope is the normal shape of a *working*
+        // two-device setup and says nothing on its own. What does say something is a scope for
+        // which every box failed: this client's identity opens nothing the machine sealed, which is
+        // #177's silent failure exactly. Reported once per scope, naming the first box that failed.
+        //
+        // This is also the reason nothing is lost by a live push staying quiet about a stamped
+        // grant. Every route into "no key" leads back here: `connect` fetches, a reconnect
+        // re-fetches, and both `emit_frame` and `on_frame` call `refetch_once` on a miss.
+        let mut opened: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut failed: Vec<&KeyGrant> = Vec::new();
         for grant in &grants {
-            self.accept_grant(grant);
+            let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
+            if self.accept_grant(grant) {
+                opened.insert(scope_key);
+            } else {
+                failed.push(grant);
+            }
+        }
+        let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for grant in failed {
+            let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
+            if opened.contains(&scope_key) || !reported.insert(scope_key) {
+                continue;
+            }
+            self.report_unopenable(grant);
         }
     }
 
@@ -905,7 +930,14 @@ impl RelayTransportClient {
                 else {
                     return;
                 };
-                self.accept_grant(&grant);
+                // An **unstamped** grant is the one-box-per-user case, where a failure to open
+                // is this client's identity being wrong and there is no batch to weigh it
+                // against. A stamped one is one of a set, and the set does not arrive together --
+                // the relay pushes each grant as the machine publishes it -- so it is left to the
+                // batch fetch, which the miss on the next frame or command provokes.
+                if !self.accept_grant(&grant) && grant.grantee_device_id.is_none() {
+                    self.report_unopenable(&grant);
+                }
             }
             _ => {
                 let handlers: Vec<RelayEventHandler> = self
