@@ -34,7 +34,8 @@ use crate::control::{
 use crate::errors::{Failure, EXIT_OK};
 use crate::format::format_daemon_status;
 
-/// The one line a bug report can quote.
+/// The one line a bug report can quote, **without the leading `cadre`** — `clap` prints the
+/// command's name before this value, so naming the product here renders `cadre cadre 0.1.0 …`.
 ///
 /// Three numbers, because each answers a different question: the product version says *which
 /// build*, the protocol version says *what it can talk to* (the skew gate refuses on exactly this),
@@ -45,7 +46,7 @@ use crate::format::format_daemon_status;
 #[must_use]
 pub fn version_line() -> String {
     format!(
-        "cadre {} (protocol {}, {} native)",
+        "{} (protocol {}, {} native)",
         cadred::CADRE_VERSION,
         cadre_transport::PROTOCOL_VERSION,
         std::env::consts::OS
@@ -1000,11 +1001,36 @@ mod tests {
         assert!(parse(&["invite", "--state-dir", "/srv/cadre"]).is_err());
     }
 
+    /// What `cadre --version` **prints**, asserted through `clap` rather than on the string handed
+    /// to it.
+    ///
+    /// `render_version` is the same call the flag takes, and it prepends the command's name — so a
+    /// version value that names the product itself renders `cadre cadre 0.1.0 …`. Asserting on
+    /// [`version_line`] alone could not see that; this is the line a bug report quotes, so the test
+    /// reads it the way a user does.
     #[test]
     fn the_version_line_names_the_build_the_protocol_and_the_runtime() {
-        let line = version_line();
-        assert!(line.starts_with("cadre "), "{line}");
-        assert!(line.contains(cadre_transport::PROTOCOL_VERSION), "{line}");
+        use clap::CommandFactory;
+        let line = Cli::command().render_version();
+        assert_eq!(
+            line,
+            format!(
+                "cadre {} (protocol {}, {} native)\n",
+                cadred::CADRE_VERSION,
+                cadre_transport::PROTOCOL_VERSION,
+                std::env::consts::OS
+            ),
+        );
+        // The product name once. `clap` supplies it; a `version` value that repeats it prints
+        // `cadre cadre 0.1.0 …`, which is what this binary did until the value was trimmed to the
+        // three facts after the name.
+        assert!(!line.starts_with("cadre cadre"), "the product is named twice: {line}");
+        // **A build, not the placeholder** (#179). Deleting `packages/cli` took the version's third
+        // declaration with it, and this workspace's unset `0.0.0` became what `cadre --version`
+        // printed — so every bug report quoted the same non-answer. That the number *matches* the
+        // app's is `packages/client/src-tauri/src/paths.rs`'s guard, which is the only place that
+        // can read both files; what belongs here is that the binary names a build at all.
+        assert!(!line.starts_with("cadre 0.0.0 "), "the product version is unset: {line}");
         // Never "node": there is none under this binary, and naming one would send a reporter to
         // an installation that is not involved.
         assert!(!line.contains("node"), "{line}");

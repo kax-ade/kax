@@ -19,7 +19,14 @@ resolver = "2"
 members = ["cadre-*", "cadred"]
 
 [workspace.package]
-version = "0.0.0"
+# The product version, and the third place it is declared (#179). `cadre --version` and
+# `daemon.info` report it through `cadred::CADRE_VERSION` — `env!("CARGO_PKG_VERSION")` — so the
+# `0.0.0` this used to hold was what every bug report quoted once `packages/cli` was deleted and
+# took the declaration the CLI read with it. Kept equal to
+# `packages/client/src-tauri/{tauri.conf.json,Cargo.toml}` by the drift guard in that crate's
+# `paths.rs`, which is the only code that can read both workspaces. Bump all three together; see
+# CONTRIBUTING.md for the shape the Windows bundler accepts.
+version = "0.1.0"
 edition = "2021"
 license = "MIT"
 publish = false
