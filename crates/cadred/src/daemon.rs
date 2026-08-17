@@ -577,6 +577,14 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
         self.shells.revoke(user_id);
     }
 
+    /// A withdrawn share takes the terminals too, for the reason a *changed* one does — more so:
+    /// this principal holds no role here at all now, and a ring cleared only on close would hand
+    /// back the pre-revocation screen if they ever regained access.
+    fn revoke_default_role(&self, user_id: &str) {
+        self.inner.revoke_default_role(user_id);
+        self.shells.revoke(user_id);
+    }
+
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.inner.release_relay_viewer(connection_id, session_id);
     }

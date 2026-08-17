@@ -142,8 +142,13 @@
 //!    `republishSessionKey`. So a share revoked at the relay stays a grantee, and the key for a
 //!    session created *after* the revocation is sealed to the revoked user, posted to the relay,
 //!    stored, and delivered to their room. Silently.
-//!    *Residual gap, not closable from here*: the relay pushes `share` on grant and has no event for
-//!    revocation, so a daemon that never reconnects cannot learn about one at all.
+//!    **The within-one-connection half is closed too** (issue #148's S1 recorded it as needing a
+//!    relay-side change; the relay has since made it). `share.revoked` is consumed here, so a share
+//!    withdrawn while the uplink stays up stops the keys and retracts the role at once instead of
+//!    waiting for a reconnect that a long-lived uplink never performs. Reconciliation is subtractive
+//!    for **roles** as well as keys, because dropping a grantee and leaving their role behind is the
+//!    half-fix issue #103 was filed about; and a live event that races the (unversioned) snapshot
+//!    wins, in both directions.
 //! 2. **The pool announces one outage per outage, not one per retry**
 //!    ([`multi_machine::MultiMachineTransport::add_machine`]). `multi-machine.ts` sets
 //!    `everHadMember = true` before the dial it might fail, while its own comment on the flag says

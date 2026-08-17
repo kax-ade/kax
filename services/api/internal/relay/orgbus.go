@@ -79,9 +79,10 @@ import (
 //     never knew the daemon had. Bounded by the sweep interval, and corrected by the next change to
 //     that machine's roster or by the daemon's next reconnect. sharesweep.go's header states it and
 //     the three other things it does not cover.
-//  2. **`share.revoked` has no consumer yet.** The frame is emitted and `docs/relay-ws-protocol.md`
-//     does not list it, because it was designed with issue #103 and never implemented on either
-//     relay. `packages/daemon` is not this change's to edit; the carrier is here and delivers it.
+//  2. **`share.revoked` now has a consumer** (issue #148's S1). It was emitted here with nothing on
+//     the daemon side reading it, so a share withdrawn while a daemon stayed connected was enforced
+//     by nobody until its next reconnect. `crates/cadre-forwarder`'s `revoke_sharee` reads it now:
+//     the user is dropped from the key-grantee set and their machine-level role is retracted.
 //  3. **A user with no live socket is not swept.** The ticker only examines connected users, so a
 //     revocation for somebody who is offline is enforced at their next handshake instead -- which
 //     reads the lattice fresh, so it is enforced, just not by this loop.

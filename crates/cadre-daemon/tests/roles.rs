@@ -122,6 +122,65 @@ async fn machine_role_for_reports_absence_rather_than_a_default() {
     assert_eq!(h.manager.machine_role_for("u-obs"), Some(Role::Observer));
 }
 
+/// **Revoking a machine-level role must not *promote* the user** (issue #103, the daemon half of
+/// #148's S1).
+///
+/// Every session-scoped guard is written as `effective_role(..) == Observer`, and `effective_role`
+/// falls back to `collaborator` for a user it has never heard of. So *deleting* a revoked observer's
+/// entry — the obvious implementation — hands them the write access the share was denying them. The
+/// entry is set to `None` instead, which short-circuits both lookups, and the per-session grants that
+/// normally outrank the machine default are dropped with it.
+#[tokio::test]
+async fn revoking_a_machine_role_denies_rather_than_promoting_to_the_collaborator_default() {
+    let h = owned().await;
+    h.manager.set_default_role("u-obs", Role::Observer);
+    h.manager.revoke_default_role("u-obs");
+
+    let replies = Sink::new();
+    h.manager
+        .handle(input("u-obs", "nope", "m-1"), &ctx("c-obs", Some(("u-obs", "Obs")), &replies))
+        .await;
+    assert!(
+        replies.errors().contains(&"observer role is read-only".to_string()),
+        "a revoked user must not fall through to the collaborator default: {:?}",
+        replies.errors()
+    );
+    // ...and a filesystem request, which names no session, is told there is no role at all.
+    assert_eq!(h.manager.machine_role_for("u-obs"), None);
+}
+
+/// A per-session grant does not survive a revocation, in either direction.
+///
+/// A grant normally outranks the machine-level role, and a session's spawner is recorded as `owner`,
+/// so a revocation that left the grant in place would leave the most permissive role on the machine
+/// pointing at somebody who holds nothing. Lifting the revocation must not resurrect it either:
+/// `role.grant`'s guard checks the *granter*, so a grant can be written while a revocation stands,
+/// where it is inert — and would otherwise outrank the role the user was actually re-given.
+#[tokio::test]
+async fn a_revocation_drops_per_session_grants_and_lifting_it_does_not_bring_them_back() {
+    let h = owned().await;
+    h.manager.handle(grant("u-b", Role::Collaborator), &quiet_ctx("c-a", Some(ALICE))).await;
+    h.manager.revoke_default_role("u-b");
+
+    let refused = Sink::new();
+    h.manager.handle(input("u-b", "nope", "m-1"), &ctx("c-b", Some(BOB), &refused)).await;
+    assert!(
+        refused.errors().contains(&"observer role is read-only".to_string()),
+        "a per-session collaborator grant outlived the revocation: {:?}",
+        refused.errors()
+    );
+
+    // Re-shared as an observer. The dropped grant must not come back and re-promote them.
+    h.manager.set_default_role("u-b", Role::Observer);
+    let after = Sink::new();
+    h.manager.handle(input("u-b", "still nope", "m-2"), &ctx("c-b", Some(BOB), &after)).await;
+    assert!(
+        after.errors().contains(&"observer role is read-only".to_string()),
+        "lifting the revocation resurrected the grant it dropped: {:?}",
+        after.errors()
+    );
+}
+
 // ------------------------------------------------------------- enforcement
 
 #[tokio::test]
