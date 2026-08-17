@@ -105,17 +105,34 @@ pub fn shell_child_env(
     term: &str,
 ) -> std::collections::BTreeMap<String, String> {
     let fold = platform == Platform::Windows;
-    let allowed: std::collections::BTreeMap<String, &str> = SHELL_ENV_ALLOWLIST
+    let allowed: std::collections::BTreeSet<String> = SHELL_ENV_ALLOWLIST
         .iter()
-        .map(|name| (if fold { name.to_lowercase() } else { (*name).to_string() }, *name))
+        .map(|name| if fold { name.to_lowercase() } else { (*name).to_string() })
         .collect();
-    let mut out = std::collections::BTreeMap::new();
+    // Collected by the name the allowlist matched **on**, not by the spelling the source used —
+    // issue #148's S8. Keying the output by the source spelling is what `shellChildEnv` did, and it
+    // contradicted the sentence above it: a block carrying both `Path` and `PATH` folds to one
+    // allowlist entry, matched twice, and forwarded *both*, so the child's environment held two
+    // entries for one variable and which one it read was undefined. Win32 allows such a pair — the
+    // `SetEnvironmentVariable` API folds case, but `CreateProcess` copies whatever block it is
+    // handed — and `std::env::vars()` reports the two as distinct keys.
+    //
+    // First spelling wins, which is deterministic (`source` is ordered) and is also what the OS
+    // does: `GetEnvironmentVariable` answers with the first case-insensitive match in the block.
+    let mut chosen: std::collections::BTreeMap<String, (&String, &String)> =
+        std::collections::BTreeMap::new();
     for (name, value) in source {
         let key = if fold { name.to_lowercase() } else { name.clone() };
-        let Some(canonical) = allowed.get(&key) else { continue };
-        // Keep the spelling the OS gave us on win32, where the two are one variable and writing
-        // both would put two entries in the child's block.
-        out.insert(if fold { name.clone() } else { (*canonical).to_string() }, value.clone());
+        if !allowed.contains(&key) {
+            continue;
+        }
+        // The spelling the OS gave us is kept, which on win32 is the whole reason the fold exists —
+        // and off win32 the match was exact, so the source's spelling *is* the allowlist's.
+        chosen.entry(key).or_insert((name, value));
+    }
+    let mut out = std::collections::BTreeMap::new();
+    for (_, (name, value)) in chosen {
+        out.insert(name.clone(), value.clone());
     }
     out.insert("TERM".to_string(), term.to_string());
     out

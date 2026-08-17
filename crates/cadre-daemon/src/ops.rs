@@ -804,13 +804,14 @@ impl SessionManager {
                     // mode, where the lease has always been advisory: R3 is about arbitrating a
                     // channel that has no message boundaries to attribute.
                     //
-                    // **The identity mismatch is the TypeScript's**, and is ported rather than
-                    // corrected: the role check above reads `identity_of(ctx, Some(user_id))` and
-                    // `claim_turn` reads `identity_of(ctx, None)`, so on a socket that never sent
-                    // `client.hello` the caller is authorised as one person and holds the lease as
-                    // another. Harmless over the relay, which stamps `ctx.identity` over both. See
-                    // the defect list in the port notes.
-                    if let Some(denied) = state.claim_turn(&session_id, ctx) {
+                    // **One identity, resolved once above** — issue #148's C7. The TypeScript
+                    // role-checked `identity_of(ctx, Some(user_id))` and leased
+                    // `identity_of(ctx, None)`, so on a socket that never sent `client.hello` the
+                    // caller was authorised as `bob` and took the lease as `anon-<conn>`; the port
+                    // transcribed it. Harmless over the relay, which stamps `ctx.identity` over
+                    // both, and wrong on a local socket — which is exactly the inconsistency
+                    // `identity_of`'s own docstring says it exists to prevent.
+                    if let Some(denied) = state.claim_turn(&session_id, ctx, who.clone()) {
                         state.reply_error(ctx, &session_id, &denied, Some(&msg_id));
                         return Next::Done;
                     }
@@ -1208,14 +1209,15 @@ impl SessionManager {
                 state.emit_error(&session_id, &format!("unknown session {session_id}"), None);
                 return Route::Done;
             }
-            // **Ported faithfully, and inconsistent — see the defect list in the port notes.** The
-            // role check reads the connection's own identity, while `take_lease` below reads
-            // `identity_of(ctx, Some(&command.user_id))`. On a socket that never sent `client.hello`
-            // those are two different people: the caller is authorised as `anon-<conn>` and the
-            // lease is then recorded under whatever `userId` they typed into the payload. Harmless
-            // over the relay, which stamps `ctx.identity` over both, and wrong on a local socket.
-            // Not corrected here because a fix is a behaviour change, not a port.
-            let who = identity_of(ctx, None);
+            // **The same identity `take_lease` records** — issue #148's S4. The TypeScript
+            // role-checked `identity_of(ctx)` and leased `identity_of(ctx, command.userId)`, so on a
+            // socket that never sent `client.hello` the caller was authorised as `anon-<conn>` and
+            // the lease was then recorded under whatever `userId` they typed into the payload —
+            // authorising one person and recording another. `input` and `decision` already pass the
+            // asserted id to both, and that is the convention `identity_of` documents: the asserted
+            // field is the fallback for a connection with no `client.hello`, and it never applies
+            // over the relay, which stamps `ctx.identity` over anything the sender claimed.
+            let who = identity_of(ctx, Some(&command.user_id));
             if state.refuse_observer(ctx, &session_id, &who.user_id) {
                 return Route::Done;
             }

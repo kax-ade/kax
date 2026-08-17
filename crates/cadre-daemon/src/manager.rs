@@ -775,19 +775,59 @@ impl SessionManager {
     /// 3R: set a user's machine-level default role (a relay share role — never `owner`).
     pub fn set_default_role(&self, user_id: &str, role: Role) {
         self.inner.with_state(|state| {
-            state.default_roles.insert(user_id.to_string(), role);
+            // Lifting an explicit revocation starts this user from a clean slate. Nothing refuses a
+            // `role.grant` naming a revoked user — that command's guard checks the *granter* — so a
+            // grant can be written while the revocation stands, where `effective_role`'s
+            // short-circuit renders it inert. Without this, the moment the revocation is lifted
+            // ordinary precedence resumes and that grant outranks the role the user was actually
+            // re-given.
+            if matches!(state.default_roles.get(user_id), Some(None)) {
+                for per_session in state.roles.values_mut() {
+                    per_session.remove(user_id);
+                }
+            }
+            state.default_roles.insert(user_id.to_string(), Some(role));
+        });
+    }
+
+    /// 3R / issue #103: this user has no machine-level role here any more — the relay's
+    /// `share.revoked`.
+    ///
+    /// **The entry is set to `None` rather than removed, and that is the whole trick.** Removing it
+    /// would make `State::effective_role` fall through to its `collaborator`
+    /// default and *promote* a revoked observer, because every session-scoped guard is written as
+    /// `effective_role(..) == Role::Observer`. `None` short-circuits that lookup instead, so
+    /// per-session grants — which normally outrank the machine-level role, and which record a
+    /// session's spawner as `owner` — cannot apply either. They are dropped here as well, and
+    /// cleared again when the revocation is lifted; see [`Self::set_default_role`].
+    ///
+    /// [`Self::machine_role_for`] then answers `None`, which is what makes `FsAuthorizer` deny.
+    ///
+    /// Deliberately **not** `set_default_role(user_id, None)`: revocation and grant are different
+    /// acts with different consequences downstream (per-session grants are dropped, and the
+    /// composition root also revokes that principal's terminals), and a nullable role would have
+    /// made every caller of the grant path check for it.
+    pub fn revoke_default_role(&self, user_id: &str) {
+        self.inner.with_state(|state| {
+            for per_session in state.roles.values_mut() {
+                per_session.remove(user_id);
+            }
+            state.default_roles.insert(user_id.to_string(), None);
         });
     }
 
     /// 3R: the machine-level role a user holds, or `None` when this machine has never been shared
-    /// with them.
+    /// with them — or no longer is (issue #103).
     ///
     /// The session-scoped `effective_role` cannot answer for a filesystem request, which names no
     /// session — and its `collaborator` fallback would be exactly the wrong default there, since D2
     /// denies by default. This returns the share verbatim so the caller decides what absence means.
+    ///
+    /// A revoked user and an unknown one are deliberately indistinguishable here: both are "no
+    /// role", and D2's deny-by-default wants one answer, not two.
     #[must_use]
     pub fn machine_role_for(&self, user_id: &str) -> Option<Role> {
-        self.inner.with_state(|state| state.default_roles.get(user_id).copied())
+        self.inner.with_state(|state| state.default_roles.get(user_id).copied().flatten())
     }
 
     /// 0c: relay-merged presence injected by the forwarder; rebroadcast to local clients.

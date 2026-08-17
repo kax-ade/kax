@@ -607,6 +607,8 @@ pub struct HostLog {
     pub commands: Vec<(ClientCommand, String, Option<cadre_protocol::generated::Viewer>)>,
     pub binaries: Vec<(BinaryFrameMessage, String)>,
     pub roles: Vec<(String, ShareRole)>,
+    /// Users whose machine-level role the uplink retracted (issue #103's `revokeDefaultRole`).
+    pub revoked_roles: Vec<String>,
     pub released: Vec<(String, String)>,
     pub external_presence: Vec<Presence>,
     pub signals: Vec<SignalMessage>,
@@ -787,6 +789,10 @@ impl ForwarderHost for TestHost {
 
     fn set_default_role(&self, user_id: &str, role: ShareRole) {
         self.log.lock().expect("log mutex").roles.push((user_id.to_owned(), role));
+    }
+
+    fn revoke_default_role(&self, user_id: &str) {
+        self.log.lock().expect("log mutex").revoked_roles.push(user_id.to_owned());
     }
 
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {

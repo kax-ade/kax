@@ -57,6 +57,14 @@ impl H {
         ctx(connection_id, Some((user, &user.to_uppercase())), &sink)
     }
 
+    /// A connection that never sent `client.hello` — the only case in which a command's own
+    /// `userId` is consulted at all. See `identity_of`.
+    fn anon_ctx_for(&self, connection_id: &str) -> ReplyContext {
+        let sink = Sink::new();
+        self.sinks.lock().unwrap().push((connection_id.to_string(), sink.clone()));
+        ctx(connection_id, None, &sink)
+    }
+
     fn replies(&self, connection_id: &str) -> Vec<DaemonEvent> {
         self.sinks
             .lock()
@@ -562,6 +570,82 @@ async fn gates_session_input_through_the_same_lease_in_pty_mode() {
         })
         .collect();
     assert_eq!(answered, vec![Some("m-1".to_string())]);
+    h.manager.stop_all().await;
+}
+
+/// **Issue #148's C7: `session.input` is authorised as one person and must be *leased* as the same
+/// one.**
+///
+/// The role check reads `identity_of(ctx, Some(command.userId))`; `claim_turn` used to re-derive
+/// `identity_of(ctx, None)`. On a connection that never sent `client.hello` those are two different
+/// people — the caller is authorised as `bob` and takes the lease as `anon-<conn>` — so the daemon
+/// enforces a role against one id and records the keyboard against another. Harmless over the relay,
+/// which stamps `ctx.identity` over both, and wrong on a local socket. It is also the class of bug
+/// `identity_of`'s own docstring says it exists to prevent.
+#[tokio::test]
+async fn a_pty_send_holds_the_lease_as_the_person_the_role_check_authorised() {
+    let h = harness(true).await;
+    let anon = h.anon_ctx_for("b");
+
+    h.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                r#type: SessionInput::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "bob".to_string(),
+                text: "typed by bob".to_string(),
+                client_msg_id: "m-1".to_string(),
+            }),
+            &anon,
+        )
+        .await;
+
+    assert_eq!(h.errors("b"), Vec::<String>::new());
+    let holder = h.out.turns().last().and_then(|t| t.holder.clone()).expect("a turn holder");
+    assert_eq!(
+        holder.user_id, "bob",
+        "the lease names whoever the role check authorised, not a second identity"
+    );
+    h.manager.stop_all().await;
+}
+
+/// **The asserted `userId` is not a second, weaker door**, and this pins the decision behind C7's
+/// fix rather than the fix itself.
+///
+/// An independent review read the change as new impersonation: an anonymous socket asserting `alice`
+/// can now write while Alice holds the lease, where before `claim_turn` compared Alice against
+/// `anon-<conn>` and refused. The refusal was incidental — the same inconsistency also let that
+/// caller *take* a free lease as `anon-<conn>` while the text it wrote was attributed to Alice — and
+/// it was not a boundary: on a local socket `client.hello` is self-asserted and
+/// `cadre-transport/src/server.rs` writes `hello.userId` onto the context verbatim, gated only by the
+/// loopback token. So both spellings of "I am Alice" must reach the same answer; a version where one
+/// refuses and the other does not is the inconsistency C7 is about, wearing different clothes. Over
+/// the relay neither applies: `ctx.identity` is stamped and wins, which
+/// `roles.rs::a_self_declared_user_id_cannot_escape_the_role_check` pins.
+#[tokio::test]
+async fn the_asserted_user_id_grants_nothing_a_local_client_hello_does_not() {
+    let h = harness(true).await;
+    let send_as = |user: &str, msg: &str| {
+        ClientCommand::SessionInput(SessionInput {
+            r#type: SessionInput::TYPE.to_string(),
+            session_id: "s-1".to_string(),
+            user_id: user.to_string(),
+            text: "hi".to_string(),
+            client_msg_id: msg.to_string(),
+        })
+    };
+    // Alice takes the lease by typing.
+    h.manager.handle(input("typing"), &h.ctx_for("a", "alice")).await;
+
+    // A second connection that introduced *itself* as Alice.
+    h.manager.handle(send_as("alice", "m-1"), &h.ctx_for("a2", "alice")).await;
+    assert_eq!(h.errors("a2"), Vec::<String>::new());
+    // ...and one that only put her id in the payload. Same answer, which is the property.
+    h.manager.handle(send_as("alice", "m-2"), &h.anon_ctx_for("a3")).await;
+    assert_eq!(h.errors("a3"), Vec::<String>::new());
+    // Neither of them moved the lease off Alice.
+    let holder = h.out.turns().last().and_then(|t| t.holder.clone()).expect("a turn holder");
+    assert_eq!(holder.user_id, "alice");
     h.manager.stop_all().await;
 }
 

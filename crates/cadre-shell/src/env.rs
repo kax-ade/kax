@@ -249,6 +249,31 @@ mod tests {
             "an entry now contains a K, which is where the KELVIN SIGN fold would start to matter");
     }
 
+    /// **Issue #148's S8.** Two spellings of one win32 variable forward **one** entry, not two.
+    ///
+    /// `shellChildEnv` keyed its output by the *source* spelling, so a block carrying both `Path` and
+    /// `PATH` folded to one allowlist entry, matched twice, and wrote both — which the sentence two
+    /// lines above it in that file said would be wrong. A child then holds two entries for one
+    /// variable and which one it reads is undefined. Reachable because `CreateProcess` copies
+    /// whatever block it is handed, and `std::env::vars()` reports such a pair as two keys.
+    #[test]
+    fn two_spellings_of_one_win32_variable_forward_a_single_entry() {
+        let source = env_of(&[("PATH", "first"), ("Path", "second"), ("pAtH", "third")]);
+        let out = shell_child_env(&source, Platform::Windows, "xterm-256color");
+        let mut keys: Vec<&str> = out.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["PATH", "TERM"], "one variable must not become several");
+        // The first spelling in the (ordered) block wins, which is what `GetEnvironmentVariable`'s
+        // case-insensitive search answers with.
+        assert_eq!(out.get("PATH").map(String::as_str), Some("first"));
+        // ...and on POSIX they are three *different* variables, only one of which is on the list.
+        let out = shell_child_env(&source, Platform::Posix, "xterm-256color");
+        let mut keys: Vec<&str> = out.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, vec!["PATH", "TERM"]);
+        assert_eq!(out.get("PATH").map(String::as_str), Some("first"));
+    }
+
     #[test]
     fn a_variable_the_allowlist_names_is_still_forwarded_which_is_what_stops_this_being_a_denylist() {
         // The other direction: an allowlist tightened until nothing passes is a shell with no PATH
