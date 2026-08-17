@@ -723,7 +723,25 @@ impl AgentSession for SessionHandle {
                     "this terminal session has ended, so your message was not typed".to_string(),
                 ));
             }
-            session.channel.write(text.as_bytes());
+            // **The write's own answer, and the other half of issue #187.** `stopped` covers the two
+            // ways CADRE *knows* the terminal is gone; it does not cover a master that has stopped
+            // accepting bytes while the child is alive and nothing has told anyone. That condition
+            // latches — a PTY write that fails with `EIO` fails for the rest of the process's life —
+            // so a message lost to it is lost permanently, on a session that goes on reporting
+            // `running`. See [`PtyChannel::write`].
+            //
+            // **What the wording may claim is bounded by what a byte stream can prove.** A failed
+            // write can still have left a prefix in the terminal, so this says the message was not
+            // delivered and that the terminal's state is unknown, rather than "nothing was typed" —
+            // the reader's next move is to look at the terminal, and a false promise that it is
+            // clean is how they end up sending a message twice. (Raised by an independent review.)
+            if !session.channel.write(text.as_bytes()) {
+                return Err(AdapterError::BadRequest(
+                    "this terminal did not accept your message, so it was not delivered; part of it \
+                     may have been typed, so check the terminal before sending it again"
+                        .to_string(),
+                ));
+            }
             if !session.submit_delay.is_zero() {
                 tokio::time::sleep(session.submit_delay).await;
             }
@@ -734,7 +752,23 @@ impl AgentSession for SessionHandle {
                         .to_string(),
                 ));
             }
-            session.channel.write(&CR);
+            // Reported separately from the text write, because the two are different situations for
+            // the person who typed: the text was accepted, so re-sending would type it twice.
+            //
+            // **"Not confirmed", not "not submitted".** The write can fail after the Return landed
+            // (a flush that fails behind an accepted byte), and the terminal can disappear between
+            // the `stopped` check above and this line — so the honest statement is that the submit
+            // is unconfirmed and the terminal is the witness. `arm_silence_check` is deliberately
+            // not reached: it exists to report a transcript that stays silent after a *confirmed*
+            // send, and arming it here would raise a second, wrong diagnosis on top of this one.
+            // (Raised by an independent review.)
+            if !session.channel.write(&CR) {
+                return Err(AdapterError::BadRequest(
+                    "your message was typed into this terminal but the Return that submits it was \
+                     not confirmed; check the terminal before sending it again"
+                        .to_string(),
+                ));
+            }
             session.arm_silence_check();
             Ok(())
         }
@@ -770,8 +804,16 @@ impl AgentSession for SessionHandle {
     }
 
     /// §4.2's explicit interrupt: for a TUI that is Ctrl-C, not an API call.
+    ///
+    /// Reported for the reason [`PtyChannel::write`] now answers at all: this returns a `Result`, so
+    /// a Ctrl-C that never reached the terminal has somewhere to be said, and a rebind that believes
+    /// it interrupted a turn it did not is a worse lie than a failed interrupt.
     async fn interrupt(&self) -> Result<(), AdapterError> {
-        self.0.channel.write(&[0x03]);
+        if !self.0.channel.write(&[0x03]) {
+            return Err(AdapterError::BadRequest(
+                "this terminal did not accept the interrupt".to_string(),
+            ));
+        }
         Ok(())
     }
 
@@ -971,5 +1013,184 @@ mod tests {
         let caps = ClaudePtyAdapter::default().capabilities();
         assert_eq!(caps.mode, Some(SessionMode::Pty));
         assert!(caps.interactive_approvals);
+    }
+
+    /// A terminal that stops taking bytes, as a PTY master does once its slave has closed: `write`
+    /// answers `false` and records nothing.
+    ///
+    /// `budget` is how many further writes it will accept, which is what lets one test reach the
+    /// *submit* write in isolation — `send` is two writes, and the second failing is a different
+    /// situation from the first failing.
+    #[derive(Debug)]
+    struct RefusingChannel {
+        budget: Arc<AtomicU64>,
+        typed: Arc<Mutex<Vec<u8>>>,
+    }
+
+    impl RefusingChannel {
+        /// Accepting, until [`Self::budget`] is set.
+        fn open() -> (Arc<Self>, Arc<AtomicU64>, Arc<Mutex<Vec<u8>>>) {
+            let budget = Arc::new(AtomicU64::new(u64::MAX));
+            let typed = Arc::new(Mutex::new(Vec::new()));
+            let channel =
+                Arc::new(Self { budget: Arc::clone(&budget), typed: Arc::clone(&typed) });
+            (channel, budget, typed)
+        }
+    }
+
+    impl PtyChannel for RefusingChannel {
+        fn cols(&self) -> u16 {
+            DEFAULT_PTY_COLS
+        }
+        fn rows(&self) -> u16 {
+            DEFAULT_PTY_ROWS
+        }
+        fn pid(&self) -> u32 {
+            0
+        }
+        fn on_data(&self, _listener: crate::types::DataListener) -> crate::types::Subscription {
+            crate::types::Subscription::new(|| {})
+        }
+        fn write(&self, data: &[u8]) -> bool {
+            let remaining = self.budget.load(Ordering::SeqCst);
+            if remaining == 0 {
+                return false;
+            }
+            if remaining != u64::MAX {
+                self.budget.store(remaining - 1, Ordering::SeqCst);
+            }
+            self.typed.lock().expect("typed").extend_from_slice(data);
+            true
+        }
+    }
+
+    /// A `PtySession` over an arbitrary channel.
+    ///
+    /// The real `PtyHandle` is what a session needs to *exist* — `stop` kills through it — and this
+    /// builds one from a child that has already exited, because `start_channels` is deliberately not
+    /// called: with no exit watcher running, `stopped` stays `false`, which is exactly the state
+    /// issue #187 was reported in (the daemon believed the terminal was alive).
+    fn session_over(channel: Arc<dyn PtyChannel>) -> (SessionHandle, Events) {
+        let (file, args) = if cfg!(windows) {
+            ("cmd.exe".to_string(), vec!["/c".to_string(), "exit".to_string()])
+        } else {
+            ("/bin/sh".to_string(), vec!["-c".to_string(), "exit 0".to_string()])
+        };
+        let handle = spawn_pty(&SpawnPtyOptions {
+            file,
+            args,
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cols: DEFAULT_PTY_COLS,
+            rows: DEFAULT_PTY_ROWS,
+            env: None,
+            term: None,
+        })
+        .expect("a PTY and a shell");
+        let (sink, events) = queue::channel();
+        let session = Arc::new(PtySession {
+            channel,
+            handle: Arc::new(handle),
+            vendor_session_id: None,
+            approvals: None,
+            gate: Arc::clone(ClaudePtyAdapter::default().gate()),
+            token: None,
+            sink,
+            // Zero, so the test does not wait out a submit gap it is not measuring.
+            submit_delay: Duration::ZERO,
+            transcript_silence: Duration::from_millis(DEFAULT_TRANSCRIPT_SILENCE_MS),
+            stopped: Arc::new(AtomicBool::new(false)),
+            queued: Arc::new(AtomicU64::new(0)),
+            writes: tokio::sync::Mutex::new(()),
+            saw_line: Arc::new(AtomicBool::new(false)),
+            warned_silent: Arc::new(AtomicBool::new(false)),
+            bytes_since_send: Arc::new(AtomicU64::new(0)),
+            // `None`, so nothing arms the divergence check: this test is about the write, and an
+            // armed check would leave a timer running past the assertion.
+            transcript_path: None,
+            tail_offset: Arc::new(AtomicU64::new(0)),
+            silence_armed: Arc::new(AtomicBool::new(false)),
+            byte_sub: Mutex::new(None),
+        });
+        (SessionHandle(session), events)
+    }
+
+    /// **Issue #187.** A terminal that does not accept the bytes must not be reported as having
+    /// typed them.
+    ///
+    /// This is the last silent step on the `session.input` path. `ops.rs` now surfaces the `Err`
+    /// this returns and the two `stopped` checks either side of the submit already produced one —
+    /// but neither can see a master that has stopped taking writes while the child is alive and
+    /// nothing has set `stopped`, which is a *latching* condition (a PTY write that fails with
+    /// `EIO` fails for the rest of the process's life). Before this, `write` discarded its
+    /// `io::Result`, so `send` answered `Ok(())` and the daemon told the person who typed it
+    /// nothing at all, on a session `cadre ps` went on reporting as `running`.
+    #[tokio::test]
+    async fn a_terminal_that_refuses_the_write_refuses_the_message_rather_than_reporting_success() {
+        let (channel, budget, typed) = RefusingChannel::open();
+        let (session, _events) = session_over(channel);
+
+        // The control: while the channel accepts, the message is typed and submitted.
+        session.send("hello").await.expect("a channel that accepts must deliver");
+        assert_eq!(
+            String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
+            "hello\r",
+            "the text and the Return are two writes, in that order"
+        );
+
+        budget.store(0, Ordering::SeqCst);
+        let refused = session.send("are you there").await.expect_err(
+            "a message the terminal did not accept must be an error, not a silent Ok(())",
+        );
+        assert!(
+            refused.to_string().contains("was not delivered"),
+            "the refusal must say the message was not delivered, not merely that something failed: \
+             {refused}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
+            "hello\r",
+            "a refused write must leave nothing behind"
+        );
+        // And the refusal does not latch the *session*: the condition is the channel's, so a
+        // channel that recovers is writable again. This is what keeps the fix a report rather than
+        // a second `stopped` flag.
+        budget.store(u64::MAX, Ordering::SeqCst);
+        session.send("again").await.expect("a recovered channel must deliver");
+    }
+
+    /// A terminal that took the text and then refused the Return is a **third** state, and the
+    /// refusal has to name it: the message is not delivered, but re-sending it would type it twice.
+    #[tokio::test]
+    async fn a_refused_submit_is_reported_as_unconfirmed_rather_than_as_nothing_typed() {
+        let (channel, budget, typed) = RefusingChannel::open();
+        let (session, _events) = session_over(channel);
+        // Exactly one write, so the text lands and the CR does not.
+        budget.store(1, Ordering::SeqCst);
+        let refused = session
+            .send("half a turn")
+            .await
+            .expect_err("a submit the terminal did not take must be an error");
+        assert!(
+            refused.to_string().contains("not confirmed"),
+            "an unconfirmed submit must not be reported as an undelivered message, because the \
+             text is in the terminal and re-sending would duplicate it: {refused}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
+            "half a turn",
+            "the text was accepted and only the Return was not"
+        );
+    }
+
+    /// The same rule for the other thing this adapter writes: a Ctrl-C the terminal did not take is
+    /// not an interrupt, and a rebind that believes it interrupted a turn it did not is worse than a
+    /// reported failure.
+    #[tokio::test]
+    async fn an_interrupt_the_terminal_refuses_is_reported() {
+        let (channel, budget, _typed) = RefusingChannel::open();
+        let (session, _events) = session_over(channel);
+        session.interrupt().await.expect("an accepting terminal takes the interrupt");
+        budget.store(0, Ordering::SeqCst);
+        session.interrupt().await.expect_err("a refused interrupt must not be reported as done");
     }
 }

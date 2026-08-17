@@ -294,8 +294,9 @@ mod tests {
             self.listeners.lock().unwrap().push(Arc::new(listener));
             Subscription::new(|| {})
         }
-        fn write(&self, data: &[u8]) {
+        fn write(&self, data: &[u8]) -> bool {
             self.written.lock().unwrap().extend_from_slice(data);
+            true
         }
         fn resize(&self, cols: u16, rows: u16) -> bool {
             *self.size.lock().unwrap() = (cols, rows);
