@@ -56,6 +56,8 @@ fn executable() -> Option<String> {
     }
     cadre_adapter::claude::resolve_claude_executable(
         &cadre_adapter::path_search::PathSearchDeps::host(),
+        // A terminal binding, so a batch shim is refused here exactly as it is in production.
+        cadre_adapter::path_search::SpawnVia::PortablePty,
     )
     .ok()
 }

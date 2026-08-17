@@ -22,7 +22,8 @@ use serde_json::Value;
 ///
 /// So: a self-resolving convenience here would be a second implementation of a lookup that is
 /// already written, already tested, and already knows things this crate does not — that a `.cmd`
-/// shim on `PATH` cannot be spawned directly, that `CADRE_CLAUDE_PATH` outranks the search, and
+/// shim on `PATH` is launchable by this spawn and not by a PTY one, that `CADRE_CLAUDE_PATH`
+/// outranks the search, and
 /// that a bad override must be fatal rather than skipped. Making the field mandatory is what stops
 /// the two from ever disagreeing.
 #[derive(Debug, Clone)]

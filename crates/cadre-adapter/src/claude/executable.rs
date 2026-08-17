@@ -33,7 +33,7 @@
 //! in the failure message.
 
 use crate::path_search::{
-    find_executable_on_path, is_absolute, PathSearchDeps, Platform, BATCH_SHIM_EXTENSIONS,
+    find_executable_on_path, find_refused_shim, is_absolute, PathSearchDeps, Platform, SpawnVia,
 };
 
 /// The override. Same spelling as `packages/adapter/src/claude/executable.ts` and as
@@ -44,35 +44,40 @@ pub const CLAUDE_PATH_ENV: &str = "CADRE_CLAUDE_PATH";
 ///
 /// 1. `CADRE_CLAUDE_PATH` — an explicit instruction, so a bad value is **fatal rather than
 ///    skipped**. Silently ignoring an override is what makes overrides untrustworthy.
-/// 2. `claude` on `PATH`, resolved the way the OS would (`PATHEXT` on Windows), **excluding
-///    `.cmd`/`.bat` shims**: the path is handed to a spawn without a shell, and a batch file is not
-///    launchable that way. A shim is remembered only so the failure can name it.
+/// 2. `claude` on `PATH`, resolved the way the OS would (`PATHEXT` on Windows), minus whatever
+///    `via` cannot start safely. Claude Code is installable from npm too, so on Windows the only
+///    `claude` may well be a `.cmd` shim — an `sdk`-mode spawn runs one and a `pty`-mode spawn must
+///    not, which is why this takes a [`SpawnVia`] rather than assuming one. A shim a terminal
+///    binding refused is remembered only so the failure can name it.
 /// 3. A failure that names the problem and the fix.
 ///
 /// # Errors
 ///
 /// The message is the user-facing one; it is what [`crate::availability::AdapterAvailability`]
 /// carries verbatim and what a failed spawn reports.
-pub fn resolve_claude_executable(deps: &PathSearchDeps) -> Result<String, String> {
+pub fn resolve_claude_executable(deps: &PathSearchDeps, via: SpawnVia) -> Result<String, String> {
     if let Some(override_path) = deps.env.get(CLAUDE_PATH_ENV).map(|v| v.trim()) {
         if !override_path.is_empty() {
-            return check_override(override_path, deps);
+            return check_override(override_path, deps, via);
         }
     }
 
-    if let Some(on_path) = find_executable_on_path("claude", deps, &BATCH_SHIM_EXTENSIONS) {
+    if let Some(on_path) = find_executable_on_path("claude", deps, via) {
         return Ok(on_path);
     }
 
-    // Nothing launchable anywhere. If the only `claude` on `PATH` is a batch shim, say so: "not
-    // found" would send someone to reinstall the thing they have already installed.
-    if let Some(shim) = find_executable_on_path("claude", deps, &[]) {
+    // Nothing this spawn can launch. If a batch shim is what it refused, say so: "not found" would
+    // send someone to reinstall the thing they have already installed.
+    if let Some(shim) = find_refused_shim("claude", deps, via) {
         let ext = shim.rfind('.').map_or_else(String::new, |i| shim[i..].to_string());
         return Err(format!(
-            "The only Claude Code on PATH is {shim}, a shim CADRE cannot launch directly (a {ext} \
-             is not an executable image, so it cannot be spawned without a shell). Install the \
-             native build (https://docs.claude.com/en/docs/claude-code/setup), or set \
-             {CLAUDE_PATH_ENV} to the executable the shim invokes."
+            "The only Claude Code on PATH is {shim}, and a terminal binding runs it through a \
+             pseudo-terminal. Windows starts a {ext} by handing the command line to cmd.exe, which \
+             re-parses the quoting, so an argument could be read as a second command \
+             (CVE-2024-24576) — CADRE will not spawn a batch shim that way. Install the native \
+             build (https://docs.claude.com/en/docs/claude-code/setup), set {CLAUDE_PATH_ENV} to \
+             the executable the shim invokes, or use sdk mode, which escapes for cmd.exe correctly \
+             and can run the shim."
         ));
     }
 
@@ -85,20 +90,24 @@ pub fn resolve_claude_executable(deps: &PathSearchDeps) -> Result<String, String
 }
 
 /// The override is held to the same two rules the search enforces, because it ends up in the same
-/// spawn: **absolute** (it is resolved against a session's `cwd`, not ours) and **not a batch
-/// shim**.
-fn check_override(override_path: &str, deps: &PathSearchDeps) -> Result<String, String> {
+/// spawn: **absolute** (it is resolved against a session's `cwd`, not ours) and **not something
+/// this spawn method refuses**.
+fn check_override(
+    override_path: &str,
+    deps: &PathSearchDeps,
+    via: SpawnVia,
+) -> Result<String, String> {
     if !is_absolute(override_path, deps.platform) {
         return Err(format!(
             "{CLAUDE_PATH_ENV} must be an absolute path to the Claude Code executable (got \
              {override_path})."
         ));
     }
-    let lower = override_path.to_lowercase();
-    if BATCH_SHIM_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
+    if via.refuses_path(override_path, deps.platform) {
         return Err(format!(
-            "{CLAUDE_PATH_ENV} points at {override_path}; a batch shim cannot be spawned without a \
-             shell. Set it to the executable the shim invokes."
+            "{CLAUDE_PATH_ENV} points at {override_path}; a batch shim cannot be spawned into a \
+             terminal safely — Windows runs it through cmd.exe, which re-parses the arguments \
+             (CVE-2024-24576). Set it to the executable the shim invokes, or use sdk mode."
         ));
     }
     if !(deps.is_executable)(override_path) {
@@ -126,7 +135,54 @@ mod tests {
             fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe", r"C:\custom\claude.exe"]),
             r"C:\custom\claude.exe",
         );
-        assert_eq!(resolve_claude_executable(&deps).unwrap(), r"C:\custom\claude.exe");
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            r"C:\custom\claude.exe"
+        );
+    }
+
+    /// Claude Code is installable from npm too (`npm i -g @anthropic-ai/claude-code`), which on
+    /// Windows leaves a `.cmd` and no executable image. `sdk` mode spawns through
+    /// `tokio::process::Command`, whose batch escaper is the CVE-2024-24576 fix, so that install is
+    /// launchable and must resolve.
+    #[test]
+    fn an_npm_installed_claude_resolves_for_sdk_mode() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\claude.cmd"]);
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            r"C:\npm\claude.cmd"
+        );
+    }
+
+    /// …and the same install is refused for a terminal binding, because `portable_pty` quotes by
+    /// the ordinary `argv` rules and `cmd.exe` re-parses what it is handed. Measured, not reasoned:
+    /// see [`crate::path_search::SpawnVia`].
+    #[test]
+    fn the_same_install_is_refused_for_a_terminal_binding_and_says_why() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\claude.cmd"]);
+        let err = resolve_claude_executable(&deps, SpawnVia::PortablePty).unwrap_err();
+        assert!(err.contains(r"C:\npm\claude.cmd"), "{err}");
+        assert!(err.contains("cmd.exe"), "{err}");
+        assert!(err.contains("CVE-2024-24576"), "{err}");
+        assert!(err.contains(CLAUDE_PATH_ENV), "{err}");
+        assert!(!err.contains("was not found on PATH"), "{err}");
+    }
+
+    /// A native install is unaffected by any of this — the no-regression fence for the two vendors
+    /// that ship an executable image today.
+    #[test]
+    fn a_native_install_resolves_the_same_for_both_spawns() {
+        let windows = fake(Platform::Windows, r"C:\p", &[r"C:\p\claude.exe"]);
+        let posix = fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]);
+        for via in [SpawnVia::StdProcess, SpawnVia::PortablePty] {
+            assert_eq!(
+                resolve_claude_executable(&windows, via).unwrap(),
+                r"C:\p\claude.exe",
+                "{via:?}"
+            );
+            let found = resolve_claude_executable(&posix, via).unwrap();
+            assert_eq!(found, "/usr/bin/claude", "{via:?}");
+        }
     }
 
     #[test]
@@ -138,7 +194,7 @@ mod tests {
             fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe"]),
             r"C:\gone\claude.exe",
         );
-        let err = resolve_claude_executable(&deps).unwrap_err();
+        let err = resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap_err();
         assert!(err.contains("is not an executable file"), "{err}");
         assert!(!err.contains(r"C:\a\claude.exe"), "the search must not have run: {err}");
     }
@@ -146,34 +202,32 @@ mod tests {
     #[test]
     fn a_relative_override_is_refused_by_the_target_platforms_rules() {
         let deps = with_override(fake(Platform::Windows, r"C:\a", &[]), r"bin\claude.exe");
-        assert!(resolve_claude_executable(&deps).unwrap_err().contains("must be an absolute path"));
+        assert!(resolve_claude_executable(&deps, SpawnVia::StdProcess)
+            .unwrap_err()
+            .contains("must be an absolute path"));
     }
 
+    /// An override at a shim follows the spawn method in both directions: a `pty` binding refuses
+    /// it with the reason, and `sdk` mode honours it — pointing `CADRE_CLAUDE_PATH` at the shim npm
+    /// installed is a reasonable thing to do, and it works.
     #[test]
-    fn an_override_pointing_at_a_shim_names_the_shell_problem() {
+    fn an_override_pointing_at_a_shim_follows_the_spawn_method() {
         let deps = with_override(
             fake(Platform::Windows, r"C:\a", &[r"C:\npm\claude.cmd"]),
             r"C:\npm\claude.cmd",
         );
-        let err = resolve_claude_executable(&deps).unwrap_err();
+        let err = resolve_claude_executable(&deps, SpawnVia::PortablePty).unwrap_err();
         assert!(err.contains("batch shim"), "{err}");
-    }
-
-    #[test]
-    fn a_shim_only_path_is_reported_as_a_shim_not_as_missing() {
-        // "not found" would send someone to reinstall what they have installed. The wording is the
-        // whole value of this branch, so it is asserted rather than the mere fact of failure.
-        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\claude.cmd"]);
-        let err = resolve_claude_executable(&deps).unwrap_err();
-        assert!(err.contains(r"C:\npm\claude.cmd"), "{err}");
-        assert!(err.contains(".cmd"), "{err}");
-        assert!(err.contains(CLAUDE_PATH_ENV), "{err}");
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            r"C:\npm\claude.cmd"
+        );
     }
 
     #[test]
     fn nothing_anywhere_names_the_platforms_executable_and_the_fix() {
         let deps = fake(Platform::Posix, "/usr/bin", &[]);
-        let err = resolve_claude_executable(&deps).unwrap_err();
+        let err = resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap_err();
         assert!(err.contains("looked for claude)"), "{err}");
         assert!(err.contains(CLAUDE_PATH_ENV), "{err}");
     }
@@ -184,6 +238,9 @@ mod tests {
         // how a shell unsets one by accident, and treating it as "an explicit instruction to use
         // the empty path" would refuse every spawn on that machine.
         let deps = with_override(fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]), "   ");
-        assert_eq!(resolve_claude_executable(&deps).unwrap(), "/usr/bin/claude");
+        assert_eq!(
+            resolve_claude_executable(&deps, SpawnVia::StdProcess).unwrap(),
+            "/usr/bin/claude"
+        );
     }
 }

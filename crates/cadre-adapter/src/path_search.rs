@@ -118,17 +118,109 @@ impl PathSearchDeps {
 /// `cmd.exe`'s built-in value, used when `PATHEXT` is unset.
 pub const DEFAULT_PATHEXT: &str = ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC";
 
-/// The extensions `CreateProcess` cannot run.
+/// The extensions Windows runs by handing the command line to `cmd.exe`.
 ///
-/// Measured on the TypeScript side: `spawnSync("x.cmd")` fails `EINVAL` on Node >= 18.20 (the
-/// CVE-2024-27980 fix). **The measurement does not transfer to Rust** — `std::process::Command`
-/// on Windows goes through `CreateProcess` too and cannot run a `.cmd` either, but it fails with
-/// a different error and `portable-pty` wraps it again. The exclusion is kept for the reason it
-/// was introduced rather than for the error code: an npm global install puts exactly such a shim
-/// on `PATH`, the caller hands the resolved path to something that spawns it *without a shell*, and
-/// a shim is not that. The resolvers report it with wording that names the shim, so a user is not
-/// sent to reinstall the thing they already installed.
+/// Whether that is launchable depends entirely on **who does the spawning**, which is what
+/// [`SpawnVia`] exists to say. Nothing here is excluded unconditionally.
 pub const BATCH_SHIM_EXTENSIONS: [&str; 2] = [".cmd", ".bat"];
+
+/// How the caller will start the path this search hands back.
+///
+/// # Why the search has to know
+///
+/// An npm global install puts a `.cmd` shim on a Windows `PATH` and **no executable image** —
+/// `npm i -g @google/gemini-cli` leaves `gemini`, `gemini.cmd` and `gemini.ps1`, none of them a
+/// PE. Whether that shim is a usable answer is not a property of the file; it is a property of the
+/// spawn, and the two spawns this repository performs disagree. So the caller names its spawn and
+/// the search answers for that spawn, rather than every caller getting the strictest answer and
+/// every npm-distributed agent being unlaunchable.
+///
+/// # Measured on this machine — Windows 11, rustc 1.96, portable-pty 0.9
+///
+/// Windows itself runs a `.bat`/`.cmd` from `CreateProcess` by starting `cmd.exe` on it. That
+/// implicit hand-off *is* CVE-2024-24576 ("BatBadBut"): `cmd.exe` then re-parses a command line
+/// that was quoted for `argv`. Both spawns below therefore reach `cmd.exe`; only one of them
+/// quotes for it.
+///
+/// Both ran `C:\nvm4w\nodejs\gemini.cmd --version` to exit 0 printing `0.55.1`. They differ on
+/// the argument `a"&echo INJECTED&"b`, passed to a batch file that echoes `%1`:
+///
+/// - [`std::process::Command`] delivers it as **data** — the shim received
+///   `a""&echo INJECTED&""b`, `cmd.exe`'s own escaping — and refuses outright what it cannot
+///   escape: an argument containing a newline fails with `InvalidInput: batch file arguments are
+///   invalid` rather than being mangled.
+/// - `portable_pty` 0.9 **executed it**: `INJECTED` was printed by `cmd.exe` and the shim exited 1
+///   instead of its own 7.
+///
+/// So the exclusion this replaces rested on a claim that measures false — `std::process::Command`
+/// runs a `.cmd` perfectly well, having gained a batch-specific escaper in the 1.77.2 CVE fix —
+/// while the *reason* it was written down survives in one of the two cases:
+/// `portable_pty::CommandBuilder` quotes by the ordinary `argv` rules (`cmdbuilder.rs`'s
+/// `append_quoted`, which escapes only space, tab, newline and `"`), so a quote in any argument
+/// closes the quoting and what follows is read by `cmd.exe` as a command.
+///
+/// (The extensionless `gemini` sh script is not launchable by either: `CreateProcess` reports
+/// `os error 193`. It is never a candidate anyway, because `PATHEXT` does not contain the empty
+/// extension.)
+///
+/// # What a resolved shim still costs, and what escaping cannot buy
+///
+/// Two constraints come with the `cmd.exe` hop and are **loud** rather than silent, which is why
+/// they are a note and not a reason to keep refusing: an argument containing CR or LF is rejected
+/// at spawn (`InvalidInput: batch file arguments are invalid`) instead of being mangled, and the
+/// command line passes through `cmd.exe`'s ~8191-character limit rather than `CreateProcess`'s
+/// 32767 — so a very large single argument (`--mcp-config <json>`) can fail against a shim where
+/// an executable image would have taken it. Since the search stays directory-major, this applies
+/// whenever the shim is what the user's own `PATH` puts first, which is also what their shell
+/// would run.
+///
+/// And one thing no argument escaping can fix, recorded so the CVE note above is not read as
+/// "a batch shim is safe": **the shim's own environment expansion**. npm's generated shim expands
+/// `%COMSPEC%` and `%PATHEXT%` into batch source, so a child environment carrying
+/// `COMSPEC=x&echo INJECTED` makes the shim run `echo INJECTED` — measured on this machine, with
+/// both variables. That is the batch file's code, not our command line. It moves no boundary:
+/// `packages/protocol/src/binding.ts` already states that `SpawnArgs.env` reaches the child and
+/// that a caller who can set it "has already pointed the agent at a model of their choosing", and
+/// the same caller can set `PATH` or declare an MCP server, both of which are execution outright.
+/// The gate is against the *agent*, not against the human who started the session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SpawnVia {
+    /// [`std::process::Command`] — and so also `tokio::process::Command` and `async_process`,
+    /// which are both built on it and inherit its batch escaping. Every stdio driver in this
+    /// repository (the Claude SDK, `codex app-server`, the ACP agent) is one of these.
+    StdProcess,
+    /// `portable_pty::CommandBuilder` — `pty` mode and the shell subsystem.
+    PortablePty,
+}
+
+impl SpawnVia {
+    /// The extensions this spawn method must not be handed on `platform`.
+    ///
+    /// Empty off Windows, and that is the fact rather than a simplification: a `.cmd` suffix means
+    /// nothing to `execve`, so a POSIX file carrying one is an ordinary program.
+    #[must_use]
+    pub fn refuses(self, platform: Platform) -> &'static [&'static str] {
+        match (self, platform) {
+            (Self::PortablePty, Platform::Windows) => &BATCH_SHIM_EXTENSIONS,
+            // Safe: `std`'s batch escaper *is* the CVE-2024-24576 fix, and it refuses an argument
+            // it cannot escape rather than mis-escaping it.
+            (Self::StdProcess, _) | (Self::PortablePty, Platform::Posix) => &[],
+        }
+    }
+
+    /// Would this spawn refuse `path` on `platform`?
+    ///
+    /// **Trailing spaces and dots are trimmed before the extension is read**, because Win32
+    /// ignores them: `x.cmd ` opens, and runs, the file called `x.cmd`. Measured — `fs::metadata`
+    /// resolves the spelling and both spawns started the batch through it. Comparing the literal
+    /// suffix would therefore let one space walk past this, which for an override or a
+    /// caller-supplied executable path is the whole refusal.
+    #[must_use]
+    pub fn refuses_path(self, path: &str, platform: Platform) -> bool {
+        let lower = path.trim_end_matches([' ', '.']).to_lowercase();
+        self.refuses(platform).iter().any(|ext| lower.ends_with(ext))
+    }
+}
 
 /// Normalized, de-duplicated `PATHEXT` entries — leading dot added, order preserved.
 #[must_use]
@@ -185,7 +277,12 @@ fn candidate_names(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Vec<S
         .collect()
 }
 
-/// The first executable named `name` on `PATH`, or `None`.
+/// The first executable named `name` on `PATH` that `via` can start, or `None`.
+///
+/// **`via` is not advice.** It is the only public way to run this search, precisely so a call site
+/// cannot ask for "any hit at all" and hand a `portable-pty` spawn something `cmd.exe` would
+/// re-parse. The diagnostic lookup that *does* want the refused hit is [`find_refused_shim`],
+/// which is crate-private and returns only what `via` rejected.
 ///
 /// Directory-major, extension-minor: an earlier `PATH` entry wins outright, and within one
 /// directory `PATHEXT` decides — so a real `claude.exe` beats a `claude.cmd` shim beside it.
@@ -199,11 +296,27 @@ fn candidate_names(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Vec<S
 /// - **relative `PATH` entries are skipped.** The result is handed to a spawn with a *different*
 ///   `cwd`, so a relative hit would name a different file there — or no file at all.
 #[must_use]
-pub fn find_executable_on_path(
+pub fn find_executable_on_path(name: &str, deps: &PathSearchDeps, via: SpawnVia) -> Option<String> {
+    search(name, deps, via.refuses(deps.platform))
+}
+
+/// What [`find_executable_on_path`] would have found if `via` refused nothing — but **only when it
+/// is something `via` refuses**, which is exactly the case a diagnosis has to name.
+///
+/// Crate-private on purpose. It is the one lookup that ignores the spawn method, so its only
+/// callers are the two error messages and no consumer of this crate can reach it to spawn with.
+/// For a `via` that refuses nothing it is always `None`, which is what makes a stdio resolver's
+/// shim wording unreachable rather than merely unused.
+pub(crate) fn find_refused_shim(
     name: &str,
     deps: &PathSearchDeps,
-    exclude: &[&str],
+    via: SpawnVia,
 ) -> Option<String> {
+    let found = search(name, deps, &[])?;
+    via.refuses_path(&found, deps.platform).then_some(found)
+}
+
+fn search(name: &str, deps: &PathSearchDeps, exclude: &[&str]) -> Option<String> {
     let raw = deps.env_any(&["PATH", "Path", "path"]).unwrap_or("").to_string();
     let names = candidate_names(name, deps, exclude);
     if names.is_empty() {
@@ -353,11 +466,11 @@ pub struct ResolvedCommand {
 ///
 /// 1. The `CADRE_*_PATH` override — checked by the same rules the search enforces, so a bad value
 ///    is fatal rather than skipped.
-/// 2. The command on `PATH`, resolved the way the OS would (`PATHEXT` on Windows), **excluding
-///    `.cmd`/`.bat` shims**: the result is spawned without a shell, and a batch file is not
-///    launchable that way. This is the rule an npm-distributed agent runs straight into — it
-///    installs a `.cmd` shim on Windows — so the diagnosis for that case is its own sentence
-///    rather than "not found".
+/// 2. The command on `PATH`, resolved the way the OS would (`PATHEXT` on Windows), minus whatever
+///    `via` cannot start safely. For a stdio spawn that is nothing, so an npm-distributed agent —
+///    which on Windows installs a `.cmd` shim and no executable image — resolves to its shim and
+///    runs. For a `portable-pty` spawn it is the batch shims, and *that* case gets its own
+///    sentence rather than "not found".
 /// 3. A bare command name, letting the OS resolve it. The OS's own lookup sees things this walk
 ///    deliberately does not (relative `PATH` entries, Windows app-execution aliases), so refusing
 ///    here would regress an install that works.
@@ -368,36 +481,39 @@ pub struct ResolvedCommand {
 pub fn resolve_vendor_command(
     spec: VendorCommand,
     deps: &PathSearchDeps,
+    via: SpawnVia,
 ) -> std::result::Result<ResolvedCommand, String> {
     if let Some(override_path) = deps.env.get(spec.override_env).map(|value| value.trim()) {
         if !override_path.is_empty() {
-            return check_override(spec, override_path, deps)
+            return check_override(spec, override_path, deps, via)
                 .map(|command| ResolvedCommand { command, lookup_failure: None });
         }
     }
-    if let Some(on_path) = find_executable_on_path(spec.command, deps, &BATCH_SHIM_EXTENSIONS) {
+    if let Some(on_path) = find_executable_on_path(spec.command, deps, via) {
         return Ok(ResolvedCommand { command: on_path, lookup_failure: None });
     }
     Ok(ResolvedCommand {
         command: spec.command.to_string(),
-        lookup_failure: Some(not_found_message(spec, deps)),
+        lookup_failure: Some(not_found_message(spec, deps, via)),
     })
 }
 
 /// The diagnosis for a bare spawn the OS could not satisfy either, naming the problem and both
 /// fixes.
 ///
-/// A shim-only `PATH` gets its own wording: "not found" would send someone to reinstall the thing
-/// they have already installed, and a bare spawn fails on a `.cmd` just as directly as on nothing
-/// at all.
-fn not_found_message(spec: VendorCommand, deps: &PathSearchDeps) -> String {
+/// A `PATH` whose only hit is one `via` refuses gets its own wording: "not found" would send
+/// someone to reinstall the thing they have already installed.
+fn not_found_message(spec: VendorCommand, deps: &PathSearchDeps, via: SpawnVia) -> String {
     let VendorCommand { command, override_env, label, install_url } = spec;
-    if let Some(shim) = find_executable_on_path(command, deps, &[]) {
+    if let Some(shim) = find_refused_shim(command, deps, via) {
         let ext = shim.rfind('.').map_or_else(String::new, |i| shim[i..].to_string());
         return format!(
-            "The only {label} on PATH is {shim}, a shim CADRE cannot launch directly (a {ext} is \
-             not an executable image, so it cannot be spawned without a shell). Install the native \
-             build ({install_url}), or set {override_env} to the executable the shim invokes."
+            "The only {label} on PATH is {shim}, and this session runs its program in a terminal. \
+             Windows starts a {ext} by handing the command line to cmd.exe, which re-parses the \
+             quoting, so an argument could be read as a second command (CVE-2024-24576) — CADRE \
+             will not spawn a batch shim that way. Install the native build ({install_url}), set \
+             {override_env} to the executable the shim invokes, or use a non-terminal mode, which \
+             escapes for cmd.exe correctly and can run the shim."
         );
     }
     let exe = if deps.platform == Platform::Windows {
@@ -416,6 +532,7 @@ fn check_override(
     spec: VendorCommand,
     override_path: &str,
     deps: &PathSearchDeps,
+    via: SpawnVia,
 ) -> std::result::Result<String, String> {
     let VendorCommand { override_env, label, .. } = spec;
     if !is_absolute(override_path, deps.platform) {
@@ -424,11 +541,11 @@ fn check_override(
              {override_path})."
         ));
     }
-    let lower = override_path.to_lowercase();
-    if BATCH_SHIM_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
+    if via.refuses_path(override_path, deps.platform) {
         return Err(format!(
-            "{override_env} points at {override_path}; a batch shim cannot be spawned without a \
-             shell. Set it to the executable the shim invokes."
+            "{override_env} points at {override_path}; a batch shim cannot be spawned into a \
+             terminal safely — Windows runs it through cmd.exe, which re-parses the arguments \
+             (CVE-2024-24576). Set it to the executable the shim invokes."
         ));
     }
     if !(deps.is_executable)(override_path) {
@@ -469,6 +586,15 @@ mod tests {
     use super::testing::fake;
     use super::*;
 
+    /// The vendor spec the resolver tests share; the strings are Gemini's because it is the
+    /// npm-distributed case this all turns on.
+    const NPM_VENDOR: VendorCommand = VendorCommand {
+        command: "gemini",
+        override_env: "CADRE_GEMINI_PATH",
+        label: "Gemini CLI",
+        install_url: "https://example.invalid/install",
+    };
+
     #[test]
     fn an_earlier_path_entry_wins_over_a_better_extension_later() {
         // Directory-major: `/a/claude` beats `/b/claude.exe` even though `.exe` sorts first in
@@ -478,23 +604,87 @@ mod tests {
             r"C:\a;C:\b",
             &[r"C:\a\claude.cmd", r"C:\b\claude.exe"],
         );
-        assert_eq!(find_executable_on_path("claude", &deps, &[]), Some(r"C:\a\claude.cmd".into()));
+        assert_eq!(
+            find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
+            Some(r"C:\a\claude.cmd".into())
+        );
     }
 
     #[test]
     fn within_one_directory_a_real_exe_beats_a_shim() {
         let deps = fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe", r"C:\a\claude.cmd"]);
-        assert_eq!(find_executable_on_path("claude", &deps, &[]), Some(r"C:\a\claude.exe".into()));
+        assert_eq!(
+            find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
+            Some(r"C:\a\claude.exe".into())
+        );
     }
 
+    /// **The defect.** An npm global install leaves a `.cmd` and no executable image, and a stdio
+    /// spawn runs it — `std::process::Command` gained a batch-specific escaper in the
+    /// CVE-2024-24576 fix. Refusing it here made every npm-distributed agent unlaunchable on
+    /// Windows.
     #[test]
-    fn excluding_batch_shims_skips_them_entirely() {
-        // The case the exclusion exists for: the only `claude` is an npm shim. With the exclusion
-        // the walk reports nothing, so the resolver can say "this is a shim" instead of
-        // handing a path to a spawn that cannot run it.
-        let deps = fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.cmd"]);
-        assert_eq!(find_executable_on_path("claude", &deps, &BATCH_SHIM_EXTENSIONS), None);
-        assert_eq!(find_executable_on_path("claude", &deps, &[]), Some(r"C:\a\claude.cmd".into()));
+    fn a_stdio_spawn_takes_an_npm_shim_because_it_can_run_one() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        assert_eq!(
+            find_executable_on_path("gemini", &deps, SpawnVia::StdProcess),
+            Some(r"C:\npm\gemini.cmd".into())
+        );
+    }
+
+    /// …and the other half of the same measurement: `portable_pty` quotes by the ordinary `argv`
+    /// rules, so an argument containing a quote reaches `cmd.exe` as a command. The walk therefore
+    /// reports nothing, and the resolver gets to say why.
+    #[test]
+    fn a_pty_spawn_still_refuses_an_npm_shim() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        assert_eq!(find_executable_on_path("gemini", &deps, SpawnVia::PortablePty), None);
+        assert_eq!(
+            find_refused_shim("gemini", &deps, SpawnVia::PortablePty),
+            Some(r"C:\npm\gemini.cmd".into())
+        );
+    }
+
+    /// The refusal is a Windows fact — `CreateProcess` routing `.bat`/`.cmd` through `cmd.exe`. A
+    /// POSIX file that happens to end in `.cmd` is an ordinary program and `execve` runs it, so
+    /// neither spawn refuses one there.
+    #[test]
+    fn nothing_is_refused_off_windows() {
+        for via in [SpawnVia::StdProcess, SpawnVia::PortablePty] {
+            assert!(via.refuses(Platform::Posix).is_empty(), "{via:?}");
+            assert!(!via.refuses_path("/opt/agent/gemini.cmd", Platform::Posix), "{via:?}");
+        }
+    }
+
+    /// **Win32 ignores trailing spaces and dots in a path component**, so `x.cmd ` names the same
+    /// file as `x.cmd`. Measured: `fs::metadata` resolves both, and `…\hello.cmd ` spawned by name
+    /// ran the batch and returned its exit code — through `portable_pty` as well. A refusal that
+    /// looked only at the literal suffix could therefore be walked past by appending one space.
+    /// (Raised by an independent review.)
+    #[test]
+    fn a_trailing_space_or_dot_cannot_hide_a_batch_shim() {
+        for spelling in [
+            r"C:\npm\gemini.cmd ",
+            r"C:\npm\gemini.cmd.",
+            r"C:\npm\gemini.cmd. ",
+            r"C:\npm\gemini.CMD..  ",
+        ] {
+            assert!(
+                SpawnVia::PortablePty.refuses_path(spelling, Platform::Windows),
+                "{spelling:?} names a batch shim"
+            );
+        }
+        // …and the trimming must not start refusing an executable image.
+        assert!(!SpawnVia::PortablePty.refuses_path(r"C:\p\claude.exe ", Platform::Windows));
+    }
+
+    /// A stdio caller refuses nothing, so the shim diagnosis is unreachable for it rather than
+    /// merely unused — which is what stops a stdio resolver ever saying "CADRE will not spawn a
+    /// batch shim" about a shim it just resolved.
+    #[test]
+    fn a_stdio_spawn_has_no_refused_shim_to_report() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        assert_eq!(find_refused_shim("gemini", &deps, SpawnVia::StdProcess), None);
     }
 
     #[test]
@@ -507,7 +697,7 @@ mod tests {
             &[r".\claude.exe", r"node_modules\.bin\claude.exe", r"C:\real\claude.exe"],
         );
         assert_eq!(
-            find_executable_on_path("claude", &deps, &[]),
+            find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
             Some(r"C:\real\claude.exe".into())
         );
     }
@@ -516,26 +706,84 @@ mod tests {
     fn a_name_that_already_has_an_extension_is_not_extended_again() {
         let deps = fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe"]);
         assert_eq!(
-            find_executable_on_path("claude.exe", &deps, &[]),
+            find_executable_on_path("claude.exe", &deps, SpawnVia::StdProcess),
             Some(r"C:\a\claude.exe".into())
         );
         // …and the pathological `claude.exe.com` is never tried, which a naive append would.
         let deps2 = fake(Platform::Windows, r"C:\a", &[r"C:\a\claude.exe.com"]);
-        assert_eq!(find_executable_on_path("claude.exe", &deps2, &[]), None);
+        assert_eq!(find_executable_on_path("claude.exe", &deps2, SpawnVia::StdProcess), None);
+    }
+
+    /// A name that already carries `.cmd` is used verbatim — and a PTY caller must still not get
+    /// it, or the whole distinction could be walked around by asking for `gemini.cmd`.
+    #[test]
+    fn an_explicit_cmd_name_is_still_refused_for_a_pty_spawn() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        assert_eq!(
+            find_executable_on_path("gemini.cmd", &deps, SpawnVia::StdProcess),
+            Some(r"C:\npm\gemini.cmd".into())
+        );
+        assert_eq!(find_executable_on_path("gemini.cmd", &deps, SpawnVia::PortablePty), None);
     }
 
     #[test]
     fn posix_does_not_apply_pathext() {
         let deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude.exe"]);
-        assert_eq!(find_executable_on_path("claude", &deps, &[]), None);
+        assert_eq!(find_executable_on_path("claude", &deps, SpawnVia::StdProcess), None);
         let deps = fake(Platform::Posix, "/usr/bin", &["/usr/bin/claude"]);
-        assert_eq!(find_executable_on_path("claude", &deps, &[]), Some("/usr/bin/claude".into()));
+        assert_eq!(
+            find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
+            Some("/usr/bin/claude".into())
+        );
     }
 
     #[test]
     fn quoted_windows_path_entries_lose_their_quotes() {
         let deps = fake(Platform::Windows, "\"C:\\a\"", &[r"C:\a\claude.exe"]);
-        assert_eq!(find_executable_on_path("claude", &deps, &[]), Some(r"C:\a\claude.exe".into()));
+        assert_eq!(
+            find_executable_on_path("claude", &deps, SpawnVia::StdProcess),
+            Some(r"C:\a\claude.exe".into())
+        );
+    }
+
+    /// End to end through the shared chain: the npm case that used to be reported unavailable is
+    /// now a resolved path with no prepared diagnosis.
+    #[test]
+    fn the_shared_chain_resolves_an_npm_shim_for_a_stdio_vendor() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        let resolved = resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::StdProcess).unwrap();
+        assert_eq!(resolved.command, r"C:\npm\gemini.cmd");
+        assert_eq!(resolved.lookup_failure, None);
+    }
+
+    /// …and for a terminal binding it is still the bare-name last resort, with a sentence naming
+    /// the shim, the mechanism and both fixes — never "not found".
+    #[test]
+    fn the_shared_chain_refuses_an_npm_shim_for_a_pty_vendor_and_says_why() {
+        let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        let resolved = resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::PortablePty).unwrap();
+        assert_eq!(resolved.command, "gemini");
+        let reason = resolved.lookup_failure.expect("a refused shim is a prepared diagnosis");
+        assert!(reason.contains(r"C:\npm\gemini.cmd"), "{reason}");
+        assert!(reason.contains(".cmd"), "{reason}");
+        assert!(reason.contains("cmd.exe"), "{reason}");
+        assert!(reason.contains("CADRE_GEMINI_PATH"), "{reason}");
+        assert!(!reason.contains("was not found on PATH"), "{reason}");
+    }
+
+    /// The override is held to the spawn's rules too, in both directions: a stdio vendor may be
+    /// pointed at the shim npm installed, and a terminal one may not.
+    #[test]
+    fn an_override_at_a_shim_follows_the_spawn_method() {
+        let mut deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
+        deps.env.insert("CADRE_GEMINI_PATH".to_string(), r"C:\npm\gemini.cmd".to_string());
+        assert_eq!(
+            resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::StdProcess).unwrap().command,
+            r"C:\npm\gemini.cmd"
+        );
+        let error = resolve_vendor_command(NPM_VENDOR, &deps, SpawnVia::PortablePty).unwrap_err();
+        assert!(error.contains("batch shim"), "{error}");
+        assert!(error.contains("CVE-2024-24576"), "{error}");
     }
 
     #[test]
