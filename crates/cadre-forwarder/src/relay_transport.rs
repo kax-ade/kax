@@ -120,6 +120,14 @@ use crate::rest::RelayRest;
 /// only the first is machine-scoped. See [`scope_of`] for what the second one costs.
 const MACHINE_SCOPE_COMMANDS: [&str; 3] = ["client.hello", "session.list", "session.spawn"];
 
+/// How many session-scoped frames may wait on one room join before the gate stops holding them.
+///
+/// The window is one relay ack round trip, so this is a ceiling on a burst rather than a queue
+/// depth: `cadre attach` puts one line in it, a paste puts a handful. It exists so that a join
+/// which never settles cannot turn a fixed silent drop into unbounded memory. See
+/// [`RelayTransportClient::hold_until_joined`].
+const MAX_HELD_FRAMES: usize = 256;
+
 /// The user keypair this client authenticates and unwraps grants with.
 ///
 /// From `cadre login` / the GUI's relay settings — the *user's* ed25519 identity, not the machine's.
@@ -268,6 +276,10 @@ struct Inner {
     /// One reassembler for the whole transport, because a chunk group id is only unique within the
     /// sender that minted it and there is exactly one sender on the far side of this socket.
     reassembler: Mutex<BinaryChunkReassembler>,
+    /// Sessions whose room join is in flight, and the session-scoped frames waiting on it. An entry
+    /// exists only between [`SessionTransport::send`]'s `SessionAttach` and the join settling. See
+    /// [`RelayTransportClient::hold_until_joined`] — issue #183.
+    joining: Mutex<HashMap<String, Vec<Value>>>,
 }
 
 impl std::fmt::Debug for Inner {
@@ -336,6 +348,7 @@ impl RelayTransportClient {
                             drop_log(&format!("[cadre:relay] chunk dropped: {reason}"));
                         }),
                 ),
+                joining: Mutex::new(HashMap::new()),
             }),
         })
     }
@@ -420,6 +433,59 @@ impl RelayTransportClient {
         first
     }
 
+    /// Hold a session-scoped frame if that session's room join is still in flight. **True means
+    /// held**, and a held frame is emitted by [`Self::flush_joined`] the moment the join settles.
+    ///
+    /// **Issue #183 is this function.** The relay forwards a session-scoped frame only from a
+    /// client that is *in* that session's room — `server.go`'s `onUserFrame` is
+    /// `if !s.hub.in(conn, frame.Room(…)) { return }`, a bare drop with no ack and no log — and
+    /// `send(SessionAttach)` joins that room from a spawned task. Every session-scoped command sent
+    /// between the attach and the completion of that join therefore reached the relay from outside
+    /// the room and was discarded, invisibly: the client believed it sent, and the daemon never saw
+    /// it. `cadre attach`'s first `session.input` is exactly that command, because
+    /// `verbs::stdin_lines` starts reading before `connect()` is even called, so a line typed while
+    /// the CLI was still connecting is delivered microseconds after the attach.
+    ///
+    /// Only a session **being attached** is held. A session this client never attached (the spawn
+    /// client of #181, or a daemon-local caller) has no gate and keeps today's behaviour, which
+    /// keeps this change to the race it is about.
+    fn hold_until_joined(&self, value: &Value) -> bool {
+        let (scope, session_id) = Self::scope_of(value);
+        if scope != FrameScope::Session {
+            return false;
+        }
+        let Some(session_id) = session_id else { return false };
+        let mut joining = self.inner.joining.lock().expect("joining mutex poisoned");
+        let Some(held) = joining.get_mut(&session_id) else { return false };
+        if held.len() >= MAX_HELD_FRAMES {
+            // The gate closes a window bounded by one relay ack timeout, so a caller that produced
+            // this many frames inside it is not the case it exists for. Sent rather than discarded:
+            // the room may already be joined by the time it arrives, and a frame with a chance is
+            // better than one with none. Loud either way — an unbounded hold would be this fix
+            // trading a silent drop for silent memory growth.
+            drop(joining);
+            self.log(&format!(
+                "[cadre:relay] session={session_id}'s room join is still in flight and \
+                 {MAX_HELD_FRAMES} frames are already waiting on it; sending this one anyway. If \
+                 the relay has not admitted this client to the room it will be discarded there."
+            ));
+            return false;
+        }
+        held.push(value.clone());
+        true
+    }
+
+    /// Open the gate for `session_id` and emit everything that waited, in the order it was sent.
+    ///
+    /// Removing the entry and draining it under one lock is what makes the hand-off atomic: a frame
+    /// sent after the removal goes straight out, and it was sent after everything drained here.
+    fn flush_joined(&self, session_id: &str) {
+        let held = self.inner.joining.lock().expect("joining mutex poisoned").remove(session_id);
+        for value in held.unwrap_or_default() {
+            self.emit_frame_now(&value);
+        }
+    }
+
     fn key_for(&self, scope: FrameScope, session_id: Option<&str>) -> Option<String> {
         match scope {
             FrameScope::Machine => {
@@ -435,7 +501,7 @@ impl RelayTransportClient {
         }
     }
 
-    /// Seal one command and put it on the relay socket. **False means nothing went out.**
+    /// Seal one command and put it on the relay socket, **or hold it until its room is joined**.
     ///
     /// Synchronous, and that is a requirement rather than a convenience: [`SessionTransport::send`]
     /// and [`SessionTransport::send_binary`] are both synchronous in the TypeScript and in this
@@ -443,7 +509,18 @@ impl RelayTransportClient {
     /// a caller with a text encoding to fall back on cannot use a promise. Everything here is CPU
     /// plus a queue push into `cadre-relay-client`; the only asynchronous thing on the path, the
     /// grant re-fetch, is spawned.
+    ///
+    /// **False means nothing went out**, and a held frame is not that: it goes out when the join
+    /// completes. See [`Self::hold_until_joined`].
     fn emit_frame(&self, value: &Value) -> bool {
+        if self.hold_until_joined(value) {
+            return true;
+        }
+        self.emit_frame_now(value)
+    }
+
+    /// [`Self::emit_frame`] with the join gate already answered — the path the flush takes.
+    fn emit_frame_now(&self, value: &Value) -> bool {
         let Some(client) = self.client() else { return false };
         let (scope, session_id) = Self::scope_of(value);
         let Some(key) = self.key_for(scope, session_id.as_deref()) else {
@@ -1149,18 +1226,34 @@ impl SessionTransport for RelayTransportClient {
             let Some(client) = self.client() else { return };
             let me = self.clone();
             let session_id = attach.session_id.clone();
+            // The gate opens **here**, synchronously, before the join is spawned: a `session.input`
+            // sent on this same task microseconds later must find it. See
+            // [`Self::hold_until_joined`] — issue #183.
+            //
+            // `or_default`, not `insert`: a second attach for a session already joining must not
+            // discard what the first one is holding.
+            self.inner
+                .joining
+                .lock()
+                .expect("joining mutex poisoned")
+                .entry(session_id.clone())
+                .or_default();
             // Join the room **first**: replayed events broadcast to the room, so membership must
             // precede the frame. `relay-client.ts` gets this ordering from an ack callback; here it
-            // is an awaited join in a spawned task, which is the same ordering with the same
-            // consequence — a command sent immediately afterwards can reach the relay before this
-            // frame does, exactly as it can there.
+            // is an awaited join in a spawned task, which is the same ordering.
             tokio::spawn(async move {
                 // A denial is not a reason to withhold the attach: the relay answers `false` for
                 // "no such machine", "not yours" and "the database blinked" alike, and the frame is
                 // this client's only way to find out which. `relay-client.ts` ignores the ack's
                 // value for the same reason — it uses the callback only for its timing.
-                let _ = client.join_session(session_id).await;
-                me.emit_frame(&value);
+                //
+                // It is also not a reason to withhold what is held: `join_session` is bounded by the
+                // client's ack timeout and answers `Err` rather than hanging, so the gate opens on
+                // every outcome. A fix that stranded a user's input on a denied join would be a
+                // worse failure than the one it replaced.
+                let _ = client.join_session(session_id.clone()).await;
+                me.emit_frame_now(&value);
+                me.flush_joined(&session_id);
             });
             return;
         }

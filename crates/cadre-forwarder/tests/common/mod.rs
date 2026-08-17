@@ -127,6 +127,13 @@ pub struct StubRelay {
     /// get past `connect` without one — `RelayClient::join_machine` awaits the ack. Nothing the
     /// forwarder sends is a `room`, so this is inert for every test that predates it.
     denied_rooms: Arc<Mutex<Vec<String>>>,
+    /// How long a session-join ack is withheld. **The race window of issue #183, made a duration a
+    /// test can steer**: the real one is a relay round trip, and asserting what a client does inside
+    /// it needs it to be longer than a scheduler hiccup rather than shorter.
+    ///
+    /// A machine join is never stalled: `connect` awaits it, so stalling it would only slow every
+    /// test down.
+    room_ack_delay: Arc<Mutex<std::time::Duration>>,
 }
 
 impl std::fmt::Debug for StubRelay {
@@ -156,7 +163,10 @@ impl StubRelay {
         let disconnect: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
             Arc::new(Mutex::new(None));
         let denied_rooms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let room_ack_delay = Arc::new(Mutex::new(std::time::Duration::ZERO));
 
+        let delays = Arc::clone(&room_ack_delay);
+        let delayed_acks = outbound.clone();
         let served = Arc::clone(&recorded);
         let notify = Arc::clone(&progress);
         let closed = Arc::clone(&hung_up);
@@ -205,12 +215,36 @@ impl StubRelay {
                                         id: envelope.id.clone(),
                                         data: Some(serde_json::json!({ "ok": ok })),
                                     };
-                                    if write
-                                        .send(Message::Text(encode_envelope(&ack).into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
+                                    let label = envelope
+                                        .data
+                                        .as_ref()
+                                        .map(room_label)
+                                        .unwrap_or_default();
+                                    let delay = if label.starts_with("session:") {
+                                        *delays.lock().expect("room ack delay mutex")
+                                    } else {
+                                        std::time::Duration::ZERO
+                                    };
+                                    if delay.is_zero() {
+                                        if write
+                                            .send(Message::Text(encode_envelope(&ack).into()))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    } else {
+                                        // Through the outbound queue rather than by sleeping here:
+                                        // this loop is also what *records* the frames the client
+                                        // sends during the stall, and blocking it would hide the
+                                        // ordering the stall exists to expose.
+                                        let queued = delayed_acks.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(delay).await;
+                                            let _ = queued.send(Message::Text(
+                                                encode_envelope(&ack).into(),
+                                            ));
+                                        });
                                     }
                                 }
                                 served.lock().expect("recorded mutex").envelopes.push(envelope);
@@ -234,13 +268,27 @@ impl StubRelay {
             }
         });
 
-        Self { addr, recorded, outbound, progress, hung_up, disconnect, denied_rooms }
+        Self {
+            addr,
+            recorded,
+            outbound,
+            progress,
+            hung_up,
+            disconnect,
+            denied_rooms,
+            room_ack_delay,
+        }
     }
 
     /// Answer `{"ok":false}` for this room from now on. §4.1's denials are uniform, so this is
     /// every reason the relay has for refusing one.
     pub fn deny_room(&self, room: &str) {
         self.denied_rooms.lock().expect("denied rooms mutex").push(room.to_owned());
+    }
+
+    /// Withhold every **session**-join ack for `delay`. See [`StubRelay::room_ack_delay`].
+    pub fn stall_session_joins(&self, delay: std::time::Duration) {
+        *self.room_ack_delay.lock().expect("room ack delay mutex") = delay;
     }
 
     /// Every `room` request the client made, in order, as `machine:<id>` / `session:<id>` /
