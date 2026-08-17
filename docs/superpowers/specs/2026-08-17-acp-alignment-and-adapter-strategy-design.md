@@ -25,7 +25,9 @@ runtime binaries, with no version detection anywhere.** Neither
 correctness comments cite `codex-cli 0.133`; the binary on the development
 machine is `0.147`.
 
-Two measurements taken while scoping:
+Measurements taken while scoping. The first was found by inspection; the rest by
+P0, which is where the detail lives —
+[`2026-08-17-permission-translation-matrix.md`](./2026-08-17-permission-translation-matrix.md).
 
 - **A live defect.** `crates/cadre-adapter/src/codex_app_server/adapter.rs:256`
   answers every `item/*/requestApproval` with `{decision: …}`. Correct for
@@ -33,8 +35,32 @@ Two measurements taken while scoping:
   `item/permissions/requestApproval`, whose 0.147 response schema
   (`PermissionsRequestApprovalResponse`) requires `permissions` and defines no
   `decision` field. Verified statically against the generated schema; **not yet
-  reproduced live.** The Codex `cancel` decision (deny *and* interrupt the turn)
-  is also unmodelled.
+  reproduced live.**
+
+  P0 established that this is **not fixable by choosing a different decision
+  string.** A correct allow is `{"permissions": <echo of params.permissions>,
+  "scope": …}`, and the params are unavailable: the pending map retains only
+  `(jsonrpc id, method)` (`adapter.rs:93`, `:116`) after forwarding `params` to
+  clients at `:119`. **The fix is retaining params.** A correct *deny* has no
+  representation at all — the response schema has no negative variant — so Spec A
+  must either measure what `{"permissions":{}}` means or refuse the decision the
+  way the daemon already refuses an unhonourable `scope:"session"`.
+
+- **Every denial on the legacy dialect is malformed.** `adapter.rs:262-266` sends
+  `{"decision":"denied"}` for `execCommandApproval` / `applyPatchApproval`. At
+  0.147 `ReviewDecision.denied` is an externally-tagged **object requiring
+  `rejection`** — `{"decision":{"denied":{"rejection":"…"}}}`. Only `approved`,
+  `approved_for_session`, `timed_out` and `abort` are bare strings. Verified
+  directly against the generated schema. Same drift class as the defect above,
+  from the same `0.133` pin.
+
+- **`scope` is silently dropped on the legacy dialect**, while
+  `session_scoped_approvals()` returns `true` unconditionally
+  (`adapter.rs:229-231`). The daemon therefore admits `scope:"session"` and the
+  audit trail records a standing rule that was never applied. **The capability is
+  per request method, not per session** — a correction Spec B must carry into the
+  protocol.
+
 - **Coverage.** `codex app-server generate-json-schema` on 0.147 emits 167
   methods; we model roughly 14. Missing and useful: `turn/plan/updated`,
   `item/plan/delta`, `turn/diff/updated`, `turn/interrupt`, `turn/steer`,
@@ -300,8 +326,8 @@ and both A and B depend on it.
 
 | Spec | Contents | Depends on |
 |---|---|---|
-| **A — drift hardening** | Version probes for both CLIs; Codex schema conformance gate; fix `item/permissions/requestApproval` in `crates/cadre-adapter` (**Rust only** — see §9); support the Codex `cancel` decision **as a provider-local response value**; correct stale docs (§9) | P0 |
-| **B — ACP-aligned contract** | §3a adoption; §3b CADRE-native additions incl. the lifecycle state machine; §3c conventions; the D7 projection with its exhaustive and negative tests; separate adapter *operations* from *events*; Apache provenance procedure (§4) if any porting is done | P0 |
+| **A — drift hardening** | Version probes for both CLIs; Codex schema conformance gate; **retain approval params** so `item/permissions/requestApproval` can be answered at all; fix the malformed legacy `denied` reply; honour or refuse `scope` on the legacy dialect; support Codex `abort`/`cancel` **as provider-local response values**; correct stale docs (§9). All in `crates/cadre-adapter` — **Rust only** (§9) | P0 ✅ |
+| **B — ACP-aligned contract** | §3a adoption; §3b CADRE-native additions incl. the lifecycle state machine; §3c conventions; the D7 projection with its exhaustive and negative tests; separate adapter *operations* from *events*; **make `sessionScopedApprovals` per request method** rather than per session, and give `permission_request` an `options` list so a scope choice is offered rather than assumed (both from P0); propagate Claude's `requires_user_interaction`; Apache provenance procedure (§4) if any porting is done | P0 ✅ |
 | **C — ACP client adapter** | New crate on `agent-client-protocol` (v1); spawn each agent by its own command, reusing CADRE's existing executable resolution (which already knows a `.cmd` shim on `PATH` cannot be spawned directly); the `gemini` `Vendor` entry (D11); an ACP-vendor take-over refusal (D12); gate PTY out (D9); interoperability matrix and `initialize` failure policy (D5) | B's adapter contract |
 | **D — mirror toggle** | Settings toggle; keep default on (D10) | — |
 
