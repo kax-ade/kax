@@ -6,7 +6,7 @@ import {
   convertSecretKey,
   secretboxOpen,
 } from "@cadre/crypto";
-import { normalizeClaude, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
+import { normalizeClaudeTranscript, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 
 export interface DecryptInputs {
@@ -76,21 +76,35 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
   }
 
   const rawJsonl = bytesToUtf8(concatUint8(parts));
+  return { events: normalizeArchive(contents.archive.vendor, rawJsonl), rawJsonl, bytesRead };
+}
+
+/**
+ * Renders the recovered plaintext, which is the vendor's own transcript file byte for byte —
+ * `SessionArchiver` (`crates/cadre-archive/src/archiver.rs`) archives whatever
+ * `vendor_transcript_path` resolves to, unchanged.
+ *
+ * For Claude that means `~/.claude/projects/<slug>/<session>.jsonl`, so the normalizer has to be
+ * the *transcript* one and it has to see the file whole: those records form a DAG, and a rewound
+ * conversation leaves its abandoned drafts in the file beside the prompt that was really sent. This
+ * used to call `normalizeClaude`, the Agent SDK normalizer, which recognises none of that and
+ * returns `[]` for every record shape it does not know — dropping the human's turns outright (#197).
+ *
+ * Codex rollout lines are independent of each other, so that vendor stays line by line.
+ *
+ * Nothing is stored normalized: the archive is the raw JSONL and only the raw JSONL, so this is a
+ * pure read-path decision. Sessions archived while the wrong normalizer was wired up render
+ * correctly from here on with no migration.
+ */
+function normalizeArchive(vendor: ArchiveContentsResponse["archive"]["vendor"], rawJsonl: string): NormalizedEvent[] {
+  if (vendor === "claude") return normalizeClaudeTranscript(rawJsonl);
+  if (vendor !== "codex") return [];
   const events: NormalizedEvent[] = [];
   for (const line of splitLines(rawJsonl)) {
     if (line.length === 0) continue;
-    if (contents.archive.vendor === "claude") {
-      try {
-        events.push(...normalizeClaude(JSON.parse(line)));
-      } catch {
-        // Ignore non-JSON or final torn lines.
-      }
-    } else if (contents.archive.vendor === "codex") {
-      events.push(...normalizeCodexRollout(line));
-    }
+    events.push(...normalizeCodexRollout(line));
   }
-
-  return { events, rawJsonl, bytesRead };
+  return events;
 }
 
 export function unwrapArchiveSessionKey(contents: ArchiveContentsResponse, inputs: DecryptInputs): string {
