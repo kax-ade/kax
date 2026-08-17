@@ -344,7 +344,10 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // starts on the local socket and is cancelled over the relay refers to the same entry.
         // Two managers would compile and would silently disagree about which writes are in flight.
         .with_fs(fs.clone())
-        .with_shells(Arc::clone(&shells)),
+        .with_shells(Arc::clone(&shells))
+        // The same binding mirror discovery below attributes a *discovered* session to, and for the
+        // same reason: a session no uplink owns is a session no relay ever hears about. Issue #184.
+        .with_default_binding(bindings.first().map(|binding| binding.binding_id.clone())),
     );
 
     // **Before `server.start()`**, and that ordering is the point: this reads §2.2's `live_session`

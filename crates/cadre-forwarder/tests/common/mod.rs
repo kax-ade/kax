@@ -127,6 +127,13 @@ pub struct StubRelay {
     /// get past `connect` without one — `RelayClient::join_machine` awaits the ack. Nothing the
     /// forwarder sends is a `room`, so this is inert for every test that predates it.
     denied_rooms: Arc<Mutex<Vec<String>>>,
+    /// How long a session-join ack is withheld. **The race window of issue #183, made a duration a
+    /// test can steer**: the real one is a relay round trip, and asserting what a client does inside
+    /// it needs it to be longer than a scheduler hiccup rather than shorter.
+    ///
+    /// A machine join is never stalled: `connect` awaits it, so stalling it would only slow every
+    /// test down.
+    room_ack_delay: Arc<Mutex<std::time::Duration>>,
 }
 
 impl std::fmt::Debug for StubRelay {
@@ -156,7 +163,10 @@ impl StubRelay {
         let disconnect: Arc<Mutex<Option<tokio::sync::oneshot::Sender<()>>>> =
             Arc::new(Mutex::new(None));
         let denied_rooms: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+        let room_ack_delay = Arc::new(Mutex::new(std::time::Duration::ZERO));
 
+        let delays = Arc::clone(&room_ack_delay);
+        let delayed_acks = outbound.clone();
         let served = Arc::clone(&recorded);
         let notify = Arc::clone(&progress);
         let closed = Arc::clone(&hung_up);
@@ -205,12 +215,36 @@ impl StubRelay {
                                         id: envelope.id.clone(),
                                         data: Some(serde_json::json!({ "ok": ok })),
                                     };
-                                    if write
-                                        .send(Message::Text(encode_envelope(&ack).into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
+                                    let label = envelope
+                                        .data
+                                        .as_ref()
+                                        .map(room_label)
+                                        .unwrap_or_default();
+                                    let delay = if label.starts_with("session:") {
+                                        *delays.lock().expect("room ack delay mutex")
+                                    } else {
+                                        std::time::Duration::ZERO
+                                    };
+                                    if delay.is_zero() {
+                                        if write
+                                            .send(Message::Text(encode_envelope(&ack).into()))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                    } else {
+                                        // Through the outbound queue rather than by sleeping here:
+                                        // this loop is also what *records* the frames the client
+                                        // sends during the stall, and blocking it would hide the
+                                        // ordering the stall exists to expose.
+                                        let queued = delayed_acks.clone();
+                                        tokio::spawn(async move {
+                                            tokio::time::sleep(delay).await;
+                                            let _ = queued.send(Message::Text(
+                                                encode_envelope(&ack).into(),
+                                            ));
+                                        });
                                     }
                                 }
                                 served.lock().expect("recorded mutex").envelopes.push(envelope);
@@ -234,13 +268,27 @@ impl StubRelay {
             }
         });
 
-        Self { addr, recorded, outbound, progress, hung_up, disconnect, denied_rooms }
+        Self {
+            addr,
+            recorded,
+            outbound,
+            progress,
+            hung_up,
+            disconnect,
+            denied_rooms,
+            room_ack_delay,
+        }
     }
 
     /// Answer `{"ok":false}` for this room from now on. §4.1's denials are uniform, so this is
     /// every reason the relay has for refusing one.
     pub fn deny_room(&self, room: &str) {
         self.denied_rooms.lock().expect("denied rooms mutex").push(room.to_owned());
+    }
+
+    /// Withhold every **session**-join ack for `delay`. See [`StubRelay::room_ack_delay`].
+    pub fn stall_session_joins(&self, delay: std::time::Duration) {
+        *self.room_ack_delay.lock().expect("room ack delay mutex") = delay;
     }
 
     /// Every `room` request the client made, in order, as `machine:<id>` / `session:<id>` /
@@ -874,6 +922,63 @@ pub fn deliver(harness: &Harness, machine_id: &str, key: &str, command: serde_js
         frame["senderUserId"] = serde_json::Value::String(sender.to_owned());
     }
     harness.relay.push("frame", frame);
+}
+
+/// Deliver one frame with the scope, session id and **plaintext** a test chooses.
+///
+/// [`deliver`] cannot express any of the three: it is machine-scoped, and it serialises a JSON
+/// value, so a payload that is not JSON at all — one of the inbound drops issue #183 is about — has
+/// no way to reach the daemon through it.
+pub fn deliver_sealed(
+    harness: &Harness,
+    machine_id: &str,
+    scope: &str,
+    session_id: Option<&str>,
+    key: &str,
+    plaintext: &str,
+    sender: Option<&str>,
+) {
+    let sealed = cadre_crypto::secretbox_seal(plaintext, key).expect("seal");
+    let mut frame = serde_json::json!({
+        "type": "relay.frame",
+        "scope": scope,
+        "machineId": machine_id,
+        "nonce": sealed.nonce,
+        "ciphertext": sealed.ciphertext,
+    });
+    if let Some(session_id) = session_id {
+        frame["sessionId"] = serde_json::Value::String(session_id.to_owned());
+    }
+    if let Some(sender) = sender {
+        frame["senderUserId"] = serde_json::Value::String(sender.to_owned());
+    }
+    harness.relay.push("frame", frame);
+}
+
+/// Block until a log line matching `matches` is recorded, or fail loudly with everything that was.
+pub async fn wait_for_log(
+    harness: &Harness,
+    what: &str,
+    matches: impl Fn(&str) -> bool,
+) -> String {
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        if let Some(line) = harness
+            .logs
+            .lock()
+            .expect("log mutex")
+            .iter()
+            .find(|line| matches(line))
+            .cloned()
+        {
+            return line;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            let seen = harness.logs.lock().expect("log mutex").join("\n  ");
+            panic!("timed out waiting for {what}; the daemon logged:\n  {seen}");
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
 }
 
 /// Open a sealed frame the machine sent.

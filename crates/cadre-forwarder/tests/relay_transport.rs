@@ -369,6 +369,162 @@ async fn an_attach_joins_the_room_before_its_frame() {
     assert!(join < frame, "the room join must precede the frame");
 }
 
+/// **Issue #183.** A session-scoped command sent while the attach's room join is still in flight
+/// waits for the join instead of being put on the wire ahead of it.
+///
+/// The relay forwards a session-scoped frame only from a client that is in that session's room
+/// (`server.go`'s `onUserFrame`), and it drops one from outside it with no ack and no log. So a
+/// frame emitted in this window is not "early", it is **gone** — which is what made `cadre attach`'s
+/// first `session.input` vanish with empty stderr on the client and nothing in the daemon's log.
+///
+/// The window is real and not synthetic: `verbs::stdin_lines` starts reading stdin before
+/// `connect()` is called, so a line typed while the CLI was still connecting is handed to the input
+/// loop microseconds after the attach. The stub's stall only makes a relay round trip long enough
+/// to assert inside.
+#[tokio::test]
+async fn a_session_command_sent_during_the_attach_join_waits_for_it() {
+    let harness = connected(|_| {}).await;
+    harness.relay.stall_session_joins(Duration::from_millis(300));
+
+    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
+        from_seq: 0,
+        session_id: "s-1".to_owned(),
+        r#type: SessionAttach::TYPE.to_owned(),
+    }));
+    // What the user typed while the CLI was connecting, delivered the instant the input loop is
+    // reached — with nothing awaited in between, exactly as `session_client.rs::drive` does it.
+    harness.client.send(&session_input("s-1", "the first thing the user types"));
+
+    // Nothing may leave while the join is outstanding, the input least of all.
+    settle().await;
+    assert!(
+        harness.frames().is_empty(),
+        "a session-scoped frame left before the room was joined: {:?}",
+        harness.frames()
+    );
+
+    // Then both, in the order they were sent.
+    let frames = harness.wait_for_frames(2).await;
+    let kinds: Vec<String> = frames
+        .iter()
+        .filter_map(|frame| open(frame, &harness.session_key))
+        .filter_map(|value| value.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+        .collect();
+    assert_eq!(kinds, vec!["session.attach".to_owned(), "session.input".to_owned()]);
+    let recorded = harness.relay.recorded();
+    let join = recorded
+        .envelopes
+        .iter()
+        .position(|envelope| envelope.name == "room" && format!("{:?}", envelope.data).contains("s-1"))
+        .expect("the join was recorded");
+    let first_frame = recorded
+        .envelopes
+        .iter()
+        .position(|envelope| envelope.name == "frame")
+        .expect("a frame was recorded");
+    assert!(join < first_frame, "the room join must precede every session-scoped frame");
+}
+
+/// The gate is **only** for a session being attached: a client that never attached — the spawning
+/// terminal of #181, whose own defect is filed separately — keeps sending immediately rather than
+/// waiting for a join that will never happen.
+#[tokio::test]
+async fn a_session_command_without_an_attach_is_not_held() {
+    let harness = connected(|_| {}).await;
+    harness.relay.stall_session_joins(Duration::from_millis(300));
+
+    harness.client.send(&session_input("s-1", "no attach preceded this"));
+
+    let frames = harness.wait_for_frames(1).await;
+    assert_eq!(
+        open(&frames[0], &harness.session_key)
+            .and_then(|value| value.get("type").and_then(|t| t.as_str()).map(str::to_owned)),
+        Some("session.input".to_owned())
+    );
+}
+
+/// A **denied** join opens the gate too, **and says so**. `join_session` is bounded by the client's
+/// ack timeout and answers `Err` rather than hanging, so nothing a user typed is stranded by a relay
+/// that refused.
+///
+/// The line is the other half and is not optional: the relay forwards a session-scoped frame only
+/// from a member of the room, so everything released here is discarded on arrival. Releasing it in
+/// silence would move #183 rather than fix it — an independent review caught exactly that in the
+/// first draft.
+#[tokio::test]
+async fn a_denied_session_join_releases_what_was_held_and_reports_it() {
+    let harness = connected(|_| {}).await;
+    harness.relay.deny_room("session:s-1");
+
+    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
+        from_seq: 0,
+        session_id: "s-1".to_owned(),
+        r#type: SessionAttach::TYPE.to_owned(),
+    }));
+    harness.client.send(&session_input("s-1", "typed into a room the relay refused"));
+
+    let frames = harness.wait_for_frames(2).await;
+    let kinds: Vec<String> = frames
+        .iter()
+        .filter_map(|frame| open(frame, &harness.session_key))
+        .filter_map(|value| value.get("type").and_then(|t| t.as_str()).map(str::to_owned))
+        .collect();
+    assert_eq!(kinds, vec!["session.attach".to_owned(), "session.input".to_owned()]);
+
+    until("the refused join to be reported", || harness.logged().contains("did not admit")).await;
+    let logged = harness.logged();
+    assert!(logged.contains("s-1"), "the line must name the session: {logged}");
+}
+
+/// A `session.detach` that arrives while the attach's join is still in flight leaves the room
+/// **after** its own frame, not before the join it is undoing.
+///
+/// Sending the leave immediately is what the pre-gate code did, and with the gate holding the detach
+/// frame it becomes actively wrong: the leave reaches a relay that has not yet put this client in
+/// the room, so it is a no-op, and the join that lands afterwards adds a relay viewer that no leave
+/// will ever retire — a ghost in the session's presence list. (Raised by an independent review.)
+#[tokio::test]
+async fn a_detach_during_the_attach_join_leaves_the_room_after_its_frame() {
+    let harness = connected(|_| {}).await;
+    harness.relay.stall_session_joins(Duration::from_millis(300));
+
+    harness.client.send(&ClientCommand::SessionAttach(SessionAttach {
+        from_seq: 0,
+        session_id: "s-1".to_owned(),
+        r#type: SessionAttach::TYPE.to_owned(),
+    }));
+    harness.client.send(&ClientCommand::SessionDetach(SessionDetach {
+        session_id: "s-1".to_owned(),
+        r#type: SessionDetach::TYPE.to_owned(),
+    }));
+
+    until("the leave", || harness.relay.rooms().contains(&"leave:s-1".to_owned())).await;
+    let recorded = harness.relay.recorded();
+    let position = |what: &str| -> usize {
+        recorded
+            .envelopes
+            .iter()
+            .position(|envelope| match what {
+                "join" => {
+                    envelope.name == "room"
+                        && format!("{:?}", envelope.data).contains("session.join")
+                }
+                "leave" => {
+                    envelope.name == "room"
+                        && format!("{:?}", envelope.data).contains("session.leave")
+                }
+                _ => envelope.name == "frame",
+            })
+            .unwrap_or_else(|| panic!("no {what} was recorded: {:?}", recorded.envelopes))
+    };
+    assert!(position("join") < position("frame"), "the join precedes the frames");
+    assert!(
+        position("frame") < position("leave"),
+        "the leave must follow the detach frame, not race the join: {:?}",
+        harness.relay.rooms()
+    );
+}
+
 /// "session.detach leaves the room".
 #[tokio::test]
 async fn a_detach_leaves_the_room() {
