@@ -18,6 +18,17 @@ const BASE_TIME = Date.parse(FIXED_NOW);
 export type SeedTranscriptEvent = {
   kind: SessionEventMsg["event"]["kind"];
   data: unknown;
+  /**
+   * Override the event's timestamp.
+   *
+   * Defaults to `FIXED_NOW` plus the sequence number, which is what a transcript this client
+   * streamed itself looks like. The one case that needs otherwise is a **mirror replay**: the
+   * daemon stamps a tailed transcript's events with the clock at the moment the tailer *read* the
+   * line, so a first attach delivers a week-old conversation as events that all claim "now". Only
+   * an explicit `ts` can pose that, and without it a scenario cannot show a discovered session's
+   * row at all - it would date from the fixture instant instead.
+   */
+  ts?: string;
 };
 
 function fixedTimestamp(offsetSeconds: number): string {
@@ -64,12 +75,14 @@ export function seedTranscript(
   sessionId: string,
   events: SeedTranscriptEvent[],
 ): void {
-  events.forEach((event, seq) => {
+  events.forEach(({ ts, ...event }, seq) => {
     store.getState().applyEvent({
       type: "session.event",
       sessionId,
       seq,
-      ts: fixedTimestamp(seq),
+      ts: ts ?? fixedTimestamp(seq),
+      // Destructured, so the seed-only `ts` cannot ride along inside the wire event, whose shape
+      // is exactly `{ kind, data }`.
       event,
     });
   });
