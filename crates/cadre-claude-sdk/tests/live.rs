@@ -1,4 +1,4 @@
-//! The only test that can detect **vendor** drift.
+//! The only tests that can detect **vendor** drift.
 //!
 //! Everything else in this crate's suite compares the parser against bytes a real binary emitted in
 //! the past. A frozen fixture cannot notice Claude Code changing its protocol tomorrow. This file
@@ -10,27 +10,48 @@
 //! CADRE_CLAUDE_PATH='C:\path\to\claude.exe' cargo test -p cadre-claude-sdk --test live -- --ignored --nocapture
 //! ```
 //!
-//! `#[ignore]`d, and skipped with an explicit message when `CADRE_CLAUDE_PATH` is unset, for three
-//! reasons: it spends real API tokens, it needs an authenticated CLI, and it takes tens of seconds.
-//! The environment variable is the same one `packages/adapter/src/claude/executable.ts` honours —
-//! deliberately, so a developer configures the path once for both halves of the repo.
+//! `#[ignore]`d, and skipped with an explicit message when `CADRE_CLAUDE_PATH` is unset: they need a
+//! real binary, three of them start a turn and so bill something on an authenticated machine, and two
+//! of those take tens of seconds. The environment variable is the one `cadre-adapter`'s Claude
+//! resolver honours, so a developer configures the path once for the whole repo.
+//!
+//! # Two credential-free, and two not — the split CI runs on
+//!
+//! `.github/workflows/vendor-drift.yml` runs the credential-free pair weekly against
+//! `@anthropic-ai/claude-code@latest`, which is what turns "the vendor moved" from an incident into
+//! a red run. Measured, with every Anthropic credential unset and `CLAUDE_CONFIG_DIR` pointed at an
+//! empty directory (`account.tokenSource: "none"`): the CLI still answers `initialize` with a
+//! four-model list, still answers `set_model` and `interrupt`, still rejects an unknown control
+//! subtype with the wording [`cadre_claude_sdk::wire::UNSUPPORTED_SUBTYPE_MARKER`] carries, and
+//! still emits `system/init` with a resolved `permissionMode`. The turn it cannot run is the only
+//! thing that needs an account.
+//!
+//! So when adding a test here, know which half it lands in, and add the credential-free ones to that
+//! workflow's list — a test CI does not name does not run there.
 //!
 //! # What each test is for
 //!
-//! - [`live_handshake_and_control_surface`] costs no model tokens. It spawns, does the `initialize`
-//!   handshake, probes `set_model` / `interrupt` / an unknown subtype, and closes. Run this first:
-//!   if the *control channel* has drifted, everything else will fail confusingly.
-//! - [`live_permission_round_trip`] costs one cheap turn. It is the load-bearing one: it makes a
-//!   real `claude` ask for permission and answers **late**, which is the exact property CADRE's
-//!   multi-human approval model needs and the one no offline test can establish.
+//! - [`live_handshake_and_control_surface`] — credential-free, and genuinely free: it starts no turn
+//!   at all. Spawns, does the `initialize` handshake, probes `set_model` / `interrupt` / an unknown
+//!   subtype, and closes. Run this first: if the *control channel* has drifted, everything else will
+//!   fail confusingly.
+//! - [`live_init_frame_states_the_resolved_permission_mode`] — credential-free, but it does start a
+//!   turn, so on an authenticated machine expect a prefill's worth of input tokens and no output.
+//!   Pins the one field [`Event::PermissionGateDisabled`] is read off, which is the only detector
+//!   CADRE has for a session whose approval gate is open.
+//! - [`live_permission_round_trip`] costs one cheap turn and needs an authenticated CLI. It is the
+//!   load-bearing one: it makes a real `claude` ask for permission and answers **late**, which is
+//!   the exact property CADRE's multi-human approval model needs and the one no offline test can
+//!   establish.
+//! - [`live_default_options_gate_tool_use`] costs one cheap turn and needs an authenticated CLI.
 //!
 //! # Why it forces settings off
 //!
-//! Both tests pass `setting_sources(vec![])`. On the machine these were developed on, the user's
-//! `~/.claude/settings.json` carries `"defaultMode": "bypassPermissions"`, and with it loaded the
-//! CLI approved a `Write` on its own and **never sent `can_use_tool` at all** — a permission test
-//! that would have passed by never testing a permission. Loading no settings is the only way to
-//! make the run mean the same thing on every machine.
+//! Every test but the last passes `setting_sources(vec![])`. On the machine these were developed on,
+//! the user's `~/.claude/settings.json` carries `"defaultMode": "bypassPermissions"`, and with it
+//! loaded the CLI approved a `Write` on its own and **never sent `can_use_tool` at all** — a
+//! permission test that would have passed by never testing a permission. Loading no settings is the
+//! only way to make the run mean the same thing on every machine.
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -158,6 +179,107 @@ async fn live_handshake_and_control_surface() {
     let kinds = drain.await.expect("drain task");
     eprintln!("events seen: {}", kinds.len());
     assert!(kinds.iter().any(|k| k.starts_with("Closed")), "the session must report Closed");
+}
+
+/// `system/init` still **states the mode the CLI resolved**, which is the only source
+/// [`Event::PermissionGateDisabled`] has.
+///
+/// Defect E3, re-measured. `--permission-mode manual` comes back as `"permissionMode":"default"`:
+/// the string a caller sent is not the string that took effect, so the resolved value has to be read
+/// off the init frame. What is asserted is therefore **not** a particular value — a build that made
+/// `manual` stick would be an improvement, not a regression — but that the *field is there at all*.
+/// A build that stopped sending it would leave `PermissionGateDisabled` permanently silent, and a
+/// silent gate alarm is indistinguishable from a session where the gate held. That is the failure
+/// this test exists to make loud, and no frozen fixture can see it.
+///
+/// # Credential-free, which is not the same as free
+///
+/// `system/init` is emitted when the first turn *starts*, before the API answers — measured with no
+/// credentials at all: the init frame arrived, then the turn ended as a synthetic error carrying
+/// `input_tokens: 0` and `total_cost_usd: 0`. That is what lets CI run it on an account-less runner,
+/// which is the only place it is genuinely free.
+///
+/// On an **authenticated** machine it does start a real turn, and this test does not race the API to
+/// cancel it. Expect it to bill a prefill — the system prompt and tool definitions, not just the
+/// four words below — and effectively no output, since the session is closed as soon as the frame
+/// arrives. Cheap, not zero; run it knowing that.
+///
+/// A `system` frame is used rather than a typed accessor deliberately: `permissionMode` reaches this
+/// crate through `SystemMessage::extra`, so asserting on the raw map is asserting on the same bytes
+/// the pump reads.
+///
+/// Every wait is bounded, including spawn and close. The other tests here are run by a human who can
+/// see a hang; this one is run weekly by a job whose only alternative to a bound is to sit until its
+/// own limit cancels it — and a cancelled job publishes neither its log nor its report.
+#[tokio::test]
+#[ignore = "spawns a real `claude` process; needs CADRE_CLAUDE_PATH"]
+async fn live_init_frame_states_the_resolved_permission_mode() {
+    use cadre_claude_sdk::wire::Message;
+
+    let path = require_binary!();
+    // `permission_mode("manual")` is what `options()` asks for, and the whole point is that the CLI
+    // does not have to honour it.
+    let (session, mut events) = tokio::time::timeout(Duration::from_secs(60), Session::spawn(options(path)))
+        .await
+        .expect("the vendor CLI did not finish starting within 60 s")
+        .expect("spawn");
+    session.send_user_message("Reply with the single word: ok").expect("queue the turn");
+
+    // `loop`-as-expression rather than a sentinel `Option`: the loop leaves only by `break`ing with
+    // the mode or by panicking, and a mutable `None` outside it would leave a "the mode was never
+    // recorded" branch that nothing can reach.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
+    let resolved: String = loop {
+        let event = match tokio::time::timeout_at(deadline, events.next()).await {
+            Ok(Some(event)) => event,
+            // The stream closes only after `Event::Closed`, which is handled below, so reaching here
+            // means the session ended without one. A `break` would fall through to the report and
+            // blame the missing frame on a timeout it did not have.
+            Ok(None) => panic!("the event stream closed before `system/init` arrived"),
+            Err(_) => panic!("no `system/init` frame within 120 s"),
+        };
+        match event {
+            Event::Message(Message::System(system)) if system.subtype == "init" => {
+                let mode = system.extra.get("permissionMode").cloned();
+                eprintln!(
+                    "system/init: permissionMode={} capabilities={}",
+                    serde_json::to_string(&mode).unwrap_or_default(),
+                    serde_json::to_string(&system.extra.get("capabilities")).unwrap_or_default()
+                );
+                let mode = mode.expect(
+                    "`system/init` no longer carries `permissionMode`. That field is the only \
+                     source `Event::PermissionGateDisabled` is read off, so without it a session \
+                     running under `bypassPermissions` or `acceptEdits` is reported as gated while \
+                     tools run unapproved. Find where the CLI states the resolved mode now.",
+                );
+                let mode = mode.as_str().unwrap_or_else(|| {
+                    panic!("`system/init` states permissionMode as {mode}, not as a string")
+                });
+                break mode.to_string();
+            }
+            // Neither is a failure of this test's subject, and both are worth seeing in the log of
+            // a scheduled run that went red for some other reason.
+            Event::WireDrift { reason, raw } => eprintln!("WIRE DRIFT: {reason}\n  frame: {raw}"),
+            Event::PermissionGateDisabled { permission_mode } => {
+                eprintln!("gate disabled: permissionMode={permission_mode}")
+            }
+            Event::Closed { status, stderr_tail } => {
+                panic!("the child exited before emitting `system/init`: {status:?} {stderr_tail}")
+            }
+            _ => {}
+        }
+    };
+
+    // Recorded rather than asserted equal to "default": E3 is a vendor property, and pinning the
+    // value would make an improvement look like a regression. What is pinned above is that the
+    // field exists and is a string.
+    eprintln!("asked for permission_mode=manual, the CLI resolved {resolved:?}");
+    // Bounded, and last: the assertion is already made, so a child that will not shut down should
+    // be reported as its own failure rather than left to hang a scheduled job.
+    tokio::time::timeout(Duration::from_secs(30), session.close())
+        .await
+        .expect("the session did not close within 30 s")
+        .expect("close");
 }
 
 /// The load-bearing live test: a real `claude` asks for permission, and we answer **late**.
