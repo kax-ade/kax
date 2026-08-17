@@ -1,6 +1,6 @@
 //! The claims the generated types make that no corpus vector reaches.
 //!
-//! `tests/conformance.rs` runs the 35-vector corpus, and every one of those vectors either
+//! `tests/conformance.rs` runs the 81-vector corpus, and every one of those vectors either
 //! expects `ok=true` — in which case the types are exercised — or expects `ok=false`, in which
 //! case the *validator* rejects it and the types are never asked. So nothing there measures what
 //! the generated types do with input the artifact refuses, and two of this crate's design
@@ -8,14 +8,14 @@
 //!
 //! These are unit tests of the generator's output rather than of the protocol, and they cover the
 //! claims rather than the types — dispatch (including inside an array), the three unknown-key
-//! policies, and all four cells of the presence x nullness matrix. The corpus reaches 5 of 279
-//! `$defs`; that is not going to change here, but the *representations* those 279 share can be
+//! policies, and all four cells of the presence x nullness matrix. The corpus reaches 17 of 297
+//! `$defs`; that is not going to change here, but the *representations* those 297 share can be
 //! asserted on one type each, which is what this file does.
 
 use cadre_protocol::generated::{
     AgentPtyTarget, ArchiveContentsResponse, ArchiveUnwrapMaterial, ClientCommand, DaemonInfoResult,
-    McpServerConfig, PathStyle, SessionAttach, SessionEventEvent, SessionSummary, SpawnArgs, Turn,
-    UplinkHello, WorkspaceArchiveSettingsRequest,
+    McpServerConfig, PathStyle, PtyOutput, SessionAttach, SessionEventEvent, SessionSummary,
+    SpawnArgs, Turn, UplinkHello, WorkspaceArchiveSettingsRequest,
 };
 use serde_json::json;
 
@@ -337,4 +337,37 @@ fn an_unknown_path_style_degrades_instead_of_failing_the_message() {
         serde_json::from_value::<PathStyle>(json!("plan9")).is_err(),
         "PathStyle must still refuse a value it does not know"
     );
+}
+
+/// The Rust half of the 2^53 rounding gap `schema/divergence.test.ts` measures from the other side.
+///
+/// That test shows `JSON.parse` silently rounding `9007199254740993` to `…992` and both JavaScript
+/// engines accepting the rounded value, so no verdict anywhere records the loss. The claim only
+/// amounts to a *divergence* if some other reader keeps the digits, and this is where that is
+/// measured rather than asserted in a README: `i64` holds it exactly, so a Rust peer and a
+/// TypeScript peer hold two different sequence numbers for the same bytes.
+///
+/// Deliberately not a corpus vector. The corpus is authored as JSON, so its own TypeScript loader
+/// would round the vector's `input` on the way in and the assertion would compare the rounded value
+/// against itself — the shape of false green #150 is about. `vectors/numbers.json` covers the two
+/// edges that are exact in all three languages and defers the interval to this pair of tests.
+#[test]
+fn a_json_integer_above_2_pow_53_keeps_its_digits() {
+    let sent = "9007199254740993"; // 2^53 + 1: not representable as an f64
+    let text =
+        format!(r#"{{"type":"pty.output","sessionId":"s1","seq":{sent},"dataB64":""}}"#);
+    let parsed: PtyOutput = serde_json::from_str(&text).expect("an i64 holds it");
+    assert_eq!(parsed.seq.to_string(), sent, "the digits must survive the parse");
+    // What JavaScript would have handed on instead, so the size of the difference is on the record.
+    assert_eq!(parsed.seq - 1, 9_007_199_254_740_992, "one below is the nearest double");
+    // And it survives the way back out, so the exact value is what a Rust peer forwards.
+    assert!(
+        serde_json::to_string(&parsed).expect("serialises").contains(sent),
+        "the re-serialised message must still carry the value that was sent"
+    );
+    // The f64 route is the one that loses it — the same failure in Rust, reached by asking for the
+    // wrong type. `as` is the point of the test rather than a lint to silence.
+    #[allow(clippy::cast_precision_loss)]
+    let through_f64 = parsed.seq as f64;
+    assert_ne!(through_f64.to_string(), sent, "an f64 cannot hold it here either");
 }
