@@ -114,8 +114,7 @@ directory name — and the Rust port shares its scope with the TypeScript it rep
 | Directory | Component / commit scope | What it is |
 | --- | --- | --- |
 | `packages/protocol/` | `protocol` | Shared message schema, authored in Zod (DESIGN.md §8) |
-| `packages/daemon/` | **`cadred`** | Machine daemon, TypeScript — what ships (§4.1) |
-| `crates/` | *per crate* | The Rust port. Takes the scope of the component the crate implements — `cadred`/`cadre-daemon` → `cadred`, `cadre-protocol` → `protocol`, `cadre-transport` → `transport`, and so on. Not a scope of its own |
+| `crates/` | *per crate* | **The machine side.** Takes the scope of the component the crate implements — `cadred`/`cadre-daemon` → `cadred`, `cadre-protocol` → `protocol`, `cadre-transport` → `transport`, and so on. Not a scope of its own |
 | `packages/adapter/` | `adapter` | Claude + Codex normalization (§4.2) |
 | `packages/transport/` | `transport` | Local WS, relay, WebRTC data path (§5) |
 | `packages/crypto/` | `crypto` | E2E primitives |

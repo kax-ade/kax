@@ -71,8 +71,37 @@ jobs:
           go-version: '1.26'
           cache-dependency-path: '**/go.sum'
 
+      # The GUI's daemon-backed suites drive the **real** `cadre` binary out of
+      # process (`packages/client/src/test-support/rust-daemon.ts`), so `pnpm
+      # test` needs a Rust toolchain the same way it already needs a Go one.
+      #
+      # They used to construct the daemon in the test process, which worked
+      # while the shipping daemon was a library in this workspace. It is
+      # `crates/cadred` now, so the only way for a GUI test to talk to the
+      # daemon that ships is to start it — and the alternative, skipping those
+      # suites when no binary is present, is a green run that tested nothing.
+      #
+      # Pinned to the same version as the two `rust` jobs below.
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      # Its own cache entry: the key includes the workspace path, so this does
+      # not collide with the `rust` jobs' and each stays useful.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates
+
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      # Built here rather than left to the first test that needs it, so a
+      # compile failure is reported as a compile failure instead of as a suite
+      # timing out. The harness builds on demand too, which is what makes a
+      # local `pnpm test` work; this only moves the cost out of a test budget.
+      - name: Build the daemon the GUI suites drive
+        run: cargo build -p cadre-cli --locked
+        working-directory: crates
 
       - name: Build
         run: pnpm build
@@ -533,8 +562,23 @@ jobs:
           node-version: '22'
           cache: pnpm
 
+      # `shell-terminal` and `terminal-entry` start the real `cadre` binary; see
+      # the note on the same pair of steps in `node`. (`spawn-mode` does too and
+      # is not in `test:e2e`, so it is built for but not run here.)
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates
+
       - name: Install
         run: pnpm install --frozen-lockfile
+
+      - name: Build the daemon the GUI suites drive
+        run: cargo build -p cadre-cli --locked
+        working-directory: crates
 
       # A separate job from `node`, not a step in it: the browser download and
       # the 2.5-minute suite would otherwise sit in front of the fast
