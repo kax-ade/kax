@@ -222,8 +222,9 @@ impl AgentSession for CodexAppServerSession {
 
     /// The one adapter that can honour `scope: session`.
     ///
-    /// `acceptForSession` below is the vendor's own persistent allow, so "don't ask again for this
-    /// session" is a promise this session actually keeps — see
+    /// Both reply dialects have the vendor's own persistent allow — `acceptForSession` on the
+    /// `item/*` methods, `approved_for_session` on the legacy pair — so "don't ask again for this
+    /// session" is a promise this session actually keeps whichever one asked. See
     /// [`AgentSession::session_scoped_approvals`] for why every other adapter declines the scope
     /// rather than quietly treating it as a one-shot.
     fn session_scoped_approvals(&self) -> bool {
@@ -247,12 +248,14 @@ impl AgentSession for CodexAppServerSession {
                 "no tool call is waiting on {request_id} in this codex session"
             )));
         };
-        // Two reply dialects (live-validated against `codex-cli 0.133`): the v2
-        // `item/*/requestApproval` requests deserialize a `CommandExecutionRequestApprovalResponse`
-        // (`accept` | `acceptForSession` | `decline` | `cancel` | …) and **REJECT** the legacy
-        // `approved`/`denied` variants; the legacy `execCommandApproval`/`applyPatchApproval`
-        // requests use `approved`/`denied`. Sending the wrong one is a hard rejection, not a
-        // fallback — which is why the method is remembered beside the id rather than guessed.
+        // Two reply dialects (live-validated against `codex-cli 0.133`, re-verified against the
+        // schema `codex-cli 0.147` generates): the v2 `item/*/requestApproval` requests deserialize
+        // a `CommandExecutionRequestApprovalResponse` (`accept` | `acceptForSession` | `decline` |
+        // `cancel` | …) and **REJECT** the legacy variants; the legacy
+        // `execCommandApproval`/`applyPatchApproval` requests take a `ReviewDecision`
+        // (`approved` | `approved_for_session` | `{denied:{rejection}}` | `timed_out` | `abort` |
+        // …). Sending the wrong one is a hard rejection, not a fallback — which is why the method
+        // is remembered beside the id rather than guessed.
         let value = if method.starts_with("item/") {
             json!(match (allow, scope) {
                 (true, ApprovalScope::Session) => "acceptForSession",
@@ -260,7 +263,14 @@ impl AgentSession for CodexAppServerSession {
                 (false, _) => "decline",
             })
         } else if allow {
-            json!("approved")
+            // `scope` is honoured here rather than dropped: `ReviewDecision` has its own persistent
+            // allow, so a `session` answered with plain `"approved"` would leave
+            // `approval_resolved` recording a standing rule the agent never agreed to — the exact
+            // audit-trail lie `session_scoped_approvals` exists to prevent.
+            json!(match scope {
+                ApprovalScope::Session => "approved_for_session",
+                ApprovalScope::Once => "approved",
+            })
         } else {
             // `ReviewDecision::denied` is an externally-tagged object with a **required**
             // `rejection`, not a bare string — verified against the 0.147 schema. A plain
@@ -554,6 +564,25 @@ mod tests {
             json!({ "denied": { "rejection": "a CADRE reviewer denied this tool call in CADRE" } })
         );
         assert_eq!(replies[1]["result"]["decision"], json!("decline"));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_session_scope_uses_the_vendors_own_persistent_allow() {
+        // The session advertises `session_scoped_approvals() == true`, so the daemon lets a
+        // `scope: "session"` through and records it on `approval_resolved`. Sending plain
+        // `"approved"` would make that record a standing rule the agent never agreed to.
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }));
+        events.recv().await.unwrap();
+        session.respond_permission("a1", true, ApprovalScope::Session, None).await.unwrap();
+        transport.feed(json!({ "jsonrpc": "2.0", "id": "a2", "method": "applyPatchApproval", "params": {} }));
+        events.recv().await.unwrap();
+        session.respond_permission("a2", true, ApprovalScope::Once, None).await.unwrap();
+
+        let replies: Vec<Value> =
+            transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
+        assert_eq!(replies[0]["result"]["decision"], json!("approved_for_session"));
+        assert_eq!(replies[1]["result"]["decision"], json!("approved"));
     }
 
     #[tokio::test]
