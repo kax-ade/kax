@@ -1328,21 +1328,47 @@ fn rebuild(frames: &[RelayFrame], machine_key: &str, session_key: &str) -> Vec<s
 }
 
 /// "splits a command over the budget, and leaves the socket carrying everything else".
+///
+/// **Issue #201, and the reason the wait is shaped the way it is.** What this case is waiting for is
+/// a *frame count*, and that count is knowable before the send: §7.14 splits the command's own JSON
+/// with `chunk_text_frame`, so the same call the transport makes says how many carriers must cross —
+/// which makes the wait a condition on the relay's recording, signalled by the stub, rather than a
+/// deadline.
+///
+/// It used to poll [`until`] with [`rebuild`] as the predicate, and that made this the suite's one
+/// flaky case. Reassembling 2 MiB of carriers costs ~180 ms of secretbox + base64 + `serde_json`
+/// **per poll**, it runs on the same `current_thread` runtime as the socket it is waiting for, and it
+/// was measured burning 0.9-3.0 s of its own 5 s deadline with the machine otherwise idle. Pinned to
+/// two cores the poll starves the transfer it is polling for and the clock runs out — the panic seen
+/// three times on unrelated PRs and once on `main`. A longer deadline would not have fixed that: the
+/// wait was competing with the work it was waiting for. So the reassembly happens **once**, in the
+/// assertion, and nothing expensive runs inside the wait.
 #[tokio::test]
 async fn a_command_over_the_relay_budget_is_split_and_the_socket_carries_on() {
     let harness = connected(|_| {}).await;
     let big = session_input("s-1", &"p".repeat(2 * 1024 * 1024));
+    // The command's own JSON, split the way `send_chunked_text` splits it: `emit_sealed` serializes
+    // the command once and hands *those* bytes to `chunk_text_frame`, and every carrier is a
+    // `binary.frame` under the budget, so one carrier is one frame on the wire.
+    let carriers = chunk_text_frame(
+        &serde_json::to_value(&big).expect("serialize").to_string(),
+        Some(MACHINE_ID),
+        Some("s-1"),
+        &ChunkOptions::default(),
+    )
+    .expect("a 2 MiB command splits")
+    .len();
+    assert!(carriers > 1, "the case is only meaningful if it really splits");
 
     harness.client.send(&big);
+    // Sent mid-split, which is the "leaves the socket carrying everything else" half: the carriers
+    // are all queued by the time `send` returns, so this command is behind 2 MiB of them.
     harness.relay.wait_for("more than one frame", |recorded| recorded.frames().len() > 1).await;
     harness.client.send(&session_list());
 
-    until("both messages to rebuild", || {
-        rebuild(&harness.frames(), &harness.machine_key, &harness.session_key).len() == 2
-    })
-    .await;
+    let frames = harness.wait_for_frames(carriers + 1).await;
     assert_eq!(
-        rebuild(&harness.frames(), &harness.machine_key, &harness.session_key),
+        rebuild(&frames, &harness.machine_key, &harness.session_key),
         vec![
             serde_json::to_value(&big).expect("serialize"),
             serde_json::json!({ "type": "session.list" })

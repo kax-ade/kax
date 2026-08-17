@@ -327,13 +327,7 @@ impl StubRelay {
 
     /// Block until the machine's socket goes away, or fail loudly.
     pub async fn wait_hung_up(&self, what: &str) {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        while !self.hung_up() {
-            let notified = self.progress.notified();
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                panic!("timed out waiting for {what}");
-            }
-        }
+        self.awaiting(what, || self.hung_up()).await;
     }
 
     /// Everything recorded so far.
@@ -343,21 +337,73 @@ impl StubRelay {
 
     /// Wait until `predicate` holds of the recording, or fail loudly.
     ///
-    /// A deadline rather than a fixed sleep, because "the assertion ran before the socket did" is a
+    /// A signal rather than a fixed sleep, because "the assertion ran before the socket did" is a
     /// flake that looks exactly like a real failure, and a fixed sleep either makes the suite slow
     /// or makes that flake rare enough to be blamed on something else.
     pub async fn wait_for(&self, what: &str, predicate: impl Fn(&Recorded) -> bool) -> Recorded {
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
-        loop {
-            let recorded = self.recorded();
-            if predicate(&recorded) {
-                return recorded;
+        let mut seen = Recorded::default();
+        self.awaiting(what, || {
+            seen = self.recorded();
+            predicate(&seen)
+        })
+        .await;
+        seen
+    }
+
+    /// The one wait every signal-driven helper above is built from: re-test `predicate` each time the
+    /// stub records something, and bound the wait by **silence** rather than by elapsed time.
+    ///
+    /// # Why the bound is idleness and not a deadline (issue #201)
+    ///
+    /// A total deadline measures the runner, not the transport. Every one of these waits is for work
+    /// that is already queued — frames in the client's outbound channel, an ack the stub has been
+    /// told to send — so the only thing a wall clock adds is a failure when the machine is busy, on
+    /// whichever pull request happened to be building at the time. Bounding on "nothing has been
+    /// recorded for `IDLE`" fails for the thing that actually goes wrong (a transfer that stopped)
+    /// and tolerates the thing that does not (a transfer that is merely slow to be scheduled).
+    ///
+    /// `CAP` is still a clock, and deliberately: it is not the assertion, it is the guarantee that a
+    /// notification storm cannot turn a red test into a job that hangs until the runner's timeout. It
+    /// is set far above any wait this suite performs, so tripping it means a bug in the loop and not
+    /// a slow machine.
+    async fn awaiting(&self, what: &str, mut ready: impl FnMut() -> bool) {
+        const IDLE: std::time::Duration = std::time::Duration::from_secs(5);
+        const CAP: std::time::Duration = std::time::Duration::from_secs(120);
+
+        let capped = tokio::time::timeout(CAP, async {
+            loop {
+                // Enrolled **before** the state is sampled, and that ordering is the point:
+                // `notify_waiters` wakes only waiters already enrolled, so a `notified()` created
+                // after a predicate that just missed would drop the very notification it needs and
+                // then wait out the bound for a condition that had already come true. `enable()` is
+                // what enrols it without awaiting it. (The old shape had this window; with a total
+                // deadline it read as "timed out", which is the same flake by another route.)
+                let notified = self.progress.notified();
+                let mut notified = std::pin::pin!(notified);
+                notified.as_mut().enable();
+                if ready() {
+                    return;
+                }
+                if tokio::time::timeout(IDLE, notified.as_mut()).await.is_err() {
+                    // The wording keeps "timed out waiting for {what}" verbatim: `channel.rs`'s
+                    // mutation-testing table quotes these lines as the evidence that each mutant was
+                    // caught, so the phrase is part of a record and not just a message.
+                    panic!(
+                        "timed out waiting for {what}: nothing was recorded for {IDLE:?}, so this \
+                         is a stall rather than a slow machine. Recorded so far: {:?}",
+                        self.recorded()
+                    );
+                }
             }
-            let notified = self.progress.notified();
-            if tokio::time::timeout_at(deadline, notified).await.is_err() {
-                panic!("timed out waiting for {what}; recorded so far: {:?}", self.recorded());
-            }
-        }
+        })
+        .await;
+        assert!(
+            capped.is_ok(),
+            "timed out waiting for {what}: still going after the {CAP:?} cap, which means something \
+             kept notifying without ever satisfying the condition — a defect in the wait rather \
+             than a slow machine. Recorded so far: {:?}",
+            self.recorded()
+        );
     }
 }
 
