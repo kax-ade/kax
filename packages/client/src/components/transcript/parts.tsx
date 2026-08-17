@@ -16,6 +16,7 @@ import {
   type CadreErrorData,
   type CadrePermissionRequestData,
   type CadrePermissionWithdrawnData,
+  type CadrePlanData,
   type CadreSentPayload,
   type CadreStatusData,
   type CadreTranscriptLineData,
@@ -618,6 +619,61 @@ const PermissionWithdrawnPart: DataMessagePartComponent<CadrePermissionWithdrawn
   <Meta className="text-muted-foreground">{`[withdrawn] ${data.requestId}: ${data.reason}`}</Meta>
 );
 
+/**
+ * The mark in front of a plan entry, by `PlanEntryStatus`.
+ *
+ * A pending entry gets a space rather than a dot, so the three states differ by what is *inside*
+ * the brackets and the brackets themselves line up - the list is scanned, not read.
+ */
+const PLAN_MARK: Record<string, string> = { completed: "x", in_progress: "~", pending: " " };
+
+/**
+ * The agent's plan: one checklist, replaced in place by the converter rather than re-appended.
+ *
+ * A monospace list rather than the `Disclosure`-over-JSON that `binding_changed` and a long status
+ * detail get, because a plan is the one `data-*` payload a reader *scans*: the marks have to align
+ * down the left edge, and `{"entries":[{"content":…` does not. Left-justified for the reason in
+ * `Meta`'s header - several lines of prose, centred, are harder to read than the log they replaced.
+ *
+ * `1/3` rather than a phase word: the question a plan row answers at a glance is how far along the
+ * agent is, and the entries underneath say the rest.
+ *
+ * Two degradations that are deliberate rather than defensive. `PlanEntryStatus` is an **open enum**
+ * on the wire, so a status this build has never heard of gets `[?]` instead of being coerced into
+ * one of the three we know - "this build cannot tell you the state of this task" is honest, and
+ * drawing it as pending would not be. And only `high` priority is surfaced: `medium` and `low`
+ * would put a word on every line to say nothing, while a high-priority task is the one thing in a
+ * plan a reader needs pulled out of it.
+ */
+const PlanPart: DataMessagePartComponent<CadrePlanData> = (props) => {
+  // Annotated on the way in, because the library's generic is inert: `DataMessagePartProps<T>` is
+  // `MessagePartState & DataMessagePart<T>`, and `MessagePartState` is a union that already
+  // contains `DataMessagePart` at its default `any` - so `props.data` widens back to `any` no
+  // matter what `T` says. Every other part in this file gets the same `any` and only notices it
+  // when, like this one, it reads through an array callback.
+  const { entries }: CadrePlanData = props.data;
+  const done = entries.filter((entry) => entry.status === "completed").length;
+  // An empty `entries` means the plan *is* now empty (protocol `PlanData`), not that nothing
+  // changed, so it says so rather than drawing a headless `0/0` over nothing.
+  const summary = entries.length === 0 ? "[plan] cleared" : `[plan] ${done}/${entries.length}`;
+  return (
+    <Meta mono justify="left">
+      <div className="font-medium">{summary}</div>
+      {entries.map((entry, index) => (
+        <div
+          // Index in the key because a plan may legitimately hold two identically worded entries,
+          // and the wire carries no entry identity at all - that absence is why a plan is a
+          // replacement rather than a delta in the first place.
+          key={`${index}:${entry.content}`}
+          className={entry.status === "completed" ? "line-through opacity-60" : undefined}
+        >
+          {`[${PLAN_MARK[entry.status] ?? "?"}] ${entry.content}${entry.priority === "high" ? " (high)" : ""}`}
+        </div>
+      ))}
+    </Meta>
+  );
+};
+
 /** An event kind off the wire this build does not know. Prints the kind, as the old log did. */
 const UnknownPart: DataMessagePartComponent<CadreUnknownData> = ({ data }) => <Meta mono>{data.kind}</Meta>;
 
@@ -633,6 +689,7 @@ export const DATA_COMPONENTS: Record<string, DataMessagePartComponent> = {
   [partName(DATA_PART.permissionRequest)]: PermissionRequestPart as DataMessagePartComponent,
   [partName(DATA_PART.approvalResolved)]: ApprovalResolvedPart as DataMessagePartComponent,
   [partName(DATA_PART.permissionWithdrawn)]: PermissionWithdrawnPart as DataMessagePartComponent,
+  [partName(DATA_PART.plan)]: PlanPart as DataMessagePartComponent,
   [partName(DATA_PART.unknown)]: UnknownPart as DataMessagePartComponent,
 };
 

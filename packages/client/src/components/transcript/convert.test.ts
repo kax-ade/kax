@@ -6,6 +6,7 @@ import { unstable_convertExternalMessages as convertExternalMessages } from "@as
 import type { SessionEventMsg } from "@cadre/protocol";
 import {
   DATA_PART,
+  THINKING_PHASE,
   UNKNOWN_TOOL_NAME,
   createMessageMemo,
   eventsToMessages,
@@ -214,18 +215,28 @@ describe("eventsToMessages - event kinds", () => {
     // the agent concluded from what it merely considered. Reasoning must therefore *not* arrive as
     // a text part, which is what `assistant_text` produces and what a renderer shows as the answer.
     expect(firstPart(message)).not.toHaveProperty("text");
-    expect(firstPart(message)).toMatchObject({ data: { phase: "thinking", detail: { text: "maybe the mutex" } } });
+    // `detail` is the bare string rather than `{ text }`: `StatusPart` renders a string as prose and
+    // anything else through `prettyJson`, so the wrapper would draw a thought as a JSON code block.
+    expect(firstPart(message)).toMatchObject({ data: { phase: "thinking", detail: "maybe the mutex" } });
   });
 
-  it("summarises a plan by its step count and carries the entries", () => {
+  /**
+   * #236's plan fixture, kept for the coverage it brought - entries carrying only `content`, which
+   * is what exercises the coercion defaults - but asserting the checklist part rather than the
+   * step-count phase. The count did not go away; it moved into `PlanPart` as `[plan] done/total`.
+   */
+  it("carries a plan's entries through, filling in what a partial entry omits", () => {
     const entries = [{ content: "read the schema" }, { content: "fix the reply" }];
     const [message] = eventsToMessages([evt(0, "plan", { entries })], SESSION);
-    expect(firstPart(message)).toMatchObject({ data: { phase: "plan: 2 steps", detail: { entries } } });
-  });
-
-  it("singularises a one-step plan", () => {
-    const [message] = eventsToMessages([evt(0, "plan", { entries: [{ content: "ship it" }] })], SESSION);
-    expect(firstPart(message)).toMatchObject({ data: { phase: "plan: 1 step" } });
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.plan,
+      data: {
+        entries: [
+          { content: "read the schema", priority: "medium", status: "pending" },
+          { content: "fix the reply", priority: "medium", status: "pending" },
+        ],
+      },
+    });
   });
 
   it("reports context occupancy, and omits cost when the vendor sent none", () => {
@@ -334,6 +345,230 @@ describe("eventsToMessages - event kinds", () => {
     const serialized = JSON.stringify(message);
     expect(serialized).not.toContain('"userId"');
     expect(serialized).not.toContain('"decision"');
+  });
+
+  /**
+   * The ACP v1 agent-activity kinds (#231), and the three different answers they got.
+   *
+   * `agent_thought_chunk` renders as the reasoning status the tail normalizers already emit, so the
+   * SDK path and the transcript path look the same on screen; `plan` folds in place because the
+   * protocol defines a plan as a replacement; `usage_update` is a session-level level rather than
+   * scrollback content and renders nothing at all. Each is asserted rather than assumed, because
+   * "renders nothing" and "was forgotten" are indistinguishable from the outside.
+   */
+  it("maps agent_thought_chunk onto the same thinking status a tail transcript produces", () => {
+    const [message] = eventsToMessages([evt(0, "agent_thought_chunk", { text: "weighing two designs" })], SESSION);
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.status,
+      data: { phase: THINKING_PHASE, detail: "weighing two designs" },
+    });
+    // Byte-identical to what `claude_tail`/`codex_tail` emit for a thinking block, which is the
+    // whole reason it reuses the status part rather than getting one of its own.
+    const [fromTail] = eventsToMessages([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })], SESSION);
+    expect(firstPart(message)).toEqual(firstPart(fromTail));
+  });
+
+  it("coalesces a contiguous run of thought chunks into one entry", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "agent_thought_chunk", { text: "first " }),
+        evt(1, "agent_thought_chunk", { text: "second " }),
+        evt(2, "agent_thought_chunk", { text: "third" }),
+      ],
+      SESSION,
+    );
+    // One row, not three: a streaming turn emits dozens of chunks and each would otherwise be its
+    // own `[status] thinking` marker with a fragment of a sentence under it.
+    expect(messages).toHaveLength(1);
+    expect(firstPart(messages[0])).toEqual({
+      type: DATA_PART.status,
+      data: { phase: THINKING_PHASE, detail: "first second third" },
+    });
+    // The run keeps its *first* chunk's id, so an arriving token does not re-key the row.
+    expect(idOf(messages[0])).toBe("s-1:0:0");
+  });
+
+  it("closes the thought run when the agent does anything else", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "agent_thought_chunk", { text: "before" }),
+        evt(1, "tool_call", { toolCallId: "t-1", name: "Read" }),
+        evt(2, "agent_thought_chunk", { text: "after" }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(3);
+    expect(firstPart(messages[0])).toMatchObject({ data: { detail: "before" } });
+    expect(firstPart(messages[2])).toMatchObject({ data: { detail: "after" } });
+  });
+
+  it("maps plan to a checklist part carrying every entry's status and priority", () => {
+    const [message] = eventsToMessages(
+      [
+        evt(0, "plan", {
+          entries: [
+            { content: "read the spec", priority: "high", status: "completed" },
+            { content: "write the code", priority: "medium", status: "in_progress" },
+          ],
+        }),
+      ],
+      SESSION,
+    );
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.plan,
+      data: {
+        entries: [
+          { content: "read the spec", priority: "high", status: "completed" },
+          { content: "write the code", priority: "medium", status: "in_progress" },
+        ],
+      },
+    });
+  });
+
+  it("folds a re-sent plan onto the row the turn's first plan created", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "plan", { entries: [{ content: "step one", priority: "medium", status: "pending" }] }),
+        evt(1, "assistant_text", { text: "starting" }),
+        evt(2, "plan", { entries: [{ content: "step one", priority: "medium", status: "completed" }] }),
+      ],
+      SESSION,
+    );
+    // Two messages, not three: the plan is a replacement, so the second one supersedes the first
+    // in place rather than appending a near-identical checklist under it.
+    expect(messages).toHaveLength(2);
+    expect(firstPart(messages[0])).toEqual({
+      type: DATA_PART.plan,
+      data: { entries: [{ content: "step one", priority: "medium", status: "completed" }] },
+    });
+    expect(idOf(messages[0])).toBe("s-1:0:0");
+  });
+
+  it("keeps an emptied plan empty rather than treating it as no change", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "plan", { entries: [{ content: "step one", priority: "low", status: "pending" }] }),
+        evt(1, "plan", { entries: [] }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(1);
+    expect(firstPart(messages[0])).toEqual({ type: DATA_PART.plan, data: { entries: [] } });
+  });
+
+  it("starts a new plan row after a human turn, so each turn's plan sits in its own turn", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "plan", { entries: [{ content: "first turn", priority: "medium", status: "completed" }] }),
+        evt(1, "user_message", { userId: "u-1", name: "Ada", text: "now do the other thing" }),
+        evt(2, "plan", { entries: [{ content: "second turn", priority: "medium", status: "pending" }] }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(3);
+    expect(firstPart(messages[0])).toMatchObject({ data: { entries: [{ content: "first turn" }] } });
+    expect(firstPart(messages[2])).toMatchObject({ data: { entries: [{ content: "second turn" }] } });
+  });
+
+  it("coerces a malformed plan entry rather than handing the renderer a hole", () => {
+    const [message] = eventsToMessages([evt(0, "plan", { entries: [{ content: "no status here" }, "junk"] })], SESSION);
+    expect(firstPart(message)).toEqual({
+      type: DATA_PART.plan,
+      data: {
+        entries: [
+          { content: "no status here", priority: "medium", status: "pending" },
+          { content: "", priority: "medium", status: "pending" },
+        ],
+      },
+    });
+  });
+
+  /**
+   * The one thing folding a plan must never do: retract a real plan because an event was malformed.
+   * Coercing a non-list `entries` to `[]` would render "[plan] cleared", i.e. tell the reader the
+   * agent abandoned its plan when what happened is that something upstream emitted rubbish.
+   */
+  it("degrades a plan whose entries are not a list instead of reporting the plan cleared", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "plan", { entries: [{ content: "step one", priority: "medium", status: "in_progress" }] }),
+        evt(1, "plan", { entries: "not a list" }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(2);
+    // The good plan is left exactly as it was, not emptied.
+    expect(firstPart(messages[0])).toEqual({
+      type: DATA_PART.plan,
+      data: { entries: [{ content: "step one", priority: "medium", status: "in_progress" }] },
+    });
+    expect(firstPart(messages[1])).toEqual({
+      type: DATA_PART.unknown,
+      data: { kind: "plan", data: { entries: "not a list" } },
+    });
+  });
+
+  /**
+   * Occupancy is a level, so the row supersedes itself the way the plan does. #236's two usage tests
+   * above still pass verbatim - a single update is a single row either way - and these pin the part
+   * of the behaviour a single update cannot show.
+   */
+  it("folds repeated usage updates onto one row carrying the newest reading", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "usage_update", { used: 1200, size: 200000 }),
+        evt(1, "usage_update", { used: 1350, size: 200000 }),
+        evt(2, "usage_update", { used: 1480, size: 200000 }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(1);
+    expect(firstPart(messages[0])).toMatchObject({
+      data: { phase: "context 1480/200000 tokens", detail: { used: 1480, size: 200000 } },
+    });
+  });
+
+  it("gives each turn its own occupancy row, since each turn has its own reading", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "usage_update", { used: 1200, size: 200000 }),
+        evt(1, "user_message", { userId: "u-1", name: "Ada", text: "carry on" }),
+        evt(2, "usage_update", { used: 4800, size: 200000 }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(3);
+    expect(firstPart(messages[0])).toMatchObject({ data: { phase: "context 1200/200000 tokens" } });
+    expect(firstPart(messages[2])).toMatchObject({ data: { phase: "context 4800/200000 tokens" } });
+  });
+
+  /**
+   * A rebind closes both folds, and it is a sharper boundary than a user turn.
+   *
+   * A T1 rebind **restarts the agent process**, so the context window it was filling is gone and the
+   * next reading describes a fresh one; a T0 switch changes which model is answering. Folding across
+   * that would overwrite the pre-restart row - which sits *above* the rebind line - so the
+   * transcript would show the new process's occupancy before the restart that created it, and the
+   * old agent's plan would be rewritten by its successor's.
+   */
+  it("closes the plan and usage folds at a rebind, which restarts what they describe", () => {
+    const messages = eventsToMessages(
+      [
+        evt(0, "plan", { entries: [{ content: "old plan", priority: "medium", status: "in_progress" }] }),
+        evt(1, "usage_update", { used: 190000, size: 200000 }),
+        evt(2, "binding_changed", { tier: "T1", to: { mode: "pty" }, restarted: true }),
+        evt(3, "plan", { entries: [{ content: "new plan", priority: "medium", status: "pending" }] }),
+        evt(4, "usage_update", { used: 1000, size: 1000000 }),
+      ],
+      SESSION,
+    );
+    expect(messages).toHaveLength(5);
+    // The pre-rebind rows still describe the agent that was replaced.
+    expect(firstPart(messages[0])).toMatchObject({ data: { entries: [{ content: "old plan" }] } });
+    expect(firstPart(messages[1])).toMatchObject({ data: { phase: "context 190000/200000 tokens" } });
+    // ...and the successor's readings are its own rows, after the rebind line.
+    expect(firstPart(messages[3])).toMatchObject({ data: { entries: [{ content: "new plan" }] } });
+    expect(firstPart(messages[4])).toMatchObject({ data: { phase: "context 1000/1000000 tokens" } });
   });
 
   it("degrades an unknown event kind to an inert part instead of dropping it", () => {
