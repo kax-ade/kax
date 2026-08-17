@@ -75,6 +75,10 @@ const OWNER: &str = "u-owner";
 /// "delivered to the requesting user" and "broadcast to the machine room" are the same observation,
 /// which is how a routing claim passes a test without being true.
 const SECOND: &str = "u-second";
+/// The owner's first `cadre login`, as the directory names it. Only the multi-device case reads it.
+const OWNER_FIRST_DEVICE: &str = "d-laptop";
+/// Their second, on another machine.
+const OWNER_SECOND_DEVICE: &str = "d-desktop";
 
 const FIXTURE: &str = r#"{
   "machines": [{ "id": "m-1", "ownerUserId": "u-owner" }],
@@ -260,6 +264,12 @@ struct LiveRest {
     key: SigningKey,
     kid: String,
     owner: SigningKeyPairB64,
+    /// The owner's **second** signed-in machine, when the case has one.
+    ///
+    /// `GET /machines/{id}/owner` answers with `devices` only when this is set, so every case that
+    /// predates issue #180 still receives the pre-#180 shape -- a bare `publicKey` -- and the
+    /// fallback that keeps a daemon working against an older relay stays exercised here too.
+    second_device: Option<(String, String)>,
 }
 
 impl std::fmt::Debug for LiveRest {
@@ -286,9 +296,20 @@ impl HttpTransport for LiveRest {
             }));
         }
         if request.url.ends_with("/owner") {
+            let Some((device_id, public_key)) = self.second_device.as_ref() else {
+                return json(serde_json::json!({
+                    "userId": OWNER,
+                    "publicKey": self.owner.public_key,
+                    "displayName": "Owner",
+                }));
+            };
             return json(serde_json::json!({
                 "userId": OWNER,
                 "publicKey": self.owner.public_key,
+                "devices": [
+                    {"deviceId": OWNER_FIRST_DEVICE, "publicKey": self.owner.public_key},
+                    {"deviceId": device_id, "publicKey": public_key},
+                ],
                 "displayName": "Owner",
             }));
         }
@@ -390,6 +411,7 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
             },
+            second_device: None,
         }) as Arc<dyn HttpTransport>,
         Arc::clone(&keys),
     );
@@ -742,6 +764,7 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
             },
+            second_device: None,
         }) as Arc<dyn HttpTransport>,
         Arc::clone(&keys),
     );
@@ -1087,6 +1110,7 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
             },
+            second_device: None,
         }) as Arc<dyn HttpTransport>,
         Arc::clone(&keys),
     );
@@ -1173,5 +1197,133 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
 
     forwarder.stop().await;
     client.close().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
+}
+
+// ---------------------------------------------------------------------------------------------
+// One human, two machines: issue #180, against the real relay
+// ---------------------------------------------------------------------------------------------
+
+/// **The two-device case end to end: the relay stores one grant per device and both open.**
+///
+/// The stub-relay cases in `tests/grants.rs` establish what the forwarder *emits*. They cannot
+/// establish that the relay keeps the two boxes apart, and that is exactly where the bug could
+/// reappear: `KeyGrant`'s primary key carries `granteeDeviceId`, and until PR #182 nothing wrote
+/// it — so two per-device grants for one user would have landed on one row, the second silently
+/// replacing the first, and one of the human's two machines would be dark again with nothing
+/// anywhere saying so.
+///
+/// So this reads `GET /machines/{id}/keys` off the running binary and asserts on the rows it
+/// serves: two per scope, each stamped with the device it is addressed to, each opened by that
+/// device's own secret key and by no other. The grant fetch is the same route a real client uses,
+/// and the relay answers it for the *user* — it cannot tell which device is asking — which is why
+/// finding one's own is a matter of trying the box rather than of naming oneself.
+#[tokio::test]
+async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
+    let binary =
+        relay_or_skip!("both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay");
+    let relay = Relay::start(&binary, "live-devices").await;
+
+    // Two `cadre login`s by one person, each with a keypair the other has never seen.
+    let laptop = generate_signing_key_pair();
+    let desktop = generate_signing_key_pair();
+
+    let host = TestHost::new(vec![summary(SESSION)]);
+    let machine = generate_signing_key_pair();
+    let fence_dir = common::TempDir::new_public("live-devices-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+
+    let mut options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-devices",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: laptop.public_key.clone(),
+                secret_key: laptop.secret_key.clone(),
+            },
+            second_device: Some((OWNER_SECOND_DEVICE.to_owned(), desktop.public_key.clone())),
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-devices".to_owned()),
+    });
+    options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    // The grants cross the socket after `start` returns, so poll the relay's own view of them
+    // rather than sleeping. Four is the whole set: two scopes times two devices.
+    //
+    // A *bounded* number of polls, spaced, rather than a tight loop against a deadline. The route
+    // is rate limited, and a tight loop that never reaches four spends its budget and then fails
+    // with `429` — which is a real failure reported as the wrong one, and would have made the
+    // mutation check for this test read as a rate-limit bug rather than as a missing grant.
+    let bearer = token(&relay.key, &relay.kid, "user", OWNER);
+    let url = format!("{}/machines/{MACHINE}/keys", relay.http_url());
+    let mut stored: Vec<KeyGrant> = Vec::new();
+    for _ in 0..24 {
+        let response = loopback_get(&url, &bearer).await.expect("the grant route answers");
+        assert_eq!(response.status, 200, "GET /machines/{MACHINE}/keys");
+        stored = serde_json::from_slice(&response.body).expect("the relay serves a grant list");
+        if stored.len() >= 4 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    for scope in [FrameScope::Machine, FrameScope::Session] {
+        let mut addressed: Vec<&KeyGrant> =
+            stored.iter().filter(|grant| grant.scope == scope).collect();
+        addressed.sort_by(|a, b| a.grantee_device_id.cmp(&b.grantee_device_id));
+        let devices: Vec<Option<&str>> =
+            addressed.iter().map(|grant| grant.grantee_device_id.as_deref()).collect();
+        assert_eq!(
+            devices,
+            vec![Some(OWNER_SECOND_DEVICE), Some(OWNER_FIRST_DEVICE)],
+            "the relay must hold one {scope:?} grant per live device, sorted here by device id. \
+             One row means the second write replaced the first and one of this human's machines \
+             can decrypt nothing -- issue #180."
+        );
+        // Sorted by device id, and "d-desktop" < "d-laptop".
+        let (desktop_grant, laptop_grant) = (addressed[0], addressed[1]);
+        assert_eq!(laptop_grant.grantee_user_id, OWNER);
+        assert_eq!(laptop_grant.sender_public_key, machine.public_key);
+
+        let by_laptop = common::open_grant(laptop_grant, &laptop.secret_key)
+            .expect("the first machine opens the grant addressed to its device");
+        let by_desktop = common::open_grant(desktop_grant, &desktop.secret_key).unwrap_or_else(
+            || panic!("the second machine could not open the {scope:?} grant addressed to it"),
+        );
+        assert_eq!(by_laptop, by_desktop, "both devices recover the same scope key");
+        if scope == FrameScope::Session {
+            assert_eq!(
+                by_laptop,
+                keys.get(SESSION).expect("the daemon holds the session key"),
+                "and it is the key the daemon actually sealed the session with"
+            );
+        }
+
+        // The negative half: two genuinely distinct boxes, not one readable by both.
+        assert!(
+            common::open_grant(laptop_grant, &desktop.secret_key).is_none(),
+            "the second machine opened the first's {scope:?} grant"
+        );
+        assert!(
+            common::open_grant(desktop_grant, &laptop.secret_key).is_none(),
+            "the first machine opened the second's {scope:?} grant"
+        );
+    }
+
+    forwarder.stop().await;
     cadre_archive::revoke_writer_lease(MACHINE);
 }
