@@ -119,13 +119,23 @@ export interface ChatListInput {
  * message (`session.list.result`, or the `session.lifecycle` a status change emits): for a session
  * this client is streaming, its own transcript is the fresher of the two, and saying otherwise
  * would make an attached session look staler than an unattached one.
+ *
+ * **`alive` only, though.** A mirror's events are stamped when the tailer *read* the line, not when
+ * the line was written, so a first attach replays a week-old transcript as events that all claim
+ * "now" - and preferring those re-dated the row to "just now" the moment the user clicked it, and
+ * bounced it to the top of the list, because this function also drives the sort. For a `dead` or
+ * `occupied` conversation `modifiedAt` *is* the transcript's mtime, so there is nothing local worth
+ * preferring. This is the daemon's own rule (`manager.ts`, where `advanceModified` is guarded the
+ * same way) applied on this side of the wire, and asked of the *state* for the same reason: "is a
+ * binding of ours producing these events" is exactly what the state answers.
  */
 export function lastActivityAt(session: SessionSummary, transcripts: Map<string, SessionEventMsg[]>): string {
+  const base = session.modifiedAt ?? session.startedAt;
+  if (session.state !== "alive") return base;
   const events = transcripts.get(session.sessionId);
   // The last element, not a scan for the maximum: events arrive in seq order, so the last one is
   // by definition the last thing that happened.
   const newest = events && events.length > 0 ? events[events.length - 1]!.ts : undefined;
-  const base = session.modifiedAt ?? session.startedAt;
   return newest && time(newest) > time(base) ? newest : base;
 }
 

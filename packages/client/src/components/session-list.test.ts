@@ -446,13 +446,47 @@ describe("lastActivityAt", () => {
     expect(lastActivityAt(summary, new Map())).toBe("2026-06-14T17:30:00.000Z");
   });
 
-  it("keeps the newer local event when the roster's modifiedAt has fallen behind", () => {
+  // `session()` defaults to state `alive`, which is the case this preference exists for: a
+  // conversation a binding of ours is executing, whose events this client is streaming live.
+  it("keeps the newer local event when a live session's roster modifiedAt has fallen behind", () => {
     const transcripts = new Map<string, SessionEventMsg[]>([
       transcript("s-1", [{ kind: "assistant_text", data: {}, ts: "2026-06-15T09:30:00.000Z" }]),
     ]);
-    const summary = session("s-1", { modifiedAt: "2026-06-15T09:10:00.000Z" });
+    const summary = session("s-1", { state: "alive", modifiedAt: "2026-06-15T09:10:00.000Z" });
     expect(lastActivityAt(summary, transcripts)).toBe("2026-06-15T09:30:00.000Z");
   });
+
+  /**
+   * Attaching to a mirror must not re-date it.
+   *
+   * A mirror's events are stamped when the tailer *read* the line, not when the line was written
+   * (`session.ts` `emitEvent`), so the first attach replays a week-old transcript as events that
+   * all claim "now" — plus a synthetic `status/spawned`. Preferring those re-dates the row to
+   * "just now" the instant the user clicks it, and because the same function drives the sort, the
+   * row also jumps to the top of the list under the cursor.
+   *
+   * The daemon already refuses to advance `modifiedAt` from these events unless the state is
+   * `alive` (`manager.ts` `register`, and `manager.mirror.test.ts` pins it). This is the same rule,
+   * applied to the client's own local-event preference — for a dead or occupied session
+   * `modifiedAt` *is* the transcript's mtime, which is the honest witness.
+   */
+  it.each(["dead", "occupied"] as const)(
+    "ignores reader-stamped replay events for a %s session",
+    (state) => {
+      const transcripts = new Map<string, SessionEventMsg[]>([
+        transcript("s-1", [
+          { kind: "status", data: { phase: "spawned" }, ts: "2026-06-15T09:30:00.000Z" },
+          { kind: "assistant_text", data: {}, ts: "2026-06-15T09:30:01.000Z" },
+        ]),
+      ]);
+      const summary = session("s-1", {
+        state,
+        startedAt: "2026-06-15T09:00:00.000Z",
+        modifiedAt: "2026-06-08T17:30:00.000Z",
+      });
+      expect(lastActivityAt(summary, transcripts)).toBe("2026-06-08T17:30:00.000Z");
+    },
+  );
 
   it("orders a host's sessions by modifiedAt, not by the start time", () => {
     const model = buildChatListModel({

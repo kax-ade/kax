@@ -2017,10 +2017,16 @@ function seedSidebar(store: StoreApi<SessionState>): void {
     { kind: "user_message", data: { userId: "gui-scenario", name: "You", text: "Why does the relay drop frames after a reconnect?" } },
   ]);
   seedSession(store, inCadre("chat-untitled", { startedAt: minutesAgo(190), status: "ended" }));
-  // A mirror the client has never attached to: started 41 minutes ago, still being typed into 9
-  // minutes ago. Only the daemon's `modifiedAt` can say so - there is no transcript here to guess
-  // from - and the row dates and sorts by it.
+  // A mirror the client HAS now attached to: started 41 minutes ago, still being typed into 9
+  // minutes ago, and clicked just now - so the daemon has replayed its transcript. Those replay
+  // events are stamped with the clock at the moment the tailer read each line, not when the line
+  // was written, so every one of them claims "now". The row must still read 9m ago and hold its
+  // place in the order: `modifiedAt` is the transcript's mtime and the only honest witness here.
   seedSession(store, inCadre("chat-mirror", { vendor: "codex", state: "occupied", tracked: false, startedAt: minutesAgo(41), modifiedAt: minutesAgo(9), lastSeq: 3, worktreeId: "wt-sidebar" }));
+  seedTranscript(store, "chat-mirror", [
+    { kind: "status", data: { phase: "spawned" }, ts: minutesAgo(0) },
+    { kind: "user_message", data: { userId: "mirror", name: "Them", text: "Rerun the codex smoke test" }, ts: minutesAgo(0) },
+  ]);
   seedSession(store, inCadre("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
   // Same checkout path, other machine: the project spans hosts, which is what the host headings
   // in the chat list are for.
