@@ -19,13 +19,13 @@ A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.
 > [2026-08-16-delete-the-typescript-relay](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md).
 >
 > **Machine side, 2026-08-17: the daemon is Rust, and the TypeScript one is deleted.** `crates/`
-> is a fifteen-crate Cargo workspace — `cadred` (composition root), `cadre-cli`, `cadre-daemon`,
-> `cadre-adapter`, `cadre-protocol`, `cadre-transport`, `cadre-crypto`, and the
+> is a seventeen-crate Cargo workspace — `cadred` (composition root), `cadre-cli`, `cadre-daemon`,
+> `cadre-adapter`, `cadre-acp`, `cadre-protocol`, `cadre-transport`, `cadre-crypto`, and the
 > shell/fs/vcs/archive/webrtc subsystems. The desktop app runs the `cadre` binary as a bundled
 > sidecar, and `packages/cli` and `packages/daemon` are both gone. The name collision this note
 > used to warn about is gone with them: `cadred` now means `crates/cadred` and nothing else.
-> §4.1, §4.5 and §12 describe the shipping state; passages that still speak of a TypeScript
-> daemon as current are stale rather than a second implementation.
+> §4.1, §4.5 and §12 describe the shipping state, which as of 2026-08-18 they do without
+> qualification: no passage still speaks of a TypeScript daemon or CLI as current.
 
 ## 1. Vision & Scope
 
@@ -208,15 +208,15 @@ Shape of a cadre-api service when one lands:
 - Opens a live transcript view; sends messages; answers permission prompts.
 - Establishes peer data channels to the relevant daemon(s).
 
-Stack (decided): React + TypeScript UI in Tauri 2 for desktop v1. The UI is web tech, so it reuses ~as-is later for a web PWA and Tauri's mobile targets. The client side of the P2P data path is free and pure-TS — the OS webview exposes RTCPeerConnection directly, so no native binding is needed on the client; only the daemon needs one (`node-datachannel` today, `crates/cadre-webrtc` after the port).
+Stack (decided): React + TypeScript UI in Tauri 2 for desktop v1. The UI is web tech, so it reuses ~as-is later for a web PWA and Tauri's mobile targets. The client side of the P2P data path is free and pure-TS — the OS webview exposes RTCPeerConnection directly, so no native binding is needed on the client; only the daemon needs one (`crates/cadre-webrtc`).
 
-**This is why the front end stays TypeScript, and why three shared packages stay with it.** The client runs in two modes — the Tauri native window and a plain browser served by the gateway. In browser mode there is no Rust process in the page, so `@cadre/protocol` (types), `@cadre/transport` (the client half of the wire) and `@cadre/crypto` (E2E crypto in the webview) must remain TypeScript regardless of how far the daemon port goes. They sit outside `packages/client` because the daemon shares them today, not because they are daemon code.
+**This is why the front end stays TypeScript, and why three shared packages stay with it** (§12 names a fourth, `@cadre/adapter`, which stays for a related but distinct reason). The client runs in two modes — the Tauri native window and a plain browser served by the gateway. In browser mode there is no Rust process in the page, so `@cadre/protocol` (types), `@cadre/transport` (the client half of the wire) and `@cadre/crypto` (E2E crypto in the webview) must remain TypeScript regardless of how far the daemon port goes. They sit outside `packages/client` because the TypeScript daemon shared them until it was retired (#202) — not because they are daemon code. Nothing under `crates/` imports them: `crates/cadre-protocol` is generated from the JSON Schema `packages/protocol` emits and never reads the TypeScript (§12).
 
 Why not the alternatives: React Native was rejected — its desktop story needs the MS forks and Linux is unsupported, but v1 targets Win/macOS/Linux. Electron (the choice of the closest competitor, stablyai/orca) is pure-TS and covers all desktop OSes, but is heavier and has no mobile path; Tauri's Rust shell buys a lighter binary and a real mobile story while keeping all UI code in TS. That shell was described as "tiny" when Rust was confined to it; with the daemon port it is no longer the only Rust in the product, though `packages/client/src-tauri` remains a standalone crate outside the `crates/` workspace and is still mostly configuration.
 
 ### 4.5 CLI Client (cadre) — first front-end + permanent control surface
 
-A thin, line-oriented client over @cadre/protocol. Built before the GUI (cheapest way to prove the engine) and kept permanently. **Still TypeScript on `main`** (`packages/cli`): no `cadre-cli` crate has landed, so this is the shipping implementation, and it also builds the engine the desktop app bundles (§4.4). The Rust port follows the daemon's and is **underway on a branch**, not yet merged. Two enduring jobs:
+A thin, line-oriented client over @cadre/protocol. Built before the GUI (cheapest way to prove the engine) and kept permanently. **Rust on `main`** (`crates/cadre-cli`): the port landed in #174 and `packages/cli` was deleted with it, so one binary is both the CLI and the daemon, and the desktop app runs that binary as a bundled sidecar (§4.4). Two enduring jobs:
 
 - **Reference / test client:** spawn a session, stream events to stdout, pipe stdin → session.input, answer permission prompts. Drives integration tests headless in CI.
 - **Daemon-control + headless surface:** `cadre up` (start cadred), `cadre login`, `cadre attach <session>`, `cadre ps`. Essential for the multi-machine story — start cadred on a remote VM and attach from a terminal (where no GUI exists).
@@ -245,6 +245,8 @@ Goal: session payloads never touch the relay; direct, E2E-encrypted peer links.
 - **Spike result (2026-06-10):** two local nodes peered and delivered a real CADRE payload E2E (`--no-tun`, no admin) — it *works* daemon↔daemon, but a web/mobile client **cannot natively join the mesh** (needs a native node + TUN; its HTTP message API is localhost-only). That disqualifies it as the client-facing data path. Kept only as a possible daemon↔daemon relay-less fallback if a browser-free multi-machine use case appears.
 
 **Decision (2026-06-10, P2P spike):** Phase 4 commits to **WebRTC data channels with `node-datachannel` in-process in the daemon** (browser/webview side uses native `RTCPeerConnection`). A Rust `webrtc-rs` peer is the **validated fallback** if the data path ever needs to move out-of-process (§12 sidecar). Mycelium is dropped for the data path. Evidence + comparison: `docs/superpowers/specs/2026-06-10-p2p-spike-findings.md`.
+
+> **Superseded in part (2026-08-18), kept as the record of why.** The comparison and the choice of WebRTC still hold; what carries the daemon's half no longer does. With the Node daemon retired (#202) the validated `webrtc-rs` peer stopped being a fallback and became the data path as `crates/cadre-webrtc` — still in-process, still no IPC. `node-datachannel` has **not** left the tree: it remains the Node-side peer factory in `packages/transport` (`src/webrtc/node-peer.ts`, the `@cadre/transport/webrtc-node` subpath) and is still exercised by that package's loopback test in CI, which is why §11's Phase 4 record below reads as written and is still accurate. What it no longer has is a shipping consumer, since the daemon that used it is gone. The client side is unchanged: the webview's native `RTCPeerConnection`.
 
 **Implemented (2026-06-12, Phase 4):** `relay.frame` envelopes ride a WebRTC data channel between client and daemon, established via the relay `signal` forward, with the socket.io `frame` event retained as the always-available reliability floor (preference order: direct WebRTC → TURN WebRTC → socket floor; both carriers move only E2E ciphertext, so the floor costs no secrecy). See `docs/superpowers/specs/2026-06-12-phase4-p2p-overview.md` and §11.
 
@@ -400,11 +402,11 @@ Phase **5 is done** — multi-machine fan-out, in three sub-phases (specs under 
 
 ## 12. Tech Stack Summary
 
-**Language posture (revised 2026-08-17): Rust on the machine side, Go on the server side, TypeScript in the front end.** The daemon is being ported to Rust (`crates/`) and the CLI port has begun on a branch but has not landed; the two server binaries are Go (`services/api`); React in the Tauri webview and the browser sign-in pages are TypeScript. The §8 message schema is authored once in Zod (`packages/protocol`) and the Go and Rust types are **generated** from the JSON Schema it emits, so the three languages agree by construction.
+**Language posture (revised 2026-08-17): Rust on the machine side, Go on the server side, TypeScript in the front end.** The daemon and the CLI are Rust (`crates/`); the two server binaries are Go (`services/api`); React in the Tauri webview and the browser sign-in pages are TypeScript. The §8 message schema is authored once in Zod (`packages/protocol`) and the Go and Rust types are **generated** from the JSON Schema it emits, so the three languages agree by construction.
 
-> **Status.** The Go half is done. The Rust half is not: `crates/` is a fifteen-crate workspace compiled and tested in CI, but nothing packages it yet, so the daemon and CLI users install are still the TypeScript ones in `packages/`. The port is explicitly out of scope for Preview. §4.1 and §4.5 describe both the target and what ships.
+> **Status (2026-08-18).** Both halves are done. `crates/` is a seventeen-crate workspace compiled and tested in CI, it is what packages, and the daemon and CLI users install are the Rust ones: `packages/daemon` was retired in #202 and `packages/cli` in #174, which also made the desktop app run the `cadre` binary as a sidecar. §4.1 and §4.5 describe what ships. What remains TypeScript under `packages/` is the front end plus the four packages the note below explains — `protocol`, `transport`, `crypto` and `adapter` — none of which the port retires.
 
-**Three TypeScript packages are permanent, not transitional.** `@cadre/protocol`, `@cadre/transport` and `@cadre/crypto` are the *client* half of the wire, and the client also runs in a plain browser where no Rust process exists in the page. A completed Rust daemon does not retire them. Anyone "finishing the port" by deleting them breaks browser mode.
+**Four TypeScript packages are permanent, not transitional.** `@cadre/protocol`, `@cadre/transport` and `@cadre/crypto` are the *client* half of the wire, and the client also runs in a plain browser where no Rust process exists in the page. `@cadre/adapter` is permanent for the same reason from the other direction: an archive is end-to-end encrypted, so no server can normalize it, and `packages/client/src/crypto/archive-reader.ts` decrypts one **in the page** with the viewer's own key and has to render it. What is left there is the rendering — `normalizeClaudeTranscript` and `normalizeCodexRollout` plus the shared mirror helpers they need (and `normalizeClaude`, which is the *Agent SDK* normalizer, not an archive one). The drivers that *launched* Claude and Codex went to `crates/cadre-adapter` (#200). A completed Rust daemon retires none of the four. Anyone "finishing the port" by deleting them breaks browser mode.
 
 This posture has been revised twice. The original was TS-first everywhere, with a note that the relay might "graduate" to Elixir/Phoenix if presence-at-scale became a bottleneck. It did not graduate for that reason: the move to Go was a rewrite for its own sake — one binary to deploy, no Prisma, no node_modules on the connection path — and presence was never the pressure. The 2026-08-16 revision then recorded "TS on the client side, Go on the server side" and scoped Rust to the Tauri shell plus an optional P2P sidecar; `crates/` superseded that within the day. The 2026-08-06 evaluation that returned a no-go on the Rust engine port is a record of the reasoning, not of the outcome.
 
@@ -413,12 +415,12 @@ This posture has been revised twice. The original was TS-first everywhere, with 
 | Daemon (cadred) | **Rust** (`crates/cadred`); the TypeScript / Node original is deleted | A self-contained binary retires the "user must have Node ≥ 22" requirement. TS chosen originally for the first-class Claude Agent SDK; matches clay/Happy |
 | CLI (cadre) | **Rust** (`crates/cadre-cli`); the TypeScript / Node original is deleted | One binary is both the CLI and the daemon, and the desktop app bundles it as a sidecar |
 | Adapter | Claude Agent SDK + Codex app-server, normalized | clay's YOKE pattern; cleaner than CLI-wrapping. Ported to `cadre-adapter` / `cadre-claude-sdk` |
-| Read-only mirror | Node — chokidar (tail JSONL) + node-pty (PTY) | Lives in the daemon. `portable-pty` at the Rust port |
+| Read-only mirror | Rust — `notify` (tail JSONL) + `portable-pty` (PTY) | Lives in the daemon. Was chokidar + node-pty; `notify` replaced two different TypeScript watchers, not one (`crates/cadre-daemon-support/Cargo.toml:12-19`) |
 | API (cadre-api) | **Go** + Postgres (goose) + Redis | Identity, accounts, org model. Owns the schema and the signing key |
 | Relay (cadre-relay) | **Go** + `coder/websocket` + Postgres + Redis | Connection plane only. Was Node + Fastify + socket.io + Prisma until 2026-08-16 |
 | Browser sign-in pages | React + vite, served as static files | `/login`, `/register`, `/verify`, `/device`. Imports nothing; same-origin fetch |
 | Multi-human logic | Presence in the Go relay, ordering in the daemon, UI in TS | Daemon = single source of truth; no CRDT needed |
-| P2P | WebRTC (node-datachannel in-process on daemon; webview RTCPeerConnection on client) + STUN/TURN | Decided by P2P spike (2026-06-10): browser interop proven on both node-datachannel and webrtc-rs; node-datachannel wins on integration cost (in-process, no IPC). The `webrtc-rs` fallback stopped being a fallback — `crates/cadre-webrtc` makes it the Rust daemon's data path, in-process there too. mycelium dropped (no browser mesh join) |
+| P2P | WebRTC (`crates/cadre-webrtc` in-process on daemon; webview RTCPeerConnection on client) + STUN/TURN | Decided by P2P spike (2026-06-10): browser interop proven on both node-datachannel and webrtc-rs. node-datachannel won then on integration cost and shipped in the Node daemon; the `webrtc-rs` fallback stopped being a fallback when that daemon was retired, and `crates/cadre-webrtc` is now the data path — in-process there too. mycelium dropped (no browser mesh join) |
 | Client | React + TypeScript in Tauri 2 (desktop v1 → web PWA + mobile later) | TS-first; lighter than Electron; mobile path; free WebRTC in webview |
 | Crypto | tweetnacl (E2E), public-key auth, optional Ory Hydra (OIDC, SaaS) | Happy-proven, auditable |
 | Approvals | In-app + optional HumanLayer ContactChannels | Sync + async human-in-the-loop |
