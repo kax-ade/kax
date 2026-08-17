@@ -40,13 +40,32 @@
 //!   dropped at the transport boundary, exactly as it is in the TypeScript.
 //! - **`Turn.holder` is `.nullable()`, not `.optional()`** — required, may be `null`. The
 //!   generated `Option<Viewer>` has no `#[serde(default)]`, so an *absent* holder still refuses.
+//!
+//! # What issue #181 added, and where it departs from the TypeScript
+//!
+//! The TypeScript spawns and then waits for a `status: spawned` broadcast. Over a relay that
+//! broadcast goes to the room `session:<id>`, which this client is not in and cannot join without
+//! the id the broadcast carries — so a `--machine` spawn heard nothing, and every line typed into
+//! it was discarded by the relay without an ack or a log.
+//!
+//! Three things close that, and all three are additions rather than changes to the local path:
+//!
+//! 1. **The spawn carries a `requestId`.** The daemon echoes it on the `created` lifecycle and on a
+//!    pre-session refusal, which is what tells this run which of a machine's concurrent spawns is
+//!    its own. See [`Session::spawn_request_id`].
+//! 2. **Adoption may be followed by an attach**, when the transport says a session's events do not
+//!    reach an unattached client ([`SessionTransport::session_events_require_attach`]). A loopback
+//!    daemon says no and keeps exactly today's behaviour. See [`Session::adopt`].
+//! 3. **A spawn that produces no session is an error**, by refusal, by deadline, or by the input
+//!    ending. It used to be `Ok(())`, which is how a terminal exited 0 having delivered nothing.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use cadre_protocol::generated::{
     ClientCommand, ClientHello, DaemonEvent, EventKind, PermissionDecision,
-    PermissionDecisionDecision, PermissionDecisionScope, SessionAttach, SessionInput, SessionSpawn,
-    SpawnArgs, TurnAcquire, TurnRelease, Vendor,
+    PermissionDecisionDecision, PermissionDecisionScope, SessionAttach, SessionInput,
+    SessionLifecycleChange, SessionSpawn, SpawnArgs, TurnAcquire, TurnRelease, Vendor,
 };
 use cadre_transport::session_transport::SessionTransport;
 use cadre_transport::ClientError;
@@ -54,12 +73,64 @@ use tokio::sync::mpsc::UnboundedReceiver;
 
 use super::session_format::{field, format_event, or_chain, or_else, or_empty, strictly_equals};
 
+/// How long a `--machine` spawn waits for its session before giving up (issue #181).
+///
+/// Only the relay path arms it, and only until the session is adopted. The bound exists because
+/// every way that path can fail is silent: a machine whose uplink is not connected has its frame
+/// dropped by the relay into an empty room, and a client whose key grants will not open has its
+/// command dropped before it reaches the socket. Neither produces an error to wait for, so the
+/// alternative to a deadline is a terminal that accepts input forever and delivers none of it —
+/// which is the bug rather than a fix for it.
+///
+/// Generous on purpose: the daemon emits `session.lifecycle { created }` as soon as the adapter's
+/// `start` returns, which is a process launch and two relay hops, not a model round trip. A minute
+/// is far past any of that and still short enough to be an answer rather than a hang.
+const SPAWN_DEADLINE: Duration = Duration::from_secs(60);
+
 /// `--permissions allow|deny|prompt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionPolicy {
     Allow,
     Deny,
     Prompt,
+}
+
+/// Why a run ended badly.
+///
+/// Wider than [`ClientError`] because a spawn can fail without the transport failing at all: the
+/// socket is up, the commands went out, and no session ever came back. Before issue #181 that case
+/// had nowhere to go and the run returned `Ok(())` — exit 0 — having buffered everything the user
+/// typed and thrown it away at the end.
+#[derive(Debug)]
+pub enum RunSessionError {
+    /// The transport refused, timed out, or would not connect.
+    Transport(ClientError),
+    /// The spawn produced no session. Already a sentence addressed to the user.
+    Spawn(String),
+}
+
+impl std::fmt::Display for RunSessionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(err) => write!(f, "{err}"),
+            Self::Spawn(message) => write!(f, "{message}"),
+        }
+    }
+}
+
+impl std::error::Error for RunSessionError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Self::Transport(err) => Some(err),
+            Self::Spawn(_) => None,
+        }
+    }
+}
+
+impl From<ClientError> for RunSessionError {
+    fn from(err: ClientError) -> Self {
+        Self::Transport(err)
+    }
 }
 
 /// What this run is starting: a new session, or an existing one.
@@ -104,6 +175,20 @@ struct State {
     /// The request the parked `y/N` answers. See the module docs for why this is one field.
     awaiting: Option<String>,
     turn_acquired: bool,
+    /// A refusal the daemon stamped with **this run's** spawn `requestId`, before any session
+    /// existed. Read by [`drive`]'s loop, which ends the run with it.
+    spawn_refusal: Option<String>,
+    /// Whether this daemon has been *seen* echoing a spawn's `requestId` on a `created` lifecycle
+    /// — anybody's, not necessarily this run's.
+    ///
+    /// It is what retires the `status: spawned` fallback. Every daemon event is a broadcast, and a
+    /// `spawned` carries no correlation at all, so a run that adopted the first one it saw would
+    /// adopt a *colleague's* session whenever theirs started first. Once the daemon has shown that
+    /// it stamps the field, the stamped lifecycle is the only honest answer and the fallback is
+    /// wrong rather than merely redundant. `run_wrapper` makes the same call in as many words: "a
+    /// `created` that names someone else's request is positively not ours, so it must not fall
+    /// through to the heuristic". (Raised by an independent review.)
+    daemon_correlates: bool,
 }
 
 /// Everything both tasks share.
@@ -113,6 +198,20 @@ struct Session {
     user_id: String,
     lock: bool,
     spawning: bool,
+    /// The `requestId` this run's `session.spawn` carries, and the only thing that identifies its
+    /// answer. `Some` exactly when [`Self::spawning`].
+    ///
+    /// Every daemon event is a broadcast, so "the next `created` lifecycle" is not this run's
+    /// session — it is *a* session, possibly a colleague's, spawned on the same machine in the same
+    /// second. The daemon echoes this id on the `created` lifecycle
+    /// (`SessionManager::spawn` → `emit_lifecycle`) and on a pre-session refusal
+    /// (`State::emit_error`), which turns both inferences into equality checks.
+    spawn_request_id: Option<String>,
+    /// Whether adopting a session must be followed by a `session.attach` — see
+    /// [`SessionTransport::session_events_require_attach`] and issue #181.
+    attach_on_adopt: bool,
+    /// Woken when the run has an answer it cannot wait for: a correlated spawn refusal.
+    failed: tokio::sync::Notify,
     stdout: LineSink,
     stderr: LineSink,
     state: Mutex<State>,
@@ -129,6 +228,12 @@ impl Session {
     /// never sends.
     fn ready(state: &State) -> Option<String> {
         state.session_id.clone().filter(|id| !id.is_empty())
+    }
+
+    /// [`Self::ready`], asked from outside the lock. Used by [`drive`]'s deadline, which must not
+    /// hold the state lock across an await.
+    fn adopted(&self) -> bool {
+        Self::ready(&self.state.lock().expect("session state")).is_some()
     }
 
     /// `acquireTurn` — at most once, and only for a run that is playing for the lease.
@@ -156,6 +261,50 @@ impl Session {
             r#type: SessionInput::TYPE.to_string(),
             user_id: self.user_id.clone(),
         }));
+    }
+
+    /// This run's session has just been identified. **Idempotent, and first wins.**
+    ///
+    /// Reached from two events, because two of them can be the first thing that names the session:
+    /// the `status: spawned` a daemon broadcasts to every connection, and the correlated
+    /// `session.lifecycle { created }` that is the *only* one a relay-mode spawn ever sees. Which
+    /// arrives first is a property of the transport, not of this function, so it takes neither on
+    /// trust: a second adoption is dropped rather than re-flushing a buffer or re-taking a lease.
+    ///
+    /// # The order of the three sends is the fix for issue #181
+    ///
+    /// `session.attach` goes **first**. Over the relay it is what joins the room `session:<id>`,
+    /// and the relay forwards a session-scoped frame only from a client that is in that room —
+    /// so the `turn.acquire` and the flushed input below would otherwise be dropped by
+    /// `onUserFrame` with no ack and no log, which is the whole of this bug. Sending the attach
+    /// first also opens `RelayTransportClient`'s join gate (issue #183, PR #186), which holds
+    /// everything that follows until the join settles and then flushes it in order. Nothing here
+    /// has to know that; it only has to send the attach before it sends anything else.
+    fn adopt(&self, session_id: &str) {
+        let mut state = self.state.lock().expect("session state");
+        if Self::ready(&state).is_some() {
+            return;
+        }
+        state.session_id = Some(session_id.to_string());
+        if self.attach_on_adopt {
+            self.client.send(&ClientCommand::SessionAttach(SessionAttach {
+                // **Zero, not `last_seq + 1`.** Nothing seq-numbered has reached this run yet: the
+                // only event it has seen is the lifecycle, which carries no `seq` and is not in the
+                // session's replay buffer at all (`Session::buffered` holds `session.event`s). So
+                // zero is the one value that neither skips the session's opening events nor
+                // re-delivers anything already rendered — and it is what `cadre attach` sends for
+                // the same reason.
+                from_seq: 0,
+                session_id: session_id.to_string(),
+                r#type: SessionAttach::TYPE.to_string(),
+            }));
+        }
+        self.acquire_turn(&mut state);
+        // `for (const line of buffered) sendInput(line); buffered.length = 0;`
+        let buffered = std::mem::take(&mut state.buffered);
+        for line in &buffered {
+            self.send_input(&mut state, line);
+        }
     }
 
     /// `respond` — always `scope: "once"`. A CLI answering for a session it may share must not
@@ -186,6 +335,24 @@ impl Session {
             }
             return;
         }
+        if let DaemonEvent::SessionLifecycle(lifecycle) = event {
+            // **The only event a relay-mode spawn ever receives**, and it arrives because the
+            // machine's uplink posts it back to whoever sent the spawn (issue #181). The equality
+            // is what keeps two concurrent spawns apart; an unstamped lifecycle, or one stamped
+            // with somebody else's id, is positively not this run's answer.
+            if let Some(mine) = self.spawn_request_id.as_deref() {
+                if lifecycle.change == SessionLifecycleChange::Created {
+                    if lifecycle.request_id.is_some() {
+                        // Recorded whoever it names — see [`State::daemon_correlates`].
+                        self.state.lock().expect("session state").daemon_correlates = true;
+                    }
+                    if lifecycle.request_id.as_deref() == Some(mine) {
+                        self.adopt(&lifecycle.session_id);
+                    }
+                }
+            }
+            return;
+        }
         let DaemonEvent::SessionEvent(session_event) = event else { return };
         let kind = session_event.event.kind;
         let d = session_event.event.data.as_ref();
@@ -194,13 +361,13 @@ impl Session {
             && kind == EventKind::Status
             && strictly_equals(field(d, "phase"), "spawned")
         {
-            let mut state = self.state.lock().expect("session state");
-            state.session_id = Some(session_event.session_id.clone());
-            self.acquire_turn(&mut state);
-            // `for (const line of buffered) sendInput(line); buffered.length = 0;`
-            let buffered = std::mem::take(&mut state.buffered);
-            for line in &buffered {
-                self.send_input(&mut state, line);
+            // The compatibility path, and **only** while the daemon has shown no sign of
+            // correlating. A `spawned` names no request, so on a daemon that does stamp them this
+            // branch is a coin toss between this run's session and a colleague's — see
+            // [`State::daemon_correlates`]. On one that stamps nothing it is the whole mechanism,
+            // and it is what a pre-#181 daemon still gets.
+            if !self.state.lock().expect("session state").daemon_correlates {
+                self.adopt(&session_event.session_id);
             }
             return;
         }
@@ -266,6 +433,26 @@ impl Session {
         }
         if kind == EventKind::Error {
             (self.stderr)(&format_event(session_event));
+            // A refusal stamped with **this run's** spawn id, arriving before any session existed:
+            // no adapter for the vendor, a reserved flag in the passthrough, a cwd the daemon would
+            // not have. `SessionManager::emit_error` consumes the spawn correlation for exactly this
+            // case, and it names a session id the caller has never heard of — so without the id
+            // there is nothing to attribute it to and the run would wait out its whole deadline for
+            // an answer that had already arrived.
+            //
+            // Only before adoption. Once this run has a session, an `error` on it is ordinary
+            // session traffic and is rendered above like any other.
+            let mine = self.spawn_request_id.as_deref();
+            let stamped = session_event.request_id.as_deref();
+            if mine.is_some() && stamped == mine {
+                let mut state = self.state.lock().expect("session state");
+                if Self::ready(&state).is_none() && state.spawn_refusal.is_none() {
+                    state.spawn_refusal =
+                        Some(or_else(field(d, "message"), "the spawn was refused"));
+                    drop(state);
+                    self.failed.notify_one();
+                }
+            }
         } else {
             (self.stdout)(&format_event(session_event));
         }
@@ -280,7 +467,7 @@ impl Session {
 /// whatever `connect()` threw and `cli.ts` prints it as `error: <message>`; the cleanup in the
 /// `finally` runs either way, which is what the "unsubscribes even when connect() rejects" test
 /// pins.
-pub async fn run_session(options: RunSessionOptions) -> Result<(), ClientError> {
+pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionError> {
     let RunSessionOptions {
         client,
         start,
@@ -293,12 +480,18 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), ClientError> 
         mut input,
     } = options;
 
+    let spawning = matches!(start, RunSessionStart::Spawn { .. });
     let session = Arc::new(Session {
+        // Asked of the transport once, before anything is sent, because the answer decides what
+        // adoption does and adoption runs on the transport's own read task.
+        attach_on_adopt: spawning && client.session_events_require_attach(),
         client: Arc::clone(&client),
         permissions,
         user_id: user_id.clone(),
         lock,
-        spawning: matches!(start, RunSessionStart::Spawn { .. }),
+        spawning,
+        spawn_request_id: spawning.then(mint_request_id),
+        failed: tokio::sync::Notify::new(),
         stdout,
         stderr,
         state: Mutex::new(State {
@@ -341,7 +534,7 @@ async fn drive(
     user_id: &str,
     name: &str,
     input: &mut UnboundedReceiver<String>,
-) -> Result<(), ClientError> {
+) -> Result<(), RunSessionError> {
     client.connect().await?;
     client.send(&ClientCommand::ClientHello(ClientHello {
         name: name.to_string(),
@@ -370,7 +563,13 @@ async fn drive(
                 conversation_id: None,
                 cwd: Some(cwd.clone()),
                 machine_id: "cli".to_string(),
-                request_id: None,
+                // **No longer absent, and issue #181 is why.** This is the only thing that ties the
+                // answer back to the question: the daemon echoes it on the `created` lifecycle and
+                // on a pre-session refusal, and over a relay the lifecycle is the sole event this
+                // run receives — a machine's uplink posts it back to the sender it was stamped
+                // with, because the client is not in the session's room and cannot join a room
+                // whose id it does not yet know. See [`Session::spawn_request_id`].
+                request_id: session.spawn_request_id.clone(),
                 target: None,
                 r#type: SessionSpawn::TYPE.to_string(),
                 vendor: *vendor,
@@ -387,7 +586,47 @@ async fn drive(
         }
     }
 
-    while let Some(line) = input.recv().await {
+    // Armed only for a spawn that has to be told which session it got, and disarmed the moment it
+    // is — see [`SPAWN_DEADLINE`]. A local spawn keeps no deadline at all: its daemon broadcasts
+    // every event to every connection, so there is no silent-drop path for one to guard, and a
+    // timer on a path that works is a way to break it.
+    let deadline = tokio::time::sleep(SPAWN_DEADLINE);
+    tokio::pin!(deadline);
+
+    loop {
+        // Belt and braces beside the `notified()` branch below. A `Notify` permit is meant to
+        // survive its future being dropped when another `select!` arm wins, and tokio's does — but
+        // the cost of not relying on that is one uncontended lock per line, and the cost of being
+        // wrong is a terminal that waits forever with its own refusal already printed above it.
+        if session.state.lock().expect("session state").spawn_refusal.is_some() {
+            break;
+        }
+        let line = tokio::select! {
+            line = input.recv() => match line {
+                Some(line) => line,
+                None => break,
+            },
+            // A refusal the daemon stamped with this run's spawn id. There is nothing left to wait
+            // for: no session was created and none will be.
+            () = session.failed.notified() => break,
+            () = &mut deadline, if session.attach_on_adopt && !session.adopted() => {
+                // **Asked again after waking**, because the guard above was evaluated before this
+                // arm was polled: the read task can adopt the session in between, and a run that
+                // has its session must not be killed by a timer that was already armed. The loop
+                // then continues with the arm permanently disabled by its own guard. (Raised by an
+                // independent review.)
+                if session.adopted() {
+                    continue;
+                }
+                return Err(RunSessionError::Spawn(format!(
+                    "no session after {}s: the machine never answered this spawn. Either its \
+                     daemon is not connected to the relay (check `cadre ps`), or this device's \
+                     key grants cannot be opened — look for a `[cadre:relay]` line above. \
+                     Nothing typed into this terminal was delivered.",
+                    SPAWN_DEADLINE.as_secs(),
+                )));
+            }
+        };
         // The lock is taken once per line and released before the next `await`, which is the
         // closest Rust gets to the TypeScript's "nothing else runs until I yield".
         let mut state = session.state.lock().expect("session state");
@@ -408,7 +647,40 @@ async fn drive(
         }
         session.send_input(&mut state, &line);
     }
-    Ok(())
+
+    // **The run is over; did the spawn ever produce a session?** Before issue #181 this returned
+    // `Ok(())` whatever the answer, so `echo hi | cadre spawn --machine other` exited 0 having put
+    // the line in a buffer nothing ever flushed. A spawn that adopted nothing delivered nothing,
+    // and that is a failure however the run ended.
+    let state = session.state.lock().expect("session state");
+    if !session.spawning || Session::ready(&state).is_some() {
+        return Ok(());
+    }
+    let unsent = state.buffered.len();
+    Err(RunSessionError::Spawn(match state.spawn_refusal.clone() {
+        // The daemon said why. Its sentence, not a paraphrase.
+        Some(refusal) => refusal,
+        None => format!(
+            "the spawn produced no session, so nothing typed into this terminal was \
+             delivered{}",
+            match unsent {
+                0 => String::new(),
+                1 => " (1 line was discarded)".to_string(),
+                many => format!(" ({many} lines were discarded)"),
+            }
+        ),
+    }))
+}
+
+/// A `requestId` for one `session.spawn`.
+///
+/// Entropy is the requirement, and `run_wrapper::mint_request_id` states it for the same field:
+/// the id is echoed on a broadcast lifecycle, so a value another client could guess is one it could
+/// spawn under — and this run would then adopt their session. A v4 UUID is 122 bits from the OS
+/// entropy source. The `spawn-` prefix is for whoever reads a daemon log, and it is what
+/// distinguishes these from `cadre run`'s `run-` ids in one.
+fn mint_request_id() -> String {
+    format!("spawn-{}", uuid::Uuid::new_v4().simple())
 }
 
 /// `/^y(es)?$/i.test(line.trim())`.
@@ -425,7 +697,9 @@ fn is_yes(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use cadre_protocol::generated::{SessionEvent, SessionEventEvent, Turn, Viewer};
+    use cadre_protocol::generated::{
+        SessionEvent, SessionEventEvent, SessionLifecycle, Turn, Viewer,
+    };
     use cadre_transport::host::{EventHandler, Subscription};
     use cadre_transport::session_transport::BoxFuture;
     use serde_json::{json, Value};
@@ -442,11 +716,34 @@ mod tests {
         next_handler: Mutex<u64>,
         connect_error: Option<String>,
         closed: Mutex<bool>,
+        /// The relay's answer to [`SessionTransport::session_events_require_attach`]. Default
+        /// `false`, which is the loopback daemon and every pre-#181 test.
+        room_scoped: bool,
     }
 
     impl FakeTransport {
+        /// A transport that behaves like the relay: a session's events reach this client only once
+        /// it has attached.
+        fn relay() -> Self {
+            Self { room_scoped: true, ..Self::default() }
+        }
+
         fn sent(&self) -> Vec<Value> {
             self.sent.lock().expect("sent").clone()
+        }
+
+        /// Every command of one type, in send order — `find` answers only the first, which cannot
+        /// tell "attached once" from "attached, then attached again".
+        fn all(&self, r#type: &str) -> Vec<Value> {
+            self.sent().into_iter().filter(|c| c["type"] == json!(r#type)).collect()
+        }
+
+        /// The types sent, in order. What an ordering assertion is made against.
+        fn types(&self) -> Vec<String> {
+            self.sent()
+                .into_iter()
+                .filter_map(|c| c["type"].as_str().map(str::to_owned))
+                .collect()
         }
 
         fn find(&self, r#type: &str) -> Option<Value> {
@@ -500,6 +797,10 @@ mod tests {
                 *self.closed.lock().expect("closed") = true;
             })
         }
+
+        fn session_events_require_attach(&self) -> bool {
+            self.room_scoped
+        }
     }
 
     fn spawned(session_id: &str) -> DaemonEvent {
@@ -515,6 +816,69 @@ mod tests {
             ts: "T".to_string(),
             r#type: SessionEvent::TYPE.to_string(),
         })
+    }
+
+    /// A pre-session refusal: `session.event { kind: error }` stamped with a spawn's `requestId`,
+    /// naming a session id the caller has never heard of. `State::emit_error`'s shape.
+    fn spawn_refusal(request_id: Option<&str>, message: &str) -> DaemonEvent {
+        DaemonEvent::SessionEvent(SessionEvent {
+            event: SessionEventEvent {
+                data: Some(json!({ "message": message })),
+                kind: EventKind::Error,
+            },
+            request_id: request_id.map(str::to_string),
+            seq: -1,
+            session_id: "s-never-started".to_string(),
+            ts: "T".to_string(),
+            r#type: SessionEvent::TYPE.to_string(),
+        })
+    }
+
+    /// The `created` lifecycle the daemon stamps with the spawn's `requestId` — over a relay, the
+    /// one event a spawn client ever receives (issue #181).
+    fn created(session_id: &str, request_id: Option<&str>) -> DaemonEvent {
+        DaemonEvent::SessionLifecycle(SessionLifecycle {
+            change: SessionLifecycleChange::Created,
+            request_id: request_id.map(str::to_string),
+            session_id: session_id.to_string(),
+            summary: summary(session_id),
+            r#type: SessionLifecycle::TYPE.to_string(),
+        })
+    }
+
+    fn summary(session_id: &str) -> cadre_protocol::generated::SessionSummary {
+        cadre_protocol::generated::SessionSummary {
+            conversation_id: None,
+            cwd: ".".to_string(),
+            endpoint: None,
+            last_seq: 0,
+            machine_id: "m-1".to_string(),
+            mode: None,
+            model: None,
+            modified_at: None,
+            name: "s".to_string(),
+            occupant: None,
+            project_id: None,
+            session_id: session_id.to_string(),
+            started_at: "T".to_string(),
+            state: cadre_protocol::generated::SessionState::Alive,
+            status: cadre_protocol::generated::SessionStatus::Running,
+            tracked: None,
+            vendor: Vendor::Claude,
+            worktree_id: None,
+        }
+    }
+
+    /// The `requestId` this run put on its own `session.spawn` — the value every correlation test
+    /// has to echo, and which the run mints for itself.
+    fn spawn_request_id(client: &FakeTransport) -> String {
+        client
+            .find("session.spawn")
+            .expect("a spawn")
+            .get("requestId")
+            .and_then(Value::as_str)
+            .expect("the spawn carries a requestId")
+            .to_string()
     }
 
     fn turn(holder: Option<(&str, &str)>) -> DaemonEvent {
@@ -535,7 +899,7 @@ mod tests {
         input: Option<mpsc::UnboundedSender<String>>,
         out: Arc<Mutex<Vec<String>>>,
         errs: Arc<Mutex<Vec<String>>>,
-        run: tokio::task::JoinHandle<Result<(), ClientError>>,
+        run: tokio::task::JoinHandle<Result<(), RunSessionError>>,
     }
 
     impl Harness {
@@ -558,8 +922,14 @@ mod tests {
         }
 
         /// The same, for the one case where the run is expected to reject.
-        async fn end_with_error(&mut self) -> ClientError {
+        async fn end_with_error(&mut self) -> RunSessionError {
             self.input = None;
+            (&mut self.run).await.expect("join").expect_err("the run must reject")
+        }
+
+        /// Wait for a run that ends itself — a spawn refusal or a deadline — with the input stream
+        /// still open, which is what a real terminal looks like.
+        async fn await_error(&mut self) -> RunSessionError {
             (&mut self.run).await.expect("join").expect_err("the run must reject")
         }
     }
@@ -632,9 +1002,23 @@ mod tests {
         );
         flush().await;
         // The TypeScript asserts *equality*, so the absent keys are part of the assertion: no
-        // `requestId`, no `conversationId`, no `target`, and `args` carries only `adapterId`.
+        // `conversationId`, no `target`, and `args` carries only `adapterId`.
+        //
+        // **`requestId` is the one field that left that list, and issue #181 is why.** The
+        // TypeScript sent no correlation and could not: a spawn client that learns nothing about
+        // the session it created has no way to attach to it, which over a relay means it types
+        // into a room it was never admitted to and the relay discards every line. So the id is
+        // asserted to be *present and this run's own* rather than absent, and the rest of the
+        // equality is kept exactly.
+        let mut spawn = client.sent()[1].clone();
+        let request_id = spawn["requestId"].take();
+        assert!(
+            request_id.as_str().is_some_and(|id| id.starts_with("spawn-")),
+            "the spawn must carry its own requestId, got {request_id}"
+        );
+        spawn.as_object_mut().expect("an object").remove("requestId");
         assert_eq!(
-            client.sent()[1],
+            spawn,
             json!({
                 "type": "session.spawn", "machineId": "cli", "vendor": "claude", "cwd": ".",
                 "args": { "adapterId": "fake" },
@@ -679,7 +1063,10 @@ mod tests {
             PermissionPolicy::Allow,
             false,
         );
-        harness.end().await;
+        // Ends with a refusal rather than `Ok`, because no session was ever created — see
+        // `input_that_ends_before_a_session_exists_is_reported_rather_than_discarded`. What this
+        // test is about is the args, and they are on the wire either way.
+        harness.end_with_error().await;
         let spawn = client.find("session.spawn").expect("a spawn");
         assert_eq!(spawn["args"], json!({ "model": "opus", "endpoint": "https://p.test" }));
     }
@@ -914,7 +1301,9 @@ mod tests {
     async fn the_hello_carries_the_display_name_and_precedes_the_spawn() {
         let client = Arc::new(FakeTransport::default());
         let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, false);
-        harness.end().await;
+        // A spawn nothing answered, so the run reports it. The order of the two commands — what
+        // this test is named for — is unaffected.
+        harness.end_with_error().await;
         assert_eq!(
             client.sent()[0],
             json!({ "type": "client.hello", "userId": "u", "name": "cli" })
@@ -977,6 +1366,7 @@ mod tests {
         let client = Arc::new(FakeTransport::default());
         let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, false);
         flush().await;
+        client.emit(&spawned("s-1"));
         client.emit(&session_event(
             "s-1",
             EventKind::ApprovalResolved,
@@ -1005,6 +1395,7 @@ mod tests {
         let client = Arc::new(FakeTransport::default());
         let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, false);
         flush().await;
+        client.emit(&spawned("s-1"));
         client.emit(&session_event(
             "s-1",
             EventKind::ApprovalResolved,
@@ -1065,7 +1456,8 @@ mod tests {
             harness.line("hello");
             flush().await;
             assert_eq!(client.find("session.input"), None, "phase={odd}");
-            harness.end().await;
+            // And the run says so on its way out rather than exiting 0 with the line in a buffer.
+            harness.end_with_error().await;
         }
     }
 
@@ -1088,6 +1480,365 @@ mod tests {
             Some(json!("42"))
         );
         harness.end().await;
+    }
+
+    // -------------------------------------------------------------------------- issue #181
+
+    /// **The reproduction.** A relay-mode spawn receives one event — the `created` lifecycle its
+    /// own `requestId` is stamped on — and from it must attach *before* it sends a line, because
+    /// the relay forwards a session-scoped frame only from a client that has joined the room.
+    ///
+    /// The assertion is on the **order**, not merely on the presence of an attach: an attach that
+    /// arrives after the input is the same silent loss with an extra command in front of it.
+    #[tokio::test]
+    async fn a_relay_spawn_attaches_from_its_own_lifecycle_before_it_sends_a_line() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+
+        // Typed while the machine was still starting the session: buffered, not sent.
+        harness.line("the first thing the user types");
+        flush().await;
+        assert_eq!(client.find("session.input"), None, "buffered until a session exists");
+
+        // The only event a spawn client over a relay ever gets.
+        client.emit(&created("s-remote", Some(&request_id)));
+        flush().await;
+
+        assert_eq!(
+            client.find("session.attach"),
+            Some(json!({
+                "type": "session.attach", "sessionId": "s-remote", "fromSeq": 0,
+            })),
+            "the spawn client must attach to the session it created"
+        );
+        assert_eq!(
+            client.find("session.input"),
+            Some(json!({
+                "type": "session.input", "sessionId": "s-remote", "userId": "u",
+                "text": "the first thing the user types", "clientMsgId": "u-0",
+            })),
+            "and the line it buffered must reach the session"
+        );
+        let types = client.types();
+        let attach = types.iter().position(|kind| kind == "session.attach").expect("an attach");
+        let input = types.iter().position(|kind| kind == "session.input").expect("an input");
+        assert!(
+            attach < input,
+            "the attach must precede the input, or the relay drops it: {types:?}"
+        );
+        harness.end().await;
+    }
+
+    /// The lease is session-scoped too, so it is subject to the same rule: sent after the attach,
+    /// never before.
+    #[tokio::test]
+    async fn a_relay_spawn_takes_the_lease_only_after_it_has_attached() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, true);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        client.emit(&created("s-remote", Some(&request_id)));
+        flush().await;
+        let types = client.types();
+        let attach = types.iter().position(|kind| kind == "session.attach").expect("an attach");
+        let acquire = types.iter().position(|kind| kind == "turn.acquire").expect("an acquire");
+        assert!(attach < acquire, "{types:?}");
+        harness.end().await;
+    }
+
+    /// **Concurrent spawns.** Every daemon event is a broadcast, so a `created` for somebody else's
+    /// request reaches this run too. It must not be adopted — the alternative is two terminals
+    /// driving each other's sessions.
+    #[tokio::test]
+    async fn a_lifecycle_stamped_with_another_request_is_not_this_runs_session() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+
+        client.emit(&created("s-somebody-elses", Some("spawn-not-ours")));
+        // ...and an unstamped one, from a daemon too old to echo the field at all.
+        client.emit(&created("s-unstamped", None));
+        harness.line("hello");
+        flush().await;
+        assert_eq!(client.find("session.attach"), None, "neither is this run's session");
+        assert_eq!(client.find("session.input"), None, "and nothing was sent to one");
+
+        client.emit(&created("s-ours", Some(&request_id)));
+        flush().await;
+        assert_eq!(
+            client.find("session.attach").map(|c| c["sessionId"].clone()),
+            Some(json!("s-ours"))
+        );
+        assert_eq!(
+            client.find("session.input").map(|c| c["sessionId"].clone()),
+            Some(json!("s-ours"))
+        );
+        harness.end().await;
+    }
+
+    /// **The session is adopted once.** A relay-mode spawn attaches on the lifecycle and then
+    /// receives the session's replay, which contains the `status: spawned` it would otherwise have
+    /// adopted on — a second attach, a second lease, and a second flush of a buffer that is empty
+    /// by then.
+    #[tokio::test]
+    async fn the_replayed_spawned_status_does_not_attach_a_second_time() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, true);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        client.emit(&created("s-remote", Some(&request_id)));
+        flush().await;
+        // What `session.attach { fromSeq: 0 }` replays.
+        client.emit(&spawned("s-remote"));
+        // ...and a duplicate lifecycle, which a re-announce on a reconnect would produce.
+        client.emit(&created("s-remote", Some(&request_id)));
+        flush().await;
+        assert_eq!(client.all("session.attach").len(), 1, "{:?}", client.types());
+        assert_eq!(client.all("turn.acquire").len(), 1, "{:?}", client.types());
+        harness.end().await;
+    }
+
+    /// **The local path is untouched.** A loopback daemon broadcasts every session event to every
+    /// connection, so a spawn client is already receiving the stream and an attach would only
+    /// replay what it has rendered. It adopts and types; it does not attach.
+    #[tokio::test]
+    async fn a_local_spawn_adopts_without_attaching_to_what_it_already_receives() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        client.emit(&created("s-local", Some(&request_id)));
+        client.emit(&spawned("s-local"));
+        harness.line("hello");
+        flush().await;
+        assert_eq!(client.find("session.attach"), None, "a local spawn must not attach");
+        assert_eq!(
+            client.find("session.input").map(|c| c["sessionId"].clone()),
+            Some(json!("s-local"))
+        );
+        harness.end().await;
+    }
+
+    /// **Concurrent spawns on one daemon, the local case.** A colleague's session starts first, so
+    /// its `created` and its `spawned` both arrive before this run's answer. The `spawned` carries
+    /// no correlation, and adopting it would put this terminal's keystrokes into their session.
+    ///
+    /// This is the hole `run_wrapper` closes with a candidate set; here it is closed by retiring
+    /// the fallback once the daemon has shown it stamps the field at all.
+    #[tokio::test]
+    async fn a_spawned_status_for_somebody_elses_session_is_not_adopted() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+
+        // Their session, in the order a daemon broadcasts it.
+        client.emit(&created("s-theirs", Some("spawn-theirs")));
+        client.emit(&spawned("s-theirs"));
+        harness.line("a message meant for our own session");
+        flush().await;
+        assert_eq!(
+            client.find("session.input"),
+            None,
+            "their spawned status must not make this terminal type into their session"
+        );
+
+        client.emit(&created("s-ours", Some(&request_id)));
+        client.emit(&spawned("s-ours"));
+        flush().await;
+        assert_eq!(
+            client.find("session.input").map(|c| c["sessionId"].clone()),
+            Some(json!("s-ours"))
+        );
+        harness.end().await;
+    }
+
+    /// A daemon that echoes no `requestId` at all still works locally, because the `status:
+    /// spawned` it broadcasts is the path that has always been there.
+    #[tokio::test]
+    async fn a_local_spawn_still_adopts_a_spawned_status_from_a_daemon_that_echoes_nothing() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        client.emit(&created("s-local", None));
+        client.emit(&spawned("s-local"));
+        harness.line("hello");
+        flush().await;
+        assert_eq!(
+            client.find("session.input").map(|c| c["sessionId"].clone()),
+            Some(json!("s-local"))
+        );
+        harness.end().await;
+    }
+
+    /// **A refusal is an answer.** A spawn the daemon turned down names a session id the caller has
+    /// never heard of, so only the `requestId` attributes it. The run ends non-zero with the
+    /// daemon's own sentence rather than waiting out its deadline.
+    #[tokio::test]
+    async fn a_refusal_stamped_with_this_runs_request_ends_the_run_at_once() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        harness.line("hello");
+        flush().await;
+
+        client.emit(&spawn_refusal(Some(&request_id), "no adapter for vendor claude (id fake)"));
+        // The input stream is deliberately still open: a terminal's stdin does not close because
+        // the spawn failed, and a run that waited for it would hang with the reason on screen.
+        let err = harness.await_error().await;
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message)
+                if message.contains("no adapter for vendor claude")),
+            "{err}"
+        );
+    }
+
+    /// The same refusal, stamped with **another** request: printed, because a session error is
+    /// news, and not fatal, because it is not this run's.
+    #[tokio::test]
+    async fn a_refusal_for_another_spawn_is_printed_and_does_not_end_this_run() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        client.emit(&spawn_refusal(Some("spawn-somebody-else"), "their spawn failed"));
+        flush().await;
+        assert!(harness.errs().iter().any(|line| line.contains("their spawn failed")));
+
+        // Still alive, and still able to adopt its own session.
+        client.emit(&created("s-ours", Some(&request_id)));
+        harness.line("hello");
+        flush().await;
+        assert_eq!(
+            client.find("session.input").map(|c| c["sessionId"].clone()),
+            Some(json!("s-ours"))
+        );
+        harness.end().await;
+    }
+
+    /// **The exit code.** `echo hi | cadre spawn --machine other` used to exit 0 having put the
+    /// line in a buffer nothing ever flushed. A spawn that adopted no session delivered nothing,
+    /// and the run has to say so.
+    #[tokio::test]
+    async fn input_that_ends_before_a_session_exists_is_reported_rather_than_discarded() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        harness.line("hi");
+        harness.line("are you there");
+        flush().await;
+        let err = harness.end_with_error().await;
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message)
+                if message.contains("no session") && message.contains("2 lines were discarded")),
+            "{err}"
+        );
+    }
+
+    /// An `attach` whose input ends is an ordinary success — the failure above is a property of a
+    /// spawn that never produced a session, not of every run that ends.
+    #[tokio::test]
+    async fn an_attach_whose_input_ends_is_still_a_success() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach { session_id: "s-existing".to_string() },
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        harness.end().await;
+    }
+
+    /// **A spawn nobody answers must not hang.** The relay drops a frame for a machine whose uplink
+    /// is not connected into an empty room: no error, no ack, nothing to wait for. The deadline is
+    /// the only thing that turns that into an exit.
+    #[tokio::test(start_paused = true)]
+    async fn a_relay_spawn_the_machine_never_answers_fails_by_deadline() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        harness.line("is anybody there");
+        flush().await;
+        tokio::time::advance(SPAWN_DEADLINE + Duration::from_secs(1)).await;
+        let err = harness.await_error().await;
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message)
+                if message.contains("never answered this spawn")),
+            "{err}"
+        );
+    }
+
+    /// The deadline loses to an adoption that lands in the same instant. Its `select!` guard is
+    /// evaluated *before* the arm is polled, so a session adopted in between would otherwise be
+    /// killed by a timer that was already armed.
+    #[tokio::test(start_paused = true)]
+    async fn a_session_adopted_as_the_deadline_fires_is_not_reported_as_a_timeout() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+        // Adopted first, then time jumped past the deadline: the guard was armed for the whole
+        // window and must find the session when it wakes.
+        client.emit(&created("s-late", Some(&request_id)));
+        flush().await;
+        tokio::time::advance(SPAWN_DEADLINE * 3).await;
+        flush().await;
+        assert!(!harness.run.is_finished(), "an adopted run must survive its own deadline");
+        harness.line("hello");
+        flush().await;
+        assert_eq!(
+            client.find("session.input").map(|c| c["sessionId"].clone()),
+            Some(json!("s-late"))
+        );
+        harness.end().await;
+    }
+
+    /// ...and a local spawn arms no deadline at all, because there is no silent-drop path for one
+    /// to guard and a timer on a working path is a way to break it.
+    #[tokio::test(start_paused = true)]
+    async fn a_local_spawn_arms_no_deadline() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        tokio::time::advance(SPAWN_DEADLINE * 10).await;
+        flush().await;
+        assert!(!harness.run.is_finished(), "a local spawn must keep waiting");
+        // ...and still adopts whenever the daemon gets there.
+        let request_id = spawn_request_id(&client);
+        client.emit(&created("s-local", Some(&request_id)));
+        harness.line("hello");
+        flush().await;
+        assert_eq!(
+            client.find("session.input").map(|c| c["sessionId"].clone()),
+            Some(json!("s-local"))
+        );
+        harness.end().await;
+    }
+
+    /// Two runs mint two ids. Stated as a test because the whole correlation rests on it, and a
+    /// constant would satisfy every other assertion in this file.
+    #[test]
+    fn every_spawn_mints_its_own_request_id() {
+        let first = mint_request_id();
+        let second = mint_request_id();
+        assert_ne!(first, second);
+        assert!(first.starts_with("spawn-"), "{first}");
     }
 
     #[test]

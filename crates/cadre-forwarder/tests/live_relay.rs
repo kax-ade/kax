@@ -1471,3 +1471,238 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
     client.close().await;
     cadre_archive::revoke_writer_lease(MACHINE);
 }
+
+/// **The reproduction for issue #181**, against the real relay, because every part of the failure
+/// is the relay's: the room it will not let an unattached client into, the frames it drops from
+/// outside that room, and the registry it authorizes a `session.join` against.
+///
+/// `cadre spawn --machine other` sends `session.spawn` under the **machine** scope, which works,
+/// and then types into a session whose id it was never told and whose room it therefore never
+/// joined. The relay discards every one of those `session.input` frames — `onUserFrame` is
+/// `if !s.hub.in(conn, frame.Room(…)) { return }`, a bare drop with no ack and no log — so the
+/// terminal looked like it was driving a session while delivering nothing.
+///
+/// What crosses the wire here:
+///
+/// ```text
+///   client  --frame{sealed session.spawn, machine scope}--> relay --frame{+senderUserId}--> machine
+///   machine --uplink.session.upsert-->                      relay  (so the join below is authorizable)
+///   machine --uplink.key.grant(session)-->                  relay --key.grant--> client
+///   machine --frame{sealed lifecycle, targetUserId}-->      relay --frame--> client   (#181)
+///   client  --room{session.join}-->                         relay  (real authorization)
+///   client  --frame{sealed session.input}-->                relay --frame--> machine
+/// ```
+///
+/// The assertion is the property the user is entitled to — **what the spawning terminal types
+/// reaches the daemon** — rather than the mechanism, so it stays honest if the design moves. Its
+/// own negative control is in the same run: the input has to name the session the *daemon* created,
+/// an id nothing but the mirrored lifecycle could have told this client.
+///
+/// The client's few lines of policy are hand-rolled here for the reason
+/// `the_first_input_after_an_attach_reaches_the_daemon` hand-rolls `cadre attach`'s: `run_session`
+/// lives in `cadre-cli`, which depends on this crate, so a test here cannot call it. Those lines
+/// are fenced separately in `cadre-cli/src/verbs/session_client.rs`.
+#[tokio::test]
+async fn what_the_spawning_terminal_types_reaches_the_daemon() {
+    use cadre_forwarder::relay_transport::{
+        RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    };
+    use cadre_protocol::generated::{
+        ClientCommand, ClientHello, DaemonEvent, SessionAttach, SessionInput, SessionLifecycle,
+        SessionLifecycleChange, SessionSpawn, SpawnArgs, Vendor,
+    };
+    use cadre_transport::session_transport::SessionTransport as _;
+
+    /// The session the "daemon" below creates in answer to the spawn. Deliberately **not** the
+    /// fixture's `s-1`: a client that adopted an id it already knew would still be able to type
+    /// into it, and the test would pass on a fix that does not exist.
+    const SPAWNED: &str = "s-spawned-over-the-real-relay";
+    const REQUEST: &str = "spawn-live-181";
+
+    let binary = relay_or_skip!("what_the_spawning_terminal_types_reaches_the_daemon");
+    let relay = Relay::start(&binary, "live-spawn").await;
+
+    let owner = generate_signing_key_pair();
+    let machine = generate_signing_key_pair();
+
+    // ---- the machine's side. It starts with no sessions at all, which is what makes the id below
+    // learnable only from the spawn's answer.
+    let host = TestHost::new(vec![]);
+    let fence_dir = common::TempDir::new_public("live-spawn-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut forwarder_options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-spawn",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    forwarder_options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-spawn".to_owned()),
+    });
+    forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(forwarder_options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    // ---- the human's side: the transport `cadre spawn --machine` builds.
+    let mut options = RelayTransportClientOptions::new(
+        relay.http_url(),
+        MACHINE,
+        RelayIdentity {
+            user_id: OWNER.to_owned(),
+            public_key: owner.public_key.clone(),
+            secret_key: owner.secret_key.clone(),
+        },
+        Arc::new(ClientRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            origin: relay.http_url(),
+        }) as Arc<dyn HttpTransport>,
+    );
+    options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
+    let client = RelayTransportClient::new(options);
+
+    // `session_client::run_session`'s handler, in the lines that matter: adopt the session this
+    // run's `requestId` names, attach to it, and only then send what the user typed.
+    let driver = Arc::clone(&client);
+    let attached: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let adopted = Arc::clone(&attached);
+    let _subscription = client.on_event(Arc::new(move |event: &DaemonEvent| {
+        let DaemonEvent::SessionLifecycle(lifecycle) = event else { return };
+        if lifecycle.change != SessionLifecycleChange::Created
+            || lifecycle.request_id.as_deref() != Some(REQUEST)
+        {
+            return;
+        }
+        let mut seen = adopted.lock().expect("adopted mutex");
+        if seen.is_some() {
+            return;
+        }
+        *seen = Some(lifecycle.session_id.clone());
+        driver.send(&ClientCommand::SessionAttach(SessionAttach {
+            from_seq: 0,
+            session_id: lifecycle.session_id.clone(),
+            r#type: SessionAttach::TYPE.to_owned(),
+        }));
+        driver.send(&ClientCommand::SessionInput(SessionInput {
+            client_msg_id: format!("{OWNER}-0"),
+            session_id: lifecycle.session_id.clone(),
+            text: "what the spawning terminal typed".to_owned(),
+            r#type: SessionInput::TYPE.to_owned(),
+            user_id: OWNER.to_owned(),
+        }));
+    }));
+    client.connect().await.expect("the transport connects to the real relay");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !client.has_machine_key() {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the machine key grant never reached this client through the real relay"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client.send(&ClientCommand::ClientHello(ClientHello {
+        name: "cli".to_owned(),
+        protocol_version: None,
+        token: None,
+        r#type: ClientHello::TYPE.to_owned(),
+        user_id: OWNER.to_owned(),
+    }));
+    client.send(&ClientCommand::SessionSpawn(SessionSpawn {
+        args: SpawnArgs {
+            adapter_id: None,
+            cols: None,
+            endpoint: None,
+            env: None,
+            mcp_servers: None,
+            mode: None,
+            model: None,
+            rows: None,
+            extra: std::collections::BTreeMap::new(),
+        },
+        conversation_id: None,
+        cwd: Some("C:/work".to_owned()),
+        machine_id: "cli".to_owned(),
+        request_id: Some(REQUEST.to_owned()),
+        target: None,
+        r#type: SessionSpawn::TYPE.to_owned(),
+        vendor: Vendor::Claude,
+    }));
+
+    // ---- the daemon's half of a spawn: the session exists, and its creation is broadcast with the
+    // `requestId` the caller asked under. `SessionManager::spawn` → `emit_lifecycle`.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        if host.commands().iter().any(|command| matches!(command, ClientCommand::SessionSpawn(_)))
+        {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the session.spawn never reached the daemon through the real relay"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    host.sessions.lock().expect("sessions mutex").push(summary(SPAWNED));
+    host.broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
+        change: SessionLifecycleChange::Created,
+        request_id: Some(REQUEST.to_owned()),
+        session_id: SPAWNED.to_owned(),
+        summary: summary(SPAWNED),
+        r#type: SessionLifecycle::TYPE.to_owned(),
+    }));
+
+    // ---- the property.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let delivered = host.commands().into_iter().find_map(|command| match command {
+            ClientCommand::SessionInput(input) => Some(input),
+            _ => None,
+        });
+        if let Some(input) = delivered {
+            assert_eq!(
+                input.session_id, SPAWNED,
+                "the input must name the session the daemon created, which nothing but the \
+                 spawn's own answer could have told this client"
+            );
+            assert_eq!(input.text, "what the spawning terminal typed");
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the spawning terminal's input never reached the daemon. It adopted {:?}; the daemon \
+             saw {:?}",
+            attached.lock().expect("adopted mutex").clone(),
+            host.commands()
+                .iter()
+                .map(|command| serde_json::to_value(command)
+                    .ok()
+                    .and_then(|value| {
+                        value.get("type").and_then(|kind| kind.as_str()).map(str::to_owned)
+                    })
+                    .unwrap_or_default())
+                .collect::<Vec<_>>()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    forwarder.stop().await;
+    client.close().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
+}
