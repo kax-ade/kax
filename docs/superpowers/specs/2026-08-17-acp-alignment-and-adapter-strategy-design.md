@@ -458,6 +458,51 @@ transcript.
 This confirms the split in D10: passive mirroring stays orthogonal, and take-over
 is protocol behaviour that we are explicitly scoping out for ACP.
 
+**D13. Where an open enum meets a closed ACP enum, the projection narrows and
+states the loss.**
+
+§3c mandates preserving any unknown wire string. ACP v1's `ToolKind`,
+`ToolCallStatus`, `PlanEntryStatus` and `PlanEntryPriority` are **closed** `oneOf`s
+over `const` strings, and carry no per-definition tolerance marker —
+`x-deserialize-default-on-error` appears **242 times** in `schema/v1/schema.json`
+and on **none** of those four. Verified directly against the schema. So a member
+CADRE faithfully preserved has *no valid v1 spelling*, and §3c and D7 pull against
+each other. Three options, all lossy:
+
+| Option | Cost |
+|---|---|
+| Emit the preserved member | the payload fails v1 validation |
+| Drop the event | loses an entire tool call over an icon hint |
+| **Narrow to v1's own default, state the loss** | valid JSON, documented semantic loss |
+
+We narrow. The reason to record it rather than treat it as an implementation
+detail: **narrowed output validates perfectly.** D7 already says schema validity
+is necessary but not sufficient; this is the concrete instance of that, and it is
+exactly the failure a validation-only gate reports as success.
+
+**D14. Adopting v1 `usage_update` *is* the loss, and §3a oversold it.** §3a
+described it as adding "token and cost reporting". v1 gives `used`, `size` and an
+optional `Cost` — **no input/output/cache breakdown anywhere in the stable
+schema**. CADRE matches v1 deliberately so the projection stays lossless, which
+means the adoption itself is where the fidelity goes. A breakdown would have to be
+CADRE-native, and is not scoped.
+
+**D15. D6's exclusion list mixes field-level and kind-level exclusions, and the
+distinction is load-bearing.** D6 names `UserMessageData.userId` (a *field*)
+alongside `permission_withdrawn` and `binding_changed` (*kinds*). Those need
+different treatment: `user_message` **projects**, with `userId`, `name`,
+`fullText` and `injected` stripped, and earns a **field-level** negative test —
+which is strictly stronger than excluding the kind, because it catches a future
+change that leaks a `system-reminder` into a projected message. Kind-level
+exclusions are satisfied by absence alone. Read D6 accordingly.
+
+**D16. §3e's `Diff` adoption has nothing to project from yet.** v1 `Diff` is
+adopted for display, but CADRE has no diff event — diffs remain inferable only
+from `Edit`/`Write` tool-call arguments, so `ToolCallContent`'s `diff` and
+`terminal` variants are unreachable in the projection. Not a defect; a note so the
+next reader does not look for the wiring. A CADRE diff event would be its own
+work, and `turn/diff/updated` (§1) is the natural source.
+
 ## 11. Open questions
 
 - Should CADRE eventually expose itself *as* an ACP agent, so third-party editors
