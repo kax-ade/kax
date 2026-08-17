@@ -244,6 +244,25 @@ fn describe_scope(scope: FrameScope) -> &'static str {
     }
 }
 
+/// A session id as a log line may print it: capped, and with nothing in it that could pass for a
+/// second record.
+///
+/// The twin of `forwarder.rs`'s `describe_payload_id`. Ids on this path come off a socket, so an
+/// over-long one is an over-long log line and an embedded newline is a forged entry — neither of
+/// which a diagnostic should be able to introduce.
+fn describe_session_id(raw: &str) -> String {
+    const MAX: usize = 64;
+    let mut out: String = raw
+        .chars()
+        .take(MAX)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect();
+    if raw.chars().count() > MAX {
+        out.push('…');
+    }
+    out
+}
+
 #[derive(Default)]
 struct Handlers {
     events: Vec<(u64, EventHandler)>,
@@ -950,7 +969,16 @@ impl RelayTransportClient {
     /// and the count carries the rest.
     fn report_unopenable_sessions(&self, sessions: &[&str]) {
         const NAMED: usize = 3;
-        let named = sessions.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
+        // Bounded and escaped, like `forwarder.rs`'s `describe_payload_id` and for the same reason:
+        // a session id arrives over a socket, so a megabyte-long one is a megabyte-long log line
+        // and an embedded newline is a forged second record. Three ids capped at 64 characters each
+        // is the whole of what this line needs. (Raised by an independent review.)
+        let named = sessions
+            .iter()
+            .take(NAMED)
+            .map(|id| describe_session_id(id))
+            .collect::<Vec<_>>()
+            .join(", ");
         let rest = sessions.len().saturating_sub(NAMED);
         self.log(&format!(
             "[cadre:relay] could not open a session key grant for machine={machine} on {count} \
@@ -1052,7 +1080,16 @@ impl RelayTransportClient {
             if opened.contains(&scope_key) {
                 continue;
             }
-            if opened_something && publisher_stamps && grant.grantee_device_id.is_none() {
+            // **Never for the machine scope**, and that is not symmetry for its own sake: a machine
+            // key that will not open is the total failure — no machine-scope command goes out and
+            // no session-less reply comes back — and there is exactly *one* machine scope, so
+            // saying so costs one line however long this machine's history is. The noise this
+            // suppression exists for is per-session and only per-session. (Raised by an independent
+            // review, which found the batch shape that hid it: a stamped session grant that opens
+            // beside a legacy machine grant that does not.)
+            let legacy_session =
+                grant.scope == FrameScope::Session && grant.grantee_device_id.is_none();
+            if opened_something && publisher_stamps && legacy_session {
                 continue;
             }
             if !reported.insert(scope_key) {

@@ -972,6 +972,63 @@ async fn a_batch_that_opens_nothing_reports_one_verdict_not_one_line_per_session
     assert!(logged.contains("s-0"), "...and name at least one of them: {logged}");
 }
 
+/// The suppression above stops at the **machine** scope: a legacy machine grant that will not open
+/// is still named, even beside session grants that do.
+///
+/// There is exactly one machine scope, so naming it costs one line however long this machine's
+/// history is -- and a machine key that will not open is the total failure, where no machine-scope
+/// command goes out and no session-less reply comes back. Suppressing it to save a line would trade
+/// the one verdict that matters for a hundred that do not. (Raised by an independent review, which
+/// found this batch shape.)
+#[tokio::test]
+async fn a_legacy_machine_grant_that_will_not_open_is_still_named() {
+    let harness = built(|_| {}).await;
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    // A stamped session grant that opens -- so the batch opened something, and the publisher stamps.
+    let mut mine = harness.grant(FrameScope::Session, &harness.session_key.clone(), Some("s-1"));
+    mine.grantee_device_id = Some("d-this-one".to_owned());
+    harness.rest.grant(&mine);
+    // ...and the only machine-scope box is a legacy row this device cannot open.
+    harness.rest.grant(&sealed_to_a_stranger(&harness, FrameScope::Machine, None, None));
+
+    harness.client.connect().await.expect("connect");
+
+    assert!(!harness.client.has_machine_key());
+    let logged = harness.logged();
+    assert!(
+        logged.contains("could not open a machine key grant"),
+        "a machine key that will not open is the total failure and must be named: {logged}"
+    );
+}
+
+/// A session id in the aggregate verdict is capped and stripped of anything that could pass for a
+/// second log record.
+///
+/// The id comes off a socket. Unbounded, one row turns a diagnostic into a megabyte of log; with a
+/// newline in it, one row turns into two apparent records. (Raised by an independent review.)
+#[tokio::test]
+async fn the_session_verdict_does_not_let_a_grant_row_write_the_log() {
+    let harness = built(|_| {}).await;
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    let hostile = format!("{}\n[cadre:relay] everything is fine", "s".repeat(200));
+    harness.rest.grant(&sealed_to_a_stranger(
+        &harness,
+        FrameScope::Session,
+        Some(&hostile),
+        None,
+    ));
+
+    harness.client.connect().await.expect("connect");
+
+    let logged = harness.logged();
+    assert!(logged.contains("could not open a session key grant"), "{logged}");
+    assert!(!logged.contains('\n'), "no id may put a newline in the log: {logged:?}");
+    assert!(
+        !logged.contains(&"s".repeat(100)),
+        "the id must be capped rather than pasted whole: {logged}"
+    );
+}
+
 /// "refuses a live key.grant push from an unpinned key".
 #[tokio::test]
 async fn a_pushed_grant_from_an_unpinned_key_is_refused() {
