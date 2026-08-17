@@ -5,11 +5,21 @@ on:
     branches: [main]
   pull_request:
 
-# Only the newest commit on a ref has a result anyone acts on; older runs are
-# cancelled rather than left to finish against code nobody will merge.
+# Only the newest commit on a *branch under review* has a result anyone acts on, so older runs
+# there are cancelled rather than left to finish against code nobody will merge.
+#
+# `main` is the exception, and it is not a nicety. Merges land in bursts -- CLAUDE.md's "Shipping
+# speed" has us merge as soon as a PR is conflict-free rather than waiting for CI -- and with
+# blanket cancellation each merge killed the run belonging to the one before it. Four consecutive
+# merges (#237, #238, #239, #240) therefore produced four *cancelled* node jobs and no verdict
+# at all, while the second of them broke 39 client tests. The breakage surfaced two merges later,
+# on an unrelated PR, and looked like that PR's fault.
+#
+# So every push to `main` now runs to completion. "Watch the run you merged" is the guardrail the
+# whole merge-early policy rests on, and it cannot hold if the run is cancelled before it reports.
 concurrency:
   group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
