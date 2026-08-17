@@ -1,4 +1,7 @@
 // @vitest-environment node
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import {
   b64,
@@ -219,6 +222,90 @@ describe("ArchiveReader", () => {
     };
 
     expect(unwrapArchiveSessionKey(contents, { deviceSecretKeyB64: device.secretKey })).toBe(sessionKey);
+  });
+});
+
+/**
+ * What a Claude archive actually holds (#197).
+ *
+ * `SessionArchiver` copies the vendor's own transcript file — `~/.claude/projects/<slug>/
+ * <session>.jsonl` — into the archive verbatim. That file is *not* the Claude Agent SDK message
+ * stream, and it is not a list of turns either: its records form a DAG, so a conversation the
+ * human rewound leaves the abandoned drafts in the file next to the prompt they actually sent.
+ * Rendering it needs the transcript normalizer *behind* the thread reconstruction, which is what
+ * `normalizeClaudeTranscript` is.
+ *
+ * The fixture is a real branched transcript (Claude Code 2.1.218, payloads scrubbed, DAG
+ * byte-identical): one prompt edited and re-sent three times, then a turn whose parallel tool
+ * calls fork the record chain without branching the conversation.
+ */
+const BRANCHED_FIXTURE = resolve(
+  fileURLToPath(new URL(".", import.meta.url)),
+  "..",
+  "..",
+  "..",
+  "adapter",
+  "test",
+  "fixtures",
+  "claude-branched.jsonl",
+);
+
+describe("a Claude archive is a transcript file, not an SDK message stream", () => {
+  async function readBranchedArchive() {
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const rawBytes = new TextEncoder().encode(readFileSync(BRANCHED_FIXTURE, "utf8"));
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/branched-0" });
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("claude"), totalBytes: rawBytes.byteLength },
+      chunks: [chunk.entry],
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
+      urlTtlSeconds: 60,
+    };
+    return readArchive(contents, {
+      deviceSecretKeyB64: device.secretKey,
+      fetchImpl: fakeFetch({ "https://minio.test/branched-0": chunk.cipherBytes }),
+    });
+  }
+
+  const textsOf = (events: { kind: string; data: unknown }[], kind: string): string[] =>
+    events.filter((e) => e.kind === kind).map((e) => String((e.data as { text?: unknown }).text));
+
+  it("renders the human turns of the surviving thread and none of the abandoned drafts", async () => {
+    const { events } = await readBranchedArchive();
+
+    // The SDK normalizer emits nothing at all for these: a transcript's human turn carries
+    // `message.content` as a bare *string*, and `normalizeClaude` only reads array content. So the
+    // whole conversation the human had was missing from an archive read.
+    expect(textsOf(events, "user_message")).toEqual([
+      "/model",
+      "final: show the map tab on mobile, add the site name to the header, link the logo home, and keep the desktop layout unchanged",
+    ]);
+    // Only the thread reconstruction can know these three are dead branches; every one of them is
+    // a `user` record indistinguishable, line by line, from the prompt that survived.
+    for (const draft of ["draft one", "draft two", "draft three"]) {
+      expect(textsOf(events, "user_message").join("\n")).not.toContain(draft);
+    }
+  });
+
+  it("keeps the parallel tool calls and surfaces the extended thinking the SDK normalizer drops", async () => {
+    const { events } = await readBranchedArchive();
+
+    expect(events.filter((e) => e.kind === "tool_call")).toHaveLength(6);
+    expect(events.filter((e) => e.kind === "tool_result")).toHaveLength(5);
+    // Three `thinking`-only assistant records. `normalizeClaude` has no branch for the block, so
+    // they used to vanish; the transcript normalizer renders them as collapsed status lines.
+    const phases = events.filter((e) => e.kind === "status").map((e) => (e.data as { phase: string }).phase);
+    expect(phases.filter((p) => p === "thinking")).toHaveLength(3);
+  });
+
+  it("drops the session bookkeeping that surrounds the conversation", async () => {
+    const { events } = await readBranchedArchive();
+
+    // `attachment`, `mode`, `last-prompt`, `file-history-snapshot`, `ai-title` and the injected
+    // `<local-command-*>` meta turns are all in the fixture and none of them is conversation.
+    expect(events.every((e) => e.kind !== "transcript_line")).toBe(true);
+    expect(textsOf(events, "user_message").join("\n")).not.toContain("local-command");
   });
 });
 
