@@ -113,13 +113,16 @@ async function summaries(): Promise<Record<string, unknown>[]> {
 }
 
 /**
- * Every error the daemon has put on the session stream, newest last.
+ * Every error the daemon has **broadcast** on a session stream, newest last.
  *
- * A take-over that the daemon *refuses* — because the process would not stop, because nothing can
- * stop it on this platform — produces one of these and no second session. Without reading them, the
- * only symptom is a roster that stayed at one, and "the take-over never produced a second live
- * session" is a description of the symptom rather than of the cause. The daemon has already written
- * the cause down; this is what puts it in the failure.
+ * Read the emphasis before trusting the empty case, because this connection cannot see the refusal
+ * that matters. A take-over the daemon declines answers through `reply_error`, which replies *to the
+ * connection that sent the command* and deliberately does not broadcast — and that connection is the
+ * app's, not this one. So "no error at all" here is silence about a question this socket was never
+ * asked, not evidence that nothing was refused. It cost a day of #229 being read as "the take-over
+ * did nothing" when the take-over had in fact stopped the process and then deadlocked inside
+ * `stop()`. The daemon's *own* output is the thing that shows that class of failure, which is why
+ * the throw below carries it too.
  */
 function daemonErrors(): string[] {
   return ctl!
@@ -337,12 +340,16 @@ test("an occupied session names the process, and taking it over runs it here in 
     })
     .toBe(2)
     .catch((error: Error) => {
-      // Re-thrown with what the daemon said, which is the difference between "it did not happen"
-      // and "it was refused, and here is why". A refusal is the likeliest cause and the only one
-      // whose reason is already written down.
+      // Re-thrown with everything the daemon said — both channels, because they carry different
+      // failures and this test cannot see the more likely one. `daemonErrors` reads the broadcast
+      // stream on *this* connection (see its note: a refusal is a reply to the app's connection, so
+      // it never appears here), while the daemon's stdout/stderr is where a panic, a store failure,
+      // or the deadlocked `stop()` of #229 leaves its trace. Without the second, an awakening that
+      // never returns is indistinguishable from one that was never attempted.
       const refusals = daemonErrors();
       throw new Error(
-        `${error.message}\n\nthe daemon reported: ${refusals.length === 0 ? "(no error at all)" : refusals.join("; ")}`,
+        `${error.message}\n\nthe daemon broadcast: ${refusals.length === 0 ? "(nothing)" : refusals.join("; ")}`
+          + `\n\nand its own output was:\n${daemon?.output() ?? "(no daemon)"}`,
       );
     });
   const after = await summaries();
