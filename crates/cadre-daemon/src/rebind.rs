@@ -80,8 +80,13 @@ struct T1Plan {
 enum Plan {
     /// Answered already (a refusal, or a genuine no-op).
     Done,
-    /// A discovered conversation with no binding: the ask is to *start* one, in the mode named.
-    Awaken(Option<SessionMode>),
+    /// A discovered conversation with no binding: the ask is to *start* one, as the target asks.
+    ///
+    /// Carries the whole [`RebindTarget`] rather than its `mode`, which is #149 C6: the fields it
+    /// used to drop (`model`, `endpoint`, `mcpServers`) were dropped *silently*, so the caller was
+    /// answered "done" for a binding that was never applied. Boxed for the same reason the two plans
+    /// below are — `Plan` is returned by value out of `with_state`.
+    Awaken(Box<RebindTarget>),
     T0(Box<T0Plan>),
     T1(Box<T1Plan>),
 }
@@ -216,10 +221,37 @@ impl SessionManager {
                 }
                 // The second write intent (§4): switching a discovered conversation to the terminal
                 // view is a rebind request against something with no binding to rebind. Awaken it
-                // *into the mode asked for* rather than refusing, which is the whole point — the
-                // user asked for a terminal.
+                // *as asked* rather than refusing, which is the whole point — the user asked for a
+                // terminal.
+                //
+                // **The whole target goes through, not just the mode (#149 C6).** This branch used
+                // to pass `to.mode` alone, so a `session.setModel` — a rebind carrying `model` and
+                // nothing else — reached `awaken` as `mode: None` and woke the conversation under
+                // the vendor default, with no refusal: the caller was told the operation succeeded
+                // and got the wrong model. `endpoint` and `mcpServers` went the same way.
                 SessionState::Dead if state.origins.get(session_id) == Some(&Origin::Discovered) => {
-                    return Plan::Awaken(to.mode);
+                    // The one field an awakening cannot honour, so it is refused rather than
+                    // dropped. A discovered conversation's vendor is decided by the transcript on
+                    // disk — resuming a Claude transcript under Codex would resume nothing — and
+                    // the bound path already refuses a vendor change as tier T3.
+                    let vendor = state.summaries.get(session_id).map(|s| s.vendor);
+                    if let (Some(asked), Some(actual)) = (to.vendor, vendor) {
+                        if asked != actual {
+                            let asked = cadre_protocol::binding::vendor_wire_name(asked);
+                            let actual = cadre_protocol::binding::vendor_wire_name(actual);
+                            state.reply_error(
+                                ctx,
+                                session_id,
+                                &format!(
+                                    "cannot rebind this {actual} conversation to {asked}: its \
+                                     vendor is fixed by the transcript it resumes"
+                                ),
+                                None,
+                            );
+                            return Plan::Done;
+                        }
+                    }
+                    return Plan::Awaken(Box::new(to));
                 }
                 _ => {}
             }
@@ -419,7 +451,7 @@ impl SessionManager {
 
         match plan {
             Plan::Done => {}
-            Plan::Awaken(mode) => self.awaken(session_id, ctx, mode).await,
+            Plan::Awaken(to) => self.awaken(session_id, ctx, Some(*to)).await,
             Plan::T0(plan) => self.rebind_t0(session_id, *plan, ctx).await,
             Plan::T1(plan) => self.rebind_t1(session_id, *plan, ctx).await,
         }

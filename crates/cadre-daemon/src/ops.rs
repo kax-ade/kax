@@ -11,9 +11,9 @@ use cadre_protocol::binding::{
     reserved_spawn_arg_refusal,
 };
 use cadre_protocol::generated::{
-    BindingSpec, EventKind, McpServerConfig, PermissionDecision, PermissionDecisionScope, Role,
-    SessionInput, SessionLifecycleChange, SessionMode, SessionSpawn, SessionState, SessionStatus,
-    SessionSummary, SessionTakeover, SpawnArgs, Vendor,
+    BindingSpec, EventKind, McpServerConfig, PermissionDecision, PermissionDecisionScope,
+    RebindTarget, Role, SessionInput, SessionLifecycleChange, SessionMode, SessionSpawn,
+    SessionState, SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
 };
 use serde_json::{json, Value};
 
@@ -906,15 +906,28 @@ impl SessionManager {
     /// The single most important property is what it is not: a resume at the *same* id, never a
     /// fork. The old take-over minted a new session id and forked the transcript, which left two
     /// roster entries and split one conversation's history across two files. One entry, one history.
-    /// `mode` is the mode the caller asked to be woken *into*, or `None` for the default `sdk`. It
-    /// is what makes "switch this discovered conversation to the terminal view" a real operation
-    /// rather than a refusal: that click arrives as a `session.rebind` against something with no
-    /// binding to rebind, and the honest answer is to start one in the mode that was asked for.
+    ///
+    /// `to` is the binding the caller asked to be woken *into*, or `None` for "whatever the default
+    /// is" — which is how a take-over and a first keystroke arrive. It is what makes "switch this
+    /// discovered conversation to the terminal view" a real operation rather than a refusal: that
+    /// click arrives as a `session.rebind` against something with no binding to rebind, and the
+    /// honest answer is to start one as asked.
+    ///
+    /// # Why the whole target, and not just the mode (#149 C6)
+    ///
+    /// It used to take `Option<SessionMode>`, so `do_rebind`'s discovered branch passed `to.mode` and
+    /// dropped every other field on the floor. The visible consequence was a wrong-model session
+    /// reported as a success: `session.setModel` against a discovered conversation is a
+    /// `session.rebind` carrying only `model`, it reaches this function as `mode: None`, and the
+    /// conversation then woke under the vendor default with no refusal and no warning anywhere. The
+    /// same held for `endpoint` (so the awakened agent talked to the wrong gateway) and for
+    /// `mcpServers`. A field this cannot honour is refused where the plan is built, so the set of
+    /// things silently discarded here is now empty.
     pub(crate) async fn awaken(
         &self,
         session_id: &str,
         ctx: &ReplyContext,
-        mode: Option<SessionMode>,
+        to: Option<RebindTarget>,
     ) {
         enum Plan {
             Refused,
@@ -941,7 +954,7 @@ impl SessionManager {
             /// daemon's life.
             conversation_id: Option<String>,
         }
-        let mode = mode.unwrap_or(SessionMode::Sdk);
+        let mode = to.as_ref().and_then(|to| to.mode).unwrap_or(SessionMode::Sdk);
         let registry = Arc::clone(&self.inner.deps.registry);
         // I1 at the one entry that is triggered *implicitly*: two messages typed into a dead
         // conversation in quick succession must not start two agents against one transcript. The
@@ -1077,6 +1090,18 @@ impl SessionManager {
         self.stop(session_id).await;
         let mut args = bare_spawn_args();
         args.mode = Some(mode);
+        // #149 C6. The rest of what was asked for, carried rather than dropped. `binding_from` is
+        // what turns these into the recorded `BindingSpec` and materialises `endpoint` into the
+        // child's env, so setting them here is the whole of honouring them — the awakened
+        // conversation's binding then says what the caller asked for because it *is* what the caller
+        // asked for.
+        if let Some(to) = &to {
+            args.model = to.model.clone();
+            args.endpoint = to.endpoint.clone();
+            args.mcp_servers = to.mcp_servers.clone();
+            args.cols = to.cols;
+            args.rows = to.rows;
+        }
         if plan.summary.vendor == Vendor::Claude {
             // No `forkSession`, and no fresh `sessionId`: both are what made the old take-over a fork.
             args.extra.insert("resume".to_string(), Value::String(plan.resume_id.clone()));
