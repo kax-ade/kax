@@ -254,6 +254,9 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     if let Some(max) = mirror_config.max_live_mirrors {
         deps.max_live_mirrors = max;
     }
+    if let Some(ms) = turn_timeout_override() {
+        deps.turn_timeout_ms = ms;
+    }
     // Taken **out of `Deps`** rather than constructed beside it, so a shell's coalescing window and
     // a session's terminal run on one clock. Two `TokioTimers` would work and would also be two
     // answers to "how long may a burst accumulate", discoverable only by watching two terminals
@@ -445,6 +448,36 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         forwarders,
         lock,
     })
+}
+
+/// `CADRE_TURN_TIMEOUT_MS` — the idle turn lease, in milliseconds.
+///
+/// # Why an environment variable, and why this one is not the fake adapter
+///
+/// The GUI's end-to-end suites live in TypeScript and drive this daemon as a **process**. One of
+/// them asserts the property `Deps::turn_timeout_ms` exists for: a turn nobody uses is released on
+/// its own, and both clients converge on a free keyboard. At the shipped 60 s that claim is not
+/// assertable from outside — a test may not wait a minute — and the alternative was to assert an
+/// *explicit* `turn.release` instead, which passes whether or not the lease expires at all.
+///
+/// So the knob is here rather than the coverage being dropped. Unlike
+/// [`crate::adapters::fake_adapter_registration`] this needs no compile-time gate and does not get
+/// one: a lease duration is a number a deployment may legitimately want to change, it fabricates
+/// nothing, and every value it can take leaves the daemon behaving exactly as it does at 60 s. The
+/// gate on the fake adapter exists because that variable makes a daemon *invent agent output*; this
+/// one only decides how long a keyboard is held.
+///
+/// A value that is not a positive integer is ignored rather than fatal, and the default stands:
+/// this is a tuning override, and refusing to boot over a typo in it would be worse than running at
+/// the documented default.
+fn turn_timeout_override() -> Option<u64> {
+    parse_turn_timeout(std::env::var("CADRE_TURN_TIMEOUT_MS").ok().as_deref())
+}
+
+/// The rule [`turn_timeout_override`] applies, split out so it is testable without a process-global
+/// — the same reason `classify_fake_adapter_request` is not `fake_adapter_registration`.
+fn parse_turn_timeout(value: Option<&str>) -> Option<u64> {
+    value?.trim().parse::<u64>().ok().filter(|ms| *ms > 0)
 }
 
 /// The VCS providers, in the order `host.ts` registers them.
@@ -675,6 +708,20 @@ mod tests {
             binding_id: "b1".into(),
             account_id: String::new(),
         }
+    }
+
+    /// The override is a *tuning* knob, so every way of getting it wrong lands on the default
+    /// rather than on a daemon that will not boot — and `0` is one of those ways, because a lease
+    /// that expires the instant it is taken is a keyboard nobody can hold.
+    #[test]
+    fn the_turn_lease_override_takes_only_a_positive_number_of_milliseconds() {
+        assert_eq!(parse_turn_timeout(Some("80")), Some(80));
+        assert_eq!(parse_turn_timeout(Some(" 80 ")), Some(80));
+        assert_eq!(parse_turn_timeout(None), None);
+        assert_eq!(parse_turn_timeout(Some("")), None);
+        assert_eq!(parse_turn_timeout(Some("0")), None);
+        assert_eq!(parse_turn_timeout(Some("-1")), None);
+        assert_eq!(parse_turn_timeout(Some("soon")), None);
     }
 
     #[test]
