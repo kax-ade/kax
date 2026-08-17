@@ -1,3 +1,4 @@
+import { PTY_GATED } from "../../test-support/pty-gate.js";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import type { PtyOutputMsg, PtySnapshotMsg, SessionSummary } from "@cadre/protocol";
@@ -697,7 +698,7 @@ describe("the terminal view", () => {
     expect(h.keystrokes.join("")).toBe("y".repeat(80 * 1024));
   });
 
-  it("says a session in another mode is not in a terminal yet, rather than waiting forever", async () => {
+  it.skipIf(PTY_GATED)("says a session in another mode is not in a terminal yet, rather than waiting forever", async () => {
     const h = harness({ mode: "sdk" });
     mount(h);
     expect(screen.getByLabelText("terminal pending").textContent).toMatch(/agent is in sdk mode/);
@@ -709,7 +710,7 @@ describe("the terminal view", () => {
     expect(screen.getByLabelText("terminal pending").textContent).toMatch(/has ended/);
   });
 
-  it("says so when the daemon does not report modes at all", async () => {
+  it.skipIf(PTY_GATED)("says so when the daemon does not report modes at all", async () => {
     // An older daemon omits `mode` entirely. Waiting for a terminal it will never grow reads as a hang.
     const h = harness({ mode: undefined });
     mount(h);

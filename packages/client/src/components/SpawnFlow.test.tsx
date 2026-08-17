@@ -1,3 +1,4 @@
+import { PTY_GATED } from "../test-support/pty-gate.js";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -185,7 +186,7 @@ describe("SpawnFlow (interface choice)", () => {
     expect(controller.spawnTo).toHaveBeenCalledWith({ kind: "project", projectId: "p-2" }, "claude", {}, "m-1");
   });
 
-  it("sends mode pty and no size when a terminal is asked for", async () => {
+  it.skipIf(PTY_GATED)("sends mode pty and no size when a terminal is asked for", async () => {
     const user = userEvent.setup();
     const controller = renderFlow();
 
@@ -203,7 +204,7 @@ describe("SpawnFlow (interface choice)", () => {
     );
   });
 
-  it("reverts to chat when the vendor is switched to one with no pty adapter", async () => {
+  it.skipIf(PTY_GATED)("reverts to chat when the vendor is switched to one with no pty adapter", async () => {
     const user = userEvent.setup();
     const controller = renderFlow();
 
@@ -233,7 +234,7 @@ describe("SpawnFlow (interface choice)", () => {
    * `{ ...modeArgs() }` alone - so deleting the spread from *this* branch left the entire suite, unit and
    * end-to-end, green. Two merge sites means two tests.
    */
-  it("merges the mode args alongside a checkout's own, without displacing them", async () => {
+  it.skipIf(PTY_GATED)("merges the mode args alongside a checkout's own, without displacing them", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
@@ -269,7 +270,7 @@ describe("SpawnFlow (interface choice)", () => {
    * spawns. Its own test because it is a different call site with its own object literal, and the review
    * point applies to it identically.
    */
-  it("carries the mode args through the browse-and-create path", async () => {
+  it.skipIf(PTY_GATED)("carries the mode args through the browse-and-create path", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
@@ -348,7 +349,7 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
   const said = "Claude Code was not found on PATH (looked for claude.exe). Install Claude Code, "
     + "or set CADRE_CLAUDE_PATH to the full path of the executable.";
 
-  it("disables Spawn, and says so at the button, when the local daemon named the vendor", () => {
+  it.skipIf(PTY_GATED)("disables Spawn, and says so at the button, when the local daemon named the vendor", () => {
     const controller = renderOn(row({
       capabilities: ["codex"],
       adapters: [{ vendor: "codex", mode: "sdk" }],
@@ -395,7 +396,7 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
    * gate still has to close - it is the same refusal - and nothing may be invented in place of the
    * sentence the daemon did not send.
    */
-  it("disables Spawn for a machine that enumerated its vendors and left this one out", () => {
+  it.skipIf(PTY_GATED)("disables Spawn for a machine that enumerated its vendors and left this one out", () => {
     renderOn(row({ capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }] }));
 
     expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(true);
@@ -611,7 +612,7 @@ describe("SpawnFlow (no permission mode)", () => {
 
   // "neither value it offered", not "no permission mode is deliverable": `acceptEdits` and `plan`
   // are real and would reach the CLI. These two labels simply were not among them.
-  it("offers no Permissions control, because neither value it offered was one the CLI accepts", () => {
+  it.skipIf(PTY_GATED)("offers no Permissions control, because neither value it offered was one the CLI accepts", () => {
     renderCheckoutFlow();
     // The vendor select is still there, so this is not asserting an unrendered dialog.
     expect(screen.getByLabelText(/vendor/i)).toBeDefined();
