@@ -454,6 +454,50 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         break;
       }
 
+      case "agent_thought_chunk": {
+        // A status line rather than assistant text. The text *is* the model's own reasoning, and
+        // pushing it through `assistantMessage` would render it as the answer — a reader scrolling
+        // back could not tell what the agent concluded from what it merely considered, which is a
+        // worse failure than showing it plainly. `phase` names the activity, the reasoning rides in
+        // `detail`, and a part that styles thinking properly is still to be designed.
+        out.push(
+          dataMessage(id(), DATA_PART.status, {
+            phase: "thinking",
+            detail: { text: str(d.text) },
+          } satisfies CadreStatusData),
+        );
+        break;
+      }
+
+      case "plan": {
+        // The count is the summary because it is the question a reader has scrolling past ("how
+        // much is left?"); the entries ride in the disclosure. A first-class checklist that updates
+        // in place is the right rendering and is not this change.
+        const entries = Array.isArray(d.entries) ? d.entries : [];
+        out.push(
+          dataMessage(id(), DATA_PART.status, {
+            phase: entries.length === 1 ? "plan: 1 step" : `plan: ${entries.length} steps`,
+            detail: { entries },
+          } satisfies CadreStatusData),
+        );
+        break;
+      }
+
+      case "usage_update": {
+        // Occupancy, not a token breakdown: ACP v1 carries `used`/`size` and an optional cost and
+        // nothing finer, so this says what is known rather than implying an accounting it does not
+        // have. Cost only when the vendor sent one - a missing price is not zero.
+        const detail: Record<string, unknown> = { used: d.used, size: d.size };
+        if (d.cost !== undefined) detail.cost = d.cost;
+        out.push(
+          dataMessage(id(), DATA_PART.status, {
+            phase: `context ${str(d.used, "?")}/${str(d.size, "?")} tokens`,
+            detail,
+          } satisfies CadreStatusData),
+        );
+        break;
+      }
+
       default: {
         // Exhaustive today; the annotation is what fails the build if `EventKind` grows. The
         // branch still runs, so an unknown kind off the wire degrades to an inert part instead of

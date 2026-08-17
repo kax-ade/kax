@@ -208,6 +208,39 @@ describe("eventsToMessages - event kinds", () => {
     expect(firstPart(message)).toMatchObject({ data: { phase: "restarted on pty" } });
   });
 
+  it("renders reasoning as thinking, never as the assistant's answer", () => {
+    const [message] = eventsToMessages([evt(0, "agent_thought_chunk", { text: "maybe the mutex" })], SESSION);
+    // The distinction this asserts is the point: a reader scrolling back must be able to tell what
+    // the agent concluded from what it merely considered. Reasoning must therefore *not* arrive as
+    // a text part, which is what `assistant_text` produces and what a renderer shows as the answer.
+    expect(firstPart(message)).not.toHaveProperty("text");
+    expect(firstPart(message)).toMatchObject({ data: { phase: "thinking", detail: { text: "maybe the mutex" } } });
+  });
+
+  it("summarises a plan by its step count and carries the entries", () => {
+    const entries = [{ content: "read the schema" }, { content: "fix the reply" }];
+    const [message] = eventsToMessages([evt(0, "plan", { entries })], SESSION);
+    expect(firstPart(message)).toMatchObject({ data: { phase: "plan: 2 steps", detail: { entries } } });
+  });
+
+  it("singularises a one-step plan", () => {
+    const [message] = eventsToMessages([evt(0, "plan", { entries: [{ content: "ship it" }] })], SESSION);
+    expect(firstPart(message)).toMatchObject({ data: { phase: "plan: 1 step" } });
+  });
+
+  it("reports context occupancy, and omits cost when the vendor sent none", () => {
+    const [message] = eventsToMessages([evt(0, "usage_update", { used: 1200, size: 200000 })], SESSION);
+    expect(firstPart(message)).toMatchObject({ data: { phase: "context 1200/200000 tokens" } });
+    // A missing price is not a price of zero.
+    expect((firstPart(message) as { data: { detail: Record<string, unknown> } }).data.detail).not.toHaveProperty("cost");
+  });
+
+  it("carries cost when the vendor did send one", () => {
+    const cost = { amount: 0.42, currency: "USD" };
+    const [message] = eventsToMessages([evt(0, "usage_update", { used: 1, size: 2, cost })], SESSION);
+    expect((firstPart(message) as { data: { detail: Record<string, unknown> } }).data.detail).toMatchObject({ cost });
+  });
+
   it("maps transcript_line from either `text` or `raw`, keeping any parsed payload", () => {
     const messages = eventsToMessages(
       [
