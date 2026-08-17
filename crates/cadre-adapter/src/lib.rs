@@ -70,8 +70,10 @@ pub mod pty;
 pub mod queue;
 pub mod testing;
 pub mod types;
+pub mod version;
 
 pub use availability::{AdapterAvailability, AvailabilityProbe};
+pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
 pub use queue::{EventSink, Events};
 pub use types::{
     AdapterCapabilities, AgentAdapter, AgentSession, AdapterError, ApprovalDecider, NormalizedEvent,

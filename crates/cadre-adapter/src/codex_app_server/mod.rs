@@ -20,10 +20,12 @@
 
 pub mod adapter;
 pub mod client;
+pub mod contract;
 pub mod normalize;
 pub mod protocol;
 
 pub use adapter::CodexAppServerAdapter;
 pub use client::{JsonRpcClient, Transport};
+pub use contract::{Finding, FindingCode, MethodSpec, CONTRACT, KNOWN_DIVERGENCES};
 pub use normalize::normalize_app_server_notification;
 pub use protocol::{is_approval_method, JsonRpcMessage, APPROVAL_METHODS};

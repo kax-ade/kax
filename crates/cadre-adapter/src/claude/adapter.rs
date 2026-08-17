@@ -38,6 +38,7 @@ use super::normalize::normalize_sdk_message;
 use crate::availability::{AdapterAvailability, AvailabilityProbe};
 use crate::path_search::PathSearchDeps;
 use crate::queue::{self, EventSink, Events};
+use crate::version::VersionProbe;
 use crate::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
     SpawnOptions,
@@ -58,6 +59,8 @@ pub fn claude_availability() -> &'static AvailabilityProbe {
 pub struct ClaudeAdapter {
     /// Test seam. `None` resolves the real `claude`; production leaves it unset.
     executable: Option<String>,
+    /// Test seam. `None` uses the process-wide [`VersionProbe`].
+    versions: Option<Arc<VersionProbe>>,
 }
 
 impl ClaudeAdapter {
@@ -69,7 +72,33 @@ impl ClaudeAdapter {
     /// Pin the executable, for a caller (or a test) that already knows it.
     #[must_use]
     pub fn with_executable(executable: impl Into<String>) -> Self {
-        Self { executable: Some(executable.into()) }
+        Self { executable: Some(executable.into()), versions: None }
+    }
+
+    /// Report versions through `probe` rather than through the process-wide one.
+    #[must_use]
+    pub fn with_versions(mut self, probe: Arc<VersionProbe>) -> Self {
+        self.versions = Some(probe);
+        self
+    }
+
+    /// The one channel the version fact travels on — see
+    /// [`crate::codex_app_server::adapter::CodexAppServerAdapter::report_version`], which is the
+    /// same three lines for the other vendor and carries the reasoning.
+    async fn report_version(&self, sink: &EventSink, executable: &str) {
+        let found = match &self.versions {
+            Some(probe) => probe.of(executable).await,
+            None => crate::version::version_probe().of(executable).await,
+        };
+        sink.emit(
+            EventKind::Status,
+            crate::version::VersionReport::new(
+                "claude",
+                found,
+                crate::version::CLAUDE_RECORDED_AGAINST,
+            )
+            .status_event(),
+        );
     }
 }
 
@@ -106,6 +135,10 @@ impl AgentAdapter for ClaudeAdapter {
             },
         };
 
+        // Kept before the move into `ClaudeOptions`: the version reported must be the binary this
+        // session is driving, including when the caller pinned it past the search.
+        let probe_executable = executable.clone();
+
         let mut options = cadre_claude_sdk::ClaudeOptions::new(executable).cwd(&opts.cwd);
         if let Some(model) = &opts.model {
             options = options.model(model);
@@ -128,6 +161,10 @@ impl AgentAdapter for ClaudeAdapter {
         let (session, sdk_events) = cadre_claude_sdk::Session::spawn(options).await?;
         let session = Arc::new(session);
         let (sink, events) = queue::channel();
+
+        // Before any vendor frame is normalized, so the first line of a transcript says what
+        // produced the rest of it. Never fatal — see `version`'s header.
+        self.report_version(&sink, &probe_executable).await;
 
         // The pump. Owns the SDK event stream and the correlation table; the session object below
         // only ever *reads* the table, so there is one writer.
