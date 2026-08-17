@@ -113,6 +113,24 @@ async function summaries(): Promise<Record<string, unknown>[]> {
 }
 
 /**
+ * Every error the daemon has put on the session stream, newest last.
+ *
+ * A take-over that the daemon *refuses* — because the process would not stop, because nothing can
+ * stop it on this platform — produces one of these and no second session. Without reading them, the
+ * only symptom is a roster that stayed at one, and "the take-over never produced a second live
+ * session" is a description of the symptom rather than of the cause. The daemon has already written
+ * the cause down; this is what puts it in the failure.
+ */
+function daemonErrors(): string[] {
+  return ctl!
+    .events()
+    .filter((e) => e.type === "session.event")
+    .map((e) => (e.event as { kind?: string; data?: { message?: string } } | undefined))
+    .filter((event) => event?.kind === "error")
+    .map((event) => event?.data?.message ?? "(no message)");
+}
+
+/**
  * A real daemon holding the two shapes the user's roster is made of, and the app booted against it.
  *
  * The spawn goes through `session.spawn` rather than a hand-built summary, because the field the bug
@@ -317,7 +335,16 @@ test("an occupied session names the process, and taking it over runs it here in 
       timeout: 30_000,
       message: "the take-over never produced a second live session",
     })
-    .toBe(2);
+    .toBe(2)
+    .catch((error: Error) => {
+      // Re-thrown with what the daemon said, which is the difference between "it did not happen"
+      // and "it was refused, and here is why". A refusal is the likeliest cause and the only one
+      // whose reason is already written down.
+      const refusals = daemonErrors();
+      throw new Error(
+        `${error.message}\n\nthe daemon reported: ${refusals.length === 0 ? "(no error at all)" : refusals.join("; ")}`,
+      );
+    });
   const after = await summaries();
   expect(after).toHaveLength(2);
   expect(after.map((s) => s.sessionId)).toContain(MIRROR_ID);

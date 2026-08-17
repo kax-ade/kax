@@ -669,9 +669,28 @@ export async function interceptingProxy(
  *
  * It may be killed by the daemon rather than by the caller — that is what a take-over does — so
  * `stop` tolerates a process that is already gone.
+ *
+ * # Why it is detached, which is not tidiness
+ *
+ * A take-over asks this process to stop and then **waits five seconds for it to disappear**, testing
+ * it with `kill(pid, 0)`. On POSIX that call succeeds for a *zombie*: a dead child that its parent
+ * has not reaped yet still occupies a process-table entry. Left as an ordinary child of the test
+ * runner, this process's death would therefore become visible to the daemon only once the runner's
+ * own event loop got round to reaping it — so a busy runner could hold it "alive" past the deadline
+ * and the daemon would refuse a take-over that had in fact worked. That is a property of the
+ * *fixture*, not of the product: a real occupant is a CLI somebody started in a terminal, parented
+ * by their shell, not by cadred and not by this suite.
+ *
+ * `detached` plus `unref` reparents it to init the moment it dies, which reaps it immediately and
+ * makes "gone" observable the instant it is true. It also stops this process from being a handle
+ * that keeps the runner alive.
  */
 export function idleProcess(): { pid: number; alive(): boolean; stop(): void } {
-  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore" });
+  const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], {
+    stdio: "ignore",
+    detached: true,
+  });
+  child.unref();
   const pid = child.pid ?? 0;
   return {
     pid,
