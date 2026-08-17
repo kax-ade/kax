@@ -60,3 +60,11 @@ services/api/testdata/*.json text eol=lf
 # checkout would fail the drift check on all 949 lines with an on-screen-identical diff,
 # and there would be no way to tell that from real drift.
 services/api/migrations/testdata/*.sql text eol=lf
+
+# The codex app-server schema projection, for the same reason a sixth time. It is written
+# by `CADRE_CODEX_SCHEMA_BLESS=1 cargo test -p cadre-adapter --test codex_contract --
+# --ignored`, and `serde_json::to_string_pretty` writes LF. On a CRLF checkout the next
+# bless would report the whole file as changed with an on-screen-identical diff, which is
+# indistinguishable from the vendor having moved -- the one thing this fixture exists to
+# tell you.
+crates/cadre-adapter/tests/fixtures/codex-schema/*.json text eol=lf

@@ -1,0 +1,847 @@
+//! Every `codex app-server` method this crate touches, and every field of it CADRE reads or
+//! writes — declared, so a machine can check the declaration against the vendor's own schema.
+//!
+//! # Why a second contract module
+//!
+//! [`cadre_claude_sdk::wire`] argues the case at length for a protocol that is *undocumented*: a
+//! `CONTRACT` list, a fixture corpus, and a live test, because there is no authority to compare
+//! against. Codex is the easier problem and deserves the stronger mechanism, because it ships one:
+//! `codex app-server generate-json-schema` emits ~39 files describing the whole protocol. So this
+//! module keeps `wire.rs`'s vocabulary — [`Provenance`], "recorded against", drift as a value
+//! rather than an error — and swaps its weakest link. Where `wire.rs` compares our parser against a
+//! frozen *recording of bytes*, this compares our claims against the vendor's *own description of
+//! the schema*.
+//!
+//! Three mechanisms again, doing three different jobs:
+//!
+//! 1. **[`CONTRACT`]** — what CADRE claims about the protocol: which methods it speaks, in which
+//!    direction, and which field paths it depends on.
+//! 2. **The snapshot** (`tests/fixtures/codex-schema/0.147.0.json`) — [`CONTRACT`]'s claims
+//!    evaluated against a real `generate-json-schema` run, checked in. `tests/codex_contract.rs`
+//!    re-evaluates [`CONTRACT`] against it on every `cargo test`, with **no `codex` installed**.
+//!    This is the CI gate. It cannot detect vendor drift — a frozen file never changes — but it
+//!    does catch us editing the model without evidence, and it catches a fix landing without its
+//!    [`KNOWN_DIVERGENCES`] entry being removed.
+//! 3. **`tests/codex_contract.rs::the_installed_codex_still_matches_the_snapshot`** — `#[ignore]`d,
+//!    runs the real generator, and is **the only thing here that can notice the vendor moving.**
+//!    Say that out loud rather than letting a green suite imply more than it proves.
+//!
+//! # The six parameters §6 of the design left open
+//!
+//! Spec A is "not implementable" until each of these is settled, so each is settled here rather
+//! than left to the reader of the code.
+//!
+//! 1. **The pinned Codex version, and how CI obtains it.** [`RECORDED_AGAINST`] —
+//!    `codex-cli 0.147.0`, the build on the development machine. **CI obtains no `codex` at all.**
+//!    `@openai/codex@0.147.0` *is* installable on a runner (an 11 KiB wrapper plus a
+//!    platform-specific optional dependency), so this is a choice and not a limitation: pinning the
+//!    generator in CI would download a binary on every run to reproduce, byte for byte, a file
+//!    already in the repository. The checked-in snapshot is that reproduction, so CI compares
+//!    against it directly and the gate needs no network, no npm, and no vendor CLI.
+//!
+//!    The cost is stated plainly: **CI cannot notice the vendor moving.** Only
+//!    `tests/codex_contract.rs::the_installed_codex_still_matches_the_snapshot` can, and it runs on
+//!    a developer machine. A scheduled job installing `@openai/codex@latest` and running that
+//!    `#[ignore]`d test is the natural next step and is deliberately not added here, because it
+//!    could not be verified in this change and a CI job that silently does not run is worse than a
+//!    documented manual one.
+//!
+//! 2. **Schema normalisation.** Six rules, spelled out on `tests/codex_contract.rs::extract`:
+//!    resolve `$ref` rather than compare it; treat `oneOf`/`anyOf` as alternatives and `allOf` as a
+//!    conjunction, merging constraints written beside a combinator into every alternative; a path
+//!    is present if any alternative carries it; drop prose (`description`, `title`, `format`,
+//!    `default`); take `required` from an authored object's single alternative and report
+//!    [`FindingCode::Unverifiable`] if it has more than one; emit through ordered maps so a refresh
+//!    of an unchanged build produces no diff.
+//!
+//! # What this gate does **not** check, stated so a green run is not over-read
+//!
+//! - **Nested `required`.** Only the top-level `params`/`result` object's required properties are
+//!   checked against what CADRE writes. A new required member of `clientInfo`, or of a `turn/start`
+//!   `input` element, passes.
+//! - **Array element shapes.** `turn/start`'s `input` is claimed as an array; the element type is
+//!   not walked, so `{type,text,text_elements}` is unchecked.
+//! - **Payloads forwarded whole.** `turn/completed` is handed to the client as an opaque `detail`,
+//!   so nothing inside it is claimed, and a change within it reaches the client unread.
+//! - **Anything below a recursive `$ref`.** The walk stops at a cycle. The consequence is a path
+//!   reading as *absent* — a finding, not a silent pass — but a `required` property hidden behind
+//!   one would be missed.
+//! - **`additionalProperties`.** A property this generator accepts only through
+//!   `additionalProperties` would read as absent. It emits `additionalProperties: false` on tagged
+//!   variants and no `patternProperties` at all, so the case does not arise at the recorded build;
+//!   if it starts to, the gate errs red and a human looks.
+//!
+//! 3. **How the modelled subset is extracted.** **Hand-maintained, in [`CONTRACT`], and fenced by
+//!    tests rather than trusted.** Deriving it from the source was considered and rejected: the
+//!    dependencies are `params.get("item")` and `.and_then(Value::as_str)` chains on untyped
+//!    `serde_json::Value`, so a derivation would be a Rust parser guessing at dynamic field access —
+//!    strictly weaker than a declaration, and wrong silently. The fences are
+//!    `contract::tests::every_method_the_adapter_dispatches_on_is_in_the_contract` (against
+//!    [`super::APPROVAL_METHODS`], the list the adapter really gates on) and
+//!    `every_approval_method_is_a_server_request_that_writes_a_result`.
+//!
+//! 4. **Shared `definitions`.** Resolved into the claims that reach them, never compared as
+//!    definitions. A change to a shared definition is CADRE's problem exactly where a modelled path
+//!    depends on it, and invisible where none does. Comparing `definitions` wholesale would report
+//!    a `NetworkPolicyAmendment` edit as a CADRE defect.
+//!
+//! 5. **Additive versus breaking.** See the section below; [`Finding::is_breaking`] is the whole
+//!    rule in one function.
+//!
+//! 6. **Runtime policy on an unrecognised or unparsable version: continue, and say so.** Not
+//!    "disable the driver". `crate::version`'s header carries the argument — briefly: `0.133` to
+//!    `0.147` moved two reply shapes without moving a major, so a version gate would have been
+//!    equally wrong *and* would have refused to run. Numbers date the assumption; only this gate
+//!    tests it.
+//!
+//! # The distinction the gate lives or dies on: additive versus breaking
+//!
+//! Codex shipped 70 server notifications and 95 client requests at the recorded build; CADRE models
+//! 18 methods. If "the schema contains something we do not model" were a failure, this gate would be
+//! red on the day it was written and ignored by the following week.
+//!
+//! So the rule is **one-directional**. A method or field in the schema that [`CONTRACT`] does not
+//! claim is *additive*: reported as [`FindingCode::UnmodelledMethod`], counted, and never fatal. A
+//! claim in [`CONTRACT`] that the schema no longer supports is *breaking* and fails the gate. See
+//! [`Finding::is_breaking`], which is the whole distinction in one function so it cannot drift
+//! between call sites.
+//!
+//! # Divergences that are known, and why they are listed rather than fixed here
+//!
+//! [`KNOWN_DIVERGENCES`] lists breaking findings that are true **today** and are somebody else's
+//! work order — the §1 defects of
+//! `docs/superpowers/specs/2026-08-17-acp-alignment-and-adapter-strategy-design.md`, which the same
+//! Spec A fixes in a different change. Listing them is what makes the gate green on a repository
+//! that has them, so a *new* divergence is visible.
+//!
+//! The fence against that becoming a dumping ground is symmetric: a listed divergence that no
+//! longer occurs **also fails the gate**. A fix cannot land without deleting its entry, and an
+//! entry cannot outlive the defect it excuses.
+
+/// The `codex` build [`CONTRACT`]'s claims were evaluated against, and the version the checked-in
+/// snapshot was generated by.
+///
+/// Bump this **and regenerate the snapshot** together; a stale string here is worse than none,
+/// because it makes an old measurement look current. Same rule, same wording, as
+/// [`cadre_claude_sdk::wire::RECORDED_AGAINST`].
+pub const RECORDED_AGAINST: &str = "codex-cli 0.147.0";
+
+/// The exact command that produces the schema this crate is checked against.
+///
+/// Written down because the gate is only as reproducible as its input: `--out` takes a directory
+/// and the generator writes ~39 files into it, including the four union files
+/// (`ClientRequest.json`, `ClientNotification.json`, `ServerRequest.json`,
+/// `ServerNotification.json`) that [`Role`] indexes.
+pub const GENERATOR_COMMAND: &str = "codex app-server generate-json-schema --out <dir>";
+
+/// How a claim in [`CONTRACT`] is known — [`cadre_claude_sdk::wire::Provenance`]'s two states, kept
+/// deliberately identical so a reader of both crates meets one idea.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Provenance {
+    /// Exercised against a real `codex app-server` — by `tests/live_*`, by a normalizer test over a
+    /// captured payload, or by hand at a terminal — and recorded in the note.
+    Recorded,
+    /// Read out of the generated schema and believed, but never seen on this machine's wire.
+    Inferred,
+}
+
+/// Which of the four generated union files a method belongs to, which is also its direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// We send it and wait for a result.
+    ClientRequest,
+    /// We send it and do not.
+    ClientNotification,
+    /// The server sends it and waits for a result from us.
+    ServerRequest,
+    /// The server sends it and does not.
+    ServerNotification,
+}
+
+impl Role {
+    /// The generated file that enumerates this role's methods.
+    #[must_use]
+    pub const fn union_file(self) -> &'static str {
+        match self {
+            Self::ClientRequest => "ClientRequest.json",
+            Self::ClientNotification => "ClientNotification.json",
+            Self::ServerRequest => "ServerRequest.json",
+            Self::ServerNotification => "ServerNotification.json",
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ClientRequest => "ClientRequest",
+            Self::ClientNotification => "ClientNotification",
+            Self::ServerRequest => "ServerRequest",
+            Self::ServerNotification => "ServerNotification",
+        }
+    }
+
+    /// Whether **CADRE** is the author of the object at `at`, and therefore owes it every required
+    /// property.
+    ///
+    /// A one-liner rather than a field on [`MethodSpec`], because it is a consequence of the
+    /// direction rather than an independent fact, and a field would let the two disagree.
+    #[must_use]
+    pub const fn authors(self, at: At) -> bool {
+        matches!(
+            (self, at),
+            (Self::ClientRequest | Self::ClientNotification, At::Params)
+                | (Self::ServerRequest, At::Result)
+        )
+    }
+}
+
+/// Which half of a method a claim is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum At {
+    /// The `params` object.
+    Params,
+    /// The result object. For a [`Role::ClientRequest`] that is what we read back; for a
+    /// [`Role::ServerRequest`] it is what we write.
+    Result,
+}
+
+impl At {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Params => "params",
+            Self::Result => "result",
+        }
+    }
+}
+
+/// How CADRE consumes the value at a path — the only type assertion the gate makes, and the one
+/// that catches a field changing shape under us.
+///
+/// Hand-writing full JSON Schema types per claim would be a second schema to keep true. This is
+/// instead a statement about *our own code*, checkable from either side: `serde_json::Value::as_str`
+/// at a call site is [`Shape::Text`] here, and a vendor that turns the field into an object breaks
+/// exactly that.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Shape {
+    /// Read or written with `as_str` / a string literal.
+    Text,
+    Integer,
+    Boolean,
+    Array,
+    Object,
+    /// Copied through without inspection. Presence is claimed; the type is not.
+    Opaque,
+}
+
+impl Shape {
+    /// The JSON Schema `type` this shape needs to be among those the schema allows. `None` for
+    /// [`Shape::Opaque`], which asserts presence only.
+    #[must_use]
+    pub const fn json_type(self) -> Option<&'static str> {
+        match self {
+            Self::Text => Some("string"),
+            Self::Integer => Some("integer"),
+            Self::Boolean => Some("boolean"),
+            Self::Array => Some("array"),
+            Self::Object => Some("object"),
+            Self::Opaque => None,
+        }
+    }
+}
+
+/// Whether CADRE produces the value at a path or consumes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Use {
+    Reads,
+    Writes,
+}
+
+/// One dependency of CADRE's on the vendor's schema.
+#[derive(Debug, Clone, Copy)]
+pub struct Claim {
+    pub at: At,
+    /// A dotted path *below* `at`. `""` names the object itself.
+    pub path: &'static str,
+    pub use_: Use,
+    pub shape: Shape,
+    /// String literals CADRE writes at this path. Each must be a value the schema accepts **as a
+    /// bare string** — the distinction that the malformed legacy `denied` reply turns on, where
+    /// `approved` is a bare string and `denied` is an object requiring `rejection`.
+    pub literals: &'static [&'static str],
+    /// Where in this crate the claim comes from. Not decoration: it is what a failing gate prints,
+    /// and "some file reads `params.item.text`" is not an actionable failure.
+    pub site: &'static str,
+}
+
+impl Claim {
+    const fn reads(at: At, path: &'static str, shape: Shape, site: &'static str) -> Self {
+        Self { at, path, use_: Use::Reads, shape, literals: &[], site }
+    }
+
+    const fn writes(at: At, path: &'static str, shape: Shape, site: &'static str) -> Self {
+        Self { at, path, use_: Use::Writes, shape, literals: &[], site }
+    }
+
+    const fn writes_one_of(
+        at: At,
+        path: &'static str,
+        literals: &'static [&'static str],
+        site: &'static str,
+    ) -> Self {
+        Self { at, path, use_: Use::Writes, shape: Shape::Text, literals, site }
+    }
+}
+
+/// One method CADRE speaks, and everything it depends on about it.
+#[derive(Debug, Clone, Copy)]
+pub struct MethodSpec {
+    pub method: &'static str,
+    pub role: Role,
+    pub provenance: Provenance,
+    pub claims: &'static [Claim],
+    /// Why it matters, or what surprised us about it.
+    pub note: &'static str,
+}
+
+/// Every `codex app-server` method CADRE speaks, with every field dependency spelled out.
+///
+/// Ordered by the order a session meets them, as `wire.rs` orders its own — handshake, turn,
+/// approvals, event stream — not alphabetically.
+pub const CONTRACT: &[MethodSpec] = &[
+    // ------------------------------------------------------------------ the handshake
+    MethodSpec {
+        method: "initialize",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "clientInfo", Shape::Object, "adapter.rs::init"),
+            Claim::writes(At::Params, "clientInfo.name", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "clientInfo.version", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "capabilities", Shape::Opaque, "adapter.rs::init"),
+        ],
+        note: "First frame of every session. The result is not read at all — CADRE waits for it \
+               only to know the server is up — so no `At::Result` claim appears here, and that \
+               absence is deliberate rather than an omission. The two `clientInfo` members are \
+               claimed because they are written; note that `required` is only checked on the \
+               *top-level* authored object, so a new required member of `clientInfo` itself would \
+               not be caught (see the module header's stated limits).",
+    },
+    MethodSpec {
+        method: "initialized",
+        role: Role::ClientNotification,
+        provenance: Provenance::Recorded,
+        claims: &[],
+        note: "The one client notification the protocol has. Sent, never read; the whole claim is \
+               that the method still exists.",
+    },
+    MethodSpec {
+        method: "thread/start",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
+            Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
+        ],
+        note: "`model` is omitted entirely when the binding names none, so the claim is about the \
+               field existing, not about it being required.",
+    },
+    MethodSpec {
+        method: "thread/resume",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "cwd", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "approvalPolicy", Shape::Text, "adapter.rs::init"),
+            Claim::writes(At::Params, "model", Shape::Text, "adapter.rs::init"),
+            Claim::reads(At::Result, "thread.id", Shape::Text, "adapter.rs::init"),
+        ],
+        note: "Take-over and reconnect land here. A `thread.id` that stopped resolving would leave \
+               `vendor_session_id()` empty and silently break resume.",
+    },
+    MethodSpec {
+        method: "turn/start",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes(At::Params, "threadId", Shape::Text, "adapter.rs::send"),
+            Claim::writes(At::Params, "input", Shape::Array, "adapter.rs::send"),
+        ],
+        note: "Every user message. The `input` element shape (`{type:text,text,text_elements}`) is \
+               below the granularity this gate checks; the claim is that `input` is still an array \
+               on the params object.",
+    },
+    // ------------------------------------------------------------------ approvals we answer
+    MethodSpec {
+        method: "execCommandApproval",
+        role: Role::ServerRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes_one_of(
+                At::Result,
+                "decision",
+                &["approved", "approved_for_session"],
+                "adapter.rs::approval_reply",
+            ),
+            // A denial is the one reply here that is **not** a bare string, and claiming the leaf
+            // rather than the tag is what makes that checkable: `{\"denied\": \"…\"}` would satisfy
+            // a claim on `decision.denied` and would still be refused by the vendor.
+            Claim::writes(
+                At::Result,
+                "decision.denied.rejection",
+                Shape::Text,
+                "adapter.rs::approval_reply",
+            ),
+        ],
+        note: "The legacy `ReviewDecision` dialect. `approved_for_session` is the vendor's own \
+               persistent allow, so a session scope is honoured here rather than flattened to a \
+               one-shot; the audit trail would otherwise record a standing rule the agent never \
+               agreed to.",
+    },
+    MethodSpec {
+        method: "applyPatchApproval",
+        role: Role::ServerRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::writes_one_of(
+                At::Result,
+                "decision",
+                &["approved", "approved_for_session"],
+                "adapter.rs::approval_reply",
+            ),
+            Claim::writes(
+                At::Result,
+                "decision.denied.rejection",
+                Shape::Text,
+                "adapter.rs::approval_reply",
+            ),
+        ],
+        note: "Same dialect, same `ReviewDecision` definition, claimed separately rather than \
+               assumed to track its sibling.",
+    },
+    MethodSpec {
+        method: "item/commandExecution/requestApproval",
+        role: Role::ServerRequest,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::writes_one_of(
+            At::Result,
+            "decision",
+            &["accept", "acceptForSession", "decline"],
+            "adapter.rs::approval_reply",
+        )],
+        note: "The v2 dialect, which rejects the legacy variants outright — which is why the \
+               asking method is remembered beside the id rather than guessed.",
+    },
+    MethodSpec {
+        method: "item/fileChange/requestApproval",
+        role: Role::ServerRequest,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::writes_one_of(
+            At::Result,
+            "decision",
+            &["accept", "acceptForSession", "decline"],
+            "adapter.rs::approval_reply",
+        )],
+        note: "Same three literals; a separate decision enum in the schema, so it is claimed \
+               separately rather than assumed to track its sibling.",
+    },
+    MethodSpec {
+        method: "item/permissions/requestApproval",
+        role: Role::ServerRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            // Read, not merely forwarded: `requested_profile` requires an **object** here, and an
+            // allow echoes it. A retype would make every escalation unanswerable.
+            Claim::reads(
+                At::Params,
+                "permissions",
+                Shape::Object,
+                "adapter.rs::requested_profile",
+            ),
+            Claim::writes(
+                At::Result,
+                "permissions",
+                Shape::Object,
+                "adapter.rs::permissions_grant",
+            ),
+            Claim::writes_one_of(
+                At::Result,
+                "scope",
+                &["turn", "session"],
+                "adapter.rs::permissions_grant",
+            ),
+        ],
+        note: "The one approval whose reply is a permission **grant** rather than a verdict: it \
+               requires `permissions` and defines no `decision`, which is why it is dispatched by \
+               name before the `item/` prefix is consulted. A deny has no representation in this \
+               schema at all and is refused rather than invented, so no claim here corresponds to \
+               one. `scope` reaches its enum through the `allOf: [{$ref}] + default` idiom, which \
+               is why the walker has to treat `allOf` as a conjunction rather than a branch.",
+    },
+    // ------------------------------------------------------------------ the event stream
+    MethodSpec {
+        method: "thread/started",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[],
+        note: "Normalized to a bare `status` carrying the method name; no field is read.",
+    },
+    MethodSpec {
+        method: "turn/started",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[],
+        note: "As above.",
+    },
+    MethodSpec {
+        method: "turn/completed",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[],
+        note: "`params` is forwarded whole as `detail`, so nothing inside it is claimed. That is a \
+               real limit of this gate and is stated rather than papered over: a change *within* \
+               `turn/completed` reaches the client unread and unchecked.",
+    },
+    MethodSpec {
+        method: "item/agentMessage/delta",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[],
+        note: "Dropped on purpose — the whole message arrives once on `item/completed`. Claimed \
+               anyway, because the *drop* depends on the method name still being this one; if it \
+               were renamed, every token would fall through to the unknown-method branch and be \
+               dropped too, so the bug would be invisible.",
+    },
+    MethodSpec {
+        method: "turn/failed",
+        role: Role::ServerNotification,
+        provenance: Provenance::Inferred,
+        claims: &[Claim::reads(
+            At::Params,
+            "error.message",
+            Shape::Text,
+            "normalize.rs::normalize_app_server_notification",
+        )],
+        note: "`Inferred` and about to be contradicted: no such notification exists at the recorded \
+               build. See KNOWN_DIVERGENCES.",
+    },
+    MethodSpec {
+        method: "error",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[Claim::reads(
+            At::Params,
+            "message",
+            Shape::Text,
+            "normalize.rs::message_of",
+        )],
+        note: "`message_of(params)` reads `params.message`. At the recorded build the payload \
+               carries `error`, `threadId`, `turnId` and `willRetry` and no `message`, so the \
+               normalizer silently falls back to stringifying the whole object. See \
+               KNOWN_DIVERGENCES.",
+    },
+    MethodSpec {
+        method: "item/started",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::reads(At::Params, "item.type", Shape::Text, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.id", Shape::Opaque, "normalize.rs::item_started"),
+            Claim::reads(At::Params, "item.command", Shape::Opaque, "normalize.rs::item_started"),
+        ],
+        note: "Only the `commandExecution` variant is normalized, so only its fields are claimed. \
+               `item` is a 18-variant tagged union; a path is satisfied when **any** variant \
+               carries it, which is the honest reading of code that switches on `item.type` first.",
+    },
+    MethodSpec {
+        method: "item/completed",
+        role: Role::ServerNotification,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::reads(At::Params, "item.type", Shape::Text, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.text", Shape::Text, "normalize.rs::item_completed"),
+            Claim::reads(At::Params, "item.id", Shape::Opaque, "normalize.rs::item_completed"),
+            Claim::reads(
+                At::Params,
+                "item.aggregatedOutput",
+                Shape::Text,
+                "normalize.rs::item_completed",
+            ),
+            Claim::reads(At::Params, "item.exitCode", Shape::Integer, "normalize.rs::item_completed"),
+        ],
+        note: "The assistant's words and every command result reach a transcript through these \
+               five paths. `exitCode` is the one that decides `isError`, so a retype from integer \
+               would mark every command successful.",
+    },
+];
+
+/// A machine-comparable code for a gate finding. Stable strings, because [`KNOWN_DIVERGENCES`]
+/// names them and a renamed code would silently un-excuse a defect.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum FindingCode {
+    /// The method is in no union file. Breaking.
+    MethodAbsent,
+    /// The method exists, but in a different union than [`CONTRACT`] claims — a direction change,
+    /// which mis-routes every frame of it. Breaking.
+    RoleMismatch,
+    /// A claimed field path does not resolve. Breaking.
+    PathAbsent,
+    /// It resolves, but to a type CADRE does not consume. Breaking.
+    TypeMismatch,
+    /// A literal CADRE writes is not a value the schema accepts as a bare string. Breaking.
+    ValueRejected,
+    /// The schema requires a property of an object CADRE authors, and CADRE never writes it.
+    /// Breaking.
+    RequiredUnwritten,
+    /// [`CONTRACT`] claims something the checked-in snapshot was not generated for. Breaking, and
+    /// distinct from [`FindingCode::PathAbsent`] on purpose: it means "no evidence", not "the
+    /// vendor disagrees", and the fix is to regenerate rather than to change the code.
+    SnapshotStale,
+    /// The schema turned an object CADRE **authors** into a union, and the gate has no single
+    /// `required` set to check against — `{x}` or `{y}` intersects to nothing while a payload
+    /// writing neither satisfies no branch. Breaking, because the alternative is to guess: a gate
+    /// that cannot check something must say so rather than pass it.
+    Unverifiable,
+    /// The schema has a method [`CONTRACT`] does not claim. **Additive: never fatal.**
+    UnmodelledMethod,
+}
+
+impl FindingCode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MethodAbsent => "method-absent",
+            Self::RoleMismatch => "role-mismatch",
+            Self::PathAbsent => "path-absent",
+            Self::TypeMismatch => "type-mismatch",
+            Self::ValueRejected => "value-rejected",
+            Self::RequiredUnwritten => "required-unwritten",
+            Self::SnapshotStale => "snapshot-stale",
+            Self::Unverifiable => "unverifiable",
+            Self::UnmodelledMethod => "unmodelled-method",
+        }
+    }
+}
+
+/// One disagreement between [`CONTRACT`] and the schema.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Finding {
+    pub method: String,
+    pub code: FindingCode,
+    /// What the finding is *about* — a path, a literal, or `""` for a whole-method finding.
+    /// Part of the identity, so `denied` being rejected and `approved` being rejected are two
+    /// findings and excusing one does not excuse the other.
+    pub subject: String,
+    /// Prose for a human. **Not** part of the identity, so improving the wording does not
+    /// invalidate a [`KNOWN_DIVERGENCES`] entry.
+    pub detail: String,
+}
+
+impl Finding {
+    #[must_use]
+    pub fn new(
+        method: impl Into<String>,
+        code: FindingCode,
+        subject: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
+        Self {
+            method: method.into(),
+            code,
+            subject: subject.into(),
+            detail: detail.into(),
+        }
+    }
+
+    /// **The distinction the gate lives on**, in one place so it cannot drift between call sites:
+    /// everything except an unmodelled method fails the gate.
+    #[must_use]
+    pub const fn is_breaking(&self) -> bool {
+        !matches!(self.code, FindingCode::UnmodelledMethod)
+    }
+
+    /// The identity a [`KNOWN_DIVERGENCES`] entry matches on.
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{}\t{}\t{}", self.method, self.code.as_str(), self.subject)
+    }
+}
+
+/// A breaking finding that is true today, accepted, and owned by a named piece of work.
+///
+/// Not a suppression list. Two rules keep it from becoming one, and both are enforced by
+/// `tests/codex_contract.rs`:
+///
+/// 1. An entry whose finding **no longer occurs** fails the gate. A fix must delete its entry.
+/// 2. Nothing may be added here without `because` **citing** the work that removes it — a spec
+///    section or a `docs/` path, not merely a sentence. A prose-length check was the first version
+///    and was theatre: it passed anything long enough.
+#[derive(Debug, Clone, Copy)]
+pub struct KnownDivergence {
+    pub method: &'static str,
+    pub code: FindingCode,
+    pub subject: &'static str,
+    /// Who owns it and what closes it.
+    pub because: &'static str,
+}
+
+impl KnownDivergence {
+    #[must_use]
+    pub fn key(&self) -> String {
+        format!("{}\t{}\t{}", self.method, self.code.as_str(), self.subject)
+    }
+}
+
+/// The divergences present at [`RECORDED_AGAINST`].
+///
+/// # The four that used to be here
+///
+/// The first version of this list carried the three §1 findings of
+/// `docs/superpowers/specs/2026-08-17-acp-alignment-and-adapter-strategy-design.md` as four
+/// entries — the malformed legacy `denied`, the dropped legacy `scope`, and the two halves of
+/// `item/permissions/requestApproval` being unanswerable. #221 fixed all of them, and rule 1 then
+/// did its job: the gate went **red for excusing findings that no longer occur** and stayed red
+/// until these four entries were deleted. That is the interlock working, and it is the reason the
+/// rule is symmetric — a suppression list that only ever grows is a list nobody trusts.
+///
+/// # The two that remain
+///
+/// Both live in `normalize.rs`, which #221 did not touch. Neither is excused indefinitely: the
+/// second was found *by this gate* rather than by inspection, which is the payment on the whole
+/// mechanism.
+pub const KNOWN_DIVERGENCES: &[KnownDivergence] = &[
+    KnownDivergence {
+        method: "turn/failed",
+        code: FindingCode::MethodAbsent,
+        subject: "",
+        because: "`normalize.rs` handles a notification the recorded build does not emit — dead \
+                  code from the 0.133 pin named by \
+                  docs/superpowers/specs/2026-08-17-acp-alignment-and-adapter-strategy-design.md \
+                  §1. A turn failure arrives as `error` instead. Delete this entry when the branch \
+                  is removed or re-pointed.",
+    },
+    KnownDivergence {
+        method: "error",
+        code: FindingCode::PathAbsent,
+        subject: "params.message",
+        because: "`message_of` reads `params.message`; `ErrorNotification` carries `error`, \
+                  `threadId`, `turnId` and `willRetry`. The normalizer therefore stringifies the \
+                  whole payload into the user-visible error text. **Not** in the §1 list of \
+                  docs/superpowers/specs/2026-08-17-acp-alignment-and-adapter-strategy-design.md — \
+                  this gate found it, and it belongs in the same Spec A batch as the three that \
+                  were: read `params.error.message` and delete this entry.",
+    },
+];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeSet;
+
+    #[test]
+    fn no_method_is_declared_twice() {
+        // Two specs for one method would let a claim be checked against one of them and a
+        // divergence excused against the other.
+        let mut seen = BTreeSet::new();
+        for spec in CONTRACT {
+            assert!(seen.insert(spec.method), "{} is declared twice", spec.method);
+        }
+    }
+
+    #[test]
+    fn every_method_the_adapter_dispatches_on_is_in_the_contract() {
+        // The fence against the contract and the code parting company: `APPROVAL_METHODS` is what
+        // `is_approval_method` actually gates on, so a method added there and not here would be
+        // answered by an adapter no gate is checking.
+        let declared: BTreeSet<&str> = CONTRACT.iter().map(|s| s.method).collect();
+        for method in super::super::APPROVAL_METHODS {
+            assert!(declared.contains(method), "{method} is answered but not declared in CONTRACT");
+        }
+    }
+
+    #[test]
+    fn every_approval_method_is_a_server_request_that_writes_a_result() {
+        // The shape the two reply dialects depend on. A claim recorded at `At::Params` here would
+        // check the question rather than our answer, and the answer is the half that has been wrong.
+        for spec in CONTRACT.iter().filter(|s| super::super::is_approval_method(s.method)) {
+            assert_eq!(spec.role, Role::ServerRequest, "{}", spec.method);
+            assert!(
+                spec.claims.iter().any(|c| c.at == At::Result && c.use_ == Use::Writes),
+                "{} declares no written result",
+                spec.method
+            );
+        }
+    }
+
+    #[test]
+    fn a_known_divergence_cites_the_work_that_removes_it() {
+        // Rule 2 of the two that keep the list from becoming a suppression list. A length check was
+        // the first version of this and was theatre — it passed any sentence long enough — so the
+        // requirement is a *citation*: a spec section or a repository path a reader can open.
+        // Rule 1 — that a stale entry fails — needs the schema and lives in
+        // `tests/codex_contract.rs`.
+        for divergence in KNOWN_DIVERGENCES {
+            assert!(
+                divergence.because.contains("Spec A")
+                    || divergence.because.contains("docs/superpowers/specs/"),
+                "{} cites no work order: {}",
+                divergence.key(),
+                divergence.because
+            );
+            assert!(
+                CONTRACT.iter().any(|s| s.method == divergence.method),
+                "{} excuses a method no longer in CONTRACT",
+                divergence.key()
+            );
+        }
+    }
+
+    #[test]
+    fn no_divergence_is_listed_twice() {
+        let mut seen = BTreeSet::new();
+        for divergence in KNOWN_DIVERGENCES {
+            assert!(seen.insert(divergence.key()), "{} is listed twice", divergence.key());
+        }
+    }
+
+    #[test]
+    fn only_an_unmodelled_method_is_additive() {
+        // The one-directional rule, asserted rather than trusted to a `match` nobody re-reads: a
+        // new code defaulting to non-breaking is how a gate turns into a no-op.
+        let additive = Finding::new("x", FindingCode::UnmodelledMethod, "", "");
+        assert!(!additive.is_breaking());
+        for code in [
+            FindingCode::MethodAbsent,
+            FindingCode::RoleMismatch,
+            FindingCode::PathAbsent,
+            FindingCode::TypeMismatch,
+            FindingCode::ValueRejected,
+            FindingCode::RequiredUnwritten,
+            FindingCode::SnapshotStale,
+            FindingCode::Unverifiable,
+        ] {
+            assert!(Finding::new("x", code, "", "").is_breaking(), "{code:?}");
+        }
+    }
+
+    #[test]
+    fn a_findings_identity_excludes_its_prose() {
+        // So that improving a message does not silently un-excuse a known divergence.
+        let a = Finding::new("m", FindingCode::PathAbsent, "params.x", "one wording");
+        let b = Finding::new("m", FindingCode::PathAbsent, "params.x", "another wording");
+        assert_eq!(a.key(), b.key());
+    }
+
+    #[test]
+    fn the_recorded_version_is_a_readable_one() {
+        // `VersionReport` compares against this string; an unparsable recording would make every
+        // machine report `Drift::Unknown` and the probe would quietly answer nothing.
+        assert_eq!(
+            crate::version::Version::find_in(RECORDED_AGAINST),
+            Some(crate::version::Version::new(0, 147, 0))
+        );
+    }
+}
