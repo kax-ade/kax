@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { uptime as osUptime } from "node:os";
 import { dirname } from "node:path";
-import { killProcessTree } from "@cadre/adapter";
+import { killProcessTree } from "../adapter/index.js";
 
 /**
  * The crash case: shells whose daemon died without closing them

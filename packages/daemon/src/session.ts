@@ -1,4 +1,4 @@
-import type { AgentSession, ApprovalDecider, NormalizedEvent } from "@cadre/adapter";
+import type { AgentSession, ApprovalDecider, NormalizedEvent } from "./adapter/index.js";
 import type {
   ApprovalResolvedData, BindingChangedData, DaemonEventMsg, PermissionWithdrawnData, SessionEventMsg,
 } from "@cadre/protocol";

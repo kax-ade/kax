@@ -34,7 +34,7 @@
  * - **It is a code-execution vector.** Whatever writes it decides its path and its permissions, and
  *   a predictable path or a loose mode means another local process can replace the program the CLI
  *   is about to run *as this user*. A per-session generated file is the worst version of that.
- * - **It has to be packaged, and a packaging miss fails open.** `@cadre/adapter` is inlined into
+ * - **It has to be packaged, and a packaging miss fails open.** `cadred` is inlined into
  *   `packages/cli/dist-engine/cadre.js` for the desktop app; an asset that did not get copied beside
  *   it would make the hook exit 127, which is run `D` — the tool runs. A gate that is disabled by a
  *   missing file in exactly one build is worse than no gate, because nothing looks different.

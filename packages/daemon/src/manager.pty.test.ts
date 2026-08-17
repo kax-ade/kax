@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
-import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel, SpawnOptions } from "@cadre/adapter";
-import { AsyncEventQueue } from "@cadre/adapter";
+import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel, SpawnOptions } from "./adapter/index.js";
+import { AsyncEventQueue } from "./adapter/index.js";
 import type {
   BinaryFrameHeaderMsg, DaemonEventMsg, PtyOutputMsg, PtySnapshotMsg, SessionEventMsg,
 } from "@cadre/protocol";

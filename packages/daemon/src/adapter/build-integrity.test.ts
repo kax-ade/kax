@@ -12,14 +12,16 @@ import { describe, expect, it } from "vitest";
  * `Dynamic require of "events" is not supported` at load time.
  *
  * **This file lives here by relocation, not by ownership.** It was `packages/cli/src/
- * build-integrity.test.ts` until that package was deleted with the TypeScript CLI, and every
+ * build-integrity.test.ts` until that package was deleted with the TypeScript CLI, then
+ * `packages/adapter/src/` until the vendor drivers were retired out of that package, and every
  * assertion below is repo-wide — `packageDirs()` walks `packages/*` — so none of it went away with
- * its host. `packages/adapter` is a reasonable new home because the `node-pty` assertions are
- * specifically about *this* package's built output. The engine-bundle suite that used to sit
- * alongside these was genuinely obsolete and was not carried over.
+ * either host. `packages/daemon` is a reasonable new home because the `node-pty` assertions are
+ * specifically about *this* package's built output, which is where `node-pty` is loaded from now.
+ * The engine-bundle suite that used to sit alongside these was genuinely obsolete and was not
+ * carried over.
  */
 
-const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..");
+const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "..");
 const PACKAGES_DIR = join(REPO_ROOT, "packages");
 
 function packageDirs(): string[] {
@@ -151,9 +153,9 @@ describe("build integrity", () => {
     });
     expect(inlined.map((file) => file.slice(REPO_ROOT.length + 1))).toEqual([]);
 
-    const adapter = join(PACKAGES_DIR, "adapter", "dist", "index.js");
-    if (!existsSync(adapter)) return;
-    const source = readFileSync(adapter, "utf8");
+    const daemon = join(PACKAGES_DIR, "daemon", "dist", "index.js");
+    if (!existsSync(daemon)) return;
+    const source = readFileSync(daemon, "utf8");
     // The specifier survives as a string argument to a call...
     expect(source).toMatch(/\(\s*"node-pty"\s*\)/);
     // ...and never as an import, static or dynamic: those are what a bundler rewrites and inlines.

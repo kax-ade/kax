@@ -58,3 +58,6 @@ export { ShellProcessRegistry, imageMatches } from "./shell/registry.js";
 export type { ShellProcessRecord, ShellProcessRegistryDeps } from "./shell/registry.js";
 export { RequestRegistry, type RequestHandle } from "./requests.js";
 export * from "./archive/index.js";
+// The TypeScript adapter layer, which used to be `@cadre/adapter` and now has no consumer outside
+// this package and the GUI E2E suites that stand it up. See `src/adapter/index.ts`.
+export * from "./adapter/index.js";

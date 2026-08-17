@@ -3,7 +3,7 @@ import type { ClientCommandMsg, DaemonEventMsg, Role, ShellErrorMsg, ShellOpened
 import { ClientCommand } from "@cadre/protocol";
 import type { BinaryFrameHeaderMsg } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
-import type { ShellHandle } from "@cadre/adapter";
+import type { ShellHandle } from "../adapter/index.js";
 import { ShellManager } from "./manager.js";
 import type { ShellRequester } from "./authorizer.js";
 

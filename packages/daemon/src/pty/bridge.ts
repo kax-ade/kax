@@ -1,4 +1,4 @@
-import type { PtyChannel } from "@cadre/adapter";
+import type { PtyChannel } from "../adapter/index.js";
 import type {
   BinaryFrameHeaderMsg, DaemonEventMsg, PtyActivityMsg, PtyOutputMsg, PtySnapshotMsg, PtyTargetMsg,
   ShellActivityMsg, ShellOutputMsg, ShellSnapshotMsg,

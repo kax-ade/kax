@@ -20,7 +20,7 @@ import { describe, it, expect, afterEach } from "vitest";
 import { ShellManager } from "cadred";
 import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
 import type { ClientCommandMsg, DaemonEventMsg } from "@cadre/protocol";
-import type { ShellHandle } from "@cadre/adapter";
+import type { ShellHandle } from "cadred";
 import { createEngine, type Engine } from "./engine/engine.js";
 import { createSessionStore } from "./store/store.js";
 import { createController } from "./store/controller.js";

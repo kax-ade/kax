@@ -1,7 +1,7 @@
 import { watch, type FSWatcher } from "node:fs";
 import { readdir, stat } from "node:fs/promises";
 import { isAbsolute, join, relative } from "node:path";
-import type { AgentAdapter, MirrorLocation } from "@cadre/adapter";
+import type { AgentAdapter, MirrorLocation } from "./adapter/index.js";
 import type { Vendor } from "@cadre/protocol";
 import type { SessionManager } from "./manager.js";
 

@@ -1,4 +1,4 @@
-import { ClaudeTailAdapter, CodexTailAdapter, locateClaude, locateCodex } from "@cadre/adapter";
+import { ClaudeTailAdapter, CodexTailAdapter, locateClaude, locateCodex } from "../adapter/index.js";
 import type { MirrorSource } from "../mirror-discovery.js";
 
 export const claudeSource = (roots: string[]): MirrorSource => ({

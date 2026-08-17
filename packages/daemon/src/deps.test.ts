@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { FakeAdapter } from "@cadre/adapter";
+import { FakeAdapter } from "./adapter/index.js";
 import { decodeClientCommand } from "@cadre/protocol";
 
 describe("daemon dependencies", () => {

@@ -2,7 +2,7 @@
   "name": "cadred",
   "version": "0.0.0",
   "private": true,
-  "description": "Per-machine daemon session core: drives @cadre/adapter and bridges @cadre/protocol commands and events. See DESIGN.md §4.1.",
+  "description": "Per-machine daemon session core (TypeScript): drives its own src/adapter layer and bridges @cadre/protocol commands and events. Superseded by crates/cadred; kept for the GUI E2E suites. See DESIGN.md §4.1.",
   "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
@@ -20,7 +20,12 @@
     "@cadre/crypto": "workspace:*",
     "@cadre/protocol": "workspace:*",
     "@cadre/transport": "workspace:*",
+    "@anthropic-ai/claude-agent-sdk": "^0.3.168",
+    "@openai/codex-sdk": "^0.137.0",
     "chokidar": "^3.6.0"
+  },
+  "optionalDependencies": {
+    "node-pty": "^1.1.0"
   },
   "devDependencies": {
     "@types/node": "^22.0.0",

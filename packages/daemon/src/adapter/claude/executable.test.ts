@@ -167,7 +167,7 @@ describe("sdkBinarySpecifiers", () => {
 
 /**
  * The stubbed `resolveSdkBinary` above cannot show that the real two-step `createRequire` is right:
- * the platform package is the *SDK's* optional dependency, unreachable from `@cadre/adapter` under
+ * the platform package is the *SDK's* optional dependency, unreachable from `cadred` under
  * pnpm's layout, so resolving it from our own module would silently always return `null`.
  */
 describe("resolveSdkBinary (the real module resolution)", () => {

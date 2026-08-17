@@ -3,8 +3,8 @@ import { mkdtemp, mkdir, writeFile, rm, utimes, appendFile, stat } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonEventMsg } from "@cadre/protocol";
-import { AsyncEventQueue, locateClaude, locateCodex } from "@cadre/adapter";
-import type { AgentAdapter, NormalizedEvent } from "@cadre/adapter";
+import { AsyncEventQueue, locateClaude, locateCodex } from "./adapter/index.js";
+import type { AgentAdapter, NormalizedEvent } from "./adapter/index.js";
 import { AdapterRegistry } from "./registry.js";
 import { SessionManager } from "./manager.js";
 import { MirrorDiscovery, type MirrorSource } from "./mirror-discovery.js";

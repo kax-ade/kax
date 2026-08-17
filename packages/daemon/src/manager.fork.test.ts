@@ -2,7 +2,7 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { AsyncEventQueue, type AgentAdapter, type AgentSession, type NormalizedEvent, type SpawnOptions } from "@cadre/adapter";
+import { AsyncEventQueue, type AgentAdapter, type AgentSession, type NormalizedEvent, type SpawnOptions } from "./adapter/index.js";
 import { generateSigningKeyPair } from "@cadre/crypto";
 import type { ArchiveInfo, SessionForkEvent, Vendor } from "@cadre/protocol";
 import { SessionKeyStore } from "./archive/key-store.js";

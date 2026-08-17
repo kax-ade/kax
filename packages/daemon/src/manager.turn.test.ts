@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
-import { AsyncEventQueue, FakeAdapter } from "@cadre/adapter";
-import type { AgentSession, NormalizedEvent } from "@cadre/adapter";
+import { AsyncEventQueue, FakeAdapter } from "./adapter/index.js";
+import type { AgentSession, NormalizedEvent } from "./adapter/index.js";
 import type { DaemonEventMsg, TurnMsg } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";

@@ -1,7 +1,7 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import type { AgentAdapter, NormalizedEvent } from "@cadre/adapter";
-import { AsyncEventQueue } from "@cadre/adapter";
+import type { AgentAdapter, NormalizedEvent } from "./adapter/index.js";
+import { AsyncEventQueue } from "./adapter/index.js";
 import {
   b64, b64decode, boxOpen, convertPublicKey, convertSecretKey,
   generateSigningKeyPair, generateSymmetricKey, secretboxOpen, secretboxSeal, signDetached,
