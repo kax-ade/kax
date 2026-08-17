@@ -72,6 +72,26 @@ export const EventKind = z.enum([
    * ride in `_meta` when a consumer needs them.
    */
   "usage_update",
+  /**
+   * Where the agent's foreground work is — see {@link StateUpdateData}. **CADRE-native** (§3b of
+   * the ACP-alignment design), taken from ACP v2's `state_update`, which has no v1 equivalent.
+   *
+   * This is the kind that closes bug class 2. Before it, CADRE could not tell *this turn settled*
+   * from *the session is idle*: the only settle signals in the vocabulary were a `status` phase
+   * per vendor (`result`, `turn/completed`) that a reader had to know by name, and a 10-second
+   * transcript-silence timer standing in for the ones that never arrive. A phase is an aside about
+   * the session; a state is a claim about it, and only the second can be asked on attach.
+   *
+   * **One per session, never per turn**, and that is the load-bearing half of the decision. ACP v2
+   * moved the lifecycle off the turn for a measured reason: its v1 `PromptResponse` carried the
+   * `stopReason`, so an agent had to hold the prompt response open until everything settled, which
+   * deadlocked whenever background work outlived the turn (the Claude ACP bridge's #851/#876/#976).
+   * v2's `PromptResponse` now acknowledges *acceptance* only and says so in its own description.
+   * CADRE has a second reason v2 does not: a session has many senders, so "whose turn" is a lease
+   * question ({@link Turn}) and putting a second meaning on the word is how `SessionClass` went
+   * wrong — see {@link SessionState}.
+   */
+  "state_update",
 ]);
 export type EventKind = z.infer<typeof EventKind>;
 
@@ -626,6 +646,91 @@ export type UsageUpdateData = z.infer<typeof UsageUpdateData>;
  * sentence. Keeping both is what lets the projection fill `title` without inventing prose:
  * `title` when the adapter set one, else `name`.
  */
+/* ------------------------------------------------------------------ *
+ * The lifecycle vocabulary taken from ACP v2, implemented as CADRE-native (§3b)
+ *
+ * Read from `schema/v2/schema.json` at repo HEAD `7b160aeda86d123f37f7a9d201e642cd7ee12ef5`
+ * (blob `de043e9ff03396e691df9e78a0da32746d3352ef`, 2026-08-17) — the same repo the v1
+ * shapes above came from, at the same commit. **Reimplemented, not ported**, for §4's
+ * reason.
+ *
+ * There is no v1 equivalent, which is the whole point: v1 has the gap as an open issue
+ * (#554 — no protocol-level signal that a turn's updates have all been delivered). So this
+ * is authoritative on the CADRE wire (D6) and rides in `_meta` at an ACP v1 boundary, with
+ * the standing rule that a conforming v1 peer may ignore `_meta` entirely — no CADRE
+ * behaviour may depend on one honouring it.
+ *
+ * The **state machine** — which input causes which transition, what a pending approval does,
+ * and how interrupt, exit, rebind, late output and concurrent sends resolve — is
+ * `crates/cadre-protocol/src/lifecycle.rs`. It is deliberately not restated here: these two
+ * schemas are the vocabulary, and three labels plus a `stopReason` are not a state machine.
+ * ------------------------------------------------------------------ */
+
+/**
+ * Where the agent's **foreground** work is. ACP v2 `StateUpdate`'s `state`.
+ *
+ * - `running` — foreground work is in progress.
+ * - `requires_action` — foreground work is blocked on a person: an outstanding
+ *   {@link PermissionWithdrawnData permission request} is the only cause CADRE models today.
+ * - `idle` — the agent is ready to process a new prompt.
+ *
+ * Open, because v2's own is: its fourth arm is titled `other` and documents "custom or future
+ * session state", with `_`-prefixed values reserved for implementation-specific extensions.
+ * §3c's rule and v2's are the same rule, so a peer speaking a later variant round-trips.
+ */
+export const SessionActivityState = openEnum(["running", "requires_action", "idle"]);
+export type SessionActivityState = z.infer<typeof SessionActivityState>;
+
+/**
+ * Why foreground work stopped. ACP v2 `StopReason`, plus four CADRE causes v2 has no word for.
+ *
+ * The first five are v2's, verbatim. The last four are `_`-prefixed because v2 reserves that
+ * prefix for exactly this — implementation-specific extensions — which is the same convention
+ * §3c arrived at independently, so our values cannot collide with one ACP standardises later.
+ *
+ * - `_error` — the agent reported a failure. **Not necessarily terminal**: at codex-cli 0.147 a
+ *   turn failure arrives as an `error` notification carrying `willRetry`, and CADRE's normalizer
+ *   drops that flag (a divergence the Codex contract gate already records against
+ *   `params.error.message`). So this reason can be emitted for a turn that then continues, and
+ *   the state machine deliberately recovers by moving back to `running` on the next output.
+ * - `_exited` — the agent process ended, however it ended.
+ * - `_stopped` — a client ended the session.
+ * - `_rebound` — the conversation was rebound (§4.1 T1), so the process that held the foreground
+ *   work was replaced. The conversation continues; that work does not.
+ */
+export const StopReason = openEnum([
+  "end_turn", "max_tokens", "max_turn_requests", "refusal", "cancelled",
+  "_error", "_exited", "_stopped", "_rebound",
+]);
+export type StopReason = z.infer<typeof StopReason>;
+
+/**
+ * The `data` of a `state_update` event.
+ *
+ * `stopReason` accompanies `idle` and nothing else — v2 puts it on the idle variant alone, and
+ * the reason survives the flattening: `running` and `requires_action` are not stops.
+ *
+ * **The schema does not enforce that, and the tolerance is deliberate.** `{state:"running",
+ * stopReason:"end_turn"}` and a bare `{state:"idle"}` both parse. Three reasons not to tighten it.
+ * A future or `_`-prefixed state cannot be held to an invariant this build cannot state; a
+ * discriminated union would put v2's own "custom or future session state" arm outside the schema;
+ * and a cross-field refinement — the remaining option — is documented in `schema/README.md` as
+ * **not surviving into the emitted artifact**, so the Rust and Go peers would not enforce it and
+ * the three languages would disagree about which messages are legal. A field a reader can ignore
+ * is a smaller defect than that. (The constraint fence in `schema/fence.test.ts` says the same
+ * thing from the other end: a refinement added here has to be registered as unportable.)
+ *
+ * The obligation is enforced at the emitter instead, which is one implementation rather than
+ * three: `crates/cadre-protocol/src/lifecycle.rs` never produces either shape, and
+ * `every_idle_edge_carries_a_reason_and_no_other_edge_does` is the fence. The tolerance itself is
+ * asserted in `events.test.ts` so it stays a decision rather than an oversight.
+ */
+export const StateUpdateData = z.object({
+  state: SessionActivityState,
+  stopReason: StopReason.optional(),
+});
+export type StateUpdateData = z.infer<typeof StateUpdateData>;
+
 export const ToolCallData = z.object({
   toolCallId: z.string().min(1),
   /** The vendor's tool name, verbatim — `"Bash"`, `"Read"`, `"shell"`. */

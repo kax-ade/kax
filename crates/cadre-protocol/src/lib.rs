@@ -31,6 +31,12 @@
 //! over [`generated::EventKind`] is what makes a new event kind a compile error until somebody
 //! classifies it.
 //!
+//! [`lifecycle`] is §3b's session state machine — the transition table that replaced the turn-
+//! timing heuristics, and the only thing in this crate that holds state across messages. It is
+//! here for [`acp`]'s reason and one more: `cadre-daemon` depends on no adapter by design and
+//! `cadre-adapter` depends on this crate, so this is the only place both halves of the boundary
+//! can share one reducer instead of drifting into two.
+//!
 //! [`binding`] is `packages/protocol/src/binding.ts`'s *arithmetic and tables* — rebind tiers,
 //! the per-vendor mode table, the reserved-flag namespace, endpoint redaction. Its schemas are
 //! in [`generated`] like everything else and are not redefined there. It exists because a
@@ -57,6 +63,7 @@ pub mod binding;
 pub mod codegen;
 pub mod generated;
 pub mod legacy;
+pub mod lifecycle;
 pub mod serde_support;
 
 use std::path::{Path, PathBuf};

@@ -668,6 +668,22 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         break;
       }
 
+      case "state_update": {
+        // **Nothing in the scrollback, deliberately.** Where the agent's foreground work is
+        // (`running` / `requires_action` / `idle`) is *session state*, not conversation: it is
+        // asked once, on attach, and answered continuously, where a transcript line is written
+        // once and read forever. Drawing an edge per turn would put two lines of chrome between
+        // every message and its reply, and it would be the second place a reader learns the
+        // session is busy - the spinner is the first.
+        //
+        // A state belongs on the session surface, not in the scrollback - and to be precise about
+        // what exists today rather than what is planned: **no surface consumes it yet**, because
+        // nothing emits it yet either. No driver holds a `Lifecycle`. This case is here so the
+        // `never` below stays a build fence and so a first-class event does not degrade to
+        // `unknown` the moment one does. See `crates/cadre-protocol/src/lifecycle.rs`.
+        break;
+      }
+
       default: {
         // Exhaustive today; the annotation is what fails the build if `EventKind` grows. The
         // branch still runs, so an unknown kind off the wire degrades to an inert part instead of
