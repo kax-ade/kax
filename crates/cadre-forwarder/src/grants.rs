@@ -33,7 +33,7 @@
 //! one: the grantee keeps the older key that still opens the older chunks. Machine-scope grants are
 //! epoch `0` and stay there — there is no machine archive to rotate.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use cadre_crypto::{box_seal, convert_public_key, convert_secret_key, Sealed};
 use cadre_protocol::generated::{
@@ -191,19 +191,36 @@ pub struct Grantees {
 ///
 /// The fallback is load-bearing in the *other* compatibility direction from `granteeDeviceId`: a
 /// relay that predates #180 sends no `devices`, and a daemon that sealed only to `devices` would
-/// then seal to nobody at all — a total outage in exchange for fixing the two-device case. An empty
-/// array is treated as absent for the same reason.
+/// then seal to nobody at all — a total outage in exchange for fixing the two-device case.
+///
+/// An **empty** array takes the same fallback, and that is a decision rather than an oversight. The
+/// relay never serves one: `readOwner` answers 401 and `createShare`/`announceDerivedRole` emit
+/// nothing when a user's live set is empty, and `publicKey` is `devices[0].publicKey`, so
+/// `{publicKey: k, devices: []}` is not a shape it can produce. If some future relay did produce
+/// it, `publicKey` would have to be `""` by that same derivation, and a grantee with an empty key
+/// is refused by [`seal_key_to`]'s conversion with a line. Reading it as "this grantee has no
+/// devices" instead would mean an *owner* served a malformed answer gets no grants at all and the
+/// machine becomes undrivable by anyone — a worse failure than degrading to the pre-#180 shape.
+///
+/// Deduplicated by device id, first entry wins. Two entries sharing an id — including two that
+/// carry none — would produce two boxes with the same relay primary key, so the second silently
+/// replaces the first and which device ends up dark depends on write order. `Device.id` is a
+/// primary key and the relay's join filters `id <> ''`, so this is unreachable from the shipping
+/// relay; it is here because the failure it prevents is silent and order-dependent, which is the
+/// kind of assumption that rots without anyone noticing.
 fn devices_of(devices: Option<&Vec<DeviceKey>>, public_key: &str) -> Vec<GranteeDevice> {
-    match devices {
-        Some(devices) if !devices.is_empty() => devices
-            .iter()
-            .map(|device| GranteeDevice {
-                device_id: device.device_id.clone(),
-                public_key: device.public_key.clone(),
-            })
-            .collect(),
-        _ => vec![GranteeDevice { device_id: None, public_key: public_key.to_owned() }],
-    }
+    let Some(devices) = devices.filter(|devices| !devices.is_empty()) else {
+        return vec![GranteeDevice { device_id: None, public_key: public_key.to_owned() }];
+    };
+    let mut seen: BTreeSet<Option<&str>> = BTreeSet::new();
+    devices
+        .iter()
+        .filter(|device| seen.insert(device.device_id.as_deref()))
+        .map(|device| GranteeDevice {
+            device_id: device.device_id.clone(),
+            public_key: device.public_key.clone(),
+        })
+        .collect()
 }
 
 /// The live devices of one sharee, as [`Grantees::admit`] would record them.
@@ -241,6 +258,13 @@ impl Grantees {
     /// they have retired). All three must republish: the first two for the reason they always did,
     /// and the third because a device enrolled after the last grant went out has nothing addressed
     /// to it until something re-seals.
+    ///
+    /// The comparison is order-sensitive, which is deliberate rather than overlooked: the relay's
+    /// join is `ORDER BY createdAt ASC, id ASC` — total, with the id tiebreak added precisely
+    /// because `createdAt` is `timestamp(3)` — so the same set cannot come back permuted. If some
+    /// future relay did permute it the cost is one redundant republish of the same rows, not a
+    /// device that misses a key; normalising here would trade that for losing the relay's own
+    /// "oldest device first" ordering, which is the order grants go out in.
     pub fn admit(&mut self, share: &MachineShareInfo) -> bool {
         let devices = devices_of(share.devices.as_ref(), &share.public_key);
         if self.by_user.get(&share.user_id).is_some_and(|held| *held == devices) {
@@ -404,6 +428,49 @@ mod tests {
         assert!(!grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
         assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-desk", "k2")])));
         assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
+        // ...and the reduced set is what is *held*, not merely what was reported as news. An
+        // implementation that returned true and kept both would pass every assertion above while
+        // handing the retired machine every rotated key. (Raised by an independent review.)
+        assert_eq!(held(&grantees), vec![("u-a".to_owned(), Some("d-laptop".to_owned()), "k1".to_owned())]);
+    }
+
+    /// Two entries sharing a device id collapse to the first.
+    ///
+    /// Unreachable from the shipping relay -- `Device.id` is a primary key and the join filters
+    /// `id <> ''` -- and fenced anyway, because the failure it prevents is silent: two boxes with
+    /// the same relay primary key mean the second replaces the first, so which of the grantee's
+    /// machines ends up dark depends on write order. Both spellings of the collision are covered:
+    /// a repeated id, and two entries carrying none. (Raised by an independent review.)
+    #[test]
+    fn devices_sharing_an_id_collapse_rather_than_racing_for_one_row() {
+        let mut grantees = Grantees::new();
+        assert!(grantees.admit(&share_with_devices("u-a", &[("d-1", "k1"), ("d-1", "k2")])));
+        assert_eq!(held(&grantees), vec![("u-a".to_owned(), Some("d-1".to_owned()), "k1".to_owned())]);
+
+        let mut unnamed = share("u-b", "k1");
+        unnamed.devices = Some(vec![
+            DeviceKey { device_id: None, public_key: "k1".to_owned() },
+            DeviceKey { device_id: None, public_key: "k2".to_owned() },
+        ]);
+        assert!(grantees.admit(&unnamed));
+        assert_eq!(
+            held(&grantees).into_iter().filter(|(user, _, _)| user == "u-b").collect::<Vec<_>>(),
+            vec![("u-b".to_owned(), None, "k1".to_owned())]
+        );
+    }
+
+    /// An empty `devices` takes the same fallback an absent one does.
+    ///
+    /// The relay cannot produce `{publicKey: k, devices: []}` -- see `devices_of` -- and reading it
+    /// as "no devices" would leave a machine whose *owner* was described that way publishing no
+    /// grants at all, which is a worse failure than degrading to the pre-#180 shape.
+    #[test]
+    fn an_empty_device_list_degrades_to_the_scalar_rather_than_to_nobody() {
+        let mut grantees = Grantees::new();
+        let mut empty = share("u-a", "k1");
+        empty.devices = Some(Vec::new());
+        assert!(grantees.admit(&empty));
+        assert_eq!(held(&grantees), vec![("u-a".to_owned(), None, "k1".to_owned())]);
     }
 
     /// A refresh prunes a *device* the relay no longer lists, not only a withdrawn user.

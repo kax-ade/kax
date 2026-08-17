@@ -359,8 +359,16 @@ export type RoomRequest = z.infer<typeof RoomRequest>;
  * public key (b64) a machine boxes a scope key against.
  *
  * `deviceId` is optional because the relay omits it for a device it has no id for — the fixture
- * relay's one-device shorthand — and because a peer predating issue #180 sends neither member. A
- * device with no id is still sealed to; it simply lands on the legacy `""` grant row.
+ * relay's one-device shorthand, whose Go `DeviceKey` carries `json:"deviceId,omitempty"` — and
+ * because a peer predating issue #180 sends neither member. A device with no id is still sealed to;
+ * it simply lands on the legacy `""` grant row. Requiring it here would make a fixture relay's own
+ * share payload unparseable, which is why the compatibility boundary sits on `devices` being
+ * absent rather than on the ids inside it.
+ *
+ * Two entries sharing a `deviceId` (or both omitting it) would seal two boxes onto one relay
+ * primary key, so the second would replace the first. `Device.id` is a primary key and the relay's
+ * join filters `id <> ''`, so it cannot happen; a consumer that wants to be sure should collapse by
+ * id rather than assume, as `cadre-forwarder`'s `devices_of` does.
  */
 export const DeviceKey = z.object({
   deviceId: z.string().min(1).optional(),

@@ -1204,8 +1204,21 @@ impl RelayForwarder {
     /// connection: the relay pushes `share` when access is granted and has no event for access
     /// withdrawn, so a daemon that stays connected cannot learn about a revocation at all. That
     /// residual gap is the relay's to close, and is recorded here rather than papered over.
+    ///
+    /// **The owner is re-read too, and that is what makes the #180 fix reach a *running* daemon.**
+    /// `GET /machines/{id}/owner` is a pull — the relay has no event for "the owner enrolled a
+    /// device" — so a set read once at `start` goes stale in both directions: a machine the owner
+    /// signed into afterwards is never sealed to, and a device they revoked keeps being sealed to.
+    /// Since one human signing in on a second machine is precisely the case #180 is about, waiting
+    /// for the daemon to reconnect would leave the ordinary path broken until a restart. A failed
+    /// re-read leaves the cached set in place rather than dropping the owner: unlike `start`, where
+    /// not knowing the owner means publishing a snapshot nobody can read, here the previous answer
+    /// is still the best information available.
     async fn refresh_grantees(&self) {
         let token = self.token();
+        if let Ok(owner) = self.inner.rest.owner(&token).await {
+            self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+        }
         let Ok(Some(shares)) = self.inner.rest.shares(&token).await else { return };
         for share in &shares {
             self.inner.host.set_default_role(&share.user_id, share.role);

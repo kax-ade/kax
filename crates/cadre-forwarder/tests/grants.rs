@@ -192,6 +192,51 @@ async fn both_of_a_sharees_devices_receive_a_key_they_can_open() {
     }
 }
 
+/// A device the owner enrols **while the daemon is running** is sealed to at the next republish.
+///
+/// `GET /machines/{id}/owner` is a pull -- the relay has no event for "the owner signed in on
+/// another machine" -- so an owner set read once at `start` and never again goes stale in both
+/// directions: the new machine is never sealed to, and a revoked one keeps being sealed to. Since
+/// one human signing in on a second machine is exactly what #180 is about, that would have left the
+/// ordinary case broken until the daemon happened to reconnect.
+///
+/// Mutation-checked by deleting the owner re-read from `refresh_grantees`: the desktop's grant
+/// never appears and this times out.
+#[tokio::test]
+async fn a_device_the_owner_enrols_while_running_is_sealed_to_at_the_next_republish() {
+    let desktop = generate_signing_key_pair();
+    let h = harness("m-late-device", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    // The human signs in on a second machine. The relay's directory answer changes; nothing is
+    // pushed, because there is no event for it.
+    *h.rest.owner_second_device.lock().expect("owner device mutex") =
+        Some(("d-desktop".to_owned(), desktop.public_key.clone()));
+
+    let rotated = cadre_crypto::generate_symmetric_key();
+    h.keys.rotate("s-1", &rotated, Some(1));
+    h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
+
+    let recorded = h
+        .relay
+        .wait_for("a grant for the newly enrolled device", |r| {
+            r.grants()
+                .iter()
+                .any(|grant| grant.grantee_device_id.as_deref() == Some("d-desktop"))
+        })
+        .await;
+    let grant = recorded
+        .grants()
+        .into_iter()
+        .rfind(|grant| grant.grantee_device_id.as_deref() == Some("d-desktop"))
+        .expect("a grant for the new device");
+    assert_eq!(
+        open_grant(&grant, &desktop.secret_key).as_deref(),
+        Some(rotated.as_str()),
+        "the newly enrolled machine must be able to open the rotated key"
+    );
+}
+
 /// A relay that says nothing about devices still gets exactly one grant per grantee, unstamped.
 ///
 /// The compatibility floor in the direction the fix could quietly break: a daemon that only sealed
