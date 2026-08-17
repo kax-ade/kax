@@ -111,10 +111,11 @@ semantic preservation, or that nothing was silently dropped, and it cannot check
 **D8. One `Vendor` enum entry per supported ACP agent.**
 `packages/protocol/src/primitives.ts:3` stays a closed enum. Accepted cost: every
 new agent is a protocol change shipped to all peers. Benefit: `VENDOR_MODES`
-stays exhaustive and the compiler finds every switch site. **This blocks Spec C**
-(§6): a closed enum cannot be implemented until the first batch's exact variants,
-executable names, launch arguments, capability expectations, and
-archive/transcript behaviour are decided.
+stays exhaustive and the compiler finds every switch site. The first batch is
+settled by **D11** (Gemini CLI alone); Spec C still owes that batch's exact
+variant name, executable name, launch arguments, capability expectations, and
+archive/transcript behaviour, since a closed enum cannot compile exhaustively
+without them.
 
 **D9. PTY is gated out of `VENDOR_MODES` for Preview; the code is retained.**
 It holds the buggiest logic in the tree — the paste-vs-submit timing heuristic and
@@ -127,9 +128,8 @@ only way to disable it is hand-editing `~/.cadre/config.json`.
 **Passive mirroring and take-over must be separated.** Passive transcript
 tailing speaks no agent protocol and is genuinely orthogonal to everything here.
 **Take-over is not** — it acquires a live session and is protocol and lifecycle
-behaviour. Whether take-over of an ACP-vendored session maps onto
-`session/load` / `session/resume`, or is declared unsupported, is a Spec C
-decision (§10).
+behaviour. For ACP vendors it is scoped out by **D12**; take-over stays
+native-only.
 
 ## 3. What we adopt from ACP
 
@@ -303,7 +303,7 @@ and both A and B depend on it.
 |---|---|---|
 | **A — drift hardening** | Version probes for both CLIs; Codex schema conformance gate; fix `item/permissions/requestApproval` in TS and Rust; support the Codex `cancel` decision **as a provider-local response value**; correct stale docs (§9) | P0 |
 | **B — ACP-aligned contract** | §3a adoption; §3b CADRE-native additions incl. the lifecycle state machine; §3c conventions; the D7 projection with its exhaustive and negative tests; separate adapter *operations* from *events*; Apache provenance procedure (§4) if any porting is done | P0 |
-| **C — ACP client adapter** | New crate on `agent-client-protocol` (v1); spawn each agent by its own command, reusing CADRE's existing executable resolution (which already knows a `.cmd` shim on `PATH` cannot be spawned directly); `Vendor` entries per agent; gate PTY out (D9); interoperability matrix and `initialize` failure policy (D5) | B's adapter contract; **D8 vendor batch**; **take-over decision (§10)** |
+| **C — ACP client adapter** | New crate on `agent-client-protocol` (v1); spawn each agent by its own command, reusing CADRE's existing executable resolution (which already knows a `.cmd` shim on `PATH` cannot be spawned directly); the `gemini` `Vendor` entry (D11); an ACP-vendor take-over refusal (D12); gate PTY out (D9); interoperability matrix and `initialize` failure policy (D5) | B's adapter contract |
 | **D — mirror toggle** | Settings toggle; keep default on (D10) | — |
 
 **Ordering, corrected.** The first draft claimed A → B → C. That was wrong in
@@ -392,15 +392,32 @@ agent is spawned by its own command name; an npm-distributed agent installs a
   `@agentclientprotocol/codex-acp` (1.4.0), both published 2026-08-16. ACP has
   moved to a vendor-neutral org with co-lead maintainers from Zed and JetBrains.
 
-## 10. Open questions
+## 10. Decisions taken after the first draft
 
-Marked where they block work.
+**D11. The first `Vendor` batch is Gemini CLI alone.** It is the only agent with
+verified native in-tree ACP support (`packages/cli/src/acp/`,
+`acpSessionManager.ts`) and therefore needs no bridge, which keeps D3 intact and
+minimises the unknowns while the adapter is proven end to end. Further agents are
+added in later batches, accepting D8's cost each time.
 
-- **Which ACP agents ship in the first `Vendor` batch? (blocks C.)** Gemini CLI
-  is the strongest candidate: native in-tree ACP, no bridge.
-- **Does mirror take-over support ACP-vendored sessions? (blocks C.)** Either map
-  it onto `session/load` / `session/resume`, or declare it unsupported for ACP
-  vendors and say so in the refusal text.
+**D12. Mirror take-over is unsupported for ACP-vendored sessions.** Take-over
+stays native-only (Claude, Codex). ACP vendors get an explicit refusal through
+the existing `MODE_REFUSAL_REASONS` machinery, naming the reason rather than
+failing obscurely.
+
+The deciding argument is upstream of the protocol question: mirror **discovery**
+finds sessions by tailing vendor transcript files under `~/.claude/projects/**`
+and `~/.codex/sessions/**`. An ACP agent need not write any such file, so for ACP
+vendors there is typically nothing to discover — mapping take-over onto
+`session/load` / `session/resume` would specify a path that discovery never
+reaches. Revisit only if a specific ACP agent is found to write a discoverable
+transcript.
+
+This confirms the split in D10: passive mirroring stays orthogonal, and take-over
+is protocol behaviour that we are explicitly scoping out for ACP.
+
+## 11. Open questions
+
 - Should CADRE eventually expose itself *as* an ACP agent, so third-party editors
   attach to CADRE sessions? D7's projection makes this cheaper later. Out of
   scope here.
