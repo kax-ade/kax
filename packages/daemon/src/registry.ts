@@ -1,4 +1,4 @@
-import type { AdapterAvailability, AgentAdapter } from "@cadre/adapter";
+import type { AdapterAvailability, AgentAdapter } from "./adapter/index.js";
 import type { MachineCapability, SessionMode, Vendor, VendorUnavailable } from "@cadre/protocol";
 
 const DEFAULT_ADAPTER_BY_VENDOR: Record<Vendor, string> = {
@@ -60,7 +60,7 @@ export class AdapterRegistry {
    * What this daemon can run **on this machine**, in one pass over the probes.
    *
    * One method rather than three, because the three answers have to agree and because a probe is not
-   * free: it is a `PATH` walk per vendor executable (`createAvailabilityProbe` in `@cadre/adapter`
+   * free: it is a `PATH` walk per vendor executable (`createAvailabilityProbe` in `src/adapter/internal/availability.ts`
    * memoizes the hit and deliberately re-walks the miss). Asking separately would walk it three times
    * per `daemon.info` and could, in principle, return a vendor as both runnable and not.
    *

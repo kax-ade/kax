@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { PtyChannel } from "@cadre/adapter";
+import type { PtyChannel } from "../adapter/index.js";
 import type { BinaryFrameHeaderMsg, DaemonEventMsg, PtyActivityMsg, PtyOutputMsg, PtySnapshotMsg } from "@cadre/protocol";
 import { decodeBinaryFrame, encodeBinaryFrame } from "@cadre/transport";
 import {

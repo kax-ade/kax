@@ -7,8 +7,8 @@
  *
  * Run as: node --expose-gc --import tsx footprint-child.ts '<config-json>'
  */
-import type { AgentAdapter } from "@cadre/adapter";
-import { locateClaude, locateCodex } from "@cadre/adapter";
+import type { AgentAdapter } from "../adapter/index.js";
+import { locateClaude, locateCodex } from "../adapter/index.js";
 import { AdapterRegistry } from "../registry.js";
 import { SessionManager } from "../manager.js";
 import { MirrorDiscovery, type MirrorSource } from "../mirror-discovery.js";

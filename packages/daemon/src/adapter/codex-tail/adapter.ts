@@ -1,7 +1,7 @@
 import { AsyncEventQueue } from "../internal/queue.js";
-import { normalizeCodexRollout } from "./normalize.js";
+import { normalizeCodexRollout } from "@cadre/adapter/normalize";
 import { FileTailer, tailerOptionsFromArgs } from "../mirror/tail.js";
-import type { TranscriptNormalizeOptions } from "../mirror/transcript.js";
+import type { TranscriptNormalizeOptions } from "@cadre/adapter/normalize";
 import { ReadOnlySessionError } from "../claude-tail/adapter.js";
 import type { AgentAdapter, AgentSession, NormalizedEvent, SpawnOptions } from "../types.js";
 

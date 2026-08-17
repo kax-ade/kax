@@ -14,9 +14,9 @@
  * the escalation timer, the audit event, and the reply that goes back to the blocked hook.
  */
 import { describe, it, expect } from "vitest";
-import { ClaudePtyAdapter } from "@cadre/adapter";
-import { APPROVAL_TOKEN_HEADER } from "@cadre/adapter";
-import type { PtyHandle, SpawnPtyOptions } from "@cadre/adapter";
+import { ClaudePtyAdapter } from "./adapter/index.js";
+import { APPROVAL_TOKEN_HEADER } from "./adapter/index.js";
+import type { PtyHandle, SpawnPtyOptions } from "./adapter/index.js";
 import type { DaemonEventMsg, SessionEventMsg } from "@cadre/protocol";
 import type { ReplyContext } from "@cadre/transport";
 import { AdapterRegistry } from "./registry.js";

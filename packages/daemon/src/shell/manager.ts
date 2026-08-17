@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { isElevated as defaultIsElevated, spawnShell, type ShellHandle, type SpawnShellOptions } from "@cadre/adapter";
+import { isElevated as defaultIsElevated, spawnShell, type ShellHandle, type SpawnShellOptions } from "../adapter/index.js";
 import type {
   ClientCommandMsg, DaemonEventMsg, Role, ShellClosedReasonMsg, ShellInfoMsg,
 } from "@cadre/protocol";

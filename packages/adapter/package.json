@@ -2,33 +2,26 @@
   "name": "@cadre/adapter",
   "version": "0.0.0",
   "private": true,
-  "description": "Agent adapters that drive Claude and Codex natively and normalize them into @cadre/protocol events. See DESIGN.md §4.2.",
+  "description": "Pure, browser-safe normalizers that turn Claude and Codex transcript JSONL into @cadre/protocol events, for the client's in-page archive reader. See DESIGN.md §4.2.",
   "license": "MIT",
   "type": "module",
-  "main": "./dist/index.js",
-  "module": "./dist/index.js",
-  "types": "./dist/index.d.ts",
+  "main": "./dist/normalize.js",
+  "module": "./dist/normalize.js",
+  "types": "./dist/normalize.d.ts",
   "exports": {
-    ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" },
+    ".": { "types": "./dist/normalize.d.ts", "import": "./dist/normalize.js" },
     "./normalize": { "types": "./dist/normalize.d.ts", "import": "./dist/normalize.js" }
   },
   "files": ["dist"],
   "scripts": {
     "build": "tsup",
-    "test": "vitest run --exclude '**/*.live.test.ts'",
-    "test:live": "vitest run **/*.live.test.ts",
+    "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cadre/protocol": "workspace:*",
-    "@anthropic-ai/claude-agent-sdk": "^0.3.168",
-    "@openai/codex-sdk": "^0.137.0"
-  },
-  "optionalDependencies": {
-    "node-pty": "^1.1.0"
+    "@cadre/protocol": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.0.0",
     "tsup": "^8.0.0",
     "typescript": "^5.4.0",
     "vitest": "^1.6.0"

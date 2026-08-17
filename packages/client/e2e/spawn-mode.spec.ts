@@ -31,9 +31,8 @@
  */
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { AdapterRegistry, SessionManager } from "cadred";
-import { AsyncEventQueue } from "@cadre/adapter";
-import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel } from "@cadre/adapter";
+import { AdapterRegistry, AsyncEventQueue, SessionManager } from "cadred";
+import type { AgentAdapter, AgentSession, NormalizedEvent, PtyChannel } from "cadred";
 import { TransportServer, type ReplyContext, type SessionHost } from "@cadre/transport";
 import type { ClientCommandMsg, DaemonInfoResultMsg, MachineCapability, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { startDistServer, type DistServer } from "./_dist-server.js";

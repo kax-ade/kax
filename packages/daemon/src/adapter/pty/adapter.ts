@@ -276,7 +276,7 @@ export class ClaudePtyAdapter implements AgentAdapter {
    */
   readonly capabilities = { interactiveApprovals: true, mode: "pty" as const };
   /**
-   * The `claude` probe, shared with `ClaudeAdapter`: a terminal binding runs the same executable, so
+   * The `claude` probe, once shared with the SDK-driving `ClaudeAdapter`: a terminal binding runs the same executable, so
    * a machine with no Claude Code must stop advertising `claude/pty` for the same reason it stops
    * advertising `claude/sdk`. Registration alone answers "does this build have a PTY adapter"; this
    * answers "is there anything for it to run".

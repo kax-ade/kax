@@ -1,3 +1,17 @@
+/**
+ * **The TypeScript adapter layer, in the only package that still uses it.**
+ *
+ * This was `packages/adapter`. The Rust daemon (`crates/cadre-adapter`) drives every vendor now, so
+ * the three SDK drivers — `ClaudeAdapter`, `CodexSdkAdapter`, `CodexAppServerAdapter` — were deleted
+ * outright, and what survives here does so only because the **TypeScript** `SessionManager` in this
+ * package and the GUI E2E suites that stand it up still call it. It has no other consumer: the
+ * pure normalizers the client's in-page archive reader needs stayed behind in `@cadre/adapter`,
+ * which is now nothing but those.
+ *
+ * So this directory is not a home, it is a holding pen. When the GUI E2E suites move onto the
+ * out-of-process Rust daemon, `packages/daemon` goes, and every file under `src/adapter/` goes with
+ * it. Nothing new should be added here.
+ */
 export type { AdapterAvailability, AvailabilityProbeDeps } from "./internal/availability.js";
 export { createAvailabilityProbe } from "./internal/availability.js";
 export {
@@ -20,20 +34,8 @@ export type {
 export { AsyncEventQueue } from "./internal/queue.js";
 export { FakeAdapter } from "./testing/fake.js";
 
-export { ClaudeAdapter } from "./claude/adapter.js";
-export { normalizeClaude } from "./claude/normalize.js";
-
-export { CodexSdkAdapter } from "./codex-sdk/adapter.js";
-export { normalizeCodexSdk } from "./codex-sdk/normalize.js";
-
-export { CodexAppServerAdapter } from "./codex-app-server/adapter.js";
-export { normalizeAppServerNotification } from "./codex-app-server/normalize.js";
-export { JsonRpcClient } from "./codex-app-server/client.js";
-
 export { FileTailer } from "./mirror/tail.js";
-export type { TranscriptNormalizeOptions } from "./mirror/transcript.js";
 export { ClaudeTailAdapter, ReadOnlySessionError } from "./claude-tail/adapter.js";
-export { normalizeClaudeTranscriptLine } from "./claude-tail/normalize.js";
 export { locateClaude } from "./claude-tail/locate.js";
 export type { MirrorLocation } from "./claude-tail/locate.js";
 
@@ -61,4 +63,17 @@ export type { ShellHandle, SpawnShellDeps, SpawnShellOptions } from "./pty/shell
 
 export { CodexTailAdapter } from "./codex-tail/adapter.js";
 export { locateCodex } from "./codex-tail/locate.js";
-export { normalizeCodexRollout } from "./codex-tail/normalize.js";
+
+/**
+ * The Claude *transcript* normalizer, which is owned here rather than by `@cadre/adapter`.
+ *
+ * It looks like it belongs beside `normalizeCodexRollout` in the browser package, and it would if
+ * a caller could use it alone. It cannot: a transcript is a DAG, and rendering one correctly needs
+ * `ClaudeThread` (`./claude-tail/thread.ts`) to resolve rewinds and subagent lanes before any line
+ * is normalized. Its only caller today is the tail adapter here.
+ */
+export { normalizeClaudeTranscriptLine } from "./claude-tail/normalize.js";
+
+// Re-exported, not owned: these live in `@cadre/adapter` because the browser calls them.
+export { normalizeClaude, normalizeCodexRollout } from "@cadre/adapter/normalize";
+export type { TranscriptNormalizeOptions } from "@cadre/adapter/normalize";

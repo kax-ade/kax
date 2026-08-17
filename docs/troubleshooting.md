@@ -308,7 +308,7 @@ $ cadre spawn --vendor codex --permissions deny
 ```
 
 With nothing configured and nothing on PATH, the message names the install page instead
-(quoted from `packages/adapter/src/*/executable.ts`; only the override failure above was
+(quoted from `crates/cadre-adapter/src/*/executable.rs`; only the override failure above was
 reproduced here):
 
 - `Codex CLI was not found on PATH (looked for codex.exe). Install Codex
