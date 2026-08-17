@@ -27,6 +27,9 @@
 //!
 //! - [`interop`] — the `initialize` negotiation-and-failure policy and D5's interoperability
 //!   matrix; also what CADRE serves an agent (`fs/*` and `terminal/*`: nothing) and why.
+//! - [`failure`] — what a person is told when a call fails: the innermost readable message rather
+//!   than the envelope, plus the credential diagnosis CADRE owes instead of a login flow it does
+//!   not drive.
 //! - [`permission`] — ACP offers *options* and a reply selects an `optionId`; CADRE's model is
 //!   `allow`/`deny` × `once`/`session`. This resolves one against the other, per the permission
 //!   translation matrix §4.3.
@@ -34,20 +37,35 @@
 //! - [`normalize`] — v1 `SessionUpdate` → CADRE's normalized event log.
 //! - [`adapter`] — the [`cadre_adapter::AgentAdapter`] itself.
 //!
-//! # What is unverified
+//! # What is verified, and what still is not
 //!
-//! **No `gemini` was installed on the machine this was written on**, so no live handshake, no
-//! live turn and no live permission round trip has been observed. Every pure decision below is
-//! tested; the wire is not. Stated here rather than at the bottom of a report because a reader
-//! reaching for this crate needs to know which half is evidence.
+//! The first version of this crate shipped with the wire unverified — no `gemini` was installed on
+//! the machine it was written on. That has been repaired: `crates/cadre-acp/tests/live_acp.rs`
+//! drives a real `gemini --acp` 0.55.1 through `initialize`, `session/new` and a `session/prompt`,
+//! and the crate's documented behaviour below was corrected against what it did rather than what
+//! `schema/v1` says it would.
+//!
+//! Still unverified, and named so a reader knows which half is evidence:
+//!
+//! - **The permission round trip.** `session/request_permission` only arrives when the agent
+//!   actually runs a tool, which needs an authenticated agent and a turn. The translation is
+//!   tested as a pure function against real option lists ([`permission`]); the *wire* is not.
+//! - **A successful turn.** The machine the live run was performed on has no Gemini credentials,
+//!   which made the first-run failure path the thing that got measured end to end. Streaming
+//!   `agent_message_chunk`s, `tool_call` updates and `usage_update` are normalized from the
+//!   schema, not from a captured turn.
+//! - **Any agent other than Gemini CLI.** D11 makes that the whole batch, but the interoperability
+//!   matrix in [`interop`] still describes one implementation.
 
 #![forbid(unsafe_code)]
 
 pub mod adapter;
 pub mod executable;
+pub mod failure;
 pub mod interop;
 pub mod normalize;
 pub mod permission;
 
 pub use adapter::{GeminiAcpAdapter, GEMINI_ACP_ADAPTER_ID};
+pub use failure::{authentication_help, explain, is_cancellation, needs_authentication, readable};
 pub use interop::{accept_initialize, AcpPolicy, VersionRefusal, SPOKEN};
