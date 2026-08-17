@@ -77,13 +77,17 @@ module in `services/*`, all built and in use today — and a Cargo workspace in 
 holding the in-progress Rust port. Nothing is published to a registry; see
 [install](./docs/install.md).
 
-The top-level directory names the language: `packages/` is TypeScript, `services/` is Go,
-`crates/` is Rust. `services/api` still carries a `package.json`, so `pnpm build`, `pnpm
-test` and `pnpm typecheck` reach the Go module — that is the one place the workspace crosses
-the language line, and it is deliberate.
+The top-level directory names the language of the thing that ships from it: `services/` is
+Go, `crates/` is Rust, `packages/` is TypeScript. Two deliberate exceptions live inside
+`packages/`, and both are subordinate to a TypeScript package rather than shipping on their
+own — `packages/protocol/go`, a Go module holding the conformance runner for the emitted
+JSON Schema artifacts, and `packages/client/src-tauri`, the Rust Tauri shell. `services/api`
+still carries a `package.json`, so `pnpm build`, `pnpm test` and `pnpm typecheck` reach the
+Go module; that is the one place the pnpm workspace crosses the language line, and it is
+deliberate.
 
 The server side is Go: `services/api` holds both service binaries and is the only Go module
-here. A `cadre-relay` written in TypeScript existed until 2026-08-16 and is gone — the
+that produces one. A `cadre-relay` written in TypeScript existed until 2026-08-16 and is gone — the
 [migration spec](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md) is the
 record of what moved and what was lost with it.
 
