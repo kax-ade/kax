@@ -67,6 +67,7 @@ function currentScope(s: SessionState): ExplorerScope {
       sessions: [...s.sessions.values()],
       projects: [...s.projects.values()],
       transcripts: s.transcripts,
+      liveEventAt: s.liveEventAt,
       activeKey: s.activeProjectKey,
       org: s.org,
       workspaceId: s.active.workspaceId,

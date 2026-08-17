@@ -90,6 +90,11 @@ export interface ChatListInput {
   projects: ProjectInfo[];
   /** Titles, and dating a session the daemon sent no `modifiedAt` for. */
   transcripts: Map<string, SessionEventMsg[]>;
+  /**
+   * Which of those events are witnesses to activity - the store's arrival-time watermark. Optional,
+   * and omitting it dates every session from the daemon's own `modifiedAt`; see {@link lastActivityAt}.
+   */
+  liveEventAt?: Map<string, string>;
   activeKey?: string;
   /**
    * The relay context's org tree, when there is one. It, not `projects`, names the projects a relay
@@ -120,27 +125,59 @@ export interface ChatListInput {
  * this client is streaming, its own transcript is the fresher of the two, and saying otherwise
  * would make an attached session look staler than an unattached one.
  *
- * **Only when this client is executing it, though.** A mirror's events are stamped when the tailer
- * *read* the line, not when the line was written, so a first attach replays a week-old transcript as
- * events that all claim "now" - and preferring those re-dated the row to "just now" the moment the
- * user clicked it, and bounced it to the top of the list, because this function also drives the
- * sort. For a `dead` or `occupied` conversation `modifiedAt` *is* the transcript's mtime, so there
- * is nothing local worth preferring. This is the daemon's own rule (`manager.ts`, where
- * `advanceModified` is guarded the same way) applied on this side of the wire, and asked of the
- * *state* for the same reason: "is a binding of ours producing these events" is exactly what the
- * state answers.
+ * **Only an event that arrived while a binding of ours was executing the conversation, though.** A
+ * mirror's events are stamped when the tailer *read* the line, not when the line was written, so a
+ * first attach replays a week-old transcript as events that all claim "now" - and preferring those
+ * re-dated the row to "just now" the moment the user clicked it, and bounced it to the top of the
+ * list, because this function also drives the sort. This is `cadred`'s own rule: `on_emitted`
+ * (`crates/cadre-daemon/src/state.rs`) advances `modified_at` from an event's `ts` **only while the
+ * session is alive**, and `buffered()` replays the stored stamps without re-emitting, so a replay
+ * never advances it.
  *
- * The guard needs `modifiedAt` to be *present*, not just the state to be non-`alive`, because those
- * are two different claims. `state` defaults to `dead` for a peer that sent neither it nor the
- * legacy `class`, and a daemon old enough to omit `modifiedAt` may be exactly that peer - so keying
- * on the state alone would freeze a genuinely live session's row at `startedAt` for as long as it
- * streamed. No `modifiedAt` means no trustworthy witness exists, and the transcript in hand is then
- * the best answer available. Every mirror discovery registers *does* carry one (it is the file's
- * mtime), so this concession cannot let the bug above back in.
+ * Which is why the witness is `liveEventAt` - the store's watermark, written when an event
+ * *arrives* - and not `session.state` read here. The two are not the same rule: the daemon asks the
+ * state at the moment each event is emitted, and asking it at render time instead trusted every
+ * event retroactively. A mirror's replay stays in `transcripts` after the attach that produced it,
+ * so a later **take-over** flipped the session to `alive` and made all of it eligible again, dating
+ * the row to the instant the user clicked rather than to when the conversation was last written
+ * (#206). **Provenance belongs to the event, not to the session's current state.**
+ *
+ * `liveEventAt` is optional, and its absence means "no event of this session is known to be a
+ * witness". That is the safe direction: a caller that has no provenance to offer falls back to the
+ * daemon's `modifiedAt`, which is a real observation, rather than to a transcript that may be
+ * nothing but reader stamps.
+ *
+ * The `modifiedAt`-present condition is separate from provenance, because those are two different
+ * claims. A peer older than the field sends no witness at all, and keying on the state alone froze
+ * its genuinely live sessions at `startedAt` for as long as they streamed - so with no `modifiedAt`
+ * the transcript in hand is the best answer available, provenance or not. It is deliberately *not*
+ * provenance-checked, and cannot let the bug above back in through a current daemon: every summary
+ * `cadred` publishes carries the field, both constructors setting it unconditionally
+ * (`discovered_summary` falls back to `startedAt` when it has no mtime, `spawned_summary` to the
+ * spawn instant, in `crates/cadre-daemon/src/state.rs`). A peer that omits it is one whose replay
+ * discipline is unknown anyway, and freezing every live row is the worse of the two failures.
+ *
+ * **The one thing this cannot recover**, by construction rather than by omission: an event that was
+ * genuinely emitted while alive but arrived *before* the roster said so - relay lag delivering the
+ * event ahead of its lifecycle summary - is never made a witness, and nothing later promotes it. It
+ * cannot be repaired from the data, and the invariant above says why. Once a summary's `lastSeq`
+ * reaches that event, the same summary's `modifiedAt` already covers it if it was emitted while
+ * alive; so an event that is still *newer* than the `modifiedAt` of a summary that knows about it is
+ * provably one the daemon refused - a reader stamp. Promoting on "alive now, and the transcript
+ * holds something newer" would therefore fire on exactly the contaminated events and nothing else,
+ * which is #206 again. The cost of leaving it is bounded and self-correcting: the row shows the
+ * daemon's `modifiedAt`, a real observation, until the next roster message carries the newer one.
  */
-export function lastActivityAt(session: SessionSummary, transcripts: Map<string, SessionEventMsg[]>): string {
+export function lastActivityAt(
+  session: SessionSummary,
+  transcripts: Map<string, SessionEventMsg[]>,
+  liveEventAt?: Map<string, string>,
+): string {
   const base = session.modifiedAt ?? session.startedAt;
-  if (session.modifiedAt !== undefined && session.state !== "alive") return base;
+  if (session.modifiedAt !== undefined) {
+    const witness = liveEventAt?.get(session.sessionId);
+    return witness && time(witness) > time(base) ? witness : base;
+  }
   const events = transcripts.get(session.sessionId);
   // The last element, not a scan for the maximum: events arrive in seq order, so the last one is
   // by definition the last thing that happened.
@@ -347,7 +384,7 @@ function orgMatchForGroup(index: OrgIndex, group: ProjectGroup, machineId: strin
  * entry, and one with no usable cwd still lands in "Not in project".
  */
 export function buildChatListModel(input: ChatListInput): ChatListModel {
-  const { machines, sessions, projects, transcripts, activeKey, org, workspaceId } = input;
+  const { machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId } = input;
   const groups = groupSessionsByMachine(machines, sessions, projects);
 
   /** Every daemon project, so an org checkout can resolve to the record its actions address. */
@@ -426,7 +463,9 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
         machineId: group.machine.machineId,
         name: group.machine.name,
         online: group.machine.online,
-        sessions: matched.sort((a, b) => time(lastActivityAt(b, transcripts)) - time(lastActivityAt(a, transcripts))),
+        sessions: matched.sort(
+          (a, b) => time(lastActivityAt(b, transcripts, liveEventAt)) - time(lastActivityAt(a, transcripts, liveEventAt)),
+        ),
       });
     }
   }

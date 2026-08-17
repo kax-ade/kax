@@ -447,13 +447,64 @@ describe("lastActivityAt", () => {
   });
 
   // `session()` defaults to state `alive`, which is the case this preference exists for: a
-  // conversation a binding of ours is executing, whose events this client is streaming live.
+  // conversation a binding of ours is executing, whose events this client is streaming live. The
+  // witness is the provenance the store recorded when the event *arrived*, not the state now.
   it("keeps the newer local event when a live session's roster modifiedAt has fallen behind", () => {
     const transcripts = new Map<string, SessionEventMsg[]>([
       transcript("s-1", [{ kind: "assistant_text", data: {}, ts: "2026-06-15T09:30:00.000Z" }]),
     ]);
     const summary = session("s-1", { state: "alive", modifiedAt: "2026-06-15T09:10:00.000Z" });
-    expect(lastActivityAt(summary, transcripts)).toBe("2026-06-15T09:30:00.000Z");
+    const live = new Map([["s-1", "2026-06-15T09:30:00.000Z"]]);
+    expect(lastActivityAt(summary, transcripts, live)).toBe("2026-06-15T09:30:00.000Z");
+  });
+
+  /**
+   * #206: a taken-over mirror must not show the moment it was attached to.
+   *
+   * The same replay events as the `dead`/`occupied` case below, and the same reader stamps — but the
+   * conversation has since been **taken over**, so its state is now `alive`. Keying the guard on the
+   * state *now* made every one of those week-old lines eligible again the instant the take-over
+   * landed, and take-over-in-place emits nothing of its own (`Session.begin()` skips the synthetic
+   * spawned event for a resumed session), so the row read the time the user clicked and stayed there
+   * until they typed.
+   *
+   * Provenance belongs to the event, not to the session's current state: none of these arrived while
+   * a binding of ours was executing the conversation, so none of them is a witness — whatever the
+   * state says afterwards. `modifiedAt` is still the transcript's mtime here.
+   */
+  it("ignores replay events that a later take-over made retroactively eligible", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-1", [
+        { kind: "status", data: { phase: "spawned" }, ts: "2026-06-15T09:30:00.000Z" },
+        { kind: "assistant_text", data: {}, ts: "2026-06-15T09:30:01.000Z" },
+      ]),
+    ]);
+    const summary = session("s-1", {
+      state: "alive",
+      startedAt: "2026-06-15T09:00:00.000Z",
+      modifiedAt: "2026-06-08T17:30:00.000Z",
+    });
+    // Empty: the replay arrived while the session was still occupied, and the take-over that
+    // followed produced no event of its own.
+    expect(lastActivityAt(summary, transcripts, new Map())).toBe("2026-06-08T17:30:00.000Z");
+  });
+
+  // The other half of the same rule: once the taken-over session does emit something, that event
+  // *is* a witness, and the row follows it.
+  it("follows the first event a taken-over session emits for itself", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-1", [
+        { kind: "status", data: { phase: "spawned" }, ts: "2026-06-15T09:30:00.000Z" },
+        { kind: "assistant_text", data: {}, ts: "2026-06-15T09:31:00.000Z" },
+      ]),
+    ]);
+    const summary = session("s-1", {
+      state: "alive",
+      startedAt: "2026-06-15T09:00:00.000Z",
+      modifiedAt: "2026-06-08T17:30:00.000Z",
+    });
+    const live = new Map([["s-1", "2026-06-15T09:31:00.000Z"]]);
+    expect(lastActivityAt(summary, transcripts, live)).toBe("2026-06-15T09:31:00.000Z");
   });
 
   /**
@@ -518,6 +569,26 @@ describe("lastActivityAt", () => {
       ],
       projects: [],
       transcripts,
+    });
+
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-live", "s-mirror"]);
+  });
+
+  // #206, at the list level: the take-over has made the mirror `alive`, so the state-now guard let
+  // its replay float it above a session that really did move more recently.
+  it("keeps a taken-over mirror in its place in the order", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-mirror", [{ kind: "status", data: { phase: "spawned" }, ts: "2026-06-15T09:29:00.000Z" }]),
+    ]);
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-live", { state: "alive", modifiedAt: "2026-06-15T09:20:00.000Z" }),
+        session("s-mirror", { state: "alive", modifiedAt: "2026-06-14T09:00:00.000Z" }),
+      ],
+      projects: [],
+      transcripts,
+      liveEventAt: new Map(),
     });
 
     expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-live", "s-mirror"]);
