@@ -40,6 +40,11 @@ describe("GUI end-to-end through a real daemon", () => {
 
     const store = createSessionStore();
     store.getState().setDaemonUrl(daemon.url);
+    // Named, so the decision the agent receives can be asserted **whole**. Left anonymous, the
+    // daemon stamps an `anon-<connection>` identity and the only assertable fields would be the
+    // ones this client sent — which is the half that cannot be wrong.
+    store.getState().setUserId("u-solo");
+    store.getState().setName("Solo");
     engine = createEngine();
     const controller = createController(store, engine);
 
@@ -63,7 +68,12 @@ describe("GUI end-to-end through a real daemon", () => {
     // approve the pending permission request
     controller.decide(sessionId, "r-1", "allow");
     await waitFor(() => observed.decisions().length === 1, "the agent never received a decision");
-    expect(observed.decisions()[0]).toMatchObject({ requestId: "r-1", decision: "allow", scope: "once" });
+    expect(observed.decisions()[0]).toEqual({
+      requestId: "r-1",
+      decision: "allow",
+      scope: "once",
+      by: { userId: "u-solo", name: "Solo" },
+    });
 
     // send input reaches the adapter
     controller.sendInput(sessionId, "hello");

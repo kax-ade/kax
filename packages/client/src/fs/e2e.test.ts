@@ -54,8 +54,17 @@ interface Gate {
   url: string;
   /** Command types received, in arrival order. */
   readonly arrived: string[];
-  /** Replies the daemon produced and the gate is sitting on. Non-zero only while shut. */
+  /**
+   * **Filesystem** replies the daemon produced and the gate is sitting on. Non-zero only while shut.
+   *
+   * Counted by type rather than by frame, because the gate holds *everything* — a roster, a
+   * lifecycle broadcast or an unsolicited event would otherwise be counted as an answer to one of
+   * the 300 stats, which makes an exact `toBe(300)` a coin flip against a daemon that says anything
+   * else at the wrong moment.
+   */
   readonly held: number;
+  /** Binary frames the daemon sent, whatever the gate did with them. */
+  readonly binaryFramesOut: number;
   /**
    * Resolves once `count` commands have arrived **and** `count` replies are held - i.e. the daemon
    * has taken all of them on at once and the client has been given none of the answers.
@@ -69,6 +78,9 @@ async function gatedProxy(target: string): Promise<Gate> {
   const arrived: string[] = [];
   const pending: (() => void)[] = [];
   const waiters = new Set<() => void>();
+  /** How many of `pending` are `fs.*.result` answers rather than something the daemon volunteered. */
+  let heldFsReplies = 0;
+  let binaryFramesOut = 0;
   let open = false;
   const notify = () => {
     for (const waiter of [...waiters]) waiter();
@@ -108,6 +120,10 @@ async function gatedProxy(target: string): Promise<Gate> {
       else queued.push({ data, isBinary });
     });
     upstream.on("message", (data: RawData, isBinary: boolean) => {
+      if (isBinary) binaryFramesOut += 1;
+      else if (String((JSON.parse(data.toString()) as { type?: string }).type).startsWith("fs.")) {
+        heldFsReplies += 1;
+      }
       const deliver = () => downstream.send(data as Buffer, { binary: isBinary });
       if (open) deliver();
       else {
@@ -131,7 +147,10 @@ async function gatedProxy(target: string): Promise<Gate> {
     url: `ws://127.0.0.1:${port}`,
     arrived,
     get held() {
-      return pending.length;
+      return heldFsReplies;
+    },
+    get binaryFramesOut() {
+      return binaryFramesOut;
     },
     /**
      * The bound here is a **liveness** bound, not a performance one: a client that serialised its
@@ -145,7 +164,7 @@ async function gatedProxy(target: string): Promise<Gate> {
      */
     async saturated(count, timeoutMs = 20_000) {
       const fsCommands = () => arrived.filter((type) => type.startsWith("fs.")).length;
-      const reached = () => fsCommands() >= count && pending.length >= count;
+      const reached = () => fsCommands() >= count && heldFsReplies >= count;
       if (reached()) return;
       await new Promise<void>((done, reject) => {
         const waiter = () => {
@@ -157,7 +176,7 @@ async function gatedProxy(target: string): Promise<Gate> {
         const timer = setTimeout(() => {
           waiters.delete(waiter);
           reject(
-            new Error(`${fsCommands()} of ${count} commands reached the daemon and ${pending.length} were answered`),
+            new Error(`${fsCommands()} of ${count} commands reached the daemon and ${heldFsReplies} were answered`),
           );
         }, timeoutMs);
         waiters.add(waiter);
@@ -209,8 +228,16 @@ async function addProject(url: string, path: string): Promise<void> {
       socket.send(JSON.stringify({ type: "project.add", machineId: "local", path, requestId: "fs-e2e-add" }));
     });
     socket.addEventListener("message", (event: MessageEvent) => {
-      const message = JSON.parse(String(event.data)) as { type?: string; message?: string };
-      if (message.type === "project.lifecycle") {
+      const message = JSON.parse(String(event.data)) as {
+        type?: string;
+        message?: string;
+        change?: string;
+        project?: { path?: string };
+      };
+      // Correlated on the *project*, not merely on the event type: `project.lifecycle` also carries
+      // removals and worktree churn, and resolving on the first one would let the suite start
+      // before the root it needs is granted.
+      if (message.type === "project.lifecycle" && message.change === "added" && message.project?.path === path) {
         clearTimeout(give);
         socket.close();
         done();
@@ -260,17 +287,27 @@ describe("the daemon-backed seam, end to end", () => {
   it("reads a file that spans several binary frames, byte for byte", async () => {
     const root = join(dir, "big");
     await mkdir(root, { recursive: true });
-    // Over 3 MiB of non-repeating text, so a dropped or reordered chunk cannot go unnoticed - and
-    // three of the daemon's own 1 MiB frames rather than one, which is what makes this a test about
-    // chunk accounting at the size that ships.
+    // Over 3 MiB of non-repeating text, so a dropped or reordered chunk cannot go unnoticed.
     const content = Array.from({ length: 120_000 }, (_, i) => `line ${i} ${"x".repeat(15)}`).join("\n");
     const path = join(root, "big.txt");
     await writeFile(path, content);
 
-    const { client, fs } = await connect();
+    /**
+     * Counted, not inferred from the size.
+     *
+     * `chunkBytes: 64 KiB` used to *force* several frames out of a small file. Out of process the
+     * chunk size is the daemon's own, so the file is made bigger instead — but "3 MiB against a
+     * 1 MiB chunk" is a claim about a number this test cannot see, and a daemon that regressed to
+     * one frame per file would satisfy every byte-for-byte assertion below. The proxy counts the
+     * frames that actually crossed, which is the property `chunkBytes` was standing in for.
+     */
+    gate = await gatedProxy(daemon!.url);
+    gate.release();
+    const { client, fs } = await connect({ through: gate.url });
     const raw = await client.readFile("local", path);
     expect(raw.bytes.byteLength).toBe(Buffer.byteLength(content));
-    expect(raw.bytes.byteLength).toBeGreaterThan(3 * 1024 * 1024);
+    expect(gate.binaryFramesOut, "the payload arrived as one frame; reassembly was never exercised")
+      .toBeGreaterThan(1);
     await expect(fs.readFile(path)).resolves.toBe(content);
   }, DAEMON_TEST_TIMEOUT_MS);
 

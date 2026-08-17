@@ -43,7 +43,7 @@
  */
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -91,6 +91,13 @@ const MIRRORED_LINE = "Started in a terminal, outside CADRE.";
 let daemon: RunningDaemon | undefined;
 let ctl: DaemonControl | undefined;
 let occupant: ReturnType<typeof idleProcess> | undefined;
+/**
+ * The directories this spec makes, as opposed to the one `startDaemon` makes and removes.
+ *
+ * A mirror is a transcript on disk and a session runs in a real cwd, so both are made here — and
+ * nothing else would ever delete them. One suite run is six of them; a month of them is not.
+ */
+const scratch: string[] = [];
 
 /** Name a session through the daemon, so the roster row is identifiable. */
 function rename(sessionId: string, name: string): void {
@@ -125,6 +132,7 @@ async function bootAgainstRealDaemon(page: Page, options: { occupied: boolean })
   test.setTimeout(180_000);
   const cwd = mkdtempSync(join(tmpdir(), "cadre-entry-"));
   const home = mkdtempSync(join(tmpdir(), "cadre-entry-home-"));
+  scratch.push(cwd, home);
   writeClaudeTranscript(home, { sessionId: MIRROR_ID, cwd, assistantText: MIRRORED_LINE });
   if (options.occupied) {
     occupant = idleProcess();
@@ -178,6 +186,9 @@ test.afterEach(async () => {
   daemon = undefined;
   occupant?.stop();
   occupant = undefined;
+  // After the daemon: a running one holds a log and a session cwd, and Windows refuses to remove a
+  // directory something has open.
+  for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
 /** Open a conversation from the CHATS pane the way a user does, and wait for its pane. */

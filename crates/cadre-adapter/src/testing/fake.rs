@@ -138,7 +138,14 @@ struct FakePtyChannel {
     size: Mutex<(u16, u16)>,
     pid: u32,
     written: Mutex<Vec<u8>>,
-    listeners: Mutex<Vec<Arc<crate::types::DataListener>>>,
+    /// Keyed rather than a `Vec`, so a dropped [`Subscription`] can actually remove one, and behind
+    /// an `Arc` so the unsubscribe closure can hold the map without holding the channel. A fake
+    /// whose listeners only ever accumulate would keep delivering a rebound session's bytes to the
+    /// bridge that was detached from it — quietly, and only in whichever test rebinds.
+    listeners: Arc<Mutex<std::collections::BTreeMap<u64, Arc<crate::types::DataListener>>>>,
+    next_listener: Mutex<u64>,
+    /// Output waiting for somebody to hear it. See [`FakePtyChannel::on_data`].
+    pending: Mutex<Vec<u8>>,
 }
 
 // Hand-written because a `DataListener` is a boxed closure and closures are not `Debug`, and
@@ -165,9 +172,33 @@ impl crate::types::PtyChannel for FakePtyChannel {
         self.pid
     }
 
+    /// Subscribe — and **flush whatever was produced before anybody was listening**.
+    ///
+    /// A real terminal's first bytes race the daemon's subscription and the loser is simply lost;
+    /// a fake that lost them would be a test that fails on a slow machine and passes on a fast one.
+    /// The first byte here is deterministic instead: it is delivered to whoever subscribes,
+    /// whenever that happens. That removes the only timing guess in this double.
     fn on_data(&self, listener: crate::types::DataListener) -> crate::types::Subscription {
-        self.listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).push(Arc::new(listener));
-        crate::types::Subscription::new(|| {})
+        let listener = Arc::new(listener);
+        let id = {
+            let mut next = self.next_listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *next += 1;
+            *next
+        };
+        self.listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, Arc::clone(&listener));
+        let waiting =
+            std::mem::take(&mut *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if !waiting.is_empty() {
+            listener(&waiting);
+        }
+        // Removal, not a no-op: see the `listeners` field.
+        let listeners = Arc::clone(&self.listeners);
+        crate::types::Subscription::new(move || {
+            listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+        })
     }
 
     fn write(&self, data: &[u8]) {
@@ -181,9 +212,22 @@ impl crate::types::PtyChannel for FakePtyChannel {
 }
 
 impl FakePtyChannel {
+    /// Deliver `chunk`, or **hold it until somebody subscribes**. See [`Self::on_data`].
     fn emit(&self, chunk: &[u8]) {
-        let listeners: Vec<Arc<crate::types::DataListener>> =
-            self.listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).iter().map(Arc::clone).collect();
+        let listeners: Vec<Arc<crate::types::DataListener>> = self
+            .listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(Arc::clone)
+            .collect();
+        if listeners.is_empty() {
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(chunk);
+            return;
+        }
         for listener in listeners {
             listener(chunk);
         }
@@ -572,8 +616,22 @@ pub struct FakeAdapter {
 }
 
 impl FakeAdapter {
+    /// # Panics
+    ///
+    /// If the config names a `(vendor, mode)` pair with no real driver to stand in for. That is the
+    /// same rule [`FakeAdapterConfig::load`] enforces, checked again here because **this
+    /// constructor is public and does not go through `load`**: a Rust caller writing
+    /// `FakeAdapterConfig { vendor: Codex, pty: Some(..), .. }` by hand would otherwise reach
+    /// [`AgentAdapter::id`] and panic there instead, several frames from the mistake. A fake that
+    /// shadows nothing is not a double — see `default_adapter_id_for`.
     #[must_use]
     pub fn new(config: FakeAdapterConfig) -> Self {
+        assert!(
+            default_adapter_id_for(config.vendor(), config.mode()).is_some(),
+            "there is no {:?}/{:?} driver for this fake to stand in for",
+            config.vendor(),
+            config.mode()
+        );
         let observer = Arc::new(Observer::new(config.observations.clone()));
         Self { config, observer }
     }
@@ -705,18 +763,17 @@ impl AgentAdapter for FakeAdapter {
                 size: Mutex::new((opts.cols.unwrap_or(80).max(1), opts.rows.unwrap_or(24).max(1))),
                 pid: config.pid.unwrap_or(4242),
                 written: Mutex::new(Vec::new()),
-                listeners: Mutex::new(Vec::new()),
+                listeners: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+                next_listener: Mutex::new(0),
+                pending: Mutex::new(Vec::new()),
             });
+            // Emitted **now**, and held until the daemon subscribes. The daemon builds its binding
+            // after `start` returns, so nothing is listening yet — and a timer chosen to be "long
+            // enough" would be a race whose losing side is a terminal that comes up blank for a
+            // reason no assertion could name. `emit` buffers instead, so the first bytes are
+            // delivered to whoever subscribes, whenever that is.
             if !config.output.is_empty() {
-                // **After `start` has returned**, because the daemon subscribes to the channel while
-                // it builds the binding: bytes emitted synchronously here would reach nobody, and
-                // the terminal would come up blank for a reason no assertion could name.
-                let deferred = Arc::clone(&channel);
-                let output = config.output.clone().into_bytes();
-                tokio::spawn(async move {
-                    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-                    deferred.emit(&output);
-                });
+                channel.emit(config.output.as_bytes());
             }
             channel
         });
@@ -991,6 +1048,71 @@ mod tests {
         // frame against a geometry the child no longer has.
         assert!(channel.resize(80, 24));
         assert_eq!((channel.cols(), channel.rows()), (80, 24));
+    }
+
+    /// The two properties that replaced a `setTimeout`, and they are one decision: the first bytes
+    /// are **held for whoever subscribes**, and a dropped subscription stops receiving.
+    ///
+    /// Without the first, the fixture is a race the daemon wins on a fast machine and loses on a
+    /// slow one — the terminal comes up blank and no assertion can say why. Without the second, a
+    /// rebind's detached bridge keeps being handed bytes it no longer owns.
+    #[tokio::test]
+    async fn the_first_bytes_wait_for_a_listener_and_a_dropped_subscription_stops_receiving() {
+        use crate::types::PtyChannel as _;
+
+        let adapter = FakeAdapter::new(FakeAdapterConfig {
+            pty: Some(FakePtyConfig { output: "first".into(), pid: None }),
+            keep_open: true,
+            ..Default::default()
+        });
+        let (session, _events) = adapter.start(SpawnOptions::new("/work")).await.expect("started");
+        let channel = session.pty().expect("a channel");
+
+        // Subscribed *after* `start` returned, which is when the daemon does it — and the bytes
+        // produced before that arrive anyway.
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&heard);
+        let subscription = channel.on_data(Box::new(move |chunk: &[u8]| {
+            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+        }));
+        assert_eq!(&*heard.lock().unwrap(), &["first".to_string()], "the first bytes were dropped");
+
+        // A second channel, so `emit` is reachable: the trait has no way to make a terminal speak,
+        // which is the point of it. The rules under test are the channel's, not the adapter's.
+        let direct = FakePtyChannel {
+            size: Mutex::new((80, 24)),
+            pid: 1,
+            written: Mutex::new(Vec::new()),
+            listeners: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+            next_listener: Mutex::new(0),
+            pending: Mutex::new(Vec::new()),
+        };
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&seen);
+        let live = direct.on_data(Box::new(move |chunk: &[u8]| {
+            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+        }));
+        direct.emit(b"while listening");
+        drop(live);
+        direct.emit(b"after unsubscribing");
+        assert_eq!(
+            &*seen.lock().unwrap(),
+            &["while listening".to_string()],
+            "a dropped subscription kept receiving"
+        );
+        // ...and the bytes nobody heard are held rather than lost, which is the same rule as above.
+        let sink = Arc::clone(&seen);
+        let _next = direct.on_data(Box::new(move |chunk: &[u8]| {
+            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+        }));
+        assert_eq!(
+            &*seen.lock().unwrap(),
+            &["while listening".to_string(), "after unsubscribing".to_string()]
+        );
+
+        // The unused-field warning `written` would otherwise carry: writing is what a client does.
+        direct.write(b"typed");
+        assert_eq!(&*direct.written.lock().unwrap(), b"typed");
     }
 
     /// A fake that shadows nothing is not a double. Refused when the config is *loaded*, so the

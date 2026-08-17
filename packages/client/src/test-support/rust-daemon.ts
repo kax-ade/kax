@@ -187,10 +187,14 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     // set, so they are cleared rather than trusted.
     HOMEDRIVE: undefined,
     HOMEPATH: undefined,
-    // A daemon inherits `CADRE_CONFIG_DIR` from whoever started it, and a developer with one
-    // exported would have every test share their real state directory. `--state-dir` sets this
-    // variable in the child, so clearing it here only removes an ambiguity.
+    // **Every variable this harness sets is also cleared**, because a child inherits the
+    // developer's shell. One exported `CADRE_CONFIG_DIR` would put every test in their real state
+    // directory; one exported `CADRE_FAKE_ADAPTER` would make a `startDaemon()` that asked for no
+    // fake fabricate agent output anyway, and point several workers at one observation file, whose
+    // load truncates it. Cleared before the options below, so an explicit value still wins.
     CADRE_CONFIG_DIR: undefined,
+    CADRE_FAKE_ADAPTER: undefined,
+    CADRE_TURN_TIMEOUT_MS: undefined,
     ...options.env,
   };
   if (options.turnTimeoutMs !== undefined) env.CADRE_TURN_TIMEOUT_MS = String(options.turnTimeoutMs);
@@ -223,10 +227,26 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   child.stderr?.setEncoding("utf8");
   child.stdout?.on("data", (chunk: string) => (transcript += chunk));
   child.stderr?.on("data", (chunk: string) => (transcript += chunk));
+  /**
+   * Attached **before** the readiness wait, not after it.
+   *
+   * `stop()` needs to know the process has gone, and an `exit` that fires in the window between the
+   * banner and a listener attached afterwards is one nobody hears — after which `stop` waits out its
+   * whole budget on a process that is already dead.
+   */
+  const exited = new Promise<void>((done) => child.on("exit", () => done()));
 
   const port = await new Promise<number>((resolvePort, reject) => {
+    // A start that never becomes ready still leaves a *process*, and the caller is about to be
+    // handed a rejection rather than a handle — so there is nothing left that could stop it. Killed
+    // here or it outlives the run.
+    const abandon = (error: Error) => {
+      child.kill();
+      setTimeout(() => child.kill("SIGKILL"), 2_000).unref?.();
+      reject(error);
+    };
     const deadline = setTimeout(() => {
-      reject(new Error(`the daemon never said it was listening within 30s. Its output was:\n${transcript}`));
+      abandon(new Error(`the daemon never said it was listening within 30s. Its output was:\n${transcript}`));
     }, 30_000);
     const settle = () => {
       // The banner: `cadre daemon listening on ws://127.0.0.1:<port>`. Read rather than assumed,
@@ -246,11 +266,10 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     });
     child.on("error", (error) => {
       clearTimeout(deadline);
-      reject(error);
+      abandon(error);
     });
   });
 
-  const exited = new Promise<void>((done) => child.on("exit", () => done()));
   let stopped = false;
   const observations = (): FakeObservation[] =>
     observationsPath === undefined ? [] : observationsOf(observationsPath);
@@ -280,14 +299,23 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
        * closed. A `SIGTERM`/`TerminateProcess` skips all of that on Windows, leaving a `cmd.exe`
        * per terminal the suite opened, alive for the rest of the run.
        */
-      await shutdownGracefully(`ws://127.0.0.1:${port}`).catch(() => undefined);
-      const left = await Promise.race([
-        exited.then(() => true),
-        new Promise<boolean>((r) => setTimeout(() => r(false), 5_000)),
-      ]);
-      if (!left) {
+      /**
+       * Three steps, and the budget is what makes them usable from an `afterEach`.
+       *
+       * Vitest's hook timeout is 10 s, so the whole escalation has to finish inside it or a daemon
+       * that will not leave turns into a hook failure that says nothing about the test. 2 s per
+       * stage: ask, terminate, and then `SIGKILL`, which is the only one nothing can ignore —
+       * `child.kill()` is `SIGTERM` on Linux and a daemon stuck in shutdown would survive it.
+       */
+      const gone = async (ms: number) =>
+        Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+      await shutdownGracefully(`ws://127.0.0.1:${port}`, 2_000).catch(() => undefined);
+      if (!(await gone(2_000))) {
         child.kill();
-        await Promise.race([exited, new Promise<void>((r) => setTimeout(r, 2_000))]);
+        if (!(await gone(2_000))) {
+          child.kill("SIGKILL");
+          await gone(2_000);
+        }
       }
       try {
         rmSync(root, { recursive: true, force: true, maxRetries: 3 });
@@ -299,13 +327,13 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
 }
 
 /** Ask a daemon to exit, over its own protocol, and wait for the ack. */
-async function shutdownGracefully(url: string): Promise<void> {
+async function shutdownGracefully(url: string, timeoutMs: number): Promise<void> {
   await new Promise<void>((done, fail) => {
     const socket = new WebSocket(url);
     const give = setTimeout(() => {
       socket.close();
       done();
-    }, 4_000);
+    }, timeoutMs);
     socket.addEventListener("open", () => socket.send(JSON.stringify({ type: "daemon.shutdown" })));
     socket.addEventListener("message", (event: MessageEvent) => {
       const message = JSON.parse(String(event.data)) as { type?: string };

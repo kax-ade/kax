@@ -38,10 +38,16 @@ describe("turn-lock end-to-end", () => {
     // writing to a dead one awakens it rather than delivering. Keeping the agent alive is what
     // makes this a test about multi-human writing rather than about the awaken path.
     //
-    // The short lease is the whole of what makes the idle auto-release observable. 400 ms rather
-    // than the 80 ms the in-process version used: a lease that expires before the *second* client's
-    // acquire broadcast has crossed a real socket would make the holder assertion below a race.
-    daemon = await startDaemon({ fake: { scripted: [], keepOpen: true }, turnTimeoutMs: 400 });
+    // The short lease is the whole of what makes the idle auto-release observable, and the number
+    // is chosen against the *other* assertion rather than for the wait.
+    //
+    // The in-process version used 80 ms, where every step was a function call. Across a socket the
+    // acquire, its broadcast, Bob's send and its delivery are four round trips, and a lease that
+    // lapses inside them would make "a non-holder can still send" pass for the wrong reason —
+    // nobody held the turn by the time the daemon read the input. Three seconds is comfortably
+    // more than those trips take on a loaded CI box, and `stillHeld` below turns what is left of
+    // that race into a checked precondition rather than an assumption.
+    daemon = await startDaemon({ fake: { scripted: [], keepOpen: true }, turnTimeoutMs: 3_000 });
     const observed = daemon;
     const url = daemon.url;
 
@@ -64,7 +70,10 @@ describe("turn-lock end-to-end", () => {
       () => bob.store.getState().turns.get(sessionId)?.holder?.userId === "u-a",
       "the holder was never broadcast to the other viewer",
     );
-    expect(alice.store.getState().turns.get(sessionId)?.holder?.name).toBe("Alice");
+    await waitFor(
+      () => alice.store.getState().turns.get(sessionId)?.holder?.name === "Alice",
+      "the holder never reached the client that took it",
+    );
 
     // Advisory: Bob can STILL send while Alice holds the turn.
     bob.controller.sendInput(sessionId, "bob speaks");
@@ -78,12 +87,24 @@ describe("turn-lock end-to-end", () => {
     // ...and it was *delivered*, not merely echoed: a lock that quietly swallowed the non-holder's
     // text would satisfy the broadcast assertion above and nothing else.
     await waitFor(() => observed.sent().includes("bob speaks"), "the non-holder's message never reached the agent");
+    // The precondition, checked rather than assumed. Everything above is asynchronous, so a lease
+    // that had already lapsed would make all of it a test about an *unheld* turn — which passes on
+    // a daemon that refuses non-holders outright.
+    expect(
+      bob.store.getState().turns.get(sessionId)?.holder?.userId,
+      "the lease lapsed before the non-holder's message landed, so nothing above tested a held turn",
+    ).toBe("u-a");
 
     // The idle lease expires on its own; both clients converge on a free turn. Nobody released it.
     await waitFor(
       () => bob.store.getState().turns.get(sessionId)?.holder === null,
       "the idle lease never expired, so the keyboard stayed held",
     );
-    expect(alice.store.getState().turns.get(sessionId)?.holder).toBeNull();
+    // Polled rather than read once: the two clients are two sockets, and Alice's copy of the
+    // release does not arrive because Bob's did.
+    await waitFor(
+      () => alice.store.getState().turns.get(sessionId)?.holder === null,
+      "the release reached one viewer and not the other",
+    );
   }, DAEMON_TEST_TIMEOUT_MS);
 });

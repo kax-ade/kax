@@ -40,7 +40,7 @@
  */
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { mkdtempSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { DaemonInfoResultMsg, MachineCapability } from "@cadre/protocol";
@@ -74,6 +74,8 @@ const TERMINAL_BYTES = "claude> ready";
 let daemon: RunningDaemon | undefined;
 let proxy: InterceptingProxy | undefined;
 let ctl: DaemonControl | undefined;
+/** The project directory this spec makes, as opposed to the state dir `startDaemon` removes. */
+const scratch: string[] = [];
 
 /** The `args` of the one `session.spawn` this page sent, read off the wire. */
 function spawnArgs(): Record<string, unknown> {
@@ -124,9 +126,10 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
   test.setTimeout(180_000);
   // Named `cadre` because the dialog says "Spawn in <project>", and a project registered from a
   // directory takes that directory's name.
-  const workspace = join(mkdtempSync(join(tmpdir(), "cadre-spawn-")), "cadre");
-  const { mkdirSync } = await import("node:fs");
-  mkdirSync(workspace, { recursive: true });
+  const root = mkdtempSync(join(tmpdir(), "cadre-spawn-"));
+  scratch.push(root);
+  mkdirSync(join(root, "cadre"), { recursive: true });
+  const workspace = join(root, "cadre");
 
   daemon = await startDaemon({
     fake: options.fake ?? { scripted: [{ kind: "assistant_text", data: { text: SDK_LINE } }], keepOpen: true },
@@ -179,6 +182,9 @@ test.afterEach(async () => {
   proxy = undefined;
   await daemon?.stop();
   daemon = undefined;
+  // After the daemon: a session's cwd is open while it runs, and Windows refuses to remove a
+  // directory something has open.
+  for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
 /** Open the spawn dialog the way a user does: the `+` beside the project switcher. */
