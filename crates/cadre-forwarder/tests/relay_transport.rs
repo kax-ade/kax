@@ -96,6 +96,7 @@ impl Harness {
         KeyGrant {
             boxed_key: sealed.ciphertext,
             grantee_user_id: "u-1".to_owned(),
+            grantee_device_id: None,
             key_id: None,
             machine_id: MACHINE_ID.to_owned(),
             nonce: sealed.nonce,
@@ -573,6 +574,7 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
     harness.rest.grant(&KeyGrant {
         boxed_key: sealed.ciphertext,
         grantee_user_id: "u-1".to_owned(),
+        grantee_device_id: None,
         key_id: None,
         machine_id: MACHINE_ID.to_owned(),
         nonce: sealed.nonce,
@@ -612,6 +614,92 @@ async fn a_grant_this_identity_cannot_unbox_is_named_and_its_drops_are_reported_
         drops, 1,
         "the drop is reported once per scope, not once per command: {}",
         harness.logged()
+    );
+}
+
+/// A grant addressed to **another of this user's devices** is dropped quietly, and the one
+/// addressed to this client still opens.
+///
+/// Since issue #180 a machine seals one box per live device and `GET /machines/{id}/keys` serves
+/// every one of them — the relay cannot tell which device is asking. So the ordinary two-machine
+/// setup receives a box it will never open on every fetch and every push. Saying "this device's
+/// public key is not the one the machine sealed to" about it would make a working configuration
+/// log an alarm about itself forever, and would train the reader to ignore the line that matters.
+/// The unstamped case above stays loud, because there it is the *only* box and the diagnosis is
+/// true.
+#[tokio::test]
+async fn a_grant_for_another_device_of_this_user_is_dropped_without_an_alarm() {
+    let harness = built(|_| {}).await;
+    let other_device = generate_signing_key_pair();
+    let sealed = box_seal(
+        &harness.machine_key,
+        &convert_public_key(&other_device.public_key).expect("the other device key converts"),
+        &convert_secret_key(&harness.machine.secret_key).expect("the machine key converts"),
+    )
+    .expect("seal");
+    // The relay serves the whole user's grants: this device's, plus its other machine's.
+    harness.rest.grant(&KeyGrant {
+        boxed_key: sealed.ciphertext,
+        grantee_user_id: "u-1".to_owned(),
+        grantee_device_id: Some("d-other".to_owned()),
+        key_id: None,
+        machine_id: MACHINE_ID.to_owned(),
+        nonce: sealed.nonce,
+        scope: FrameScope::Machine,
+        sender_public_key: harness.machine.public_key.clone(),
+        session_id: None,
+    });
+    harness.client.connect().await.expect("connect");
+
+    assert!(
+        harness.client.has_machine_key(),
+        "the grant addressed to this device must still be accepted alongside the other one"
+    );
+    let logged = harness.logged();
+    assert!(
+        !logged.contains("could not open a machine key grant"),
+        "a box addressed to another of this user's devices is the fix working, not a fault: \
+         {logged}"
+    );
+}
+
+/// When **every** box for a scope is unopenable, the batch says so — stamped or not.
+///
+/// The other half of the case above, and the one that keeps the quiet drop honest. Suppressing a
+/// stamped grant per row would otherwise silence the failure this logging exists for: a client
+/// whose identity opens nothing the machine sealed looks exactly like a machine that is offline.
+/// The verdict is per scope over the whole fetch, so one foreign box among several is silent and a
+/// scope where nothing opened is not.
+#[tokio::test]
+async fn a_scope_whose_every_grant_is_unopenable_is_still_named() {
+    let harness = built(|_| {}).await;
+    let stranger = generate_signing_key_pair();
+    let sealed = box_seal(
+        &harness.machine_key,
+        &convert_public_key(&stranger.public_key).expect("the stranger key converts"),
+        &convert_secret_key(&harness.machine.secret_key).expect("the machine key converts"),
+    )
+    .expect("seal");
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    harness.rest.grant(&KeyGrant {
+        boxed_key: sealed.ciphertext,
+        grantee_user_id: "u-1".to_owned(),
+        // Stamped, and still the only machine-scope box in the batch.
+        grantee_device_id: Some("d-this-one".to_owned()),
+        key_id: None,
+        machine_id: MACHINE_ID.to_owned(),
+        nonce: sealed.nonce,
+        scope: FrameScope::Machine,
+        sender_public_key: harness.machine.public_key.clone(),
+        session_id: None,
+    });
+    harness.client.connect().await.expect("connect");
+
+    assert!(!harness.client.has_machine_key(), "the grant must not have been accepted");
+    let logged = harness.logged();
+    assert!(
+        logged.contains("could not open a machine key grant"),
+        "a scope with no openable box at all is #177's silent failure and must be named: {logged}"
     );
 }
 

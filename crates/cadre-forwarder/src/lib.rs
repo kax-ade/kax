@@ -186,7 +186,7 @@ pub use forwarder::{
     BinaryReplier, Caller, ClaimLease, LogSink, MachineIdentity,
     ForwarderError, RelayForwarder, RelayForwarderOptions, MACHINE_SCOPE_CONNECTION_PREFIX,
 };
-pub use grants::{seal_key_to, GrantScope, Grantees};
+pub use grants::{seal_key_to, share_devices, GranteeDevice, GrantScope, Grantees};
 pub use host::{ForwarderHost, ManagerHost};
 pub use multi_machine::{
     ClientFactory,

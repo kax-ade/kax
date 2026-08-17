@@ -84,7 +84,7 @@ anything. Validating real traffic against it rejects legitimate messages — see
 | `go/conformance_test.go` | the Go runner (`go test -count=1`; see its package comment for why) |
 | `../../../crates/cadre-protocol` | the Rust runner, over generated types as well as the artifact |
 
-**What the 282 `$defs` are, and which ones you dispatch on.** 273 are the barrel's exported
+**What the 283 `$defs` are, and which ones you dispatch on.** 274 are the barrel's exported
 zod schemas, one `$def` per export name. The other 9 are synthetic: `Shared_*` (`Shared_cols`,
 `Shared_nonce`, `Shared_fenceEpoch`, …) are shared property leaves hoisted out of whichever
 `$def` the emitter happened to see first — they are not protocol types and no message is ever
@@ -109,8 +109,8 @@ from `refinements.json`.
 Thirteen test files, each guarding one class of silent loss.
 `pnpm --filter @cadre/protocol test` runs all of them.
 
-- **`emit.test.ts`** — census: 273 exported zod schemas found, 273 `$defs` emitted pre-hoist
-  (the committed artifact has 282 — see above), 0 conversion failures. Catches a schema that
+- **`emit.test.ts`** — census: 274 exported zod schemas found, 274 `$defs` emitted pre-hoist
+  (the committed artifact has 283 — see above), 0 conversion failures. Catches a schema that
   stopped converting, or stopped being exported.
 - **`compile.test.ts`** — the whole artifact loads under `ajv/dist/2020` with `strict: true`
   and every `$def` resolves individually. Catches an emitter-target regression and a broken
@@ -145,7 +145,7 @@ Thirteen test files, each guarding one class of silent loss.
   `absent` is the own-property claim, `degraded` the fallback's; the two agree only on the wire,
   where Rust's `None` produces the same bytes.
 - **`go/conformance_test.go`** — the portability claim: a validator in a language that has
-  never seen the zod source compiles all 282 `$defs` and reproduces 23 of the 44 verdicts from
+  never seen the zod source compiles all 283 `$defs` and reproduces 23 of the 44 verdicts from
   the artifact alone. The other 21 are transform-dependent (gap 1, 15 of them) or
   `.catch()`-dependent (gap 7, 6 of them) and are skipped, counted, and logged. The `.catch()`
   skip is keyed by *vector*, not by schema: three of the nine `path-style.json` cases — a known
@@ -318,10 +318,10 @@ one place where it is, it is enumerated, and it is fenced in the two languages t
 generated types.
 
 Be precise about how strongly the rest is established, because it is weaker than "proven". What
-is actually measured is: the strip fence covers unknown-key semantics across all 273 schemas;
+is actually measured is: the strip fence covers unknown-key semantics across all 274 schemas;
 the differential fuzz covers 4 refinement targets over 20,000 inputs; the corpus covers 8
-schemas; and `compile.test.ts` plus the Go and Rust runners cover loadability of all 282
-`$defs`. Nothing compares all 273 zod parsers against all 282 definitions over arbitrary input,
+schemas; and `compile.test.ts` plus the Go and Rust runners cover loadability of all 283
+`$defs`. Nothing compares all 274 zod parsers against all 283 definitions over arbitrary input,
 so the invariant is a well-fenced expectation rather than an exhaustive result — and gap 7 is
 the reminder that "no counterexample found" was, in fact, a counterexample nobody had run.
 

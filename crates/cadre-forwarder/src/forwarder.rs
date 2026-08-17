@@ -67,7 +67,7 @@ use cadre_webrtc::types::{PeerFactory, PeerRole, SignalingChannel};
 use crate::channel::{
     Enqueued, Floor, OutboundChannel, PeerChannel, WebRtcChannel, DEFAULT_CHANNEL_MESSAGE_LIMIT,
 };
-use crate::grants::{build_grant, GrantScope, Grantees};
+use crate::grants::{build_grant, share_devices, GranteeDevice, GrantScope, Grantees};
 use crate::host::ForwarderHost;
 use crate::rest::{RelayRest, RelayRestError};
 
@@ -1204,8 +1204,21 @@ impl RelayForwarder {
     /// connection: the relay pushes `share` when access is granted and has no event for access
     /// withdrawn, so a daemon that stays connected cannot learn about a revocation at all. That
     /// residual gap is the relay's to close, and is recorded here rather than papered over.
+    ///
+    /// **The owner is re-read too, and that is what makes the #180 fix reach a *running* daemon.**
+    /// `GET /machines/{id}/owner` is a pull — the relay has no event for "the owner enrolled a
+    /// device" — so a set read once at `start` goes stale in both directions: a machine the owner
+    /// signed into afterwards is never sealed to, and a device they revoked keeps being sealed to.
+    /// Since one human signing in on a second machine is precisely the case #180 is about, waiting
+    /// for the daemon to reconnect would leave the ordinary path broken until a restart. A failed
+    /// re-read leaves the cached set in place rather than dropping the owner: unlike `start`, where
+    /// not knowing the owner means publishing a snapshot nobody can read, here the previous answer
+    /// is still the best information available.
     async fn refresh_grantees(&self) {
         let token = self.token();
+        if let Ok(owner) = self.inner.rest.owner(&token).await {
+            self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+        }
         let Ok(Some(shares)) = self.inner.rest.shares(&token).await else { return };
         for share in &shares {
             self.inner.host.set_default_role(&share.user_id, share.role);
@@ -1214,6 +1227,10 @@ impl RelayForwarder {
     }
 
     /// Register a sharee, push their role to the manager, and publish every current key to them.
+    ///
+    /// One box **per live device** of the sharee. A sharee signed in on two machines holds two
+    /// unrelated private keys, so a single box addressed to `share.public_key` reaches whichever
+    /// machine they signed into first and nothing else — issue #180.
     fn admit_sharee(&self, share: &MachineShareInfo) {
         self.inner.host.set_default_role(&share.user_id, share.role);
         let is_new =
@@ -1221,25 +1238,25 @@ impl RelayForwarder {
         if !is_new {
             return;
         }
-        self.publish_grant_to(
-            &share.user_id,
-            &share.public_key,
-            &GrantScope::Machine,
-            &self.machine_key(),
-        );
+        let devices = share_devices(share);
+        for device in &devices {
+            self.publish_grant_to(&share.user_id, device, &GrantScope::Machine, &self.machine_key());
+        }
         for (session_id, key) in self.inner.keys.entries() {
             if !self.owns_session(&session_id) {
                 continue;
             }
-            self.publish_grant_to(
-                &share.user_id,
-                &share.public_key,
-                &GrantScope::Session {
-                    session_id: session_id.clone(),
-                    key_id: self.inner.keys.key_id_of(&session_id),
-                },
-                &key,
-            );
+            for device in &devices {
+                self.publish_grant_to(
+                    &share.user_id,
+                    device,
+                    &GrantScope::Session {
+                        session_id: session_id.clone(),
+                        key_id: self.inner.keys.key_id_of(&session_id),
+                    },
+                    &key,
+                );
+            }
         }
     }
 
@@ -1254,23 +1271,24 @@ impl RelayForwarder {
                 }
             }
         }
-        let grantees: Vec<(String, String)> = self
+        // One entry per grantee **device**, not per grantee: see `Grantees` and issue #180.
+        let grantees: Vec<(String, GranteeDevice)> = self
             .inner
             .grantees
             .lock()
             .expect("grantees mutex poisoned")
             .iter()
-            .map(|(user, key)| (user.to_owned(), key.to_owned()))
+            .map(|(user, device)| (user.to_owned(), device.clone()))
             .collect();
-        for (user_id, public_key) in grantees {
-            self.publish_grant_to(&user_id, &public_key, scope, key);
+        for (user_id, device) in grantees {
+            self.publish_grant_to(&user_id, &device, scope, key);
         }
     }
 
     fn publish_grant_to(
         &self,
         grantee_user_id: &str,
-        grantee_public_key: &str,
+        grantee_device: &GranteeDevice,
         scope: &GrantScope,
         key: &str,
     ) {
@@ -1281,13 +1299,18 @@ impl RelayForwarder {
             &self.inner.public_key,
             &self.inner.secret_key,
             grantee_user_id,
-            grantee_public_key,
+            grantee_device,
             scope,
             key,
         ) else {
             self.log(&format!(
-                "[cadred:relay] refused to seal a key to {grantee_user_id}: their public key \
-                 cannot carry a secret (malformed, or a low-order point). No grant was published."
+                "[cadred:relay] refused to seal a key to {grantee_user_id}{device}: their public \
+                 key cannot carry a secret (malformed, or a low-order point). No grant was \
+                 published.",
+                device = grantee_device
+                    .device_id
+                    .as_deref()
+                    .map_or_else(String::new, |id| format!(" device={id}")),
             ));
             return;
         };
