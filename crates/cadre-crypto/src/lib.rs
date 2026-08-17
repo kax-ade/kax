@@ -28,10 +28,18 @@
 //!    because the *hazard* has not moved: `ed2curve` itself still reads 32 bytes with no check,
 //!    so anything calling it directly (rather than through `@cadre/crypto`) silently truncates a
 //!    long key and feeds `NaN`-poisoned field arithmetic a short one.
-//! 2. **Mismatched 64-byte secret keys.** `nacl.sign.detached` derives the scalar from
-//!    `sk[0..32]` but copies `sk[32..64]` into the challenge hash, so a corrupt key pair
-//!    yields a signature that verifies under neither key. Rust rejects the mismatch
-//!    ([`CryptoError::SecretKeyMismatch`]) instead of producing a useless signature.
+//! 2. ~~**Mismatched 64-byte secret keys.**~~ **Converged (2026-08-18, issue #144 C1.)**
+//!    `nacl.sign.detached` derives the scalar from `sk[0..32]` but copies `sk[32..64]` into the
+//!    challenge hash, so a corrupt key pair yielded a signature that verified under neither key
+//!    — measured, not inferred: a key spliced from two real pairs produced a 64-byte string that
+//!    `verifyDetached` rejected against both halves' public keys, with nothing thrown.
+//!    `@cadre/crypto`'s `signDetached` now derives the public key from the seed and refuses a
+//!    mismatch, as this crate always did ([`CryptoError::SecretKeyMismatch`]). The rejected
+//!    alternative was to ignore `sk[32..64]` and sign under the derived key: that would have
+//!    opened a fresh divergence rather than closing one, and produces a signature verifiable
+//!    only under a public key no peer has registered. The cost is one key derivation per
+//!    signature (+87% of a bare tweetnacl sign, 1.84 ms on 2.11 ms), which is affordable because
+//!    signing happens once per auth challenge, not per frame.
 //! 3. **Signature malleability.** `ed25519-dalek`'s `verify` rejects an unreduced scalar
 //!    `s >= L`; tweetnacl does not. Rust is strictly stricter: every signature *produced* by
 //!    either implementation still verifies under both, but a third party cannot mint a second
@@ -53,6 +61,24 @@
 //!    Both now fold it into the `null`/`None` return, on the reasoning the TypeScript already
 //!    applied one line later in `secretboxOpen`: a caller holding a corrupt wrap cannot do
 //!    anything with the distinction.
+//!
+//! # The low-order recipient key is refused by the primitive, in both implementations
+//!
+//! Not a divergence — a hardening applied to both sides in one change (2026-08-18, issue #144
+//! C7). [`box_seal`] and `boxSeal` used to accept any 32-byte curve25519 recipient key and rely
+//! on every call site having gone through [`convert_public_key`] first. That was true of every
+//! call site and was still the wrong shape: the security property of the whole system was a fact
+//! about callers, and a new call site could reintroduce the hole in silence. Measured before the
+//! change, in *both* languages: sealing a session key to the all-zero curve point returned an
+//! ordinary `Sealed`, and a stranger holding no secret at all opened it.
+//!
+//! Both now test the key inside the sealing primitive ([`CryptoError::LowOrderRecipientKey`] /
+//! a thrown `Error`). A "validated public key" newtype was considered and rejected: in Rust it
+//! is strictly stronger, but the TypeScript half can only brand a string, the brand vanishes at
+//! runtime, and it needs an escape hatch for keys that arrive already converted — which is the
+//! hole again. Checking the property beats checking the provenance, and it is the same check on
+//! both sides. `box_open` is deliberately *not* guarded: refusing there would change a read path
+//! and could orphan data already sealed.
 //!
 //! # Module map
 //!
@@ -123,9 +149,17 @@ pub enum CryptoError {
     },
 
     /// A 64-byte tweetnacl secret key whose trailing public key is not the one its seed
-    /// derives. See the crate-level divergence note 2.
+    /// derives. See the crate-level divergence note 2. `@cadre/crypto` throws an `Error`
+    /// carrying this exact message.
     #[error("64-byte secret key's trailing public key does not match its seed")]
     SecretKeyMismatch,
+
+    /// A `box_seal` recipient curve25519 public key whose order divides the cofactor. The
+    /// shared secret with such a point does not depend on either party's secret, so the box is
+    /// openable by anyone; see the crate-level section on the low-order guard.
+    /// `@cadre/crypto` throws an `Error` carrying this exact message.
+    #[error("recipient curve25519 public key is low order and cannot carry a secret")]
+    LowOrderRecipientKey,
 
     /// Invalid Shamir parameters (thresholds, share counts, share lengths, duplicate indices).
     /// Mirrors the `RangeError`/`Error` throws in `shamir-secret-sharing`.

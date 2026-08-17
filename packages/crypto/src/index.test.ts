@@ -1,3 +1,4 @@
+import nacl from "tweetnacl";
 import { describe, expect, it } from "vitest";
 import {
   b64, b64decode, utf8ToBytes, bytesToUtf8,
@@ -31,6 +32,25 @@ describe("signing", () => {
 
   it("verifyDetached returns false on garbage instead of throwing", () => {
     expect(verifyDetached("!!!", "???", "@@@")).toBe(false);
+  });
+
+  // Issue #144 C1. Before this check, the splice below produced a signature that verified under
+  // *neither* public key and threw nothing — the caller found out at the peer.
+  it("refuses a 64-byte secret key whose halves disagree", () => {
+    const a = generateSigningKeyPair();
+    const b = generateSigningKeyPair();
+    const franken = b64decode(a.secretKey);
+    franken.set(b64decode(b.publicKey), 32);
+    const message = b64(utf8ToBytes("challenge"));
+
+    expect(() => signDetached(message, b64(franken)))
+      .toThrow("64-byte secret key's trailing public key does not match its seed");
+  });
+
+  it("refuses a secret key that is not 64 bytes", () => {
+    const a = generateSigningKeyPair();
+    const seedOnly = b64(b64decode(a.secretKey).slice(0, 32));
+    expect(() => signDetached(b64(utf8ToBytes("x")), seedOnly)).toThrow("must be 64 bytes, got 32");
   });
 });
 
@@ -150,6 +170,58 @@ describe("box (key grants)", () => {
     const invalid = new Uint8Array(32);
     invalid[0] = 2; // y = 2 is not on the ed25519 curve
     expect(convertPublicKey(b64(invalid))).toBeNull();
+  });
+
+  // Issue #144 C7. The guard has to hold for a call site that never called convertPublicKey, so
+  // these seal to the raw curve key. Measured before the guard moved into boxSeal: this returned
+  // an ordinary Sealed that a stranger holding no secret opened.
+  it("boxSeal itself refuses a low-order recipient key", () => {
+    const machine = generateSigningKeyPair();
+    const senderCurveSecret = convertSecretKey(machine.secretKey);
+    // What ed2curve produces for the two on-curve ed25519 small-order points: y = 1 -> u = 0,
+    // y = 0 -> u = 1.
+    const uZero = new Uint8Array(32);
+    const uOne = new Uint8Array(32);
+    uOne[0] = 1;
+
+    for (const u of [uZero, uOne]) {
+      expect(() => boxSeal(generateSymmetricKey(), b64(u), senderCurveSecret))
+        .toThrow("recipient curve25519 public key is low order and cannot carry a secret");
+    }
+  });
+
+  it("rejects a wrong-length recipient key before it looks at the message", () => {
+    // Ordering, not just outcome: `cadre-crypto` must decode the recipient key first (its guard
+    // cannot run otherwise), so this has to fail on the key even when the message is also junk,
+    // or the two implementations would name different faults for the same call. Same message text
+    // as CryptoError::BadLength.
+    const sender = convertSecretKey(generateSigningKeyPair().secretKey);
+    expect(() => boxSeal("!!!not base64!!!", b64(new Uint8Array(31)), sender))
+      .toThrow("curve public key must be 32 bytes, got 31");
+    expect(() => boxSeal(generateSymmetricKey(), b64(new Uint8Array(33)), sender))
+      .toThrow("curve public key must be 32 bytes, got 33");
+  });
+
+  it("boxOpen still opens a box sealed to a low-order key, so nothing already sealed is orphaned", () => {
+    // The guard is a write-path refusal only, and this is what that has to mean: a box that a
+    // pre-hardening boxSeal could have written must still open to its original plaintext.
+    //
+    // Asserting merely that boxOpen "does not throw" would pass vacuously — it returns null for
+    // any authentication failure — so the box is built here the way the old code built it (nacl.box
+    // straight to the all-zero curve key) and the recovered plaintext is compared.
+    const zeroCurveKey = new Uint8Array(32);
+    const message = generateSymmetricKey();
+    const nonce = nacl.randomBytes(nacl.box.nonceLength);
+    const senderCurveSecret = convertSecretKey(generateSigningKeyPair().secretKey);
+    const legacy = {
+      nonce: b64(nonce),
+      ciphertext: b64(nacl.box(b64decode(message), nonce, zeroCurveKey, b64decode(senderCurveSecret))),
+    };
+
+    // And this is why sealing to it was the bug: X25519(anything, 0) = 0 on both sides, so any
+    // secret at all opens it. The box is readable, which is the point of the assertion, and
+    // readable by a stranger, which is the point of the refusal.
+    expect(boxOpen(legacy, b64(zeroCurveKey), b64(nacl.randomBytes(32)))).toBe(message);
   });
 });
 

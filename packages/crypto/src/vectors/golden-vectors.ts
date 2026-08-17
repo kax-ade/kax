@@ -30,7 +30,7 @@ import type { GoldenVectors } from "./types.js";
 
 export const GOLDEN_VECTORS: GoldenVectors = {
   "meta": {
-    "fixtureVersion": 1,
+    "fixtureVersion": 2,
     "generator": "packages/crypto/src/vectors/regenerate.ts",
     "recordedAgainst": {
       "tweetnacl": "1.0.3",
@@ -301,5 +301,72 @@ export const GOLDEN_VECTORS: GoldenVectors = {
       "nonce": "RUZHSElKS0xNTk9QUVJTVFVWV1hZWltc",
       "ciphertext": "qFT5Eep3cCz4CySr76UBURSIK/SyXCdKFGp3ofF9wSnWDkRzlHrn1xMFxpYZ5XL82QE8XkqM0vIPmq8F5AIyv0srgISdV708NmTZoPw4S1AWl10+MB7ilhmqYLZ/Gbyyfm0m8HkegX8="
     }
+  },
+  "refusals": {
+    "note": "Inputs both implementations must REFUSE (issue #144). Unlike every other section, these are not bytes that must keep decoding — they are bytes that must never be accepted, recorded here so the two implementations are pinned to one shared corpus instead of two suites that happen to assert the same thing.",
+    "mismatchedSecretKey": {
+      "label": "the ed25519 fixture's seed with the box recipient's public key spliced into sk[32..64]",
+      "secretKeyB64": "AQIDBAUGBwgJCgsMDQ4PEBESExQVFhcYGRobHB0eHyCILQ6jsoZOelh/PmmM6kRZmYMS5lXgX6XotRGdi6rIzQ==",
+      "expectedPublicKeyB64": "ebVWLo/mVPlAeLES6KmLp5AfhTrmlb7X4OORC60ElmQ=",
+      "actualPublicKeyB64": "iC0Oo7KGTnpYfz5pjOpEWZmDEuZV4F+l6LURnYuqyM0="
+    },
+    "lowOrderCurvePublicKeys": [
+      {
+        "label": "u = 0 — order 2; the point ed2curve maps the ed25519 identity (y = 1) to",
+        "keyB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      {
+        "label": "u = 1 — order 4; the point ed2curve maps y = 0 to",
+        "keyB64": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="
+      },
+      {
+        "label": "order 8, first of the pair",
+        "keyB64": "4Ot6fDtBuK4WVuP68Z/EatoJjeucMrH9hmIFFl9JuAA="
+      },
+      {
+        "label": "order 8, second of the pair",
+        "keyB64": "X5yVvKNQjCSx0LFVnIPvWwREXMRYHI6G2CJO3dCfEVc="
+      },
+      {
+        "label": "p - 1 — order 4, and not on the curve (it is a twist point)",
+        "keyB64": "7P///////////////////////////////////////38="
+      },
+      {
+        "label": "p — a non-canonical encoding of 0, so order 2",
+        "keyB64": "7f///////////////////////////////////////38="
+      },
+      {
+        "label": "p + 1 — a non-canonical encoding of 1, so order 4",
+        "keyB64": "7v///////////////////////////////////////38="
+      },
+      {
+        "label": "u = 0 — order 2; the point ed2curve maps the ed25519 identity (y = 1) to — with bit 255 set (masked on decode, same point)",
+        "keyB64": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA="
+      },
+      {
+        "label": "u = 1 — order 4; the point ed2curve maps y = 0 to — with bit 255 set (masked on decode, same point)",
+        "keyB64": "AQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAIA="
+      },
+      {
+        "label": "order 8, first of the pair — with bit 255 set (masked on decode, same point)",
+        "keyB64": "4Ot6fDtBuK4WVuP68Z/EatoJjeucMrH9hmIFFl9JuIA="
+      },
+      {
+        "label": "order 8, second of the pair — with bit 255 set (masked on decode, same point)",
+        "keyB64": "X5yVvKNQjCSx0LFVnIPvWwREXMRYHI6G2CJO3dCfEdc="
+      },
+      {
+        "label": "p - 1 — order 4, and not on the curve (it is a twist point) — with bit 255 set (masked on decode, same point)",
+        "keyB64": "7P////////////////////////////////////////8="
+      },
+      {
+        "label": "p — a non-canonical encoding of 0, so order 2 — with bit 255 set (masked on decode, same point)",
+        "keyB64": "7f////////////////////////////////////////8="
+      },
+      {
+        "label": "p + 1 — a non-canonical encoding of 1, so order 4 — with bit 255 set (masked on decode, same point)",
+        "keyB64": "7v////////////////////////////////////////8="
+      }
+    ]
   }
 };

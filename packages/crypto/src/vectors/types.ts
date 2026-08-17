@@ -196,6 +196,39 @@ export interface ArchiveFixture {
   };
 }
 
+/**
+ * Inputs both implementations must **refuse**, recorded so the agreement is pinned by one shared
+ * corpus rather than by two suites that happen to assert the same thing (issue #144).
+ *
+ * Every other section of this fixture records bytes that already exist and must keep decoding.
+ * This one is the opposite: bytes that must never be accepted. It is still frozen for the same
+ * reason — a refusal that quietly becomes an acceptance is exactly as invisible as a format
+ * drift, and rather more expensive.
+ */
+export interface RefusalVectors {
+  note: string;
+  /** A 64-byte tweetnacl secret key whose halves disagree; `signDetached` must throw. */
+  mismatchedSecretKey: {
+    label: string;
+    /** 64 bytes: the ed25519 fixture's seed, with a *foreign* public key spliced into sk[32..64]. */
+    secretKeyB64: string;
+    /** What sk[32..64] would hold if the key were intact (= `ed25519.publicKeyB64`). */
+    expectedPublicKeyB64: string;
+    /** What sk[32..64] actually holds. */
+    actualPublicKeyB64: string;
+  };
+  /**
+   * curve25519 recipient keys whose order divides the cofactor. `boxSeal` must refuse every one
+   * **itself**, without the caller having gone through `convertPublicKey` first.
+   *
+   * libsodium's published `has_small_order` blacklist — a superset of what `ed2curve` can produce
+   * from an on-curve ed25519 point (`y = 1` maps to `u = 0`, `y = 0` to `u = 1`) — and then each
+   * entry again with bit 255 set, which RFC 7748 masks on decode and which therefore denotes the
+   * same point by a different encoding.
+   */
+  lowOrderCurvePublicKeys: { label: string; keyB64: string }[];
+}
+
 export interface GoldenVectors {
   meta: VectorMeta;
   base64: Base64Case[];
@@ -208,4 +241,5 @@ export interface GoldenVectors {
   recoveryCode: RecoveryCodeVectors;
   shamir: ShamirVectors;
   archive: ArchiveFixture;
+  refusals: RefusalVectors;
 }

@@ -46,12 +46,15 @@
 //! if (!granteeCurve) return;
 //! ```
 //!
-//! and that two-line bail is the **low-order-key guard for the entire system**. `box_seal` takes a
-//! curve25519 public key and cannot detect a hostile one — every 32-byte string is a valid
-//! Montgomery u-coordinate — so the only place a small-order key is refused is on the *conversion*,
-//! and the only production caller of that conversion for a remote party's key is this one. A review
-//! of `cadre-crypto` in isolation reads `box_seal` as the defect; it is not, and the reason is that
-//! this caller exists. [`grants::seal_key_to`] preserves it, and
+//! and that two-line bail was, until issue #144 C7, the **low-order-key guard for the entire
+//! system**: `box_seal` took a curve25519 public key and did not check it, so the only place a
+//! small-order key was refused was on the *conversion*, and the only production caller of that
+//! conversion for a remote party's key is this one. A review of `cadre-crypto` in isolation read
+//! `box_seal` as the defect; it was not, because this caller exists — but relying on that was the
+//! real weakness, so the check now lives inside `box_seal`/`boxSeal` as well and a forgetful new
+//! call site gets `CryptoError::LowOrderRecipientKey` rather than a box anyone can open. The bail
+//! here still decides *what this component does about it* (publish no grant).
+//! [`grants::seal_key_to`] preserves it, and
 //! `tests/grants.rs::a_low_order_grantee_key_is_refused_rather_than_sealed_to` is the test that
 //! fails the moment it stops preserving it — verified by deleting the bail and watching it go red,
 //! along with the twenty-odd other mutations recorded in the test files' headers.
