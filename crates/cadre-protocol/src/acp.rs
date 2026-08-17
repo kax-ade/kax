@@ -147,10 +147,11 @@ pub fn domain(kind: EventKind) -> Domain {
             loses: &[
                 "the `name`/`title` distinction — v1 has only `title`, a human-readable \
                  sentence, so the vendor's tool name is projected into it when no title was set",
-                "an unmodelled `kind` — see `Narrowing`: a member v1 does not define becomes \
-                 `other`, and the original is not recoverable from the output",
-                "`locations` and `content` — v1 carries both on `ToolCall` and CADRE models \
-                 neither, so they are absent rather than lost",
+                "an unmodelled `kind` or `status` — see `Narrowing`: a member v1 does not define \
+                 becomes `other`/`pending`, and the original is not recoverable from the output",
+                "a `kind` or `status` that is present but not a string — treated as absent, per \
+                 the optional-field rule on `project`, so a malformed hint costs the hint and \
+                 not the tool call",
             ],
         },
         EventKind::ToolResult => Domain::Projected {
@@ -173,9 +174,12 @@ pub fn domain(kind: EventKind) -> Domain {
         EventKind::UsageUpdate => Domain::Projected {
             session_update: "usage_update",
             loses: &[
-                "nothing v1 can carry — but note the direction: v1 itself has no input/output/\
-                 cache breakdown, so the loss happened when CADRE adopted v1's shape rather \
-                 than here",
+                "a `cost` that is present and unreadable — a non-finite `amount` in particular, \
+                 which `serde_json` cannot serialise at all — is treated as absent, so the \
+                 token counts survive and the money does not",
+                "nothing else v1 can carry — but note the direction: v1 itself has no input/\
+                 output/cache breakdown, so that loss happened when CADRE adopted v1's shape \
+                 rather than here",
             ],
         },
 
@@ -435,10 +439,25 @@ pub const OUT_OF_BAND_SEQ: i64 = -1;
 /// turning one into a `session/update` would insert into an ACP peer's stream something that
 /// was never in CADRE's.
 ///
-/// `None` is also the answer for a payload that does not parse. That is deliberate and it is
-/// the conservative direction: `event.data` is `z.unknown()` on the wire, so an adapter may
-/// emit a shape this projection has never seen, and emitting a `SessionUpdate` built from
-/// defaults would be asserting content nobody produced.
+/// # The payload rule, stated precisely
+///
+/// An earlier version said only "an unreadable payload projects to nothing" and then defaulted
+/// three fields anyway, which an independent review caught as a contradiction. The rule, per
+/// field rather than per event:
+///
+/// - a field the **CADRE** schema makes *required* — `assistant_text.text`, `tool_call.name`,
+///   `plan.entries[].{content,priority,status}`, `usage_update.{used,size}` — that is absent or
+///   ill-typed gives up the whole event, because a `SessionUpdate` built around a default would
+///   assert content nobody produced;
+/// - a field the CADRE schema makes *optional* — `tool_call.{title,kind,status,input}`,
+///   `tool_result.{output,isError}`, `usage_update.cost` — is treated as **absent** when it is
+///   ill-typed. That is ACP's own policy (`x-deserialize-default-on-error`, on 242 fields of
+///   the v1 schema) rather than an invention, and it is the difference between losing an
+///   optional cost and losing the token counts it travelled with.
+///
+/// `isError` is the one place the two meet: it is optional, so absent reads as "not an error" —
+/// but a *present, non-boolean* `isError` gives up the event rather than being read as `false`,
+/// since "the tool succeeded" is not a safe thing to invent.
 #[must_use]
 pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<SessionUpdate> {
     if seq == OUT_OF_BAND_SEQ {
@@ -478,7 +497,12 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
         }
         EventKind::ToolResult => {
             let id = string_of(data, "toolCallId")?;
-            let failed = data.get("isError").and_then(serde_json::Value::as_bool).unwrap_or(false);
+            // Absent means "not an error"; present-and-not-a-boolean gives up the event rather
+            // than being read as success.
+            let failed = match data.get("isError") {
+                None | Some(serde_json::Value::Null) => false,
+                Some(flag) => flag.as_bool()?,
+            };
             let content = match data.get("output") {
                 None | Some(serde_json::Value::Null) => Vec::new(),
                 Some(serde_json::Value::String(text)) => {
@@ -500,24 +524,32 @@ pub fn project(seq: i64, kind: EventKind, data: &serde_json::Value) -> Option<Se
             let entries = data.get("entries")?.as_array()?;
             let mut out = Vec::with_capacity(entries.len());
             for entry in entries {
+                // All three are **required** by `PlanData`, so a missing or ill-typed one gives
+                // up the whole plan rather than defaulting. Note that an *unknown* value is not
+                // ill-typed — these are open enums, so any non-empty string parses and is then
+                // narrowed, which is a different (and stated) loss.
                 out.push(AcpPlanEntry {
                     content: string_of(entry, "content")?,
-                    priority: parse_field::<PlanEntryPriority>(entry, "priority")
-                        .as_ref()
-                        .map_or("medium", Narrowing::plan_priority),
-                    status: parse_field::<PlanEntryStatus>(entry, "status")
-                        .as_ref()
-                        .map_or("pending", Narrowing::plan_status),
+                    priority: Narrowing::plan_priority(&parse_field::<PlanEntryPriority>(
+                        entry, "priority",
+                    )?),
+                    status: Narrowing::plan_status(&parse_field::<PlanEntryStatus>(
+                        entry, "status",
+                    )?),
                 });
             }
             Some(SessionUpdate::Plan(AcpPlan { entries: out }))
         }
         EventKind::UsageUpdate => Some(SessionUpdate::UsageUpdate(AcpUsage {
-            used: data.get("used")?.as_u64()?,
-            size: data.get("size")?.as_u64()?,
+            used: token_count(data.get("used"))?,
+            size: token_count(data.get("size"))?,
             cost: data.get("cost").and_then(|cost| {
                 Some(AcpCost {
-                    amount: cost.get("amount")?.as_f64()?,
+                    // Finite only: `serde_json` refuses to serialise `NaN` or an infinity, so
+                    // an amount that is neither would turn the whole notification into a
+                    // serialisation error rather than a missing cost. Optional field, so a
+                    // value that cannot be carried reads as absent.
+                    amount: cost.get("amount")?.as_f64().filter(|n| n.is_finite())?,
                     currency: string_of(cost, "currency")?,
                 })
             }),
@@ -550,6 +582,28 @@ fn string_of(data: &serde_json::Value, key: &str) -> Option<String> {
     Some(data.get(key)?.as_str()?.to_owned())
 }
 
+/// A non-negative integer token count, accepting every JSON spelling zod would.
+///
+/// `as_u64()` alone is not enough, and the gap is in the direction that matters: zod's
+/// `z.number().int()` runs in JavaScript, where every number is an f64 and `1e3` and `1.0` are
+/// integers. `serde_json` parses those as `Number::F64`, so `as_u64()` returns `None` for a
+/// payload a TypeScript peer accepts — and the whole `usage_update` would then be dropped over
+/// its notation. (Raised by an independent review.)
+fn token_count(value: Option<&serde_json::Value>) -> Option<u64> {
+    let number = value?.as_number()?;
+    if let Some(exact) = number.as_u64() {
+        return Some(exact);
+    }
+    let float = number.as_f64()?;
+    // `fract() == 0` is the integrality test; the range check is what stops a value beyond
+    // `u64::MAX` (or a negative one) becoming a saturating cast.
+    if float.is_finite() && float.fract() == 0.0 && (0.0..=(u64::MAX as f64)).contains(&float) {
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        return Some(float as u64);
+    }
+    None
+}
+
 fn parse_field<T: serde::de::DeserializeOwned>(data: &serde_json::Value, key: &str) -> Option<T> {
     serde_json::from_value(data.get(key)?.clone()).ok()
 }
@@ -565,11 +619,18 @@ mod tests {
 
     /// Every kind in the **committed artifact** is classified, and the two halves partition it.
     ///
-    /// The exhaustive `match` in [`domain`] already makes an unclassified kind a compile error,
-    /// so what this adds is the other direction: a kind added to the zod source but not
-    /// regenerated into `EventKind` would leave `domain` compiling and the projection blind to
-    /// it. Reading the artifact rather than the Rust enum is what catches that, and it is the
-    /// same trick `emit.test.ts` uses for its census.
+    /// The exhaustive `match` in [`domain`] already makes an unclassified kind a compile error.
+    /// What this adds is a kind that is in the **artifact** and not in `EventKind` — a stale
+    /// `generated.rs` — which would otherwise leave `domain` compiling and the projection blind
+    /// to it; the `from_value` below panics by name in that case.
+    ///
+    /// **What it does not catch**, stated so the claim is not overread (an independent review
+    /// caught the original wording overclaiming): a kind added to the zod source with *neither*
+    /// the artifact nor `generated.rs` regenerated. This test reads the committed artifact, so
+    /// it would see the old one and pass. That case is covered a layer down, by
+    /// `schema/generated.test.ts` byte-comparing both artifacts against a fresh build and by
+    /// `tests/generated_fresh.rs` doing the same for `generated.rs` — which is the right place
+    /// for it, since a stale artifact is a fact about the emitter, not about this projection.
     #[test]
     fn the_domain_partitions_every_event_kind() {
         let artifact: serde_json::Value = serde_json::from_str(
@@ -674,6 +735,13 @@ mod tests {
     /// asserts nothing. So each excluded kind's own de-facto payload is here, taken from what
     /// the adapters actually emit (`crates/cadre-adapter/src/*/adapter.rs`) and from the zod
     /// schemas for the two that have them.
+    ///
+    /// What the payloads *cannot* reach, said plainly: [`project`] consults [`domain`] first
+    /// and returns before touching `data`, so as long as that guard stands, one payload would
+    /// do. They bite when the guard is removed or when a kind's own arm starts producing
+    /// something — the two ways this could regress. The classification itself is fenced by
+    /// `the_domain_partitions_every_event_kind`, and the assertion below checks both, so a
+    /// reclassification cannot pass by only half-changing the code.
     #[test]
     fn no_excluded_kind_ever_produces_an_update() {
         let payloads = [
@@ -700,6 +768,10 @@ mod tests {
             EventKind::PermissionWithdrawn,
             EventKind::BindingChanged,
         ] {
+            assert!(
+                matches!(domain(kind), Domain::Excluded { .. }),
+                "{kind:?} is listed here as excluded but `domain` no longer says so"
+            );
             for payload in &payloads {
                 assert_eq!(
                     project(0, kind, payload),
@@ -871,13 +943,99 @@ mod tests {
         assert_eq!(wire["entries"][0]["status"], json!("pending"));
     }
 
-    /// A payload the projection does not recognise produces nothing rather than a default.
+    /// A **required** field that is absent or ill-typed gives up the whole event.
     #[test]
-    fn an_unreadable_payload_projects_to_nothing_rather_than_to_a_default() {
+    fn an_unreadable_required_field_projects_to_nothing_rather_than_to_a_default() {
         assert_eq!(project(1, EventKind::AssistantText, &json!({ "body": "oops" })), None);
         assert_eq!(project(2, EventKind::ToolCall, &json!({ "name": "Bash" })), None);
         assert_eq!(project(4, EventKind::Plan, &json!({ "entries": "all of them" })), None);
         assert_eq!(project(5, EventKind::UsageUpdate, &json!({ "used": 1 })), None);
+        // A plan entry missing a required `status` gives up the plan rather than inventing
+        // `pending` for it — the contradiction an independent review found in the first version.
+        assert_eq!(
+            project(4, EventKind::Plan, &json!({ "entries": [{ "content": "x", "priority": "high" }] })),
+            None
+        );
+        assert_eq!(
+            project(4, EventKind::Plan, &json!({ "entries": [{ "content": "x", "priority": 7, "status": "pending" }] })),
+            None
+        );
+        // "The tool succeeded" is not a safe thing to invent from a malformed flag.
+        assert_eq!(
+            project(3, EventKind::ToolResult, &json!({ "toolCallId": "t1", "isError": "yes" })),
+            None
+        );
+    }
+
+    /// An **optional** field that is ill-typed is treated as absent — ACP's own
+    /// `x-deserialize-default-on-error` policy — so a malformed hint does not cost the event.
+    #[test]
+    fn an_unreadable_optional_field_costs_the_field_and_not_the_event() {
+        let update = project(
+            2,
+            EventKind::ToolCall,
+            &json!({ "toolCallId": "t1", "name": "Bash", "kind": 7, "status": ["nope"] }),
+        )
+        .expect("a malformed icon hint must not lose the tool call");
+        let wire = json_of(&update);
+        assert_eq!(wire["toolCallId"], json!("t1"));
+        assert!(wire.get("kind").is_none() && wire.get("status").is_none());
+
+        let usage = project(
+            5,
+            EventKind::UsageUpdate,
+            &json!({ "used": 12, "size": 200_000, "cost": { "amount": "free" } }),
+        )
+        .expect("a malformed cost must not lose the token counts");
+        assert!(json_of(&usage).get("cost").is_none());
+    }
+
+    /// zod runs in JavaScript, where every number is an f64 and `1e3` is an integer. A token
+    /// count spelled that way must not cost the whole event, and one that is not integral —
+    /// or not representable — must still be refused.
+    #[test]
+    fn a_token_count_accepts_every_spelling_zod_would_and_no_more() {
+        for spelling in [json!(1000), json!(1000.0), json!(1e3)] {
+            let update =
+                project(5, EventKind::UsageUpdate, &json!({ "used": spelling, "size": 200_000 }))
+                    .unwrap_or_else(|| panic!("{spelling} is an integer to a JavaScript peer"));
+            assert_eq!(json_of(&update)["used"], json!(1000));
+        }
+        for bad in [json!(1.5), json!(-1), json!(1e30), json!("12")] {
+            assert_eq!(
+                project(5, EventKind::UsageUpdate, &json!({ "used": bad, "size": 1 })),
+                None,
+                "{bad} is not a token count"
+            );
+        }
+    }
+
+    /// A cost that cannot be encoded is dropped, and the token counts survive — plus the
+    /// measurement that bounds how far that hazard reaches.
+    ///
+    /// An independent review flagged `AcpCost` as able to hold `NaN`/infinity, which
+    /// `serde_json` refuses to serialise. Measured here rather than assumed: `serde_json`
+    /// **cannot parse** `1e400` at all ("number out of range"), and `Value::from(f64::INFINITY)`
+    /// is `Null`, so no non-finite amount can arrive through a JSON payload. The finding is
+    /// therefore real only for a caller constructing `AcpCost` by hand, and the `is_finite`
+    /// filter on the projection path is belt-and-braces rather than the fix. What *is* reachable
+    /// — a `cost` whose `amount` is absent or not a number — is asserted below.
+    #[test]
+    fn a_cost_that_cannot_be_encoded_is_dropped_and_the_counts_survive() {
+        assert!(serde_json::from_str::<serde_json::Value>("1e400").is_err());
+        assert_eq!(serde_json::Value::from(f64::INFINITY), serde_json::Value::Null);
+
+        for bad in [json!({}), json!({ "amount": null, "currency": "USD" }), json!("free")] {
+            let update = project(
+                5,
+                EventKind::UsageUpdate,
+                &json!({ "used": 1, "size": 2, "cost": bad }),
+            )
+            .expect("the counts survive");
+            let wire = serde_json::to_value(&update).expect("must serialise");
+            assert!(wire.get("cost").is_none(), "{wire}");
+            assert_eq!(wire["used"], json!(1));
+        }
     }
 
     /// Every projected kind states a loss, and the losses are legible rather than labels.

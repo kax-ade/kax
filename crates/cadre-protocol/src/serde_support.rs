@@ -160,6 +160,55 @@ where
     Ok(T::deserialize(raw).ok())
 }
 
+/// The payload of a generated open enum's `Unknown` arm — a member this build does not know.
+///
+/// # Why a newtype with a private field rather than a bare `String`
+///
+/// The first version was `Unknown(String)`, and it let a caller construct
+/// `ToolKind::Unknown("read".into())`: a value that serialises exactly like `ToolKind::Read`,
+/// compares unequal to it, hashes and orders differently, answers `false` to `is_known`, and —
+/// where a projection matches on the named variant — takes the wrong branch. Documenting that
+/// as a caller error did not contain it, because the invalid state was publicly constructible.
+/// (Raised by an independent review.)
+///
+/// With the field private, the *only* construction outside this crate is decoding, and the
+/// generated `From<String>` reaches this arm exclusively for a member no variant claimed. So
+/// the invariant "an `Unknown` never holds a known member" holds by construction, and the
+/// derived `PartialEq`/`Hash`/`Ord` on every generated open enum are sound.
+///
+/// Matching is unaffected: `ToolKind::Unknown(member) => member.as_str()` still works, because
+/// the *variant* is public even though the field is not.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize)]
+#[serde(transparent)]
+pub struct UnknownMember(String);
+
+impl UnknownMember {
+    /// Construct one. `pub(crate)` so only the generated `From<String>` — which has already
+    /// established that no known variant claims this value — can reach it.
+    #[must_use]
+    pub(crate) fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// The wire string, verbatim.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl std::fmt::Display for UnknownMember {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl AsRef<str> for UnknownMember {
+    fn as_ref(&self) -> &str {
+        &self.0
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde::Deserialize;

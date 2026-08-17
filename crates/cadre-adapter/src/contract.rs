@@ -36,7 +36,10 @@
 //!   answer "can this session honour what the client asked for?" before it asks the agent,
 //!   and until now the one instance of that (`can_scope_approvals`) was a bespoke check at
 //!   the call site. [`AgentOperation::required_capability`] generalises it, and
-//!   [`AgentSession::apply`] enforces it in one place for every adapter.
+//!   [`AgentSession::apply`] performs it for every caller that goes through it. It is **not**
+//!   the only route to these verbs and does not try to be: the five trait methods stay public
+//!   and the daemon still gates `scope: session` one round trip earlier, so a client learns of
+//!   a refusal without waiting for the agent.
 //! - **a capability query that can become finer-grained without a signature change.**
 //!   [`SessionCapability`] is borrowed from the operation rather than being a bare enum, so
 //!   `SessionScopedApprovals { request_id }` already names the request. Today every
@@ -44,6 +47,11 @@
 //!   *that* request offered an `allow_always` option, and Codex's on which of two dialects
 //!   the request came in on. Neither is implemented here — see the note on
 //!   [`SessionCapability::SessionScopedApprovals`] — but neither needs a new method when it is.
+//!
+//!   [`AgentSession::supports`] is a **default method on that trait**, not a blanket impl of a
+//!   separate extension trait. The first version was the latter, and an independent review
+//!   caught that it made the override above impossible: a blanket impl occupies the impl for
+//!   every session, and coherence then forbids an adapter from writing its own.
 //!
 //! # Not here, deliberately
 //!
@@ -54,7 +62,7 @@
 //! is `cadre_protocol::acp` — it is a property of the *protocol vocabulary*, not of a driver,
 //! and putting it here would let one adapter's convenience decide what the boundary means.
 
-use crate::types::{AdapterError, AgentSession, ApprovalDecider, ApprovalScope};
+use crate::types::{AdapterError, ApprovalDecider, ApprovalScope};
 
 /// One thing the daemon asks an agent to do. Client → agent, always.
 ///
@@ -241,61 +249,12 @@ pub fn unsupported(operation: &str, capability: SessionCapability<'_>) -> Adapte
     AdapterError::Other(format!("{operation} refused: {what}"))
 }
 
-/// The operation half of the boundary, as a dispatcher over [`AgentOperation`].
-///
-/// Blanket-implemented for every [`AgentSession`], so no existing adapter changes and a new
-/// one gets the capability check for free. An adapter whose natural shape is one entry point —
-/// an ACP client, whose every operation is a JSON-RPC call on one connection — can still
-/// implement the trait methods and let this dispatch to them; the value here is that the check
-/// happens once rather than five times.
-#[async_trait::async_trait]
-pub trait AgentOperations {
-    /// Is this session able to honour `capability`?
-    fn supports(&self, capability: SessionCapability<'_>) -> bool;
-
-    /// Perform `operation`, refusing first if the session cannot honour it.
-    async fn apply(&self, operation: AgentOperation<'_>) -> Result<(), AdapterError>;
-}
-
-#[async_trait::async_trait]
-impl<T: AgentSession + ?Sized> AgentOperations for T {
-    fn supports(&self, capability: SessionCapability<'_>) -> bool {
-        match capability {
-            // The `request_id` is deliberately unused here: see the variant's own note. A
-            // per-request answer is Spec C's, and it arrives by overriding this — not by
-            // widening the signature.
-            SessionCapability::SessionScopedApprovals { .. } => self.session_scoped_approvals(),
-            // Presence *is* the advertisement (`types.rs`), so this reads the channel rather
-            // than a boolean that could disagree with the running process.
-            SessionCapability::Terminal => self.pty().is_some(),
-        }
-    }
-
-    async fn apply(&self, operation: AgentOperation<'_>) -> Result<(), AdapterError> {
-        let spec = operation.spec();
-        if let Some(capability) = spec.capability {
-            if !self.supports(capability) {
-                return Err(unsupported(spec.name, capability));
-            }
-        }
-        match operation {
-            AgentOperation::Send { text } => self.send(text).await,
-            AgentOperation::RespondPermission { request_id, allow, scope, by } => {
-                self.respond_permission(request_id, allow, scope, by).await
-            }
-            AgentOperation::Interrupt => self.interrupt().await,
-            AgentOperation::SetModel { model } => self.set_model(model).await,
-            AgentOperation::Stop => self.stop().await,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::types::PtyChannel;
+    use crate::types::{AgentSession, PtyChannel};
     use std::sync::Arc;
 
     #[derive(Debug, Default)]
@@ -451,5 +410,68 @@ mod tests {
             .await
             .expect_err("the default `set_model` refuses");
         assert!(error.to_string().contains("change model in place"), "{error}");
+    }
+
+    /// A driver that answers `SessionScopedApprovals` **per request** — the affordance Spec C
+    /// inherits, exercised rather than asserted in a doc comment.
+    ///
+    /// This test exists because the first version of this module could not pass it. It put
+    /// `supports`/`apply` on a separate trait with a blanket impl over every `AgentSession`,
+    /// which coherence then forbids any individual adapter from re-implementing, so the one
+    /// capability P0 says must eventually become per-request was permanently per-session by
+    /// construction. Found by an independent review; this is the regression fence for the fix.
+    #[derive(Debug, Default)]
+    struct PerRequest {
+        calls: Mutex<Vec<String>>,
+    }
+
+    #[async_trait::async_trait]
+    impl AgentSession for PerRequest {
+        async fn send(&self, _text: &str) -> Result<(), AdapterError> {
+            Ok(())
+        }
+        async fn respond_permission(
+            &self,
+            request_id: &str,
+            _allow: bool,
+            scope: ApprovalScope,
+            _by: Option<&ApprovalDecider>,
+        ) -> Result<(), AdapterError> {
+            self.calls.lock().unwrap().push(format!("respond:{request_id}:{scope:?}"));
+            Ok(())
+        }
+        async fn stop(&self) -> Result<(), AdapterError> {
+            Ok(())
+        }
+        /// Standing in for the real rule: only Codex's `item/*` dialect spells a session-scoped
+        /// answer, so only a request that arrived on it can honour one.
+        fn supports(&self, capability: SessionCapability<'_>) -> bool {
+            match capability {
+                SessionCapability::SessionScopedApprovals { request_id } => {
+                    request_id.starts_with("item/")
+                }
+                SessionCapability::Terminal => false,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_driver_can_answer_the_capability_per_request() {
+        let session = PerRequest::default();
+        let scoped = |request_id| AgentOperation::RespondPermission {
+            request_id,
+            allow: true,
+            scope: ApprovalScope::Session,
+            by: None,
+        };
+        session.apply(scoped("item/commandExecution:1")).await.expect("this dialect can");
+        let error =
+            session.apply(scoped("execCommandApproval:2")).await.expect_err("this one cannot");
+        assert!(error.to_string().contains("standing permission"), "{error}");
+        assert_eq!(
+            session.calls.lock().unwrap().as_slice(),
+            ["respond:item/commandExecution:1:Session"],
+            "only the request whose dialect can honour it reached the agent"
+        );
     }
 }

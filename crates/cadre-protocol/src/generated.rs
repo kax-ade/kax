@@ -1686,10 +1686,12 @@ pub enum FsDenialReason {
     Incomplete,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
-    /// Only ever produced by decoding. Constructing one that holds a *known*
-    /// member is a caller error: it round-trips correctly but compares unequal to the
-    /// named variant, so build it with [`Self::from`] rather than by hand.
-    Unknown(String),
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
 }
 
 impl FsDenialReason {
@@ -1709,7 +1711,7 @@ impl FsDenialReason {
             Self::TooLarge => "too-large",
             Self::TooManyRequests => "too-many-requests",
             Self::Incomplete => "incomplete",
-            Self::Unknown(value) => value.as_str(),
+            Self::Unknown(member) => member.as_str(),
         }
     }
 
@@ -1732,7 +1734,7 @@ impl From<String> for FsDenialReason {
             "too-large" => Self::TooLarge,
             "too-many-requests" => Self::TooManyRequests,
             "incomplete" => Self::Incomplete,
-            _ => Self::Unknown(value),
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
 }
@@ -1751,9 +1753,19 @@ impl serde::Serialize for FsDenialReason {
 
 impl<'de> serde::Deserialize<'de> for FsDenialReason {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable
         // representation in the input, and `&str` would refuse `"read\u002dmany"`.
-        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
     }
 }
 
@@ -2187,10 +2199,12 @@ pub enum InjectedSpanKind {
     AgentsInstructions,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
-    /// Only ever produced by decoding. Constructing one that holds a *known*
-    /// member is a caller error: it round-trips correctly but compares unequal to the
-    /// named variant, so build it with [`Self::from`] rather than by hand.
-    Unknown(String),
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
 }
 
 impl InjectedSpanKind {
@@ -2207,7 +2221,7 @@ impl InjectedSpanKind {
             Self::LocalCommandStdout => "local_command_stdout",
             Self::Interrupted => "interrupted",
             Self::AgentsInstructions => "agents_instructions",
-            Self::Unknown(value) => value.as_str(),
+            Self::Unknown(member) => member.as_str(),
         }
     }
 
@@ -2227,7 +2241,7 @@ impl From<String> for InjectedSpanKind {
             "local_command_stdout" => Self::LocalCommandStdout,
             "interrupted" => Self::Interrupted,
             "agents_instructions" => Self::AgentsInstructions,
-            _ => Self::Unknown(value),
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
 }
@@ -2246,9 +2260,19 @@ impl serde::Serialize for InjectedSpanKind {
 
 impl<'de> serde::Deserialize<'de> for InjectedSpanKind {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable
         // representation in the input, and `&str` would refuse `"read\u002dmany"`.
-        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
     }
 }
 
@@ -2563,10 +2587,12 @@ pub enum ModeRefusalReason {
     NotRegisteredHere,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
-    /// Only ever produced by decoding. Constructing one that holds a *known*
-    /// member is a caller error: it round-trips correctly but compares unequal to the
-    /// named variant, so build it with [`Self::from`] rather than by hand.
-    Unknown(String),
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
 }
 
 impl ModeRefusalReason {
@@ -2579,7 +2605,7 @@ impl ModeRefusalReason {
         match self {
             Self::VendorHasNoAdapter => "vendor-has-no-adapter",
             Self::NotRegisteredHere => "not-registered-here",
-            Self::Unknown(value) => value.as_str(),
+            Self::Unknown(member) => member.as_str(),
         }
     }
 
@@ -2595,7 +2621,7 @@ impl From<String> for ModeRefusalReason {
         match value.as_str() {
             "vendor-has-no-adapter" => Self::VendorHasNoAdapter,
             "not-registered-here" => Self::NotRegisteredHere,
-            _ => Self::Unknown(value),
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
 }
@@ -2614,9 +2640,19 @@ impl serde::Serialize for ModeRefusalReason {
 
 impl<'de> serde::Deserialize<'de> for ModeRefusalReason {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable
         // representation in the input, and `&str` would refuse `"read\u002dmany"`.
-        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
     }
 }
 
@@ -2907,10 +2943,12 @@ pub enum PlanEntryPriority {
     Low,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
-    /// Only ever produced by decoding. Constructing one that holds a *known*
-    /// member is a caller error: it round-trips correctly but compares unequal to the
-    /// named variant, so build it with [`Self::from`] rather than by hand.
-    Unknown(String),
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
 }
 
 impl PlanEntryPriority {
@@ -2924,7 +2962,7 @@ impl PlanEntryPriority {
             Self::High => "high",
             Self::Medium => "medium",
             Self::Low => "low",
-            Self::Unknown(value) => value.as_str(),
+            Self::Unknown(member) => member.as_str(),
         }
     }
 
@@ -2941,7 +2979,7 @@ impl From<String> for PlanEntryPriority {
             "high" => Self::High,
             "medium" => Self::Medium,
             "low" => Self::Low,
-            _ => Self::Unknown(value),
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
 }
@@ -2960,9 +2998,19 @@ impl serde::Serialize for PlanEntryPriority {
 
 impl<'de> serde::Deserialize<'de> for PlanEntryPriority {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable
         // representation in the input, and `&str` would refuse `"read\u002dmany"`.
-        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
     }
 }
 
@@ -2983,10 +3031,12 @@ pub enum PlanEntryStatus {
     Completed,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
-    /// Only ever produced by decoding. Constructing one that holds a *known*
-    /// member is a caller error: it round-trips correctly but compares unequal to the
-    /// named variant, so build it with [`Self::from`] rather than by hand.
-    Unknown(String),
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
 }
 
 impl PlanEntryStatus {
@@ -3000,7 +3050,7 @@ impl PlanEntryStatus {
             Self::Pending => "pending",
             Self::InProgress => "in_progress",
             Self::Completed => "completed",
-            Self::Unknown(value) => value.as_str(),
+            Self::Unknown(member) => member.as_str(),
         }
     }
 
@@ -3017,7 +3067,7 @@ impl From<String> for PlanEntryStatus {
             "pending" => Self::Pending,
             "in_progress" => Self::InProgress,
             "completed" => Self::Completed,
-            _ => Self::Unknown(value),
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
 }
@@ -3036,9 +3086,19 @@ impl serde::Serialize for PlanEntryStatus {
 
 impl<'de> serde::Deserialize<'de> for PlanEntryStatus {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable
         // representation in the input, and `&str` would refuse `"read\u002dmany"`.
-        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
     }
 }
 
@@ -5016,10 +5076,12 @@ pub enum ToolCallStatus {
     Failed,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
-    /// Only ever produced by decoding. Constructing one that holds a *known*
-    /// member is a caller error: it round-trips correctly but compares unequal to the
-    /// named variant, so build it with [`Self::from`] rather than by hand.
-    Unknown(String),
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
 }
 
 impl ToolCallStatus {
@@ -5034,7 +5096,7 @@ impl ToolCallStatus {
             Self::InProgress => "in_progress",
             Self::Completed => "completed",
             Self::Failed => "failed",
-            Self::Unknown(value) => value.as_str(),
+            Self::Unknown(member) => member.as_str(),
         }
     }
 
@@ -5052,7 +5114,7 @@ impl From<String> for ToolCallStatus {
             "in_progress" => Self::InProgress,
             "completed" => Self::Completed,
             "failed" => Self::Failed,
-            _ => Self::Unknown(value),
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
 }
@@ -5071,9 +5133,19 @@ impl serde::Serialize for ToolCallStatus {
 
 impl<'de> serde::Deserialize<'de> for ToolCallStatus {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable
         // representation in the input, and `&str` would refuse `"read\u002dmany"`.
-        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
     }
 }
 
@@ -5108,10 +5180,12 @@ pub enum ToolKind {
     Other,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
-    /// Only ever produced by decoding. Constructing one that holds a *known*
-    /// member is a caller error: it round-trips correctly but compares unequal to the
-    /// named variant, so build it with [`Self::from`] rather than by hand.
-    Unknown(String),
+    /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
+    /// so the only way to reach this arm from outside the crate is by decoding — and the
+    /// generated `From<String>` reaches it only for a member no named variant claimed.
+    /// That is what makes the derived `PartialEq`/`Hash`/`Ord` sound: an `Unknown` cannot
+    /// hold a value that also has a variant, so two spellings of one member cannot exist.
+    Unknown(crate::serde_support::UnknownMember),
 }
 
 impl ToolKind {
@@ -5132,7 +5206,7 @@ impl ToolKind {
             Self::Fetch => "fetch",
             Self::SwitchMode => "switch_mode",
             Self::Other => "other",
-            Self::Unknown(value) => value.as_str(),
+            Self::Unknown(member) => member.as_str(),
         }
     }
 
@@ -5156,7 +5230,7 @@ impl From<String> for ToolKind {
             "fetch" => Self::Fetch,
             "switch_mode" => Self::SwitchMode,
             "other" => Self::Other,
-            _ => Self::Unknown(value),
+            _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
 }
@@ -5175,9 +5249,19 @@ impl serde::Serialize for ToolKind {
 
 impl<'de> serde::Deserialize<'de> for ToolKind {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::Error as _;
         // A `String` rather than a `&str`: an escaped JSON string has no borrowable
         // representation in the input, and `&str` would refuse `"read\u002dmany"`.
-        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+        let value = <String as serde::Deserialize>::deserialize(deserializer)?;
+        // The artifact's `minLength: 1`, enforced here rather than left to a validator. zod
+        // and both artifacts refuse an empty member, so a type that accepted one would make
+        // Rust the only peer that does — and it would erase the distinction between "the
+        // peer sent nothing" and "the peer sent a member we do not know", which is the
+        // whole reason the members are non-empty. (Raised by an independent review.)
+        if value.is_empty() {
+            return Err(D::Error::invalid_length(0, &"a non-empty open-enum member"));
+        }
+        Ok(Self::from(value))
     }
 }
 

@@ -42,6 +42,14 @@ describe("openEnum", () => {
   it("refuses a duplicate member", () => {
     expect(() => openEnum(["read", "read"])).toThrow(/duplicate/);
   });
+
+  /**
+   * A member the wire refuses would be a variant no message could select — and the Rust
+   * generator refuses it too, so authoring one would turn a regenerate red rather than here.
+   */
+  it("refuses an empty member", () => {
+    expect(() => openEnum(["read", ""])).toThrow(/empty member/);
+  });
 });
 
 /**

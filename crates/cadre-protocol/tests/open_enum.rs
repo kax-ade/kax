@@ -42,7 +42,8 @@ fn a_known_member_decodes_to_its_own_variant() {
 #[test]
 fn an_unknown_member_decodes_rather_than_failing_the_message() {
     let kind: ToolKind = serde_json::from_value(json!("sandbox_exec")).unwrap();
-    assert_eq!(kind, ToolKind::Unknown("sandbox_exec".to_owned()));
+    assert_eq!(kind, ToolKind::from("sandbox_exec".to_owned()));
+    assert!(!kind.is_known());
     assert_eq!(kind.as_str(), "sandbox_exec");
 }
 
@@ -66,6 +67,44 @@ fn openness_is_about_the_member_set_not_the_type() {
     assert!(serde_json::from_value::<ToolKind>(json!({ "kind": "read" })).is_err());
 }
 
+/// The artifact says `minLength: 1` and so must the type.
+///
+/// An independent review found the first version accepting `""` as `Unknown("")` while zod and
+/// both artifacts rejected it — making Rust the only peer that took it, and erasing the
+/// difference between "the peer sent nothing" and "the peer sent a member we do not know".
+#[test]
+fn an_empty_member_is_refused_the_way_the_artifact_refuses_it() {
+    assert!(serde_json::from_value::<ToolKind>(json!("")).is_err());
+    assert!(serde_json::from_value::<PlanEntryStatus>(json!("")).is_err());
+    // And it costs the enclosing message, exactly as an ill-typed value does — `""` is not a
+    // member, so there is nothing to preserve.
+    assert!(serde_json::from_value::<ToolCallData>(json!({
+        "toolCallId": "t1", "name": "Bash", "kind": "",
+    }))
+    .is_err());
+}
+
+/// An `Unknown` cannot hold a member that also has a variant, so there is exactly one
+/// representation of every value and the derived `PartialEq`/`Hash`/`Ord` are sound.
+///
+/// The first version was `Unknown(String)`, which let a caller build
+/// `ToolKind::Unknown("read".into())` — serialising identically to `ToolKind::Read`, comparing
+/// unequal to it, and taking the wrong branch in every `match`. The payload's field is now
+/// private, so the line below does not compile outside this crate; what is testable from here
+/// is that the decoding path never produces one.
+#[test]
+fn an_unknown_never_holds_a_member_that_has_a_variant() {
+    for member in ToolKind::KNOWN {
+        let decoded: ToolKind = serde_json::from_value(json!(member)).unwrap();
+        assert!(decoded.is_known(), "`{member}` decoded as Unknown");
+        assert_eq!(ToolKind::from((*member).to_owned()), decoded);
+    }
+    // The converse: a member with no variant is always `Unknown`, never silently matched to a
+    // near neighbour.
+    assert!(!ToolKind::from("reads".to_owned()).is_known());
+    assert!(!ToolKind::from("Read".to_owned()).is_known(), "matching is case-sensitive");
+}
+
 #[test]
 fn the_known_members_are_reachable_as_data() {
     assert!(ToolKind::KNOWN.contains(&"switch_mode"));
@@ -84,15 +123,15 @@ fn an_unknown_member_does_not_cost_the_rest_of_the_message() {
     .unwrap();
     assert_eq!(call.tool_call_id, "t1");
     assert_eq!(call.name, "Bash");
-    assert_eq!(call.kind, Some(ToolKind::Unknown("sandbox_exec".to_owned())));
-    assert_eq!(call.status, Some(ToolCallStatus::Unknown("queued".to_owned())));
+    assert_eq!(call.kind, Some(ToolKind::from("sandbox_exec".to_owned())));
+    assert_eq!(call.status, Some(ToolCallStatus::from("queued".to_owned())));
 
     let entry: PlanEntry = serde_json::from_value(json!({
         "content": "port the shell subsystem", "priority": "urgent", "status": "blocked",
     }))
     .unwrap();
     assert_eq!(entry.content, "port the shell subsystem");
-    assert_eq!(entry.priority, PlanEntryPriority::Unknown("urgent".to_owned()));
+    assert_eq!(entry.priority, PlanEntryPriority::from("urgent".to_owned()));
 
     let error: SessionErrorData = serde_json::from_value(json!({
         "message": "refused", "denied": "vendor-requires-login",

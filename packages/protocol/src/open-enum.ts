@@ -80,6 +80,12 @@ export function openEnum<const T extends readonly [string, ...string[]]>(
   if (duplicate !== undefined) {
     throw new Error(`open enum has a duplicate member: ${JSON.stringify(duplicate)}`);
   }
+  // An empty *member*, not just an empty list. The schema refuses `""` on the wire, so a member
+  // spelled that way would be a name no message could ever carry — and the Rust generator would
+  // emit a variant nothing can select. Refused at authoring time, where the mistake is.
+  if (members.some((value) => value.length === 0)) {
+    throw new Error("open enum has an empty member; the schema refuses an empty string on the wire");
+  }
   const schema = z.string().min(1);
   MEMBERS.set(schema, [...members]);
   return schema as unknown as z.ZodType<OpenEnum<T[number]>, z.ZodTypeDef, OpenEnum<T[number]>>;
