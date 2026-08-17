@@ -116,24 +116,32 @@ impl AgentAdapter for CodexTailAdapter {
                 .unwrap_or(crate::mirror::tail::DEFAULT_POLL_MS),
         );
 
+        // The session keeps the original sink so `stop` can close it; the loop gets a clone. See
+        // `TailSession::sink`.
+        let pump = sink.clone();
         tokio::spawn(async move {
             let opts = TranscriptNormalizeOptions::raw(raw_unknown);
             loop {
+                // Before the poll as well as after the drain — see `claude_tail`: bytes read into a
+                // closed sink are events nobody gets and an offset an evicted mirror resumes past.
+                if pump.is_closed() {
+                    return;
+                }
                 tailer.poll().await;
                 published.store(tailer.offset(), std::sync::atomic::Ordering::Relaxed);
                 while let Some(line) = lines.try_recv() {
                     for event in normalize_codex_rollout(&line, &opts) {
-                        sink.push(event);
+                        pump.push(event);
                     }
                 }
-                if sink.is_closed() {
+                if pump.is_closed() {
                     return;
                 }
                 tokio::time::sleep(poll).await;
             }
         });
 
-        Ok((Box::new(TailSession { offset }), events))
+        Ok((Box::new(TailSession { offset, sink }), events))
     }
 }
 

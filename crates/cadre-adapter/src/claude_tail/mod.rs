@@ -109,10 +109,20 @@ impl AgentAdapter for ClaudeTailAdapter {
         // is resolved together. That makes the backfill window one batch — a reader attaching to a
         // conversation the human rewound gets the surviving thread, not both branches interleaved —
         // while a live tail, which yields a line at a time, still streams a line at a time.
+        // A clone for the loop, because the session keeps the original: `stop` closes it, and the
+        // close is the only thing that ends this loop. See `TailSession::sink`.
+        let pump = sink.clone();
         tokio::spawn(async move {
             let mut thread = ClaudeThread::default();
             let opts = TranscriptNormalizeOptions::raw(raw_unknown);
             loop {
+                // Checked *before* the poll as well as after the drain: a `stop` that lands while
+                // this loop sleeps must not be followed by a read that advances the byte offset for
+                // events the closed sink then discards. `tail_offset` is what an evicted mirror
+                // resumes from, so those bytes would be a hole in the transcript nothing re-reads.
+                if pump.is_closed() {
+                    return;
+                }
                 tailer.poll().await;
                 published.store(tailer.offset(), std::sync::atomic::Ordering::Relaxed);
                 while let Some(line) = lines.try_recv() {
@@ -120,19 +130,19 @@ impl AgentAdapter for ClaudeTailAdapter {
                     if lines.pending() == 0 || thread.pending() >= MAX_BATCH_RECORDS {
                         for item in thread.flush() {
                             for event in events_of(&item, &opts) {
-                                sink.push(event);
+                                pump.push(event);
                             }
                         }
                     }
                 }
-                if sink.is_closed() {
+                if pump.is_closed() {
                     return;
                 }
                 tokio::time::sleep(poll).await;
             }
         });
 
-        Ok((Box::new(TailSession { offset }), events))
+        Ok((Box::new(TailSession { offset, sink }), events))
     }
 }
 
@@ -168,6 +178,12 @@ fn events_of(
 #[derive(Debug)]
 pub(crate) struct TailSession {
     pub(crate) offset: Arc<std::sync::atomic::AtomicU64>,
+    /// The producing half of this mirror's stream, kept for [`AgentSession::stop`] alone.
+    ///
+    /// See [`crate::queue::EventSink::close`]: this is the same "the last sender lives inside the
+    /// thing being stopped" hazard the PTY session documents, one adapter later. The poll loop holds
+    /// a clone, so nothing here can end the stream except closing it.
+    pub(crate) sink: crate::queue::EventSink,
 }
 
 #[async_trait]
@@ -187,8 +203,14 @@ impl AgentSession for TailSession {
     }
 
     async fn stop(&self) -> Result<(), AdapterError> {
-        // Nothing to kill: the poll loop ends when the last `Events` receiver is dropped, which is
-        // the same lifetime the TypeScript's `tailer.stop(); events.close()` produced by hand.
+        // Nothing to kill — and that is not the same as nothing to do, which is what this used to
+        // assume. There is no process, so the only thing a stop can end is the stream, and it has to:
+        // `SessionManager::stop` waits for the pump that owns the receiver, and that pump is the only
+        // thing that would ever drop it. Relying on the drop is therefore a cycle, and the symptom is
+        // a take-over that hangs forever with nothing on the wire (#229). `events.close()` is what
+        // the TypeScript's `async stop() { tailer.stop(); events.close(); }` did by hand; the poll
+        // loop then leaves on its next turn, because a closed sink is what it tests for.
+        self.sink.close();
         Ok(())
     }
 
@@ -242,6 +264,52 @@ mod tests {
             session.respond_permission("t", true, ApprovalScope::Once, None).await,
             Err(AdapterError::ReadOnlySession)
         ));
+    }
+
+    /// **`stop` has to end the stream, because the daemon waits for exactly that** (#229).
+    ///
+    /// `SessionManager::stop` stops the agent and then waits for the pump that owns the `Events`
+    /// receiver to record its end (`Inner::await_pump`). The pump ends when the stream does, and the
+    /// stream ends when the last sink closes — so a `stop` that closes nothing is a deadlock rather
+    /// than a no-op: the receiver is dropped only when the pump ends, and the pump ends only when
+    /// the sink behind it goes. Every take-over of a mirrored conversation went through that
+    /// `stop`, so it hung there forever with nothing on the wire; the occupying process had already
+    /// been asked to leave, which is the part that makes it worse than a refusal.
+    ///
+    /// The receiver is deliberately still held here. Dropping it is what the old comment relied on,
+    /// and the one caller that matters cannot: it is the thing being waited for.
+    #[tokio::test]
+    async fn stopping_a_mirror_ends_its_event_stream() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        std::fs::write(
+            &path,
+            format!(
+                "{}\n",
+                json!({ "uuid": "u-1", "parentUuid": null, "type": "user", "cwd": "/repo", "message": { "content": "hello" } })
+            ),
+        )
+        .unwrap();
+        let mut opts = SpawnOptions::new("/tmp");
+        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args.insert("pollMs".into(), json!(10));
+        let (session, mut events) = ClaudeTailAdapter.start(opts).await.unwrap();
+        // The backfill first, so the close is not racing an event the mirror had already produced.
+        let first = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .expect("the mirror never replayed the transcript")
+            .expect("the stream ended before the backfill");
+        assert_eq!(first.kind, EventKind::UserMessage);
+
+        session.stop().await.unwrap();
+        let drained = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while events.recv().await.is_some() {}
+        })
+        .await;
+        assert!(
+            drained.is_ok(),
+            "stop left the stream open, so a daemon waiting for this session's pump waits forever"
+        );
     }
 
     #[tokio::test]
