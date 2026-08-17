@@ -26,10 +26,10 @@ FROM golang:1.26-alpine AS build
 WORKDIR /src
 
 # The manifests first, so a source-only change reuses the module download layer.
-COPY packages/api/go.mod packages/api/go.sum ./
+COPY services/api/go.mod services/api/go.sum ./
 RUN go mod download
 
-COPY packages/api .
+COPY services/api .
 # -trimpath so the binary carries no build-host paths; -s -w drops the symbol table and DWARF,
 # which nothing in this deployment reads (panics still carry file:line -- that comes from the
 # pclntab, which -w does not touch).

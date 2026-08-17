@@ -5,7 +5,7 @@
  * and `/auth/register` existed on the server with no client. See the spec's §5.
  *
  * The credential is an **email**, not a username -- `loginRequest{Email, Password}` in
- * packages/api/internal/server/accounts_writes.go. Register additionally needs a display name
+ * services/api/internal/server/accounts_writes.go. Register additionally needs a display name
  * and a password of at least eight UTF-16 code units; login accepts any non-empty password,
  * deliberately, so that a password set under an older policy still works.
  *

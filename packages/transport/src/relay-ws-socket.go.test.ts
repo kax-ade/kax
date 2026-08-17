@@ -1,5 +1,5 @@
 /**
- * The migrated client, against the **Go relay** (`packages/api`).
+ * The migrated client, against the **Go relay** (`services/api`).
  *
  * This is the file the socket.io retirement turns on. The Go relay is ws-only — it has no
  * engine.io — so "the clients speak the raw protocol" is a claim about *that* server, and a suite
@@ -73,7 +73,8 @@ type GoRelay = { origin: string; stop(): Promise<void>; log(): string };
  * database and `CADRE_RELAY_REDIS_URL` turns this into a node of somebody's cluster.
  */
 const startGoRelay = async (jwksPath: string, fixturePath: string): Promise<GoRelay> => {
-  const moduleDir = resolve(__dirname, "../../api");
+  // Out of `packages/` entirely: the Go module lives at `services/api`, not beside this one.
+  const moduleDir = resolve(__dirname, "../../../services/api");
   let binary = process.env["CADRE_GO_RELAY_BIN"];
   if (binary === undefined || binary.trim() === "") {
     binary = join(mkdtempSync(join(tmpdir(), "cadre-go-relay-")), process.platform === "win32" ? "relay.exe" : "relay");

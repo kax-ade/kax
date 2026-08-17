@@ -67,12 +67,12 @@ A rule absent from this document is a privilege hole nothing downstream will cat
 >
 > | This document says | It is now |
 > | --- | --- |
-> | `effective-role.ts` — the lattice | `EffectiveRole` in **both** `packages/api/internal/relay/role.go` (cadre-relay) and `packages/api/internal/org/lattice.go` (cadre-api) — two copies, one per binary, both share-first |
-> | `effective-role.ts:61-86` — `computeMachineShares` | `computeMachineShares` in `packages/api/internal/relay/shares.go` |
-> | `app.ts` §1.6 — the machine plane | `packages/api/internal/relay/machines.go` (now **ten** routes; see correction 8) |
-> | `app.ts` §1.1-1.5 — workspaces, projects, members, invites, keys | `packages/api/internal/server/org.go` (reads) and `packages/api/internal/server/org_writes.go` (the 22 writes) |
-> | `archive/routes.ts` — the archive family | `packages/api/internal/relay/archive_routes.go`, except `PUT /workspaces/{id}/archive-settings`, which is `updateArchiveSettings` in `packages/api/internal/server/org_writes.go` |
-> | `store-prisma.ts` — the store's own predicates | split by binary: the org predicates (`RevokeAuthKey`, `CreateCheckout`, `UpsertProjectMember`, `ListUsersVisibleTo`) are in `packages/api/internal/org/`; the relay's writes (`UpsertKeyGrant`, `UpsertShare`, `DeleteShare`) are in `packages/api/internal/relay/registry_pgstore.go`, its reads in `pgstore.go` |
+> | `effective-role.ts` — the lattice | `EffectiveRole` in **both** `services/api/internal/relay/role.go` (cadre-relay) and `services/api/internal/org/lattice.go` (cadre-api) — two copies, one per binary, both share-first |
+> | `effective-role.ts:61-86` — `computeMachineShares` | `computeMachineShares` in `services/api/internal/relay/shares.go` |
+> | `app.ts` §1.6 — the machine plane | `services/api/internal/relay/machines.go` (now **ten** routes; see correction 8) |
+> | `app.ts` §1.1-1.5 — workspaces, projects, members, invites, keys | `services/api/internal/server/org.go` (reads) and `services/api/internal/server/org_writes.go` (the 22 writes) |
+> | `archive/routes.ts` — the archive family | `services/api/internal/relay/archive_routes.go`, except `PUT /workspaces/{id}/archive-settings`, which is `updateArchiveSettings` in `services/api/internal/server/org_writes.go` |
+> | `store-prisma.ts` — the store's own predicates | split by binary: the org predicates (`RevokeAuthKey`, `CreateCheckout`, `UpsertProjectMember`, `ListUsersVisibleTo`) are in `services/api/internal/org/`; the relay's writes (`UpsertKeyGrant`, `UpsertShare`, `DeleteShare`) are in `services/api/internal/relay/registry_pgstore.go`, its reads in `pgstore.go` |
 >
 > Corrections 1-8 all hold against the Go source, checked symbol by symbol on 2026-08-17 while
 > re-anchoring #104. Cite Go by **symbol**: a line number here would rot the same way the ones

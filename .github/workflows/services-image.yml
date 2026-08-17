@@ -52,7 +52,7 @@ on:
   pull_request:
     paths:
       - 'deploy/**'
-      - 'packages/api/**'
+      - 'services/api/**'
       - 'packages/web/**'
       - 'package.json'
       - 'pnpm-workspace.yaml'

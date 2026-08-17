@@ -1051,7 +1051,7 @@ impl RelayTransportClient {
     ///    cannot open a box to re-seal it, and the machine no longer holds an ended session's key
     ///    — so on a second device it is permanently unopenable *by construction*, for every
     ///    session that machine has ever run. Those rows are not swept either, and deliberately:
-    ///    `KeyGrant` is what `grantUnwrapsFor` (`packages/api/internal/relay/archive.go`) hands a
+    ///    `KeyGrant` is what `grantUnwrapsFor` (`services/api/internal/relay/archive.go`) hands a
     ///    grantee to unwrap the chunk keys of a **finished** session's transcript, so deleting the
     ///    grants of dead sessions would trade a noisy log for archives the device that *can* read
     ///    them can no longer open. Ignore, not prune: they are suppressed here instead.
