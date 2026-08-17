@@ -859,6 +859,119 @@ async fn a_scope_whose_every_grant_is_unopenable_is_still_named() {
     );
 }
 
+/// A grant sealed to a **stranger's** device key: the shape every box addressed to somebody else's
+/// machine has when it lands in this client's batch.
+fn sealed_to_a_stranger(
+    harness: &Harness,
+    scope: FrameScope,
+    session_id: Option<&str>,
+    device_id: Option<&str>,
+) -> KeyGrant {
+    let stranger = generate_signing_key_pair();
+    let sealed = box_seal(
+        &generate_symmetric_key(),
+        &convert_public_key(&stranger.public_key).expect("the stranger key converts"),
+        &convert_secret_key(&harness.machine.secret_key).expect("the machine key converts"),
+    )
+    .expect("seal");
+    KeyGrant {
+        boxed_key: sealed.ciphertext,
+        grantee_user_id: "u-1".to_owned(),
+        grantee_device_id: device_id.map(str::to_owned),
+        key_id: None,
+        machine_id: MACHINE_ID.to_owned(),
+        nonce: sealed.nonce,
+        scope,
+        sender_public_key: harness.machine.public_key.clone(),
+        session_id: session_id.map(str::to_owned),
+    }
+}
+
+/// How many "could not open" verdicts one fetch produced.
+fn unopenable_lines(harness: &Harness) -> usize {
+    harness
+        .logs
+        .lock()
+        .expect("log mutex")
+        .iter()
+        .filter(|line| line.contains("could not open"))
+        .count()
+}
+
+/// **Issue #188.** A pile of pre-#180 rows for long-dead sessions is not an alarm on a second
+/// device, and it is not 105 alarms either.
+///
+/// A grant written before #180 carries no `granteeDeviceId` and is sealed to whichever device
+/// enrolled first, so a second machine can open none of them — correctly, permanently, and for
+/// every session that machine ever ran. The acceptance run had 105 such rows and printed 105
+/// warning lines on **every** `cadre ps`, `cadre spawn` and `cadre attach`, which is the CLI's
+/// stderr made useless on precisely the machine #180 exists to support.
+///
+/// The evidence that says they are historical rather than broken is in the same batch: this
+/// machine stamps a device id on what it publishes now, so an unstamped row is one it wrote before
+/// it learnt to, and a batch that opened something is a client that works.
+#[tokio::test]
+async fn legacy_grants_for_dead_sessions_do_not_alarm_a_second_device() {
+    let harness = built(|_| {}).await;
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    // What a #180-aware machine publishes for *this* device, and it opens.
+    let mut mine = harness.grant(FrameScope::Machine, &harness.machine_key.clone(), None);
+    mine.grantee_device_id = Some("d-this-one".to_owned());
+    harness.rest.grant(&mine);
+    // ...beside 105 rows the same machine wrote before #180, one per session it has since ended.
+    for index in 0..105 {
+        harness.rest.grant(&sealed_to_a_stranger(
+            &harness,
+            FrameScope::Session,
+            Some(&format!("s-dead-{index}")),
+            None,
+        ));
+    }
+
+    harness.client.connect().await.expect("connect");
+
+    assert!(harness.client.has_machine_key(), "this device's own box must still open");
+    assert_eq!(
+        unopenable_lines(&harness),
+        0,
+        "a legacy row a working client cannot open is history, not a fault: {}",
+        harness.logged()
+    );
+}
+
+/// **Issue #188, the other half.** When the legacy rows *are* the diagnosis, the batch still says
+/// it once.
+///
+/// With nothing in the batch stamped and nothing in it opening, this client's identity really does
+/// open nothing the machine published — #177's silent failure, and it must stay loud. What it must
+/// not be is loud 105 times: the verdict is per scope, and "scope" for a session grant is *per
+/// session*, so a machine with a long history bounds nothing at all.
+#[tokio::test]
+async fn a_batch_that_opens_nothing_reports_one_verdict_not_one_line_per_session() {
+    let harness = built(|_| {}).await;
+    harness.rest.grants.lock().expect("grants mutex").clear();
+    for index in 0..105 {
+        harness.rest.grant(&sealed_to_a_stranger(
+            &harness,
+            FrameScope::Session,
+            Some(&format!("s-{index}")),
+            None,
+        ));
+    }
+
+    harness.client.connect().await.expect("connect");
+
+    assert_eq!(
+        unopenable_lines(&harness),
+        1,
+        "one verdict for the batch, not one per session: {}",
+        harness.logged()
+    );
+    let logged = harness.logged();
+    assert!(logged.contains("105"), "the verdict must carry how many: {logged}");
+    assert!(logged.contains("s-0"), "...and name at least one of them: {logged}");
+}
+
 /// "refuses a live key.grant push from an unpinned key".
 #[tokio::test]
 async fn a_pushed_grant_from_an_unpinned_key_is_refused() {

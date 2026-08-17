@@ -936,6 +936,33 @@ impl RelayTransportClient {
         ));
     }
 
+    /// The same verdict for a run of **session** scopes, said once.
+    ///
+    /// **Issue #188 is this function's absence.** [`Self::report_unopenable`] is per scope, and a
+    /// session grant's scope is per *session*, so a batch is bounded by the number of sessions the
+    /// machine has ever run rather than by anything. The acceptance run's machine had 105 of them
+    /// and printed 105 lines on every `cadre ps`; the diagnosis in the hundredth line is the same
+    /// as in the first, and the only thing the other 104 achieve is burying whatever the command
+    /// was actually asked to print.
+    ///
+    /// A few are named because "which sessions" is occasionally the useful half — a client that
+    /// opens one session and not its sibling has a different problem from one that opens none —
+    /// and the count carries the rest.
+    fn report_unopenable_sessions(&self, sessions: &[&str]) {
+        const NAMED: usize = 3;
+        let named = sessions.iter().take(NAMED).copied().collect::<Vec<_>>().join(", ");
+        let rest = sessions.len().saturating_sub(NAMED);
+        self.log(&format!(
+            "[cadre:relay] could not open a session key grant for machine={machine} on {count} \
+             session(s) ({named}{more}): they are sealed to a device whose key this client does \
+             not hold. Check that this machine's `cadre login` identity is the one the relay \
+             serves for this user.",
+            machine = self.inner.machine_id,
+            count = sessions.len(),
+            more = if rest == 0 { String::new() } else { format!(" and {rest} more") },
+        ));
+    }
+
     /// Forget that this scope's missing key was reported, so a key that arrives and is later lost
     /// (a rotation this client did not receive) is reported again rather than suppressed forever.
     fn clear_reported_miss(&self, scope: FrameScope, session_id: Option<&str>) {
@@ -978,13 +1005,68 @@ impl RelayTransportClient {
                 failed.push(grant);
             }
         }
+        self.report_batch_verdict(&grants, &opened, &failed);
+    }
+
+    /// What one fetch is worth saying: **at most one line per scope kind**, and nothing at all
+    /// about a row that is history rather than a fault.
+    ///
+    /// Issue #188 is the two ways the per-scope rule above fails to bound anything.
+    ///
+    /// 1. *Per scope* means per **session** for a session grant, so a machine that has run a
+    ///    hundred sessions produces a hundred verdicts. Collapsed here into one line
+    ///    ([`Self::report_unopenable_sessions`]); the machine scope, which is the fatal one, keeps
+    ///    its own.
+    ///
+    /// 2. A grant written before issue #180 carries no `granteeDeviceId` and was sealed to
+    ///    whichever device enrolled first. **No amount of re-publishing repairs it** — the relay
+    ///    cannot open a box to re-seal it, and the machine no longer holds an ended session's key
+    ///    — so on a second device it is permanently unopenable *by construction*, for every
+    ///    session that machine has ever run. Those rows are not swept either, and deliberately:
+    ///    `KeyGrant` is what `grantUnwrapsFor` (`packages/api/internal/relay/archive.go`) hands a
+    ///    grantee to unwrap the chunk keys of a **finished** session's transcript, so deleting the
+    ///    grants of dead sessions would trade a noisy log for archives the device that *can* read
+    ///    them can no longer open. Ignore, not prune: they are suppressed here instead.
+    ///
+    /// The suppression in (2) needs evidence rather than a guess, because an unstamped grant that
+    /// will not open is also the genuine one-box-per-user failure #177 was about. Two facts in the
+    /// same batch supply it: something in this batch **did** open (so this client's identity is not
+    /// the problem), and something in it is **stamped** (so this machine does write per-device
+    /// grants now, and an unstamped row is one it wrote before it learnt to). Without both, every
+    /// failure is reported exactly as before.
+    fn report_batch_verdict(
+        &self,
+        grants: &[KeyGrant],
+        opened: &std::collections::HashSet<String>,
+        failed: &[&KeyGrant],
+    ) {
+        // The floor under the suppression: a batch that opened *nothing* is #177 whatever the rows
+        // look like, and is always reported. Without it, a client whose identity opens none of a
+        // machine's grants could be silenced by the machine happening to have one stamped row.
+        let opened_something = !opened.is_empty();
+        let publisher_stamps = grants.iter().any(|grant| grant.grantee_device_id.is_some());
         let mut reported: std::collections::HashSet<String> = std::collections::HashSet::new();
+        let mut sessions: Vec<&str> = Vec::new();
         for grant in failed {
             let scope_key = Self::miss_key(grant.scope, grant.session_id.as_deref());
-            if opened.contains(&scope_key) || !reported.insert(scope_key) {
+            if opened.contains(&scope_key) {
                 continue;
             }
-            self.report_unopenable(grant);
+            if opened_something && publisher_stamps && grant.grantee_device_id.is_none() {
+                continue;
+            }
+            if !reported.insert(scope_key) {
+                continue;
+            }
+            match grant.scope {
+                FrameScope::Machine => self.report_unopenable(grant),
+                FrameScope::Session => {
+                    sessions.push(grant.session_id.as_deref().unwrap_or("(unnamed)"));
+                }
+            }
+        }
+        if !sessions.is_empty() {
+            self.report_unopenable_sessions(&sessions);
         }
     }
 
