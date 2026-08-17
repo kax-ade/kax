@@ -36,7 +36,9 @@
 use std::collections::BTreeMap;
 
 use cadre_crypto::{box_seal, convert_public_key, convert_secret_key, Sealed};
-use cadre_protocol::generated::{FrameScope, KeyGrant, MachineShareInfo, MachineOwnerResponse};
+use cadre_protocol::generated::{
+    DeviceKey, FrameScope, KeyGrant, MachineOwnerResponse, MachineShareInfo,
+};
 
 /// Which key a grant carries.
 ///
@@ -107,22 +109,35 @@ pub fn seal_key_to(
     box_seal(key_b64, &grantee_curve, &sender_curve).ok()
 }
 
-/// Build the `KeyGrant` for one (grantee, scope, key) triple, or `None` when the grantee's key is
-/// unusable.
+/// Build the `KeyGrant` for one (grantee device, scope, key) triple, or `None` when the device's
+/// key is unusable.
+///
+/// `device` is which of the grantee's machines this box is addressed to, and taking the id and the
+/// key together is deliberate: they are two halves of one fact, and a caller that could pass them
+/// separately could stamp one device's id on another device's box — a grant nobody can open, stored
+/// under a primary key that hides the one that would have worked.
+///
+/// [`GranteeDevice::device_id`] is what lets a machine seal one box per device without the second
+/// overwriting the first: the relay's grant table is keyed on it (`packages/api/internal/relay`,
+/// issue #180). `None` is the *legacy* row — a grantee the relay described with a bare `publicKey`
+/// and no device set — and it is omitted from the wire rather than sent empty, because the schema's
+/// minimum length is 1 and the relay reads an absent member as the `""` row every grant written
+/// before #180 occupies.
 #[must_use]
 pub fn build_grant(
     machine_id: &str,
     sender_public_key: &str,
     sender_secret_key: &str,
     grantee_user_id: &str,
-    grantee_public_key: &str,
+    device: &GranteeDevice,
     scope: &GrantScope,
     key_b64: &str,
 ) -> Option<KeyGrant> {
-    let sealed = seal_key_to(key_b64, grantee_public_key, sender_secret_key)?;
+    let sealed = seal_key_to(key_b64, &device.public_key, sender_secret_key)?;
     Some(KeyGrant {
         boxed_key: sealed.ciphertext,
         grantee_user_id: grantee_user_id.to_owned(),
+        grantee_device_id: device.device_id.clone(),
         // Stamped so a rotation adds a grant for the new epoch and leaves the grantee's existing
         // one — which still opens the older chunks — in place.
         key_id: Some(scope.key_id()),
@@ -134,15 +149,71 @@ pub fn build_grant(
     })
 }
 
-/// Everyone entitled to this machine's keys: the owner plus every relay sharee.
+/// One device a grant may be addressed to: which device, and the ed25519 public key to seal to.
+///
+/// `device_id` is `None` for a grantee the relay described with a bare `publicKey` and no `devices`
+/// — a relay predating issue #180, or the fixture relay's one-device shorthand. It is not a failure
+/// mode: such a grantee is sealed to exactly as before, and its grant lands on the legacy row.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GranteeDevice {
+    /// The relay's id for this device, when it named one.
+    pub device_id: Option<String>,
+    /// base64 ed25519 public key.
+    pub public_key: String,
+}
+
+/// Everyone entitled to this machine's keys: the owner plus every relay sharee, **one entry per
+/// device**.
+///
+/// # Why a set of devices rather than a key per user
+///
+/// Every `cadre login` mints a fresh device keypair, so one person signed in on a laptop and a
+/// desktop holds two unrelated private keys. This map used to be `userId -> publicKey`, which meant
+/// a machine sealed exactly one box per user; the relay served the *oldest* device's key, so the
+/// other machine held a private key that matched nothing, `box_open` failed on every grant, and
+/// every command it sent was dropped. That is issue #180, and the relay half of it
+/// (`packages/api/internal/relay`) now serves the whole live set on both `GET /machines/{id}/owner`
+/// and the `share` fan-out. This is the half that uses it: one box per device, each stamped with
+/// that device's id so the relay's grant table keeps them apart.
 ///
 /// A `BTreeMap` rather than a `HashMap` so that a hello's grants go out in a stable order. That is
 /// not cosmetic: the grants are what a test reads to recover a key, and an order that varied per
-/// process would make a failure reproduce only sometimes.
+/// process would make a failure reproduce only sometimes. Within one user the order is the relay's
+/// own — oldest device first — which is likewise stable, because it comes off the wire rather than
+/// out of a hash.
 #[derive(Clone, Debug, Default)]
 pub struct Grantees {
-    owner: Option<(String, String)>,
-    by_user: BTreeMap<String, String>,
+    owner: Option<(String, Vec<GranteeDevice>)>,
+    by_user: BTreeMap<String, Vec<GranteeDevice>>,
+}
+
+/// Read a grantee's live device set out of what the relay said about them.
+///
+/// The fallback is load-bearing in the *other* compatibility direction from `granteeDeviceId`: a
+/// relay that predates #180 sends no `devices`, and a daemon that sealed only to `devices` would
+/// then seal to nobody at all — a total outage in exchange for fixing the two-device case. An empty
+/// array is treated as absent for the same reason.
+fn devices_of(devices: Option<&Vec<DeviceKey>>, public_key: &str) -> Vec<GranteeDevice> {
+    match devices {
+        Some(devices) if !devices.is_empty() => devices
+            .iter()
+            .map(|device| GranteeDevice {
+                device_id: device.device_id.clone(),
+                public_key: device.public_key.clone(),
+            })
+            .collect(),
+        _ => vec![GranteeDevice { device_id: None, public_key: public_key.to_owned() }],
+    }
+}
+
+/// The live devices of one sharee, as [`Grantees::admit`] would record them.
+///
+/// Exposed because admitting a sharee and publishing every current key to them are two steps, and
+/// the second needs the same reading of the share the first made — deriving it twice from
+/// `MachineShareInfo` in two places is how the fallback in one of them goes stale.
+#[must_use]
+pub fn share_devices(share: &MachineShareInfo) -> Vec<GranteeDevice> {
+    devices_of(share.devices.as_ref(), &share.public_key)
 }
 
 impl Grantees {
@@ -154,8 +225,9 @@ impl Grantees {
 
     /// Record the machine's owner. Always a grantee, and never removed by a share refresh.
     pub fn set_owner(&mut self, owner: &MachineOwnerResponse) {
-        self.owner = Some((owner.user_id.clone(), owner.public_key.clone()));
-        self.by_user.insert(owner.user_id.clone(), owner.public_key.clone());
+        let devices = devices_of(owner.devices.as_ref(), &owner.public_key);
+        self.owner = Some((owner.user_id.clone(), devices.clone()));
+        self.by_user.insert(owner.user_id.clone(), devices);
     }
 
     /// The owner's id, once known.
@@ -164,13 +236,17 @@ impl Grantees {
         self.owner.as_ref().map(|(id, _)| id.as_str())
     }
 
-    /// Admit a sharee. `true` when this is new information — a new user, or a **rotated key** for
-    /// an existing one, which is the case that must republish.
+    /// Admit a sharee. `true` when this is new information — a new user, a **rotated key** for an
+    /// existing one, or a **changed device set** (a machine they have just signed in on, or one
+    /// they have retired). All three must republish: the first two for the reason they always did,
+    /// and the third because a device enrolled after the last grant went out has nothing addressed
+    /// to it until something re-seals.
     pub fn admit(&mut self, share: &MachineShareInfo) -> bool {
-        if self.by_user.get(&share.user_id).is_some_and(|held| *held == share.public_key) {
+        let devices = devices_of(share.devices.as_ref(), &share.public_key);
+        if self.by_user.get(&share.user_id).is_some_and(|held| *held == devices) {
             return false;
         }
-        self.by_user.insert(share.user_id.clone(), share.public_key.clone());
+        self.by_user.insert(share.user_id.clone(), devices);
         true
     }
 
@@ -181,23 +257,31 @@ impl Grantees {
     /// republish that did not re-read the list would keep handing new session keys to a user whose
     /// access was withdrawn. `forwarder.test.ts`'s "re-publishes a rotated session key only to
     /// current relay sharees" is exactly this case.
+    ///
+    /// It prunes *devices* on the same terms, and for the same reason: the replacement takes the
+    /// relay's current device set wholesale, so a device the relay no longer lists — revoked, or
+    /// simply gone — stops being sealed to from the next refresh, exactly as a withdrawn user does.
     pub fn replace_shares(&mut self, shares: &[MachineShareInfo]) {
         self.by_user.clear();
-        if let Some((user_id, public_key)) = &self.owner {
-            self.by_user.insert(user_id.clone(), public_key.clone());
+        if let Some((user_id, devices)) = &self.owner {
+            self.by_user.insert(user_id.clone(), devices.clone());
         }
         for share in shares {
-            self.by_user.insert(share.user_id.clone(), share.public_key.clone());
+            self.by_user
+                .insert(share.user_id.clone(), devices_of(share.devices.as_ref(), &share.public_key));
         }
     }
 
-    /// Every (userId, ed25519 public key) pair entitled to a key.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.by_user.iter().map(|(user, key)| (user.as_str(), key.as_str()))
+    /// Every (userId, device) pair entitled to a key — **one item per device**, so a caller that
+    /// seals once per item reaches all of a user's signed-in machines rather than the first.
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &GranteeDevice)> {
+        self.by_user
+            .iter()
+            .flat_map(|(user, devices)| devices.iter().map(move |device| (user.as_str(), device)))
     }
 
-    /// How many grantees there are. Bounded by the share list, which is why the per-sender maps
-    /// keyed off it are never evicted.
+    /// How many grantees there are — **users**, not devices. Bounded by the share list, which is
+    /// why the per-sender maps keyed off it are never evicted.
     #[must_use]
     pub fn len(&self) -> usize {
         self.by_user.len()
@@ -217,12 +301,40 @@ mod tests {
 
     fn share(user: &str, key: &str) -> MachineShareInfo {
         MachineShareInfo {
+            devices: None,
             display_name: user.to_owned(),
             machine_id: "m-1".to_owned(),
             public_key: key.to_owned(),
             role: ShareRole::Collaborator,
             user_id: user.to_owned(),
         }
+    }
+
+    /// The same share, described the way a #180-aware relay describes it: `publicKey` is the oldest
+    /// device and `devices` is the whole live set.
+    fn share_with_devices(user: &str, devices: &[(&str, &str)]) -> MachineShareInfo {
+        MachineShareInfo {
+            devices: Some(
+                devices
+                    .iter()
+                    .map(|(id, key)| DeviceKey {
+                        device_id: Some((*id).to_owned()),
+                        public_key: (*key).to_owned(),
+                    })
+                    .collect(),
+            ),
+            public_key: devices.first().map_or_else(String::new, |(_, key)| (*key).to_owned()),
+            ..share(user, "")
+        }
+    }
+
+    fn held(grantees: &Grantees) -> Vec<(String, Option<String>, String)> {
+        grantees
+            .iter()
+            .map(|(user, device)| {
+                (user.to_owned(), device.device_id.clone(), device.public_key.clone())
+            })
+            .collect()
     }
 
     /// A re-announced share with the same key is not news; a **rotated** key is, and must
@@ -242,13 +354,92 @@ mod tests {
     fn replacing_shares_keeps_the_owner_and_drops_a_withdrawn_sharee() {
         let mut grantees = Grantees::new();
         grantees.set_owner(&MachineOwnerResponse {
+            devices: None,
             display_name: "Owner".to_owned(),
             public_key: "owner-key".to_owned(),
             user_id: "u-owner".to_owned(),
         });
         assert!(grantees.admit(&share("u-gone", "k1")));
         grantees.replace_shares(&[share("u-stays", "k2")]);
-        let held: Vec<&str> = grantees.iter().map(|(user, _)| user).collect();
-        assert_eq!(held, vec!["u-owner", "u-stays"]);
+        let users: Vec<String> = held(&grantees).into_iter().map(|(user, _, _)| user).collect();
+        assert_eq!(users, vec!["u-owner", "u-stays"]);
+    }
+
+    /// A relay that says nothing about devices still gets a grantee, sealed to the one key it named
+    /// and stamped with no device id.
+    ///
+    /// The compatibility floor in the direction nobody looks at: a daemon that only understood
+    /// `devices` would seal to *nobody* against a relay that predates #180, trading a two-device
+    /// bug for a total outage.
+    #[test]
+    fn a_relay_that_names_no_devices_still_yields_one_grantee() {
+        let mut grantees = Grantees::new();
+        assert!(grantees.admit(&share("u-a", "k1")));
+        assert_eq!(held(&grantees), vec![("u-a".to_owned(), None, "k1".to_owned())]);
+    }
+
+    /// One user, two devices: both are entitled, in the relay's order, each with its own id.
+    ///
+    /// This is issue #180 at the level of the set. With `by_user: BTreeMap<String, String>` the
+    /// second device is not merely mis-ordered, it is absent — there is nowhere to put it.
+    #[test]
+    fn every_device_of_one_user_is_entitled() {
+        let mut grantees = Grantees::new();
+        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-desk", "k2")])));
+        assert_eq!(
+            held(&grantees),
+            vec![
+                ("u-a".to_owned(), Some("d-laptop".to_owned()), "k1".to_owned()),
+                ("u-a".to_owned(), Some("d-desk".to_owned()), "k2".to_owned()),
+            ]
+        );
+    }
+
+    /// A newly enrolled device is news, and so is a retired one — both must republish, and a
+    /// re-announcement of the same set must not.
+    #[test]
+    fn admitting_notices_a_device_appearing_and_disappearing() {
+        let mut grantees = Grantees::new();
+        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
+        assert!(!grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
+        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-desk", "k2")])));
+        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1")])));
+    }
+
+    /// A refresh prunes a *device* the relay no longer lists, not only a withdrawn user.
+    ///
+    /// `admit` only ever grows, so without this a device revoked at the relay would keep receiving
+    /// every rotated session key for as long as the daemon stayed up — the same silent
+    /// over-sharing `replace_shares` exists to stop, one level down.
+    #[test]
+    fn replacing_shares_drops_a_device_the_relay_no_longer_lists() {
+        let mut grantees = Grantees::new();
+        assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-gone", "k2")])));
+        grantees.replace_shares(&[share_with_devices("u-a", &[("d-laptop", "k1")])]);
+        assert_eq!(held(&grantees), vec![("u-a".to_owned(), Some("d-laptop".to_owned()), "k1".to_owned())]);
+    }
+
+    /// The owner's device set is read the same way a sharee's is.
+    #[test]
+    fn the_owner_is_entitled_on_every_device_the_relay_serves() {
+        let mut grantees = Grantees::new();
+        grantees.set_owner(&MachineOwnerResponse {
+            devices: Some(vec![
+                DeviceKey { device_id: Some("d-1".to_owned()), public_key: "k1".to_owned() },
+                DeviceKey { device_id: Some("d-2".to_owned()), public_key: "k2".to_owned() },
+            ]),
+            display_name: "Owner".to_owned(),
+            public_key: "k1".to_owned(),
+            user_id: "u-owner".to_owned(),
+        });
+        // ...and survives a refresh that does not mention them, with both devices intact.
+        grantees.replace_shares(&[]);
+        assert_eq!(
+            held(&grantees),
+            vec![
+                ("u-owner".to_owned(), Some("d-1".to_owned()), "k1".to_owned()),
+                ("u-owner".to_owned(), Some("d-2".to_owned()), "k2".to_owned()),
+            ]
+        );
     }
 }

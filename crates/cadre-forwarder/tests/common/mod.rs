@@ -30,8 +30,8 @@ use cadre_daemon::registry::AdapterAdvertisement;
 use cadre_forwarder::forwarder::Caller;
 use cadre_forwarder::host::{BoxFuture, ForwarderHost};
 use cadre_protocol::generated::{
-    ClientCommand, KeyGrant, MachineShareInfo, Presence, RegistrySession, RelayFrame, SessionSummary,
-    SessionState, SessionStatus, ShareRole, SignalMessage, Vendor,
+    ClientCommand, DeviceKey, KeyGrant, MachineShareInfo, Presence, RegistrySession, RelayFrame,
+    SessionSummary, SessionState, SessionStatus, ShareRole, SignalMessage, Vendor,
 };
 use cadre_relay_client::{decode_envelope, encode_envelope, event, Envelope};
 use cadre_transport::BinaryFrameMessage;
@@ -321,6 +321,12 @@ impl StubRelay {
 pub struct StubRest {
     pub owner: SigningKeyPairB64,
     pub owner_user_id: String,
+    /// The owner's **second** signed-in machine, when the test has one.
+    ///
+    /// `GET /machines/:id/owner` serves `devices` only when this is set, so every test that
+    /// predates issue #180 still gets the pre-#180 answer — a bare `publicKey` — which is what
+    /// keeps the fallback in `grants::devices_of` under test rather than dead.
+    pub owner_second_device: Arc<Mutex<Option<(String, String)>>>,
     pub shares: Arc<Mutex<Vec<MachineShareInfo>>>,
     /// Every request, so a test can assert the bearer really was attached.
     pub requests: Arc<Mutex<Vec<HttpRequest>>>,
@@ -357,6 +363,7 @@ impl StubRest {
         Arc::new(Self {
             owner: generate_signing_key_pair(),
             owner_user_id: "u-owner".to_owned(),
+            owner_second_device: Arc::new(Mutex::new(None)),
             shares: Arc::new(Mutex::new(Vec::new())),
             requests: Arc::new(Mutex::new(Vec::new())),
             serves_shares: true,
@@ -388,9 +395,37 @@ impl StubRest {
 
     pub fn share(&self, user_id: &str, public_key: &str, machine_id: &str, role: ShareRole) {
         self.shares.lock().expect("shares mutex").push(MachineShareInfo {
+            devices: None,
             display_name: user_id.to_owned(),
             machine_id: machine_id.to_owned(),
             public_key: public_key.to_owned(),
+            role,
+            user_id: user_id.to_owned(),
+        });
+    }
+
+    /// A share described the way a relay that has issue #180's fix describes it: `publicKey` is the
+    /// oldest live device and `devices` is the whole set, oldest first.
+    pub fn share_devices(
+        &self,
+        user_id: &str,
+        devices: &[(&str, &str)],
+        machine_id: &str,
+        role: ShareRole,
+    ) {
+        self.shares.lock().expect("shares mutex").push(MachineShareInfo {
+            devices: Some(
+                devices
+                    .iter()
+                    .map(|(id, key)| DeviceKey {
+                        device_id: Some((*id).to_owned()),
+                        public_key: (*key).to_owned(),
+                    })
+                    .collect(),
+            ),
+            display_name: user_id.to_owned(),
+            machine_id: machine_id.to_owned(),
+            public_key: devices.first().map_or_else(String::new, |(_, key)| (*key).to_owned()),
             role,
             user_id: user_id.to_owned(),
         });
@@ -420,9 +455,23 @@ impl HttpTransport for StubRest {
                 Some("Bearer jwt-token"),
                 "the owner lookup must carry the bearer"
             );
+            let second = self.owner_second_device.lock().expect("owner device mutex").clone();
+            let Some((device_id, public_key)) = second else {
+                return json(serde_json::json!({
+                    "userId": self.owner_user_id,
+                    "publicKey": self.owner.public_key,
+                    "displayName": "Owner",
+                }));
+            };
+            // The shape a #180-aware relay serves: `publicKey` is still the oldest device, so an
+            // unaware daemon reads exactly what it always did, and `devices` carries both.
             return json(serde_json::json!({
                 "userId": self.owner_user_id,
                 "publicKey": self.owner.public_key,
+                "devices": [
+                    {"deviceId": "d-first", "publicKey": self.owner.public_key},
+                    {"deviceId": device_id, "publicKey": public_key},
+                ],
                 "displayName": "Owner",
             }));
         }
@@ -760,10 +809,24 @@ pub async fn harness(
     sessions: Vec<SessionSummary>,
     tweak: impl FnOnce(&mut cadre_forwarder::RelayForwarderOptions),
 ) -> Harness {
+    harness_with_rest(machine_id, sessions, |_| {}, tweak).await
+}
+
+/// The same, with a hook that runs against the stub REST surface **before** the forwarder starts.
+///
+/// `harness` starts the uplink, and `start` reads `/machines/:id/owner` immediately — so a test
+/// about what the directory answers has no moment to arrange it afterwards.
+pub async fn harness_with_rest(
+    machine_id: &str,
+    sessions: Vec<SessionSummary>,
+    arrange: impl FnOnce(&Arc<StubRest>),
+    tweak: impl FnOnce(&mut cadre_forwarder::RelayForwarderOptions),
+) -> Harness {
     use cadre_forwarder::{MachineIdentity, RelayForwarder, RelayForwarderOptions};
 
     let relay = StubRelay::start(machine_id).await;
     let rest = StubRest::new();
+    arrange(&rest);
     let host = TestHost::new(sessions);
     let keys = Arc::new(cadre_archive::SessionKeyStore::new());
     let machine = generate_signing_key_pair();
