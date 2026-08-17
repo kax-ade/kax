@@ -18,13 +18,13 @@ cargo run  -p cadre-protocol --bin generate         # rewrites src/generated.rs
 
 ## Generated, not hand-written
 
-`src/generated.rs` is 5231 lines and **checked in**, produced by `src/codegen.rs` (which is
+`src/generated.rs` is **checked in**, produced by `src/codegen.rs` (which is
 hand-written) from the two artifacts. `tests/generated_fresh.rs` re-runs the generator and
 byte-compares, so a stale file fails the suite exactly as a stale artifact fails
 `schema/generated.test.ts` on the TypeScript side. Editing `generated.rs` by hand also fails
-there; the fix belongs in the generator, where it applies to all 299 types instead of one.
+there; the fix belongs in the generator, where it applies to every generated type instead of one.
 
-299 types from 279 `$defs`: the extra 20 are synthetic names for schemas the artifact declares
+There are more types than `$defs`: the extra ones are synthetic names for schemas the artifact declares
 inline — property-level enums (`ApprovalResolvedDataDecision`), nested objects
 (`AuthVerifyResponsePrincipal`), and the two inline arms of `McpServerConfig`. The naming is
 `<Parent><Property>`, derived from the artifact's own structure.
@@ -155,19 +155,19 @@ Things measured while building this that are worth someone else's attention.
    have caught this. *Found by the Codex review pass.*
 6. **`jsonschema::validator_map_for` silently omits subschemas that fail to compile**, which is
    exactly the failure `every_def_compiles` exists to catch. The test therefore asserts *presence*
-   of all 279 `$defs` pointers by name rather than the absence of an error.
+   of every `$defs` pointer by name rather than the absence of an error.
 7. **No Go-style cache trap, verified rather than assumed.** Cargo has no test-result cache and
    both inputs are read at run time (not `include_str!`), so a corpus or artifact edit turns
    `cargo test` red with no rebuild and no `-count=1`. Confirmed by mutating each and watching it
    fail.
-8. **The corpus reaches 5 of 279 `$defs`.** Everything this crate says about the other 274 is
+8. **The corpus reaches five `$defs`.** Everything this crate says about the rest is
    "they compile and they generate types", which is what `every_def_compiles` and the generator's
    keyword allowlist assert — and no more than that. The gaps in `schema/README.md` (`format` not
    asserted, `minLength` counted in code points rather than UTF-16 units, alias distinctions lost,
    doc comments absent) apply here unchanged; this crate closes gap 1 and half of gap 4, for one
    schema each, and nothing else.
    Corpus vectors cannot be invented here — they are the TypeScript's oracle — but the
-   *representations* those 279 types share can be asserted on one type each, which is what
+   *representations* those types share can be asserted on one type each, which is what
    `tests/generated_types.rs` now does: dispatch, dispatch inside a `Vec`, the three unknown-key
    policies, and all four rows of finding 3's table.
 9. **A closed list of keyword *names* is not a closed list of constructs.** `enum` and `const` are
