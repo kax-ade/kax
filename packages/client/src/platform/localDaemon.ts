@@ -57,6 +57,25 @@ export interface DaemonStatus {
   skew?: { daemonProtocol: string; appProtocol: string };
 }
 
+/**
+ * `cadre daemon mirror`'s answer — whether this machine's daemon adopts Claude and Codex
+ * conversations a human started in their own terminal.
+ *
+ * The setting lives in `config.json` and is read **once, when a daemon boots**, so nothing here
+ * describes a running daemon: `enabled` is what the next one will do. The UI says so rather than
+ * implying the switch reaches a live process.
+ */
+export interface MirrorSetting {
+  /** The effective value. `true` when the key is absent, because mirroring is on by default. */
+  enabled: boolean;
+  /** Whether `mirror.enabled` is written in the file, as opposed to defaulted. */
+  explicit: boolean;
+  /** The file the value came from, for a user who wants to see or edit it. */
+  file: string;
+  /** Only on a write: whether the effective value actually changed. */
+  changed?: boolean;
+}
+
 export interface LocalDaemon {
   /** Where the `cadre` binary was found, and the state dir both app and CLI agree on. */
   paths(): Promise<{ nativeCli: string | null; stateDir: string; isDev: boolean }>;
@@ -66,6 +85,10 @@ export interface LocalDaemon {
   logs(lines?: number): Promise<string[]>;
   /** Open the state dir (or a file inside it) in the OS file manager. Refused for other paths. */
   reveal(path: string): Promise<void>;
+  /** Read the mirror switch. Works with no daemon running - it is a file, not a process. */
+  mirror(): Promise<MirrorSetting>;
+  /** Write it. Rejects rather than reporting success when the engine refuses the write. */
+  setMirror(enabled: boolean): Promise<MirrorSetting>;
 }
 
 interface ExecResult {
@@ -149,5 +172,36 @@ export function createTauriLocalDaemon(): LocalDaemon {
     async reveal(path) {
       await invoke("reveal_path", { path });
     },
+    mirror() {
+      return readMirror([]);
+    },
+    setMirror(enabled) {
+      return readMirror([enabled ? "on" : "off"]);
+    },
   };
+
+  /**
+   * Both mirror calls, because they are the same round trip with one extra word: the engine reports
+   * the setting it ends up with either way, so a write needs no separate read to refresh the UI.
+   *
+   * `parseJson` returns a stderr-derived `{ error }` body rather than throwing, which is right for a
+   * status (a failure *is* a daemon state) and wrong here - a refused write that resolved would put
+   * the value the user asked for on screen while the file still says the old one. So the shape is
+   * checked and a failure is re-thrown with the engine's own sentence.
+   */
+  async function readMirror(state: string[]): Promise<MirrorSetting> {
+    const parsed = parseJson<Partial<MirrorSetting> & { error?: { message?: string } }>(
+      await exec(["daemon", "mirror", ...state, "--json"]),
+      "daemon mirror",
+    );
+    if (parsed.error !== undefined || typeof parsed.enabled !== "boolean") {
+      throw new Error(parsed.error?.message ?? "daemon mirror answered no setting");
+    }
+    return {
+      enabled: parsed.enabled,
+      explicit: parsed.explicit === true,
+      file: parsed.file ?? "",
+      ...(parsed.changed === undefined ? {} : { changed: parsed.changed }),
+    };
+  }
 }

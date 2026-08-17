@@ -23,7 +23,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
+import type { DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import {
   DAEMON_POLL_INTERVAL_MS,
   adoptStopRights,
@@ -52,12 +52,21 @@ export interface LocalDaemonControls {
   actionError: string | null;
   /** A fuller tail pulled on request; takes precedence over the tail a failure carried (8.3). */
   logLines: string[] | null;
+  /** The mirror switch as `config.json` has it. `null` until the first read settles. */
+  mirror: MirrorSetting | null;
+  /**
+   * True when the daemon **now running** started before the setting was last changed, so the change
+   * is saved and not yet in force. False whenever nothing is running: there is nothing to restart,
+   * and an instruction the user cannot follow is worse than silence.
+   */
+  mirrorPending: boolean;
   start(): void;
   stop(): void;
   restart(): void;
   refresh(): void;
   loadLogs(): void;
   revealLog(): void;
+  setMirror(enabled: boolean): void;
 }
 
 export const INERT_LOCAL_DAEMON: LocalDaemonControls = {
@@ -67,12 +76,15 @@ export const INERT_LOCAL_DAEMON: LocalDaemonControls = {
   busy: null,
   actionError: null,
   logLines: null,
+  mirror: null,
+  mirrorPending: false,
   start: () => {},
   stop: () => {},
   restart: () => {},
   refresh: () => {},
   loadLogs: () => {},
   revealLog: () => {},
+  setMirror: () => {},
 };
 
 const NOT_OURS = "This daemon was not started by this app, so CADRE will not stop it.";
@@ -99,6 +111,8 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const [busy, setBusy] = useState<DaemonBusy>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [logLines, setLogLines] = useState<string[] | null>(null);
+  const [mirror, setMirrorValue] = useState<MirrorSetting | null>(null);
+  const [mirrorPending, setMirrorPending] = useState(false);
 
   const alive = useRef(true);
   const busyRef = useRef<DaemonBusy>(null);
@@ -113,12 +127,58 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
    */
   const startedHere = useRef<string | null>(null);
   const pathsRef = useRef<DaemonPaths | null>(null);
+  const mirrorRef = useRef<MirrorSetting | null>(null);
+  /**
+   * The setting the **currently running** daemon is believed to have booted with, keyed by that
+   * boot. A restart produces a new key, which re-baselines it; nothing running clears it.
+   *
+   * One case it cannot see, stated rather than hidden: a daemon started by somebody else with
+   * `--no-mirror` on argv, where the flag beats the file. The baseline is then the file's value
+   * rather than the daemon's, so a change can be reported as pending when the daemon was already
+   * doing what the user asked for. That errs towards offering a restart that is not needed, which is
+   * the safe direction - and the only fix would be for `daemon.info` to report the live value, which
+   * is a protocol field this does not have.
+   */
+  const mirrorBaseline = useRef<{ boot: string; enabled: boolean } | null>(null);
+  /**
+   * Which mirror request is the current one. Every read and write takes a number and drops its
+   * result if a later one has since been issued - so two quick clicks leave the switch showing the
+   * value asked for *last* rather than the one that happened to answer last, and a read left over
+   * from a previous `daemon` object cannot overwrite the new one's.
+   */
+  const mirrorRequest = useRef(0);
   const onRunningRef = useRef(onRunning);
   onRunningRef.current = onRunning;
 
   useEffect(() => {
     alive.current = true;
     return () => { alive.current = false; };
+  }, []);
+
+  /**
+   * Re-derive {@link LocalDaemonControls.mirrorPending} from the two things it is about: which
+   * daemon boot is running, and what the setting says now. Called from every path that can change
+   * either, so the answer is never a stale render of an earlier one.
+   */
+  const syncMirrorPending = useCallback(() => {
+    const status = statusRef.current;
+    const setting = mirrorRef.current;
+    // `nonce` identifies a boot and survives a restart on the same pid and port (see `DaemonStatus`).
+    // Where an older engine omits it, pid and port are the best available substitute - both change
+    // far more often than they repeat, and the cost of a collision is one missing note.
+    const boot =
+      status?.state === "running"
+        ? (status.info?.nonce ?? `${status.info?.pid ?? "?"}:${status.info?.port ?? "?"}`)
+        : null;
+    if (boot === null || setting === null) {
+      mirrorBaseline.current = null;
+      setMirrorPending(false);
+      return;
+    }
+    if (mirrorBaseline.current === null || mirrorBaseline.current.boot !== boot) {
+      mirrorBaseline.current = { boot, enabled: setting.enabled };
+    }
+    setMirrorPending(mirrorBaseline.current.enabled !== setting.enabled);
   }, []);
 
   const applyStatus = useCallback((next: DaemonStatus) => {
@@ -129,7 +189,10 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     setStatus(adopted);
     // A fresh state invalidates a tail loaded for the previous one.
     if (adopted.state !== "failed") setLogLines(null);
-  }, []);
+    // A status is also how this hook learns a daemon started, stopped or was replaced, which is the
+    // other half of what "pending" means.
+    syncMirrorPending();
+  }, [syncMirrorPending]);
 
   const probe = useCallback(async (daemonRef: LocalDaemon): Promise<void> => {
     if (probing.current || busyRef.current !== null) return;
@@ -176,6 +239,31 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
       }
     })();
   }, [daemon]);
+
+  // The mirror switch is a *file*, so it is read once per daemon surface rather than polled: nothing
+  // but this app writes it while the app is open, and a daemon coming or going does not change it.
+  useEffect(() => {
+    if (!daemon) {
+      mirrorRef.current = null;
+      mirrorBaseline.current = null;
+      setMirrorValue(null);
+      setMirrorPending(false);
+      return;
+    }
+    const request = ++mirrorRequest.current;
+    void (async () => {
+      try {
+        const next = await daemon.mirror();
+        if (!alive.current || request !== mirrorRequest.current) return;
+        mirrorRef.current = next;
+        setMirrorValue(next);
+        syncMirrorPending();
+      } catch {
+        // Left `null`, which renders no switch. Nothing is lost by staying quiet here: an engine
+        // this call cannot reach is an engine the probe is already reporting on, in its own words.
+      }
+    })();
+  }, [daemon, syncMirrorPending]);
 
   const runAction = useCallback(async (
     kind: Exclude<DaemonBusy, null>,
@@ -247,6 +335,31 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     })();
   }, [daemon]);
 
+  /**
+   * Write the switch. Not a `runAction`: it starts and stops nothing, so it must not take the `busy`
+   * lock that suppresses the probe - and its result is a setting rather than a daemon status.
+   *
+   * A refusal (an unparseable `config.json`, an engine that is not there) surfaces as `actionError`
+   * and leaves the displayed value alone, so the switch keeps showing what the file says rather than
+   * what the click asked for.
+   */
+  const setMirror = useCallback((enabled: boolean) => {
+    if (!daemon) return;
+    setActionError(null);
+    const request = ++mirrorRequest.current;
+    void (async () => {
+      try {
+        const next = await daemon.setMirror(enabled);
+        if (!alive.current || request !== mirrorRequest.current) return;
+        mirrorRef.current = next;
+        setMirrorValue(next);
+        syncMirrorPending();
+      } catch (err) {
+        if (alive.current) setActionError(err instanceof Error ? err.message : String(err));
+      }
+    })();
+  }, [daemon, syncMirrorPending]);
+
   const revealLog = useCallback(() => {
     if (!daemon) return;
     // The daemon's own `logFile` when one answered; otherwise the state dir, which is the only
@@ -269,11 +382,14 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     busy,
     actionError,
     logLines,
+    mirror,
+    mirrorPending,
     start,
     stop,
     restart,
     refresh,
     loadLogs,
     revealLog,
+    setMirror,
   };
 }

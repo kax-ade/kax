@@ -28,6 +28,8 @@ import {
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 import { Button } from "./ui/button.js";
+import { Label } from "./ui/label.js";
+import { Switch } from "./ui/switch.js";
 
 function isStarting(daemon: LocalDaemonControls): boolean {
   return daemon.busy === "start" || daemon.busy === "restart" || daemon.status?.state === "starting";
@@ -177,6 +179,104 @@ export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void 
   );
 }
 
+/**
+ * What to say under the mirror switch, given what the file says and what the daemon is doing.
+ *
+ * Pure and exported for the same reason `relayOnlyStatus` is: every case here is about a
+ * *disagreement between a setting and a process*, and that is the part worth testing directly.
+ *
+ * The rule it exists to hold: `mirror.enabled` is read once, when a daemon boots, so a click changes
+ * a file and nothing else. Saying "mirroring is off" the moment the switch moves would be a claim
+ * about a running process that is still watching `~/.claude/projects`. Every sentence below is
+ * scoped to a daemon - this one, or the next one - and the pending pair name the remedy.
+ */
+export function mirrorStatus(
+  enabled: boolean,
+  pending: boolean,
+  running: boolean,
+  /**
+   * Whether this app session started the daemon that is running - `canOfferStop`, the same gate
+   * that decides whether Stop and Restart may be offered at all.
+   *
+   * It is what separates a sentence about a *process* from a sentence about a *file*. For a daemon
+   * this app started, the value it booted with is known: this app started it, with no `--no-mirror`
+   * on argv, from this same file. For any other daemon it is not - `cadre up --no-mirror` beats the
+   * file and nothing in `daemon.info` reports which won - so the copy drops to what is known.
+   */
+  ours: boolean,
+): { message: string; pending: boolean } {
+  // Nothing running comes first, and before `pending`: "Restart it to apply" with no daemon to
+  // restart is an instruction the reader cannot follow, whatever else is true.
+  if (!running) {
+    return {
+      message: enabled
+        ? "On. The next daemon will show conversations you start in your own terminal, read-only."
+        : "Off. The next daemon will show only sessions CADRE started.",
+      pending,
+    };
+  }
+  if (!ours) {
+    return {
+      message: `Saved as ${enabled ? "on" : "off"}. A daemon started outside this app keeps whatever it was started with until it is restarted.`,
+      pending,
+    };
+  }
+  if (pending) {
+    return {
+      message: enabled
+        ? "Saved. This daemon is not mirroring - it started before the change. Restart it to apply."
+        : "Saved. This daemon is still mirroring; the rows it adopted go when it stops. Restart it to apply.",
+      pending: true,
+    };
+  }
+  return {
+    message: enabled
+      ? "On. Conversations you start in your own terminal appear here, read-only."
+      : "Off. Only sessions CADRE started appear here.",
+    pending: false,
+  };
+}
+
+/**
+ * Mirroring, in the one place it can honestly be offered: beside the daemon it takes effect on, and
+ * above the Restart button that applies it.
+ *
+ * Renders nothing until the setting has been read - `null` means "not read yet", and a switch drawn
+ * off over an unknown value is worse than no switch.
+ */
+function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement | null {
+  const setting = daemon.mirror;
+  if (setting === null) return null;
+  const status = mirrorStatus(
+    setting.enabled,
+    daemon.mirrorPending,
+    daemon.status?.state === "running",
+    canOfferStop(daemon.status),
+  );
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="flex items-center gap-2">
+        <Switch
+          id="daemon-mirror"
+          checked={setting.enabled}
+          onCheckedChange={(checked) => daemon.setMirror(checked)}
+          aria-label="mirror sessions started outside CADRE"
+        />
+        <Label htmlFor="daemon-mirror" className="text-xs text-muted-foreground">
+          Mirror sessions started outside CADRE
+        </Label>
+      </div>
+      <p
+        role="status"
+        aria-label="mirror status"
+        className={`text-[11px] ${status.pending ? "text-warn" : "text-muted-foreground"}`}
+      >
+        {status.message}
+      </p>
+    </div>
+  );
+}
+
 /** `stopped  ws://...` / `running  ws://...  pid 61176, port 7878` - facts only, all from the engine. */
 function stateLine(status: DaemonStatus | null): string {
   if (status === null) return "checking...";
@@ -265,6 +365,10 @@ export function LocalDaemonSettings(): ReactElement | null {
       {daemon.actionError !== null ? (
         <Note label="daemon action error" tone="warning">{daemon.actionError}</Note>
       ) : null}
+
+      {/* Directly above the button row, because "restart it to apply" is only a useful sentence
+          when the button that does it is the next thing the eye reaches. */}
+      <MirrorSwitch daemon={daemon} />
 
       <div className="flex flex-wrap gap-2">
         {canOfferStart(status) || isStarting(daemon) ? <StartButton daemon={daemon} size="sm" /> : null}

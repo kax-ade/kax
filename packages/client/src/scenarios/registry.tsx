@@ -49,7 +49,7 @@ import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
-import type { DaemonStatus, LocalDaemon } from "../platform/localDaemon.js";
+import type { DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
@@ -2342,9 +2342,24 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
     async reveal() {
       record("reveal");
     },
+    async mirror() {
+      record("mirror");
+      return MIRROR_ON;
+    },
+    async setMirror(enabled: boolean) {
+      record("setMirror");
+      return { ...MIRROR_ON, enabled, explicit: true, changed: true };
+    },
     ...overrides,
   };
 }
+
+/** `cadre daemon mirror --json` on a machine that has never touched the setting: on, by default. */
+const MIRROR_ON: MirrorSetting = {
+  enabled: true,
+  explicit: false,
+  file: `${DAEMON_STATE_DIR}/config.json`,
+};
 
 /** The no-daemon panel: local context, connection errored with no reason to state. */
 function daemonPanelContext(): ScenarioContext {
@@ -4693,6 +4708,48 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
+  /**
+   * The mirror switch as it is met: on, on a daemon this app started, with the sentence under it
+   * describing what that daemon is doing rather than what the file says.
+   */
+  {
+    id: "daemon-mirror-on",
+    title: "Daemon Mirror Switch (on)",
+    description: "The mirror toggle in Connection settings, on by default, above the Restart that would apply a change.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        <SettingsModal open initialSection="connection" onClose={() => {}} />,
+        scenarioDaemon(daemonRunning("app", true)),
+      );
+    },
+  },
+  /**
+   * The same switch one click later, which is the state this design exists to render honestly: the
+   * setting is saved and the running daemon has not read it. The line is warn-coloured, says the
+   * daemon is *still mirroring*, says what happens to the rows it already adopted, and points at the
+   * Restart button directly beneath it.
+   */
+  {
+    id: "daemon-mirror-pending-restart",
+    title: "Daemon Mirror Switch (saved, awaiting restart)",
+    description: "Mirroring turned off while a daemon runs: the change is saved, the daemon is still mirroring, and Restart applies it.",
+    render() {
+      const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
+      seedLocalMode(store);
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="mirror sessions started outside CADRE">
+          <SettingsModal open initialSection="connection" onClose={() => {}} />
+        </AutoClickByLabel>,
         scenarioDaemon(daemonRunning("app", true)),
       );
     },

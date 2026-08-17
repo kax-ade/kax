@@ -3,10 +3,15 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { LocalDaemonContext } from "../daemon/context.js";
 import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
-import type { DaemonStatus } from "../platform/localDaemon.js";
-import { DaemonActions, LocalDaemonSettings } from "./DaemonControls.js";
+import type { DaemonStatus, MirrorSetting } from "../platform/localDaemon.js";
+import { DaemonActions, LocalDaemonSettings, mirrorStatus } from "./DaemonControls.js";
 
 const URL = "ws://127.0.0.1:7878";
+
+/** The label the switch is found by, spelled once so a rewording moves every test with it. */
+const MIRROR_LABEL = "mirror sessions started outside CADRE";
+
+const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" };
 
 function runningStatus(
   startedBy: "app" | "cli" | "foreground" = "app",
@@ -43,12 +48,15 @@ function controls(overrides: Partial<LocalDaemonControls> = {}): LocalDaemonCont
     busy: null,
     actionError: null,
     logLines: null,
+    mirror: null,
+    mirrorPending: false,
     start: vi.fn(),
     stop: vi.fn(),
     restart: vi.fn(),
     refresh: vi.fn(),
     loadLogs: vi.fn(),
     revealLog: vi.fn(),
+    setMirror: vi.fn(),
     ...overrides,
   };
 }
@@ -325,5 +333,102 @@ describe("LocalDaemonSettings", () => {
     expect(screen.getByLabelText("daemon state").textContent).toContain("stopped");
     fireEvent.click(screen.getByLabelText("start daemon"));
     expect(start).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the mirror switch", () => {
+  it("renders the setting and writes the opposite of it when clicked", () => {
+    const setMirror = vi.fn();
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true), mirror: MIRROR_ON, setMirror }));
+
+    const toggle = screen.getByLabelText(MIRROR_LABEL) as HTMLButtonElement;
+    expect(toggle.getAttribute("data-state")).toBe("checked");
+    fireEvent.click(toggle);
+    expect(setMirror).toHaveBeenCalledWith(false);
+  });
+
+  it("renders nothing at all until the setting has been read", () => {
+    // `null` is "not read yet", which is not the same as off - a switch drawn in the off position
+    // over an unknown value is a lie the user would act on.
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true), mirror: null }));
+    expect(screen.queryByLabelText(MIRROR_LABEL)).toBeNull();
+  });
+
+  it("says what mirroring is doing on a daemon that booted with this setting", () => {
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true), mirror: MIRROR_ON }));
+    const status = screen.getByLabelText("mirror status");
+    expect(status.textContent).toContain("read-only");
+    expect(status.textContent).not.toContain("Restart");
+  });
+
+  it("states that a saved change is not in force yet, and names the remedy", () => {
+    // The whole point of choosing a restart-scoped switch over a fake live one: the control must
+    // never imply the running daemon stopped mirroring the moment it was clicked.
+    mount(<LocalDaemonSettings />, controls({
+      status: runningStatus("app", true),
+      mirror: { ...MIRROR_ON, enabled: false, explicit: true },
+      mirrorPending: true,
+    }));
+
+    const status = screen.getByLabelText("mirror status");
+    expect(status.textContent).toContain("still mirroring");
+    expect(status.textContent).toContain("Restart");
+    // ...and the button that does it is in the same block.
+    expect(screen.getByLabelText("restart daemon")).toBeDefined();
+  });
+
+  it("hedges for a running daemon this app did not start", () => {
+    mount(<LocalDaemonSettings />, controls({
+      status: runningStatus("foreground", false),
+      mirror: MIRROR_ON,
+    }));
+    expect(screen.getByLabelText("mirror status").textContent).toContain("Saved as on");
+  });
+
+  it("promises nothing about a daemon that is not running", () => {
+    mount(<LocalDaemonSettings />, controls({
+      status: { state: "stopped", url: URL, canStart: true },
+      mirror: { ...MIRROR_ON, enabled: false, explicit: true },
+    }));
+
+    const status = screen.getByLabelText("mirror status");
+    expect(status.textContent).toContain("next daemon");
+    expect(status.textContent).not.toContain("Restart");
+  });
+});
+
+describe("mirrorStatus", () => {
+  it("tells the two pending directions apart", () => {
+    expect(mirrorStatus(false, true, true, true).message).toContain("still mirroring");
+    expect(mirrorStatus(true, true, true, true).message).toContain("not mirroring");
+    expect(mirrorStatus(false, true, true, true).pending).toBe(true);
+  });
+
+  it("distinguishes a running daemon from the next one", () => {
+    expect(mirrorStatus(true, false, true, true).message).toMatch(/appear here/);
+    expect(mirrorStatus(true, false, false, false).message).toContain("next daemon");
+    expect(mirrorStatus(false, false, true, true).message).toContain("Only sessions CADRE started");
+    expect(mirrorStatus(true, false, true, true).pending).toBe(false);
+  });
+
+  it("never asks for a restart when nothing is running, whatever `pending` says", () => {
+    // `pending` cannot be true with no daemon running *through the hook*, which computes it - but
+    // this is the function that owns the promise, so it holds it by construction rather than by
+    // trusting its caller. "Restart it" with nothing to restart is an instruction into thin air.
+    for (const enabled of [true, false]) {
+      const status = mirrorStatus(enabled, true, false, true);
+      expect(status.message).toContain("next daemon");
+      expect(status.message).not.toContain("Restart");
+    }
+  });
+
+  it("makes no claim about a daemon this app did not start", () => {
+    // The one case the boot value is genuinely unknown: `cadre up --no-mirror` beats the file, and
+    // nothing in `daemon.info` reports which won. So the sentence drops to what is actually known -
+    // what is saved, and that a restart is what reads it.
+    const adopted = mirrorStatus(true, false, true, false);
+    expect(adopted.message).toContain("Saved as on");
+    expect(adopted.message).not.toMatch(/appear here/);
+    expect(mirrorStatus(false, true, true, false).message).not.toContain("still mirroring");
   });
 });
