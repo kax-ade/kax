@@ -570,3 +570,62 @@ describe("golden vectors: end-to-end archive fixture", () => {
     ).toBeNull();
   });
 });
+
+// ---------------------------------------------------------------------------
+// Refusals — inputs both implementations must reject (issue #144)
+//
+// Every section above records bytes that must keep decoding. This one records
+// bytes that must never be accepted, and it exists so the TypeScript and Rust
+// hardenings are pinned to one shared corpus: `crates/cadre-crypto/tests/
+// golden_vectors.rs` reads these same values out of this same file and asserts
+// the same refusals, so "the two agree" is a fact about one fixture rather than
+// two suites that happen to have been written to match.
+// ---------------------------------------------------------------------------
+describe("golden vectors: inputs that must be refused", () => {
+  const v = V.refusals;
+
+  it("records a mismatched secret key that really is spliced, not merely corrupt", () => {
+    // Fixture integrity: if the halves accidentally agreed, the refusal below
+    // would pass for the wrong reason.
+    const key = b64decode(v.mismatchedSecretKey.secretKeyB64);
+    expect(key.length).toBe(64);
+    expect(bytesToHex(key.slice(0, 32))).toBe(V.ed25519.seedHex);
+    expect(b64(key.slice(32))).toBe(v.mismatchedSecretKey.actualPublicKeyB64);
+    expect(v.mismatchedSecretKey.actualPublicKeyB64).not.toBe(v.mismatchedSecretKey.expectedPublicKeyB64);
+    expect(v.mismatchedSecretKey.expectedPublicKeyB64).toBe(V.ed25519.publicKeyB64);
+  });
+
+  it("refuses to sign with a 64-byte secret key whose halves disagree", () => {
+    // C1. tweetnacl derives the scalar from sk[0..32] but hashes sk[32..64], so
+    // signing with this key used to yield a signature valid under neither half's
+    // public key, with nothing thrown.
+    expect(() => signDetached(V.ed25519.messageB64, v.mismatchedSecretKey.secretKeyB64))
+      .toThrow("64-byte secret key's trailing public key does not match its seed");
+  });
+
+  it("refuses every recorded low-order recipient key inside boxSeal itself", () => {
+    // C7. Sealed to the raw curve key, so this proves the guard holds for a call
+    // site that never went through convertPublicKey — which is the complaint.
+    for (const lowOrder of v.lowOrderCurvePublicKeys) {
+      expect(() => boxSeal(V.box.messageB64, lowOrder.keyB64, V.box.senderCurveSecretKeyB64), lowOrder.label)
+        .toThrow("recipient curve25519 public key is low order and cannot carry a secret");
+    }
+  });
+
+  it("also refuses them at the conversion, so callers can still branch on null", () => {
+    // The guard is in two places on purpose. convertPublicKey takes an *ed25519*
+    // key, so only the two low-order points that are on the ed25519 curve can be
+    // fed to it; the rest are curve25519-only encodings.
+    for (const y of [0, 1]) {
+      const point = new Uint8Array(32);
+      point[0] = y;
+      expect(convertPublicKey(b64(point)), `y = ${y}`).toBeNull();
+    }
+  });
+
+  it("still seals to the recorded good recipient key", () => {
+    // The negative control: the hardening must not have made a real key unusable.
+    expect(() => boxSeal(V.box.messageB64, V.box.recipientCurvePublicKeyB64, V.box.senderCurveSecretKeyB64))
+      .not.toThrow();
+  });
+});

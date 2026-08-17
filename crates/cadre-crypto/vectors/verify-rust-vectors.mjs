@@ -70,7 +70,7 @@ const rust = JSON.parse(await readFile(argPath, "utf8"));
 const {
   b64, b64decode, bytesToUtf8, utf8ToBytes,
   verifyDetached, convertPublicKey, convertSecretKey,
-  secretboxOpen, boxOpen, openWithRecoveryCode, combineShares,
+  secretboxOpen, boxSeal, boxOpen, openWithRecoveryCode, combineShares,
 } = crypto;
 
 let failures = 0;
@@ -319,6 +319,35 @@ for (const set of [F.shamir.set2of3, F.shamir.set3of5]) {
   ok(accepted > 10, `probe set exercises acceptance (${accepted} accepted)`);
   ok(rejected > 10, `probe set exercises rejection (${rejected} rejected)`);
   console.log(`     convertPublicKey probe: ${accepted} accepted, ${rejected} rejected, all agreed`);
+}
+
+// ── 4. differential probe of boxSeal's recipient-key boundary (issue #144 C7) ─────────────────
+// The low-order guard now lives inside the sealing primitive in both implementations, so the two
+// must refuse the same recipient keys *and accept the same ones*. The second half matters as much
+// as the first: a guard that over-rejects on one side only produces grants one implementation can
+// create and the other cannot, which is the bidirectional-fence break the #100 review warned about.
+{
+  const hexToBytes = (hex) => {
+    const out = new Uint8Array(hex.length / 2);
+    for (let i = 0; i < out.length; i += 1) out[i] = Number.parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+    return out;
+  };
+  let sealed = 0;
+  let refused = 0;
+  for (const probe of rust.boxSealProbe) {
+    const key = b64(hexToBytes(probe.recipientKeyHex));
+    let tsRefused = false;
+    try {
+      boxSeal(V.box.messageB64, key, V.box.senderCurveSecretKeyB64);
+    } catch {
+      tsRefused = true;
+    }
+    eq(probe.refused, tsRefused, `boxSeal recipient boundary for ${probe.recipientKeyHex}`);
+    if (tsRefused) refused += 1; else sealed += 1;
+  }
+  ok(sealed > 10, `probe set exercises sealing (${sealed} sealed)`);
+  ok(refused >= 7, `probe set exercises refusal (${refused} refused)`);
+  console.log(`     boxSeal probe: ${sealed} sealed, ${refused} refused, all agreed`);
 }
 
 // ── report ────────────────────────────────────────────────────────────────────────────────────

@@ -31,8 +31,45 @@ export function generateSigningKeyPair(): { publicKey: string; secretKey: string
   return { publicKey: b64(pair.publicKey), secretKey: b64(pair.secretKey) };
 }
 
+/**
+ * Sign with a **64-byte** tweetnacl secret key (`seed ‖ publicKey`), or throw.
+ *
+ * The consistency check is the point. `nacl.sign.detached` derives the signing scalar from
+ * `sk[0..32]` but copies `sk[32..64]` verbatim into the challenge hash `SHA-512(R ‖ A ‖ M)`, so
+ * a key whose halves disagree produces a signature that verifies under **neither** key — `R` is
+ * right, `s` is not. Measured on a key spliced from two real pairs: `verifyDetached` is `false`
+ * against the seed's own public key and `false` against the stored one, and nothing threw. A
+ * caller gets a 64-byte string that looks exactly like a signature and is not one, and finds out
+ * at the peer.
+ *
+ * So the halves are compared here and a mismatch is refused, matching `cadre-crypto`'s
+ * `CryptoError::SecretKeyMismatch` (issue #144 C1). The alternative — ignore `sk[32..64]` and
+ * sign under the key the seed really derives — was rejected twice over: it would open a *new*
+ * divergence (Rust errors where TypeScript would silently succeed), and the resulting signature
+ * verifies only under a public key that no peer has registered, so it trades an unverifiable
+ * signature for an unverifiable signature plus a silent lie about the identity file being fine.
+ *
+ * The cost is one key derivation per signature: measured at 1.84 ms against 2.11 ms for the sign
+ * itself (tweetnacl, 2000 iterations), i.e. +87%. That is affordable because this is not a hot
+ * path — `signDetached` has two production callers, `relay-client.ts`'s challenge response and
+ * `relay/registry.ts`'s machine registration, both once per token rather than per frame.
+ *
+ * Throwing rather than returning `null` keeps the existing contract: an undecodable base64 key
+ * already threw out of `b64decode`, and a wrong-length one already threw out of tweetnacl.
+ */
 export function signDetached(messageB64: string, secretKeyB64: string): string {
-  return b64(nacl.sign.detached(b64decode(messageB64), b64decode(secretKeyB64)));
+  const secretKey = b64decode(secretKeyB64);
+  if (secretKey.length !== 64) {
+    throw new Error(`ed25519 secret key must be 64 bytes, got ${secretKey.length}`);
+  }
+  const derived = nacl.sign.keyPair.fromSeed(secretKey.subarray(0, 32)).publicKey;
+  // `nacl.verify` is tweetnacl's constant-time comparison. Both operands are public here (the
+  // trailing half *is* the public key, and it is derivable from the seed anyway); it is used
+  // because a plain loop over key material reads identically to one that does leak.
+  if (!nacl.verify(derived, secretKey.subarray(32))) {
+    throw new Error("64-byte secret key's trailing public key does not match its seed");
+  }
+  return b64(nacl.sign.detached(b64decode(messageB64), secretKey));
 }
 
 export function verifyDetached(messageB64: string, signatureB64: string, publicKeyB64: string): boolean {
@@ -100,7 +137,11 @@ export function signingKeyMatchesPublicKey(secretKeyB64: string, expectedPublicK
  *
  * Detected generically rather than by matching a table of known encodings: multiply by a clamped
  * scalar and reject an all-zero result, which is exactly the set of points whose order divides the
- * cofactor.
+ * cofactor. Checked against libsodium's published blacklist, it refuses all seven entries.
+ *
+ * Two callers, on purpose: {@link convertPublicKey} so a bad key is refused where it enters and a
+ * caller can branch on `null`, and {@link boxSeal} so a call site that never converted still
+ * cannot seal to one.
  */
 function isLowOrder(curvePublicKey: Uint8Array): boolean {
   const scalar = new Uint8Array(32).fill(0x11);
@@ -215,12 +256,51 @@ export function secretboxOpen(sealed: Sealed, keyB64: string): string | null {
   }
 }
 
-/** Seal base64 message bytes (a symmetric key) from sender to recipient (curve25519 keys). */
+/**
+ * Seal base64 message bytes (a symmetric key) from sender to recipient (curve25519 keys), or
+ * throw when the recipient key cannot carry a secret.
+ *
+ * **The low-order guard lives here, not only in the caller** (issue #144 C7). It used to live
+ * only in {@link convertPublicKey}, which every production call site happened to reach first —
+ * so the security property of the whole system was a fact about callers rather than a property
+ * of this function. Measured before the guard moved: sealing a session key to the curve key
+ * `ed2curve` produces for the ed25519 identity (all zeroes) returned a perfectly normal-looking
+ * `Sealed`, and a stranger holding **no secret at all** opened it by naming the all-zero point
+ * as the sender's public key, because `X25519(anything, 0) = 0` on both sides.
+ *
+ * Checking the key rather than its provenance is deliberate. A "validated public key" branded
+ * type that only `convertPublicKey` can mint would stop a forgetful *TypeScript* call site, but
+ * the brand is erased at runtime, it needs an escape hatch for fixtures and wire-sourced keys,
+ * and that hatch is the hole again. Testing the property directly also catches a curve key that
+ * reached this function without passing through `convertPublicKey` at all.
+ *
+ * `convertPublicKey` keeps its own copy of the check: it must still return `null` so callers can
+ * skip an unusable recipient rather than catch. Defence in depth, and the two agree by
+ * construction because they call the same predicate.
+ *
+ * **No stored or wire format changes.** This is a write-path refusal only — nothing already
+ * sealed is reinterpreted, and {@link boxOpen} is deliberately untouched, so every box any
+ * version of this code ever wrote still opens.
+ */
 export function boxSeal(messageB64: string, recipientCurvePublicKeyB64: string, senderCurveSecretKeyB64: string): Sealed {
+  const recipient = b64decode(recipientCurvePublicKeyB64);
+  // Length-checked here rather than left to `nacl.box`, so that the two implementations reject
+  // the same inputs *in the same order*. `cadre-crypto` decodes the recipient key first (its
+  // guard has to, before it can test the point), so if this threw later than that — as it did
+  // while the length check was `nacl.box`'s job — then a call with a short recipient key *and* a
+  // malformed message would report the message in one language and the key in the other. Same
+  // wording as `CryptoError::BadLength` for the same reason. A curve25519 public key is always
+  // 32 bytes, so this only sharpens a path that already threw.
+  if (recipient.length !== 32) {
+    throw new Error(`curve public key must be 32 bytes, got ${recipient.length}`);
+  }
+  if (isLowOrder(recipient)) {
+    throw new Error("recipient curve25519 public key is low order and cannot carry a secret");
+  }
   const nonce = nacl.randomBytes(nacl.box.nonceLength);
   const ciphertext = nacl.box(
     b64decode(messageB64), nonce,
-    b64decode(recipientCurvePublicKeyB64), b64decode(senderCurveSecretKeyB64),
+    recipient, b64decode(senderCurveSecretKeyB64),
   );
   return { nonce: b64(nonce), ciphertext: b64(ciphertext) };
 }

@@ -53,7 +53,11 @@ use crate::{CryptoError, Result};
 /// compared is a *public* key's shared secret, so this is belt-and-braces rather than a
 /// live leak — but the shared secret of a non-low-order key is not public, and a naive
 /// `== [0u8; 32]` early-exits on the first differing byte.)
-fn is_low_order(curve_public_key: &[u8; 32]) -> bool {
+///
+/// Two callers, on purpose: [`convert_public_key`] so a bad key is refused where it enters, and
+/// [`crate::sealed_box::box_seal_with_nonce`] so a call site that never converted still cannot
+/// seal to one. See the crate-level section on the low-order guard.
+pub(crate) fn is_low_order(curve_public_key: &[u8; 32]) -> bool {
     let mut scalar = [0x11u8; 32];
     // Standard X25519 clamping. `x25519()` clamps again internally and clamping is idempotent,
     // so this is redundant for the result — it is here because the TypeScript does it, and a

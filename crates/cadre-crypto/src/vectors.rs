@@ -414,6 +414,49 @@ pub struct ArchiveFixture {
     pub recovery_code_wrap: ArchiveRecoveryWrap,
 }
 
+/// A 64-byte secret key whose halves disagree, which must be refused (issue #144 C1).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MismatchedSecretKey {
+    /// Description, used as the assertion label.
+    pub label: String,
+    /// 64 bytes: the fixture seed with a foreign public key in `sk[32..64]`.
+    #[serde(rename = "secretKeyB64")]
+    pub secret_key_b64: String,
+    /// What `sk[32..64]` would hold if the key were intact.
+    #[serde(rename = "expectedPublicKeyB64")]
+    pub expected_public_key_b64: String,
+    /// What `sk[32..64]` actually holds.
+    #[serde(rename = "actualPublicKeyB64")]
+    pub actual_public_key_b64: String,
+}
+
+/// One curve25519 public key that cannot carry a secret (issue #144 C7).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LowOrderCurvePublicKey {
+    /// Description, used as the assertion label.
+    pub label: String,
+    /// The u-coordinate, base64.
+    #[serde(rename = "keyB64")]
+    pub key_b64: String,
+}
+
+/// Inputs both implementations must **refuse**.
+///
+/// Every other section of the fixture records bytes that must keep decoding; this one records
+/// bytes that must never be accepted. It is the shared corpus that pins the two hardenings of
+/// issue #144 to one another rather than to two independently written suites.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RefusalVectors {
+    /// Why this section exists.
+    pub note: String,
+    /// The spliced 64-byte secret key.
+    #[serde(rename = "mismatchedSecretKey")]
+    pub mismatched_secret_key: MismatchedSecretKey,
+    /// libsodium's `has_small_order` blacklist.
+    #[serde(rename = "lowOrderCurvePublicKeys")]
+    pub low_order_curve_public_keys: Vec<LowOrderCurvePublicKey>,
+}
+
 /// The whole frozen fixture.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GoldenVectors {
@@ -442,6 +485,8 @@ pub struct GoldenVectors {
     pub shamir: ShamirVectors,
     /// End-to-end archive.
     pub archive: ArchiveFixture,
+    /// Inputs that must be refused.
+    pub refusals: RefusalVectors,
 }
 
 #[cfg(test)]
@@ -449,7 +494,9 @@ mod tests {
     #[test]
     fn the_fixture_parses_and_is_the_one_we_think_it_is() {
         let vectors = super::golden_vectors();
-        assert_eq!(vectors.meta.fixture_version, 1);
+        // 2: the `refusals` section was added (issue #144). Additive; no recorded byte moved.
+        assert_eq!(vectors.meta.fixture_version, 2);
+        assert_eq!(vectors.refusals.low_order_curve_public_keys.len(), 14);
         assert_eq!(vectors.base64.len(), 10);
         assert_eq!(vectors.shamir.share_length, 33);
         assert_eq!(vectors.archive.epochs.len(), 2);

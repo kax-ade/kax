@@ -258,6 +258,55 @@ fn replay() -> Value {
     })
 }
 
+/// A differential probe of `box_seal`'s **recipient-key** accept/reject boundary (issue #144 C7).
+///
+/// The fixture records seven low-order keys, which pins the intent. This pins the boundary: the
+/// same seven plus 128 pseudo-random 32-byte u-coordinates, nearly all of which must be
+/// *accepted*, because the failure mode of a low-order guard is not only "lets a hostile key
+/// through" but also "refuses ordinary keys" — and the second breaks sealing for real grantees on
+/// one implementation only, which is exactly the bidirectional-fence break the #100 review round
+/// warned about.
+///
+/// Unlike the conversion probe, both sides here run the *same* algorithm (clamped scalar × point,
+/// reject all-zero), so agreement is expected rather than surprising; what this catches is one
+/// side's guard being moved, weakened, or applied to the wrong argument.
+fn box_seal_probe(sender_curve_secret_key_b64: &str, message_b64: &str) -> Value {
+    // The recorded low-order u-coordinates, plus the same xorshift64* stream the conversion
+    // probe uses (a different seed, so the two probe sets are not the same bytes).
+    let mut state = 0x1357_9bdf_0246_8aceu64;
+    let mut next = move || {
+        state ^= state >> 12;
+        state ^= state << 25;
+        state ^= state >> 27;
+        state.wrapping_mul(0x2545_f491_4f6c_dd1d)
+    };
+
+    let mut probes: Vec<String> = golden_vectors()
+        .refusals
+        .low_order_curve_public_keys
+        .iter()
+        .map(|entry| hex_encode(&b64_decode(&entry.key_b64).expect("base64")))
+        .collect();
+    for _ in 0..128 {
+        let mut bytes = [0u8; 32];
+        for chunk in bytes.chunks_mut(8) {
+            chunk.copy_from_slice(&next().to_le_bytes());
+        }
+        probes.push(hex_encode(&bytes));
+    }
+
+    Value::Array(
+        probes
+            .into_iter()
+            .map(|input_hex| {
+                let key = b64_encode(&hex_decode(&input_hex).expect("hex"));
+                let refused = box_seal(message_b64, &key, sender_curve_secret_key_b64).is_err();
+                json!({ "recipientKeyHex": input_hex, "refused": refused })
+            })
+            .collect(),
+    )
+}
+
 /// A differential probe of `convert_public_key`'s accept/reject boundary.
 ///
 /// The fixture records seven cases. That is enough to pin the *intent* but not the *boundary*:
@@ -481,6 +530,10 @@ fn main() {
         "replay": replay(),
         "fresh": fresh(),
         "convertProbe": convert_probe(),
+        "boxSealProbe": box_seal_probe(
+            &v.box_.sender_curve_secret_key_b64,
+            &v.box_.message_b64,
+        ),
     });
 
     let serialised = serde_json::to_string_pretty(&document).expect("serialise");
