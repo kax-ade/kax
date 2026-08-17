@@ -1969,8 +1969,11 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
 
 // ------------------------------------------------------------------ two machines, one client (5b)
 
-/// The second machine, and its two sessions' worth of fixture.
-const MACHINE_B: &str = "m-2";
+/// This case's own two machines. **Not** the shared `MACHINE`: `revoke_writer_lease` is keyed by
+/// machine id and this binary runs its tests concurrently, so borrowing `m-1` would let this case
+/// revoke another's lease. (Raised by an independent review.)
+const MM_A: &str = "mm-a";
+const MM_B: &str = "mm-b";
 const SESSION_A: &str = "s-on-machine-a";
 const SESSION_B: &str = "s-on-machine-b";
 
@@ -1979,16 +1982,81 @@ const SESSION_B: &str = "s-on-machine-b";
 /// point is that a stranger sees nothing.
 const TWO_MACHINE_FIXTURE: &str = r#"{
   "machines": [
-    { "id": "m-1", "ownerUserId": "u-owner" },
-    { "id": "m-2", "ownerUserId": "u-owner" }
+    { "id": "mm-a", "ownerUserId": "u-owner" },
+    { "id": "mm-b", "ownerUserId": "u-owner" }
   ],
   "sessions": [
-    { "id": "s-on-machine-a", "machineId": "m-1" },
-    { "id": "s-on-machine-b", "machineId": "m-2" }
+    { "id": "s-on-machine-a", "machineId": "mm-a" },
+    { "id": "s-on-machine-b", "machineId": "mm-b" }
   ],
   "shares": [],
   "users": [{ "id": "u-owner", "displayName": "Owner" }]
 }"#;
+
+/// One pooled client, with every command the pool hands it recorded first.
+///
+/// The routing claims are about **hand-off**, and a receive-side assertion cannot see it: the relay
+/// refuses a session-scoped frame from a client that is not in that room, so a pool that broadcast
+/// instead of routing would leave the wrong daemon empty-handed anyway and a receive-only test would
+/// pass. Measured — mutating the routing arm to broadcast left the first draft of this test green.
+///
+/// A log-scraping assertion replaced that and was no better: logging is not a behavioural contract,
+/// and an implementation that enqueued the frame without naming it would slip through. This records
+/// the command itself, synchronously, on the way past. (Both raised by an independent review.)
+struct Recording {
+    inner: Arc<dyn cadre_transport::session_transport::SessionTransport>,
+    machine: String,
+    handed: Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+}
+
+impl cadre_transport::session_transport::SessionTransport for Recording {
+    fn connect(&self) -> cadre_transport::session_transport::BoxFuture<'_, Result<(), cadre_transport::ClientError>> {
+        self.inner.connect()
+    }
+
+    fn send(&self, command: &cadre_protocol::generated::ClientCommand) {
+        self.handed
+            .lock()
+            .expect("handed mutex")
+            .push((self.machine.clone(), command.clone()));
+        self.inner.send(command);
+    }
+
+    fn on_event(&self, handler: cadre_transport::host::EventHandler) -> cadre_transport::host::Subscription {
+        self.inner.on_event(handler)
+    }
+
+    fn close(&self) -> cadre_transport::session_transport::BoxFuture<'_, ()> {
+        self.inner.close()
+    }
+
+    fn on_close(&self, handler: cadre_transport::session_transport::CloseHandler) -> cadre_transport::host::Subscription {
+        self.inner.on_close(handler)
+    }
+
+    fn transport_info(&self) -> cadre_transport::session_transport::TransportInfo {
+        self.inner.transport_info()
+    }
+
+    fn send_binary(&self, header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) -> bool {
+        self.inner.send_binary(header, payload)
+    }
+
+    fn on_binary(&self, handler: cadre_transport::session_transport::BinaryHandler) -> Option<cadre_transport::host::Subscription> {
+        self.inner.on_binary(handler)
+    }
+
+    /// Delegated rather than defaulted: the pool reads this to decide whether adopting a session must
+    /// be followed by an attach, and a decorator that answered `false` for the relay would quietly
+    /// switch off the very behaviour #181 added.
+    fn session_events_require_attach(&self) -> bool {
+        self.inner.session_events_require_attach()
+    }
+
+    fn can_receive_binary(&self) -> Option<bool> {
+        self.inner.can_receive_binary()
+    }
+}
 
 /// One machine's uplink against the live relay: a `TestHost` that answers `session.list` with the one
 /// session it owns, and a `RelayForwarder` authenticating as `machine_id`.
@@ -2074,25 +2142,25 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
 
     // ---- both daemons, up before the client, which is the order a client meets them in.
     let (forwarder_a, host_a, machine_a, _fence_a) =
-        start_machine(&relay, MACHINE, SESSION_A, &owner).await;
+        start_machine(&relay, MM_A, SESSION_A, &owner).await;
     let (forwarder_b, host_b, machine_b, _fence_b) =
-        start_machine(&relay, MACHINE_B, SESSION_B, &owner).await;
+        start_machine(&relay, MM_B, SESSION_B, &owner).await;
 
     // ---- one client, one pool. The factory is required rather than defaulted: a default would have
     // to invent a relay URL, an identity and an HTTP transport.
     let pinned: HashMap<String, String> = HashMap::from([
-        (MACHINE.to_owned(), machine_a.public_key.clone()),
-        (MACHINE_B.to_owned(), machine_b.public_key.clone()),
+        (MM_A.to_owned(), machine_a.public_key.clone()),
+        (MM_B.to_owned(), machine_b.public_key.clone()),
     ]);
     // Kept so the test can wait for each member's machine-key grant: a `session.list` sent before it
     // lands is dropped by design, and the pool exposes no per-member handle.
     let clients: Arc<Mutex<HashMap<String, Arc<RelayTransportClient>>>> =
         Arc::new(Mutex::new(HashMap::new()));
     let made = Arc::clone(&clients);
-    // Every pooled client's own diagnostics, per machine. The observable that tells *routing* from
-    // *broadcast*: see the assertion below.
-    let client_logs: Arc<Mutex<Vec<(String, String)>>> = Arc::new(Mutex::new(Vec::new()));
-    let log_sink = Arc::clone(&client_logs);
+    // Every command the pool hands to any member, in order, with the member it was handed to. This is
+    // the observable the routing assertions are made against — see [`Recording`].
+    let handed: Arc<Mutex<Vec<(String, ClientCommand)>>> = Arc::new(Mutex::new(Vec::new()));
+    let handed_sink = Arc::clone(&handed);
     let relay_url = relay.http_url();
     let owner_identity = RelayIdentity {
         user_id: OWNER.to_owned(),
@@ -2115,14 +2183,14 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
             );
             options.pinned_machine_public_key = pinned.get(machine_id).cloned();
             let tag = machine_id.to_owned();
-            let sink = Arc::clone(&log_sink);
-            options.log = Some(Arc::new(move |line: &str| {
-                eprintln!("client[{tag}]: {line}");
-                sink.lock().expect("log mutex").push((tag.clone(), line.to_owned()));
-            }));
+            options.log = Some(Arc::new(move |line: &str| eprintln!("client[{tag}]: {line}")));
             let client = RelayTransportClient::new(options);
             made.lock().expect("clients mutex").insert(machine_id.to_owned(), Arc::clone(&client));
-            client as Arc<dyn cadre_transport::session_transport::SessionTransport>
+            Arc::new(Recording {
+                inner: client as Arc<dyn cadre_transport::session_transport::SessionTransport>,
+                machine: machine_id.to_owned(),
+                handed: Arc::clone(&handed_sink),
+            }) as Arc<dyn cadre_transport::session_transport::SessionTransport>
         }),
         client_hello: Some(ClientHello {
             name: "two-machine-e2e".to_owned(),
@@ -2146,11 +2214,11 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         }
     });
 
-    MultiMachineTransport::add_machine(&pool, MACHINE).await;
-    MultiMachineTransport::add_machine(&pool, MACHINE_B).await;
+    MultiMachineTransport::add_machine(&pool, MM_A).await;
+    MultiMachineTransport::add_machine(&pool, MM_B).await;
     assert_eq!(
         pool.connected_machines(),
-        vec![MACHINE.to_owned(), MACHINE_B.to_owned()],
+        vec![MM_A.to_owned(), MM_B.to_owned()],
         "both machines joined the pool, sorted"
     );
     assert!(
@@ -2180,9 +2248,14 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     pool.send(&ClientCommand::SessionList(SessionList {
         r#type: SessionList::TYPE.to_owned(),
     }));
+    // **Deduplicated inside the wait, not after it.** `add_machine` sends a `session.list` of its own
+    // the moment a member's dial completes — the only moment it can, and what `cadre ps` depends on —
+    // so a machine answers once for that and once for the list above. Waiting on the raw count could
+    // therefore finish on two answers from the *same* machine and then fail with B still in flight.
+    // (Raised by an independent review.)
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     let roster = loop {
-        let found: Vec<(String, String)> = attributed
+        let mut found: Vec<(String, String)> = attributed
             .lock()
             .expect("events mutex")
             .iter()
@@ -2198,6 +2271,8 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
             })
             .flatten()
             .collect();
+        found.sort();
+        found.dedup();
         if found.len() >= 2 {
             break found;
         }
@@ -2207,19 +2282,9 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
-    // **Deduplicated, and the duplicates are not a defect.** `add_machine` sends a `session.list` of
-    // its own the moment a member's dial completes — it is the only moment it can, and `cadre ps`
-    // depends on it — so each machine answers once for that and once for the explicit list above. The
-    // claim under test is which machine each session is filed under, not how many times it said so.
-    let mut roster = roster;
-    roster.sort();
-    roster.dedup();
     assert_eq!(
         roster,
-        vec![
-            (MACHINE.to_owned(), SESSION_A.to_owned()),
-            (MACHINE_B.to_owned(), SESSION_B.to_owned()),
-        ],
+        vec![(MM_A.to_owned(), SESSION_A.to_owned()), (MM_B.to_owned(), SESSION_B.to_owned())],
         "each session must be filed under the machine whose uplink answered for it"
     );
 
@@ -2238,7 +2303,7 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         },
         conversation_id: None,
         cwd: Some("/work".to_owned()),
-        machine_id: MACHINE_B.to_owned(),
+        machine_id: MM_B.to_owned(),
         request_id: Some("spawn-two-machine".to_owned()),
         target: None,
         r#type: SessionSpawn::TYPE.to_owned(),
@@ -2306,20 +2371,18 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     );
     // **And the pool must not have *tried*.** The assertion above passes even when the pool
     // broadcasts, because the relay refuses a session-scoped frame from a client that is not in that
-    // room — measured, by mutating the routing arm to broadcast and watching this test still go green.
-    // So the claim about *routing* has to be read off the sending side: a machine A client asked to
-    // carry machine B's session says so in its own log, either as a refused room join or as a grant
-    // it cannot open. Silence there is the routing table working.
-    let strays: Vec<String> = client_logs
-        .lock()
-        .expect("log mutex")
-        .iter()
-        .filter(|(machine, line)| machine == MACHINE && line.contains(SESSION_B))
-        .map(|(_, line)| line.clone())
-        .collect();
+    // room — measured, by mutating the routing arm to broadcast and watching this test stay green. So
+    // the routing claim is read off the sending side, and from the command itself rather than from a
+    // log line: logging is not a behavioural contract. (Both raised by an independent review.)
+    assert_eq!(
+        for_session(&handed, MM_A, SESSION_B),
+        Vec::<String>::new(),
+        "machine A was handed commands for machine B's session"
+    );
     assert!(
-        strays.is_empty(),
-        "machine A's client was handed a command for machine B's session: {strays:?}"
+        for_session(&handed, MM_B, SESSION_B).iter().any(|kind| kind == "session.input"),
+        "and B was handed the input: {:?}",
+        for_session(&handed, MM_B, SESSION_B)
     );
 
     // ---- 4. removing a machine takes its traffic with it. The pool drops a session-scoped command
@@ -2330,12 +2393,13 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         .iter()
         .filter(|command| matches!(command, ClientCommand::SessionInput(_)))
         .count();
-    pool.remove_machine(MACHINE_B);
+    pool.remove_machine(MM_B);
     assert_eq!(
         pool.connected_machines(),
-        vec![MACHINE.to_owned()],
+        vec![MM_A.to_owned()],
         "only machine A is left in the pool"
     );
+    let handed_before = handed.lock().expect("handed mutex").len();
     pool.send(&ClientCommand::SessionInput(SessionInput {
         client_msg_id: format!("{OWNER}-1"),
         session_id: SESSION_B.to_owned(),
@@ -2343,6 +2407,16 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         r#type: SessionInput::TYPE.to_owned(),
         user_id: OWNER.to_owned(),
     }));
+    // **Handed to nobody at all.** A receive-side check cannot tell "dropped" from "broadcast and
+    // refused by the relay", so it would pass against a pool that kept a broadcast fallback for a
+    // machine it had just removed. `send` is synchronous, so this needs no sleep. (Raised by an
+    // independent review.)
+    assert_eq!(
+        handed.lock().expect("handed mutex").len(),
+        handed_before,
+        "a command for a removed machine must be handed to no member: {:?}",
+        handed_types(&handed)
+    );
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(
         host_b
@@ -2362,8 +2436,61 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
     pool.close().await;
     forwarder_a.stop().await;
     forwarder_b.stop().await;
-    cadre_archive::revoke_writer_lease(MACHINE);
-    cadre_archive::revoke_writer_lease(MACHINE_B);
+    cadre_archive::revoke_writer_lease(MM_A);
+    cadre_archive::revoke_writer_lease(MM_B);
+}
+
+/// How many commands of one type the pool handed to one member.
+fn handed_to(
+    handed: &Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+    machine: &str,
+    kind: &str,
+) -> usize {
+    handed
+        .lock()
+        .expect("handed mutex")
+        .iter()
+        .filter(|(to, command)| to == machine && type_of(command) == kind)
+        .count()
+}
+
+/// The types of every command handed to a member naming `session_id` — the observable both routing
+/// assertions are made against.
+fn for_session(
+    handed: &Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+    machine: &str,
+    session_id: &str,
+) -> Vec<String> {
+    handed
+        .lock()
+        .expect("handed mutex")
+        .iter()
+        .filter(|(to, _)| to == machine)
+        .filter_map(|(_, command)| {
+            let value = serde_json::to_value(command).ok()?;
+            (value.get("sessionId").and_then(|v| v.as_str()) == Some(session_id))
+                .then(|| type_of(command))
+        })
+        .collect()
+}
+
+/// Every hand-off, for a failure message that says what actually happened.
+fn handed_types(
+    handed: &Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+) -> Vec<(String, String)> {
+    handed
+        .lock()
+        .expect("handed mutex")
+        .iter()
+        .map(|(to, command)| (to.clone(), type_of(command)))
+        .collect()
+}
+
+fn type_of(command: &cadre_protocol::generated::ClientCommand) -> String {
+    serde_json::to_value(command)
+        .ok()
+        .and_then(|value| value.get("type").and_then(|k| k.as_str()).map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// The command types one host saw, for a failure message that says what did arrive.
