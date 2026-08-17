@@ -130,8 +130,20 @@ function productVersion(): string {
   return conf.version;
 }
 
-export default defineConfig(({ mode }) => {
+export default defineConfig(({ mode, command }) => {
   const isWeb = mode === "web";
+  /**
+   * `vite dev` -- and so `tauri dev`, whose `beforeDevCommand` is this same script.
+   *
+   * **Both halves are load-bearing, and neither alone is enough.** `command` alone would admit
+   * vitest, which also serves (under mode `"test"`): the defines below apply to unit tests too --
+   * buildVersion.test.ts depends on that -- and `RelayStep` preselects the official relay
+   * whenever one exists, so a dev default reaching vitest would silently retarget the probe in
+   * every test that types a URL instead of clicking that radio. `mode` alone would admit
+   * `vite build --mode development`, which is an *artifact*, and an artifact is the one thing
+   * that must never carry the loopback default -- see the define's comment.
+   */
+  const isDevServer = command === "serve" && mode === "development";
 
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
@@ -162,10 +174,19 @@ export default defineConfig(({ mode }) => {
       CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri"),
       CADRE_APP_VERSION: JSON.stringify(productVersion()),
       // The relay offered as "official" on the first step of sign-in, so a first-run user
-      // does not need to know a URL. Empty is the default and hides the option rather than
-      // pointing it at nothing -- see src/platform/officialRelay.ts. A distribution sets
-      // CADRE_OFFICIAL_RELAY_URL in the build environment.
-      CADRE_OFFICIAL_RELAY_URL: JSON.stringify(process.env.CADRE_OFFICIAL_RELAY_URL ?? ""),
+      // does not need to know a URL. A distribution sets CADRE_OFFICIAL_RELAY_URL in the build
+      // environment; empty hides the option rather than pointing it at nothing -- see
+      // src/platform/officialRelay.ts.
+      //
+      // The dev server falls back to the local stack (deploy/docker-compose.dev.yml publishes
+      // the relay on 8790) because a developer's "official relay" *is* that one, and the
+      // alternative is retyping it into the dialog on every fresh profile. `probeRelay` accepts
+      // cleartext to loopback and nowhere else (src/relay/version.ts), so http here is not a
+      // hole. Deliberately not a fallback for builds: a release that offered a button pointing
+      // at a port on the user's own machine would be worse than offering nothing.
+      CADRE_OFFICIAL_RELAY_URL: JSON.stringify(
+        process.env.CADRE_OFFICIAL_RELAY_URL ?? (isDevServer ? "http://localhost:8790" : ""),
+      ),
     },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: {

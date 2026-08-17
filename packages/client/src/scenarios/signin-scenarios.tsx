@@ -95,6 +95,20 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
     <RelayStep fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })} officialRelayUrl="" onResolved={() => {}} />
   ),
 
+  /*
+   * The only relay-step scenario that passes no `officialRelayUrl`, and the only one that is
+   * therefore about this *build* rather than about a hypothetical one.
+   *
+   * The two above pin the prop, which makes them stable screenshots and makes them blind to the
+   * define behind it: with `CADRE_OFFICIAL_RELAY_URL` reaching nothing, the state a developer
+   * actually met -- one radio and an empty box -- was the only state with no coverage at all.
+   * Under the scenarios server (`vite --port 3100`, mode development) this renders the dev
+   * fallback, so it fails if that fallback stops arriving.
+   */
+  "signin-relay-step-dev-default": (
+    <RelayStep fetchImpl={routedFetch({ "/version": { body: CADRE_VERSION } })} onResolved={() => {}} />
+  ),
+
   "signin-relay-not-cadre": (
     <PreFailedRelayStep detail={{ "/version": { body: { hello: "world" } } }} url="https://example.com" />
   ),
@@ -182,6 +196,7 @@ export { SignInDialog, WorkspaceDialog };
 export const signInScenarioTitles: Record<string, string> = {
   "signin-relay-step": "Sign in 1 - which relay",
   "signin-relay-step-self-hosted": "Sign in 1 - no official relay in this build",
+  "signin-relay-step-dev-default": "Sign in 1 - the official relay this build actually carries",
   "signin-relay-not-cadre": "Sign in 1 - not a CADRE relay",
   "signin-relay-unreachable": "Sign in 1 - unreachable",
   "signin-credentials": "Sign in 2 - email and password",
@@ -197,6 +212,8 @@ export const signInScenarioTitles: Record<string, string> = {
 export const signInScenarioDescriptions: Record<string, string> = {
   "signin-relay-step": "Official relay or a typed URL; the probe runs before any password is asked for.",
   "signin-relay-step-self-hosted": "CADRE_OFFICIAL_RELAY_URL unset: the option is hidden, not shown pointing at nothing.",
+  "signin-relay-step-dev-default":
+    "No prop, so this is the build-time define: a dev server offers the local relay on 8790.",
   "signin-relay-not-cadre": "Something answered and it was not a relay - a different sentence from 'unreachable'.",
   "signin-relay-unreachable": "Nothing answered. The remedy is the address or the network, not the app.",
   "signin-credentials": "Email and password, with the create-account tab alongside.",

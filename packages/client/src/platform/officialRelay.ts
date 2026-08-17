@@ -6,8 +6,15 @@
  * environment.
  *
  * **Unset hides the option rather than showing a dead one.** A build with no official relay is
- * every developer build and every self-hosted fork; offering them a button that points at
- * nothing would make the most prominent choice on the screen the one that cannot work.
+ * every self-hosted fork, and every release until a distribution sets that variable; offering
+ * them a button that points at nothing would make the most prominent choice on the screen the
+ * one that cannot work.
+ *
+ * The one exception is the **dev server**, which falls back to `http://localhost:8790` -- the
+ * relay deploy/docker-compose.dev.yml publishes, and the only relay a developer build has any
+ * business defaulting to. That fallback is scoped to `vite dev` in vite.config.ts and is
+ * asserted per mode in officialRelay.test.ts, because the two ways for it to go wrong (a dev
+ * server that stops offering it, a release that starts) are both silent.
  *
  * The `declare const` + `typeof` guard is this repo's idiom for a vite define (see
  * platform/index.ts and platform/buildVersion.ts): it keeps the module working under vitest,
