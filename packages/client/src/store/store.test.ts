@@ -2,6 +2,9 @@ import { describe, it, expect, beforeEach, afterEach } from "vitest";
 import type { DaemonEventMsg, OrgTree, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import { emptyContext, selectActiveRelayAccount } from "./context.js";
 import { createSessionStore } from "./store.js";
+// The consumer of `liveEventAt`, so the store tests can assert the *row* a provenance decision
+// produces rather than only the map behind it.
+import { lastActivityAt } from "../components/session-list.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import { DEFAULT_FONTS } from "../theme/fonts.js";
 
@@ -135,6 +138,179 @@ describe("session store", () => {
     expect(store.getState().presence.has("s-2")).toBe(true);
     expect(store.getState().turns.has("s-1")).toBe(false);
     expect(store.getState().turns.has("s-2")).toBe(true);
+    expect(store.getState().liveEventAt.has("s-1")).toBe(false);
+    expect(store.getState().liveEventAt.has("s-2")).toBe(true);
+  });
+
+  /**
+   * An event's provenance is settled when it arrives (#206).
+   *
+   * The store is the only place that can record it: whether a binding of ours was executing the
+   * conversation is a fact about the *moment* the event landed, and by the time a row is drawn the
+   * state may have changed. Everything `lastActivityAt` does rests on this map, so all three cases
+   * are pinned here rather than inferred from the roster later.
+   */
+  describe("event provenance", () => {
+    const at = (ts: string, seq = 0, sessionId = "s-1"): DaemonEventMsg => ({
+      type: "session.event", sessionId, seq, ts, event: { kind: "assistant_text", data: { text: "x" } },
+    });
+
+    it("records an event that arrives while the session is alive", () => {
+      const store = createSessionStore();
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary });
+      store.getState().applyEvent(at("2026-06-08T10:05:00.000Z"));
+
+      expect(store.getState().liveEventAt.get("s-1")).toBe("2026-06-08T10:05:00.000Z");
+    });
+
+    // A mirror's replay: stamped with the clock at the moment the tailer read each line, and no
+    // witness to anything. A take-over afterwards must not promote it.
+    it("does not record a replay that arrives while the session is occupied, nor a later take-over", () => {
+      const store = createSessionStore();
+      const mirror: SessionSummary = { ...summary, state: "occupied" };
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary: mirror });
+      store.getState().applyEvent(at("2026-06-08T10:05:00.000Z"));
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created", summary: { ...mirror, state: "alive" },
+      });
+
+      expect(store.getState().liveEventAt.has("s-1")).toBe(false);
+    });
+
+    // `session.attach` asks from seq 0, so opening a taken-over mirror again re-delivers the whole
+    // reader-stamped replay - this time with the session `alive`. An event already held is not new
+    // evidence, whatever state it arrives into.
+    it("does not record a re-delivered replay of an event it already holds", () => {
+      const store = createSessionStore();
+      const mirror: SessionSummary = { ...summary, state: "occupied" };
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary: mirror });
+      store.getState().applyEvent(at("2026-06-08T10:05:00.000Z"));
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created", summary: { ...mirror, state: "alive" },
+      });
+      store.getState().applyEvent(at("2026-06-08T10:05:00.000Z"));
+
+      expect(store.getState().liveEventAt.has("s-1")).toBe(false);
+      expect(store.getState().transcripts.get("s-1")).toHaveLength(1);
+    });
+
+    // Monotonic: a straggler arriving out of order cannot walk the watermark backwards.
+    it("keeps the newest live timestamp when events arrive out of order", () => {
+      const store = createSessionStore();
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary });
+      store.getState().applyEvent(at("2026-06-08T10:06:00.000Z", 1));
+      store.getState().applyEvent(at("2026-06-08T10:05:00.000Z", 0));
+
+      expect(store.getState().liveEventAt.get("s-1")).toBe("2026-06-08T10:06:00.000Z");
+    });
+
+    /**
+     * A **first** attach to a session that is *already* alive, which the already-held rule does not
+     * cover: nothing is held yet, so every reader stamp is new.
+     *
+     * A peer that carries a mirror's replay ring across a take-over publishes exactly this: `alive`,
+     * a `modifiedAt` that is still the transcript's mtime (a replay does not re-emit, so it never
+     * advanced it), and a ring of lines stamped when the tailer read them. The seq is what gives it
+     * away - the roster already knew about these events and declined to date the session from them.
+     */
+    it("does not record a replay the roster's lastSeq has already accounted for", () => {
+      const store = createSessionStore();
+      store.getState().applyEvent({
+        type: "session.list.result",
+        sessions: [{ ...summary, state: "alive", modifiedAt: "2026-06-08T10:00:00.000Z", lastSeq: 2 }],
+      });
+      for (const seq of [0, 1, 2]) store.getState().applyEvent(at("2026-06-15T09:30:00.000Z", seq));
+
+      expect(store.getState().liveEventAt.has("s-1")).toBe(false);
+      expect(store.getState().transcripts.get("s-1")).toHaveLength(3);
+    });
+
+    // The other side of that boundary: the first event past `lastSeq` is the binding's own work.
+    it("records an event past the roster's lastSeq", () => {
+      const store = createSessionStore();
+      store.getState().applyEvent({
+        type: "session.list.result",
+        sessions: [{ ...summary, state: "alive", modifiedAt: "2026-06-08T10:00:00.000Z", lastSeq: 2 }],
+      });
+      store.getState().applyEvent(at("2026-06-15T09:30:00.000Z", 3));
+
+      expect(store.getState().liveEventAt.get("s-1")).toBe("2026-06-15T09:30:00.000Z");
+    });
+
+    /**
+     * A watermark recorded against a roster that turned out to be wrong is not a witness.
+     *
+     * The client's roster still said `alive` while the machine had already handed the conversation
+     * back; the `occupied` summary arrives afterwards, and relay lag can put those in either order.
+     * Nothing else clears this map and transcripts survive a reconnect, so before retraction the
+     * mis-recorded stamp was permanent.
+     */
+    it("retracts a watermark when a later roster snapshot says the session is not alive", () => {
+      const store = createSessionStore();
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...summary, state: "alive", modifiedAt: "2026-06-08T10:00:00.000Z", lastSeq: -1 },
+      });
+      store.getState().applyEvent(at("2026-06-15T09:30:00.000Z", 0));
+      expect(store.getState().liveEventAt.get("s-1")).toBe("2026-06-15T09:30:00.000Z");
+
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...summary, state: "occupied", modifiedAt: "2026-06-08T10:00:00.000Z", lastSeq: 0 },
+      });
+
+      expect(store.getState().liveEventAt.has("s-1")).toBe(false);
+    });
+
+    it("retracts through a roster listing too, and leaves an alive session's witness alone", () => {
+      const store = createSessionStore();
+      const other: SessionSummary = { ...summary, sessionId: "s-2" };
+      store.getState().applyEvent({ type: "session.list.result", sessions: [summary, other] });
+      store.getState().applyEvent(at("2026-06-15T09:30:00.000Z", 0, "s-1"));
+      store.getState().applyEvent(at("2026-06-15T09:31:00.000Z", 0, "s-2"));
+
+      store.getState().applyEvent({
+        type: "session.list.result",
+        sessions: [{ ...summary, state: "dead" }, other],
+      });
+
+      expect(store.getState().liveEventAt.has("s-1")).toBe(false);
+      expect(store.getState().liveEventAt.get("s-2")).toBe("2026-06-15T09:31:00.000Z");
+    });
+
+    /**
+     * The limitation this design accepts, pinned so it is a decision rather than a surprise.
+     *
+     * A genuine event that arrives *ahead* of the lifecycle summary announcing the session is alive
+     * is never made a witness, and nothing promotes it later - the repair would be indistinguishable
+     * from #206's laundering. The cost is bounded: the row reads the daemon's `modifiedAt`, a real
+     * observation, and the next roster message - which carries a `modifiedAt` the daemon advanced for
+     * that very event - corrects it.
+     */
+    it("leaves a witness that arrived before its alive summary unpromoted, and lets the roster repair it", () => {
+      const store = createSessionStore();
+      const occupied: SessionSummary = { ...summary, state: "occupied", modifiedAt: "2026-06-15T09:10:00.000Z" };
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary: occupied });
+      store.getState().applyEvent(at("2026-06-15T09:31:00.000Z", 0));
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...occupied, state: "alive", lastSeq: 0 },
+      });
+
+      // Not promoted: the state said `occupied` when it landed, and no later message may overrule it.
+      expect(store.getState().liveEventAt.has("s-1")).toBe(false);
+      expect(lastActivityAt(store.getState().sessions.get("s-1")!, store.getState().transcripts, store.getState().liveEventAt))
+        .toBe("2026-06-15T09:10:00.000Z");
+
+      // The daemon advanced `modified_at` for that same event when it emitted it, so the next roster
+      // snapshot carries the answer and the row catches up without any local guesswork.
+      store.getState().applyEvent({
+        type: "session.lifecycle", sessionId: "s-1", change: "created",
+        summary: { ...occupied, state: "alive", lastSeq: 0, modifiedAt: "2026-06-15T09:31:00.000Z" },
+      });
+      expect(lastActivityAt(store.getState().sessions.get("s-1")!, store.getState().transcripts, store.getState().liveEventAt))
+        .toBe("2026-06-15T09:31:00.000Z");
+    });
   });
 
   it("appends transcript events ordered and deduped by seq", () => {

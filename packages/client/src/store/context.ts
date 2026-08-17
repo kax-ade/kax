@@ -65,6 +65,23 @@ export interface RelayContext {
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
+  /**
+   * Per session, the newest event timestamp this client is willing to treat as evidence of activity
+   * - its record of which of the events it holds are **witnesses**. See `lastActivityAt`.
+   *
+   * Written when an event *arrives*, because that is the only moment its provenance is knowable. A
+   * mirror's events are stamped with the clock at the instant the tailer *read* the line, so a first
+   * attach replays a week-old conversation as events that all claim "now"; they are not evidence of
+   * anything, and a take-over that makes the session `alive` afterwards must not turn them into
+   * evidence retroactively (#206). Asking the state *now* did exactly that.
+   *
+   * Three rules keep an entry honest, all in `applyEvent`: the session must be `alive` when the
+   * event lands, the event must be past the roster's `lastSeq` (so a replay the roster has already
+   * accounted for cannot contribute), and the event must not already be held. And one rule keeps a
+   * *mistaken* entry from being permanent: a later roster snapshot showing the session not alive
+   * retracts it. See `retractable`.
+   */
+  liveEventAt: Map<string, string>;
 }
 
 export interface ActiveScope {
@@ -105,6 +122,8 @@ export interface ActiveProjection {
   presence: Map<string, PresenceViewer[]>;
   turns: Map<string, { holder: Viewer | null; expiresAt: string | null }>;
   transcripts: Map<string, SessionEventMsg[]>;
+  /** See {@link RelayContext.liveEventAt}. */
+  liveEventAt: Map<string, string>;
 }
 
 export function emptyContext(kind: "relay" | "local", contextId: ContextId): RelayContext {
@@ -121,6 +140,7 @@ export function emptyContext(kind: "relay" | "local", contextId: ContextId): Rel
     presence: new Map<string, PresenceViewer[]>(),
     turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
     transcripts: new Map<string, SessionEventMsg[]>(),
+    liveEventAt: new Map<string, string>(),
   };
 }
 
@@ -140,6 +160,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
       presence: new Map<string, PresenceViewer[]>(),
       turns: new Map<string, { holder: Viewer | null; expiresAt: string | null }>(),
       transcripts: new Map<string, SessionEventMsg[]>(),
+      liveEventAt: new Map<string, string>(),
     };
   }
 
@@ -157,6 +178,7 @@ export function projectActive(contexts: Map<ContextId, RelayContext>, active: Ac
     presence: context.presence,
     turns: context.turns,
     transcripts: context.transcripts,
+    liveEventAt: context.liveEventAt,
   };
 }
 

@@ -12,13 +12,16 @@ export function useChatListModel(): ChatListModel {
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
   const transcripts = useSessionState((s) => s.transcripts);
+  // Which held events are witnesses to activity, which is what the row order is sorted on; see
+  // `lastActivityAt`.
+  const liveEventAt = useSessionState((s) => s.liveEventAt);
   const activeKey = useSessionState((s) => s.activeProjectKey);
   // Present only in a relay context, where it - not `projects` - is what names a project; see
   // `buildChatListModel`.
   const org = useSessionState((s) => s.org);
   const workspaceId = useSessionState((s) => s.active.workspaceId);
   return useMemo(
-    () => buildChatListModel({ machines, sessions, projects, transcripts, activeKey, org, workspaceId }),
-    [machines, sessions, projects, transcripts, activeKey, org, workspaceId],
+    () => buildChatListModel({ machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId }),
+    [machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId],
   );
 }

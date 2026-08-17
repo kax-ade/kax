@@ -349,6 +349,55 @@ describe("chat list rows", () => {
     }
   });
 
+  /**
+   * #206: taking over a mirror must not re-date it to the moment it was attached to.
+   *
+   * The whole path, through the store, because that is where the fix has to live: the attach replays
+   * a conversation that was last written 9 minutes ago as events the tailer stamped "now", the user
+   * then takes it over in place - which emits no event of its own - and the row must still read the
+   * transcript's mtime. Whether an event is a witness is decided when it *arrives*; a state change
+   * afterwards cannot promote one retroactively.
+   */
+  it("keeps a taken-over mirror dated by its transcript, not by the attach that replayed it", () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date("2026-06-15T09:30:00.000Z"));
+      const store = createSessionStore();
+      seed(store);
+      const mirror = session("s-mirror", {
+        projectId: "p-1",
+        name: "Mirrored codex run",
+        state: "occupied",
+        startedAt: "2026-06-15T08:49:00.000Z",
+        modifiedAt: "2026-06-15T09:21:00.000Z",
+        lastSeq: 1,
+      });
+      store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-mirror", change: "created", summary: mirror });
+      // The replay: every line stamped with the clock at the moment the tailer read it.
+      for (const seq of [0, 1]) {
+        store.getState().applyEvent({
+          type: "session.event",
+          sessionId: "s-mirror",
+          seq,
+          ts: "2026-06-15T09:30:00.000Z",
+          event: { kind: "assistant_text", data: { text: `#${seq}` } },
+        });
+      }
+      // Taken over in place: only the state changes.
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId: "s-mirror",
+        change: "created",
+        summary: { ...mirror, state: "alive" },
+      });
+      renderSidebar(store);
+
+      expect(screen.getByLabelText(/open session Mirrored codex run/).textContent).toContain("9m ago");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("titles a session with no name from its first user message", () => {
     const store = createSessionStore();
     seed(store);
