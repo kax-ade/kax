@@ -160,7 +160,10 @@ Things measured while building this that are worth someone else's attention.
    both inputs are read at run time (not `include_str!`), so a corpus or artifact edit turns
    `cargo test` red with no rebuild and no `-count=1`. Confirmed by mutating each and watching it
    fail.
-8. **The corpus reaches five `$defs`.** Everything this crate says about the rest is
+8. **The corpus reaches a short, enumerated list of `$defs`** — named in `WANT_DIRECT` and its
+   sibling lists in `tests/conformance.rs`, and counted against the artifact's own total by
+   `schema/vectors.test.ts`, which is the one place that ratio is fenced rather than asserted in
+   prose. Everything this crate says about the rest is
    "they compile and they generate types", which is what `every_def_compiles` and the generator's
    keyword allowlist assert — and no more than that. The gaps in `schema/README.md` (`format` not
    asserted, `minLength` counted in code points rather than UTF-16 units, alias distinctions lost,
@@ -170,6 +173,16 @@ Things measured while building this that are worth someone else's attention.
    *representations* those types share can be asserted on one type each, which is what
    `tests/generated_types.rs` now does: dispatch, dispatch inside a `Vec`, the three unknown-key
    policies, and all four rows of finding 3's table.
+
+   Two vectors — both on `PtyOutput`, and both named in `WANT_REJECTED` — carry an expectation the
+   corpus could not previously state: **this crate is the only runner that can refuse an input the
+   artifact admits**, so `expect.rejectedBy` names it (`rust-serde`) and gives a substring its
+   refusal must contain. Both cases are `serde`'s
+   derive being stricter than every validator — `duplicate field` where RFC 8259 leaves the answer
+   open and `JSON.parse` takes last-wins, and 2^63 not fitting the `i64` an `integer` renders as.
+   `check_rejected_by` in `tests/conformance.rs` also asserts the *reason*, and that the same
+   payload's last-wins value goes through, because "the deserialiser errored" is otherwise
+   satisfied by an unreadable document.
 9. **A closed list of keyword *names* is not a closed list of constructs.** `enum` and `const` are
    both on the generator's allowlist, and both carried a value it had no rendering for.
    `{"type": "integer", "enum": [1, 2]}` emitted `i64` — the enum constraint dropped in silence,
