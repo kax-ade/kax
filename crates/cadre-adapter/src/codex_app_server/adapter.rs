@@ -8,8 +8,10 @@ use cadre_protocol::generated::{EventKind, Vendor};
 use serde_json::{json, Value};
 
 use super::client::{ClientHandlers, JsonRpcClient, ScriptedTransport, Transport};
+use super::contract;
 use super::normalize::normalize_app_server_notification;
 use super::protocol::is_approval_method;
+use crate::version::VersionProbe;
 use crate::availability::AdapterAvailability;
 use crate::codex::executable::{
     codex_app_server_env, codex_availability, resolve_codex_app_server_command,
@@ -41,11 +43,17 @@ impl std::fmt::Debug for Connect {
 #[derive(Debug)]
 pub struct CodexAppServerAdapter {
     connect: Connect,
+    /// Test seam: the process-wide [`VersionProbe`] unless one is handed in, so a scripted session
+    /// can be asked what it reports without spawning `codex --version`.
+    versions: Option<Arc<VersionProbe>>,
+    /// The executable a scripted session should report on. `Connect::Spawn` learns it from the
+    /// resolution instead, so production never has to be told.
+    version_of: Option<String>,
 }
 
 impl Default for CodexAppServerAdapter {
     fn default() -> Self {
-        Self { connect: Connect::Spawn }
+        Self { connect: Connect::Spawn, versions: None, version_of: None }
     }
 }
 
@@ -57,7 +65,30 @@ impl CodexAppServerAdapter {
 
     #[must_use]
     pub fn scripted(transport: Arc<ScriptedTransport>) -> Self {
-        Self { connect: Connect::Scripted(transport) }
+        Self { connect: Connect::Scripted(transport), ..Self::default() }
+    }
+
+    /// Report the version of `executable` through `probe` rather than through the process-wide one.
+    #[must_use]
+    pub fn with_versions(mut self, probe: Arc<VersionProbe>, executable: impl Into<String>) -> Self {
+        self.versions = Some(probe);
+        self.version_of = Some(executable.into());
+        self
+    }
+
+    /// The one channel the version fact travels on. `await`ed inline at session start rather than
+    /// spawned: the memo makes it free after the first session, and an event that races the first
+    /// turn is an event a transcript reader finds in the wrong place.
+    async fn report_version(&self, sink: &crate::queue::EventSink, executable: &str) {
+        let found = match &self.versions {
+            Some(probe) => probe.of(executable).await,
+            None => crate::version::version_probe().of(executable).await,
+        };
+        sink.emit(
+            EventKind::Status,
+            crate::version::VersionReport::new("codex", found, contract::RECORDED_AGAINST)
+                .status_event(),
+        );
     }
 }
 
@@ -84,12 +115,23 @@ impl AgentAdapter for CodexAppServerAdapter {
         &self,
         opts: SpawnOptions,
     ) -> Result<(Box<dyn AgentSession>, Events), AdapterError> {
-        let transport: Arc<dyn Transport> = match &self.connect {
-            Connect::Scripted(scripted) => Arc::clone(scripted) as Arc<dyn Transport>,
-            Connect::Spawn => spawn_app_server(&opts)?,
+        let (transport, spawned_from): (Arc<dyn Transport>, Option<String>) = match &self.connect {
+            Connect::Scripted(scripted) => (Arc::clone(scripted) as Arc<dyn Transport>, None),
+            Connect::Spawn => {
+                let (transport, command) = spawn_app_server(&opts)?;
+                (transport, Some(command))
+            }
         };
         let client = JsonRpcClient::new(transport);
         let (sink, events) = queue::channel();
+
+        // Before the handshake, so the first thing in a transcript is what the rest of it was
+        // produced by. Never fatal: `report_version` has no failure path — an unreachable or
+        // unreadable binary is a value in the event, and the session starts either way.
+        if let Some(executable) = self.version_of.clone().or(spawned_from) {
+            self.report_version(&sink, &executable).await;
+        }
+
         let approvals: Arc<Mutex<HashMap<String, PendingApproval>>> =
             Arc::new(Mutex::new(HashMap::new()));
 
@@ -442,7 +484,7 @@ fn requested_profile(params: &Value) -> Option<&Value> {
 /// `CADRE_CODEX_PATH` override exists precisely for machines where `codex` is not on `PATH`. A bare
 /// `codex` remains the last resort, so an install the OS can find and the walk cannot is spawned
 /// exactly as it is today.
-fn spawn_app_server(opts: &SpawnOptions) -> Result<Arc<dyn Transport>, AdapterError> {
+fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String), AdapterError> {
     let deps = PathSearchDeps::host();
     let resolved = resolve_codex_app_server_command(&deps).map_err(AdapterError::Unavailable)?;
     let env = codex_app_server_env(
@@ -479,7 +521,9 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<Arc<dyn Transport>, AdapterEr
     let stdout = child.stdout.take().ok_or_else(|| {
         AdapterError::Other("the codex app-server was started without a stdout pipe".into())
     })?;
-    Ok(Arc::new(ChildTransport::new(child, stdin, stdout)))
+    // The resolved command travels back with the transport so the version probe asks about the
+    // binary this session is actually driving — not about whatever a second `PATH` walk would find.
+    Ok((Arc::new(ChildTransport::new(child, stdin, stdout)), resolved.command))
 }
 
 /// A child-process failure turned into something the operator can act on.
@@ -605,6 +649,49 @@ mod tests {
         let (session, events) = adapter.start(opts).await.expect("the handshake to complete");
         driver.await.unwrap();
         (transport, session, events)
+    }
+
+    /// `started`, plus a scripted version probe, so the reported build can be asserted without a
+    /// `codex` on the machine.
+    async fn started_reporting(
+        version_line: Result<String, String>,
+    ) -> (Box<dyn AgentSession>, Events) {
+        let transport = ScriptedTransport::new(None);
+        let probe = Arc::new(crate::version::VersionProbe::scripted(
+            move |_| version_line.clone(),
+            |_| Some(crate::version::Stamp { len: 1, modified_ms: 0 }),
+        ));
+        let adapter = CodexAppServerAdapter::scripted(Arc::clone(&transport))
+            .with_versions(probe, "/usr/bin/codex");
+        let feeding = Arc::clone(&transport);
+        let driver = tokio::spawn(async move { handshake(&feeding, "t-1").await });
+        let (session, events) = adapter.start(SpawnOptions::new("/repo")).await.unwrap();
+        driver.await.unwrap();
+        (session, events)
+    }
+
+    #[tokio::test]
+    async fn the_first_event_of_a_session_says_what_it_is_running_against() {
+        // Before the handshake, so a transcript opens with the fact every later frame has to be
+        // read against. The recorded build is 0.147.0, so 0.150.1 is drift the client can render.
+        let (_session, mut events) = started_reporting(Ok("codex-cli 0.150.1".into())).await;
+        let first = events.recv().await.unwrap();
+        assert_eq!(first.kind, EventKind::Status);
+        assert_eq!(first.data["phase"], json!("vendor_version"));
+        assert_eq!(first.data["vendor"], json!("codex"));
+        assert_eq!(first.data["version"], json!("0.150.1"));
+        assert_eq!(first.data["drift"], json!("ahead"));
+        assert_eq!(first.data["recordedAgainst"], json!(contract::RECORDED_AGAINST));
+    }
+
+    #[tokio::test]
+    async fn a_version_that_cannot_be_read_still_starts_the_session() {
+        // The whole non-fatality promise, asserted where it would be broken: an unrecognised
+        // version is normal after a vendor update, so the session must run anyway.
+        let (session, mut events) = started_reporting(Err("no such file".into())).await;
+        let first = events.recv().await.unwrap();
+        assert_eq!(first.data["drift"], json!("unknown"));
+        assert_eq!(session.vendor_session_id().as_deref(), Some("t-1"), "the session still started");
     }
 
     #[tokio::test]
@@ -870,6 +957,77 @@ mod tests {
                 approval_reply(&entry, true, ApprovalScope::Once, None).is_err(),
                 "{profile} is not a grantable profile"
             );
+        }
+    }
+
+    /// Every reply frame this module can produce, over every decision it can be asked for.
+    fn every_reply_shape() -> Vec<(&'static str, Value)> {
+        let mut out = Vec::new();
+        for method in crate::codex_app_server::APPROVAL_METHODS {
+            for allow in [true, false] {
+                for scope in [ApprovalScope::Once, ApprovalScope::Session] {
+                    let entry = PendingApproval {
+                        id: json!("p1"),
+                        method: (*method).to_string(),
+                        // A grantable profile, so `permissions_grant` reaches its success path.
+                        params: json!({ "permissions": { "filesystem": {} } }),
+                    };
+                    // A refusal is a reply shape that is never sent, so it contributes nothing.
+                    if let Ok(reply) = approval_reply(&entry, allow, scope, None) {
+                        out.push((*method, reply));
+                    }
+                }
+            }
+        }
+        out
+    }
+
+    #[test]
+    fn contract_declares_exactly_the_reply_fields_and_values_this_module_produces() {
+        // **The fence that ties `CONTRACT` to the code rather than to a comment.** `CONTRACT` is
+        // hand-maintained by design (there is no type to derive it from — the replies are built as
+        // `serde_json::Value`), and the schema gate only checks `CONTRACT` against the vendor. So
+        // without this, a change to *what CADRE writes* leaves a stale declaration that the gate
+        // then checks happily: the reply shapes here changed and the gate stayed green until a
+        // human noticed. It runs `approval_reply` itself and holds `CONTRACT` to the output, both
+        // ways round.
+        use crate::codex_app_server::contract::{At, Use, CONTRACT};
+
+        for (method, reply) in every_reply_shape() {
+            let spec = CONTRACT.iter().find(|s| s.method == method).expect("declared in CONTRACT");
+            let written: Vec<&crate::codex_app_server::contract::Claim> =
+                spec.claims.iter().filter(|c| c.at == At::Result && c.use_ == Use::Writes).collect();
+
+            for (field, value) in reply.as_object().expect("a reply object") {
+                let claim = written
+                    .iter()
+                    .find(|c| c.path == field || c.path.starts_with(&format!("{field}.")))
+                    .unwrap_or_else(|| {
+                        panic!("{method} writes `{field}`, which CONTRACT does not declare")
+                    });
+                if let Some(text) = value.as_str() {
+                    assert!(
+                        claim.literals.contains(&text),
+                        "{method} writes `{field}: {text}`, which CONTRACT does not list",
+                    );
+                }
+            }
+
+            // The reverse, which is what a *removed* value needs: a literal CONTRACT still declares
+            // but nothing produces is a stale claim, and a stale claim is checked against the
+            // vendor as though it were live.
+            for claim in &written {
+                for literal in claim.literals {
+                    let produced = every_reply_shape().into_iter().any(|(m, reply)| {
+                        m == method && reply.get(claim.path).and_then(Value::as_str) == Some(literal)
+                    });
+                    assert!(
+                        produced,
+                        "CONTRACT declares {method} writes `{}: {literal}`, and nothing does",
+                        claim.path
+                    );
+                }
+            }
         }
     }
 
