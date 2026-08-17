@@ -125,92 +125,115 @@ impl AgentAdapter for ClaudeAdapter {
             }
         }
 
-        let (session, mut sdk_events) = cadre_claude_sdk::Session::spawn(options).await?;
+        let (session, sdk_events) = cadre_claude_sdk::Session::spawn(options).await?;
         let session = Arc::new(session);
         let (sink, events) = queue::channel();
 
         // The pump. Owns the SDK event stream and the correlation table; the session object below
         // only ever *reads* the table, so there is one writer.
         let pending = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
-        let pump_pending = Arc::clone(&pending);
-        let pump_sink: EventSink = sink.clone();
-        tokio::spawn(async move {
-            while let Some(event) = sdk_events.next().await {
-                match event {
-                    cadre_claude_sdk::Event::Message(msg) => {
-                        for ev in normalize_sdk_message(&msg) {
-                            pump_sink.push(ev);
-                        }
-                    }
-                    cadre_claude_sdk::Event::PermissionRequest(ask) => {
-                        let tool_use_id = ask.tool_use_id().to_string();
-                        // Keyed on `tool_use_id`, which is what `canUseTool` gave the TypeScript
-                        // as `toolUseID` and what the daemon's `trackPendingRequest` already keys
-                        // on. The *control-frame* id is the second half of the answer key and is
-                        // remembered here so the caller never has to know there are two.
-                        pump_pending.lock().await.insert(tool_use_id.clone(), ask.request_id.clone());
-                        pump_sink.emit(
-                            EventKind::PermissionRequest,
-                            json!({
-                                "requestId": tool_use_id,
-                                "tool": ask.request.tool_name,
-                                "input": ask.request.input,
-                            }),
-                        );
-                    }
-                    cadre_claude_sdk::Event::PermissionCancelled { tool_use_id, reason, .. } => {
-                        pump_pending.lock().await.remove(&tool_use_id);
-                        // A `permission_withdrawn`, not a resolution: the audit log's value is that
-                        // every row names a real person who really decided, and a synthetic
-                        // approver spends it. Same reasoning as `pty::SessionApprovals`.
-                        pump_sink.emit(
-                            EventKind::PermissionWithdrawn,
-                            json!({
-                                "requestId": tool_use_id,
-                                "cause": "session_ended",
-                                "reason": format!("the CLI withdrew this request ({reason:?})"),
-                            }),
-                        );
-                    }
-                    cadre_claude_sdk::Event::PermissionGateDisabled { permission_mode } => {
-                        // Said out loud. A gate that never fires is indistinguishable from a
-                        // session that needed no approval, and that is the one thing a security
-                        // control may not be.
-                        pump_sink.emit(
-                            EventKind::Error,
-                            json!({ "message": format!(
-                                "this Claude session resolved permission mode {permission_mode}, so \
-                                 the CLI answers tool permissions itself and CADRE cannot gate them"
-                            ) }),
-                        );
-                    }
-                    cadre_claude_sdk::Event::WireDrift { reason, .. } => {
-                        pump_sink.emit(
-                            EventKind::Status,
-                            json!({ "phase": "wire_drift", "detail": reason }),
-                        );
-                    }
-                    cadre_claude_sdk::Event::Closed { status, stderr_tail } => {
-                        let mut data = serde_json::Map::new();
-                        data.insert("phase".into(), json!("exited"));
-                        if let Some(status) = status {
-                            data.insert("detail".into(), json!(status));
-                        }
-                        if !stderr_tail.is_empty() {
-                            data.insert("stderr".into(), json!(stderr_tail));
-                        }
-                        pump_sink.push(crate::types::NormalizedEvent::new(
-                            EventKind::Status,
-                            serde_json::Value::Object(data),
-                        ));
-                        break;
-                    }
-                }
-            }
-        });
+        tokio::spawn(pump(sdk_events, sink.clone(), Arc::clone(&pending)));
 
         Ok((Box::new(ClaudeSdkSession { session, pending, _sink: sink }), events))
     }
+}
+
+/// Drain the SDK's event stream onto CADRE's, until the CLI closes.
+///
+/// A free function rather than an inline `async move` block so the translation it performs can be
+/// driven by a test over [`cadre_claude_sdk::Session::over_streams`] — the payloads below are the
+/// only thing a remote approver ever sees, and a payload asserted anywhere but here is a payload
+/// asserted on a copy of the code that runs.
+async fn pump(
+    mut sdk_events: cadre_claude_sdk::Events,
+    pump_sink: EventSink,
+    pump_pending: Arc<Mutex<std::collections::HashMap<String, String>>>,
+) {
+    while let Some(event) = sdk_events.next().await {
+        match event {
+            cadre_claude_sdk::Event::Message(msg) => {
+                for ev in normalize_sdk_message(&msg) {
+                    pump_sink.push(ev);
+                }
+            }
+            cadre_claude_sdk::Event::PermissionRequest(ask) => {
+                let tool_use_id = ask.tool_use_id().to_string();
+                // Keyed on `tool_use_id`, which is what `canUseTool` gave the TypeScript
+                // as `toolUseID` and what the daemon's `trackPendingRequest` already keys
+                // on. The *control-frame* id is the second half of the answer key and is
+                // remembered here so the caller never has to know there are two.
+                pump_pending.lock().await.insert(tool_use_id, ask.request_id.clone());
+                pump_sink
+                    .emit(EventKind::PermissionRequest, permission_request_data(&ask));
+            }
+            cadre_claude_sdk::Event::PermissionCancelled { tool_use_id, reason, .. } => {
+                pump_pending.lock().await.remove(&tool_use_id);
+                // A `permission_withdrawn`, not a resolution: the audit log's value is that
+                // every row names a real person who really decided, and a synthetic
+                // approver spends it. Same reasoning as `pty::SessionApprovals`.
+                pump_sink.emit(
+                    EventKind::PermissionWithdrawn,
+                    json!({
+                        "requestId": tool_use_id,
+                        "cause": "session_ended",
+                        "reason": format!("the CLI withdrew this request ({reason:?})"),
+                    }),
+                );
+            }
+            cadre_claude_sdk::Event::PermissionGateDisabled { permission_mode } => {
+                // Said out loud. A gate that never fires is indistinguishable from a
+                // session that needed no approval, and that is the one thing a security
+                // control may not be.
+                pump_sink.emit(
+                    EventKind::Error,
+                    json!({ "message": format!(
+                        "this Claude session resolved permission mode {permission_mode}, so \
+                         the CLI answers tool permissions itself and CADRE cannot gate them"
+                    ) }),
+                );
+            }
+            cadre_claude_sdk::Event::WireDrift { reason, .. } => {
+                pump_sink.emit(
+                    EventKind::Status,
+                    json!({ "phase": "wire_drift", "detail": reason }),
+                );
+            }
+            cadre_claude_sdk::Event::Closed { status, stderr_tail } => {
+                let mut data = serde_json::Map::new();
+                data.insert("phase".into(), json!("exited"));
+                if let Some(status) = status {
+                    data.insert("detail".into(), json!(status));
+                }
+                if !stderr_tail.is_empty() {
+                    data.insert("stderr".into(), json!(stderr_tail));
+                }
+                pump_sink.push(crate::types::NormalizedEvent::new(
+                    EventKind::Status,
+                    serde_json::Value::Object(data),
+                ));
+                break;
+            }
+        }
+    }
+}
+
+/// The `permission_request` payload for one `can_use_tool` ask.
+///
+/// `requiresUserInteraction` is carried because the vendor is saying, on that ask, that allow/deny
+/// is *not* the control it needs: the tool's own card is the interaction surface. A remote approver
+/// who is not told is being silently offered a button that means something else, and the daemon and
+/// the client cannot tell them what the adapter dropped. Present exactly when the CLI stated it —
+/// `false` is a statement and is carried, absent stays absent rather than becoming a `false` CADRE
+/// invented on an older CLI's behalf.
+fn permission_request_data(ask: &cadre_claude_sdk::PermissionRequest) -> serde_json::Value {
+    let mut data = serde_json::Map::new();
+    data.insert("requestId".into(), json!(ask.tool_use_id()));
+    data.insert("tool".into(), json!(ask.request.tool_name));
+    data.insert("input".into(), ask.request.input.clone());
+    if let Some(required) = ask.request.requires_user_interaction {
+        data.insert("requiresUserInteraction".into(), json!(required));
+    }
+    serde_json::Value::Object(data)
 }
 
 #[derive(Debug)]
@@ -261,8 +284,16 @@ impl AgentSession for ClaudeSdkSession {
     }
 
     fn session_scoped_approvals(&self) -> bool {
-        // `can_use_tool` has no persistent-allow reply. Saying so is what makes the daemon refuse
-        // a `scope: "session"` decision instead of recording one that never happened.
+        // **A policy choice, not a missing capability.** `can_use_tool` *does* have a
+        // persistent-allow reply — `PermissionResult::allow`'s `updated_permissions` — and the CLI
+        // even proposes what to put in it: `permission_suggestions` carries a measured
+        // `{"type":"setMode","mode":"acceptEdits","destination":"session"}` on every recorded
+        // `Write` ask (`cadre_claude_sdk::CanUseToolRequest`). What is unmeasured is whether
+        // echoing it back persists anything, and a mode change is a blunter instrument than the
+        // rule CADRE's `session` promises: `acceptEdits` is "stop asking about edits", not "stop
+        // asking about this". Claiming the scope on that basis would record a standing rule from a
+        // guess, so this stays `false` and the daemon refuses `scope: "session"` outright. Flipping
+        // it is Spec B's, and it needs the round trip measured first.
         false
     }
 
@@ -306,6 +337,74 @@ mod tests {
             matches!(err, AdapterError::Claude(_)),
             "a path that does not exist must fail at spawn, not silently: {err}"
         );
+    }
+
+    /// The CADRE event one `can_use_tool` frame produces, driven through the **production pump**
+    /// over a scripted CLI.
+    ///
+    /// Asserting on `permission_request_data` directly would prove only that a helper the pump
+    /// might not call does the right thing. The frame below is `05-permission-answered-70s-late`'s
+    /// shape (see `cadre-claude-sdk/tests/fixtures`), with the field under test varied.
+    async fn prompt_for(ask: serde_json::Value) -> crate::types::NormalizedEvent {
+        let (session_stdin, cli_reader) = tokio::io::duplex(1 << 16);
+        let (mut cli_writer, session_stdout) = tokio::io::duplex(1 << 16);
+        drop(cli_reader);
+        let (session, sdk_events) = cadre_claude_sdk::Session::over_streams(
+            session_stdin,
+            session_stdout,
+            None,
+            Arc::new(std::sync::Mutex::new(String::new())),
+            std::time::Duration::from_millis(50),
+        );
+        let (sink, mut events) = queue::channel();
+        tokio::spawn(pump(sdk_events, sink, Arc::new(Mutex::new(Default::default()))));
+
+        let mut body = json!({
+            "subtype": "can_use_tool",
+            "tool_name": "Write",
+            "display_name": "Write",
+            "input": { "file_path": "/repo/x", "content": "hi." },
+            "tool_use_id": "toolu_1",
+        });
+        for (key, value) in ask.as_object().unwrap() {
+            body[key] = value.clone();
+        }
+        let frame = json!({ "type": "control_request", "request_id": "req-1", "request": body });
+        {
+            use tokio::io::AsyncWriteExt as _;
+            cli_writer.write_all(format!("{frame}\n").as_bytes()).await.unwrap();
+            cli_writer.flush().await.unwrap();
+        }
+        let raised = tokio::time::timeout(std::time::Duration::from_secs(5), events.recv())
+            .await
+            .expect("the pump never raised a prompt")
+            .expect("the event stream closed");
+        drop(session);
+        raised
+    }
+
+    #[tokio::test]
+    async fn an_ask_the_tool_must_answer_itself_says_so_on_the_prompt() {
+        // The CLI sets this when the tool's own card *is* the interaction surface, so allow/deny is
+        // not the control the ask needs. A remote approver who is not told is being offered a
+        // button that means something else.
+        let raised = prompt_for(json!({ "requires_user_interaction": true })).await;
+        assert_eq!(raised.kind, EventKind::PermissionRequest);
+        assert_eq!(raised.data["requiresUserInteraction"], json!(true));
+        assert_eq!(raised.data["requestId"], json!("toolu_1"));
+        assert_eq!(raised.data["tool"], json!("Write"));
+
+        // `false` is the CLI saying the opposite, not saying nothing, so it is carried too.
+        let raised = prompt_for(json!({ "requires_user_interaction": false })).await;
+        assert_eq!(raised.data["requiresUserInteraction"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn an_ask_that_names_no_interaction_requirement_omits_the_key() {
+        // Absent stays absent rather than becoming a `false` CADRE invented: an older CLI that
+        // never sets the field would otherwise have every ask asserting something it never said.
+        let raised = prompt_for(json!({})).await;
+        assert!(raised.data.get("requiresUserInteraction").is_none(), "{}", raised.data);
     }
 
     #[test]
