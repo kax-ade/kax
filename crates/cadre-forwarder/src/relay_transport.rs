@@ -752,6 +752,23 @@ impl RelayTransportClient {
             // with nothing anywhere naming the cause. It is also not a race — retrying opens
             // nothing — so unlike the pin refusal above there is no reason to wait for a second
             // opinion before saying so.
+            //
+            // **Except for a grant stamped with a device id, which is not addressed to us.** Since
+            // issue #180 a machine seals one box per live device of a grantee, and
+            // `GET /machines/{id}/keys` serves every one of them because the relay cannot tell
+            // which device is asking. So a user signed in on two machines receives their *other*
+            // machine's box on every fetch and every push, and it will never open — that is the
+            // fix working, not a fault, and saying so once per grant would make the ordinary
+            // two-device setup log a scary line about its own identity on every reconnect.
+            // Nothing is lost by staying quiet: the loud report for "this client can open no key
+            // at all" lives on the *frame* path ([`Self::emit_frame`]'s first-miss line), which
+            // fires on the condition that actually hurts rather than on one box out of a set. A
+            // grant with no device id is the one-box-per-user case, where a failure to open really
+            // does mean this client's identity is not the one the machine sealed to, and stays
+            // loud.
+            if grant.grantee_device_id.is_some() {
+                return;
+            }
             self.log(&format!(
                 "[cadre:relay] could not open a {} key grant for machine={}{}: it is sealed to \
                  grantee={} and this client's identity cannot unbox it. That device's public key \
