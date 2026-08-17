@@ -21,11 +21,17 @@
 //!    replayed through the real parser. These catch **us** breaking the parser. They cannot catch
 //!    the vendor changing the protocol: a frozen file never changes.
 //! 3. **`tests/live.rs`** — the only thing that can detect vendor drift, because it re-runs the
-//!    real binary and asserts the same invariants against whatever it says today. It is
-//!    `#[ignore]`d (it costs API tokens and needs an authenticated CLI) and gated on
-//!    `CADRE_CLAUDE_PATH`. **A green `cargo test` therefore does not mean the protocol is
-//!    unchanged**; it means our parser still agrees with the last recording. Say that out loud
-//!    rather than letting a green suite imply more than it proves.
+//!    real binary and asserts the same invariants against whatever it says today. Every test there
+//!    is `#[ignore]`d and gated on `CADRE_CLAUDE_PATH`, so **a green `cargo test` still does not
+//!    mean the protocol is unchanged**; it means our parser agrees with the last recording. Say
+//!    that out loud rather than letting a green suite imply more than it proves.
+//!
+//!    What *has* changed is that "nothing runs it" is no longer true.
+//!    `.github/workflows/vendor-drift.yml` runs the two credential-free ones weekly against
+//!    `@anthropic-ai/claude-code@latest`: measured, the CLI does the whole `initialize` /
+//!    `set_model` / `interrupt` / unknown-subtype control surface and emits `system/init` with a
+//!    resolved `permissionMode` on an account-less runner, so the only part that needs a
+//!    credential is a turn. The two that spend one stay manual. See issue #146.
 //!
 //! # Parsing posture: permissive inbound, exact outbound
 //!
@@ -60,6 +66,25 @@ use serde_json::{Map, Value};
 /// live test is run against a newer build; a stale string here is worse than none, because it
 /// makes an old measurement look current.
 pub const RECORDED_AGAINST: &str = "claude 2.1.218 (Claude Code)";
+
+/// **A vendor contract, expressed as English.** The CLI's wording for "this build does not know
+/// that control subtype".
+///
+/// There is no error code behind it: a `control_response` with `subtype: "error"` carries
+/// `{request_id, error: "<string>"}` and nothing machine-readable, so a substring match on this
+/// prefix is the only way to tell "unavailable on this build" from "failed this time". Measured
+/// against [`RECORDED_AGAINST`] and re-measured against `@anthropic-ai/claude-code@latest` by
+/// `.github/workflows/vendor-drift.yml`, which runs
+/// `cadre-claude-sdk`'s `live_handshake_and_control_surface` weekly.
+///
+/// It lives here, as one constant, because it is used in **two directions** and the two must not
+/// drift apart: [`crate::ClaudeError::is_unsupported`] matches it on the way in, and the pump sends
+/// it on the way out for an inbound control subtype this crate cannot serve. Two independent
+/// literals were how a reword could have been half-applied.
+///
+/// A reword by the vendor is therefore one edit here — and the weekly job is what turns that from
+/// "someone notices in an incident" into "a red run names the build that did it".
+pub const UNSUPPORTED_SUBTYPE_MARKER: &str = "Unsupported control request subtype";
 
 /// How a frame in [`CONTRACT`] is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

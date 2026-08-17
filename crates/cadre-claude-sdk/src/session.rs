@@ -809,7 +809,7 @@ impl Session {
     ///
     /// It reports the one failure the protocol exposes: a build that does not know the
     /// `set_model` subtype answers `control_response/error` with
-    /// `Unsupported control request subtype: set_model`, which arrives here as
+    /// `<`[`wire::UNSUPPORTED_SUBTYPE_MARKER`]`>: set_model`, which arrives here as
     /// [`ClaudeError::ControlRequestFailed`] with [`ClaudeError::is_unsupported`] true. That is the
     /// Rust equivalent of the TS adapter's `typeof this.query.setModel !== "function"` throw, and
     /// it exists for the same reason: **a T0 that cannot happen must become a reported T1, never a
@@ -1364,7 +1364,7 @@ async fn reader_task<R: AsyncRead + Unpin>(
                     let frame = Outbound::ControlResponse {
                         response: OutboundControlResponse::Error {
                             request_id: request.request_id,
-                            error: format!("Unsupported control request subtype: {subtype}"),
+                            error: format!("{}: {subtype}", wire::UNSUPPORTED_SUBTYPE_MARKER),
                         },
                     };
                     if let Ok(line) = serde_json::to_string(&frame) {
