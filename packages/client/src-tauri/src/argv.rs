@@ -4,9 +4,10 @@
 //! function lets through, and it must hold on its own: `app.security.csp` now carries a real policy
 //! (it was `null` when this was written, and `e2e/packaged.spec.ts` asserts the installed app serves
 //! it), but a CSP constrains what a *page* may load, not what an already-executing script may
-//! `invoke`. The rule is therefore a *closed* allowlist — one verb, five subcommands, seven flags,
-//! integers only — rather than a denylist of dangerous-looking strings. Shell metacharacters, `..`,
-//! absolute paths and `--` need no special case: nothing in the grammar below can express them.
+//! `invoke`. The rule is therefore a *closed* allowlist — one verb, six subcommands, seven flags,
+//! two positional words, integers only — rather than a denylist of dangerous-looking strings. Shell
+//! metacharacters, `..`, absolute paths and `--` need no special case: nothing in the grammar below
+//! can express them.
 //!
 //! No shell string is ever constructed either; the validated vector is handed to
 //! `std::process::Command` as argv. Between the two, an injected argument has nowhere to go.
@@ -14,7 +15,20 @@
 /// `cadre daemon <verb>` (§7.9). `up`, `spawn` and `login` are deliberately absent: the app starts a
 /// daemon through `daemon start`, which does the detached spawn and exits (§7.4), and it has no
 /// business running a foreground engine or a session inside its own process tree.
-const VERBS: [&str; 5] = ["start", "stop", "restart", "status", "logs"];
+const VERBS: [&str; 6] = ["start", "stop", "restart", "status", "logs", "mirror"];
+
+/// The only positional any of these verbs takes: `daemon mirror on|off`. A **closed set of two
+/// words**, so the grammar stays what this module's header promises — nothing here can express a
+/// path, a separator or a metacharacter, and the settings toggle needs no exception to that.
+///
+/// A verb absent from this table takes no positional at all, which is why the state cannot be
+/// smuggled onto `daemon start`.
+fn positionals_for(verb: &str) -> &'static [&'static str] {
+    match verb {
+        "mirror" => &["on", "off"],
+        _ => &[],
+    }
+}
 
 /// Flags that take a non-negative integer. Anything else after them is rejected.
 const NUMERIC_FLAGS: [&str; 4] = ["--port", "--wait", "--timeout", "--lines"];
@@ -31,6 +45,7 @@ fn flags_for(verb: &str) -> &'static [&'static str] {
         "restart" => &["--port", "--wait", "--timeout", "--json"],
         "status" => &["--port", "--json"],
         "logs" => &["--lines", "--json"],
+        "mirror" => &["--json"],
         _ => &[],
     }
 }
@@ -60,10 +75,20 @@ pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
     };
 
     let allowed = flags_for(verb);
+    let positionals = positionals_for(verb);
+    // **At most one**, wherever it sits among the flags — a second occurrence falls through to the
+    // flag check below and is refused there, so `mirror on off` cannot pass. Position is not
+    // constrained because it buys nothing: `clap` accepts the positional on either side of `--json`
+    // too, and a rule here that the CLI does not share would refuse argv that works in a terminal.
+    let mut positional_taken = false;
     let mut rest = args[2..].iter();
     while let Some(arg) = rest.next() {
         if let Some((_, reason)) = REJECTED_WITH_REASON.iter().find(|(flag, _)| flag == arg) {
             return Err((*reason).to_string());
+        }
+        if !positional_taken && positionals.contains(&arg.as_str()) {
+            positional_taken = true;
+            continue;
         }
         if !allowed.contains(&arg.as_str()) {
             return Err(format!("`{arg}` is not an allowed argument to `daemon {verb}`"));
@@ -109,8 +134,8 @@ mod tests {
     }
 
     #[test]
-    fn accepts_the_five_daemon_subcommands() {
-        for verb in ["start", "stop", "restart", "status", "logs"] {
+    fn accepts_the_six_daemon_subcommands() {
+        for verb in ["start", "stop", "restart", "status", "logs", "mirror"] {
             accepts(&["daemon", verb, "--json"]);
         }
         accepts(&["daemon", "start", "--port", "7878", "--wait", "15000", "--json"]);
@@ -118,6 +143,34 @@ mod tests {
         accepts(&["daemon", "logs", "--lines", "200", "--json"]);
         accepts(&["daemon", "start", "--no-mirror"]);
         accepts(&["daemon", "status"]);
+    }
+
+    /// The mirror switch: the one verb in this allowlist that takes a **positional**, and the words
+    /// it takes are a closed set of two. Anything else in that slot is a path, a flag or an
+    /// injection attempt, and none of them may reach `Command`.
+    #[test]
+    fn accepts_the_mirror_switch_with_on_off_or_nothing() {
+        accepts(&["daemon", "mirror", "--json"]);
+        accepts(&["daemon", "mirror", "on", "--json"]);
+        accepts(&["daemon", "mirror", "off", "--json"]);
+        accepts(&["daemon", "mirror", "off"]);
+    }
+
+    #[test]
+    fn rejects_any_mirror_state_that_is_not_on_or_off() {
+        for bogus in ["yes", "true", "ON", "Off", "1", "", "-x", "../evil", "C:\\evil.exe", "&&"] {
+            rejects(&["daemon", "mirror", bogus]);
+        }
+        // One positional, once: a second word is not a state, and repeating the state is not a
+        // grammar this verb has.
+        rejects(&["daemon", "mirror", "on", "off"]);
+        rejects(&["daemon", "mirror", "on", "on"]);
+        // The positional is the mirror verb's alone; no other subcommand grew one.
+        rejects(&["daemon", "status", "on"]);
+        rejects(&["daemon", "start", "on"]);
+        // ...and its own flag table is still enforced.
+        rejects(&["daemon", "mirror", "--no-mirror"]);
+        rejects(&["daemon", "mirror", "--port", "7878"]);
     }
 
     #[test]

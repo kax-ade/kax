@@ -11,7 +11,8 @@
 //! # `cadre daemon …` may not change
 //!
 //! `packages/client/src-tauri/src/argv.rs` is a security boundary: it allowlists exactly
-//! `daemon start|stop|logs|status` with a fixed flag table per verb, and **rejects bare verbs**. So
+//! `daemon start|stop|restart|logs|status|mirror` with a fixed flag table per verb, and **rejects
+//! bare verbs**. So
 //! the nested spellings here are not a style choice — the desktop app drives the whole daemon
 //! lifecycle through them, and a rename would be a GUI that can no longer start a daemon. The new
 //! top-level `stop` and `restart` are additions for humans; they do not replace anything.
@@ -290,6 +291,8 @@ pub enum DaemonVerb {
     Status(StatusArgs),
     /// Print the daemon's log.
     Logs(LogsArgs),
+    /// Turn mirroring of terminal-started conversations on or off, or report the setting.
+    Mirror(MirrorArgs),
     /// Register the daemon to start when you log in to this machine.
     Enable(crate::autostart::EnableArgs),
     /// Remove the OS-login registration. A daemon already running keeps running.
@@ -335,6 +338,21 @@ pub struct RestartArgs {
     pub wait: Option<u64>,
     #[arg(long, value_name = "MS")]
     pub timeout: Option<u64>,
+    #[arg(long = "state-dir", value_name = "PATH")]
+    pub state_dir: Option<PathBuf>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `cadre daemon mirror [on|off] [--state-dir <path>] [--json]`.
+///
+/// The state is a **free positional** rather than a `ValueEnum` so that `cadre daemon mirror yes` is
+/// refused by [`crate::mirror`] with a sentence naming the two words that work, which is the same
+/// reason `spawn --vendor` is a `String` here. Omitting it reports the setting and writes nothing.
+#[derive(Debug, Args)]
+pub struct MirrorArgs {
+    /// `on` or `off`. Omitted: report the current setting.
+    pub state: Option<String>,
     #[arg(long = "state-dir", value_name = "PATH")]
     pub state_dir: Option<PathBuf>,
     #[arg(long)]
@@ -394,6 +412,7 @@ impl Command {
                 DaemonVerb::Restart(args) => args.state_dir.as_ref(),
                 DaemonVerb::Status(args) => args.state_dir.as_ref(),
                 DaemonVerb::Logs(args) => args.state_dir.as_ref(),
+                DaemonVerb::Mirror(args) => args.state_dir.as_ref(),
                 DaemonVerb::Enable(args) => args.state_dir.as_ref(),
                 DaemonVerb::Disable(args) => args.state_dir.as_ref(),
             },
@@ -422,6 +441,7 @@ pub async fn run(command: Command) -> u8 {
             DaemonVerb::Restart(args) => run_restart(&args).await,
             DaemonVerb::Status(args) => run_status(&args).await,
             DaemonVerb::Logs(args) => run_logs(&args).await,
+            DaemonVerb::Mirror(args) => crate::mirror::run_mirror(&args),
             DaemonVerb::Enable(args) => crate::autostart::run_enable(&args).await,
             DaemonVerb::Disable(args) => crate::autostart::run_disable(&args).await,
         },
@@ -642,11 +662,11 @@ mod tests {
     }
 
     #[test]
-    fn the_five_nested_daemon_verbs_still_parse_because_the_gui_speaks_only_those() {
-        // `packages/client/src-tauri/src/argv.rs` allowlists exactly these five and rejects bare
+    fn the_six_nested_daemon_verbs_still_parse_because_the_gui_speaks_only_those() {
+        // `packages/client/src-tauri/src/argv.rs` allowlists exactly these six and rejects bare
         // verbs. This test is the other half of that boundary: the allowlist is only meaningful if
         // what it lets through still exists here.
-        for verb in ["start", "stop", "restart", "status", "logs"] {
+        for verb in ["start", "stop", "restart", "status", "logs", "mirror"] {
             assert!(parse(&["daemon", verb]).is_ok(), "daemon {verb}");
             assert!(parse(&["daemon", verb, "--json"]).is_ok(), "daemon {verb} --json");
         }
@@ -660,6 +680,44 @@ mod tests {
         assert!(parse(&["daemon", "logs", "--lines", "200", "--json"]).is_ok());
         assert!(parse(&["daemon", "start", "--no-mirror"]).is_ok());
         assert!(parse(&["daemon", "status"]).is_ok());
+        assert!(parse(&["daemon", "mirror", "off", "--json"]).is_ok());
+        assert!(parse(&["daemon", "mirror", "--json"]).is_ok());
+    }
+
+    /// The mirror switch, in the three shapes the GUI and a terminal send. The bare form is a
+    /// **read**, which is what makes the toggle able to render the current setting before it is
+    /// touched.
+    #[test]
+    fn the_mirror_verb_takes_on_off_or_nothing_at_all() {
+        let read = parse(&["daemon", "mirror", "--json"]).expect("read");
+        let Command::Daemon { verb: DaemonVerb::Mirror(args) } = read.command else {
+            panic!("not daemon mirror")
+        };
+        assert_eq!(args.state, None, "a bare mirror reports rather than writes");
+        assert!(args.json);
+
+        for (argv, expected) in [(["daemon", "mirror", "on"], "on"), (["daemon", "mirror", "off"], "off")]
+        {
+            let Command::Daemon { verb: DaemonVerb::Mirror(args) } =
+                parse(&argv).expect("write").command
+            else {
+                panic!("not daemon mirror")
+            };
+            assert_eq!(args.state.as_deref(), Some(expected));
+        }
+
+        // An unknown state parses so `crate::mirror` can name the two words that work; `clap` would
+        // have said "unexpected argument".
+        let Command::Daemon { verb: DaemonVerb::Mirror(bogus) } =
+            parse(&["daemon", "mirror", "yes"]).expect("bogus").command
+        else {
+            panic!("not daemon mirror")
+        };
+        assert_eq!(bogus.state.as_deref(), Some("yes"));
+
+        // A flag that means nothing here is still an error, as it is for every other daemon verb.
+        assert!(parse(&["daemon", "mirror", "--no-mirror"]).is_err());
+        assert!(parse(&["daemon", "mirror", "--port", "7878"]).is_err());
     }
 
     #[test]

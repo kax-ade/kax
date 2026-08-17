@@ -75,6 +75,13 @@ function stoppedDaemon(): LocalDaemon {
     stop: async () => stopped,
     logs: async () => [],
     reveal: async () => {},
+    mirror: async () => ({ enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" }),
+    setMirror: async (enabled: boolean) => ({
+      enabled,
+      explicit: true,
+      file: "C:/Users/dev/.cadre/config.json",
+      changed: true,
+    }),
   };
 }
 

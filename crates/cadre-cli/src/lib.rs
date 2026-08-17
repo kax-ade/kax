@@ -66,6 +66,7 @@ pub mod errors;
 pub mod exe;
 pub mod format;
 pub mod log_sink;
+pub mod mirror;
 pub mod probe;
 pub mod up;
 pub mod usage;

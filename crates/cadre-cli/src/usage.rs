@@ -16,6 +16,11 @@
 //! Two entries name verbs this CLI does not implement yet (`bindings`, `logout`, `users`, `share`).
 //! They stay: the block is a copy of what the TypeScript prints, and editing it to match the port's
 //! progress is exactly the divergence this exists to prevent.
+//!
+//! **One entry is not from `cli.ts` at all**: `cadre daemon mirror`, which this binary added after
+//! `packages/cli` was deleted. The byte-for-byte rule above was a rule about two CLIs answering one
+//! machine; there is only one now, and a verb missing from the usage block is a verb nobody can find
+//! — which is the whole reason the mirror switch grew a surface.
 
 /// `USAGE` from `cli.ts`, joined with `\n` as `.join("\n")` does there.
 pub const USAGE: &str = r#"usage:
@@ -28,6 +33,10 @@ pub const USAGE: &str = r#"usage:
   cadre daemon logs [--lines <n>] [--follow] [--json]
     a daemon started this way outlives this command, and nothing supervises it: if it dies,
     it stays dead until someone starts another one — unless login auto-start is enabled.
+  cadre daemon mirror [on|off] [--json]
+    read or set whether the daemon adopts Claude and Codex conversations you started in your
+    own terminal, read-only. On by default. Written to config.json and read when a daemon
+    starts, so a change applies to the next one — `cadre restart` to apply it now.
   cadre daemon enable [--port <n>] [--no-mirror] [--json]
   cadre daemon disable [--json]
     register (or remove) a per-user OS-login entry that starts the daemon when you log in.
@@ -76,7 +85,8 @@ mod tests {
         // `.join("\n")` produces no trailing newline; `eprintln!` supplies the only one.
         assert!(!USAGE.ends_with('\n'), "a trailing newline would print a blank line the TS omits");
         for verb in [
-            "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon enable ",
+            "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon mirror ",
+            "cadre daemon enable ",
             "cadre login <relay-url> [", "cadre login <relay-url> --key ", "cadre bindings",
             "cadre logout ", "cadre invite [", "cadre invite list ", "cadre invite revoke ",
             "cadre workspaces [", "cadre workspaces create ", "cadre users", "cadre share ",
