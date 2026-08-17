@@ -78,6 +78,6 @@ pub use availability::{AdapterAvailability, AvailabilityProbe};
 pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
 pub use queue::{EventSink, Events};
 pub use types::{
-    AdapterCapabilities, AgentAdapter, AgentSession, AdapterError, ApprovalDecider, NormalizedEvent,
-    PtyChannel, SpawnOptions, Subscription,
+    AdapterCapabilities, AgentAdapter, AgentSession, AdapterError, ApprovalDecider, ApprovalScope,
+    NormalizedEvent, PtyChannel, SpawnOptions, Subscription,
 };

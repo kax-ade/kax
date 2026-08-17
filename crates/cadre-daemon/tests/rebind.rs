@@ -932,13 +932,17 @@ async fn refuses_an_observer_whose_role_is_read_only() {
 
 #[tokio::test]
 async fn refuses_a_mode_no_adapter_on_this_daemon_can_execute() {
-    // Restarting the sdk adapter while recording `pty` would make the summary and the durable
+    // Restarting the sdk adapter while recording `acp` would make the summary and the durable
     // binding row disagree with the process actually running.
+    //
+    // `acp` rather than `pty` since D9: Claude has no `acp` row, so the refusal is the product's,
+    // and the per-daemon arm is reached by naming a mode the *vendor* can run that this daemon
+    // did not register — which for Claude is nothing at all now, so this asserts the product arm.
     let h = spawn_default().await;
     h.manager
         .handle(
             rebind(
-                RebindTarget { mode: Some(SessionMode::Pty), ..target() },
+                RebindTarget { mode: Some(SessionMode::Acp), ..target() },
                 RebindTier::T1,
                 false,
             ),
@@ -947,21 +951,21 @@ async fn refuses_a_mode_no_adapter_on_this_daemon_can_execute() {
         .await;
     assert_eq!(h.adapter.starts().len(), 1);
     assert!(
-        h.out.error_text().contains("mode pty has no adapter on this daemon"),
+        h.out.error_text().contains("no acp adapter for claude"),
         "{}",
         h.out.error_text()
     );
-    // Claude *can* run in a terminal, so this daemon's silence is a property of this install and
-    // another machine may well differ. The refusal says which kind of no it is.
-    assert_eq!(h.denied_reasons(), vec![Some("not-registered-here".to_string())]);
+    assert_eq!(h.denied_reasons(), vec![Some("vendor-has-no-adapter".to_string())]);
     assert_eq!(h.manager.binding_of("s-1").map(|b| b.mode), Some(SessionMode::Sdk));
     h.manager.stop_all().await;
 }
 
-/// The per-vendor gap the liveness design §7 says "must be reported, not hidden".
+/// The terminal gap the liveness design §7 says "must be reported, not hidden".
 ///
-/// There is no Codex PTY adapter and there is not going to be one on some other machine, so the
-/// refusal a Codex conversation gets has to be a *different statement* from the one above.
+/// **Since D9 this is a Preview gate rather than a per-vendor gap**, and the refusal changed with
+/// it: no vendor has a `pty` row, so the answer no longer varies by vendor and no longer promises
+/// that another machine might differ. What must survive is the *shape* — a boundary of the
+/// product, naming what the conversation can be instead, and not blaming this daemon.
 #[tokio::test]
 async fn refuses_a_codex_terminal_as_a_boundary_of_cadre_not_as_a_missing_adapter() {
     let h = spawn_with(
@@ -986,7 +990,7 @@ async fn refuses_a_codex_terminal_as_a_boundary_of_cadre_not_as_a_missing_adapte
 
     assert_eq!(h.adapter.starts().len(), 1);
     let message = h.out.error_text();
-    assert!(message.to_lowercase().contains("no terminal adapter for codex"), "{message}");
+    assert!(message.contains("gated off for the CADRE Preview"), "{message}");
     // Says what it *can* be instead, so the answer is not only a wall.
     assert!(message.contains("chat (sdk) binding"), "{message}");
     // And does not blame the daemon for something no daemon has.

@@ -1,6 +1,21 @@
 import { z } from "zod";
 
-export const Vendor = z.enum(["claude", "codex"]);
+/**
+ * Which agent program executes a conversation.
+ *
+ * **A closed enum, and staying one** (ACP alignment design D8). Every entry here is a protocol
+ * change shipped to all peers, which is the accepted cost; the benefit is that `VENDOR_MODES` stays
+ * exhaustive and the compiler finds every switch site — transcript roots, executable resolution,
+ * archive vendor, capability advertisement — instead of a `default:` arm quietly deciding what a
+ * new vendor does. A catch-all arm at any of those sites gives the cost back and keeps none of the
+ * benefit.
+ *
+ * `gemini` is the first ACP-driven entry and, by D11, the whole first batch: Gemini CLI is the only
+ * agent with verified native in-tree ACP support (`packages/cli/src/acp/`), so CADRE spawns the
+ * user's own `gemini` and needs no Node bridge — which is what keeps D3 ("no Node is bundled and
+ * none is downloaded") intact. Further ACP agents arrive in later batches, paying D8's cost again.
+ */
+export const Vendor = z.enum(["claude", "codex", "gemini"]);
 export type Vendor = z.infer<typeof Vendor>;
 
 export const SessionId = z.string().min(1);

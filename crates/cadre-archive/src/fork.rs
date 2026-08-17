@@ -208,6 +208,24 @@ pub async fn restore_fork_transcript(
             )
             .await?
         }
+        // **Refused, because there is nowhere honest to put it.** This function's whole job is to
+        // write a transcript into the layout the *vendor's own CLI* reads on resume, and an ACP
+        // agent has no such layout — it is not resumed from a file at all. The two arms above
+        // reconstruct `~/.claude/projects/<slug>/<id>.jsonl` and `~/.codex/sessions/…` because
+        // those paths are what `--resume` looks at.
+        //
+        // Inventing a path would be the failure the comment above this `match` names, in its worst
+        // form: a correct transcript written where nothing looks, discovered later as "the fork
+        // has no history". So the fork is refused with its cause. Reachable only if a client asks
+        // to fork an ACP-vendored session; the daemon refuses that one step earlier
+        // (`cadre_protocol::binding::takeover_refusal` is the same family of answer), and this is
+        // the fence under it rather than the primary gate.
+        ArchiveVendorSchema::Gemini => {
+            return Err(ArchiveError::message(
+                "cannot restore a gemini transcript: an ACP agent is not resumed from a file, so \
+                 there is no vendor layout to write this archive into",
+            ))
+        }
     };
     tokio::fs::write(&path, &bytes).await?;
     Ok(path)

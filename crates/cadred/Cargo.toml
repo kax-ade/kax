@@ -49,6 +49,10 @@ fake-adapter = []
 
 [dependencies]
 cadre-adapter = { path = "../cadre-adapter" }
+# The ACP client driver (Gemini CLI). A separate crate from `cadre-adapter` because it brings the
+# official ACP SDK and its second async ecosystem; `cadred` is where the two meet, because `cadred`
+# is what decides which drivers this build registers.
+cadre-acp = { path = "../cadre-acp" }
 cadre-archive = { path = "../cadre-archive" }
 cadre-daemon = { path = "../cadre-daemon" }
 cadre-daemon-support = { path = "../cadre-daemon-support" }

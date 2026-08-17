@@ -380,6 +380,8 @@ pub enum ArchiveVendorSchema {
     Claude,
     #[serde(rename = "codex")]
     Codex,
+    #[serde(rename = "gemini")]
+    Gemini,
 }
 
 /// `#/$defs/AuthChallengeRequest`
@@ -2585,6 +2587,8 @@ pub enum ModeRefusalReason {
     VendorHasNoAdapter,
     /// `not-registered-here`
     NotRegisteredHere,
+    /// `takeover-not-supported`
+    TakeoverNotSupported,
     /// A member this build does not know, kept verbatim so it survives a re-encode.
     ///
     /// The payload's field is private ([`crate::serde_support::UnknownMember`]),
@@ -2597,7 +2601,7 @@ pub enum ModeRefusalReason {
 
 impl ModeRefusalReason {
     /// The members this build knows, in artifact order.
-    pub const KNOWN: &'static [&'static str] = &["vendor-has-no-adapter", "not-registered-here"];
+    pub const KNOWN: &'static [&'static str] = &["vendor-has-no-adapter", "not-registered-here", "takeover-not-supported"];
 
     /// The wire spelling, for a known member and an unknown one alike.
     #[must_use]
@@ -2605,6 +2609,7 @@ impl ModeRefusalReason {
         match self {
             Self::VendorHasNoAdapter => "vendor-has-no-adapter",
             Self::NotRegisteredHere => "not-registered-here",
+            Self::TakeoverNotSupported => "takeover-not-supported",
             Self::Unknown(member) => member.as_str(),
         }
     }
@@ -2621,6 +2626,7 @@ impl From<String> for ModeRefusalReason {
         match value.as_str() {
             "vendor-has-no-adapter" => Self::VendorHasNoAdapter,
             "not-registered-here" => Self::NotRegisteredHere,
+            "takeover-not-supported" => Self::TakeoverNotSupported,
             _ => Self::Unknown(crate::serde_support::UnknownMember::new(value)),
         }
     }
@@ -5563,6 +5569,8 @@ pub enum Vendor {
     Claude,
     #[serde(rename = "codex")]
     Codex,
+    #[serde(rename = "gemini")]
+    Gemini,
 }
 
 /// `#/$defs/VendorUnavailable`

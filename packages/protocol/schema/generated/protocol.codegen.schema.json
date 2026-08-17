@@ -475,7 +475,8 @@
       "type": "string",
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "gemini"
       ]
     },
     "AuthChallengeRequest": {
@@ -2999,7 +3000,8 @@
       "minLength": 1,
       "x-open-enum": [
         "vendor-has-no-adapter",
-        "not-registered-here"
+        "not-registered-here",
+        "takeover-not-supported"
       ]
     },
     "OrgCheckoutInfo": {
@@ -6276,7 +6278,8 @@
       "type": "string",
       "enum": [
         "claude",
-        "codex"
+        "codex",
+        "gemini"
       ]
     },
     "VendorUnavailable": {

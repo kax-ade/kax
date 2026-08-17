@@ -970,6 +970,21 @@ impl SessionManager {
             if state.refuse_observer(ctx, session_id, &who.user_id) {
                 return Plan::Refused;
             }
+            // **D12: take-over is native-only.** Refused here, by name, rather than left to fail
+            // further down as "cannot resume: its native thread id is not known" — which would be
+            // true and useless, since the cause is not the id.
+            //
+            // The gate is on `Discovered` alone. An ACP conversation *this daemon spawned* and
+            // then lost is a different question with a different answer (there is no `session/load`
+            // for it either, but the refusal that fires is the resume one, which says so); what
+            // D12 scopes out is **adopting a conversation CADRE did not start**, and that is
+            // exactly what an origin of `Discovered` means.
+            if state.origins.get(session_id) == Some(&Origin::Discovered) {
+                if let Some(refusal) = cadre_protocol::binding::takeover_refusal(summary.vendor) {
+                    state.reply_refusal(ctx, session_id, &refusal);
+                    return Plan::Refused;
+                }
+            }
             // The id the vendor will resume, which is **not always the CADRE session id**. For Claude
             // the transcript's stem *is* the session id; Codex names its rollout after a runtime
             // thread id, so resuming a dead spawned Codex conversation on the session id would resume
@@ -1516,11 +1531,13 @@ impl SessionManager {
 
 use crate::session::Session;
 
+/// The id a spawn naming no adapter would have resolved to, for the refusal that says so.
+///
+/// The registry's own table, not a copy of it. A hint naming an id the registry would never have
+/// picked sends the reader to install the wrong thing — and with `gemini`'s default being an ACP
+/// driver rather than an `sdk` one, the two tables no longer even agree by coincidence.
 fn default_id_hint(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "claude",
-        Vendor::Codex => "codex-app-server",
-    }
+    crate::registry::default_adapter_id(vendor)
 }
 
 fn mode_name(mode: SessionMode) -> &'static str {

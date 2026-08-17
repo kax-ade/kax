@@ -244,6 +244,11 @@ pub(crate) fn archive_vendor(vendor: Vendor) -> ArchiveVendorSchema {
     match vendor {
         Vendor::Claude => ArchiveVendorSchema::Claude,
         Vendor::Codex => ArchiveVendorSchema::Codex,
+        // Archiving is not vendor-protocol work: it stores CADRE's own normalized log, which an
+        // ACP session produces exactly like a native one. So `gemini` archives, and the refusal
+        // that *is* ACP-specific lives one layer up — restoring a forked transcript into a vendor
+        // home directory, which an ACP agent has none of (`cadre_archive::fork`).
+        Vendor::Gemini => ArchiveVendorSchema::Gemini,
     }
 }
 
@@ -253,6 +258,7 @@ pub(crate) fn vendor_of_archive(vendor: ArchiveVendorSchema) -> Vendor {
     match vendor {
         ArchiveVendorSchema::Claude => Vendor::Claude,
         ArchiveVendorSchema::Codex => Vendor::Codex,
+        ArchiveVendorSchema::Gemini => Vendor::Gemini,
     }
 }
 

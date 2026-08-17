@@ -229,7 +229,7 @@ func archiveVendorMember(members map[string]json.RawMessage, name string) (Archi
 		return "", false
 	}
 	vendor := ArchiveVendor(value)
-	if vendor != VendorClaude && vendor != VendorCodex {
+	if vendor != VendorClaude && vendor != VendorCodex && vendor != VendorGemini {
 		return "", false
 	}
 	return vendor, true

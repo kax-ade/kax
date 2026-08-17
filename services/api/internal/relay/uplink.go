@@ -14,7 +14,12 @@ import (
 // invisible until a client somewhere failed to render a machine, so the strip is reproduced rather
 // than approximated.
 
-// Vendor is `z.enum(["claude","codex"])`.
+// Vendor is `z.enum(["claude","codex","gemini"])`.
+//
+// `gemini` is driven over the Agent Client Protocol rather than by a native driver (ACP alignment
+// design D11). The relay does not care which -- it copies the value and matches capabilities on
+// it -- but the member has to be *known* here, or a machine that advertises a gemini capability is
+// rejected at the uplink and disappears from every client's machine list.
 type Vendor string
 
 // PathStyle is `z.enum(["windows","posix"])` -- how a machine spells its paths.
@@ -175,7 +180,9 @@ func isSessionStatus(value string) bool {
 	return value == SessionStatusRunning || value == SessionStatusEnded || value == SessionStatusError
 }
 
-func isVendor(value string) bool { return value == "claude" || value == "codex" }
+func isVendor(value string) bool {
+	return value == "claude" || value == "codex" || value == "gemini"
+}
 
 func isPathStyle(value string) bool { return value == "windows" || value == "posix" }
 

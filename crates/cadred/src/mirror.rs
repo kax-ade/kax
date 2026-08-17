@@ -120,6 +120,11 @@ impl MirrorLocator for VendorLocator {
         let found = match self.0 {
             Vendor::Claude => cadre_adapter::claude_tail::locate_claude(path).await,
             Vendor::Codex => cadre_adapter::codex_tail::locate_codex(path).await,
+            // Unreachable in practice — discovery only ever constructs a locator for a vendor
+            // that has a transcript root — and answered here rather than asserted, because a
+            // locator's whole contract is "this file is not one of mine" and that is the true
+            // answer for every file when the vendor writes none. See D12.
+            Vendor::Gemini => None,
         }?;
         Some(MirrorLocation {
             vendor: found.vendor,
@@ -172,7 +177,11 @@ fn source(vendor: Vendor, root: std::path::PathBuf) -> MirrorSource<Tail> {
         adapter: Arc::new(TailStarter {
             // `can_set_model: false` — a transcript mirror is read-only; it cannot even `send`.
             adapter: Arc::new(crate::adapters::BridgedAdapter::new(
-                crate::adapters::tail_adapter(vendor),
+                // The two callers below name Claude and Codex literally, and both have a tail
+                // adapter; a vendor that has none (an ACP one) has no root to give this function
+                // either, so it cannot be reached from `create_discovery`.
+                crate::adapters::tail_adapter(vendor)
+                    .expect("discovery is only built over vendors that write a transcript"),
                 false,
             )),
         }),

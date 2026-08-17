@@ -221,7 +221,18 @@ mod tests {
         }));
         assert_eq!(events[0].kind, EventKind::ToolResult);
         assert_eq!(events[0].data["isError"], json!(true));
-        assert_eq!(events[0].data["output"], json!(r#"[{"text":"x","type":"text"}]"#));
+        // **Compared as JSON, not as bytes**, and the reason is a trap worth naming: whether
+        // `serde_json::Map` sorts its keys or preserves insertion order is decided by the
+        // `preserve_order` *cargo feature*, which unifies across a workspace build. `cadre-acp`'s
+        // ACP SDK turns it on, so this rendering's key order differs between
+        // `cargo test -p cadre-adapter` and `cargo test --workspace`. The rendering is display
+        // text and either order is correct; asserting the bytes made a sibling crate's dependency
+        // able to fail this test.
+        let rendered = events[0].data["output"].as_str().expect("rendered as a JSON string");
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(rendered).expect("valid JSON"),
+            json!([{ "type": "text", "text": "x" }])
+        );
     }
 
     #[test]

@@ -469,8 +469,10 @@ mod tests {
         let cases: [(&str, Value); 4] = [
             // `capabilities: z.array(Vendor).default([])` — a `null` is not a default trigger.
             ("capabilities", serde_json::json!(null)),
-            // ...and `Vendor` is closed.
-            ("capabilities", serde_json::json!(["claude", "gemini"])),
+            // ...and `Vendor` is closed. (`gemini` used to be the example here and is now a
+            // member — D11 — so the example moved to a vendor CADRE really has never heard of.
+            // The property under test is the closedness, not which name happens to be outside.)
+            ("capabilities", serde_json::json!(["claude", "goose"])),
             // `adapters: z.array(MachineCapability).optional()` — `.optional()` rejects a `null`.
             ("adapters", serde_json::json!(null)),
             // `MachineCapability` needs both `vendor` and `mode`.
