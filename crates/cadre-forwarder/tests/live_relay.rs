@@ -1794,6 +1794,9 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
     // which closes the transport. The close is spawned rather than awaited because the handler is
     // synchronous, and queued from here it lands ahead of the join's own completion.
     let driver = Arc::clone(&client);
+    // `notify_one`, not `notify_waiters`: the waiter below is constructed after the lifecycle is
+    // broadcast, so a close that finishes first must leave a permit behind rather than shout into an
+    // empty room. (Raised by an independent review.)
     let closed = Arc::new(tokio::sync::Notify::new());
     let closed_signal = Arc::clone(&closed);
     let attached: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
@@ -1822,11 +1825,22 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
             r#type: SessionInput::TYPE.to_owned(),
             user_id: OWNER.to_owned(),
         }));
+        // **The precondition, asserted rather than hoped for.** `send(SessionAttach)` opens the gate
+        // synchronously and the `session.input` above was put into it on this same stack, with no
+        // await in between — so the prompt is held *now*, and the close spawned below is therefore
+        // racing a join that has not settled. Without this the test could pass on a relay that acked
+        // the join first, which would make it pass against the old code too. (Raised by an
+        // independent review.)
+        assert!(
+            driver.held_frame_count() > 0,
+            "the join gate must still be holding the prompt when close is issued, or this test is \
+             not exercising the drain"
+        );
         let closer = Arc::clone(&driver);
         let done = Arc::clone(&closed_signal);
         tokio::spawn(async move {
             closer.close().await;
-            done.notify_waiters();
+            done.notify_one();
         });
     }));
     client.connect().await.expect("the transport connects to the real relay");

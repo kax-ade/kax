@@ -589,6 +589,23 @@ impl RelayTransportClient {
         }
     }
 
+    /// How many frames are waiting on a room join, across every session.
+    ///
+    /// Exists for the live test that closes a transport while the join gate is holding a prompt: the
+    /// property it asserts is only worth anything if the prompt really was held at that moment, and
+    /// timing cannot be asserted from outside. `has_machine_key` is public for the same kind of
+    /// reason.
+    #[must_use]
+    pub fn held_frame_count(&self) -> usize {
+        self.inner
+            .joining
+            .lock()
+            .expect("joining mutex poisoned")
+            .values()
+            .map(|held| held.frames.len())
+            .sum()
+    }
+
     /// Wait, bounded, until no session's room join is still holding frames.
     ///
     /// Called only from [`SessionTransport::close`]. Every gate is opened by an attach and removed
@@ -600,10 +617,8 @@ impl RelayTransportClient {
     /// A timeout is reported rather than swallowed, on the same principle as the flush's own log: a
     /// frame the caller was told would be sent, that then was not, is worth a line.
     async fn drain_joins(&self) {
-        let held = || {
-            let joining = self.inner.joining.lock().expect("joining mutex poisoned");
-            joining.values().map(|held| held.frames.len()).sum::<usize>()
-        };
+        // The guard is taken and dropped inside this call, never held across the awaits below.
+        let held = || self.held_frame_count();
         if held() == 0 {
             return;
         }

@@ -602,7 +602,13 @@ async fn drive(
     // is — see [`SPAWN_DEADLINE`]. A local spawn keeps no deadline at all: its daemon broadcasts
     // every event to every connection, so there is no silent-drop path for one to guard, and a
     // timer on a path that works is a way to break it.
-    let deadline = tokio::time::sleep(SPAWN_DEADLINE);
+    // **One budget for the spawn, not one per place that waits.** Both the arm below and the wait
+    // past a closed pipe are bounded by this same instant, because they bound the same thing: how
+    // long this run will wait to be told which session it got. Two independent `SPAWN_DEADLINE`
+    // timers would let a stdin that closes at 59s buy another full minute — nearly two, for one
+    // spawn. (Raised by an independent review.)
+    let spawn_deadline_at = tokio::time::Instant::now() + SPAWN_DEADLINE;
+    let deadline = tokio::time::sleep_until(spawn_deadline_at);
     tokio::pin!(deadline);
 
     loop {
@@ -683,7 +689,11 @@ async fn drive(
         if unresolved {
             // A permit `notify_one` stored before this future existed is still consumed by it, so an
             // answer that landed between the check above and this await is not lost.
-            let _ = tokio::time::timeout(SPAWN_DEADLINE, session.settled.notified()).await;
+            //
+            // `timeout_at`, against the instant computed before the loop: whatever the loop already
+            // spent waiting is spent, and this is the remainder of the same minute rather than a new
+            // one.
+            let _ = tokio::time::timeout_at(spawn_deadline_at, session.settled.notified()).await;
         }
     }
 
@@ -1914,7 +1924,17 @@ mod tests {
             })),
             "the piped line must reach the session the spawn created"
         );
+        // **And it must end on the answer, not on the clock.** Paused time auto-advances whenever the
+        // runtime is idle, so a run whose wait nothing ever wakes still finishes this test — it just
+        // finishes `SPAWN_DEADLINE` later, having reached the same state check. Without this the
+        // assertion above would hold even if `adopt` never notified `settled`. (Raised by an
+        // independent review.)
+        let before = tokio::time::Instant::now();
         (&mut harness.run).await.expect("join").expect("the run must succeed");
+        assert!(
+            tokio::time::Instant::now() - before < SPAWN_DEADLINE,
+            "the run waited out the deadline instead of waking on the adoption"
+        );
     }
 
     /// The same race on the failing side, and the reason it is worth fixing rather than merely
@@ -1943,11 +1963,16 @@ mod tests {
             "Codex CLI was not found on PATH (looked for codex).",
         ));
 
+        let before = tokio::time::Instant::now();
         let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
         assert!(
             matches!(&err, RunSessionError::Spawn(message)
                 if message.contains("Codex CLI was not found on PATH")),
             "the daemon's own sentence, not a paraphrase: {err}"
+        );
+        assert!(
+            tokio::time::Instant::now() - before < SPAWN_DEADLINE,
+            "the refusal must wake the wait, not merely outlast it"
         );
     }
 
@@ -1964,7 +1989,15 @@ mod tests {
         flush().await;
         harness.input = None;
 
-        tokio::time::advance(SPAWN_DEADLINE + Duration::from_secs(1)).await;
+        // **Still pending well before the deadline**, which is the half that fails against the old
+        // behaviour: that returned this same error the instant stdin closed, so asserting only the
+        // message would pass without any wait at all. (Raised by an independent review.)
+        assert!(
+            tokio::time::timeout(SPAWN_DEADLINE / 2, &mut harness.run).await.is_err(),
+            "the run must still be waiting for an answer, not have concluded there is none"
+        );
+
+        tokio::time::advance(SPAWN_DEADLINE).await;
         let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
         assert!(
             matches!(&err, RunSessionError::Spawn(message) if message.contains("1 line")),
