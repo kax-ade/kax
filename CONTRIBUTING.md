@@ -14,7 +14,7 @@ Three toolchains, because the repo is three languages:
 
 - **Node ≥ 22** and **pnpm 11.5.2** (pinned via `packageManager`) — the front end, and the
   daemon/CLI that still ship as TypeScript.
-- **Go 1.26** for `packages/api` — the two server binaries. `pnpm build`, `pnpm test` and
+- **Go 1.26** for `services/api` — the two server binaries. `pnpm build`, `pnpm test` and
   `pnpm typecheck` all run into that package, so this is not optional.
 - **A Rust toolchain** for `crates/` (the daemon port) and `packages/client/src-tauri` (the
   Tauri shell). `pnpm` never invokes `cargo`, so the commands below pass without it — but CI
@@ -23,19 +23,19 @@ Three toolchains, because the repo is three languages:
 
 ```sh
 pnpm install
-pnpm build        # pnpm -r build (go build ./... for packages/api)
+pnpm build        # pnpm -r build (go build ./... for services/api)
 pnpm test         # pnpm -r --workspace-concurrency=1 test
-pnpm typecheck    # tsc --noEmit, and go vet ./... for packages/api
+pnpm typecheck    # tsc --noEmit, and go vet ./... for services/api
 ```
 
 The Go suites skip the database-backed cases when `DATABASE_URL` is unset, so
 `pnpm test` passes on a machine with no Postgres. To run them:
 
 ```sh
-cd packages/api
+cd services/api
 # The password lives in deploy/.env, and that is its only home: nothing on the Go
 # side reads a .env file, so this is an environment variable you export rather than
-# a file you create. A `packages/api/.env` would be a file that looks configured
+# a file you create. A `services/api/.env` would be a file that looks configured
 # and is never read.
 export DATABASE_URL="postgresql://cadre:<POSTGRES_PASSWORD>@127.0.0.1:15433/postgres"
 go test -p 1 -count=1 ./...
@@ -119,7 +119,7 @@ directory name — and the Rust port shares its scope with the TypeScript it rep
 | `packages/adapter/` | `adapter` | Claude + Codex normalization (§4.2) |
 | `packages/transport/` | `transport` | Local WS, relay, WebRTC data path (§5) |
 | `packages/crypto/` | `crypto` | E2E primitives |
-| `packages/api/` | `api`, `relay` | **Go.** `cadre-api` (identity, accounts, org) and `cadre-relay` (signaling, registry, presence, archives) — §4.3. Use the scope of the binary you touched |
+| `services/api/` | `api`, `relay` | **Go.** `cadre-api` (identity, accounts, org) and `cadre-relay` (signaling, registry, presence, archives) — §4.3. Use the scope of the binary you touched |
 | `packages/web/` | `web` | Browser sign-in pages: `/login`, `/register`, `/verify`, `/device` |
 | `crates/cadre-cli/` | `cli` | `cadre` CLI (§4.5) — Rust; the TypeScript one is retired |
 | `packages/client/` | **`desktop`** | Tauri GUI (§4.4) |

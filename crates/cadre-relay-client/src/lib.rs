@@ -1,7 +1,7 @@
 //! `cadre-relay-client` — a client for the relay's **raw-WebSocket** ingress, `/relay/v1`.
 //!
 //! The normative document is [`docs/relay-ws-protocol.md`]. The reference implementation is the
-//! **Go relay** (`packages/api/internal/relay`, `cmd/cadre-relay`), and this crate is fenced
+//! **Go relay** (`services/api/internal/relay`, `cmd/cadre-relay`), and this crate is fenced
 //! against the real binary rather than against a mock: `tests/live_relay.rs` starts
 //! `cadre-relay` against a JSON authorization fixture and drives it.
 //!

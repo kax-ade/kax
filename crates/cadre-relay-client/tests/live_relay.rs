@@ -6,14 +6,14 @@
 //! carries, whether an unknown envelope type is ignored or fatal, whether a machine's `room`
 //! request is answered, whether room membership survives a restart. A mock relay is a second
 //! reading of the same document by the same author, so it agrees with the client wherever the
-//! author misread — which is precisely where the bugs are. `packages/api` already set the
+//! author misread — which is precisely where the bugs are. `services/api` already set the
 //! precedent in the other direction (`16abc61 test(relay): prove revocation with a typescript
 //! client`); this is the same idea with the languages swapped.
 //!
 //! # Running it
 //!
 //! ```text
-//! go build -o $TEMP/cadre-relay.exe ./cmd/cadre-relay      # from packages/api
+//! go build -o $TEMP/cadre-relay.exe ./cmd/cadre-relay      # from services/api
 //! CADRE_GO_RELAY_BIN=$TEMP/cadre-relay.exe cargo test -p cadre-relay-client
 //! ```
 //!
@@ -157,7 +157,7 @@ macro_rules! relay_or_skip {
             None => panic!(
                 "{} needs the Go relay and CADRE_GO_RELAY_BIN is unset, so nothing would be \
                  checked against it. Build it with `go build -o $TEMP/cadre-relay.exe \
-                 ./cmd/cadre-relay` from packages/api and point the variable at it, or set \
+                 ./cmd/cadre-relay` from services/api and point the variable at it, or set \
                  CADRE_LIVE_RELAY=skip to opt out deliberately.",
                 $name
             ),

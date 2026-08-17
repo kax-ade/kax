@@ -3,7 +3,7 @@
 **Date:** 2026-08-14
 **Status:** Architecture decision. Direction approved by the user on 2026-08-14 (Go for both services, JSON Schema artifact, `cadre-api` owning identity); **this document has not yet been reviewed**, and the six implementation specs it names are not yet written.
 **Question:** How should CADRE's server-side move from one TypeScript relay to two Go services — `cadre-api` (identity, org, product) and a Go `cadre-relay` (connection plane) — without a hand-transcribed second definition of the wire protocol?
-**Components touched:** `relay`, `protocol`, `transport`, `cli`, `desktop`, `cadred`, `security`. A new `packages/api` (Go) and eventually a Go replacement for `packages/relay`.
+**Components touched:** `relay`, `protocol`, `transport`, `cli`, `desktop`, `cadred`, `security`. A new `services/api` (Go) and eventually a Go replacement for `packages/relay`.
 
 **Companion docs:**
 

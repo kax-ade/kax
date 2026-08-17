@@ -50,7 +50,7 @@ See [DESIGN.md](./DESIGN.md) for the full architecture, prior-art analysis, tran
 Three languages, each with a clear job:
 
 - **Rust for the machine side** — the daemon (`crates/`), with the CLI port underway on a branch. The Tauri 2 shell is Rust too, in `packages/client/src-tauri`, outside that workspace.
-- **Go for the server side** — the two service binaries in `packages/api`, on Postgres and Redis, with goose for migrations.
+- **Go for the server side** — the two service binaries in `services/api`, on Postgres and Redis, with goose for migrations.
 - **TypeScript for the front end** — React in the Tauri webview and the browser sign-in surface.
 
 **Zod is the schema source of truth.** `packages/protocol` authors the wire schema in Zod;
@@ -72,11 +72,17 @@ break browser mode.
 
 ## Packages
 
-Two workspaces. A pnpm monorepo in `packages/*` — eight TypeScript packages and one Go
-module, all built and in use today — and a Cargo workspace in `crates/*` holding the
-in-progress Rust port. Nothing is published to a registry; see [install](./docs/install.md).
+Two workspaces. A pnpm monorepo — seven TypeScript packages in `packages/*` plus the Go
+module in `services/*`, all built and in use today — and a Cargo workspace in `crates/*`
+holding the in-progress Rust port. Nothing is published to a registry; see
+[install](./docs/install.md).
 
-The server side is Go: `packages/api` holds both service binaries and is the only Go module
+The top-level directory names the language: `packages/` is TypeScript, `services/` is Go,
+`crates/` is Rust. `services/api` still carries a `package.json`, so `pnpm build`, `pnpm
+test` and `pnpm typecheck` reach the Go module — that is the one place the workspace crosses
+the language line, and it is deliberate.
+
+The server side is Go: `services/api` holds both service binaries and is the only Go module
 here. A `cadre-relay` written in TypeScript existed until 2026-08-16 and is gone — the
 [migration spec](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md) is the
 record of what moved and what was lost with it.
@@ -93,7 +99,7 @@ installer bundles it yet.
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, `RelayTransportClient` (E2E-encrypted relay mode with a WebRTC data path, Phase 4), and `MultiMachineTransport` (Phase 5 — pools one relay client per machine for cross-machine fan-out). |
 | `cadre-cli` | **Rust, not TypeScript** (`crates/cadre-cli`). The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. The TypeScript `cadre` package it was ported from was deleted once the port was complete. [Full surface below](#the-cli). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker with cross-machine fan-out + capability-filtered spawn, over the same protocol/transport. |
-| `@cadre/api` | **Go, not TypeScript.** Two binaries and the whole server side: `cadre-api` (identity, accounts, tokens, devices, recovery, workspaces, projects, members, invites, auth keys, enrolment) and `cadre-relay` (the `/relay/v1` raw-WebSocket ingress, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, presence, and the archive control plane). Self-host stack in `deploy/`. |
+| `@cadre/api` | **Go, not TypeScript**, and the one package outside `packages/` — it lives at `services/api`. Two binaries and the whole server side: `cadre-api` (identity, accounts, tokens, devices, recovery, workspaces, projects, members, invites, auth keys, enrolment) and `cadre-relay` (the `/relay/v1` raw-WebSocket ingress, machine & session registry, boxed key grants, `relay.frame` ciphertext forwarding with relay-verified sender stamping + targeted replies, machine shares, presence, and the archive control plane). Self-host stack in `deploy/`. |
 | `@cadre/web` | The browser sign-in surface the gateway serves: `/login`, `/register`, `/verify`, and the `cadre login` device-approval page at `/device`. Seven files of React; it imports nothing and talks to `cadre-api` over same-origin fetch. |
 | `@cadre/crypto` | Browser-safe nacl wrapper (ed25519 identities, ed2curve conversion, secretbox/box) shared by the daemon, transport, CLI, and GUI. Survives the Rust port for the webview's sake. |
 

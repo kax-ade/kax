@@ -36,7 +36,7 @@
 //! # Running it
 //!
 //! ```text
-//! go build -o $TEMP/cadre-relay.exe ./cmd/cadre-relay      # from packages/api
+//! go build -o $TEMP/cadre-relay.exe ./cmd/cadre-relay      # from services/api
 //! CADRE_GO_RELAY_BIN=$TEMP/cadre-relay.exe cargo test -p cadre-forwarder
 //! ```
 //!
@@ -163,7 +163,7 @@ macro_rules! relay_or_skip {
             None => panic!(
                 "{} needs the Go relay and CADRE_GO_RELAY_BIN is unset, so nothing would be \
                  checked against it. Build it with `go build -o $TEMP/cadre-relay.exe \
-                 ./cmd/cadre-relay` from packages/api and point the variable at it, or set \
+                 ./cmd/cadre-relay` from services/api and point the variable at it, or set \
                  CADRE_LIVE_RELAY=skip to opt out deliberately.",
                 $name
             ),

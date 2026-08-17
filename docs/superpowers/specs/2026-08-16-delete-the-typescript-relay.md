@@ -24,7 +24,7 @@ The machinery divides into two piles, and conflating them overstates the saving:
 | Artifact | LOC |
 |---|---:|
 | `packages/relay/src/writer-generation.ts` | 427 |
-| `packages/api/internal/writergen/` | 516 |
+| `services/api/internal/writergen/` | 516 |
 | `packages/relay/scripts/guarded-prisma.mjs` | ~90 |
 | `deploy/sql/cadre-api-{reader,writer}-role.sql` | ~230 |
 | `deploy/README.md` cutover runbook | ~180 |
@@ -34,8 +34,8 @@ The machinery divides into two piles, and conflating them overstates the saving:
 
 | Artifact | LOC | What survives |
 |---|---:|---|
-| `packages/api/internal/dbtest/realschema.go` | 398 | Schema-drift detection, against a committed reference dump instead of a live Prisma run |
-| `packages/api/internal/dbtest/equivalence_test.go` | 504 | The column-by-column diff itself |
+| `services/api/internal/dbtest/realschema.go` | 398 | Schema-drift detection, against a committed reference dump instead of a live Prisma run |
+| `services/api/internal/dbtest/equivalence_test.go` | 504 | The column-by-column diff itself |
 | **Subtotal** | **902** | |
 
 So the honest figure is **~1,443 lines deleted and ~902 lines rewritten smaller**, not 2,345 lines of pure saving.
@@ -57,7 +57,7 @@ Measured 2026-08-16. The recorded pipeline is the full one, including the dedupl
 ```sh
 grep -rhoE '\.(get|post|put|patch|delete)\(\s*"[^"]+"' --include=*.ts packages/relay/src \
   | sed -E 's/\.(get|post|put|patch|delete)\(\s*"/\U\1\E /;s/"$//' | sort -u          # 75
-grep -rhoE '"(GET|POST|PUT|PATCH|DELETE) /[^"]*"' --include=*.go packages/api/internal \
+grep -rhoE '"(GET|POST|PUT|PATCH|DELETE) /[^"]*"' --include=*.go services/api/internal \
   | tr -d '"' | sort -u                                                                # 37
 # then :param → {p} on both sides before comm -23
 ```
@@ -81,7 +81,7 @@ So the accurate claim is: **the read paths for the connection plane exist; the o
 
 ### 2.3 Access control is ported as a decision function, not as policy
 
-`packages/api/internal/relay/role.go` (152 lines) implements the four-layer most-specific-wins lattice: `EffectiveRole` at `:69`, the share→role collapse at `:131`, `CanRead`/`CanWrite`/`CanManage` at `:142`/`:148`/`:152`. Compared function-for-function against `effective-role.ts` (86 lines), nothing is missing.
+`services/api/internal/relay/role.go` (152 lines) implements the four-layer most-specific-wins lattice: `EffectiveRole` at `:69`, the share→role collapse at `:131`, `CanRead`/`CanWrite`/`CanManage` at `:142`/`:148`/`:152`. Compared function-for-function against `effective-role.ts` (86 lines), nothing is missing.
 
 **Function-name parity is not behavioural parity**, and this spec does not claim the Go lattice has been differentially tested against the TypeScript one. §4 requires that test.
 
@@ -183,7 +183,7 @@ Classes 11–15 are invisible from `app.ts`, which is why a handler-by-handler p
 12. **Cross-scope containment**, enforced only in handlers while the store method it wraps validates nothing: the auth key must be in this workspace (`app.ts:1469` guarding `revokeAuthKey`, `store-prisma.ts:2074`), the grant's `machineId` must equal the path's (`:1651` guarding `upsertKeyGrant`), the machine and project must share a workspace (`:1189` guarding `createCheckout`). Each store method looks complete on its own and is not — this is the likeliest single porting hole in the whole surface.
 13. **Schema-level privilege bounds**, expressed as Zod refusals so they never reach a handler: `RedeemableRole` (`relay.ts:460`), `ShareRole` excluding `owner` (`:337`), `maxUses ≤ INT32_MAX` (`:528`), `ttlSeconds ≤ AUTH_KEY_MAX_TTL_SECONDS` (`:529`). A Go binding written by hand loses all four.
 
-    **The obvious remedy is a trap, and an earlier draft of this spec recommended it.** The remedy looks like "validate against the emitted JSON Schema artifact", but `packages/api/go.mod` does not depend on the schema module — the conformance runner is a separate module (`packages/protocol/go/go.mod`) — and `cadre-api` decodes bodies with `json.Unmarshal` into struct tags (`internal/server/recovery_writes.go:593`). A JSON Schema validator is **case-sensitive by specification**; `encoding/json` **case-folds**. Given `{"role":"member","ROLE":"owner"}` the validator reads `member` and passes, then the struct decode yields `owner`, because members apply in document order and the last case-insensitive match wins. Reproduced; see #105. Validator and executor disagree and no single component is wrong.
+    **The obvious remedy is a trap, and an earlier draft of this spec recommended it.** The remedy looks like "validate against the emitted JSON Schema artifact", but `services/api/go.mod` does not depend on the schema module — the conformance runner is a separate module (`packages/protocol/go/go.mod`) — and `cadre-api` decodes bodies with `json.Unmarshal` into struct tags (`internal/server/recovery_writes.go:593`). A JSON Schema validator is **case-sensitive by specification**; `encoding/json` **case-folds**. Given `{"role":"member","ROLE":"owner"}` the validator reads `member` and passes, then the struct decode yields `owner`, because members apply in document order and the last case-insensitive match wins. Reproduced; see #105. Validator and executor disagree and no single component is wrong.
 
     `internal/relay` already solved this with `objectMembers` (`jsonmembers.go`), whose header records that the sibling `null` divergence — `{"targetUserId":null}` decoding to a zero value where Zod rejects — turned a targeted frame into a **scope broadcast**. The 31 routes moving to `cadre-api` must decode through that same exact-name path, and the bounds must be enforced on the decoded value. Schema validation may be added *behind* exact-name decoding, never in front of a case-folding one.
 14. **Derived and propagated authorization** — decisions that leave the request. `computeMachineShares` (`effective-role.ts:61-86`) is a computed answer to "who may talk to this machine", served to clients *and* pushed to daemons; the `share` and `org` events re-derive a grantee's live rooms and a daemon's default role. The `userIds` argument of `emitOrg` is itself an authorization decision: who is allowed to learn that this happened.
@@ -244,7 +244,7 @@ docker exec cadre-dev-postgres-1 pg_dump -U cadre -d cadre_baseline_test \
 
 Three requirements follow, and step 10 of §5 depends on all three landing first:
 
-1. **The dump is committed to the repository** as `packages/api/migrations/testdata/prisma-reference.sql`. Once Prisma is deleted it cannot be regenerated, so a dump living only on this machine is not a check.
+1. **The dump is committed to the repository** as `services/api/migrations/testdata/prisma-reference.sql`. Once Prisma is deleted it cannot be regenerated, so a dump living only on this machine is not a check.
 2. **The normalisation is code, not the phrase "modulo intentional changes".** A committed allow-list names each permitted difference — the three dropped tables of §2.4, `writer_generation`'s departure, and the schema qualification change — and the diff test fails on anything not in it. An unexplained difference is a failure, which is the property `realschema.go:9-14` was written to provide and the reason its function is replaced rather than deleted.
 3. **The fresh-database route matrix from §5 step 6 is the behavioural half.** A schema that diffs clean can still be wrong about a default or a constraint the ORM enforced in application code.
 

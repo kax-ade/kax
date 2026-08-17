@@ -6,7 +6,7 @@
 # *responsibilities*: the handshake credential, room join/leave, server-acked requests, and
 # above all re-establishing room membership on every reconnect. The framing underneath them is
 # `docs/relay-ws-protocol.md`'s, and the reference implementation is the Go relay
-# (`packages/api/internal/relay`), which this crate is fenced against by running it.
+# (`services/api/internal/relay`), which this crate is fenced against by running it.
 #
 # Notably **absent** from the dependency list, each for a stated reason:
 #

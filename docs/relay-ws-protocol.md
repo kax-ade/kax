@@ -4,7 +4,7 @@
 `packages/relay`'s raw ingress as of the dual-stack slice of
 [architecture §8.3](./superpowers/specs/2026-08-14-go-services-migration-architecture.md);
 that relay was deleted on 2026-08-16 and the sole implementation is now
-`packages/api/internal/relay` (Go). Every mention of socket.io below is a comparison with
+`services/api/internal/relay` (Go). Every mention of socket.io below is a comparison with
 something that no longer exists, kept because it is the reason several of these rules are
 shaped the way they are.
 **Audience:** anyone writing a client or a server for this seam in another language — the Go relay
@@ -300,10 +300,10 @@ client and the machines it talks to onto one node, or run one node.
 
 | | |
 |---|---|
-| Envelope, close codes, path, limits | `packages/api/internal/relay/envelope.go` |
-| The ingress | `packages/api/internal/relay/server.go` |
-| The role lattice every verdict comes from | `packages/api/internal/relay/role.go` |
-| Cross-node fan-out | `packages/api/internal/relay/cluster.go`, `redisbus.go` |
+| Envelope, close codes, path, limits | `services/api/internal/relay/envelope.go` |
+| The ingress | `services/api/internal/relay/server.go` |
+| The role lattice every verdict comes from | `services/api/internal/relay/role.go` |
+| Cross-node fan-out | `services/api/internal/relay/cluster.go`, `redisbus.go` |
 | Payload schemas | `packages/protocol/src/relay.ts` (`RelayFrame`, `RoomRequest`, `SignalMessage`, `UplinkMessage`, `RegistryEvent`) — authored in Zod; the Go and Rust types are generated from the JSON Schema it emits |
 | Size constants | `packages/protocol/src/relay.ts` (`MAX_RELAY_SOCKET_MESSAGE_BYTES`, `MAX_RELAY_FRAME_BYTES`) |
 | A client driven against the real binary | `packages/transport/src/relay-ws-socket.go.test.ts` (TypeScript), `crates/cadre-forwarder/tests/live_relay.rs` (Rust) |

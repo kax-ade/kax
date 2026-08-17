@@ -5,10 +5,12 @@ A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.
 ## Languages: where each one belongs
 
 **Rust on the machine side, Go on the server side, TypeScript in the front end**, with Zod as
-the schema source of truth. Two of those three are settled; one is mid-flight, so check which
-tree you are in before assuming:
+the schema source of truth. The top-level directories say which is which: `crates/` is Rust,
+`services/` is Go, `packages/` is TypeScript. Two of those three are settled; one is
+mid-flight, so check which tree you are in before assuming:
 
-- **`packages/api/`** — Go. Both server binaries. Settled; the TypeScript relay was deleted.
+- **`services/api/`** — Go. Both server binaries. Settled; the TypeScript relay was deleted.
+  It lived at `packages/api` until 2026-08-17, which is why older commits and specs say so.
 - **`crates/`** — Rust. A fifteen-crate workspace porting the daemon. Compiled and tested in
   CI (`cd crates && cargo test --workspace --locked --no-fail-fast`) but **not packaged** —
   no installer ships it, and the port is out of scope for Preview.
