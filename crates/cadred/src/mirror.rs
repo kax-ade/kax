@@ -276,4 +276,90 @@ mod tests {
         assert!(manager.list_session_summaries().is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[tokio::test]
+    async fn a_subagent_transcript_beside_a_real_one_does_not_reach_the_roster() {
+        // The roster, through the real `locate_claude` — the assertion the unit tests cannot make.
+        // A subagent transcript carries a cwd, so before the sidechain rule it was adopted under an
+        // id (`agent-…`) that `claude --resume` does not accept.
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-sub-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let projects = dir.join("projects").join("C--work");
+        let session_id = "11111111-2222-3333-4444-555555555555";
+        std::fs::create_dir_all(projects.join(session_id).join("subagents")).expect("root");
+        std::fs::write(
+            projects.join(format!("{session_id}.jsonl")),
+            "{\"cwd\":\"C:/work\",\"type\":\"user\"}\n",
+        )
+        .expect("transcript");
+        std::fs::write(
+            projects.join(session_id).join("subagents").join("agent-a1d1f8561a527f516.jsonl"),
+            "{\"isSidechain\":true,\"cwd\":\"C:/work\",\"type\":\"user\"}\n",
+        )
+        .expect("subagent transcript");
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Claude, dir.join("projects"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+
+        let ids: Vec<String> = manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert_eq!(ids, vec![session_id.to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn a_non_interactive_rollout_beside_an_interactive_one_does_not_reach_the_roster() {
+        // Through the real `locate_codex`. `codex resume` hides the exec one without
+        // --include-non-interactive; the roster should agree.
+        let dir = std::env::temp_dir().join(format!("cadred-mirror-cx-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let day = dir.join("sessions").join("2026").join("08").join("17");
+        std::fs::create_dir_all(&day).expect("root");
+        let kept = "11111111-2222-3333-4444-555555555555";
+        let hidden = "11111111-2222-3333-4444-666666666666";
+        std::fs::write(
+            day.join(format!("rollout-2026-08-17T10-00-00-{kept}.jsonl")),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{kept}\",\"cwd\":\"C:/work\",\"source\":\"cli\"}}}}\n"),
+        )
+        .expect("interactive rollout");
+        std::fs::write(
+            day.join(format!("rollout-2026-08-17T10-00-01-{hidden}.jsonl")),
+            format!("{{\"type\":\"session_meta\",\"payload\":{{\"id\":\"{hidden}\",\"cwd\":\"C:/work\",\"source\":\"exec\"}}}}\n"),
+        )
+        .expect("exec rollout");
+
+        let manager = SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let discovery = Arc::new(MirrorDiscovery::new(MirrorDiscoveryOptions {
+            manager: Arc::new(ManagerMirrors(manager.clone())),
+            sources: vec![source(Vendor::Codex, dir.join("sessions"))],
+            machine_id: "local".into(),
+            binding_id: None,
+            tuning: MirrorTuning::default(),
+            now_ms: None,
+        }));
+        discovery.scan_once().await;
+
+        let ids: Vec<String> = manager
+            .list_session_summaries()
+            .into_iter()
+            .map(|s| s.session_id)
+            .collect();
+        assert_eq!(ids, vec![kept.to_string()]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
