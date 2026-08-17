@@ -60,7 +60,6 @@ pub const GEMINI_ACP_ADAPTER_ID: &str = "gemini-acp";
 enum Command {
     Send(String),
     Interrupt,
-    Stop,
 }
 
 /// A permission the agent is blocked on, kept until somebody answers it.
@@ -85,6 +84,24 @@ type PendingMap = Arc<Mutex<HashMap<String, Pending>>>;
 
 fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Answer every outstanding permission with v1's `cancelled` outcome and forget it.
+///
+/// **Drained under the lock and answered outside it**, which is the reason this is a function
+/// rather than three lines at each call site: `Responder::respond` writes to the connection's
+/// outgoing channel, and holding a mutex that the dispatch loop's request handler also takes while
+/// doing so is how the two meet in the middle.
+fn cancel_pending(pending: &PendingMap) {
+    let outstanding: Vec<Pending> = lock(pending).drain().map(|(_, entry)| entry).collect();
+    for entry in outstanding {
+        // Best-effort: the transport may already be closed, which is not an error worth
+        // reporting — the question is dead either way, and nobody is waiting on this reply but
+        // the agent we are shutting down.
+        let _ = entry
+            .responder
+            .respond(RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled));
+    }
 }
 
 /// The ACP client adapter for Gemini CLI.
@@ -136,6 +153,18 @@ impl AgentAdapter for GeminiAcpAdapter {
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let vendor_session_id = Arc::new(Mutex::new(None::<String>));
         let (commands, mut inbox) = tokio::sync::mpsc::unbounded_channel::<Command>();
+        // **`stop` is a separate signal from the command channel, and that is a fix rather than a
+        // second door.** The first version ended the session with a `Command::Stop` the driver
+        // loop would `break` on — which the loop can only receive *after* `initialize` and
+        // `session/new` have both returned. An agent that starts and then says nothing is exactly
+        // the case `stop` exists for, and it was the one case `stop` could not reach: the send
+        // succeeded, `stop` answered `Ok`, and the process stayed. (Raised by an independent
+        // review.)
+        //
+        // Selecting on this cancels the connection future from *any* state, and dropping that
+        // future is what kills the child: the SDK's `ChildGuard` kills the whole process group in
+        // its `Drop`. So the abrupt path is also the thorough one.
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
 
         let mut config = AcpAgentConfig::new(&resolved.command).arg(ACP_FLAG);
         for (key, value) in &opts.env {
@@ -146,15 +175,16 @@ impl AgentAdapter for GeminiAcpAdapter {
         let driver_sink = sink.clone();
         let loop_sink = sink.clone();
         let driver_pending = Arc::clone(&pending);
+        let teardown_pending = Arc::clone(&pending);
         let driver_session_id = Arc::clone(&vendor_session_id);
         let cwd = opts.cwd.clone();
 
-        // The connection runs for the life of the session. It is a plain `tokio::spawn` and not a
-        // `JoinHandle` we keep, because the only way to end it is to close `commands` — which is
-        // what `stop` does — and holding a handle would offer an `abort` that skipped the child's
-        // own shutdown.
+        // The connection runs for the life of the session. No `JoinHandle` is kept: `stop` ends it
+        // through the oneshot above, which drops the connection future in place — and *that* is
+        // what runs the SDK's `ChildGuard::drop` and kills the agent's process group. An `abort`
+        // would do the same thing less legibly.
         tokio::spawn(async move {
-            let outcome = agent_client_protocol::Client
+            let connection = agent_client_protocol::Client
                 .builder()
                 .name("cadre")
                 .on_receive_notification(
@@ -250,23 +280,49 @@ impl AgentAdapter for GeminiAcpAdapter {
                             Command::Interrupt => {
                                 connection
                                     .send_notification(CancelNotification::new(session_id.clone()))?;
+                                // **A v1 MUST, not a courtesy.** The schema: "When a client sends
+                                // a `session/cancel` notification to cancel an ongoing prompt
+                                // turn, it MUST respond to all pending
+                                // `session/request_permission` requests with this `Cancelled`
+                                // outcome." Leaving them parked would block the agent's own
+                                // shutdown on questions nobody can now answer. (Raised by an
+                                // independent review, which found them leaked here.)
+                                //
+                                // `cancelled` is emphatically **not** a denial — it reports that
+                                // the question died with the turn — so nothing is written to the
+                                // audit trail: an `approval_resolved` here would record a decision
+                                // nobody made.
+                                cancel_pending(&driver_pending);
                             }
-                            Command::Stop => break,
                         }
                     }
                     Ok(())
-                })
-                .await;
+                });
+            let outcome = tokio::select! {
+                outcome = connection => outcome,
+                // Dropping the connection future is the stop: it runs the SDK's `ChildGuard`,
+                // which kills the agent's process group.
+                _ = stopped => Ok(()),
+            };
             if let Err(error) = outcome {
                 driver_sink.emit(EventKind::Error, json!({ "message": error.to_string() }));
             }
+            // Nothing can answer these now. Responding while the transport may already be gone is
+            // best-effort by nature; dropping them silently is not, so it is attempted.
+            cancel_pending(&teardown_pending);
             // Whatever ended the connection, the log ends with it: a consumer blocked on the
             // stream must learn that no further event is coming.
             driver_sink.close();
         });
 
         Ok((
-            Box::new(AcpSession { commands, pending, vendor_session_id, _sink: sink }),
+            Box::new(AcpSession {
+                commands,
+                stop: Mutex::new(Some(stop)),
+                pending,
+                vendor_session_id,
+                _sink: sink,
+            }),
             events,
         ))
     }
@@ -301,6 +357,10 @@ fn tool_name_of(request: &RequestPermissionRequest) -> String {
 #[derive(Debug)]
 pub struct AcpSession {
     commands: tokio::sync::mpsc::UnboundedSender<Command>,
+    /// Fires once, from any state the driver happens to be in. `Option` because `oneshot::Sender`
+    /// is consumed by `send`, and a second `stop()` must be a no-op rather than an error — the
+    /// daemon calls it on teardown *and* on a rebind's way out.
+    stop: Mutex<Option<tokio::sync::oneshot::Sender<()>>>,
     pending: PendingMap,
     vendor_session_id: Arc<Mutex<Option<String>>>,
     /// Held so the event stream stays open for as long as the session does, exactly as the Codex
@@ -353,6 +413,25 @@ impl AgentSession for AcpSession {
                 return Err(AdapterError::Other(refusal.message()));
             }
         };
+        // **Recorded before it is sent, because after this the option id is all there is.** The
+        // wire reply cannot say "the human meant `once` and only `always` was on offer" — it names
+        // one `optionId` and nothing else — so if this is not written to the log now, the fact
+        // that CADRE answered more broadly than the person did exists nowhere. It is a `status`
+        // rather than an `approval_resolved`: the daemon writes that one, with the identity, and a
+        // second one from here would be a decision nobody made. (Raised by an independent review,
+        // which found the flag computed and then discarded.)
+        if selection.widened {
+            self._sink.emit(
+                EventKind::Status,
+                json!({
+                    "phase": "approval",
+                    "message": format!(
+                        "this agent offered no \"reject once\" option for {request_id}, so the \
+                         denial was sent as its standing refusal — it may not ask again"
+                    ),
+                }),
+            );
+        }
         entry
             .responder
             .respond(RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
@@ -361,10 +440,20 @@ impl AgentSession for AcpSession {
             .map_err(|error| AdapterError::Other(error.to_string()))
     }
 
+    /// End the session, from **whatever state the driver is in**.
+    ///
+    /// Not a `Command`, and that difference is the fix an independent review produced: a command
+    /// is only read once `initialize` and `session/new` have both returned, so an agent that
+    /// started and then went quiet — the case `stop` most exists for — could not be stopped at
+    /// all, while `stop` answered `Ok`. The oneshot cancels the connection future wherever it is,
+    /// and dropping that future runs the SDK's `ChildGuard`, which kills the process group.
+    ///
+    /// Idempotent: a second `stop` finds the sender already taken and answers `Ok`, because "the
+    /// session is not running" is the outcome the caller asked for.
     async fn stop(&self) -> Result<(), AdapterError> {
-        // Best-effort: a session whose agent already exited is already stopped, which is the
-        // outcome the caller wanted.
-        let _ = self.dispatch(Command::Stop);
+        if let Some(stop) = lock(&self.stop).take() {
+            let _ = stop.send(());
+        }
         Ok(())
     }
 
@@ -443,9 +532,11 @@ mod tests {
     /// would be testing the stub.
     fn empty_session() -> AcpSession {
         let (commands, _inbox) = tokio::sync::mpsc::unbounded_channel::<Command>();
+        let (stop, _stopped) = tokio::sync::oneshot::channel::<()>();
         let (sink, _events) = cadre_adapter::queue::channel::<NormalizedEvent>();
         AcpSession {
             commands,
+            stop: Mutex::new(Some(stop)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             vendor_session_id: Arc::new(Mutex::new(None)),
             _sink: sink,
@@ -491,10 +582,33 @@ mod tests {
         let session = AcpSession { commands, ..session };
         let error = session.send("hello").await.expect_err("a closed channel delivers nothing");
         assert!(error.to_string().contains("has exited"), "{error}");
-        // `stop` and `interrupt` are the two that must **not** report: "there is nothing running"
-        // is the outcome the caller wanted, which is the contract's own rule for a
-        // `Turn`/`Session`-correlated operation.
-        assert!(session.stop().await.is_ok());
+        // `interrupt` must **not** report: "there is no turn running" is the outcome the caller
+        // wanted, which is the contract's own rule for a `Turn`-correlated operation.
         assert!(session.interrupt().await.is_ok());
+    }
+
+    /// **`stop` does not travel the command channel**, which is the whole of the fix: a command is
+    /// only read after `initialize` and `session/new` return, so an agent that started and went
+    /// quiet could not be stopped. This asserts the signal reaches a receiver that a *blocked*
+    /// driver would still be selecting on.
+    #[tokio::test]
+    async fn stop_reaches_a_driver_that_has_not_reached_its_command_loop() {
+        let (commands, inbox) = tokio::sync::mpsc::unbounded_channel::<Command>();
+        // The command channel is dead — as it is for a driver still inside `initialize`.
+        drop(inbox);
+        let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
+        let (sink, _events) = cadre_adapter::queue::channel::<NormalizedEvent>();
+        let session = AcpSession {
+            commands,
+            stop: Mutex::new(Some(stop)),
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            vendor_session_id: Arc::new(Mutex::new(None)),
+            _sink: sink,
+        };
+        session.stop().await.expect("stop always succeeds");
+        assert_eq!(stopped.await, Ok(()), "the driver's select arm never fired");
+        // Idempotent: the daemon stops a session on teardown *and* on a rebind's way out, and the
+        // second call must be the no-op "it is already not running" rather than an error.
+        session.stop().await.expect("a second stop is a no-op");
     }
 }

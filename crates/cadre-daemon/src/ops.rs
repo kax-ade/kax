@@ -1315,7 +1315,7 @@ impl SessionManager {
                 );
                 return;
             };
-            let can_scope = session.can_scope_approvals();
+            let can_scope = session.can_scope_approvals(&command.request_id);
             let who = identity_of(ctx, Some(&command.user_id));
             if state.refuse_observer(ctx, &command.session_id, &who.user_id) {
                 return;

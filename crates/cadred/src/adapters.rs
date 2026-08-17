@@ -219,6 +219,18 @@ impl dm::AgentSession for BridgedSession {
         self.inner.session_scoped_approvals()
     }
 
+    /// Forwarded to `cadre_adapter::AgentSession::supports`, which is **where the per-request
+    /// answer lives** — a driver overrides `supports`, not the boolean above.
+    ///
+    /// Without this line the bridge would silently flatten the two traits' finer method onto the
+    /// coarser one, and an ACP session's `allow_always` check would never run. `supports`'s own
+    /// default reads `session_scoped_approvals()`, so a driver that has not overridden it answers
+    /// exactly as before.
+    fn session_scoped_approvals_for(&self, request_id: &str) -> bool {
+        self.inner
+            .supports(ad::contract::SessionCapability::SessionScopedApprovals { request_id })
+    }
+
     fn can_set_model(&self) -> bool {
         self.can_set_model
     }

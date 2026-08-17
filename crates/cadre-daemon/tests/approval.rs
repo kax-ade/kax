@@ -209,6 +209,53 @@ async fn accepts_session_scope_from_an_agent_that_persists_rules() {
     assert_eq!(delivered[0].scope, PermissionDecisionScope::Session);
 }
 
+/// **The capability is per *request*, and the daemon's pre-check has to ask it that way.**
+///
+/// P0 established this in two independent ways — Codex's two dialects inside one session, and an
+/// ACP agent whose answer depends on the options *that* request offered. The pre-check used to
+/// consult a per-session boolean, so an agent with no session-wide answer to give (which an ACP
+/// one has not) was refused here before its finer answer was ever asked for. Found by an
+/// independent review of the ACP adapter, which had implemented the override and could not reach
+/// it.
+#[tokio::test]
+async fn the_session_scope_pre_check_asks_about_the_request_not_the_session() {
+    let h = Harness::build(HarnessOptions {
+        scripted: vec![request("scoped-1", "Bash"), request("plain-1", "Bash")],
+        // The per-session answer is `false` — as an ACP session's must be — and only one of the
+        // two open requests can honour a standing rule.
+        session_scoped_approvals: false,
+        session_scoped_request_prefix: Some("scoped-".to_string()),
+        ..HarnessOptions::default()
+    });
+    h.spawn(&quiet_ctx("c-owner", Some(("u-owner", "Owner")))).await;
+
+    let refused = Sink::new();
+    h.manager
+        .handle(
+            decide("plain-1", "u-1", PermissionDecisionDecision::Allow, PermissionDecisionScope::Session),
+            &ctx("c-1", Some(("u-1", "Alice")), &refused),
+        )
+        .await;
+    h.settle().await;
+    assert!(
+        refused.error_text().contains("cannot persist an approval rule"),
+        "{}",
+        refused.error_text()
+    );
+
+    h.manager
+        .handle(
+            decide("scoped-1", "u-1", PermissionDecisionDecision::Allow, PermissionDecisionScope::Session),
+            &quiet_ctx("c-1", Some(("u-1", "Alice"))),
+        )
+        .await;
+    h.settle().await;
+    let delivered = h.adapter.decisions();
+    assert_eq!(delivered.len(), 1, "only the request that can honour it reached the agent");
+    assert_eq!(delivered[0].request_id, "scoped-1");
+    assert_eq!(delivered[0].scope, PermissionDecisionScope::Session);
+}
+
 /// The decider reaches the agent, not only the audit event: in `pty` mode it becomes a
 /// `permissionDecisionReason` the TUI prints and the model reads.
 #[tokio::test]
