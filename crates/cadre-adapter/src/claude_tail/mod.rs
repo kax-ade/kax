@@ -116,15 +116,34 @@ impl AgentAdapter for ClaudeTailAdapter {
             let mut thread = ClaudeThread::default();
             let opts = TranscriptNormalizeOptions::raw(raw_unknown);
             loop {
-                // Checked *before* the poll as well as after the drain: a `stop` that lands while
-                // this loop sleeps must not be followed by a read that advances the byte offset for
-                // events the closed sink then discards. `tail_offset` is what an evicted mirror
-                // resumes from, so those bytes would be a hole in the transcript nothing re-reads.
+                // Leave *before* reading anything when the stream is already closed: there is
+                // nowhere to put what this poll would consume.
                 if pump.is_closed() {
                     return;
                 }
                 tailer.poll().await;
-                published.store(tailer.offset(), std::sync::atomic::Ordering::Relaxed);
+                // Read now, published below — **only once this batch has actually been handed
+                // over**, and that ordering is the whole of it.
+                //
+                // `tail_offset` is where an evicted mirror's replacement tailer resumes
+                // (`SessionManager::evict_mirror` snapshots it after the stop), so an offset ahead
+                // of what was delivered is a hole in the transcript that nothing ever re-reads.
+                // Publishing before the drain opened exactly that hole: a `stop` landing inside
+                // `poll` — which awaits an open, a stat, a seek and a read — closes the sink, every
+                // `push` below then silently does nothing (`EventSink::push` on a taken sender), and
+                // the resume position would still have moved past all of it.
+                //
+                // Re-checking after the drain closes it, because closing is **monotonic**: the sink
+                // is taken exactly once, so a sink still open here was open for every `push` above
+                // — which is what makes "open now" mean "all of them landed". A close that lands in
+                // the gap between this check and the store is therefore harmless: the events it
+                // covers were already delivered.
+                //
+                // The asymmetry it is chosen for: a resumed tailer that re-reads a line costs a
+                // duplicate, which `ClaudeThread`'s reconstruction resolves, while one that skips a
+                // line loses it for good. So a batch whose delivery cannot be vouched for leaves
+                // the offset alone and is read again.
+                let read_to = tailer.offset();
                 while let Some(line) = lines.try_recv() {
                     thread.push(line);
                     if lines.pending() == 0 || thread.pending() >= MAX_BATCH_RECORDS {
@@ -138,6 +157,7 @@ impl AgentAdapter for ClaudeTailAdapter {
                 if pump.is_closed() {
                     return;
                 }
+                published.store(read_to, std::sync::atomic::Ordering::Relaxed);
                 tokio::time::sleep(poll).await;
             }
         });
@@ -310,6 +330,120 @@ mod tests {
             drained.is_ok(),
             "stop left the stream open, so a daemon waiting for this session's pump waits forever"
         );
+    }
+
+    /// **The resume position must never run ahead of the events that were delivered** (#229).
+    ///
+    /// The sibling test above stops a mirror with nothing in flight. This one stops it **inside**
+    /// `FileTailer::poll`, which is the interleaving that matters and the one the first attempt at
+    /// this test failed to reach: publishing the byte offset before the drain means a `stop` landing
+    /// in there closes the sink, every `push` that follows silently does nothing, and the offset
+    /// still says those bytes were consumed. `evict_mirror` snapshots that offset as the
+    /// `start_offset` its replacement tailer resumes from — so the lines are a hole nothing re-reads,
+    /// and eviction is an ordinary occurrence rather than a take-over-only path.
+    ///
+    /// # Getting into that window, and why the obvious test misses it
+    ///
+    /// Three measurements shape this, each one a correction to an attempt that proved nothing:
+    ///
+    /// - **A `yield_now` does not park the loop in a poll.** With `pollMs` at 1 ms the loop is
+    ///   usually *asleep*, and Windows rounds that sleep to ~15.6 ms — so a close 5 ms after the
+    ///   append lands before the poll starts, the pre-poll check takes the exit, and every assertion
+    ///   passes on a build with the defect. Hence the first event is consumed (proving the loop is
+    ///   running and has published honestly), and the close comes 60 ms after the append.
+    /// - **The poll has to be long.** `maxChunkBytes: 8` makes reading the appended body thousands
+    ///   of seek/read awaits: measured at 227 ms for these 600 records, against the 60 ms wait.
+    ///   `read_appended` never consults the sink, so a close cannot shorten it.
+    /// - **The offset must be sampled, not read once.** `EventSink::close` takes the shared sender,
+    ///   so the receiver ends *immediately* — while the loop is still mid-read. Reading `tail_offset`
+    ///   there sees the honest value even on a broken build, because the bad store happens when the
+    ///   poll finally returns, ~170 ms later. `evict_mirror` reads the offset after `await_pump`,
+    ///   i.e. after the loop has ended, so this samples across a window that covers it.
+    ///
+    /// The property is a safety one — *at no point* may the published offset exceed the bytes whose
+    /// events were delivered — which is exactly what a sampling assertion states.
+    #[tokio::test]
+    async fn a_stop_inside_a_poll_leaves_the_offset_where_the_delivered_events_end() {
+        fn record(i: usize) -> String {
+            format!(
+                "{}\n",
+                json!({
+                    "uuid": format!("u-{i}"),
+                    "parentUuid": if i == 0 { serde_json::Value::Null } else { json!(format!("u-{}", i - 1)) },
+                    "cwd": "/repo",
+                    "type": "user",
+                    "message": { "content": format!("line {i}") },
+                })
+            )
+        }
+        const APPENDED: usize = 600;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("s.jsonl");
+        let first = record(0);
+        std::fs::write(&path, &first).unwrap();
+        let mut opts = SpawnOptions::new("/tmp");
+        opts.args.insert("transcriptPath".into(), json!(path.to_string_lossy()));
+        opts.args.insert("pollMs".into(), json!(1));
+        // Eight bytes a read: what turns one poll into thousands of await points, so the close lands
+        // inside it with three orders of magnitude to spare rather than by winning a race.
+        opts.args.insert("maxChunkBytes".into(), json!(8));
+        let (session, mut events) = ClaudeTailAdapter.start(opts).await.unwrap();
+
+        // Poll #1, delivered and published: the loop is now running and its offset is honest.
+        let backfill = tokio::time::timeout(std::time::Duration::from_secs(10), events.recv())
+            .await
+            .expect("the mirror never replayed the first line")
+            .expect("the stream ended before the backfill");
+        assert_eq!(backfill.kind, EventKind::UserMessage);
+        let after_first = session.tail_offset().expect("a tailer publishes its offset");
+        assert_eq!(
+            after_first,
+            first.len() as u64,
+            "the fixture is not what this test assumes: the first poll did not publish the first line"
+        );
+
+        // Now give the next poll far more to read than the wait below, and close under it.
+        let appended: String = (1..=APPENDED).map(record).collect();
+        std::fs::OpenOptions::new()
+            .append(true)
+            .open(&path)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, appended.as_bytes()))
+            .expect("append");
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        session.stop().await.unwrap();
+
+        let mut delivered = 1usize;
+        while tokio::time::timeout(std::time::Duration::from_secs(30), events.recv())
+            .await
+            .expect("the stream never ended, which is the deadlock the sibling test covers")
+            .is_some()
+        {
+            delivered += 1;
+        }
+        let total = (first.len() + appended.len()) as u64;
+        assert!(
+            delivered <= APPENDED,
+            "every appended line was delivered ({delivered}), so the poll finished before the close \
+             and the ordering this test exists for was never exercised -- it proves nothing as it \
+             stands"
+        );
+        // One event per record here, so the byte position the delivered events reach is the total
+        // length of the records up to `delivered`. The offset may sit at or behind that — a duplicate
+        // on resume is recoverable — but never ahead of it, which is the direction that loses data.
+        let delivered_to: u64 = (0..delivered).map(|i| record(i).len() as u64).sum();
+        // 1.5 s of sampling: six times the measured 227 ms read, so the store a broken build makes
+        // when its poll returns falls well inside the window rather than after the last assertion.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(1_500);
+        while std::time::Instant::now() < deadline {
+            let offset = session.tail_offset().expect("a tailer publishes its offset");
+            assert!(
+                offset <= delivered_to,
+                "{delivered} events were delivered, reaching byte {delivered_to} of {total}, but the \
+                 mirror published byte {offset} as the position to resume from: everything between is \
+                 a hole no tailer re-reads"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
     }
 
     #[tokio::test]
