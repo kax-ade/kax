@@ -21,7 +21,7 @@ use std::time::Duration;
 use cadre_claude_sdk::wire::{ControlOutcome, Inbound};
 use cadre_claude_sdk::{
     ClaudeError, Event, Events, Message, PermissionCancelReason, PermissionKey, PermissionResult,
-    Session,
+    Session, SessionTuning,
 };
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncWrite, AsyncWriteExt, BufReader, DuplexStream, Lines};
@@ -207,6 +207,12 @@ async fn feed(stream: &mut DuplexStream, frame: &Value) {
 }
 
 fn scripted() -> (Session, Events, ScriptedCli) {
+    // A bare `Duration` is the close grace; the control bound stays at the shipping default, which
+    // is what every test here that is not *about* that bound wants.
+    scripted_with(Duration::from_millis(50))
+}
+
+fn scripted_with(tuning: impl Into<cadre_claude_sdk::SessionTuning>) -> (Session, Events, ScriptedCli) {
     // Two independent pipes. `duplex` is bidirectional, so one call per direction: writes into `a`
     // are reads out of `b`.
     let (session_stdin, cli_stdin_reader) = tokio::io::duplex(1 << 20);
@@ -216,7 +222,7 @@ fn scripted() -> (Session, Events, ScriptedCli) {
         session_stdout,
         None,
         Arc::new(Mutex::new(String::new())),
-        Duration::from_millis(50),
+        tuning,
     );
     (
         session,
@@ -500,6 +506,122 @@ async fn set_model_on_an_incapable_build_is_reported_as_unsupported() {
     let err = settled(pending).await.expect("task").expect_err("must not report success");
     assert!(err.is_unsupported(), "must be recognisable as unavailable, not just failed: {err:?}");
     assert!(matches!(err, ClaudeError::ControlRequestFailed { ref subtype, .. } if subtype == "set_model"));
+}
+
+/// **#142, the plumbing half: a malformed answer must not strand its waiter.**
+///
+/// The frame is the one #100 measured — a `control_response` whose `request_id` is missing
+/// altogether. It parses as JSON, so it is not the non-JSON path; it fails the typed parse, so it
+/// arrives as [`Inbound::Unmodelled`]; and the recovery there can only wake a waiter it can *name*,
+/// which this frame does not. The child then stays alive, so nothing tears the session down either.
+/// Before the bound existed this test did not fail — it **hung**, and `settled`'s five-second budget
+/// is what turned that into a failed assertion rather than a wedged test binary (measured: the same
+/// body against the previous revision panicked with `a control request must settle, not hang`).
+///
+/// The assertions on the message are as load-bearing as the one on the variant. A timeout that says
+/// only "timed out" is #187 again: three attempts spent working out *which* silent thing was silent.
+#[tokio::test]
+async fn a_control_response_with_no_request_id_is_reported_not_left_pending() {
+    // A quarter of a second in place of the shipping 120 s. The number under test is not the
+    // default — that is `ClaudeOptions`' to state — it is that *some* bound is applied at all.
+    let (session, mut events, mut cli) = scripted_with(SessionTuning {
+        close_grace: Duration::from_millis(50),
+        control_timeout: Duration::from_millis(250),
+    });
+    let pending = tokio::spawn({
+        let session = session.clone();
+        async move { session.set_model(Some("claude-opus-5")).await }
+    });
+
+    let frame = cli.next_frame_ignoring_initialize().await;
+    assert_eq!(frame["request"]["subtype"], "set_model");
+    cli.send(&json!({ "type": "control_response", "response": { "subtype": "success" } })).await;
+
+    let err = settled(pending).await.expect("task").expect_err("an unattributable answer is not one");
+    assert!(matches!(err, ClaudeError::ControlRequestTimedOut { .. }), "got {err:?}");
+    let text = err.to_string();
+    assert!(text.contains("set_model"), "the report must name the operation: {text}");
+    assert!(
+        text.contains(frame["request_id"].as_str().expect("request_id")),
+        "the report must name the request that stalled: {text}"
+    );
+    assert!(text.contains("0.25s"), "the report must name the bound that was applied: {text}");
+
+    // The unattributable frame is still *reported*, so the timeout is not the only trace of it.
+    match next_event(&mut events).await {
+        Event::WireDrift { reason, .. } => assert!(reason.contains("control_response"), "{reason}"),
+        other => panic!("the frame that stalled the request must be reported as drift, got {other:?}"),
+    }
+
+    // The correlation entry went with the timeout. Proven by answering *properly*, late: a leaked
+    // entry would find its waiter and file the response against a future nobody holds, where a
+    // removed one leaves the honest description of a reply to a question nobody is still asking.
+    let request_id = frame["request_id"].as_str().expect("request_id").to_string();
+    cli.send(&json!({
+        "type": "control_response",
+        "response": { "subtype": "success", "request_id": request_id }
+    }))
+    .await;
+    match next_event(&mut events).await {
+        Event::WireDrift { reason, .. } => assert!(
+            reason.contains("unknown request_id") && reason.contains(&request_id),
+            "a straggling answer must be reported as unmatched, got {reason}"
+        ),
+        other => panic!("expected drift for the straggler, got {other:?}"),
+    }
+
+    // And the child is still alive and still being read: the bound ended one *request*, not the
+    // session. A session torn down by its own timeout would trade a hang for a lost conversation.
+    cli.send(&recorded_ask()).await;
+    assert!(matches!(next_event(&mut events).await, Event::PermissionRequest(_)));
+}
+
+/// **#142, the human half: the plumbing's bound must not reach the approver.**
+///
+/// The fence for the decision, and the thing that makes it a decision rather than an omission. A
+/// human's question is left open *while a piece of plumbing actually times out beside it* — the
+/// deadline is not merely configured here, it fires — and the answer still reaches the CLI
+/// afterwards, because a permission decision is not a `control_request` and does not share its
+/// clock.
+///
+/// Making the timeout really fire is the difference between this and a test that proves nothing.
+/// Two wrong implementations of #142 exist and only the second is caught by a session that idles: a
+/// per-ask expiry timer, and a sweep of [`Session::respond_permission`]'s index performed *when an
+/// outbound request times out*. Both turn a slow approver into a denial, and both fail here on
+/// `respond_permission`'s own error.
+///
+/// It does not replace `live.rs`'s 70-second round trip against the real binary — that one proves
+/// the *vendor* still waits, which no scripted CLI can. This one proves **we** still do.
+#[tokio::test]
+async fn a_pending_approval_outlives_the_control_request_bound() {
+    let (session, mut events, mut cli) = scripted_with(SessionTuning {
+        close_grace: Duration::from_millis(50),
+        control_timeout: Duration::from_millis(150),
+    });
+    cli.send(&recorded_ask()).await;
+    let ask = match next_event(&mut events).await {
+        Event::PermissionRequest(ask) => ask,
+        other => panic!("expected the ask, got {other:?}"),
+    };
+
+    // The plumbing stalls while the human's question is open. Nothing answers this one at all,
+    // which is the plainest way to reach the timeout arm.
+    let stalled = tokio::spawn({
+        let session = session.clone();
+        async move { session.set_model(Some("claude-opus-5")).await }
+    });
+    let frame = cli.next_frame_ignoring_initialize().await;
+    assert_eq!(frame["request"]["subtype"], "set_model");
+    let err = settled(stalled).await.expect("task").expect_err("nothing answered it");
+    assert!(matches!(err, ClaudeError::ControlRequestTimedOut { .. }), "got {err:?}");
+
+    // Whatever that expiry reached, it must not have been the human's question.
+    session
+        .respond_permission(PermissionKey::tool_use(ask.tool_use_id()), PermissionResult::allow())
+        .expect("a late answer must still be deliverable: nothing may expire a human's decision");
+    let answer = cli.next_frame().await;
+    assert_eq!(answer["response"]["request_id"], json!(ask.request_id));
+    assert_eq!(answer["response"]["response"]["behavior"], json!("allow"));
 }
 
 /// `set_model(None)` omits the key entirely, which is how the vendor documents "reset to the

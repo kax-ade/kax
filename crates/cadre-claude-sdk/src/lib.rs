@@ -81,7 +81,10 @@ pub mod wire;
 pub use error::{ClaudeError, Result};
 pub use options::ClaudeOptions;
 pub use permission::{PermissionCancelReason, PermissionKey, PermissionResult};
-pub use session::{Event, Events, InterruptReceipt, PermissionRequest, Session};
+pub use session::{
+    Event, Events, InterruptReceipt, PermissionRequest, Session, SessionTuning,
+    DEFAULT_CONTROL_TIMEOUT,
+};
 pub use wire::{
     ApiMessage, AssistantMessage, CanUseToolRequest, ContentBlock, Direction, FrameSpec, Inbound,
     Message, MessageContent, Provenance, ResultMessage, SystemMessage, UserMessage, CONTRACT,

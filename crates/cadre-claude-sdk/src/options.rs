@@ -99,6 +99,30 @@ pub struct ClaudeOptions {
     /// here (measured: under 200 ms), so this budget only matters when something is already wrong
     /// — and when something is already wrong, a daemon shutting down must not block on it.
     pub close_grace: std::time::Duration,
+    /// How long [`crate::Session::control_request`] waits for the CLI's answer before giving up and
+    /// reporting [`crate::ClaudeError::ControlRequestTimedOut`].
+    ///
+    /// **This bounds the plumbing, and only the plumbing.** It applies to the requests *this
+    /// process sends* — `initialize`, `interrupt`, `set_model` — which are machine-to-machine RPC
+    /// with a machine on the other end. It has nothing to do with how long a **human** may take to
+    /// answer a tool permission: that is the opposite direction of the same protocol, it is
+    /// delivered by [`crate::Session::respond_permission`], which never awaits anything, and it is
+    /// deliberately unbounded. See that method for why.
+    ///
+    /// # Why 120 s, and why there is no way to switch it off
+    ///
+    /// Every control round trip in `tests/fixtures/recorded/` answers within a few hundred
+    /// milliseconds, and `tests/live.rs` already treats 60 s as the outer bound for the slowest of
+    /// them (`initialize`, against a cold binary). 120 s is double the largest number this crate has
+    /// ever needed, which leaves room for the one round trip whose latency is not purely local — an
+    /// `interrupt` the CLI may only answer once it has unwound a tool that was already running —
+    /// while still turning "never" into a report.
+    ///
+    /// A plain `Duration` rather than an `Option<Duration>` because a bound that can be turned off
+    /// is a bound that gets forgotten: the status quo this replaced *was* the off position, and it
+    /// was reached by every caller in the workspace without one of them choosing it. A caller that
+    /// wants longer sets a longer one and owns the number.
+    pub control_timeout: std::time::Duration,
 }
 
 impl ClaudeOptions {
@@ -120,7 +144,23 @@ impl ClaudeOptions {
             extra_args: Vec::new(),
             initialize: true,
             close_grace: std::time::Duration::from_secs(5),
+            control_timeout: crate::DEFAULT_CONTROL_TIMEOUT,
         }
+    }
+
+    /// The two bounds a session enforces on itself, as [`crate::Session::over_streams`] takes them.
+    pub fn tuning(&self) -> crate::SessionTuning {
+        crate::SessionTuning {
+            close_grace: self.close_grace,
+            control_timeout: self.control_timeout,
+        }
+    }
+
+    /// Override how long a control request may go unanswered. See
+    /// [`ClaudeOptions::control_timeout`] — and note that it does **not** bound a human's approval.
+    pub fn control_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.control_timeout = timeout;
+        self
     }
 
     pub fn cwd(mut self, cwd: impl Into<PathBuf>) -> Self {

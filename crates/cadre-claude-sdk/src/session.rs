@@ -58,6 +58,36 @@
 //! - **Inbound control requests we cannot serve are answered, not dropped.** The CLI blocks on
 //!   them. Silence would look like a stalled tool call. The same rule covers an ask this crate has
 //!   to evict from its index and one nobody is left to approve: both are answered *closed*.
+//!
+//! - **The plumbing is bounded; the human is not.** Both directions of this protocol can leave
+//!   somebody waiting, and issue #142 is the decision about which of them gets a deadline. They are
+//!   not the same case and do not get the same answer:
+//!
+//!   *Outbound* — [`Session::control_request`], i.e. `initialize`, `interrupt`, `set_model` — is
+//!   machine-to-machine RPC with a machine on the other end, and a stranded waiter there is a
+//!   permanent silent hang inside the daemon. It had no bound at all: the crate documented one as
+//!   the caller's job, and not one caller in the workspace applied it. So the bound lives here now
+//!   ([`SessionTuning::control_timeout`]), it is mandatory rather than optional, and when it fires
+//!   it says which subtype and which `request_id` it was waiting for.
+//!
+//!   *Inbound* — a `can_use_tool` ask, answered by [`Session::respond_permission`] — is a **human**
+//!   decision, routed by CADRE to whoever is allowed to make it, possibly on another continent. The
+//!   CLI imposes no deadline on it (measured: an `allow` 70 s late was accepted and the tool ran),
+//!   so neither does this crate.
+//!
+//!   The two are not one rule applied twice; they are two rules, and conflating them is how the
+//!   wrong fix gets built. **Outbound: this layer owns the round trip, so this layer bounds it** —
+//!   nothing underneath will ever end the wait, which is exactly why it could last forever.
+//!   **Inbound: a deadline exists only where a layer underneath already forces one** — on the PTY
+//!   path Claude kills its own hook at 900 s and then falls through to running the tool, so
+//!   `cadre-adapter`'s gate must deny first and does, at 600 s; nothing forces an answer here, so
+//!   nothing here invents one.
+//!
+//!   What that costs is stated rather than hidden: an ask nobody answers holds its tool call until
+//!   something other than a clock ends it — the CLI cancelling it, a later ask superseding it, the
+//!   consumer going away (both answered *closed*, above), or teardown. That is the fail-safe
+//!   direction — the tool does not run — and the session is still stoppable, which is what makes it
+//!   a stall rather than a hang.
 
 use std::collections::HashMap;
 use std::process::Stdio;
@@ -101,6 +131,42 @@ const UNGATED_PERMISSION_MODES: &[&str] = &["bypassPermissions", "acceptEdits"];
 /// lines that are *already readable* count against it — the drain stops at the first poll that would
 /// have to wait.
 const SHUTDOWN_DRAIN_LIMIT: usize = 1024;
+
+/// The default bound on one outbound control round trip. See
+/// [`ClaudeOptions::control_timeout`](crate::ClaudeOptions::control_timeout) for the number's
+/// justification, and the module docs for why the *inbound* (human) direction has no equivalent.
+pub const DEFAULT_CONTROL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
+/// The bounds a session enforces on itself.
+///
+/// A struct rather than two positional `Duration`s on [`Session::over_streams`], because two
+/// adjacent parameters of the same type are two parameters that can be swapped silently. Converts
+/// from a bare `Duration` — read as the close grace, with the control bound left at
+/// [`DEFAULT_CONTROL_TIMEOUT`] — so a caller that has no opinion about the second one does not have
+/// to express one.
+#[derive(Debug, Clone, Copy)]
+pub struct SessionTuning {
+    /// How long [`Session::close`] and `teardown` wait for the child before killing it.
+    pub close_grace: std::time::Duration,
+    /// How long [`Session::control_request`] waits for an answer before reporting
+    /// [`ClaudeError::ControlRequestTimedOut`].
+    pub control_timeout: std::time::Duration,
+}
+
+impl Default for SessionTuning {
+    fn default() -> Self {
+        SessionTuning {
+            close_grace: std::time::Duration::from_secs(5),
+            control_timeout: DEFAULT_CONTROL_TIMEOUT,
+        }
+    }
+}
+
+impl From<std::time::Duration> for SessionTuning {
+    fn from(close_grace: std::time::Duration) -> Self {
+        SessionTuning { close_grace, ..SessionTuning::default() }
+    }
+}
 
 /// One item of the outbound queue.
 ///
@@ -401,6 +467,8 @@ struct Inner {
     auto_initialize_id: Mutex<Option<String>>,
     child: Mutex<Option<tokio::process::Child>>,
     close_grace: std::time::Duration,
+    /// The bound on one outbound control round trip. See [`SessionTuning::control_timeout`].
+    control_timeout: std::time::Duration,
     /// "Refuse new writes." Set by `close()` **and** by the reader teardown, because a session
     /// whose child is gone must refuse writes just as firmly as one closed on purpose.
     closed: AtomicBool,
@@ -535,13 +603,8 @@ impl Session {
         let stderr_tail = Arc::new(Mutex::new(String::new()));
         tokio::spawn(collect_stderr(stderr, Arc::clone(&stderr_tail)));
 
-        let (session, events) = Session::over_streams(
-            stdin,
-            stdout,
-            Some(child),
-            stderr_tail,
-            options.close_grace,
-        );
+        let (session, events) =
+            Session::over_streams(stdin, stdout, Some(child), stderr_tail, options.tuning());
 
         if options.initialize {
             // Fired without waiting: the handshake's *response* is useful (models, commands,
@@ -578,12 +641,13 @@ impl Session {
         stdout: R,
         child: Option<tokio::process::Child>,
         stderr_tail: Arc<Mutex<String>>,
-        close_grace: std::time::Duration,
+        tuning: impl Into<SessionTuning>,
     ) -> (Session, Events)
     where
         W: AsyncWrite + Send + Unpin + 'static,
         R: AsyncRead + Send + Unpin + 'static,
     {
+        let SessionTuning { close_grace, control_timeout } = tuning.into();
         let (to_child, to_child_rx) = mpsc::unbounded_channel::<OutFrame>();
         let (events_tx, events_rx) = mpsc::unbounded_channel::<Event>();
         let (shutdown, shutdown_rx) = watch::channel(false);
@@ -601,6 +665,7 @@ impl Session {
             auto_initialize_id: Mutex::new(None),
             child: Mutex::new(child),
             close_grace,
+            control_timeout,
             closed: AtomicBool::new(false),
             close_done: AtomicBool::new(false),
             close_lock: tokio::sync::Mutex::new(()),
@@ -661,6 +726,21 @@ impl Session {
     /// Verified against a real binary — an `allow` sent 70 s after the ask was accepted and the
     /// tool ran, with no CLI-side deadline in between. That is the property CADRE's multi-human
     /// approval depends on, so it is the property the live test asserts.
+    ///
+    /// # There is no deadline on this, and #142 decided there is not to be one
+    ///
+    /// [`Session::control_request`] is bounded and this is not, which is deliberate rather than an
+    /// oversight in one of them. That one is RPC to a machine; this one is a person, reached through
+    /// whatever routing CADRE does, and "the answer took four minutes because the approver was
+    /// asleep" is the case the feature exists to serve. A bound here would convert a slow human into
+    /// a denied tool call, and the naive way to build one — expiring the entry in
+    /// [`Inner::permissions`] on the control timeout — is fenced by
+    /// `a_pending_approval_outlives_the_control_request_bound`.
+    ///
+    /// The bound that *does* exist in CADRE is on the PTY path, at 600 s, and it exists because
+    /// Claude kills its own hook at 900 s and then runs the tool anyway: there, expiry is forced
+    /// from below and denying first is the only fail-closed answer. Nothing forces one here, so
+    /// there is none.
     ///
     /// Returns [`ClaudeError::UnknownPermissionRequest`] when nothing is pending under that key.
     /// That is a normal outcome, not a bug: the CLI withdraws requests
@@ -837,17 +917,29 @@ impl Session {
     /// error messages name — a failure that says "the set_model control request was refused" is
     /// actionable and one that says "a control request was refused" is not.
     ///
-    /// # There is no deadline here, and when you need one, impose it
+    /// # This is bounded, and the bound is not optional
     ///
-    /// This future settles when the CLI answers, when the answer is unreadable, or when the session
-    /// ends — but a child that stays alive and simply never answers leaves it pending, and so does
-    /// one whose answer arrives as a **truncated line**. A non-JSON line cannot be attributed to a
-    /// request (there is no id to read out of it) and cannot be treated as fatal either: a plugin
-    /// or a shell profile writing to the child's stdout is a mundane misconfiguration, and
-    /// `a_non_json_line_does_not_end_the_session` pins that it is survivable.
+    /// The future settles four ways: the CLI answers, the CLI answers unreadably, the session ends,
+    /// or [`SessionTuning::control_timeout`] elapses. The fourth used not to exist, and the third is
+    /// narrower than it looks — it needs the child to *go away*. A child that stays alive and simply
+    /// never answers, or whose answer arrives as a **truncated line** or as a `control_response`
+    /// carrying no `request_id`, leaves nothing to attribute and nobody to wake. That is not a
+    /// theoretical frame: a non-JSON line on the child's stdout is a mundane misconfiguration (a
+    /// plugin's `console.log`, a shell banner) which `a_non_json_line_does_not_end_the_session` pins
+    /// as survivable — survivable for the *session*, and until this bound existed, permanent for the
+    /// caller. Measured, in `a_control_response_with_no_request_id_is_reported_not_left_pending`.
     ///
-    /// So a caller that cannot wait wraps this in [`tokio::time::timeout`]. Doing so is safe:
-    /// dropping the future removes its correlation entry, which it did not always do.
+    /// The crate used to document that bound as the caller's to apply with
+    /// [`tokio::time::timeout`]. Not one caller in this workspace applied it — `initialize`,
+    /// `interrupt` from the adapter's `stop()` and the T0 rebind's `set_model` all awaited this
+    /// unbounded — which is the argument against optional bounds rather than against those callers.
+    /// Wrapping this in a further `timeout` is still safe and still supported; the two compose and
+    /// the shorter wins, which is how `stop()` now gives its *courtesy* interrupt two seconds rather
+    /// than inheriting a bound sized for a caller who needs the answer.
+    ///
+    /// **The bound is on the plumbing only.** Nothing here applies to a human answering a tool
+    /// permission: that arrives through [`Session::respond_permission`], which is not this function,
+    /// is not `async`, and is deliberately unbounded. See the module docs.
     pub async fn control_request(&self, subtype: &str, request: Value) -> Result<Option<Value>> {
         if self.inner.closed.load(Ordering::SeqCst) {
             return Err(ClaudeError::Closed);
@@ -875,15 +967,42 @@ impl Session {
             request,
         })?;
 
-        match rx.await {
-            Ok(ControlOutcome::Success { response, .. }) => Ok(response),
-            Ok(ControlOutcome::Error { error, .. }) => Err(ClaudeError::ControlRequestFailed {
+        // The bound, and what it does and does not mean.
+        //
+        // It starts once the frame is *queued*, not once it is written: `write_frame` pushes onto an
+        // unbounded queue and the writer drains it on another task, so this measures how long the
+        // answer took to come back and not how long the CLI had to produce it. The two differ only
+        // when the writer is behind — a parked or wedged stdin — and in that case the request may
+        // still be written after this returns. **A timeout therefore says "no answer", never "it did
+        // not happen"**; [`ClaudeError::ControlRequestTimedOut`] states that in the place a caller
+        // reads it.
+        //
+        // Timing out drops `rx` and returns, which runs `_entry`'s `Drop` and removes the
+        // correlation entry — so a request that timed out cannot be answered later by a straggling
+        // response either. It becomes an `Event::WireDrift` for an unknown `request_id`, which is
+        // the honest description of a reply to a question nobody is still asking, and is asserted
+        // in `a_control_response_with_no_request_id_is_reported_not_left_pending`.
+        match tokio::time::timeout(self.inner.control_timeout, rx).await {
+            Ok(Ok(ControlOutcome::Success { response, .. })) => Ok(response),
+            Ok(Ok(ControlOutcome::Error { error, .. })) => Err(ClaudeError::ControlRequestFailed {
                 subtype: subtype.to_string(),
                 message: error,
             }),
             // The sender is dropped only by the reader's teardown, which is the child going away
             // with this question unanswered. Never a hang, always a report.
-            Err(_) => Err(ClaudeError::ControlRequestAbandoned { subtype: subtype.to_string() }),
+            Ok(Err(_)) => {
+                Err(ClaudeError::ControlRequestAbandoned { subtype: subtype.to_string() })
+            }
+            // A live child that never answered. Named down to the `request_id` because this is the
+            // report somebody reads while a session appears to be doing nothing, and "timed out" on
+            // its own leaves them exactly where #187 started.
+            Err(_) => Err(ClaudeError::ControlRequestTimedOut {
+                subtype: subtype.to_string(),
+                // Cloned rather than moved: `_entry` still borrows it, and it is what removes the
+                // correlation entry on the way out of this very branch.
+                request_id: request_id.clone(),
+                after: self.inner.control_timeout,
+            }),
         }
     }
 
