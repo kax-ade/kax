@@ -41,4 +41,45 @@ describe("locateCodex", () => {
       JSON.stringify({ type: "session_meta", payload: { id: ULID2 } }) + "\n");
     expect(await locateCodex(p)).toBeNull();
   });
+
+  // `codex resume` hides these unless asked with --include-non-interactive.
+  const meta = (extra: Record<string, unknown>) =>
+    JSON.stringify({ timestamp: "t", type: "session_meta", payload: { id: ULID, cwd: "/home/me/proj", ...extra } }) + "\n";
+
+  it.each([
+    ["a subagent thread", { originator: "codex-tui", thread_source: "subagent" }],
+    ["a codex exec run", { originator: "codex_exec", source: "exec", thread_source: "user" }],
+    ["an mcp-driven run", { originator: "codex_cli_rs", source: "mcp" }],
+  ])("returns null for %s", async (_label, extra) => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, meta(extra));
+    expect(await locateCodex(p)).toBeNull();
+  });
+
+  it.each([
+    ["an interactive cli session", { originator: "codex-tui", source: "cli", thread_source: "user" }],
+    ["an app-server session", { originator: "cadre", source: "vscode" }],
+    ["a rollout predating these fields", { originator: "codex-tui" }],
+  ])("locates %s", async (_label, extra) => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, meta(extra));
+    expect(await locateCodex(p)).toEqual({ vendor: "codex", sessionId: ULID, resumeId: ULID, cwd: "/home/me/proj" });
+  });
+
+  // CADRE's own sessions are never hidden, whatever transport a future adapter uses.
+  it("locates a CADRE-spawned session even when it is exec-shaped", async () => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, meta({ originator: "cadre", source: "exec" }));
+    expect(await locateCodex(p)).not.toBeNull();
+  });
+
+  // The originator exception covers the *transport*, not the thread kind. A subagent thread
+  // inherits its parent's originator (measured: every originator has subagent rows), so a CADRE
+  // session that spawns one would otherwise put it straight back in the roster.
+  it("returns null for a CADRE-originated subagent thread", async () => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, meta({ originator: "cadre", thread_source: "subagent" }));
+    expect(await locateCodex(p)).toBeNull();
+  });
+
+  it("returns null rather than throwing when the first line is a bare JSON null", async () => {
+    const p = await tmp(`rollout-2026-06-07T22-56-07-${ULID}.jsonl`, "null\n");
+    expect(await locateCodex(p)).toBeNull();
+  });
 });
