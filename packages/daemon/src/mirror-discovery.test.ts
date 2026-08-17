@@ -607,4 +607,89 @@ describe("MirrorDiscovery deferred adoption", () => {
     expect(events.some((e) => e.type === "session.lifecycle" && e.sessionId === "watch-1")).toBe(true);
     await disc.stop();
   });
+
+  // The roster, not just the locator. These are the tests that would have caught #192:
+  // `countingSource` wires up the *real* locate functions, so they exercise the rules.
+  it("lists a transcript but not the subagent transcript beside it", async () => {
+    const root = await tmpRoot();
+    await writeTranscript(root, "real-1", "/home/me/proj");
+    const subagents = join(root, "encoded-cwd", "real-1", "subagents");
+    await mkdir(subagents, { recursive: true });
+    await writeFile(join(subagents, "agent-a1d1f8561a527f516.jsonl"),
+      JSON.stringify({ isSidechain: true, agentId: "a1d1f8561a527f516", type: "user", cwd: "/home/me/proj" }) + "\n");
+    const { mgr } = makeManager();
+    const { source } = countingSource("claude", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+
+    await disc.scanOnce();
+    await flush();
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual(["real-1"]);
+    await disc.stop();
+  });
+
+  it("lists an interactive rollout but not the non-interactive one beside it", async () => {
+    const root = await tmpRoot();
+    const day = join(root, "2026", "06", "08");
+    await mkdir(day, { recursive: true });
+    const A = "019ea295-811a-7ec2-9e24-84a4b0ea5698";
+    const B = "019ea295-811a-7ec2-9e24-84a4b0ea5699";
+    const meta = (id: string, extra: Record<string, unknown>) =>
+      JSON.stringify({ type: "session_meta", payload: { id, cwd: "/home/me/proj", ...extra } }) + "\n";
+    await writeFile(join(day, `rollout-2026-06-08T10-00-00-${A}.jsonl`), meta(A, { originator: "codex-tui", source: "cli" }));
+    await writeFile(join(day, `rollout-2026-06-08T10-00-01-${B}.jsonl`), meta(B, { originator: "codex_exec", source: "exec" }));
+    const { mgr } = makeManager();
+    const { source } = countingSource("codex", [root]);
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [source] });
+
+    await disc.scanOnce();
+    await flush();
+    expect(mgr.listSessionSummaries().map((s) => s.sessionId)).toEqual([A]);
+    await disc.stop();
+  });
+
+  /**
+   * `adopt()` records nothing when `locate()` refuses, so without a memo every refused file is
+   * re-opened and re-parsed on each 15s sweep — and refused files outnumber adopted ones on a
+   * machine that uses subagents.
+   */
+  it("does not re-locate a refused path until its mtime moves", async () => {
+    const root = await tmpRoot();
+    const path = join(root, "refused.jsonl");
+    await writeFile(path, JSON.stringify({ isSidechain: true, cwd: "/home/me/proj" }) + "\n");
+    const { mgr } = makeManager();
+    const { source } = countingSource("claude", [root]);
+    let calls = 0;
+    const counted: MirrorSource = { ...source, locate: async (p) => { calls += 1; return source.locate(p); } };
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [counted] });
+
+    await disc.scanOnce();
+    await disc.scanOnce();
+    expect(calls).toBe(1);
+
+    const later = new Date(Date.now() + 1000);
+    await utimes(path, later, later);
+    await disc.scanOnce();
+    expect(calls).toBe(2);
+    await disc.stop();
+  });
+
+  it("forgets a refusal once a full sweep no longer sees the path", async () => {
+    const root = await tmpRoot();
+    const path = join(root, "refused.jsonl");
+    await writeFile(path, JSON.stringify({ isSidechain: true, cwd: "/home/me/proj" }) + "\n");
+    const { mgr } = makeManager();
+    const { source } = countingSource("claude", [root]);
+    let calls = 0;
+    const counted: MirrorSource = { ...source, locate: async (p) => { calls += 1; return source.locate(p); } };
+    const disc = new MirrorDiscovery({ manager: mgr, machineId: "local", pollMs: 5, sources: [counted] });
+
+    await disc.scanOnce();
+    expect(calls).toBe(1);
+    await rm(path);
+    await disc.scanOnce(); // path gone: the memo entry is pruned
+    await writeFile(path, JSON.stringify({ isSidechain: true, cwd: "/home/me/proj" }) + "\n");
+    await disc.scanOnce();
+    expect(calls).toBe(2);
+    await disc.stop();
+  });
 });
