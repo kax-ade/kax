@@ -57,7 +57,7 @@ use crate::claude::executable::resolve_claude_executable;
 use crate::claude_tail::normalize::normalize_claude_transcript_line;
 use crate::mirror::tail::{FileTailer, FileTailerOptions};
 use crate::mirror::TranscriptNormalizeOptions;
-use crate::path_search::PathSearchDeps;
+use crate::path_search::{PathSearchDeps, SpawnVia};
 use crate::queue::{self, EventSink, Events};
 use crate::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
@@ -385,7 +385,7 @@ impl AgentAdapter for ClaudePtyAdapter {
     /// executable, so a machine with no Claude Code must stop advertising `claude/pty` for the same
     /// reason it stops advertising `claude/sdk`.
     fn probe(&self) -> Option<AdapterAvailability> {
-        Some(crate::claude::claude_availability().check())
+        Some(crate::claude::claude_availability(SpawnVia::PortablePty).check())
     }
 
     async fn start(
@@ -396,7 +396,7 @@ impl AgentAdapter for ClaudePtyAdapter {
             Some(path) => path.to_string(),
             None => match &self.deps.executable {
                 Some(path) => path.clone(),
-                None => resolve_claude_executable(&PathSearchDeps::host())
+                None => resolve_claude_executable(&PathSearchDeps::host(), SpawnVia::PortablePty)
                     .map_err(AdapterError::Unavailable)?,
             },
         };

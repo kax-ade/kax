@@ -53,8 +53,12 @@ fn executable() -> Option<String> {
     }
     // Fall back to the same resolution a spawn performs, so a machine with `claude` on `PATH` needs
     // no configuration at all — and so this test exercises the resolver too.
-    cadre_adapter::claude::resolve_claude_executable(&cadre_adapter::path_search::PathSearchDeps::host())
-        .ok()
+    cadre_adapter::claude::resolve_claude_executable(
+        &cadre_adapter::path_search::PathSearchDeps::host(),
+        // A terminal binding, so a batch shim is refused here exactly as it is in production.
+        cadre_adapter::path_search::SpawnVia::PortablePty,
+    )
+    .ok()
 }
 
 macro_rules! require_binary {

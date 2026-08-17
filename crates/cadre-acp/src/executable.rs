@@ -1,11 +1,11 @@
 //! Where `gemini` is found — **by delegation**, because D3 forbids a second answer to this.
 //!
 //! Gemini CLI is Node software distributed through npm, which is exactly the case the shared
-//! resolver was written for and the reason it excludes batch shims: `npm i -g @google/gemini-cli`
-//! puts a `gemini.cmd` on a Windows `PATH`, and a `.cmd` is not an executable image, so a spawn
-//! without a shell fails on it. `cadre_adapter::path_search::resolve_vendor_command` already knows
-//! that, already knows `CADRE_*_PATH` overrides the search, and already prepares the diagnosis for
-//! the bare-spawn last resort. This module supplies four strings and nothing else.
+//! resolver has to get right: `npm i -g @google/gemini-cli` puts a `gemini.cmd` on a Windows
+//! `PATH` and no executable image. `cadre_adapter::path_search::resolve_vendor_command` already
+//! knows which spawn methods can run one, already knows `CADRE_*_PATH` overrides the search, and
+//! already prepares the diagnosis for the bare-spawn last resort. This module supplies four
+//! strings and a [`cadre_adapter::path_search::SpawnVia`], and nothing else.
 //!
 //! **There is no Node-locating logic here and there must never be.** Zed's approach — system Node
 //! via `which`, semver-gated, else download v24 into the data dir — is recorded in the design as
@@ -13,26 +13,35 @@
 //! never need a runtime: we spawn the command the user installed, and if npm's shim is the only
 //! thing on `PATH` the resolver says so in a sentence naming both fixes.
 //!
-//! # Measured on Windows, and it is a gap rather than a detail
+//! # Measured on Windows: the shim is the answer, not a gap
 //!
 //! `npm i -g @google/gemini-cli` on Windows installs **`gemini.cmd`, `gemini.ps1` and a `sh`
-//! script — and no executable image**. All three are refused: the first two by
-//! [`cadre_adapter::path_search::BATCH_SHIM_EXTENSIONS`] and the rule behind it (a shell-less
-//! `CreateProcess` cannot run a batch file), and the third because it is not launchable either.
-//! So [`resolve_gemini_command`] returns the bare-name last resort with a `lookup_failure`, and
-//! `GeminiAcpAdapter::start` refuses with it. **Gemini CLI is therefore unrunnable on Windows as
-//! npm installs it.**
+//! script — and no executable image**. An earlier edition of this module recorded that as a dead
+//! end and concluded "Gemini CLI is therefore unrunnable on Windows as npm installs it". That was
+//! wrong, and wrong in a way worth naming, because it gated the whole of Spec C on this platform:
+//! it rested on `std::process::Command` being unable to run a `.cmd`, which measures false.
+//! Windows starts a `.bat`/`.cmd` from `CreateProcess` by handing the command line to `cmd.exe`,
+//! and Rust's `Command` has quoted for that hand-off since the CVE-2024-24576 fix. Measured
+//! against `@google/gemini-cli` 0.55.1 on this machine:
 //!
-//! The shared resolver's second fix — "set `CADRE_GEMINI_PATH` to the executable the shim
-//! invokes" — does not close it either: the thing this shim invokes is `node` *plus a script
-//! path*, which is two tokens, and the override takes one path. That is the honest state of it;
-//! resolving it needs a decision about launching Node programs that D3 deliberately did not take,
-//! and it is recorded here rather than discovered again by the next person whose spawn fails.
-//! (The live test was run against a purpose-built launcher `.exe` outside the repository, so the
-//! *wire* is verified even though this path is not.)
+//! - `Command::new(r"C:\nvm4w\nodejs\gemini.cmd").arg("--version")` — exit 0, prints `0.55.1`;
+//! - `Command::new(r"C:\nvm4w\nodejs\gemini")`, the extensionless sh script — `os error 193`,
+//!   which is why `PATHEXT` never offering the empty extension is right rather than a limitation;
+//! - `gemini.ps1` is never tried: `.PS1` is not in `PATHEXT`, and `powershell -File` is a shell
+//!   invocation this repository does not make.
+//!
+//! ACP is stdio, so [`resolve_gemini_command`] asks for
+//! [`cadre_adapter::path_search::SpawnVia::StdProcess`] and the `.cmd` resolves. The refusal that
+//! remains belongs to `pty` mode rather than to any vendor: `portable_pty` quotes by the ordinary
+//! `argv` rules, so a quote in an argument would reach `cmd.exe` as a command. `SpawnVia` carries
+//! that measurement in full.
+//!
+//! `crates/cadre-acp/tests/live_acp.rs` now runs against the npm install itself — the
+//! purpose-built launcher `.exe` an earlier run needed is gone, and with it the last part of this
+//! crate's Windows story that was not the user's own install.
 
 use cadre_adapter::path_search::{
-    resolve_vendor_command, PathSearchDeps, ResolvedCommand, VendorCommand,
+    resolve_vendor_command, PathSearchDeps, ResolvedCommand, SpawnVia, VendorCommand,
 };
 use cadre_adapter::AdapterAvailability;
 
@@ -68,7 +77,10 @@ pub const GEMINI: VendorCommand = VendorCommand {
 ///
 /// Only from the override branch — the only one that can be *wrong* rather than empty.
 pub fn resolve_gemini_command(deps: &PathSearchDeps) -> Result<ResolvedCommand, String> {
-    resolve_vendor_command(GEMINI, deps)
+    // ACP is JSON-RPC on stdio and the SDK spawns through `std::process::Command`
+    // (`acp_agent.rs::spawn_process`), so the spawn method is a fact about this driver rather than
+    // a choice a caller makes — and it is the method that can run npm's `.cmd` shim.
+    resolve_vendor_command(GEMINI, deps, SpawnVia::StdProcess)
 }
 
 /// The process-wide `gemini` probe, so the registry can advertise "this machine can run gemini"
@@ -134,19 +146,25 @@ mod tests {
     }
 
     /// **The npm case, and the reason this crate writes no resolver of its own.** Gemini CLI is
-    /// installed by npm, which on Windows leaves a `.cmd` shim — not an executable image, so a
-    /// shell-less spawn cannot start it. The message must say that rather than "not found", or a
-    /// user reinstalls the thing they already have.
+    /// installed by npm, which on Windows leaves `gemini`, `gemini.cmd` and `gemini.ps1` and no
+    /// executable image. ACP is stdio, the SDK spawns through `std::process::Command`, and that
+    /// runs a `.cmd` with the escaping the CVE-2024-24576 fix added — so the shim is the answer
+    /// rather than a diagnosis. Refusing it is what made Gemini CLI unlaunchable on Windows.
     #[test]
-    fn an_npm_shim_gets_the_shim_wording_rather_than_not_found() {
+    fn an_npm_shim_is_what_an_acp_spawn_launches() {
         let deps = fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd"]);
         let resolved = resolve_gemini_command(&deps).unwrap();
-        assert_eq!(resolved.command, "gemini", "the bare name is still a legitimate last resort");
-        let reason = resolved.lookup_failure.expect("a shim is a prepared diagnosis");
-        assert!(reason.contains(r"C:\npm\gemini.cmd"), "{reason}");
-        assert!(reason.contains(".cmd"), "{reason}");
-        assert!(reason.contains(GEMINI_PATH_ENV), "{reason}");
-        assert!(!reason.contains("was not found on PATH"), "{reason}");
+        assert_eq!(resolved.command, r"C:\npm\gemini.cmd");
+        assert_eq!(resolved.lookup_failure, None, "a launchable shim is not a failure");
+    }
+
+    /// A real `gemini.exe` beside the shim still wins, so nothing above changes what a native
+    /// install resolves to.
+    #[test]
+    fn an_executable_image_still_beats_the_shim_beside_it() {
+        let deps =
+            fake(Platform::Windows, r"C:\npm", &[r"C:\npm\gemini.cmd", r"C:\npm\gemini.exe"]);
+        assert_eq!(resolve_gemini_command(&deps).unwrap().command, r"C:\npm\gemini.exe");
     }
 
     #[test]
@@ -170,12 +188,13 @@ mod tests {
         assert!(error.contains("is not an executable file"), "{error}");
     }
 
+    /// Pointing the override at the shim npm installed is a reasonable thing for a user to do —
+    /// and for a stdio agent it works, so it is honoured rather than refused.
     #[test]
-    fn an_override_pointing_at_a_shim_is_refused_with_the_reason() {
+    fn an_override_pointing_at_the_npm_shim_is_honoured() {
         let mut deps = fake(Platform::Windows, r"C:\bin", &[r"C:\npm\gemini.cmd"]);
         deps.env.insert(GEMINI_PATH_ENV.to_string(), r"C:\npm\gemini.cmd".to_string());
-        let error = resolve_gemini_command(&deps).unwrap_err();
-        assert!(error.contains("batch shim cannot be spawned"), "{error}");
+        assert_eq!(resolve_gemini_command(&deps).unwrap().command, r"C:\npm\gemini.cmd");
     }
 
     #[test]

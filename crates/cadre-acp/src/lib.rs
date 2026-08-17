@@ -10,7 +10,8 @@
 //! downloaded. Gemini CLI *is* Node software, and CADRE spawns it exactly the way it spawns
 //! `claude` and `codex` — by its own command name, which the user installed. The resolution is
 //! [`cadre_adapter::path_search::resolve_vendor_command`], the same chain Codex uses, including
-//! the rule that a `.cmd` shim on `PATH` cannot be spawned without a shell. There is no
+//! the rule that decides whether npm's `.cmd` shim is launchable by the spawn in hand — for a
+//! stdio agent like this one it is, which is what makes an npm install enough. There is no
 //! Node-locating code here and there must never be.
 //!
 //! **Not a second wire implementation.** The official Apache-2.0 SDK owns the framing, the
