@@ -118,7 +118,7 @@ pub fn seal_key_to(
 /// under a primary key that hides the one that would have worked.
 ///
 /// [`GranteeDevice::device_id`] is what lets a machine seal one box per device without the second
-/// overwriting the first: the relay's grant table is keyed on it (`packages/api/internal/relay`,
+/// overwriting the first: the relay's grant table is keyed on it (`services/api/internal/relay`,
 /// issue #180). `None` is the *legacy* row — a grantee the relay described with a bare `publicKey`
 /// and no device set — and it is omitted from the wire rather than sent empty, because the schema's
 /// minimum length is 1 and the relay reads an absent member as the `""` row every grant written
@@ -172,7 +172,7 @@ pub struct GranteeDevice {
 /// a machine sealed exactly one box per user; the relay served the *oldest* device's key, so the
 /// other machine held a private key that matched nothing, `box_open` failed on every grant, and
 /// every command it sent was dropped. That is issue #180, and the relay half of it
-/// (`packages/api/internal/relay`) now serves the whole live set on both `GET /machines/{id}/owner`
+/// (`services/api/internal/relay`) now serves the whole live set on both `GET /machines/{id}/owner`
 /// and the `share` fan-out. This is the half that uses it: one box per device, each stamped with
 /// that device's id so the relay's grant table keeps them apart.
 ///

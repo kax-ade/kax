@@ -6,12 +6,12 @@
 definition of done for steps 2–3."*
 
 **Scope.** Everything that happens to an HTTP request in `packages/relay` *outside* a route
-handler, and its counterpart (or absence) in `packages/api`. A route-by-route port can
+handler, and its counterpart (or absence) in `services/api`. A route-by-route port can
 reproduce all 40 handlers exactly and still change every item below.
 
 **Sources.** Read at HEAD of the `go-backend` worktree: `packages/relay/src/{app,app-helpers,auth,logging,server,health}.ts`,
-`packages/relay/src/archive/routes.ts`, `packages/api/internal/{auth,server,relay}/`,
-`packages/api/cmd/{cadre-api,cadre-relay}/main.go`, plus the installed framework sources
+`packages/relay/src/archive/routes.ts`, `services/api/internal/{auth,server,relay}/`,
+`services/api/cmd/{cadre-api,cadre-relay}/main.go`, plus the installed framework sources
 (`fastify@5.11.2`, `@fastify/rate-limit@10.3.0`) for the framework-default behaviours the relay
 never writes down.
 
@@ -24,9 +24,9 @@ than worked around, because plans built on them will be wrong:
    corpus against it (`packages/protocol/go/conformance_test.go:24`) — but that runner is **its own
    Go module** (`packages/protocol/go/go.mod:1`, module
    `github.com/AlayaCapybara/gear-cadre/packages/protocol/go`)
-   and `packages/api/go.mod:33-39` does not depend on it. Nothing in `cadre-api` or `cadre-relay`
+   and `services/api/go.mod:33-39` does not depend on it. Nothing in `cadre-api` or `cadre-relay`
    reads the artifact at runtime or at test time. Every Go request schema is **hand-transcribed from
-   the zod source** (e.g. `packages/api/internal/server/accounts_writes.go:317` transcribing zod 3's
+   the zod source** (e.g. `services/api/internal/server/accounts_writes.go:317` transcribing zod 3's
    `emailRegex` character for character). See §5.
 2. *"the relay's 1 MiB frame ceiling"* is not the relay's HTTP body limit. `MAX_RELAY_SOCKET_MESSAGE_BYTES`
    (`packages/protocol/src/relay.ts:246`) bounds **socket.io / raw-WS messages**, and socket.io is
@@ -153,7 +153,7 @@ Measured client impact (`packages/daemon/src/forwarder.ts` holds a **machine** t
 | Per-route override | exactly one: `GET /health` is `config: { rateLimit: false }` (`app.ts:427`), pinned by `health.test.ts:297` | `/health` is not limited because nothing is |
 
 **Verdict: MISSING IN GO — plainly and completely.** There is no rate limiting anywhere in
-`packages/api`; the only three matches for the phrase are comments saying so
+`services/api`; the only three matches for the phrase are comments saying so
 (`internal/relay/health.go:122` — *"The route is unauthenticated and is not rate limited"*;
 `internal/password/password.go:116` — *"Caddy's rate limiting is deployment configuration"*).
 The deployed `deploy/caddy/Caddyfile` contains no `rate_limit` directive either.
@@ -227,7 +227,7 @@ oversize body answers **400 instead of 413**.
 | Empty body | Fastify: `undefined` body; schemas with required fields then 400 | `decodeBody` returns the zero value with no error (`recovery_writes.go:605-607`); `readArchiveBody` 400s unless `allowEmpty` (`archive_routes.go:1116-1122`) | Equivalent |
 | Path params | Fastify `maxParamLength: 100` default (`config-validator.js:1265`); a longer param → 404 | `http.ServeMux` has **no length bound**; `{sessionId}` merely refuses `/` (`archive_routes.go:233-235`) | DIFFERS (Go looser) |
 
-**On the JSON-Schema premise.** Because `packages/api` validates by transcription rather than
+**On the JSON-Schema premise.** Because `services/api` validates by transcription rather than
 against the emitted artifact, **every one of the 40 ported routes needs its zod schema
 transcribed by hand**, and the transcription is only as good as the review that reads it. Three
 transcription defects have already been caught this way and are documented in the Go source
@@ -439,7 +439,7 @@ list of *what* is fatal differs (Go relay adds "Redis configured and unreachable
 what makes `request.ip` the `X-Forwarded-For` address. It has exactly two consumers: the rate
 limiter's key and the `remoteAddress` field in the request log (`logging.ts:181`). **Both
 consumers are missing in Go** (§2, §7), so the setting has nothing to configure there — grep for
-`X-Forwarded`, `RemoteAddr`, `trustproxy` across `packages/api` returns zero hits. Restoring
+`X-Forwarded`, `RemoteAddr`, `trustproxy` across `services/api` returns zero hits. Restoring
 either feature in Go restores the need for the setting, and getting it wrong in the permissive
 direction is what lets any caller name its own rate-limit key (`config.ts:348-351`).
 

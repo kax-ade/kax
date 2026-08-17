@@ -58,7 +58,7 @@
 	# directly. `/version` describes the *deployment* a client is about to sign in to, has
 	# one answer, and is useless anywhere but the public origin: it is the first request the
 	# desktop app makes when a user types an address, and it is what tells them "that is not
-	# a CADRE relay" instead of "something went wrong". See packages/api/internal/server/version.go.
+	# a CADRE relay" instead of "something went wrong". See services/api/internal/server/version.go.
 	#
 	# `/health` is deliberately in neither matcher. Both binaries serve it, with different
 	# bodies, so there is no single answer this proxy could give that would be the truth

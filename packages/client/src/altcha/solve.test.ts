@@ -4,7 +4,7 @@ import { decodeSolution, solveChallenge, type AltchaChallenge } from "./solve.js
 /**
  * Emitted by the Go implementation, not by this one.
  *
- * `packages/api/internal/altcha` with a pinned salt and a pinned number, printed once and
+ * `services/api/internal/altcha` with a pinned salt and a pinned number, printed once and
  * pasted here. That is what makes this a contract test rather than a round trip: a solver that
  * agrees only with itself passes every test it writes for itself, and the failure this guards
  * against -- hashing the salt without its trailing delimiter, or the number as something other

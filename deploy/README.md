@@ -6,7 +6,7 @@ Seven services and a one-shot: `caddy` (TLS termination and the path split),
 `web` (the browser sign-in pages), `postgres`, `redis`, `minio` (archive object store),
 and `coturn` (active in Phase 4). `jwks-init` runs once at boot and exits.
 
-Both services are **Go binaries** (`packages/api`). A TypeScript relay -- Fastify,
+Both services are **Go binaries** (`services/api`). A TypeScript relay -- Fastify,
 socket.io, Prisma -- served all of this until 2026-08-16 and is deleted; where this
 document still describes measurements taken against it, it says so.
 
@@ -73,7 +73,7 @@ Neither applies if you are only testing locally; see
    for Phase 4 signaling.
 
 Migrations run automatically, inside `cadre-api`, before it listens: the goose migrations
-are embedded in the binary (`packages/api/migrations`), so a container can never hold code
+are embedded in the binary (`services/api/migrations`), so a container can never hold code
 whose DDL it does not carry. `cadre-relay` does **not** migrate -- two containers racing
 `goose up` on one database is lock contention with no upside.
 
@@ -250,7 +250,7 @@ production `relay.Dockerfile` image):
 - **`TRUST_PROXY` does what it claims**, measured both ways against the same request:
   with it on the relay logs `remoteAddress` `192.168.16.1` (the client), with it off it
   logs `192.168.16.5` (Caddy's container address). The unit test that pinned the same
-  behaviour went with the relay; `packages/api/internal/ratelimit` has its own.
+  behaviour went with the relay; `services/api/internal/ratelimit` has its own.
 - **A client-supplied `X-Forwarded-For` does not survive Caddy.** A request carrying
   `X-Forwarded-For: 1.2.3.4` through the proxy is still logged as `192.168.16.1`, so the
   header the relay trusts is the one Caddy wrote.
@@ -326,8 +326,8 @@ which mode makes it required — and `docker-compose.yml` passes all of them thr
 Compose expands an unset `${VAR}` to an empty string, and both services treat empty as
 unset, so leaving an optional line out of `.env` is safe.
 
-**Misconfiguration stops the service.** `packages/api/internal/config` (for `cadre-api`)
-and `packages/api/internal/relay/config.go` (for `cadre-relay`) validate the environment
+**Misconfiguration stops the service.** `services/api/internal/config` (for `cadre-api`)
+and `services/api/internal/relay/config.go` (for `cadre-relay`) validate the environment
 before anything listens, collect *every* problem, and exit with all of them at once — one
 restart per typo is not a debugging loop anyone should have to run.
 
@@ -528,7 +528,7 @@ Two limits of that argument, both stated in the script and worth knowing here:
 
 - Ordering fixes the create race, not the delete race. An object deleted between the two
   snapshots leaves a row in the dump with no ciphertext behind it. Only the two GC sweeps
-  in `packages/api/internal/relay/archive_gc.go` delete objects - unconfirmed chunks, and archives
+  in `services/api/internal/relay/archive_gc.go` delete objects - unconfirmed chunks, and archives
   past their retention window - and there is no archive-delete route, so in this stack
   that window can only lose things already destined for deletion. **Do not add a bucket
   lifecycle rule to this bucket**; that would put deletions outside the argument.
@@ -661,7 +661,7 @@ outside this deployment. Three consequences, in descending order of how badly th
    Postgres-only backup still restores every non-archive thing (users, devices,
    workspaces, machines, shares), it just restores archives you cannot open.
 2. **The secrets that open the wraps are not yours to back up.** A wrap is sealed to one of
-   three recipients (`packages/api/internal/relay/archive_routes.go`, `unwrapSessionKey` in
+   three recipients (`services/api/internal/relay/archive_routes.go`, `unwrapSessionKey` in
    `packages/client/src/crypto/archive-reader.ts`):
    - `owner` → the user's USK. The relay keeps it only re-wrapped, to a device
      (`UserRecoveryWrap`) and to the printed recovery code (`User.recoveryCodeWrap`), so it
@@ -745,7 +745,7 @@ bind mount needed.
 
 ### Migrations
 
-Goose, embedded in `cadre-api`. Add a file to `packages/api/migrations/`, named
+Goose, embedded in `cadre-api`. Add a file to `services/api/migrations/`, named
 `NNNNN_description.sql` with `-- +goose Up` and `-- +goose Down` sections, and commit it;
 `cadre-api` applies everything outstanding before it listens.
 
@@ -757,7 +757,7 @@ docker exec -it deploy-postgres-1 psql -U cadre -d postgres -c 'CREATE DATABASE 
 DATABASE_URL=postgresql://cadre:<pw>@localhost:15433/cadre_scratch \
   CADRE_API_DB_SCHEMA=api CADRE_API_ISSUER=dev \
   CADRE_API_SIGNING_KEY="$(openssl rand -base64 32)" \
-  go run ./cmd/cadre-api      # from packages/api; applies and then serves
+  go run ./cmd/cadre-api      # from services/api; applies and then serves
 ```
 
 Two rules the migration set enforces on itself, both with a test behind them:

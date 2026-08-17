@@ -19,7 +19,7 @@
  * `crypto.subtle.digest` per candidate is not fast -- it is an async call with per-call
  * overhead, so a million-wide search is seconds rather than milliseconds. That is why this runs
  * in a worker (see workers/altcha.worker.ts) and reports progress. It is also why the gate is a
- * speed bump rather than a wall; packages/api/internal/server/altcha.go says so at length.
+ * speed bump rather than a wall; services/api/internal/server/altcha.go says so at length.
  */
 
 /** The v1 challenge, upstream's field names. `maxnumber` is lower-case; see the Go package. */

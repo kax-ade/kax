@@ -9,7 +9,7 @@ A multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.
 > **Build status (2026-06-14):** Phases 1a (the engine — `@cadre/protocol`, `@cadre/adapter`, `cadred`, `@cadre/transport`, `cadre` CLI), 1b (the `@cadre/client` Tauri 2 + React desktop GUI), **2** (read-only mirror of human-started Claude **and** Codex sessions, plus take-over into a writable session), **0** (relay core, E2E forwarding, relay-wide presence), **3R** (machine sharing — multi-human over relay), **4** (P2P transport — WebRTC data channels with relay signaling + ephemeral TURN, socket.io floor retained), and **5** (multi-machine fan-out — capability advertisement, one client driving sessions across many machines, `cadre ps`/`attach`) are implemented and tested end-to-end. See §11.
 >
 > **Server side, 2026-08-16: the relay is Go.** The TypeScript `cadre-relay` — Fastify, socket.io,
-> Prisma — is deleted. Two Go binaries in `packages/api` replace it: `cadre-api` (identity,
+> Prisma — is deleted. Two Go binaries in `services/api` replace it: `cadre-api` (identity,
 > accounts, tokens, devices, recovery, and the whole org model) and `cadre-relay` (the `/relay/v1`
 > raw-WebSocket ingress, the machine plane, presence, and the archive control plane), behind a
 > path-splitting Caddy. socket.io is gone from every client and from the wire; the reliability
@@ -183,11 +183,11 @@ Stack (2026-08-16): **Go** (`net/http` + `coder/websocket`) + Redis (pub/sub, cr
 
 ### 4.6 Application API services (cadre-api) — future, boundary decided
 
-**Decision (2026-06-11):** product-level features served over REST — issue/task tracking (Multica-style task board), and later things like audit dashboards or billing — do **not** go into cadre-relay. They live in sibling services (working name `cadre-api`, a separate package, e.g. `packages/api`).
+**Decision (2026-06-11):** product-level features served over REST — issue/task tracking (Multica-style task board), and later things like audit dashboards or billing — do **not** go into cadre-relay. They live in sibling services (working name `cadre-api`, a separate package, e.g. `services/api`).
 
-**Built, 2026-08-16, and not in the shape below.** `cadre-api` exists at `packages/api` and holds identity, accounts, tokens, devices, recovery and the org model — the boundary this section drew, in the direction it drew it, with the relay left holding only what sits on the connection path. Three of the four bullets that follow were overtaken by the Go migration and are kept because the reasoning that produced the boundary is still the reasoning that holds it:
+**Built, 2026-08-16, and not in the shape below.** `cadre-api` exists at `services/api` and holds identity, accounts, tokens, devices, recovery and the org model — the boundary this section drew, in the direction it drew it, with the relay left holding only what sits on the connection path. Three of the four bullets that follow were overtaken by the Go migration and are kept because the reasoning that produced the boundary is still the reasoning that holds it:
 
-- **The stack is Go, not "TypeScript + Fastify".** The polyglot rewrite this section warned about happened deliberately and schema drift is fenced instead of avoided: `packages/api/migrations` owns the schema outright, and the drift check runs against a committed reference dump.
+- **The stack is Go, not "TypeScript + Fastify".** The polyglot rewrite this section warned about happened deliberately and schema drift is fenced instead of avoided: `services/api/migrations` owns the schema outright, and the drift check runs against a committed reference dump.
 - **Identity is not shared by extracting a package — `cadre-api` *is* the issuer.** It signs Ed25519 tokens and publishes the key set at `/.well-known/jwks.json`; `cadre-relay` verifies against that document and mints nothing. One issuer, many verifiers, as intended, by a different mechanism.
 - **The two do not mount in one process.** They are separate containers behind a Caddy that routes by path prefix (`deploy/caddy/Caddyfile`), which is what makes the ownership boundary observable rather than a convention.
 
@@ -321,7 +321,7 @@ All payloads E2E-encrypted; the schema is what peers exchange over the data path
 
 - `seq` per session enables ordered replay after reconnect; `session.attach`'s `fromSeq` requests replay from a given point.
 - `clientMsgId` enables idempotent send / dedupe.
-- **Implemented (Phase 1a/1b):** `session.event`, `session.list.result`, `session.lifecycle`, `SessionSummary`, `session.input`, `permission.decision`, `session.spawn`, `session.list`, `session.attach` — as Zod schemas in `@cadre/protocol`, which is the authoring format for all three languages: it emits a JSON Schema artifact from which the Go and Rust types are generated, so a schema change reaches `packages/api` and `crates/cadre-protocol` by regeneration rather than by hand. `presence` is built (daemon-local in Phase 3a, relay-authenticated in Phase 0c — viewers carry `verified`); `turn.*` remains designed but unbuilt (Phase 3).
+- **Implemented (Phase 1a/1b):** `session.event`, `session.list.result`, `session.lifecycle`, `SessionSummary`, `session.input`, `permission.decision`, `session.spawn`, `session.list`, `session.attach` — as Zod schemas in `@cadre/protocol`, which is the authoring format for all three languages: it emits a JSON Schema artifact from which the Go and Rust types are generated, so a schema change reaches `services/api` and `crates/cadre-protocol` by regeneration rather than by hand. `presence` is built (daemon-local in Phase 3a, relay-authenticated in Phase 0c — viewers carry `verified`); `turn.*` remains designed but unbuilt (Phase 3).
 
 ## 9. Connectivity & NAT Traversal
 
@@ -400,7 +400,7 @@ Phase **5 is done** — multi-machine fan-out, in three sub-phases (specs under 
 
 ## 12. Tech Stack Summary
 
-**Language posture (revised 2026-08-17): Rust on the machine side, Go on the server side, TypeScript in the front end.** The daemon is being ported to Rust (`crates/`) and the CLI port has begun on a branch but has not landed; the two server binaries are Go (`packages/api`); React in the Tauri webview and the browser sign-in pages are TypeScript. The §8 message schema is authored once in Zod (`packages/protocol`) and the Go and Rust types are **generated** from the JSON Schema it emits, so the three languages agree by construction.
+**Language posture (revised 2026-08-17): Rust on the machine side, Go on the server side, TypeScript in the front end.** The daemon is being ported to Rust (`crates/`) and the CLI port has begun on a branch but has not landed; the two server binaries are Go (`services/api`); React in the Tauri webview and the browser sign-in pages are TypeScript. The §8 message schema is authored once in Zod (`packages/protocol`) and the Go and Rust types are **generated** from the JSON Schema it emits, so the three languages agree by construction.
 
 > **Status.** The Go half is done. The Rust half is not: `crates/` is a fifteen-crate workspace compiled and tested in CI, but nothing packages it yet, so the daemon and CLI users install are still the TypeScript ones in `packages/`. The port is explicitly out of scope for Preview. §4.1 and §4.5 describe both the target and what ships.
 

@@ -421,7 +421,7 @@ Two more things that look like regressions and are not:
 
 - **`src/vcs/git-provider.conformance.test.ts` fails with `EBADF: bad file descriptor,
   close`** and passes when re-run on its own. Observed here; a Windows filesystem flake.
-- **`packages/api` and `DATABASE_URL`.** With it *unset*, the database-backed Go tests
+- **`services/api` and `DATABASE_URL`.** With it *unset*, the database-backed Go tests
   **skip** and the suite is green — that is fine. With it set to the wrong password, those
   same tests **fail**, which looks like a regression and is not. Point it at a
   **disposable** database, never the live `cadre` one, and pass `-p 1`: parallel packages

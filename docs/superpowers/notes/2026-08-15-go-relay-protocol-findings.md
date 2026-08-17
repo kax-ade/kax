@@ -1,7 +1,7 @@
 # What `docs/relay-ws-protocol.md` left out, measured by implementing it
 
 **Date:** 2026-08-15
-**Source:** writing `packages/api/internal/relay` — the Go relay of
+**Source:** writing the Go relay (today `services/api/internal/relay`) of
 [architecture §9](../specs/2026-08-14-go-services-migration-architecture.md) — from the protocol
 document, then pointing the TypeScript relay's own `RawWsClient` at the result
 (`packages/relay/src/go-relay-conformance.test.ts`).

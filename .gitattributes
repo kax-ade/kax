@@ -35,21 +35,21 @@ crates/cadre-protocol/src/generated.rs text eol=lf
 *.go text eol=lf
 packages/protocol/go/go.mod text eol=lf
 packages/protocol/go/go.sum text eol=lf
-packages/api/go.mod text eol=lf
-packages/api/go.sum text eol=lf
+services/api/go.mod text eol=lf
+services/api/go.sum text eol=lf
 
 # goose migrations, for the fourth time the same reason. These are `//go:embed`-ed into the
 # binary, so the checked-out bytes are the bytes that run: on a CRLF checkout every
 # `-- +goose Up` annotation gains a trailing \r before goose's parser sees it, and a
 # migration whose annotations do not match is not a migration goose will apply. That fails
 # only on Windows, from a diff that renders identical on screen.
-packages/api/migrations/*.sql text eol=lf
+services/api/migrations/*.sql text eol=lf
 
 # The cross-language token contract fixture, same guarantee as the protocol artifacts above:
-# packages/api/internal/tokens/contract_test.go byte-compares the committed file against a
+# services/api/internal/tokens/contract_test.go byte-compares the committed file against a
 # freshly generated one, so a CRLF checkout would fail that test on Windows only, with a diff
 # that renders identical on screen. The relay's api-token-contract.test.ts reads the same file.
-packages/api/testdata/*.json text eol=lf
+services/api/testdata/*.json text eol=lf
 
 # The committed reference schema is byte-compared against a fresh pg_dump run through
 # migrations/testdata/normalize.py, and that script writes LF to a binary stdout.
@@ -59,4 +59,4 @@ packages/api/testdata/*.json text eol=lf
 # it, so the reference cannot be regenerated from the schema it describes -- a CRLF
 # checkout would fail the drift check on all 949 lines with an on-screen-identical diff,
 # and there would be no way to tell that from real drift.
-packages/api/migrations/testdata/*.sql text eol=lf
+services/api/migrations/testdata/*.sql text eol=lf
