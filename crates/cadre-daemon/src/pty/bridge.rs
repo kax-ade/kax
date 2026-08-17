@@ -68,6 +68,7 @@ use super::{
 };
 use crate::adapter::PtyChannel;
 use crate::manager::{Cancel, Timers};
+use crate::state::OUT_OF_BAND_SEQ;
 
 /// How long a burst is allowed to accumulate before it is sent as one `pty.output`.
 ///
@@ -981,7 +982,15 @@ impl PtyBridge {
             PtyTarget::Agent { session_id } => DaemonEvent::SessionEvent(SessionEvent {
                 r#type: SessionEvent::TYPE.to_string(),
                 session_id: session_id.clone(),
-                seq: 0,
+                // #149 bridge C8. `OUT_OF_BAND_SEQ`, not 0: this refusal never enters the replay
+                // ring, so claiming position 0 asserts a place in the session's numbered stream
+                // that it does not hold — and 0 is a real position, belonging to the session's
+                // first event. Two consumers read the number rather than ignoring it:
+                // `cadre_protocol::acp::project` drops an out-of-band event on sight, so a `0` here
+                // is projected into an ACP peer's `session/update` stream as though it had been in
+                // the transcript; and a client that tracks `seq` to detect gaps sees the stream go
+                // backwards. Every other per-connection refusal (see `state.rs`) already uses it.
+                seq: OUT_OF_BAND_SEQ,
                 ts: (self.now)(),
                 event: SessionEventEvent {
                     kind: EventKind::Error,

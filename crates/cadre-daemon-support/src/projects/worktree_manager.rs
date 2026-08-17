@@ -187,8 +187,18 @@ impl WorktreeManager {
 /// A ref, reduced to something safe to use as a directory name.
 ///
 /// `feat/x` becomes `feat-x`. Everything outside `[A-Za-z0-9._-]` collapses to a single dash, and
-/// leading/trailing dashes are trimmed — a ref that reduces to nothing (`///`) becomes
-/// `"worktree"` rather than an empty path segment.
+/// a ref that reduces to nothing (`///`) becomes `"worktree"` rather than an empty path segment.
+///
+/// # Leading dots are stripped, and that is the containment property
+///
+/// `.` is in the allowed set because `release/1.2.3` has to survive, and the consequence used to be
+/// that `.` and `..` survived *whole*: `slug("..")` was `".."`, so the `dest` computed in
+/// [`WorktreeManager::create`] resolved to the parent of the directory it claims to be under. That
+/// was safe only because the layer below refused first — git rejects both as ref names and
+/// `NoneProvider` creates no worktrees at all — which is containment enforced by somebody else.
+/// Trimming the *leading* run of `.` and `-` (as the TypeScript this is ported from ended up doing)
+/// makes it a property of this function: nothing it returns can name an ancestor. Trailing dots are
+/// left alone; they cannot traverse, and stripping them would rewrite `v1.` for no gain.
 #[must_use]
 pub fn slug(git_ref: &str) -> String {
     let mut out = String::with_capacity(git_ref.len());
@@ -202,7 +212,7 @@ pub fn slug(git_ref: &str) -> String {
             in_run = true;
         }
     }
-    let trimmed = out.trim_matches('-');
+    let trimmed = out.trim_start_matches(['.', '-']).trim_end_matches('-');
     if trimmed.is_empty() {
         "worktree".to_string()
     } else {

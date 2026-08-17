@@ -245,6 +245,21 @@ impl Sink {
             .collect()
     }
 
+    /// The `seq` each error event claims. Its own accessor because `errors()` reads the message and
+    /// the position is a separate assertion — see
+    /// `stamps_a_cut_loose_refusal_out_of_band_rather_than_at_position_zero`.
+    fn error_seqs(&self) -> Vec<i64> {
+        self.frames
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                DaemonEvent::SessionEvent(s) if s.event.kind == EventKind::Error => Some(s.seq),
+                _ => None,
+            })
+            .collect()
+    }
+
     fn types(&self) -> Vec<String> {
         self.frames
             .lock()
@@ -719,6 +734,45 @@ fn cuts_one_hopeless_subscriber_loose_instead_of_letting_it_pace_everyone_else()
     assert_eq!(stuck.outputs(), vec![]);
     // And the other viewer keeps its stream at full rate.
     assert_eq!(healthy.outputs(), vec![(0, "first".into()), (1, "second".into())]);
+    h.bridge.dispose();
+}
+
+/// #149 bridge C8 — a cut-loose refusal is not at position 0, because position 0 is taken.
+///
+/// The refusal is per-connection and never enters the replay ring, so it has no place in the
+/// session's numbered stream. Claiming `0` claims the place of the session's *first* event, and two
+/// consumers read the number rather than ignoring it: `cadre_protocol::acp::project` drops an
+/// out-of-band event on sight, so a `0` here reaches an ACP peer's `session/update` stream as though
+/// it had been in the transcript; and a client tracking `seq` for gaps sees the stream go backwards.
+///
+/// Asserted against the healthy subscriber's own frames in the same run, which is what makes the
+/// number meaningful: `0` is a real position that a real `pty.output` is occupying right here.
+#[test]
+fn stamps_a_cut_loose_refusal_out_of_band_rather_than_at_position_zero() {
+    let h = harness(Opts {
+        high_water_bytes: Some(1000),
+        subscriber_limit_bytes: Some(4000),
+        ..Opts::default()
+    });
+    let stuck = Sink::new();
+    let healthy = Sink::new();
+    h.bridge.attach("stuck", stuck.subscriber(false, true));
+    h.bridge.attach("healthy", healthy.subscriber(false, true));
+    stuck.behind(4001);
+    h.channel.emit("first");
+    h.clock.advance(DEFAULT_PTY_COALESCE_MS * 2);
+    h.channel.emit("second");
+    assert_eq!(h.bridge.subscriber_count(), 1, "the stuck subscriber was cut loose");
+    assert_eq!(
+        stuck.error_seqs(),
+        vec![crate::state::OUT_OF_BAND_SEQ],
+        "a refusal outside the replay ring must not claim a position inside it"
+    );
+    assert_eq!(
+        healthy.outputs().first().map(|(seq, _)| *seq),
+        Some(0),
+        "position 0 belongs to the first real frame, which is why the refusal cannot have it"
+    );
     h.bridge.dispose();
 }
 

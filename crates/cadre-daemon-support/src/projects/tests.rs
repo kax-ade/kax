@@ -291,7 +291,7 @@ fn slug_reduces_a_ref_to_one_safe_path_segment() {
     assert_eq!(slug(""), "worktree");
     // The property that matters: whatever comes out is **one** path segment, so a ref can never
     // steer `join(worktreeRoot, project.name, slug(ref))` outside the worktree root.
-    assert_eq!(slug("../../etc/passwd"), "..-..-etc-passwd");
+    assert_eq!(slug("../../etc/passwd"), "etc-passwd");
     for hostile in ["../../etc/passwd", "a/b", r"a\b", "..\\..\\x"] {
         let slug = slug(hostile);
         assert!(
@@ -299,13 +299,26 @@ fn slug_reduces_a_ref_to_one_safe_path_segment() {
             "a separator survived into a directory name: {slug}"
         );
     }
-    // **Pinned, not endorsed.** `.` and `..` survive intact, because `.` is in the allowed set —
-    // so `slug("..")` is `".."` and the destination becomes the *parent* directory. Faithful to
-    // the TypeScript (`worktree-manager.ts:101`), and safe today only because the VCS refuses
-    // first: git rejects both as ref names (`git check-ref-format`) and `NoneProvider` refuses to
-    // create worktrees at all. Reported as a hardening item rather than fixed inside a port.
-    assert_eq!(slug(".."), "..");
-    assert_eq!(slug("."), ".");
+    // #149 C11. `.` is in the allowed set so that `release/1.2.3` survives, and the consequence
+    // was that `.` and `..` survived whole: `slug("..")` was `".."`, and
+    // `join(worktreeRoot, project.name, "..")` is the worktree root's own child — i.e. the
+    // destination escaped the directory the function exists to keep it inside. Safe only because
+    // the VCS refused first (git rejects both as ref names, `NoneProvider` creates nothing), which
+    // is the layer below defending the layer above. Now a property of `slug` itself.
+    assert_eq!(slug(".."), "worktree");
+    assert_eq!(slug("."), "worktree");
+    assert_eq!(slug("./../x"), "x", "a leading traversal run, however spelled");
+    for git_ref in ["..", ".", "./../x", "../../etc/passwd", ".hidden"] {
+        assert!(
+            !slug(git_ref).starts_with('.'),
+            "{git_ref} produced a segment that can name an ancestor: {}",
+            slug(git_ref)
+        );
+    }
+    // Only the *leading* run is trimmed: a dot inside or at the end cannot traverse, and trimming
+    // it would rewrite ordinary ref names for nothing.
+    assert_eq!(slug("release/1.2.3"), "release-1.2.3");
+    assert_eq!(slug("v1."), "v1.");
 }
 
 // ── WorktreeWatcher ───────────────────────────────────────────────────────────────────────────
