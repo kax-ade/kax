@@ -24,4 +24,29 @@ describe("locateClaude", () => {
     await writeFile(path, "");
     expect(await locateClaude(path)).toBeNull();
   });
+
+  // Claude Code 2.1.x writes Task-tool subagent transcripts to
+  // <session>/subagents/agent-*.jsonl. They carry a cwd, so nothing else here refuses them.
+  it("returns null for a subagent transcript", async () => {
+    const d = await mkdtemp(join(tmpdir(), "cadre-loc-"));
+    dirs.push(d);
+    const path = join(d, "agent-a1d1f8561a527f516.jsonl");
+    await writeFile(path, JSON.stringify({
+      parentUuid: null, isSidechain: true, agentId: "a1d1f8561a527f516",
+      type: "user", cwd: "/home/me/proj", sessionId: "abc-123",
+    }) + "\n");
+    expect(await locateClaude(path)).toBeNull();
+  });
+
+  it("locates a transcript whose first line says it is not a sidechain", async () => {
+    const d = await mkdtemp(join(tmpdir(), "cadre-loc-"));
+    dirs.push(d);
+    const path = join(d, "abc-123.jsonl");
+    await writeFile(path, JSON.stringify({
+      parentUuid: null, isSidechain: false, type: "user", cwd: "/home/me/proj",
+    }) + "\n");
+    expect(await locateClaude(path)).toEqual({
+      vendor: "claude", sessionId: "abc-123", resumeId: "abc-123", cwd: "/home/me/proj",
+    });
+  });
 });
