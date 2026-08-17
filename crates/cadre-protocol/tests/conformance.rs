@@ -303,7 +303,7 @@ fn def_names(artifact: &Value) -> Vec<String> {
 
 /// The Rust counterpart of `schema/compile.test.ts`.
 ///
-/// The corpus reaches five of the 279 `$defs`, so on its own it says nothing about whether the
+/// The corpus reaches five `$defs`, so on its own it says nothing about whether the
 /// other 274 are consumable at all. Compiling each one is what proves the intra-artifact `$ref`
 /// graph resolves for a second-language consumer — the property the generated types depend on,
 /// and the one an unresolvable `$ref` in an unreferenced `$def` would break while every vector
@@ -312,7 +312,7 @@ fn def_names(artifact: &Value) -> Vec<String> {
 /// **Presence in the map is the assertion, not the absence of an error.**
 /// `jsonschema::validator_map_for` compiles every reachable subschema and, by documented design,
 /// *silently omits* the ones that fail — which is precisely the failure this test exists to
-/// catch. So the check is that each of the 279 `$defs` pointers has an entry, name by name.
+/// catch. So the check is that every `$defs` pointer has an entry, name by name.
 #[test]
 fn every_def_compiles() {
     for file in [PERMISSIVE_ARTIFACT, CODEGEN_ARTIFACT] {
