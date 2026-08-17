@@ -71,9 +71,21 @@ describe("multi-viewer approval end-to-end", () => {
       "Bob never saw the pending request",
     );
 
-    // Alice approves; both clients see the resolution attributed to Alice.
+    /*
+      Alice approves; both clients see the resolution attributed to Alice.
+
+      **Waited on both stores, and that is a fix rather than belt-and-braces.** This waited on Bob's
+      alone and then read Alice's, which assumes the daemon's broadcast reaches the two sockets in a
+      known order. It does not: `emit_session_event` fans out over the session's subscribers and
+      nothing orders Alice before Bob, so a 10 ms poll landing between the two writes saw Bob's copy
+      and asserted against Alice's `undefined`. It failed once in CI (run 32049581536) and passed in
+      the two runs either side of it on the same code, which is the signature.
+    */
     alice.controller.decide(sessionId, "r-1", "allow");
-    await waitFor(() => !!resolvedIn(bob.store, sessionId, "r-1"), "the resolution never reached Bob");
+    await waitFor(
+      () => !!resolvedIn(bob.store, sessionId, "r-1") && !!resolvedIn(alice.store, sessionId, "r-1"),
+      "the resolution never reached both viewers",
+    );
     const ev = resolvedIn(alice.store, sessionId, "r-1");
     expect(ev && (ev.event.data as { name: string; decision: string })).toMatchObject({ name: "Alice", decision: "allow" });
     // ...and the agent was told, attributed to the same person. Read from the fake's observation

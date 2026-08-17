@@ -444,14 +444,75 @@ describe("SpawnModeChoice", () => {
     expect(costs()).toMatch(/Allow \/ Deny here/i);
   });
 
-  it("disables terminal for a vendor that has none, and says why rather than hiding it", () => {
-    render(<Harness vendor="codex" />);
-    // Visible and disabled, not absent: a control missing for an unstated reason is the defect this
-    // feature was already reported for once.
-    expect(radio("Terminal + chat").disabled).toBe(true);
-    const note = screen.getByRole("note", { name: "terminal unavailable for vendor" });
-    expect(note.textContent).toMatch(/Only Claude can run in a terminal/i);
-    expect(note.textContent).toMatch(/Codex/);
+  /**
+   * **The sentence D9 rewrote, and the three things it has to keep saying.**
+   *
+   * It read "Only Claude can run in a terminal. Codex gives CADRE no way to tie its CLI to a known
+   * conversation" - a per-vendor answer, and false of the one vendor it exempted the moment the gate
+   * landed. A reader of a *Claude* spawn was shown a disabled Terminal option above a sentence saying
+   * Claude was the one thing that could use it.
+   *
+   * Not `skipIf(PTY_GATED)`, unlike its neighbours: this is a claim about what the **gated** build
+   * says, so it is the one test here that has to run now and be revisited when the row returns.
+   *
+   * Three-sided by design: name the gate (a decision, so nobody debugs an install), say no other
+   * machine differs (the expensive thing a reader would otherwise try), and the per-vendor claim must
+   * be **gone** rather than merely outweighed - asserted for `claude`, where its falsity is plain.
+   */
+  it("names the Preview gate for every vendor, rather than exempting one of them", () => {
+    for (const vendor of ["codex", "claude"] as const) {
+      const { unmount } = render(<Harness vendor={vendor} />);
+      // Visible and disabled, not absent: a control missing for an unstated reason is the defect this
+      // feature was already reported for once.
+      expect(radio("Terminal + chat").disabled).toBe(true);
+      const note = screen.getByRole("note", { name: "terminal unavailable, no adapter" });
+      expect(note.textContent).toMatch(/gated off for the CADRE Preview/i);
+      // Hedged with "running this build" on purpose - a machine that advertises the pair still beats
+      // the table, so the absolute claim would be false in a mixed-version roster.
+      expect(note.textContent).toMatch(/no other machine running this build will differ/i);
+      expect(note.textContent).not.toMatch(/Only Claude can run in a terminal/i);
+      // Not `node-pty` and not an install either: neither is why, for either vendor.
+      expect(note.textContent).not.toMatch(/node-pty/);
+      unmount();
+    }
+  });
+
+  /**
+   * **The precedence D9 inverted, and the machine that proves it has to be right.**
+   *
+   * `{ capabilities: [], adapters: [claude/pty] }` - a pair advertised for a vendor the machine says it
+   * cannot launch. No daemon produces it (the probe that drops a vendor from `capabilities` drops its
+   * pairs with it) but nothing on the wire forbids it, and `capabilities` is the field documented as
+   * "can **actually** launch", so it decides.
+   *
+   * The `cli-missing` check used to be wrapped in `if (vendorCould)`, to keep `vendor` ranked above it.
+   * D9 emptied that constant, which turned the check **off**: this machine started resolving to
+   * `supported: true` through the advertisement branch, and every machine with no CLI at all started
+   * hearing about a Preview gate instead of the install the daemon had already diagnosed - taking the
+   * daemon's own sentence off the spawn dialog with it, since the note at the button defers to this one.
+   *
+   * Not gated on `PTY_GATED`: it is about the state of the world now, and it is the assertion the
+   * skipped `resolves a machine that advertises a pair…` can no longer make.
+   */
+  it("lets capabilities outrank an advertised pty pair, so a missing CLI is still named", () => {
+    const said = "Claude Code was not found on PATH (looked for claude.exe). Set CADRE_CLAUDE_PATH.";
+    expect(terminalAvailability({ capabilities: [], adapters: [{ vendor: "claude", mode: "pty" }] }, "claude"))
+      .toEqual({ supported: false, reason: "cli-missing" });
+    expect(terminalAvailability(
+      { capabilities: ["codex"], adapters: [{ vendor: "codex", mode: "sdk" }], unavailable: [{ vendor: "claude", reason: said }] },
+      "claude",
+    )).toEqual({ supported: false, reason: "cli-missing", detail: said });
+    // ...and the two functions still agree, which is what stops the dialog explaining a refusal beside
+    // a button willing to send it.
+    for (const machine of [
+      { capabilities: [] as Vendor[], adapters: [{ vendor: "claude", mode: "pty" } as const] },
+      { capabilities: ["codex"] as Vendor[], adapters: [{ vendor: "codex", mode: "sdk" } as const] },
+      { capabilities: ["claude", "codex"] as Vendor[], adapters: [{ vendor: "claude", mode: "sdk" } as const] },
+      { capabilities: [] as Vendor[] },
+    ]) {
+      expect([machine, vendorAvailability(machine, "claude").available])
+        .toEqual([machine, terminalAvailability(machine, "claude").reason !== "cli-missing"]);
+    }
   });
 
   /*
@@ -593,7 +654,7 @@ describe("SpawnModeChoice", () => {
     const noteId = terminal.getAttribute("aria-describedby");
     expect(noteId, "a disabled option is out of the tab order, so the explanation must be associated").toBeTruthy();
     const note = document.getElementById(noteId!);
-    expect(note?.textContent).toMatch(/Only Claude can run in a terminal/i);
+    expect(note?.textContent).toMatch(/gated off for the CADRE Preview/i);
   });
 
 });

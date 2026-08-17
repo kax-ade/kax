@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { Crown, Eye, Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { terminalAvailability } from "./SpawnModeChoice.js";
+import { TERMINAL_GATED_NOTE, terminalAvailability } from "./SpawnModeChoice.js";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
@@ -393,72 +393,88 @@ export function SessionPanel({
    * is precisely what the retired "Run this agent in a terminal?" dialog was doing indiscriminately
    * for all three.
    *
-   * **Ordered so the arm nobody can change comes first, and the order is the claim.**
-   * `terminal.supported === false` outranks both the role and the occupant, because it is the only
-   * reason here that holds whatever anyone does. Told to an observer, "only a collaborator can run
-   * this in a terminal" is *false* for a Codex session - no collaborator can either - and it sends
-   * them to ask for a role that will not help. Told to a reader of an occupied session, the
-   * take-over answers "why is there no terminal" with "stop that process", a route that does not
-   * exist for this vendor: the conversation comes back under CADRE as a chat binding, with the
-   * switch still absent and nothing having said why. The take-over is not lost - an `occupied`
-   * session keeps its named button above the composer, where the copy is about the process rather
-   * than about a view.
+   * **Ordered so the arm nobody can change comes first, and the order is the claim** - with one
+   * exception, `occupied`, which is above it and did not used to be.
    *
-   * Below that, an observer is told about their role rather than about takeover, because takeover is
-   * refused for observers too (`manager.ts`: "observer role is read-only") and pointing them at it
-   * would be an invitation to be refused.
+   * `terminal.supported === false` outranks the role and the daemon, because it is the only reason
+   * here that holds whatever anyone does. Told to an observer, "only a collaborator can run this in a
+   * terminal" is *false* - no collaborator can either - and it sends them to ask for a role that will
+   * not help. Same for "this daemon does not report how the session runs": a daemon that reports it
+   * perfectly still offers no terminal.
+   *
+   * **`occupied` is above it, and D9 is why.** The reasoning that put it below still holds on its own
+   * terms - the take-over answers "why is there no terminal" with "stop that process", and the
+   * conversation comes back as a chat binding with the switch still absent - but with `pty` gated for
+   * every vendor that arm became *every* session's arm, and it took the pid and the take-over button
+   * with it. Two controls send `session.takeover` deliberately (this one and the named button above
+   * the composer, guarded together because they are one command), and this note is the only place the
+   * pane says *which process* it would stop. Losing that to a paragraph about a Preview gate is a
+   * worse trade than the one the old order was avoiding, so both are said: the occupancy sentence,
+   * then the gate, so nothing is promised that stopping the process would not deliver.
+   *
+   * Below the unsupported arm, an observer is told about their role rather than about takeover,
+   * because takeover is refused for observers too (`manager.ts`: "observer role is read-only") and
+   * pointing them at it would be an invitation to be refused.
    *
    * Nothing is said about an ended session or one already in a terminal: the first is already
    * explained by the composer, and the second has the switch.
    */
   const vendorName = VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? "This agent";
+  /*
+    Three sentences for three reasons, exactly as `SpawnModeChoice` draws them, because each one sends
+    the reader somewhere different. A gated mode is a decision of this build that no retry and no
+    other machine changes; a machine that cannot launch the CLI needs an install; a machine that can,
+    and still advertises no PTY adapter, has a native module that failed to load. One sentence
+    covering all three would be false to two of the readers, and the wrong one of the three -
+    `node-pty` told to somebody who never installed the CLI - is worse than saying nothing.
+
+    Stated as a limitation rather than as an absence: "no terminal adapter" alone reads as a broken
+    install, and a reader who reads breakage retries, moves machines and files a bug - three things
+    that cannot work for the gated case. The gate's own sentence is `TERMINAL_GATED_NOTE`, spelled in
+    `SpawnModeChoice` and shared, because this pane and that dialog and the terminal view all say it.
+
+    `detail` is the daemon's own resolution failure, used verbatim: it names the executable it looked
+    for and the two fixes, which is more than this pane could reconstruct. The sentence in front of it
+    states the *consequence* rather than the cause, because the causes differ - not found on PATH, a
+    `.cmd` shim Node cannot spawn, a path variable that is not absolute - and only the daemon knows
+    which one this machine hit.
+  */
+  const unsupportedWhy = terminal.reason === "cli-missing"
+    ? `This machine cannot run ${vendorName} at all, so there is nothing to attach a terminal to. `
+      + (terminal.detail
+        ?? `CADRE found no usable ${vendorName} CLI on it - install it there, or point CADRE at the executable.`)
+    : terminal.reason === "no-pty-adapter"
+      ? `This machine can run ${vendorName}, but not in a terminal: its daemon advertises no `
+        + `${vendorName} terminal adapter - usually because node-pty failed to load there. `
+        + "Another machine may still offer one."
+      : TERMINAL_GATED_NOTE;
   const terminalNote: { why: string; takeover: boolean } | undefined =
     status !== "running" || isPty || canEnterPty
       ? undefined
-      : !terminal.supported
+      : occupied
         ? {
-            /*
-              Three sentences for three reasons, exactly as `SpawnModeChoice` draws them, because
-              each one sends the reader somewhere different. A vendor with no PTY adapter is a
-              limitation of CADRE that no retry and no other machine changes; a machine that cannot
-              launch the CLI needs an install; a machine that can, and still advertises no PTY
-              adapter, has a native module that failed to load. One sentence covering all three would
-              be false to two of the readers, and the wrong one of the three - `node-pty` told to
-              somebody who never installed the CLI - is worse than saying nothing.
-
-              Stated as a limitation rather than as an absence: "no terminal adapter" alone reads as
-              a broken install, and a reader who reads breakage retries, moves machines and files a
-              bug - three things that cannot work for the vendor case.
-
-              `detail` is the daemon's own resolution failure, used verbatim: it names the executable
-              it looked for and the two fixes, which is more than this pane could reconstruct. The
-              sentence in front of it states the *consequence* rather than the cause, because the
-              causes differ - not found on PATH, a `.cmd` shim Node cannot spawn, a path variable
-              that is not absolute - and only the daemon knows which one this machine hit.
-            */
-            why: terminal.reason === "cli-missing"
-              ? `This machine cannot run ${vendorName} at all, so there is nothing to attach a terminal to. `
-                + (terminal.detail
-                  ?? `CADRE found no usable ${vendorName} CLI on it - install it there, or point CADRE at the executable.`)
-              : terminal.reason === "no-pty-adapter"
-                ? `This machine can run ${vendorName}, but not in a terminal: its daemon advertises no `
-                  + `${vendorName} terminal adapter - usually because node-pty failed to load there. `
-                  + "Another machine may still offer one."
-                : `${vendorName} cannot run in a terminal: CADRE has no terminal adapter for it, so this `
-                  + "conversation can only run as a chat binding. That is a known limitation of CADRE, not "
-                  + "a fault of this session, and no other machine will differ.",
-            takeover: false,
+            // Names the process, and says what taking over *does to it*. The old copy said only
+            // "take it over ... if that terminal is idle", which put the burden of knowing on the
+            // reader; CADRE knows the pid, so it says the pid and says it will be stopped.
+            //
+            // ...and then why taking it over still will not produce a terminal, when it will not.
+            // Without that clause this arm answers "why is there no Terminal entry" with a route that
+            // ends in the same place, which is the objection that used to keep it below the gate.
+            //
+            // **The product-wide gate only.** Appending a *machine* diagnosis here reads as a
+            // contradiction and review caught it: "something outside CADRE is running this session
+            // (pid 4821)" beside "this machine cannot run Claude at all" states both that the vendor
+            // is running and that it cannot, and the state is reachable (a daemon whose `PATH` does
+            // not find the executable a user's shell does). The gate is the one reason that is true
+            // *whatever* this machine can launch, so it is the one that can be said alongside.
+            why: `${occupancy.says} ${occupancy.caveat}`
+              + (terminal.reason === "vendor" ? ` ${unsupportedWhy}` : ""),
+            takeover: true,
           }
-        : isObserver
-          ? { why: "Only a collaborator can run this in a terminal.", takeover: false }
-          : occupied
-            ? {
-                // Names the process, and says what taking over *does to it*. The old copy said only
-                // "take it over ... if that terminal is idle", which put the burden of knowing on the
-                // reader; CADRE knows the pid, so it says the pid and says it will be stopped.
-                why: `${occupancy.says} ${occupancy.caveat}`,
-                takeover: true,
-              }
+        : !terminal.supported
+          ? { why: unsupportedWhy, takeover: false }
+          : isObserver
+            ? { why: "Only a collaborator can run this in a terminal.", takeover: false }
             : { why: "This daemon does not report how the session runs, so it cannot be moved to a terminal.", takeover: false };
   /** Ties the take-over button to the sentence that qualifies it. Per pane, so two panes never collide. */
   const noteId = `terminal-unavailable-${sessionId}`;

@@ -3084,12 +3084,14 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "spawn-interface-no-pty-adapter",
-    title: "Spawn - the machine has the CLI and no terminal adapter",
+    title: "Spawn - the machine has the CLI and the mode is gated",
     description:
-      "The `node-pty` case, and the only one that may say so. This machine lists `claude` in "
-      + "`capabilities`, so the daemon resolved the executable and still registered no PTY adapter - "
-      + "which is a fault of this install, and another machine may well differ. The first clause is "
-      + "what earns the diagnosis: the CLI is here, so the missing piece really is the native module.",
+      "This machine lists `claude` in `capabilities`, so the daemon resolved the executable - and the "
+      + "Terminal option is still disabled, because D9 gates the mode out of Preview for every vendor. "
+      + "It used to be the `node-pty` case and the only one that could say so, on the argument that the "
+      + "CLI being here earned the diagnosis; that arm needs a terminal-capable vendor and is "
+      + "unreachable while the gate stands, and naming a native module here would send somebody after "
+      + "a fault CADRE has not got. Kept as the shot that proves it does not.",
     render() {
       const { store, controller } = createScenarioContext();
       seedMachines(store, [{
@@ -3223,7 +3225,9 @@ export const SCENARIOS: Scenario[] = [
       + "already in. There is no confirmation dialog and no size picker in front of it any more: "
       + "asking for the view is the request, the client sends the T1 rebind, and the daemon still "
       + "computes the real tier and refuses anything costlier. The consent that survived is the one "
-      + "that stops somebody else's process - see session-no-terminal-mirror.",
+      + "that stops somebody else's process - see session-no-terminal-mirror. The machine advertises "
+      + "claude/pty, because D9 gates the mode out of Preview and an advertisement is what a build "
+      + "with it re-enabled sends - see session-no-terminal-gated for what a Preview build shows.",
     render() {
       const { store, controller } = createScenarioContext();
       const sessionId = seedActiveTranscript(store, "session-sdk");
@@ -3233,6 +3237,20 @@ export const SCENARIOS: Scenario[] = [
         change: "created",
         summary: { ...store.getState().sessions.get(sessionId)!, mode: "sdk" },
       });
+      /*
+        Stated rather than inherited, exactly as `terminal-entry.spec.ts` states it against the real
+        daemon: `terminalAvailability` asks the machine first and falls back to a product table that
+        D9 emptied, so without this row the pane has no Terminal entry at all and this scenario would
+        illustrate the gate instead of the entry point it is named for.
+      */
+      seedMachines(store, [{
+        machineId: store.getState().sessions.get(sessionId)!.machineId,
+        name: "This machine",
+        online: true,
+        lastSeenAt: "2026-06-15T09:00:00.000Z",
+        capabilities: ["claude"],
+        adapters: [{ vendor: "claude", mode: "sdk" }, { vendor: "claude", mode: "pty" }],
+      }]);
       return renderComponent(
         store,
         controller,
@@ -3274,6 +3292,42 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <SessionPanel sessionId={session.sessionId} kind="chat" onOpenView={() => {}} />,
+      );
+    },
+  },
+  {
+    id: "session-no-terminal-gated",
+    title: "Session - why a Preview build has no terminal",
+    description:
+      "What every ordinary session looks like in a Preview build: no Terminal entry on the switch, and "
+      + "a note saying the mode is gated off rather than missing (ACP alignment design D9). The "
+      + "sentence it replaced - \"CADRE has no terminal adapter for it\" - was written when only Codex "
+      + "had no adapter, and read to a Claude user as a permanent boundary of the product. This is the "
+      + "state session-views-sdk deliberately does not show: that one has a machine advertising the "
+      + "pair, which is what a build with the mode re-enabled sends.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store, "session-sdk-gated");
+      store.getState().applyEvent({
+        type: "session.lifecycle",
+        sessionId,
+        change: "created",
+        summary: { ...store.getState().sessions.get(sessionId)!, mode: "sdk" },
+      });
+      // A healthy machine that can run the vendor - so the note cannot be read as an install problem,
+      // which is the whole point of separating the gate from `cli-missing`.
+      seedMachines(store, [{
+        machineId: store.getState().sessions.get(sessionId)!.machineId,
+        name: "This machine",
+        online: true,
+        lastSeenAt: "2026-06-15T09:00:00.000Z",
+        capabilities: ["claude"],
+        adapters: [{ vendor: "claude", mode: "sdk" }],
+      }]);
+      return renderComponent(
+        store,
+        controller,
+        <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />,
       );
     },
   },

@@ -221,12 +221,18 @@ export function vendorAvailability(
  * daemon, the `MachineInfo` row for one reached over a relay - and `undefined` when it is not in the
  * roster at all.
  *
- * **The order of the branches is the claim.** `vendor` outranks `cli-missing` because a vendor with
- * no PTY adapter anywhere has a *permanent* answer, and "install the CLI and you get a terminal"
- * would be a promise this build cannot keep for it. `cli-missing` outranks `no-pty-adapter` because
- * a machine that cannot launch the CLI has not said anything about `node-pty` at all - its PTY
- * adapter is filtered out by the same probe that dropped the vendor from `capabilities`, so reading
- * that absence as a native-module failure is inventing a fault.
+ * **The order of the branches is the claim, and D9 reversed the first two.** `vendor` used to
+ * outrank `cli-missing`, because it was a *per-vendor* answer - `codex` alone - and "install the CLI
+ * and you get a terminal" would have been a promise this build could not keep for it. Since D9
+ * gated `pty` out of `VENDOR_MODES` for every vendor, `vendor` is true of all of them and so
+ * distinguishes nothing, while `cli-missing` still names one machine's actionable fault - and its
+ * copy does not promise a terminal either ("not in a terminal, **and not in a chat**"). Leaving
+ * `vendor` on top withheld the daemon's own "no `claude` on PATH" sentence from the one surface
+ * carrying it, which is how the spawn dialog came to disable Spawn over a paragraph about a Preview
+ * gate. `cli-missing` outranks `no-pty-adapter` for the original reason: a machine that cannot
+ * launch the CLI has not said anything about `node-pty` at all - its PTY adapter is filtered out by
+ * the same probe that dropped the vendor from `capabilities`, so reading that absence as a
+ * native-module failure is inventing a fault.
  *
  * The `cli-missing` half is {@link vendorAvailability} rather than a second reading of the same
  * fields, and that is not tidying: the Spawn button is gated on one and this note is drawn from the
@@ -240,8 +246,8 @@ export function terminalAvailability(
   const adapters = machine?.adapters;
   const vendorCould = TERMINAL_CAPABLE_VENDORS.includes(vendor);
   /*
-    `cli-missing` first for a vendor the constant already covers, so that this function and the Spawn
-    gate cannot contradict each other on a machine whose two advertisement fields contradict *it*.
+    `cli-missing` first, so that this function and the Spawn gate cannot contradict each other on a
+    machine whose two advertisement fields contradict *it*.
 
     The shape is `{ capabilities: [], adapters: [{ vendor: "claude", mode: "pty" }] }` - a pair
     advertised for a vendor the machine did not list as runnable. The daemon does not produce it (the
@@ -251,13 +257,13 @@ export function terminalAvailability(
     run the vendor at all. One field decides, and it is the one documented as "can **actually**
     launch".
 
-    Gated on `vendorCould` so the case below keeps its precedence.
+    **Unconditional now.** It was gated on `vendorCould` to protect the precedence above, and D9
+    emptied that constant - so the gate turned the check off entirely, and this contradictory machine
+    started resolving to `supported: true` through the `adapters` branch below.
   */
-  if (vendorCould) {
-    const cli = vendorAvailability(machine, vendor);
-    if (!cli.available) {
-      return { supported: false, reason: "cli-missing", ...(cli.detail === undefined ? {} : { detail: cli.detail }) };
-    }
+  const cli = vendorAvailability(machine, vendor);
+  if (!cli.available) {
+    return { supported: false, reason: "cli-missing", ...(cli.detail === undefined ? {} : { detail: cli.detail }) };
   }
   /*
     **A machine that has advertised the pair beats the constant.** `TERMINAL_CAPABLE_VENDORS` is the
@@ -268,9 +274,9 @@ export function terminalAvailability(
   if (adapters !== undefined && advertisesMode(adapters, vendor, "pty")) return { supported: true };
   /*
     No PTY adapter for this vendor anywhere, and no machine claimed otherwise - so nothing about the
-    CLI can change the answer. **This outranks `cli-missing`**, deliberately: telling somebody whose
-    machine has no Codex that installing it would get them a terminal is a promise this build cannot
-    keep, whatever the daemon said about the executable.
+    CLI can change the answer. Since D9 this is the arm **every** vendor takes, because
+    `TERMINAL_CAPABLE_VENDORS` derives from a table with no `pty` row left in it; see
+    {@link TERMINAL_GATED_NOTE} for what it says and why.
   */
   if (!vendorCould) return { supported: false, reason: "vendor" };
   // Not advertised: fall back to the constant, exactly as this surface answered before the field
@@ -358,12 +364,59 @@ const VENDOR_CLI: Record<string, { exe: string; env: string }> = {
  * that Node cannot spawn, and a `CADRE_CLAUDE_PATH` that is set but not absolute. Both of those are
  * CLIs that *are* installed, so a label promising otherwise would hand a screen-reader user the
  * wrong diagnosis while the visible text - the daemon's own - had the right one.
+ *
+ * **`vendor` is labelled "no adapter" rather than "for vendor"**, and the rename is not cosmetic.
+ * Since D9 the arm is reached for every vendor, so "for vendor" described a per-vendor answer that no
+ * longer exists - and it collided with `getByLabelText(/vendor/i)`, which is how the *vendor select*
+ * on the same dialog is found, so a note that suddenly renders for `claude` made that query
+ * ambiguous. "no adapter" stays true whether the gate stands or lifts.
  */
 const UNAVAILABLE_LABELS: Record<TerminalUnavailableReason, string> = {
-  vendor: "terminal unavailable for vendor",
+  vendor: "terminal unavailable, no adapter",
   "cli-missing": "terminal unavailable, no usable cli",
   "no-pty-adapter": "terminal unavailable on machine",
 };
+
+/**
+ * What every surface says when the terminal is gated out of the product rather than missing from a
+ * machine - **one sentence, in one place**, because three surfaces say it (this control, the session
+ * pane's standing note and the terminal view's placeholder) and three hand-written versions of one
+ * fact is how a reader comes to believe they are three different problems. The daemon says it too,
+ * from `modeRefusal(vendor, "pty", …)` in `@cadre/protocol`; that one is the refusal on the wire and
+ * this one is the copy that stops the click from being made at all.
+ *
+ * Three clauses, and each of them is load-bearing:
+ *
+ * - **"gated off for the CADRE Preview"** - a decision, not breakage. The sentence this replaced
+ *   ("CADRE has no terminal adapter for it … a known limitation of CADRE") was written when the arm
+ *   meant Codex alone, and read to a Claude user as a permanent boundary of the product. It is not
+ *   one: the adapter exists, compiles and is tested.
+ * - **"retained rather than removed"** - so nobody files the feature as deleted, and so the sentence
+ *   does not have to be unwritten when the gate lifts (ACP alignment design D9: re-enabling is one
+ *   `VENDOR_MODES` row plus one registration line).
+ * - **"no other machine running this build will differ"** - the one thing a reader would otherwise
+ *   try, and the expensive one: this is the sentence that stops somebody installing a daemon
+ *   elsewhere to chase a terminal that is gated everywhere. **"running this build" is a hedge and it
+ *   is load-bearing**, because the unhedged claim is false: {@link terminalAvailability} lets a
+ *   machine that *advertises* the pair beat this table, so a roster holding a daemon from before the
+ *   gate really does have one machine offering a terminal and another showing this sentence. Review
+ *   caught the absolute version; the hedge keeps the sentence doing its job without asserting
+ *   something the same file deliberately allows.
+ *
+ * Why it names the fail-open approval gate: it is the reason (D9), it is short, and a limitation with
+ * no stated cause reads as an arbitrary one. The daemon's own message names the same two paths.
+ *
+ * **It says nothing per vendor, and that is copied from the protocol rather than decided here.**
+ * `modeRefusal(vendor, "pty", …)` stopped varying by vendor at D9 for the stated reason that "the
+ * answer no longer varies by vendor: the mode is gated off for all of them", with Codex's own
+ * separate reason recorded on `VENDOR_MODES` against the gate lifting. A client sentence that
+ * reintroduced the distinction would be the second spelling of one fact that both files warn about.
+ */
+export const TERMINAL_GATED_NOTE =
+  "Terminal (pty) bindings are gated off for the CADRE Preview, so this conversation can only run as "
+  + "a chat binding. The terminal adapter is retained rather than removed - it is held back because "
+  + "its approval gate can fail open - so this is a product decision rather than a fault of this "
+  + "session, and no other machine running this build will differ.";
 
 /**
  * Ties the disabled Terminal option to the sentence that explains it.
@@ -451,11 +504,15 @@ export function SpawnModeChoice({
       {!supported ? (
         /*
           Three different sentences, because there are three different reasons and each one sends the
-          reader somewhere else: at the product's boundary, at a package manager, or at a native
-          module. A single sentence would be false to at least two of them - "Only Claude can run in
-          a terminal" over a *Claude* spawn most obviously - and the wrong one of the three is worse
-          than none, which is what this control shipped: it named `node-pty` for a machine that had
-          simply never installed the CLI. `aria-label` follows the reason for the same purpose.
+          reader somewhere else: at a Preview gate, at a package manager, or at a native module. A
+          single sentence would be false to at least two of them - and the wrong one of the three is
+          worse than none, which is what this control shipped: it named `node-pty` for a machine that
+          had simply never installed the CLI. `aria-label` follows the reason for the same purpose.
+
+          Only the first is reachable in a Preview build (D9 empties `TERMINAL_CAPABLE_VENDORS`, and
+          `no-pty-adapter` needs a vendor that constant covers). The other two are kept because the
+          gate is one table row, exactly as the adapter behind it is kept - and `cli-missing` is
+          reached today by a machine that advertises a `pty` pair it cannot launch.
         */
         <p
           id={UNSUPPORTED_NOTE_ID}
@@ -505,10 +562,14 @@ export function SpawnModeChoice({
               there. Another machine may still offer one.
             </>
           ) : (
-            <>
-              Only Claude can run in a terminal. {vendorName} gives CADRE no way to tie
-              its CLI to a known conversation, so CADRE cannot own its terminal.
-            </>
+            /*
+              The product-wide gate (D9), and the arm every vendor reaches while it stands. It used to
+              read "Only Claude can run in a terminal. {vendor} gives CADRE no way to tie its CLI to a
+              known conversation" - a per-vendor sentence that is now false of the only vendor it
+              exempted, which is why the copy moved to {@link TERMINAL_GATED_NOTE} rather than being
+              re-pointed at a different vendor.
+            */
+            <>{TERMINAL_GATED_NOTE}</>
           )}
         </p>
       ) : selected ? (

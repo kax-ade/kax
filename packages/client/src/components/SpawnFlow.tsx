@@ -121,14 +121,18 @@ export function SpawnFlow({
    * Whether the Interface note above has already said *why*, so the note at the button does not say
    * it again.
    *
-   * True for exactly one pair - a terminal-capable vendor on a machine that cannot launch it - where
-   * `SpawnModeChoice` draws its `cli-missing` arm and carries the daemon's whole sentence. The first
-   * screenshot of this fix printed those five lines twice inside one small dialog, which reads as a
-   * bug in the app rather than a fact about the machine.
+   * True whenever `SpawnModeChoice` draws its `cli-missing` arm, which is where the daemon's whole
+   * sentence goes. The first screenshot of this fix printed those five lines twice inside one small
+   * dialog, which reads as a bug in the app rather than a fact about the machine.
    *
-   * False for `codex`, whose interface note is the *vendor* sentence about terminals and says
-   * nothing about whether this machine has the CLI - so the reader who got here by switching the
-   * select is the one who needs the full reason, and gets it.
+   * **It used to be false for `codex` and is now true for every vendor**, and that followed the
+   * `terminalAvailability` precedence rather than being decided here: `cli-missing` was reachable only
+   * for a terminal-capable vendor, so `codex`'s interface note was the vendor sentence about terminals
+   * and said nothing about whether the machine had the CLI - and the reader who got there by switching
+   * the select needed the full reason at the button. With D9 gating `pty` for everyone, the vendor arm
+   * stopped diagnosing machines at all and `cli-missing` was ungated, so both vendors now say it in
+   * the same place. Derived from the same call the note is drawn from, which is what keeps the two in
+   * step through a change like that one.
    */
   const reasonShownAbove = terminalAvailability(machine, vendor).reason === "cli-missing";
   /**
