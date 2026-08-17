@@ -40,8 +40,9 @@ use std::fs;
 use std::path::Path;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, DaemonInfoResult, MachineInfo, RelayFrame, SessionOccupant, SessionSummary,
-    UplinkHello, WorkspaceArchiveSettingsRequest,
+    BinaryFrameHeader, DaemonInfoResult, FsError, MachineInfo, PlanEntry, RelayFrame,
+    SessionErrorData, SessionOccupant, SessionSummary, ToolCallData, UplinkHello,
+    WorkspaceArchiveSettingsRequest,
 };
 use cadre_protocol::{artifact_path, legacy, vectors_dir, CODEGEN_ARTIFACT, PERMISSIVE_ARTIFACT};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -78,6 +79,16 @@ const DEGRADE_DEPENDENT: &[&str] = &["DaemonInfoResult", "MachineInfo", "UplinkH
 /// JSON alone, by a validator that has never seen CADRE. Identical to the Go runner's `wantRan`
 /// — the two lists agreeing is itself part of the portability claim.
 const WANT_DIRECT: &[&str] = &[
+    "FsError/a denial reason from a newer daemon is preserved, not dropped and not refused",
+    "FsError/a denial reason this build knows survives unchanged",
+    "FsError/an underscore-namespaced extension value is nothing special to the parser",
+    "FsError/and so is the empty string, which would make 'unset' and 'unknown' the same value",
+    "FsError/openness is about the member set, not the type: a number is still wrong",
+    "PlanEntry/an ACP taxonomy accepts a status ACP has not standardised yet",
+    "SessionErrorData/a mode refusal reason this build knows survives unchanged",
+    "SessionErrorData/a refusal reason invented after this build shipped is preserved verbatim",
+    "SessionErrorData/an absent reason stays absent: 'did not classify' is not a reason of its own",
+    "ToolCallData/an unknown tool kind does not cost the caller the rest of the tool call",
     "BinaryFrameHeader/pty frame may carry sessionId",
     "BinaryFrameHeader/shell frame may not carry sessionId",
     "BinaryFrameHeader/shell frame without sessionId is fine",
@@ -545,10 +556,14 @@ fn round_trip(schema: &str, value: &Value) -> Result<Value, String> {
     match schema {
         "BinaryFrameHeader" => reserialise::<BinaryFrameHeader>(value),
         "DaemonInfoResult" => reserialise::<DaemonInfoResult>(value),
+        "FsError" => reserialise::<FsError>(value),
         "MachineInfo" => reserialise::<MachineInfo>(value),
+        "PlanEntry" => reserialise::<PlanEntry>(value),
         "RelayFrame" => reserialise::<RelayFrame>(value),
+        "SessionErrorData" => reserialise::<SessionErrorData>(value),
         "SessionOccupant" => reserialise::<SessionOccupant>(value),
         "SessionSummary" => reserialise::<SessionSummary>(value),
+        "ToolCallData" => reserialise::<ToolCallData>(value),
         "UplinkHello" => reserialise::<UplinkHello>(value),
         "WorkspaceArchiveSettingsRequest" => reserialise::<WorkspaceArchiveSettingsRequest>(value),
         other => Err(format!(
@@ -834,6 +849,7 @@ fn the_corpus_is_the_size_both_other_runners_pin() {
     assert_eq!(
         per_file,
         BTreeMap::from([
+            ("open-enum.json", 10),
             ("path-style.json", 9),
             ("refinements.json", 20),
             ("session-state.json", 15)

@@ -18,6 +18,18 @@
       ],
       "additionalProperties": false
     },
+    "AgentThoughtChunkData": {
+      "type": "object",
+      "properties": {
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "additionalProperties": true
+    },
     "ApprovalResolvedData": {
       "type": "object",
       "properties": {
@@ -1807,7 +1819,10 @@
         "user_message",
         "approval_resolved",
         "permission_withdrawn",
-        "binding_changed"
+        "binding_changed",
+        "plan",
+        "agent_thought_chunk",
+        "usage_update"
       ]
     },
     "FileEntryStatus": {
@@ -1905,6 +1920,21 @@
       ],
       "additionalProperties": true
     },
+    "FsDenialReason": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "outside-roots",
+        "symlink-escape",
+        "read-only-role",
+        "no-role",
+        "no-policy",
+        "no-binary-channel",
+        "too-large",
+        "too-many-requests",
+        "incomplete"
+      ]
+    },
     "FsEntry": {
       "type": "object",
       "properties": {
@@ -1943,8 +1973,7 @@
           "type": "string"
         },
         "denied": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/FsDenialReason"
         },
         "path": {
           "type": "string"
@@ -2531,8 +2560,7 @@
       "type": "object",
       "properties": {
         "kind": {
-          "type": "string",
-          "minLength": 1
+          "$ref": "#/$defs/InjectedSpanKind"
         },
         "chars": {
           "type": "integer",
@@ -2544,6 +2572,18 @@
         "chars"
       ],
       "additionalProperties": true
+    },
+    "InjectedSpanKind": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "system_reminder",
+        "task_notification",
+        "local_command_caveat",
+        "local_command_stdout",
+        "interrupted",
+        "agents_instructions"
+      ]
     },
     "InviteCreateRequest": {
       "type": "object",
@@ -2954,6 +2994,14 @@
         }
       ]
     },
+    "ModeRefusalReason": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "vendor-has-no-adapter",
+        "not-registered-here"
+      ]
+    },
     "OrgCheckoutInfo": {
       "type": "object",
       "properties": {
@@ -3339,6 +3387,59 @@
         "reason"
       ],
       "additionalProperties": true
+    },
+    "PlanData": {
+      "type": "object",
+      "properties": {
+        "entries": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/PlanEntry"
+          }
+        }
+      },
+      "required": [
+        "entries"
+      ],
+      "additionalProperties": true
+    },
+    "PlanEntry": {
+      "type": "object",
+      "properties": {
+        "content": {
+          "type": "string"
+        },
+        "priority": {
+          "$ref": "#/$defs/PlanEntryPriority"
+        },
+        "status": {
+          "$ref": "#/$defs/PlanEntryStatus"
+        }
+      },
+      "required": [
+        "content",
+        "priority",
+        "status"
+      ],
+      "additionalProperties": true
+    },
+    "PlanEntryPriority": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "high",
+        "medium",
+        "low"
+      ]
+    },
+    "PlanEntryStatus": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "pending",
+        "in_progress",
+        "completed"
+      ]
     },
     "Presence": {
       "type": "object",
@@ -4481,6 +4582,21 @@
       "required": [
         "type",
         "sessionId"
+      ],
+      "additionalProperties": true
+    },
+    "SessionErrorData": {
+      "type": "object",
+      "properties": {
+        "message": {
+          "type": "string"
+        },
+        "denied": {
+          "$ref": "#/$defs/ModeRefusalReason"
+        }
+      },
+      "required": [
+        "message"
       ],
       "additionalProperties": true
     },
@@ -5748,6 +5864,59 @@
       "type": "string",
       "format": "date-time"
     },
+    "ToolCallData": {
+      "type": "object",
+      "properties": {
+        "toolCallId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "title": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ToolKind"
+        },
+        "status": {
+          "$ref": "#/$defs/ToolCallStatus"
+        }
+      },
+      "required": [
+        "toolCallId",
+        "name"
+      ],
+      "additionalProperties": true
+    },
+    "ToolCallStatus": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "pending",
+        "in_progress",
+        "completed",
+        "failed"
+      ]
+    },
+    "ToolKind": {
+      "type": "string",
+      "minLength": 1,
+      "x-open-enum": [
+        "read",
+        "edit",
+        "delete",
+        "move",
+        "search",
+        "execute",
+        "think",
+        "fetch",
+        "switch_mode",
+        "other"
+      ]
+    },
     "Turn": {
       "type": "object",
       "properties": {
@@ -5954,6 +6123,44 @@
       "required": [
         "type",
         "session"
+      ],
+      "additionalProperties": true
+    },
+    "UsageCost": {
+      "type": "object",
+      "properties": {
+        "amount": {
+          "type": "number"
+        },
+        "currency": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "amount",
+        "currency"
+      ],
+      "additionalProperties": true
+    },
+    "UsageUpdateData": {
+      "type": "object",
+      "properties": {
+        "used": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "cost": {
+          "$ref": "#/$defs/UsageCost"
+        }
+      },
+      "required": [
+        "used",
+        "size"
       ],
       "additionalProperties": true
     },

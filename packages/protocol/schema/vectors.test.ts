@@ -172,6 +172,7 @@ describe("conformance vectors", () => {
     const perFile = new Map<string, number>();
     for (const v of vectors) perFile.set(v.file, (perFile.get(v.file) ?? 0) + 1);
     expect(Object.fromEntries(perFile)).toEqual({
+      "open-enum.json": 10,
       "path-style.json": 9,
       "refinements.json": 20,
       "session-state.json": 15,

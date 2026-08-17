@@ -28,6 +28,12 @@
 /// artifact carries no trace of the fallback, so it cannot be derived from there.
 pub const OPEN_ENUM_DEFS: &[&str] = &["PathStyleField"];
 
+/// The `$defs` a peer may extend where the unknown value is **kept**: each generates
+/// an enum with an `Unknown(String)` arm that round-trips. Derived from the
+/// artifact's `x-open-enum` marker, not transcribed. Contrast [`OPEN_ENUM_DEFS`],
+/// where an unrecognised value degrades to `None` instead.
+pub const PRESERVING_ENUM_DEFS: &[&str] = &["FsDenialReason", "InjectedSpanKind", "ModeRefusalReason", "PlanEntryPriority", "PlanEntryStatus", "ToolCallStatus", "ToolKind"];
+
 /// `#/$defs/AgentPtyTarget`
 ///
 /// Unknown keys are **rejected** (`z.strictObject`, `additionalProperties: false`
@@ -43,6 +49,14 @@ pub struct AgentPtyTarget {
 impl AgentPtyTarget {
     /// The value the artifact pins `kind` to.
     pub const KIND: &'static str = "agent";
+}
+
+/// `#/$defs/AgentThoughtChunkData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct AgentThoughtChunkData {
+    pub text: String,
 }
 
 /// `#/$defs/ApprovalResolvedData`
@@ -1557,6 +1571,12 @@ pub enum EventKind {
     PermissionWithdrawn,
     #[serde(rename = "binding_changed")]
     BindingChanged,
+    #[serde(rename = "plan")]
+    Plan,
+    #[serde(rename = "agent_thought_chunk")]
+    AgentThoughtChunk,
+    #[serde(rename = "usage_update")]
+    UsageUpdate,
 }
 
 /// `#/$defs/FileEntryStatus`
@@ -1638,6 +1658,106 @@ impl FsDeleteResult {
     pub const TYPE: &'static str = "fs.delete.result";
 }
 
+/// `#/$defs/FsDenialReason`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum FsDenialReason {
+    /// `outside-roots`
+    OutsideRoots,
+    /// `symlink-escape`
+    SymlinkEscape,
+    /// `read-only-role`
+    ReadOnlyRole,
+    /// `no-role`
+    NoRole,
+    /// `no-policy`
+    NoPolicy,
+    /// `no-binary-channel`
+    NoBinaryChannel,
+    /// `too-large`
+    TooLarge,
+    /// `too-many-requests`
+    TooManyRequests,
+    /// `incomplete`
+    Incomplete,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// Only ever produced by decoding. Constructing one that holds a *known*
+    /// member is a caller error: it round-trips correctly but compares unequal to the
+    /// named variant, so build it with [`Self::from`] rather than by hand.
+    Unknown(String),
+}
+
+impl FsDenialReason {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["outside-roots", "symlink-escape", "read-only-role", "no-role", "no-policy", "no-binary-channel", "too-large", "too-many-requests", "incomplete"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::OutsideRoots => "outside-roots",
+            Self::SymlinkEscape => "symlink-escape",
+            Self::ReadOnlyRole => "read-only-role",
+            Self::NoRole => "no-role",
+            Self::NoPolicy => "no-policy",
+            Self::NoBinaryChannel => "no-binary-channel",
+            Self::TooLarge => "too-large",
+            Self::TooManyRequests => "too-many-requests",
+            Self::Incomplete => "incomplete",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for FsDenialReason {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "outside-roots" => Self::OutsideRoots,
+            "symlink-escape" => Self::SymlinkEscape,
+            "read-only-role" => Self::ReadOnlyRole,
+            "no-role" => Self::NoRole,
+            "no-policy" => Self::NoPolicy,
+            "no-binary-channel" => Self::NoBinaryChannel,
+            "too-large" => Self::TooLarge,
+            "too-many-requests" => Self::TooManyRequests,
+            "incomplete" => Self::Incomplete,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl std::fmt::Display for FsDenialReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for FsDenialReason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for FsDenialReason {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
+
 /// `#/$defs/FsEntry`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -1660,7 +1780,7 @@ pub struct FsEntry {
 pub struct FsError {
     pub code: String,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
-    pub denied: Option<String>,
+    pub denied: Option<FsDenialReason>,
     #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub errno: Option<i64>,
     pub message: String,
@@ -2042,8 +2162,96 @@ pub struct IceServersResponse {
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct InjectedSpan {
     pub chars: i64,
-    pub kind: String,
+    pub kind: InjectedSpanKind,
 }
+
+/// `#/$defs/InjectedSpanKind`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum InjectedSpanKind {
+    /// `system_reminder`
+    SystemReminder,
+    /// `task_notification`
+    TaskNotification,
+    /// `local_command_caveat`
+    LocalCommandCaveat,
+    /// `local_command_stdout`
+    LocalCommandStdout,
+    /// `interrupted`
+    Interrupted,
+    /// `agents_instructions`
+    AgentsInstructions,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// Only ever produced by decoding. Constructing one that holds a *known*
+    /// member is a caller error: it round-trips correctly but compares unequal to the
+    /// named variant, so build it with [`Self::from`] rather than by hand.
+    Unknown(String),
+}
+
+impl InjectedSpanKind {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["system_reminder", "task_notification", "local_command_caveat", "local_command_stdout", "interrupted", "agents_instructions"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::SystemReminder => "system_reminder",
+            Self::TaskNotification => "task_notification",
+            Self::LocalCommandCaveat => "local_command_caveat",
+            Self::LocalCommandStdout => "local_command_stdout",
+            Self::Interrupted => "interrupted",
+            Self::AgentsInstructions => "agents_instructions",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for InjectedSpanKind {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "system_reminder" => Self::SystemReminder,
+            "task_notification" => Self::TaskNotification,
+            "local_command_caveat" => Self::LocalCommandCaveat,
+            "local_command_stdout" => Self::LocalCommandStdout,
+            "interrupted" => Self::Interrupted,
+            "agents_instructions" => Self::AgentsInstructions,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl std::fmt::Display for InjectedSpanKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for InjectedSpanKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for InjectedSpanKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
 
 /// `#/$defs/InviteCreateRequest`
 ///
@@ -2341,6 +2549,78 @@ impl McpServerConfigStdio {
     pub const TYPE: &'static str = "stdio";
 }
 
+/// `#/$defs/ModeRefusalReason`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ModeRefusalReason {
+    /// `vendor-has-no-adapter`
+    VendorHasNoAdapter,
+    /// `not-registered-here`
+    NotRegisteredHere,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// Only ever produced by decoding. Constructing one that holds a *known*
+    /// member is a caller error: it round-trips correctly but compares unequal to the
+    /// named variant, so build it with [`Self::from`] rather than by hand.
+    Unknown(String),
+}
+
+impl ModeRefusalReason {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["vendor-has-no-adapter", "not-registered-here"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::VendorHasNoAdapter => "vendor-has-no-adapter",
+            Self::NotRegisteredHere => "not-registered-here",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ModeRefusalReason {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "vendor-has-no-adapter" => Self::VendorHasNoAdapter,
+            "not-registered-here" => Self::NotRegisteredHere,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl std::fmt::Display for ModeRefusalReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ModeRefusalReason {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ModeRefusalReason {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
+
 /// `#/$defs/OrgCheckoutInfo`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -2592,6 +2872,176 @@ pub struct PermissionWithdrawnData {
     #[serde(rename = "requestId")]
     pub request_id: RequestId,
 }
+
+/// `#/$defs/PlanData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlanData {
+    pub entries: Vec<PlanEntry>,
+}
+
+/// `#/$defs/PlanEntry`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlanEntry {
+    pub content: String,
+    pub priority: PlanEntryPriority,
+    pub status: PlanEntryStatus,
+}
+
+/// `#/$defs/PlanEntryPriority`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlanEntryPriority {
+    /// `high`
+    High,
+    /// `medium`
+    Medium,
+    /// `low`
+    Low,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// Only ever produced by decoding. Constructing one that holds a *known*
+    /// member is a caller error: it round-trips correctly but compares unequal to the
+    /// named variant, so build it with [`Self::from`] rather than by hand.
+    Unknown(String),
+}
+
+impl PlanEntryPriority {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["high", "medium", "low"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for PlanEntryPriority {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "high" => Self::High,
+            "medium" => Self::Medium,
+            "low" => Self::Low,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl std::fmt::Display for PlanEntryPriority {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for PlanEntryPriority {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PlanEntryPriority {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
+
+/// `#/$defs/PlanEntryStatus`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum PlanEntryStatus {
+    /// `pending`
+    Pending,
+    /// `in_progress`
+    InProgress,
+    /// `completed`
+    Completed,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// Only ever produced by decoding. Constructing one that holds a *known*
+    /// member is a caller error: it round-trips correctly but compares unequal to the
+    /// named variant, so build it with [`Self::from`] rather than by hand.
+    Unknown(String),
+}
+
+impl PlanEntryStatus {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["pending", "in_progress", "completed"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for PlanEntryStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "pending" => Self::Pending,
+            "in_progress" => Self::InProgress,
+            "completed" => Self::Completed,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl std::fmt::Display for PlanEntryStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for PlanEntryStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for PlanEntryStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
 
 /// `#/$defs/Presence`
 ///
@@ -3514,6 +3964,16 @@ pub struct SessionDetach {
 impl SessionDetach {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "session.detach";
+}
+
+/// `#/$defs/SessionErrorData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SessionErrorData {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub denied: Option<ModeRefusalReason>,
+    pub message: String,
 }
 
 /// `#/$defs/SessionEvent`
@@ -4522,6 +4982,206 @@ pub type TerminalId = String;
 /// `#/$defs/Timestamp`
 pub type Timestamp = String;
 
+/// `#/$defs/ToolCallData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ToolCallData {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub kind: Option<ToolKind>,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub status: Option<ToolCallStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub title: Option<String>,
+    #[serde(rename = "toolCallId")]
+    pub tool_call_id: String,
+}
+
+/// `#/$defs/ToolCallStatus`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ToolCallStatus {
+    /// `pending`
+    Pending,
+    /// `in_progress`
+    InProgress,
+    /// `completed`
+    Completed,
+    /// `failed`
+    Failed,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// Only ever produced by decoding. Constructing one that holds a *known*
+    /// member is a caller error: it round-trips correctly but compares unequal to the
+    /// named variant, so build it with [`Self::from`] rather than by hand.
+    Unknown(String),
+}
+
+impl ToolCallStatus {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["pending", "in_progress", "completed", "failed"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Failed => "failed",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ToolCallStatus {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "pending" => Self::Pending,
+            "in_progress" => Self::InProgress,
+            "completed" => Self::Completed,
+            "failed" => Self::Failed,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl std::fmt::Display for ToolCallStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ToolCallStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ToolCallStatus {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
+
+/// `#/$defs/ToolKind`
+///
+/// **Open: a peer may send a member this build does not know**, and it is
+/// preserved rather than rejected or degraded — see `x-open-enum` in `codegen.rs`.
+/// Match exhaustively only through [`Self::Unknown`]; the known set is what *this*
+/// build knows, never what the protocol permits.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum ToolKind {
+    /// `read`
+    Read,
+    /// `edit`
+    Edit,
+    /// `delete`
+    Delete,
+    /// `move`
+    Move,
+    /// `search`
+    Search,
+    /// `execute`
+    Execute,
+    /// `think`
+    Think,
+    /// `fetch`
+    Fetch,
+    /// `switch_mode`
+    SwitchMode,
+    /// `other`
+    Other,
+    /// A member this build does not know, kept verbatim so it survives a re-encode.
+    ///
+    /// Only ever produced by decoding. Constructing one that holds a *known*
+    /// member is a caller error: it round-trips correctly but compares unequal to the
+    /// named variant, so build it with [`Self::from`] rather than by hand.
+    Unknown(String),
+}
+
+impl ToolKind {
+    /// The members this build knows, in artifact order.
+    pub const KNOWN: &'static [&'static str] = &["read", "edit", "delete", "move", "search", "execute", "think", "fetch", "switch_mode", "other"];
+
+    /// The wire spelling, for a known member and an unknown one alike.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        match self {
+            Self::Read => "read",
+            Self::Edit => "edit",
+            Self::Delete => "delete",
+            Self::Move => "move",
+            Self::Search => "search",
+            Self::Execute => "execute",
+            Self::Think => "think",
+            Self::Fetch => "fetch",
+            Self::SwitchMode => "switch_mode",
+            Self::Other => "other",
+            Self::Unknown(value) => value.as_str(),
+        }
+    }
+
+    /// Whether this build recognises the member.
+    #[must_use]
+    pub fn is_known(&self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+impl From<String> for ToolKind {
+    fn from(value: String) -> Self {
+        match value.as_str() {
+            "read" => Self::Read,
+            "edit" => Self::Edit,
+            "delete" => Self::Delete,
+            "move" => Self::Move,
+            "search" => Self::Search,
+            "execute" => Self::Execute,
+            "think" => Self::Think,
+            "fetch" => Self::Fetch,
+            "switch_mode" => Self::SwitchMode,
+            "other" => Self::Other,
+            _ => Self::Unknown(value),
+        }
+    }
+}
+
+impl std::fmt::Display for ToolKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl serde::Serialize for ToolKind {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for ToolKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // A `String` rather than a `&str`: an escaped JSON string has no borrowable
+        // representation in the input, and `&str` would refuse `"read\u002dmany"`.
+        Ok(Self::from(<String as serde::Deserialize>::deserialize(deserializer)?))
+    }
+}
+
+
 /// `#/$defs/Turn`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
@@ -4716,6 +5376,26 @@ pub struct UplinkSessionUpsert {
 impl UplinkSessionUpsert {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "uplink.session.upsert";
+}
+
+/// `#/$defs/UsageCost`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UsageCost {
+    pub amount: f64,
+    pub currency: String,
+}
+
+/// `#/$defs/UsageUpdateData`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct UsageUpdateData {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub cost: Option<UsageCost>,
+    pub size: i64,
+    pub used: i64,
 }
 
 /// `#/$defs/UserId`

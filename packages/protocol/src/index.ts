@@ -10,6 +10,7 @@ export {
   type ProtocolCompatibility,
 } from "./version.js";
 export * from "./binary.js";
+export * from "./open-enum.js";
 export * from "./primitives.js";
 export * from "./binding.js";
 export * from "./pty.js";

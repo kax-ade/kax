@@ -1,5 +1,5 @@
 import Ajv2020 from "ajv/dist/2020";
-import type { Artifact } from "./emit.js";
+import { OPEN_ENUM_KEYWORD, type Artifact } from "./emit.js";
 
 /**
  * The three `format` values the artifact names. Bare ajv knows none of them, and
@@ -14,9 +14,18 @@ import type { Artifact } from "./emit.js";
  */
 const FORMATS = { "date-time": true, email: true, uri: true } as const;
 
-/** An ajv 2020 instance with the artifact registered under the `protocol` id. */
+/**
+ * An ajv 2020 instance with the artifact registered under the `protocol` id.
+ *
+ * `x-open-enum` is declared as a no-op keyword rather than left to be ignored: `strict: true`
+ * rejects an unknown keyword outright, and the whole point of the allowlist above is that a
+ * keyword nobody has thought about fails loudly. Declaring it with an always-true `validate`
+ * says the intended thing — it annotates, it does not constrain, and the openness it describes
+ * is already carried by the emitted `{"type": "string"}`.
+ */
 export const compileArtifact = (artifact: Artifact): Ajv2020 => {
   const ajv = new Ajv2020({ strict: true, formats: FORMATS });
+  ajv.addKeyword({ keyword: OPEN_ENUM_KEYWORD, schemaType: "array", valid: true });
   ajv.addSchema(artifact, "protocol");
   return ajv;
 };

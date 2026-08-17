@@ -1,6 +1,18 @@
 import { ZodSchema } from "zod";
 import { zodToJsonSchema } from "zod-to-json-schema";
+import { openEnumMembers } from "../src/open-enum.js";
 import refinements from "./refinements.json" with { type: "json" };
+
+/**
+ * The marker that says "a peer may send a value not in this list, and a decoder must keep it".
+ *
+ * Named after ACP v1's `x-deserialize-default-on-error`, which is where the idea of stating
+ * tolerance *per definition* rather than as a global policy comes from. An `x-` keyword is an
+ * annotation to any validator that does not know it, so the artifact stays loadable everywhere
+ * — the member list is for generators, and the openness is already true of the emitted
+ * `{"type": "string"}` without it.
+ */
+export const OPEN_ENUM_KEYWORD = "x-open-enum";
 
 export type Variant = "permissive" | "codegen";
 
@@ -55,6 +67,20 @@ export const emit = (
       continue;
     }
     Object.assign(def as object, rule);
+  }
+  // Open enums emit as a plain `{"type": "string", "minLength": 1}` — which is already the
+  // right *validation* behaviour, and tells a generator nothing. Splicing the member list back
+  // in is what lets `crates/cadre-protocol/src/codegen.rs` derive an enum plus an
+  // `Unknown(String)` arm instead of emitting a bare `String` and losing the vocabulary.
+  for (const [name, schema] of Object.entries(schemas)) {
+    const members = openEnumMembers(schema);
+    if (members === undefined) continue;
+    const def = $defs[name] as Record<string, unknown> | undefined;
+    if (def === undefined) {
+      failures.push(`open enum ${name} has no $def to mark`);
+      continue;
+    }
+    def[OPEN_ENUM_KEYWORD] = [...members];
   }
   return {
     artifact: { $schema: "https://json-schema.org/draft/2020-12/schema", $defs },
