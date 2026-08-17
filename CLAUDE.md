@@ -17,9 +17,18 @@ is mid-flight, so check which tree you are in before assuming:
 - **`crates/`** — Rust. A fifteen-crate workspace porting the daemon. Compiled and tested in
   CI (`cd crates && cargo test --workspace --locked --no-fail-fast`) but **not packaged** —
   no installer ships it, and the port is out of scope for Preview.
-- **`packages/daemon/`, `packages/cli/`, `packages/adapter/`** — TypeScript. What users
-  actually run today. A Rust CLI is underway on a branch but has not landed, so confirm
-  against `main` before assuming a `cadre-cli` crate is there.
+- **`packages/daemon/`** — TypeScript, and **on its way out**. Superseded by `crates/cadred`;
+  what keeps it alive is the GUI E2E suites, which still stand up the in-process TypeScript
+  `SessionManager`. Its `src/adapter/` subtree is the old `packages/adapter` — the PTY, shell,
+  transcript-tail and fake adapters — relocated there because it had no other consumer. Nothing
+  new belongs in either; both die when those suites move onto the out-of-process Rust daemon.
+- **`packages/adapter/`** — TypeScript, and **permanent** for the same reason `transport` and
+  `crypto` are. It is now *only* the two normalizers a browser executes
+  (`normalizeClaude`, `normalizeCodexRollout`) and the pure helpers they are built from, because
+  `packages/client/src/crypto/archive-reader.ts` decrypts an archived session **in the page**
+  with the viewer's own key and has to render it — the archive is end-to-end encrypted, so no
+  server can normalize it, and there is no Rust in a plain browser tab. The vendor drivers that
+  *launched* Claude and Codex are gone: ported to `crates/cadre-adapter`.
 - **`packages/client/`, `packages/web/`** — TypeScript. The front end; stays.
 - **`packages/protocol/`** — TypeScript, and **permanent**. Zod is the authoring format; the
   Go and Rust types are generated from the JSON Schema it emits. Never hand-edit
