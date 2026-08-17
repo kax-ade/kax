@@ -34,6 +34,12 @@ func TestKeyGrantReachesTheGranteeAlone(t *testing.T) {
 	// A sharee of the same machine: entitled to see it, not entitled to this key.
 	sharee := h.dial(t)
 	sharee.hello(h.token(t, tokens.KindUser, testStranger), "h-sharee")
+	// Both halves of this case are about `user:<id>` membership, and `hello` does not establish it
+	// -- see awaitAttached. Without the wait the positive half races the owner's own read loop and
+	// the negative half can pass because the sharee was not in any room yet, which is not the
+	// reason this test claims.
+	owner.awaitAttached("attach-owner")
+	sharee.awaitAttached("attach-sharee")
 
 	machine := h.dial(t)
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h-machine")
@@ -82,6 +88,9 @@ func TestKeyGrantForAnotherMachineIsDropped(t *testing.T) {
 
 	owner := h.dial(t)
 	owner.hello(h.token(t, tokens.KindUser, testOwner), "h-owner")
+	// So the silence below is the reparenting check working rather than a room this connection had
+	// not joined yet. See awaitAttached.
+	owner.awaitAttached("attach-owner")
 	machine := h.dial(t)
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h-machine")
 
@@ -89,6 +98,12 @@ func TestKeyGrantForAnotherMachineIsDropped(t *testing.T) {
 		"scope": "machine", "machineId": "m-victim", "granteeUserId": testOwner,
 		"boxedKey": "planted", "nonce": "n", "senderPublicKey": "pk",
 	}))
+	// The sender's half of the same problem: the grantee being attached says nothing about the relay
+	// having *handled* the grant, and a 300ms silence window would otherwise be satisfied by a grant
+	// still sitting in the socket. One connection's messages are dispatched strictly in order, so an
+	// ack for a request sent after the grant proves the grant was already dropped or delivered. See
+	// uplinkBarrier.
+	machine.uplinkBarrier("drain-machine")
 
 	owner.expectNothing(300 * time.Millisecond)
 	if stored := h.registry(t).listKeyGrants("m-victim", testOwner); len(stored) != 0 {
@@ -110,6 +125,10 @@ func TestKeyGrantRotationAddsRatherThanReplaces(t *testing.T) {
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h-machine")
 	owner := h.dial(t)
 	owner.hello(h.token(t, tokens.KindUser, testOwner), "h-owner")
+	// Each grant below is addressed at `user:u-owner`, which is joined after `ready` and from this
+	// connection's own goroutine -- so wait for the join rather than for the 2s deadline, which is
+	// all a missed one would look like. See awaitAttached.
+	owner.awaitAttached("attach-owner")
 
 	for _, epoch := range []int{0, 1, 2} {
 		machine.sendJSON("uplink", "", keyGrantPayload(map[string]any{

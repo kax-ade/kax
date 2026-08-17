@@ -402,6 +402,69 @@ func (c *client) room(request any, id string) bool {
 	return payload.OK
 }
 
+// awaitAttached blocks until this connection is in the rooms its own handshake entitles it to.
+//
+// `hello` returning is **not** that fact. Server.serve writes `ready` from inside the handshake and
+// only afterwards joins `user:<id>` and calls attach, on the connection's own goroutine -- so
+// between the two this socket is admitted and in no room at all, and anything another connection
+// addresses at `user:<id>` in that window is fanned out to an empty room and dropped.
+//
+// **That window is a real defect, reachable in production, and tracked separately -- it is not just
+// a test-ordering artefact, and this barrier does not fix it.** Issue #216 tracks the design
+// decision it needs (does `ready` mean attached, or does the protocol want a public
+// attachment-complete milestone?); it is not answerable in a test, which is the only reason it is
+// not answered here. Three interleavings survive today. `targetUserId` names a *user*, not a
+// connection, so the frame that answers an action taken on another tab, another device or a since-
+// closed socket can land on a socket still inside its own window. A machine reconnecting attaches
+// its second uplink after the first's teardown has counted one and announced the machine offline.
+// And a `key.grant` push dropped after the client's REST snapshot came back empty loses the
+// *notification* even though the row is safe -- nothing tells the client to read again. Storage
+// prevents data loss, not delivery loss. Protocol doc §8 says rooms are "derived per connection at
+// handshake time" without saying on which side of `ready`, and §4.3 writes `revoked` after `ready`,
+// so the fix is a protocol call rather than an obvious reordering.
+//
+// What this barrier does fix is the *test*: no cross-connection ordering is promised today, so a
+// case that has one connection send the instant another's `hello` returns is racing that
+// connection's read loop for the membership its own assertion depends on. The only symptom is a
+// `next` that waits out its whole deadline, so no timeout is large enough to fix it -- issue #109's
+// first failure is exactly this, and it reproduces 5/5 with a 200ms sleep injected before that join.
+// The coverage that would have caught the product half of this lives with #216,
+// not here: these cases were never asserting it deliberately.
+//
+// The probe is a `session.leave` for a session nobody joined: acked `true` unconditionally,
+// touching no store and changing nothing, and -- crucially -- dispatched from the read loop, which
+// is reached only after attach has returned. Its ack is therefore proof, per connection and without
+// the test having to know which rooms to expect. A user principal only: §5 answers a machine's
+// `room` request `false` by design, so a machine's attachment has to be waited for some other way.
+func (c *client) awaitAttached(id string) {
+	c.t.Helper()
+	if !c.room(map[string]string{"type": "session.leave", "sessionId": "probe-attach"}, id) {
+		c.t.Fatalf("the attach probe %q was refused", id)
+	}
+}
+
+// uplinkBarrier is a correlated round trip on a machine connection, and it establishes two facts
+// this file needs: that attach has returned -- so the relay counts this uplink -- and that
+// everything this connection sent earlier has already been dispatched.
+//
+// A machine's attachment cannot be probed with a `session.leave`, because §5 answers a machine's
+// `room` request `false` on purpose. What still makes it a barrier is where the answer comes from:
+// ackIfCorrelated is reached through dispatch, and the read loop reaches dispatch only after attach
+// has run and strictly in the order this connection's messages arrived. The request body is never
+// inspected on that path, which is why it names nothing real.
+//
+// **The verdict is deliberately ignored.** The contract here is sequencing, not authorization: what
+// proves the point is that a correlated ack came back through dispatch, not what the ack said. It is
+// `false` today by design, and asserting that would hard-code §5's answer as a precondition of
+// tests about key grants and machine presence -- so a relay that legitimately admitted a machine to
+// a room would fail them here, before they reached the behaviour they exist to check. Whoever
+// changes §5 should be failing the case that tests §5. See TestAMachinePrincipalsRoomRequestIsDenied,
+// which is that case.
+func (c *client) uplinkBarrier(id string) {
+	c.t.Helper()
+	_ = c.room(map[string]string{"type": "machine.join", "machineId": "probe-attach"}, id)
+}
+
 func sessionFrame(ciphertext string) map[string]any {
 	return map[string]any{
 		"type": "relay.frame", "scope": "session", "machineId": testMachine,
@@ -709,13 +772,21 @@ func TestAMachineFrameWithATargetReachesThatUserAlone(t *testing.T) {
 	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
 	stranger := h.dial(t)
 	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+	// Wait for the join, not for the clock. `user:<id>` is joined at the handshake but *after*
+	// `ready`, and the frame below is addressed at that room from another connection's goroutine --
+	// so a test that sends the instant `hello` returns is racing this connection's read loop for the
+	// membership its own assertion depends on. See awaitAttached; this is issue #109's first failure.
+	stranger.awaitAttached("attach-stranger")
 
-	// Addressed at the stranger, who is in no room at all: `user:<id>` is joined at the
-	// handshake, so a targeted frame reaches them without any join.
+	// Addressed at the stranger, who is in no *explicit* room: `user:<id>` is joined at the
+	// handshake, so a targeted frame reaches them without any join of their own.
 	frame := sessionFrame("targeted")
 	frame["targetUserId"] = testStranger
 	machine.sendJSON("frame", "", frame)
 
+	// The bound that remains is a hang detector, not the thing being waited for: the membership
+	// this delivery needs was established above as a condition, so a failure here is a relay that
+	// did not forward rather than a test that got there first.
 	if envelope := stranger.next(5 * time.Second); envelope.Type != "frame" {
 		t.Fatalf("the addressed user did not receive the frame, got %+v", envelope)
 	}
@@ -1011,8 +1082,17 @@ func TestAPeerThatStopsReadingDoesNotStallTheSender(t *testing.T) {
 	// The uplink is still a working connection afterwards.
 	watcher := h.dial(t)
 	watcher.hello(h.token(t, tokens.KindUser, testOwner), "h2")
-	watcher.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r2")
+	// The verdict is checked rather than discarded, because it is this assertion's second
+	// precondition and a denial is indistinguishable from a relay that stopped forwarding once the
+	// wait below times out. onRoom joins the room before the ack is written, so a `true` here is the
+	// membership -- the same proof awaitAttached leans on, already available on this path.
+	if !watcher.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r2") {
+		t.Fatalf("the watcher was denied session.join, so the wait below could not succeed")
+	}
 	machine.sendJSON("frame", "", sessionFrame("after-the-flood"))
+	// Both preconditions are now waited for as conditions -- the flood is dispatched (the barrier
+	// above) and the watcher is in the room (its ack) -- so what is left of this deadline is a hang
+	// detector: a relay that stopped forwarding fails the test instead of blocking the package.
 	if envelope := watcher.next(5 * time.Second); envelope.Type != "frame" {
 		t.Fatalf("the uplink stopped forwarding, got %+v", envelope)
 	}
