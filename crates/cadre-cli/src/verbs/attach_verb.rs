@@ -17,7 +17,8 @@
 //! A session id that no accessible machine owns prints `session <id> not found on any accessible
 //! machine` — with **no** `error: ` prefix, unlike every other failure in this verb, which goes
 //! through the `catch` (`cli.ts:1257`). Copied rather than regularised: it is what a user greps
-//! their scrollback for.
+//! their scrollback for. A `hint:` line follows it, because the sentence names the symptom and
+//! blames the wrong thing — see the call site (issue #184).
 
 use std::sync::Arc;
 
@@ -80,6 +81,16 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
         Ok(Some(machine_id)) => machine_id,
         Ok(None) => {
             eprintln!("session {session_id} not found on any accessible machine");
+            // A second line, and the first one left byte-identical: the sentence above is what a
+            // user greps their scrollback for, and it also reads as a connectivity or permission
+            // failure when it is neither (issue #184). What it actually means is that the relay's
+            // registry has no row — which, before a daemon attributed its local spawns to a
+            // binding, was the ordinary state of a session `cadre ps` was happily listing.
+            eprintln!(
+                "hint: this is the relay's session registry, not a connectivity check. If \
+                 `cadre ps` lists it, the machine running it is on a build that does not register \
+                 its locally started sessions — update that machine's daemon."
+            );
             return 1;
         }
         Err(message) => return report_error(&message),
