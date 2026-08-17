@@ -151,11 +151,16 @@ Two things this does *not* relax, because they are what makes a narrow local run
 
 And one piece of housekeeping that merging quickly makes easy to skip:
 
-- **Delete the worktree once its PR is merged.** `git worktree list` shows what is still around
-  and `git worktree remove <path>` clears it (`--force` when it holds build output), followed by
-  `git worktree prune`. Leaving it costs more than disk: a merged worktree pins a dead branch,
-  keeps a whole `node_modules`/`target` tree, and reads to the next session exactly like work
-  still in progress.
+- **Delete the worktree once its PR is merged.** `git worktree list` shows what is still around;
+  `git worktree remove <path>` then `git worktree prune` clears it. Leaving it costs more than
+  disk: a merged worktree pins a dead branch, keeps a whole `node_modules`/`target` tree, and
+  reads to the next session exactly like work still in progress.
+
+  **A merged branch does not mean an empty worktree, and `--force` is not the answer to being
+  told so.** `remove` refuses while anything is uncommitted; that refusal is the check working.
+  Read what it found first — both worktrees that prompted this rule sat on merged branches and
+  still held live edits, one of them three modified files under `crates/`. Reach for `--force`
+  for build output you can regenerate, never to get past a diff you have not looked at.
 
 ## Commit conventions
 
