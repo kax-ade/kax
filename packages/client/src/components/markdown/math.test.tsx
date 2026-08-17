@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { render, waitFor } from "@testing-library/react";
 import { MarkdownContent, mightContainMath } from "./Markdown.js";
 
@@ -11,12 +11,62 @@ import { MarkdownContent, mightContainMath } from "./Markdown.js";
  * 3. A transcript full of `$PATH` is not a transcript full of equations.
  */
 
+/** testing-library's own `waitFor` timeout, which is the budget the load must not be charged to. */
+const WAIT_FOR_DEFAULT = 1000;
+/** What the delayed-load test below costs the plugin import - comfortably over that budget. */
+const SLOWER_THAN_WAIT_FOR_DEFAULT = 1500;
+
 async function mountMath(text: string, variant: "compact" | "document" = "document") {
+  /**
+   * `./math.js` is resolved **before** the render, so the `waitFor` below is a budget for a React
+   * round-trip rather than for a module load.
+   *
+   * That load is the entire cost of the first of these calls, and it is not small: measured across
+   * the client suite it took 400-570 ms of testing-library's 1000 ms default against 8-60 ms for
+   * every later call in the file, and 1.3-4.5 s once the machine was contended. Charged to
+   * `waitFor` it was a false red whose DOM showed unrendered TeX - the plugins had not arrived, not
+   * failed to render (#199). Importing here costs nothing after the first call, and the component
+   * still performs its own dynamic `import()`, so the math-free first paint is unchanged.
+   */
+  await import("./math.js");
   const view = render(<MarkdownContent variant={variant} text={text} />);
   // The plugins arrive through a dynamic import, so the first paint has no maths in it by design.
   await waitFor(() => expect(view.container.querySelector("[data-markdown-math]")).not.toBeNull());
   return view;
 }
+
+/**
+ * The plugin load itself, which is the one thing above that a timing assertion can get wrong.
+ *
+ * The only honest way to hold `mountMath` to it is to make the load slower than the budget it used
+ * to be charged to: `./math.js` is imported dynamically and never statically, so a mock registered
+ * here reaches the renderer's own `import()` as well as the helper's.
+ *
+ * The pair of assertions is the whole argument, and it does not rest on where in the file this sits:
+ * the call **outlasted** `waitFor`'s budget, and the `waitFor` inside it nevertheless succeeded, so
+ * the time went somewhere that budget was not paying for. Delete the import from `mountMath` and the
+ * second half stops holding. Declared first only because that also makes this the *cold* load, which
+ * is the shape the real failure had.
+ */
+describe("waiting for the plugins to arrive", () => {
+  it(
+    "typesets a formula whose plugin load outlasts waitFor's default budget",
+    async () => {
+      vi.doMock("./math.js", async () => {
+        await new Promise((resolve) => setTimeout(resolve, SLOWER_THAN_WAIT_FOR_DEFAULT));
+        return await vi.importActual<typeof import("./math.js")>("./math.js");
+      });
+      const started = performance.now();
+      const { container } = await mountMath("$$E = mc^2$$");
+      const elapsed = performance.now() - started;
+      // The delay has been paid, so the rest of the file gets the real module at the real speed.
+      vi.doUnmock("./math.js");
+      expect(elapsed).toBeGreaterThan(WAIT_FOR_DEFAULT);
+      expect(container.querySelector(".katex")).not.toBeNull();
+    },
+    30_000,
+  );
+});
 
 describe("the gate that keeps KaTeX out of a document without maths", () => {
   it("asks for maths only when a dollar sign could delimit some", () => {
