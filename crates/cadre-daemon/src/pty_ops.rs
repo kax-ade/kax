@@ -72,7 +72,10 @@ impl SessionManager {
             if report {
                 return false;
             }
-            match state.claim_turn(&command.session_id, ctx) {
+            // The same identity the role check above used. `pty.input` carries no `userId` to
+            // assert, so this is the connection's own either way — passed rather than re-derived so
+            // the two can never diverge (issue #148's C7).
+            match state.claim_turn(&command.session_id, ctx, who) {
                 None => false,
                 Some(message) => {
                     state.reply_error(ctx, &command.session_id, &message, None);

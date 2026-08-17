@@ -285,15 +285,66 @@ impl Grantees {
     /// It prunes *devices* on the same terms, and for the same reason: the replacement takes the
     /// relay's current device set wholesale, so a device the relay no longer lists — revoked, or
     /// simply gone — stops being sealed to from the next refresh, exactly as a withdrawn user does.
-    pub fn replace_shares(&mut self, shares: &[MachineShareInfo]) {
-        self.by_user.clear();
-        if let Some((user_id, devices)) = &self.owner {
-            self.by_user.insert(user_id.clone(), devices.clone());
+    ///
+    /// **Returns the users who were dropped**, because pruning the key map is only half of a
+    /// revocation (issue #103): their machine-level *role* has to go too, and that lives in the
+    /// manager rather than here. Leaving it behind is the half-fix the issue was filed about.
+    ///
+    /// `live` names users a `share`/`share.revoked` push spoke about **while this snapshot was in
+    /// flight**, and they are skipped in both directions. The list is read over HTTP and carries no
+    /// revision, so it can be stale either way — re-admitting a user revoked mid-fetch, or revoking
+    /// one granted mid-fetch. There is no version to compare, but there is an ordering fact that
+    /// needs none: an event delivered after the request was issued is strictly newer than the
+    /// snapshot that request returns.
+    pub fn replace_shares(
+        &mut self,
+        shares: &[MachineShareInfo],
+        live: &BTreeSet<&str>,
+    ) -> Vec<String> {
+        let listed: BTreeSet<&str> = shares.iter().map(|share| share.user_id.as_str()).collect();
+        let owner = self.owner_user_id().map(str::to_owned);
+        let dropped: Vec<String> = self
+            .by_user
+            .keys()
+            .filter(|user| {
+                Some(user.as_str()) != owner.as_deref()
+                    && !listed.contains(user.as_str())
+                    && !live.contains(user.as_str())
+            })
+            .cloned()
+            .collect();
+        for user in &dropped {
+            self.by_user.remove(user);
         }
         for share in shares {
+            if live.contains(share.user_id.as_str()) {
+                continue;
+            }
             self.by_user
                 .insert(share.user_id.clone(), devices_of(share.devices.as_ref(), &share.public_key));
         }
+        // The owner is a grantee by ownership, so a share list that does not mention them — the
+        // usual case — must not remove them.
+        if let Some((user_id, devices)) = &self.owner {
+            self.by_user.entry(user_id.clone()).or_insert_with(|| devices.clone());
+        }
+        dropped
+    }
+
+    /// Drop a grantee, so no *further* key is sealed to them (issue #103).
+    ///
+    /// `true` when they were one. Keys already published cannot be unpublished, which is why the
+    /// relay stops routing their frames at the same moment; this is the second line, not the only
+    /// one.
+    ///
+    /// **The machine owner is never revocable here.** Their access comes from ownership rather than
+    /// from a share, they are seeded in by [`Self::set_owner`] at start, and applying a revocation
+    /// naming them would lock the machine's own user out of it on a relay bug or a spoofed event.
+    pub fn revoke(&mut self, user_id: &str) -> bool {
+        if self.owner_user_id() == Some(user_id) {
+            return false;
+        }
+        self.by_user.remove(user_id).is_some()
     }
 
     /// Every (userId, device) pair entitled to a key — **one item per device**, so a caller that
@@ -384,9 +435,58 @@ mod tests {
             user_id: "u-owner".to_owned(),
         });
         assert!(grantees.admit(&share("u-gone", "k1")));
-        grantees.replace_shares(&[share("u-stays", "k2")]);
+        let dropped = grantees.replace_shares(&[share("u-stays", "k2")], &BTreeSet::new());
         let users: Vec<String> = held(&grantees).into_iter().map(|(user, _, _)| user).collect();
         assert_eq!(users, vec!["u-owner", "u-stays"]);
+        // Reported, because their *role* has to be retracted too and that is not this type's to do.
+        assert_eq!(dropped, vec!["u-gone".to_owned()]);
+    }
+
+    /// The owner is never dropped by a revocation, whichever door it arrives through.
+    ///
+    /// Their access comes from ownership rather than from a share, so a relay bug or a spoofed
+    /// `share.revoked` naming them would otherwise lock the machine's own user out of it.
+    #[test]
+    fn the_owner_cannot_be_revoked() {
+        let mut grantees = Grantees::new();
+        grantees.set_owner(&MachineOwnerResponse {
+            devices: None,
+            display_name: "Owner".to_owned(),
+            public_key: "owner-key".to_owned(),
+            user_id: "u-owner".to_owned(),
+        });
+        assert!(!grantees.revoke("u-owner"));
+        assert_eq!(
+            held(&grantees),
+            vec![("u-owner".to_owned(), None, "owner-key".to_owned())]
+        );
+        // ...and a sharee is.
+        assert!(grantees.admit(&share("u-a", "k1")));
+        assert!(grantees.revoke("u-a"));
+        assert!(!grantees.revoke("u-a"), "a second revocation is not new information");
+        assert_eq!(
+            held(&grantees),
+            vec![("u-owner".to_owned(), None, "owner-key".to_owned())]
+        );
+    }
+
+    /// A user a live push spoke about mid-fetch keeps what the push established, in **both**
+    /// directions.
+    ///
+    /// The snapshot is unversioned, so without this a reconciliation that started before the event
+    /// would undo it: re-admitting a user revoked mid-fetch, or dropping one granted mid-fetch.
+    #[test]
+    fn a_live_change_during_a_fetch_outranks_the_snapshot_it_races() {
+        let mut grantees = Grantees::new();
+        // Granted mid-fetch, so absent from the list the fetch returns. Must survive.
+        assert!(grantees.admit(&share("u-fresh", "k-fresh")));
+        // Revoked mid-fetch, so still *present* in the list the fetch returns. Must not come back.
+        let dropped = grantees.replace_shares(
+            &[share("u-fresh", "k-stale"), share("u-revoked", "k-old")],
+            &["u-fresh", "u-revoked"].into_iter().collect(),
+        );
+        assert!(dropped.is_empty(), "a live-named user is not reconciled: {dropped:?}");
+        assert_eq!(held(&grantees), vec![("u-fresh".to_owned(), None, "k-fresh".to_owned())]);
     }
 
     /// A relay that says nothing about devices still gets a grantee, sealed to the one key it named
@@ -482,7 +582,8 @@ mod tests {
     fn replacing_shares_drops_a_device_the_relay_no_longer_lists() {
         let mut grantees = Grantees::new();
         assert!(grantees.admit(&share_with_devices("u-a", &[("d-laptop", "k1"), ("d-gone", "k2")])));
-        grantees.replace_shares(&[share_with_devices("u-a", &[("d-laptop", "k1")])]);
+        grantees
+            .replace_shares(&[share_with_devices("u-a", &[("d-laptop", "k1")])], &BTreeSet::new());
         assert_eq!(held(&grantees), vec![("u-a".to_owned(), Some("d-laptop".to_owned()), "k1".to_owned())]);
     }
 
@@ -500,7 +601,7 @@ mod tests {
             user_id: "u-owner".to_owned(),
         });
         // ...and survives a refresh that does not mention them, with both devices intact.
-        grantees.replace_shares(&[]);
+        grantees.replace_shares(&[], &BTreeSet::new());
         assert_eq!(
             held(&grantees),
             vec![

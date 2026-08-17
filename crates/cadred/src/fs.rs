@@ -417,6 +417,10 @@ impl ForwarderHost for RelayFsHost {
         self.inner.set_default_role(user_id, role);
     }
 
+    fn revoke_default_role(&self, user_id: &str) {
+        self.inner.revoke_default_role(user_id);
+    }
+
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.inner.release_relay_viewer(connection_id, session_id);
     }

@@ -297,7 +297,13 @@ pub(crate) struct State {
     pub roles: HashMap<String, HashMap<String, Role>>,
     /// 3R: machine-level default roles from relay shares. Consulted beneath per-session grants;
     /// relay-verified userIds are what make this enforceable rather than advisory.
-    pub default_roles: HashMap<String, Role>,
+    ///
+    /// `Some(None)` is an **explicit revocation** (issue #103, the relay's `share.revoked`) and is
+    /// deliberately not the same as an absent entry. See
+    /// [`crate::SessionManager::revoke_default_role`]: deleting the entry would let
+    /// [`Self::effective_role`] fall through to its `collaborator` default and *promote* a revoked
+    /// observer.
+    pub default_roles: HashMap<String, Option<Role>>,
 
     pub conversation_of: HashMap<String, LiveConversation>,
     /// Sessions whose agent is being torn down for a rebind.
@@ -464,8 +470,19 @@ impl State {
     /// silently and re-read on the next attach.
     ///
     /// `Some(message)` is a refusal naming the holder; `None` means the caller may write.
-    pub fn claim_turn(&mut self, session_id: &str, ctx: &ReplyContext) -> Option<String> {
-        let who = identity_of(ctx, None);
+    ///
+    /// **`who` is a parameter rather than `identity_of(ctx, None)` derived here**, and that is issue
+    /// #148's C7. The caller has already resolved the identity it *role-checked*; deriving a second
+    /// one here made `session.input` authorise `bob` (its role check passes the command's asserted
+    /// `userId`) and record the lease under `anon-<conn>` on a socket that never sent `client.hello`.
+    /// One identity per command, resolved once, is the only shape in which authorization and
+    /// attribution cannot name two different people.
+    pub fn claim_turn(
+        &mut self,
+        session_id: &str,
+        ctx: &ReplyContext,
+        who: Viewer,
+    ) -> Option<String> {
         let existing = self.turns.get(session_id).map(|t| t.holder.clone());
         if let Some(holder) = &existing {
             if holder.user_id != who.user_id {
@@ -742,11 +759,20 @@ impl State {
     /// are keyed by `userId`, and over the relay that id is *stamped by the relay* rather than
     /// claimed by the sender (see [`identity_of`]) — which is what makes a downgrade enforceable
     /// rather than advisory, and what makes it apply live: nothing is cached per connection.
+    ///
+    /// **An explicit revocation short-circuits both lookups** (issue #103). No per-session grant
+    /// survives it — they are dropped by [`crate::SessionManager::revoke_default_role`] — and the
+    /// `collaborator` fallback must not resurrect access, so `observer`, the most restrictive role
+    /// this enum has, is the answer. Reachability itself is the relay's job: it stops routing a
+    /// revoked user's frames here at all.
     pub fn effective_role(&self, session_id: &str, user_id: &str) -> Role {
+        if matches!(self.default_roles.get(user_id), Some(None)) {
+            return Role::Observer;
+        }
         self.roles
             .get(session_id)
             .and_then(|m| m.get(user_id))
-            .or_else(|| self.default_roles.get(user_id))
+            .or_else(|| self.default_roles.get(user_id).and_then(Option::as_ref))
             .copied()
             .unwrap_or(Role::Collaborator)
     }

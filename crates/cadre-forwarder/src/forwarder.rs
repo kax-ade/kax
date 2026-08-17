@@ -34,15 +34,16 @@
 //! because with two relay nodes the broadcast is asynchronous and a notice aimed at our predecessor
 //! can arrive after we took the lease — honouring it would stop the actual winner.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use cadre_archive::{ClaimOptions, HttpTransport, SessionKeyStore};
 use cadre_crypto::{generate_symmetric_key, secretbox_open, secretbox_seal, Sealed};
 use cadre_protocol::generated::{
     BinaryEnvelope, BinaryFrameHeader, ClientCommand, DaemonEvent, DaemonProtocolMismatch,
-    EventKind, FrameScope, MachineFencedEvent, MachineShareInfo, Presence, RegistrySession,
+    EventKind, FrameScope, MachineFencedEvent, MachineShareInfo, MachineShareRevoked, Presence,
+    RegistrySession,
     RegistrySessionStatus, RelayFrame, RelayViewerLeft, SessionForkEvent, SessionLifecycleChange,
     SessionRotateKeyEvent, SessionStatus, SessionSummary, SignalMessage, UplinkHello,
     UplinkKeyGrant, UplinkPresence, UplinkSessionUpsert, Viewer, WriterLease,
@@ -410,6 +411,21 @@ struct Inner {
     /// The bearer token for REST, refreshed by the token source on every connection attempt.
     token: Mutex<String>,
     grantees: Mutex<Grantees>,
+    /// The users a live `share`/`share.revoked` named **while a reconciliation was in flight**, one
+    /// set per in-flight [`RelayForwarder::refresh_grantees`].
+    ///
+    /// Reconciliation reads an *unversioned* snapshot over HTTP, and once it became subtractive
+    /// (issue #103) it could act on a stale one in both directions: re-admitting a user revoked
+    /// mid-fetch, or revoking a user granted mid-fetch. There is no revision on the wire to compare,
+    /// but there is an ordering fact that needs none — a live event delivered *after* the request
+    /// was issued is strictly newer than the snapshot that request returns. So for the users it
+    /// names, the event wins and the snapshot is ignored.
+    ///
+    /// A note goes to **every** watcher rather than the innermost, which is what `forwarder.ts`'s
+    /// save/restore of one field achieves by propagating on the way out: two overlapping
+    /// reconciliations must not blind each other.
+    live_share_changes: Mutex<Vec<(u64, BTreeSet<String>)>>,
+    next_share_watch: AtomicU64,
     /// Per-sender identities, keyed by relay-stamped `senderUserId`. Never evicted: bounded by the
     /// grantee set, and the relay does not tell a daemon when a client's socket goes away.
     identities: Mutex<HashMap<String, Viewer>>,
@@ -514,6 +530,8 @@ impl RelayForwarder {
                 machine_key: Mutex::new(String::new()),
                 token: Mutex::new(String::new()),
                 grantees: Mutex::new(Grantees::new()),
+                live_share_changes: Mutex::new(Vec::new()),
+                next_share_watch: AtomicU64::new(0),
                 identities: Mutex::new(HashMap::new()),
                 legacy_identity: Mutex::new(None),
                 refused: Mutex::new(HashSet::new()),
@@ -900,7 +918,23 @@ impl RelayForwarder {
             "share" => {
                 if let Ok(share) = serde_json::from_value::<MachineShareInfo>(data) {
                     if share.machine_id == self.inner.machine_id {
+                        self.note_live_share_change(&share.user_id);
                         self.admit_sharee(&share);
+                    }
+                }
+            }
+            // Issue #103, and the residual gap S1 recorded as "relay-side change needed": the relay
+            // now *has* a revocation event (`internal/relay/orgbus.go`, `machines.go`'s
+            // `announceDerivedRole`), and until this arm existed nothing on this side consumed it —
+            // so a share withdrawn while the uplink stayed up was enforced by nobody until the next
+            // reconnect, which for a long-lived connection is never. A distinct event rather than a
+            // flag on `share` precisely so a daemon that predates it drops the message instead of
+            // applying a revocation as a grant; see `MachineShareRevoked` in the protocol package.
+            "share.revoked" => {
+                if let Ok(revoked) = serde_json::from_value::<MachineShareRevoked>(data) {
+                    if revoked.machine_id == self.inner.machine_id {
+                        self.note_live_share_change(&revoked.user_id);
+                        self.revoke_sharee(&revoked.user_id);
                     }
                 }
             }
@@ -1280,10 +1314,12 @@ impl RelayForwarder {
     /// key for a **session created after the revocation** — is sealed to the revoked user and posted
     /// to the relay, which stores it and pushes it to their room. Nothing errors and nothing logs.
     ///
-    /// Replacing here closes the window at every reconnect. It cannot close the window *within* one
-    /// connection: the relay pushes `share` when access is granted and has no event for access
-    /// withdrawn, so a daemon that stays connected cannot learn about a revocation at all. That
-    /// residual gap is the relay's to close, and is recorded here rather than papered over.
+    /// Replacing here closes the window at every reconnect. The window *within* one connection was
+    /// recorded as the relay's to close — and it has closed it: `share.revoked` is emitted into the
+    /// machine's uplink room (`internal/relay/orgbus.go`, and `machines.go`'s `announceDerivedRole`,
+    /// which re-derives so the frame fires only when the user holds nothing here any more). It is
+    /// consumed by `revoke_sharee` below, so a revocation no longer waits for a reconnect that a
+    /// long-lived uplink never performs.
     ///
     /// **The owner is re-read too, and that is what makes the #180 fix reach a *running* daemon.**
     /// `GET /machines/{id}/owner` is a pull — the relay has no event for "the owner enrolled a
@@ -1294,16 +1330,103 @@ impl RelayForwarder {
     /// re-read leaves the cached set in place rather than dropping the owner: unlike `start`, where
     /// not knowing the owner means publishing a snapshot nobody can read, here the previous answer
     /// is still the best information available.
+    ///
+    /// **Subtractive as well as additive** (issue #103, and the half of S1 the TypeScript closed
+    /// before it was deleted). `share.revoked` covers a revocation while connected; it cannot cover
+    /// one that fired during a disconnect, nor a relay too old to send it. This list —
+    /// `GET /machines/{id}/shares`, which the relay derives from workspace membership *and* explicit
+    /// shares — is the authority on both, so anyone absent from it holds nothing here. Their key
+    /// entitlement *and* their role go, because dropping a grantee and leaving their role behind is
+    /// exactly the half-fix issue #103 was filed about. [`crate::rest::RelayRest::shares`] answers
+    /// `None` rather than an empty list when the request fails, so a relay that is down or too old
+    /// revokes nobody.
     async fn refresh_grantees(&self) {
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
             self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
         }
-        let Ok(Some(shares)) = self.inner.rest.shares(&token).await else { return };
+        // Opened *before* the request goes out, so every live event that could race the answer is
+        // seen. See `Inner::live_share_changes`.
+        let watch = self.begin_share_watch();
+        let shares = self.inner.rest.shares(&token).await;
+        // **The commit runs with the watch lock held**, and that is not incidental. Reading `live`
+        // and *then* applying the snapshot leaves a window an independent review found: a
+        // `share.revoked` delivered between the two is in neither set, so the snapshot restores the
+        // grantee and the role that revocation had just removed (and the mirror image loses a fresh
+        // grant). `forwarder.ts` had the same window — it restores the field in a `finally` and
+        // applies afterwards — so this is a divergence rather than a transcription. There is nothing
+        // to await from here on, so the section is short; `note_live_share_change` blocks on it,
+        // which is exactly the serialization wanted: a live event lands either before the commit and
+        // is honoured as `live`, or after it and overwrites it.
+        let mut watches =
+            self.inner.live_share_changes.lock().expect("live share watch mutex poisoned");
+        let live = take_share_watch(&mut watches, watch);
+        // Taken above rather than below, so a failed fetch still closes its watch.
+        let Ok(Some(shares)) = shares else { return };
+        let live_refs: BTreeSet<&str> = live.iter().map(String::as_str).collect();
         for share in &shares {
+            if live_refs.contains(share.user_id.as_str()) {
+                continue;
+            }
             self.inner.host.set_default_role(&share.user_id, share.role);
         }
-        self.inner.grantees.lock().expect("grantees mutex poisoned").replace_shares(&shares);
+        let dropped = self
+            .inner
+            .grantees
+            .lock()
+            .expect("grantees mutex poisoned")
+            .replace_shares(&shares, &live_refs);
+        for user_id in dropped {
+            self.inner.host.revoke_default_role(&user_id);
+        }
+        drop(watches);
+    }
+
+    /// Start watching for live share changes, and answer with the handle that closes the watch.
+    fn begin_share_watch(&self) -> u64 {
+        let id = self.inner.next_share_watch.fetch_add(1, Ordering::SeqCst);
+        self.inner
+            .live_share_changes
+            .lock()
+            .expect("live share watch mutex poisoned")
+            .push((id, BTreeSet::new()));
+        id
+    }
+
+    fn note_live_share_change(&self, user_id: &str) {
+        for (_, seen) in
+            self.inner.live_share_changes.lock().expect("live share watch mutex poisoned").iter_mut()
+        {
+            seen.insert(user_id.to_owned());
+        }
+    }
+
+    /// Issue #103: drop a grantee and retract their machine-level role.
+    ///
+    /// Removing them from [`Grantees`] is the durable half — every future
+    /// [`RelayForwarder::publish_grant`] iterates that set, so no *further* key reaches them, which
+    /// is the finding S1 named: without it the key for a session created **after** the revocation is
+    /// sealed to them, posted as `uplink.key.grant`, stored by the relay (which does not re-check
+    /// entitlement) and pushed to their room, with nothing logged. Keys already published cannot be
+    /// unpublished, which is why the relay stops routing their frames at the same moment; this is the
+    /// second line, not the only one.
+    ///
+    /// The machine owner is never revocable: see [`Grantees::revoke`].
+    fn revoke_sharee(&self, user_id: &str) {
+        {
+            let mut grantees = self.inner.grantees.lock().expect("grantees mutex poisoned");
+            if grantees.owner_user_id() == Some(user_id) {
+                return;
+            }
+            grantees.revoke(user_id);
+        }
+        // Unconditional rather than gated on their having been a grantee. Every path that installs a
+        // role also inserts the user into `Grantees` (`admit_sharee` admits after pushing the role,
+        // and `refresh_grantees` pushes roles only for shares `replace_shares` then inserts), so the
+        // two sets do not actually drift — but making the retraction depend on that invariant would
+        // mean a future path that pushed a role without a key entitlement would leave a role nothing
+        // retracts. `revoke_default_role` is idempotent, so asking twice costs a map write.
+        self.inner.host.revoke_default_role(user_id);
     }
 
     /// Register a sharee, push their role to the manager, and publish every current key to them.
@@ -2288,6 +2411,17 @@ impl InboundDrop {
             Self::RefusedSender => "refused-sender",
         }
     }
+}
+
+/// Close one share watch and answer with what it saw.
+///
+/// A free function taking the guard rather than a method, so the caller can keep holding the lock
+/// across the commit that follows — which is the whole point of the guard. See `refresh_grantees`.
+fn take_share_watch(watches: &mut Vec<(u64, BTreeSet<String>)>, id: u64) -> BTreeSet<String> {
+    let Some(at) = watches.iter().position(|(watch, _)| *watch == id) else {
+        return BTreeSet::new();
+    };
+    watches.remove(at).1
 }
 
 /// One scope, as a log line spells it.

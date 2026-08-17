@@ -361,6 +361,56 @@ async fn take_over_of_a_live_session_is_refused_for_an_observer() {
     );
 }
 
+/// **Issue #148's S4: take-over role-checks the person it records, not a different one.**
+///
+/// The role check read `identity_of(ctx, None)` while `take_lease` read
+/// `identity_of(ctx, Some(command.userId))`. On a connection that never sent `client.hello` those are
+/// two people: the caller is authorised as `anon-<conn>` — which falls through to the `collaborator`
+/// default and passes — and the lease is then recorded under whatever `userId` they put in the
+/// payload. So an observer's take-over succeeded as long as the connection stayed anonymous, and the
+/// keyboard was recorded against a name nobody checked. Harmless over the relay, which stamps
+/// `ctx.identity` over both; wrong on a local socket.
+#[tokio::test]
+async fn an_anonymous_take_over_is_role_checked_as_the_user_it_claims_to_be() {
+    let h = managed(HarnessOptions::default()).await;
+    h.manager
+        .handle(grant("s-1", "u-2", Role::Observer), &quiet_ctx("c-owner", Some(OWNER)))
+        .await;
+    h.manager.handle(acquire("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+
+    let replies = Sink::new();
+    // No `client.hello`, so `ctx.identity` is absent and only the command's own `userId` names
+    // anybody — the same field `take_lease` would have written into the lease.
+    h.manager.handle(takeover("s-1", "u-2", true), &ctx("c-2", None, &replies)).await;
+
+    assert!(
+        replies.errors().contains(&"observer role is read-only".to_string()),
+        "got: {:?}",
+        replies.errors()
+    );
+    assert_eq!(
+        h.out.turns().last().unwrap().holder.as_ref().unwrap().name,
+        "Alice",
+        "an observer took the keyboard by not saying who they were"
+    );
+}
+
+/// The other half of S4: the asserted id is still *honoured*, so the fix is a consistency fix rather
+/// than a refusal of every anonymous take-over.
+#[tokio::test]
+async fn an_anonymous_take_over_still_records_the_user_it_claims_to_be() {
+    let h = managed(HarnessOptions::default()).await;
+    h.manager.handle(acquire("s-1"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
+
+    let replies = Sink::new();
+    h.manager.handle(takeover("s-1", "u-2", true), &ctx("c-2", None, &replies)).await;
+
+    assert_eq!(replies.errors(), Vec::<String>::new());
+    let turn = h.out.turns().last().cloned().unwrap();
+    assert_eq!(turn.holder.unwrap().user_id, "u-2");
+    assert_eq!(turn.taken_from.unwrap().user_id, "u-1");
+}
+
 #[tokio::test]
 async fn an_unheld_lease_is_simply_armed_rather_than_taken() {
     let h = managed(HarnessOptions::default()).await;

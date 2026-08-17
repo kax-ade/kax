@@ -15,6 +15,10 @@
 //! | `deferred_session_grants_are_held_until_the_epoch_is_known` | the `defer_session_grants` guard disabled | red |
 //! | `a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one` | `refresh_grantees` uses `admit` instead of `replace_shares` | red |
 //! | `a_revoked_share_stops_receiving_keys_from_the_next_reconnect` | the reconnect calls `sync_shares` (the TypeScript's own code path) | red |
+//! | `a_revoked_share_stops_receiving_keys_from_the_next_reconnect` (the role half) | `refresh_grantees` drops the grantee and skips `revoke_default_role` | red |
+//! | `a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect` | the `share.revoked` arm made a no-op (as it was before #148) | red |
+//! | `a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect` | the role retracted but `Grantees::revoke` skipped | red |
+//! | `a_revocation_naming_the_owner_is_ignored` | both owner guards removed | red |
 //! | `both_of_an_owners_devices_can_open_the_grant_sealed_for_it` | `Grantees` back to one key per user (`iter` yields `devices[0]` only) | red |
 //! | `both_of_a_sharees_devices_receive_a_key_they_can_open` | the same | red |
 //!
@@ -25,7 +29,9 @@ mod common;
 
 use cadre_crypto::{b64_encode, generate_signing_key_pair};
 use cadre_forwarder::grants::{seal_key_to, GranteeDevice, GrantScope};
-use cadre_protocol::generated::{FrameScope, KeyGrant, ShareRole};
+use cadre_protocol::generated::{
+    DaemonEvent, FrameScope, KeyGrant, SessionLifecycle, SessionLifecycleChange, ShareRole,
+};
 
 use common::{harness, harness_with_rest, open_grant, open_meta, summary};
 
@@ -463,6 +469,142 @@ async fn a_revoked_share_stops_receiving_keys_from_the_next_reconnect() {
     assert!(
         republished.iter().any(|grant| grant.grantee_user_id == "u-owner"),
         "...and the owner still does, or the assertion above passes for the wrong reason"
+    );
+    // **And their role goes with their keys.** Reconciliation that dropped a grantee and left their
+    // machine-level role behind is the half-fix issue #103 was filed about: the relay's push is what
+    // covers a revocation while connected, and this list is the only thing that covers one that fired
+    // while the uplink was down.
+    assert!(
+        h.host.log.lock().expect("log").revoked_roles.contains(&"u-revoked".to_owned()),
+        "the reconnect pruned the key map and left the role: {:?}",
+        h.host.log.lock().expect("log").revoked_roles
+    );
+}
+
+/// **A `share.revoked` push stops the keys immediately, without waiting for a reconnect.**
+///
+/// This is the residual half of issue #148's S1, and it was recorded there as needing a relay-side
+/// change. The relay has since made it: `internal/relay/orgbus.go` and `machines.go`'s
+/// `announceDerivedRole` emit `share.revoked` into the machine's uplink room — re-derived, so it fires
+/// only when the user holds *nothing* here any more. Until this test's handler existed nothing on
+/// this side consumed the frame, and `orgbus.go` said so in as many words (*"`share.revoked` has no
+/// consumer yet"*). So a share withdrawn while the uplink stayed up was enforced by nobody, and the
+/// key for every session created afterwards was sealed to the revoked user for as long as the daemon
+/// stayed connected — which for a long-lived uplink is forever.
+///
+/// Two halves are asserted because a fix with one of them is the half-fix issue #103 was filed
+/// about: no further key is sealed to them, **and** their machine-level role is retracted.
+#[tokio::test]
+async fn a_pushed_revocation_stops_the_keys_and_the_role_without_a_reconnect() {
+    let sharee = generate_signing_key_pair();
+    let h = harness("m-revoke-live", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-revoke-live", "userId": "u-sharee", "role": "collaborator",
+            "publicKey": sharee.public_key, "displayName": "Sharee",
+        }),
+    );
+    h.relay
+        .wait_for("the sharee's grants", |r| {
+            r.grants().iter().any(|grant| grant.grantee_user_id == "u-sharee")
+        })
+        .await;
+
+    // Access withdrawn at the relay, announced on the live uplink. No reconnect, and — note — the
+    // REST share list is never touched, so nothing but this event can be what stops the keys.
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-revoke-live", "userId": "u-sharee" }),
+    );
+    // A second push behind it, whose effect *is* recorded, is the ordering barrier: the relay events
+    // are dispatched by one sequential loop, so seeing the canary's grant proves the revocation ahead
+    // of it has already been applied. (Waiting on the host log directly would not: `wait_for`
+    // re-tests only when the relay stub records something, and a revocation records nothing.)
+    let canary = generate_signing_key_pair();
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-revoke-live", "userId": "u-canary", "role": "collaborator",
+            "publicKey": canary.public_key, "displayName": "Canary",
+        }),
+    );
+    h.relay
+        .wait_for("the canary's grants", |r| {
+            r.grants().iter().any(|grant| grant.grantee_user_id == "u-canary")
+        })
+        .await;
+    assert!(
+        h.host.log.lock().expect("log").revoked_roles.contains(&"u-sharee".to_owned()),
+        "the revocation reached the daemon's role table"
+    );
+
+    // **The session S1 names: one created *after* the revocation.** Its key is minted here and
+    // published to the machine's current grantees, with no share list re-read anywhere in the path.
+    h.host.sessions.lock().expect("sessions").push(summary("s-2"));
+    let before = h.relay.recorded().grants().len();
+    h.host.broadcast(&DaemonEvent::SessionLifecycle(SessionLifecycle {
+        change: SessionLifecycleChange::Created,
+        request_id: None,
+        session_id: "s-2".to_owned(),
+        summary: summary("s-2"),
+        r#type: SessionLifecycle::TYPE.to_owned(),
+    }));
+    let recorded = h
+        .relay
+        .wait_for("the new session's grants", |r| {
+            r.grants()[before.min(r.grants().len())..]
+                .iter()
+                .any(|grant| grant.session_id.as_deref() == Some("s-2"))
+        })
+        .await;
+    let sealed: Vec<String> = recorded.grants()[before..]
+        .iter()
+        .filter(|grant| grant.session_id.as_deref() == Some("s-2"))
+        .map(|grant| grant.grantee_user_id.clone())
+        .collect();
+    assert!(
+        sealed.contains(&"u-owner".to_owned()) && sealed.contains(&"u-canary".to_owned()),
+        "the owner and a current sharee must both be sealed to, or the assertion below passes for \
+         the wrong reason: {sealed:?}"
+    );
+    assert!(
+        !sealed.contains(&"u-sharee".to_owned()),
+        "the key for a session created after the revocation was sealed to the revoked user: \
+         {sealed:?}"
+    );
+}
+
+/// The owner is never revocable, whatever the relay says.
+///
+/// Their entitlement comes from ownership rather than from a share, so honouring a `share.revoked`
+/// naming them — a relay bug, or a spoofed frame — would lock the machine's own user out of every
+/// session on it, with no way back short of a restart.
+#[tokio::test]
+async fn a_revocation_naming_the_owner_is_ignored() {
+    let h = harness("m-revoke-owner", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    h.relay.push(
+        "share.revoked",
+        serde_json::json!({ "machineId": "m-revoke-owner", "userId": "u-owner" }),
+    );
+    let rotated = cadre_crypto::generate_symmetric_key();
+    let before = h.relay.recorded().grants().len();
+    h.keys.rotate("s-1", &rotated, Some(1));
+    h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
+    let recorded = h
+        .relay
+        .wait_for("the rotated session grants", |r| r.grants().len() > before)
+        .await;
+    assert!(
+        recorded.grants()[before..].iter().any(|grant| grant.grantee_user_id == "u-owner"),
+        "the machine owner was revoked by a frame naming them"
+    );
+    assert!(
+        !h.host.log.lock().expect("log").revoked_roles.contains(&"u-owner".to_owned()),
+        "the owner's role was retracted"
     );
 }
 

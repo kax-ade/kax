@@ -134,6 +134,17 @@ pub trait ForwarderHost: Send + Sync {
         let _ = (user_id, role);
     }
 
+    /// Issue #103: this user holds **no** machine-level role here any more — the relay's
+    /// `share.revoked`.
+    ///
+    /// The counterpart of [`Self::set_default_role`], and deliberately not
+    /// `set_default_role(user_id, None)`: revocation and grant are different acts with different
+    /// consequences downstream (per-session grants are dropped, terminals are revoked), and a
+    /// nullable role would have made every caller of the grant path check for it.
+    fn revoke_default_role(&self, user_id: &str) {
+        let _ = user_id;
+    }
+
     /// 3R: a relay viewer stopped watching a session.
     ///
     /// Takes the **connection id**, not the user id, because that is the handle the manager knows
@@ -264,6 +275,10 @@ impl ForwarderHost for ManagerHost {
                 ShareRole::Observer => Role::Observer,
             },
         );
+    }
+
+    fn revoke_default_role(&self, user_id: &str) {
+        self.manager.revoke_default_role(user_id);
     }
 
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
