@@ -488,6 +488,41 @@ describe("lastActivityAt", () => {
     },
   );
 
+  /**
+   * `state` defaults to `dead` for a peer that sent neither it nor the legacy `class`
+   * (`SessionSummary` in `@cadre/protocol`), and a daemon old enough to omit `modifiedAt` may be
+   * exactly that peer. Keying the guard on the state alone froze such a session's row at
+   * `startedAt` for as long as it streamed. No `modifiedAt` means no trustworthy witness, so the
+   * transcript in hand is the best answer there is.
+   */
+  it("still trusts a local event when the daemon sent no modifiedAt at all", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-1", [{ kind: "assistant_text", data: {}, ts: "2026-06-15T09:45:00.000Z" }]),
+    ]);
+    const summary = session("s-1", { state: "dead", startedAt: "2026-06-15T09:00:00.000Z" });
+    expect(summary.modifiedAt).toBeUndefined();
+    expect(lastActivityAt(summary, transcripts)).toBe("2026-06-15T09:45:00.000Z");
+  });
+
+  // The ordering consequence, asserted at the list level: the same function decides the sort, so a
+  // re-dated mirror does not just read wrong, it moves.
+  it("keeps a replayed mirror in its place in the order rather than floating it to the top", () => {
+    const transcripts = new Map<string, SessionEventMsg[]>([
+      transcript("s-mirror", [{ kind: "status", data: { phase: "spawned" }, ts: "2026-06-15T09:29:00.000Z" }]),
+    ]);
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        session("s-live", { state: "alive", modifiedAt: "2026-06-15T09:20:00.000Z" }),
+        session("s-mirror", { state: "occupied", modifiedAt: "2026-06-14T09:00:00.000Z" }),
+      ],
+      projects: [],
+      transcripts,
+    });
+
+    expect(model.hosts[0]!.sessions.map((s) => s.sessionId)).toEqual(["s-live", "s-mirror"]);
+  });
+
   it("orders a host's sessions by modifiedAt, not by the start time", () => {
     const model = buildChatListModel({
       machines: [machine("m-1", "Studio")],

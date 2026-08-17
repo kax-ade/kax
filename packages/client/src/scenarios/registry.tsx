@@ -2023,9 +2023,13 @@ function seedSidebar(store: StoreApi<SessionState>): void {
   // was written, so every one of them claims "now". The row must still read 9m ago and hold its
   // place in the order: `modifiedAt` is the transcript's mtime and the only honest witness here.
   seedSession(store, inCadre("chat-mirror", { vendor: "codex", state: "occupied", tracked: false, startedAt: minutesAgo(41), modifiedAt: minutesAgo(9), lastSeq: 3, worktreeId: "wt-sidebar" }));
+  // Four events for `lastSeq: 3`, because a replay delivers the whole transcript: a fixture whose
+  // seeded seqs stop short of the summary's would pose a half-attached session, not this one.
   seedTranscript(store, "chat-mirror", [
     { kind: "status", data: { phase: "spawned" }, ts: minutesAgo(0) },
     { kind: "user_message", data: { userId: "mirror", name: "Them", text: "Rerun the codex smoke test" }, ts: minutesAgo(0) },
+    { kind: "assistant_text", data: { text: "Running it against the packaged binary now." }, ts: minutesAgo(0) },
+    { kind: "status", data: { phase: "idle" }, ts: minutesAgo(0) },
   ]);
   seedSession(store, inCadre("chat-failed", { name: "Bump the bundle budget", startedAt: minutesAgo(2 * 24 * 60), status: "error" }));
   // Same checkout path, other machine: the project spans hosts, which is what the host headings
