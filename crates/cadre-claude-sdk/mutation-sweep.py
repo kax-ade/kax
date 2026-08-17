@@ -145,6 +145,20 @@ MUTATIONS = [
      "        self.inner\n            .answers_in_flight\n            .lock()\n            .expect(\"in-flight answers poisoned\")\n            .push(answer.clone());",
      "        {\n            let mut in_flight =\n                self.inner.answers_in_flight.lock().expect(\"in-flight answers poisoned\");\n            in_flight.push(answer.clone());\n            while in_flight.len() > 8 {\n                in_flight.remove(0);\n            }\n        }",
      "every_unconfirmed_answer_is_withdrawn"),
+    # ---------------------------------------------------------------- issue #142
+    # The bound removed, in the only way that keeps the code compiling: a value so large it is the
+    # status quo ante. A `control_response` carrying no `request_id` then strands its waiter again,
+    # which is what the crate shipped with — the fix's own falsification, kept executable.
+    #
+    # The other half of #142 — that this bound must NOT reach a human's approval — is fenced by
+    # `a_pending_approval_outlives_the_control_request_bound` and has no mutation here, because the
+    # wrong version of it is a design change (an expiry timer over `Inner::permissions`) rather than
+    # an edit to a line that exists.
+    ("a control request is left unbounded",
+     SESSION,
+     "match tokio::time::timeout(self.inner.control_timeout, rx).await {",
+     "match tokio::time::timeout(std::time::Duration::from_secs(3600), rx).await {",
+     "a_control_response_with_no_request_id"),
 ]
 
 
