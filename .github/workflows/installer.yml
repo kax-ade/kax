@@ -128,6 +128,20 @@ jobs:
       # past this step.
       - name: Build installer
         run: pnpm --filter @cadre/client tauri build
+        env:
+          # The relay this distribution offers on the first step of sign-in. Unset, the option is
+          # hidden rather than shown pointing at nothing (src/platform/officialRelay.ts), which is
+          # what every installer built before this line did: a first-run user met an empty box and
+          # no way to know what to type.
+          #
+          # Set **here** rather than in vite.config.ts on purpose. This workflow is the boundary
+          # between "a build" and "our distribution", and a fork building its own installer should
+          # get the empty default, not a button pointing at our servers.
+          #
+          # `https://` explicitly: `probeRelay` refuses cleartext to anything but loopback, so a
+          # bare host would be normalised to https anyway and a literal `http://` would be refused
+          # outright. Spelling it out keeps the address on screen equal to the one contacted.
+          CADRE_OFFICIAL_RELAY_URL: https://cadre.alayalab.ai
 
       # `/S` is NSIS's silent switch and `/NCRC` skips a CRC pass over an installer we just built.
       # No `/D=`: the default `currentUser` location is what a teammate double-clicking this gets,
