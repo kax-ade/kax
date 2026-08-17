@@ -143,6 +143,12 @@ pub struct EnrollMachineOptions {
     /// What turns enrolment into onboarding (#51). Without it the relay puts the *machine* in the
     /// workspace and nobody else — right for a headless box, wrong for a teammate's laptop.
     pub user_token: Option<String>,
+    /// Which of this machine's accounts is doing the enrolling — stamped onto the binding so a
+    /// frame arriving on its forwarder can be attributed to an account (#203 §A2).
+    ///
+    /// Empty for `--machine-only`, where by construction nobody is signed in. That is the same
+    /// value an older `bindings/<id>.json` reads back as, so "owned by nobody" has one meaning.
+    pub account_id: String,
     pub http: Arc<dyn HttpTransport>,
 }
 
@@ -213,6 +219,7 @@ pub async fn run_enroll_machine(
         public_key: key_pair.public_key,
         secret_key: key_pair.secret_key,
         workspace_id: workspace_id.clone(),
+        account_id: options.account_id.clone(),
     };
     let config_path = cadred::paths::append_binding(&options.config_dir, &binding)
         .map_err(|err| err.to_string())?;
@@ -271,6 +278,8 @@ impl DeviceLoginOptions {
 pub struct DeviceLogin {
     pub user_id: String,
     pub config_path: PathBuf,
+    /// The `accounts/<accountId>.json` this login wrote — [`cadred::paths::account_id_for`].
+    pub account_id: String,
 }
 
 /// The relay's device flow — `pair.ts:219-278`.
@@ -349,9 +358,74 @@ pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogi
                     .clone()
                     .unwrap_or_else(|| user_id.to_string()),
             };
-            let config_path = cadred::paths::write_user_config(&options.config_dir, &config)
+            let account_id = cadred::paths::account_id_for(&config.relay_url, &config.user_id);
+
+            // # Signing in again as an identity this machine already holds keeps its old keypair
+            //
+            // The freshly minted key above has already been registered as a device, which is
+            // harmless — the relay allows a user many devices. What is *not* harmless is storing it
+            // over the one already on disk: since #180 archive grants are sealed to every live
+            // device key, so replacing the stored secret forfeits every archive sealed to the old
+            // one, with no error until somebody tries to read a transcript back. Issue #203's
+            // decision 6 is to reuse the stored key and never revoke, and this is where it is kept.
+            //
+            // `userId` is only known now, after the poll — which is why the mint above cannot be
+            // conditional: the key is needed to *start* the flow, before the relay says who logged
+            // in.
+            let existing = cadred::paths::read_accounts(&options.config_dir)
+                .into_iter()
+                .find(|candidate| candidate.account_id == account_id);
+            let (public_key, secret_key) = match &existing {
+                Some(held) => {
+                    eprintln!(
+                        "[cadre] already signed in as {} here -- keeping the device key already on disk, so archives sealed to it stay readable",
+                        held.user_id
+                    );
+                    (held.public_key.clone(), held.secret_key.clone())
+                }
+                None => (config.public_key.clone(), config.secret_key.clone()),
+            };
+            let account = cadred::paths::Account {
+                account_id,
+                relay_url: config.relay_url.clone(),
+                user_id: config.user_id.clone(),
+                public_key,
+                secret_key,
+                display_name: config.display_name.clone(),
+            };
+            // Appended, not replaced: signing in to a second account leaves the first on disk.
+            // That is the whole point of the change, so a failure here is fatal to the login rather
+            // than a warning — a login that silently did not persist its account would report
+            // success and leave the user acting as the previous one.
+            //
+            // Written **before** `user.json`, so if only one of the two lands it is the one every
+            // current reader uses. The reverse order left `user.json` naming an identity that
+            // `accounts/` did not hold.
+            cadred::paths::append_account(&options.config_dir, &account)
                 .map_err(|err| err.to_string())?;
-            return Ok(DeviceLogin { user_id: user_id.to_string(), config_path });
+            cadred::paths::write_active_account_id(&options.config_dir, &account.account_id)
+                .map_err(|err| err.to_string())?;
+            // `user.json` is still written, and deliberately so: it is what a *previous* build of
+            // this CLI reads, so a downgrade does not look like being signed out. It carries the
+            // keypair actually stored, not the freshly minted one, or the two would disagree.
+            //
+            // What this inherits: when sign-out lands (#203 §F) it has to remove `user.json`
+            // alongside the account, or `migrate_user_config` will resurrect the signed-out
+            // identity the next time `accounts/` is empty.
+            let config_path = cadred::paths::write_user_config(
+                &options.config_dir,
+                &UserConfig {
+                    public_key: account.public_key.clone(),
+                    secret_key: account.secret_key.clone(),
+                    ..config
+                },
+            )
+            .map_err(|err| err.to_string())?;
+            return Ok(DeviceLogin {
+                user_id: user_id.to_string(),
+                config_path,
+                account_id: account.account_id,
+            });
         }
         (options.delay_ms)(interval_ms).await;
     }
@@ -453,6 +527,7 @@ mod tests {
             public_key: "pk-existing".into(),
             secret_key: "sk-existing".into(),
             workspace_id: "w-existing".into(),
+            account_id: "acc-existing".into(),
         };
         cadred::paths::append_binding(&dir, &existing).expect("existing");
 
@@ -467,6 +542,7 @@ mod tests {
             name: "dev-box".into(),
             config_dir: dir.clone(),
             user_token: None,
+            account_id: "acc-enroller".into(),
             http: stub.clone(),
         })
         .await
@@ -492,6 +568,9 @@ mod tests {
         assert_eq!(written["relayUrl"], "http://relay.test");
         assert_eq!(written["machineId"], "m-1");
         assert_eq!(written["workspaceId"], "w-1");
+        // The enrolling account is stamped on the binding, so a frame arriving on this binding's
+        // forwarder can be attributed to an account (#203 §A2).
+        assert_eq!(written["accountId"], "acc-enroller");
         // Both bindings survive, sorted by id — the new one did not replace the old.
         let ids: Vec<String> =
             cadred::paths::read_bindings(&dir).into_iter().map(|b| b.binding_id).collect();
@@ -522,6 +601,7 @@ mod tests {
             name: "dev-box".into(),
             config_dir: dir,
             user_token: Some("tok".into()),
+            account_id: String::new(),
             http: stub.clone(),
         })
         .await
@@ -550,6 +630,7 @@ mod tests {
             name: "x".into(),
             config_dir: dir.clone(),
             user_token: None,
+            account_id: String::new(),
             http: stub,
         })
         .await
@@ -575,11 +656,132 @@ mod tests {
             name: "x".into(),
             config_dir: dir,
             user_token: None,
+            account_id: String::new(),
             http: Arc::new(Html),
         })
         .await
         .expect_err("502");
         assert_eq!(err, "enroll failed (502): unknown error");
+    }
+
+    /// #203 decision 6, and the reason it is not merely tidiness: archive grants are sealed to a
+    /// device key (#180), so a re-login that stored its freshly minted key over the old one would
+    /// forfeit every archive sealed to the old one — silently, until somebody opened a transcript.
+    #[tokio::test]
+    async fn signing_in_again_keeps_the_device_key_the_account_already_holds() {
+        let dir = temp_dir("relogin-keeps-key");
+        let login = || {
+            let dir = dir.clone();
+            async move {
+                let stub = Arc::new(StubRelay::sequenced(
+                    vec![(
+                        "/auth/device/start",
+                        200,
+                        serde_json::json!({
+                            "deviceCode": "dc", "userCode": "AAAA",
+                            "verificationUrl": "http://test/device", "interval": 0,
+                        }),
+                    )],
+                    vec![(
+                        "/auth/device/poll",
+                        vec![(200, serde_json::json!({ "status": "ok", "userId": "u1" }))],
+                    )],
+                ));
+                run_device_login(&DeviceLoginOptions {
+                    open_browser: Arc::new(|_: &str| {}),
+                    poll_limit: 2,
+                    ..DeviceLoginOptions::new("http://relay.test", dir, stub)
+                })
+                .await
+                .expect("device login")
+            }
+        };
+
+        let first = login().await;
+        let held = cadred::paths::read_accounts(&dir).pop().expect("one account");
+        let second = login().await;
+
+        assert_eq!(first.account_id, second.account_id, "the same identity, so the same record");
+        let after = cadred::paths::read_accounts(&dir);
+        assert_eq!(after.len(), 1, "a re-login is an update, not a second account");
+        assert_eq!(after[0].secret_key, held.secret_key, "the archive-decrypting key survived");
+        assert_eq!(after[0].public_key, held.public_key);
+        // `user.json` carries the key that was *stored*, not the one just minted, or a downgraded
+        // binary would authenticate as a device this account no longer claims.
+        let legacy = cadred::paths::read_user_config(&dir).expect("user.json");
+        assert_eq!(legacy.secret_key, held.secret_key);
+    }
+
+    /// The defect #203 §A names: a second `cadre login` on the *same* relay used to overwrite the
+    /// first identity, because `user.json` could hold only one.
+    #[tokio::test]
+    async fn two_logins_on_one_relay_leave_two_accounts_on_disk() {
+        let dir = temp_dir("two-logins");
+        let login_as = |user: &'static str| {
+            let dir = dir.clone();
+            async move {
+                let stub = Arc::new(StubRelay::sequenced(
+                    vec![(
+                        "/auth/device/start",
+                        200,
+                        serde_json::json!({
+                            "deviceCode": "dc", "userCode": "AAAA",
+                            "verificationUrl": "http://test/device", "interval": 0,
+                        }),
+                    )],
+                    vec![(
+                        "/auth/device/poll",
+                        vec![(200, serde_json::json!({ "status": "ok", "userId": user }))],
+                    )],
+                ));
+                run_device_login(&DeviceLoginOptions {
+                    open_browser: Arc::new(|_: &str| {}),
+                    poll_limit: 2,
+                    ..DeviceLoginOptions::new("http://relay.test", dir, stub)
+                })
+                .await
+                .expect("device login")
+            }
+        };
+
+        let first = login_as("u1").await;
+        let first_secret = cadred::paths::read_accounts(&dir)
+            .into_iter()
+            .find(|a| a.user_id == "u1")
+            .expect("u1")
+            .secret_key;
+        let second = login_as("u2").await;
+        assert_ne!(first.account_id, second.account_id, "one relay, two identities, two ids");
+        // The first account's key is byte-for-byte what it was, not merely different from the
+        // second's — that comparison would hold even if the second login had rewritten it.
+        assert_eq!(
+            cadred::paths::read_accounts(&dir)
+                .into_iter()
+                .find(|a| a.user_id == "u1")
+                .expect("u1 survived")
+                .secret_key,
+            first_secret
+        );
+
+        let accounts = cadred::paths::read_accounts(&dir);
+        assert_eq!(accounts.len(), 2, "the first account survived the second login");
+        let mut users: Vec<&str> = accounts.iter().map(|a| a.user_id.as_str()).collect();
+        users.sort_unstable();
+        assert_eq!(users, vec!["u1", "u2"]);
+        // Each keeps its own keypair — the collision the relay's globally unique
+        // `Device_publicKey_key` would otherwise make indistinguishable.
+        assert_ne!(accounts[0].secret_key, accounts[1].secret_key);
+
+        // The most recent login is active, and naming the shared relay is now ambiguous rather than
+        // silently answered with one of them.
+        assert_eq!(
+            cadred::paths::read_active_account_id(&dir).as_deref(),
+            Some(second.account_id.as_str())
+        );
+        assert!(matches!(
+            cadred::paths::resolve_account(&dir, Some("http://relay.test")),
+            Err(cadred::paths::AccountRefusal::AmbiguousRelay { .. })
+        ));
     }
 
     /// `pair.test.ts`: "runs browser device login and persists user.json".
@@ -647,6 +849,31 @@ mod tests {
         let read_back = cadred::paths::read_user_config(&dir).expect("user.json");
         assert_eq!(read_back.user_id, "u1");
         assert_eq!(read_back.display_name, "Yihao");
+
+        // The account this login wrote beside `user.json`, and the active pointer to it.
+        let expected_id = cadred::paths::account_id_for("http://relay.test", "u1");
+        assert_eq!(result.account_id, expected_id);
+        let accounts = cadred::paths::read_accounts(&dir);
+        assert_eq!(accounts.len(), 1);
+        assert_eq!(accounts[0].account_id, expected_id);
+        assert_eq!(accounts[0].user_id, "u1");
+        assert_eq!(accounts[0].display_name, "Yihao");
+        assert_eq!(accounts[0].secret_key, read_back.secret_key, "the same keypair, not a second one");
+        assert_eq!(cadred::paths::read_active_account_id(&dir).as_deref(), Some(expected_id.as_str()));
+        // Resolution answers from `accounts/`, not `user.json`. Asserted by making the legacy file
+        // say something *different*: a test where both agree would pass either way.
+        cadred::paths::write_user_config(
+            &dir,
+            &cadred::paths::UserConfig {
+                relay_url: "http://somewhere-else.test".into(),
+                user_id: "not-u1".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "impostor".into(),
+            },
+        )
+        .expect("contradicting user.json");
+        assert_eq!(cadred::paths::resolve_account(&dir, None).expect("resolves").user_id, "u1");
 
         // The start body is what `pair.test.ts` asserts on.
         let calls = stub.calls();

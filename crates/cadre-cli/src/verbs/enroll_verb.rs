@@ -415,13 +415,21 @@ pub async fn run_workspaces(args: &WorkspacesArgs) -> u8 {
     }
 }
 
-/// `cli.ts:1159-1175` — the wrapper both verbs share: read `user.json`, authenticate, run, and
+/// `cli.ts:1159-1175` — the wrapper both verbs share: resolve the account, authenticate, run, and
 /// turn anything thrown into `error: <message>` with exit 1.
 async fn run_parsed(parsed: &EnrollmentCommand) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
-    let Some(user) = cadred::paths::read_user_config(&config_dir) else {
-        eprintln!("{NOT_LOGGED_IN}");
-        return 1;
+    // `--url` here *is* a relay, so it doubles as the account selector on a multi-relay machine.
+    let user = match cadred::paths::resolve_account(&config_dir, parsed.scope().url.as_deref()) {
+        Ok(account) => account,
+        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
+            eprintln!("{NOT_LOGGED_IN}");
+            return 1;
+        }
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return 1;
+        }
     };
     let relay_url = parsed.scope().url.clone().unwrap_or_else(|| user.relay_url.clone());
     let http: Arc<dyn cadre_archive::HttpTransport> =

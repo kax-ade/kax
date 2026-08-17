@@ -45,14 +45,24 @@ use super::NOT_LOGGED_IN;
 
 pub async fn run_ps(relay_url_override: Option<&str>, json: bool) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
-    if cadred::paths::read_user_config(&config_dir).is_none() {
-        // Written straight to stderr rather than through `report_failure`: the TypeScript emits
-        // this one line and exits 1, with no `hint:` beside it and no `--json` shape. A structured
-        // refusal here would be a nicer error and a different one.
-        eprintln!("{NOT_LOGGED_IN}");
-        return 1;
-    }
-    match ps(relay_url_override, json).await {
+    // Resolved **once** and threaded down. Resolving again inside `ps` ran the legacy migration
+    // twice per invocation and left a window where the second answer could be a different account,
+    // reported as the nonsense "the account disappeared".
+    let account = match cadred::paths::resolve_account(&config_dir, relay_url_override) {
+        Ok(account) => account,
+        // `NotSignedIn` keeps the TypeScript's exact one line -- no `hint:`, no `--json` shape --
+        // because a structured refusal here would be a nicer error and a different one. The
+        // multi-account refusals are new, so they print themselves.
+        Err(cadred::paths::AccountRefusal::NotSignedIn) => {
+            eprintln!("{NOT_LOGGED_IN}");
+            return 1;
+        }
+        Err(refusal) => {
+            eprintln!("{refusal}");
+            return 1;
+        }
+    };
+    match ps(&account, relay_url_override, json).await {
         Ok(()) => 0,
         Err(failure) => crate::cli::report_failure(&failure, json),
     }
@@ -66,13 +76,11 @@ fn relay_failure(message: String) -> Failure {
     )
 }
 
-async fn ps(relay_url_override: Option<&str>, json: bool) -> Result<(), Failure> {
-    let config_dir = cadred::paths::default_config_dir();
-    // Checked again rather than threaded through: `run_ps` refuses before this is reached, so the
-    // only way here is a `user.json` that vanished between the two reads.
-    let Some(user) = cadred::paths::read_user_config(&config_dir) else {
-        return Err(relay_failure("user.json disappeared while `cadre ps` was running".into()));
-    };
+async fn ps(
+    user: &cadred::paths::Account,
+    relay_url_override: Option<&str>,
+    json: bool,
+) -> Result<(), Failure> {
     let relay_url = relay_url_override.unwrap_or(&user.relay_url).to_string();
     let http: Arc<dyn cadre_archive::HttpTransport> =
         Arc::new(cadred::http::DaemonHttpTransport::default());

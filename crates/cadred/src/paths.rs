@@ -153,6 +153,16 @@ pub struct Binding {
     pub secret_key: String,
     #[serde(default)]
     pub workspace_id: String,
+    /// Which of this machine's accounts enrolled it — [`Account::account_id`], or empty for a
+    /// binding written before accounts existed and for a `--machine-only` enrolment nobody signed
+    /// in for.
+    ///
+    /// `#[serde(default)]` and last in declaration order, both for the same reason `workspace_id`
+    /// is: an existing `bindings/<id>.json` must keep parsing, and the keys before it must keep
+    /// their positions so a binding written by the previous version is a prefix of one written by
+    /// this one.
+    #[serde(default)]
+    pub account_id: String,
 }
 
 /// `user.json` — this machine's *human* identity, used only to authenticate archive uploads.
@@ -250,9 +260,11 @@ pub fn append_binding(config_dir: &Path, binding: &Binding) -> std::io::Result<P
 /// binding id for it with `sha256(relayUrl|machineId)[..12]`. Dropping the fallback would silently
 /// un-pair those machines — the daemon would start, advertise nothing, and look healthy.
 ///
-/// The synthesised id is **not** reproduced here: computing it needs sha2, which this crate does
-/// not otherwise link, and a *wrong* id is worse than none (it would advertise a second identity to
-/// the relay for a machine that already has one). A `relay.json` with no `bindings/` directory is
+/// The synthesised id is **not** reproduced here, and the reason has narrowed to one: a *wrong* id
+/// is worse than none, because it would advertise a second identity to the relay for a machine that
+/// already has one. (This crate now links sha2 for [`account_id_for`], so "no hash available" has
+/// stopped being the other reason — the remaining one is sufficient on its own.)
+/// A `relay.json` with no `bindings/` directory is
 /// therefore reported as a configuration the Rust daemon declines to use, loudly, rather than
 /// answered with a guess. Stated in the message the operator sees.
 #[must_use]
@@ -281,6 +293,346 @@ pub fn read_bindings(config_dir: &Path) -> Vec<Binding> {
     }
     bindings.sort_by(|a, b| a.binding_id.cmp(&b.binding_id));
     bindings
+}
+
+/// `accounts/<accountId>.json` — one relay account this machine is signed in to.
+///
+/// The multi-account counterpart of [`UserConfig`], which held exactly one of these and so could
+/// not say *which* identity a command was acting as once a machine had two. Fields are
+/// `UserConfig`'s five in their existing order with `account_id` in front, the way [`Binding`]
+/// leads with `binding_id`; nothing else is added, because any further field would be a guess
+/// about what the later slices of issue #203 need.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Account {
+    pub account_id: String,
+    pub relay_url: String,
+    pub user_id: String,
+    pub public_key: String,
+    /// Never logged. It is also a *decryption* key -- archive grants are sealed to it -- which is
+    /// why [`migrate_user_config`] copies rather than moves and sign-out must not discard it.
+    pub secret_key: String,
+    pub display_name: String,
+}
+
+/// `sha256("{relayUrl}|{userId}")[..12]`, lower-case hex.
+///
+/// The same construction as `binding_id_for` in the CLI, deliberately: both values are **file
+/// names**, and one derivation for both is what keeps `accounts/` and `bindings/` legible side by
+/// side.
+///
+/// # Why the relay URL is not canonicalised
+///
+/// `binding_id_for` hashes the raw string. Canonicalising here alone would make the two ids
+/// disagree about what one relay is; canonicalising *both* would rename every existing
+/// `bindings/<id>.json` and silently un-pair every paired machine, which is the failure
+/// [`read_bindings`] already refuses to risk. So two spellings of one relay yield two accounts --
+/// exactly as they already yield two bindings. A property inherited, not introduced.
+///
+/// # Why `userId` and not the device key
+///
+/// An account id has to survive key rotation, or a re-login would orphan the record it should be
+/// reattaching to. Keying on the user is what lets a re-login reuse the stored keypair instead of
+/// minting a second device the relay will keep sealing grants to.
+#[must_use]
+pub fn account_id_for(relay_url: &str, user_id: &str) -> String {
+    use sha2::Digest as _;
+    let digest = sha2::Sha256::digest(format!("{relay_url}|{user_id}").as_bytes());
+    let mut hex = String::with_capacity(12);
+    for byte in digest.iter().take(6) {
+        hex.push_str(&format!("{byte:02x}"));
+    }
+    hex
+}
+
+/// Two spellings of one relay URL, differing only by a trailing slash, are one relay.
+///
+/// The CLI's `same_relay` has always compared this way, and `resolve_account` comparing exactly
+/// would mean `--relay http://r/` failed to select an account stored as `http://r` while
+/// `cadre login` matched it. One rule, in the place both can reach.
+///
+/// Deliberately *not* full URL canonicalisation: [`account_id_for`] hashes the raw string, so
+/// anything cleverer here would select an account whose id was derived from different bytes.
+#[must_use]
+pub fn same_relay_url(a: &str, b: &str) -> bool {
+    a.strip_suffix('/').unwrap_or(a) == b.strip_suffix('/').unwrap_or(b)
+}
+
+#[must_use]
+pub fn accounts_dir(config_dir: &Path) -> PathBuf {
+    config_dir.join("accounts")
+}
+
+#[must_use]
+pub fn account_path(config_dir: &Path, account_id: &str) -> PathBuf {
+    accounts_dir(config_dir).join(format!("{account_id}.json"))
+}
+
+/// The active-account pointer.
+///
+/// It sits **beside** `accounts/`, not inside it: under `accounts/` the `*.json` scan in
+/// [`read_accounts`] would pick it up and log it as a malformed account on every read.
+#[must_use]
+pub fn active_account_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("active-account.json")
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ActivePointer {
+    account_id: String,
+}
+
+/// Persist one account — `accounts/<accountId>.json`, `0600` where the OS has modes.
+///
+/// "Append" in [`append_binding`]'s sense: signing in to an account this machine already holds
+/// rewrites that one file and leaves every other account alone. That is what makes a second
+/// `cadre login` on the same relay additive instead of destructive.
+///
+/// # Errors
+///
+/// Propagates the directory or file write failure.
+pub fn append_account(config_dir: &Path, account: &Account) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(accounts_dir(config_dir))?;
+    let path = account_path(config_dir, &account.account_id);
+    // `account_id` is a 48-bit truncation, so two different identities *can* land on one file name.
+    // Rewriting the file in that case would replace another account's secret key -- unreadable
+    // archives, and no error until somebody opens a transcript. Rare enough to refuse rather than
+    // design around, consequential enough not to leave silent.
+    if let Ok(raw) = std::fs::read_to_string(&path) {
+        if let Ok(existing) = serde_json::from_str::<Account>(&raw) {
+            let same_identity = same_relay_url(&existing.relay_url, &account.relay_url)
+                && existing.user_id == account.user_id;
+            if !same_identity {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::AlreadyExists,
+                    format!(
+                        "account id {} is already held by {} on {} -- refusing to overwrite a different identity's key",
+                        account.account_id, existing.user_id, existing.relay_url
+                    ),
+                ));
+            }
+        }
+    }
+    write_private_json(&path, account)?;
+    Ok(path)
+}
+
+/// Every account on this machine, sorted by id.
+///
+/// Obeys the module rule: an invalid file is logged and skipped, never fatal. One unparseable
+/// account must not hide the others, or a single corrupt file would read as "not signed in".
+#[must_use]
+pub fn read_accounts(config_dir: &Path) -> Vec<Account> {
+    let mut accounts: Vec<Account> = Vec::new();
+    if let Ok(entries) = std::fs::read_dir(accounts_dir(config_dir)) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "json") {
+                continue;
+            }
+            let Ok(raw) = std::fs::read_to_string(&path) else { continue };
+            match serde_json::from_str::<Account>(&raw) {
+                Ok(account) => accounts.push(account),
+                Err(err) => eprintln!("[cadre] {} is invalid ({err}) -- ignoring it", path.display()),
+            }
+        }
+    }
+    accounts.sort_by(|a, b| a.account_id.cmp(&b.account_id));
+    accounts
+}
+
+#[must_use]
+pub fn read_active_account_id(config_dir: &Path) -> Option<String> {
+    let raw = std::fs::read_to_string(active_account_path(config_dir)).ok()?;
+    match serde_json::from_str::<ActivePointer>(&raw) {
+        Ok(pointer) => Some(pointer.account_id),
+        Err(err) => {
+            eprintln!("[cadre] active-account.json is invalid ({err}) -- ignoring it");
+            None
+        }
+    }
+}
+
+/// # Errors
+///
+/// Propagates the directory or file write failure.
+pub fn write_active_account_id(config_dir: &Path, account_id: &str) -> std::io::Result<PathBuf> {
+    std::fs::create_dir_all(config_dir)?;
+    let path = active_account_path(config_dir);
+    write_private_json(&path, &ActivePointer { account_id: account_id.to_string() })?;
+    Ok(path)
+}
+
+/// Bring a pre-multi-account `user.json` into `accounts/`, once.
+///
+/// Returns the migrated account when it did the work, `None` when there was nothing to do --
+/// which covers both "already migrated" and "never signed in", because neither is a problem to
+/// report.
+///
+/// # Three properties, each load-bearing
+///
+/// **`user.json` is left on disk.** The obvious tidy-up is to delete it, and it is the one thing
+/// this must not do: the file holds a secret key that archive grants are sealed to (see
+/// [`Account::secret_key`]), so a migration that loses it forfeits the account's own archives
+/// with no error until somebody tries to read a transcript back. Leaving it also makes the
+/// migration reversible by deleting a directory.
+///
+/// **It is skipped entirely once `accounts/` is populated.** Otherwise a stale `user.json` would
+/// resurrect an account the user had signed out of, on every command.
+///
+/// **It is idempotent.** Re-running it writes the same bytes to the same path, so an interrupted
+/// migration is repaired by the next command rather than needing a repair tool.
+pub fn migrate_user_config(config_dir: &Path) -> Option<Account> {
+    if !read_accounts(config_dir).is_empty() {
+        return None;
+    }
+    let user = read_user_config(config_dir)?;
+    let account = Account {
+        account_id: account_id_for(&user.relay_url, &user.user_id),
+        relay_url: user.relay_url,
+        user_id: user.user_id,
+        public_key: user.public_key,
+        secret_key: user.secret_key,
+        display_name: user.display_name,
+    };
+    if let Err(err) = append_account(config_dir, &account) {
+        // Returned anyway, and that is the point: [`resolve_account`] uses this value when
+        // `accounts/` is empty, so a machine whose disk refused the write keeps working as the
+        // identity it has always had instead of reporting itself signed out.
+        eprintln!("[cadre] user.json could not be migrated into accounts/ ({err}) -- continuing with user.json");
+        return Some(account);
+    }
+    // Only after the account is durable: a pointer to a file that failed to write would be a
+    // dangling active account on the very first read.
+    //
+    // And only when there is no pointer yet. A concurrent `cadre login` may have written its own
+    // account and made it active between the emptiness check above and here; overwriting would
+    // silently move the user back to the legacy identity after they had chosen another.
+    if read_active_account_id(config_dir).is_none() {
+        if let Err(err) = write_active_account_id(config_dir, &account.account_id) {
+            eprintln!("[cadre] the active account could not be recorded ({err})");
+        }
+    }
+    Some(account)
+}
+
+/// Why "who am I" could not be answered.
+///
+/// Every variant carries what the operator needs to act, and none of them guesses. Acting as the
+/// wrong identity is worse than refusing: it would spend another account's credential and attach
+/// to another account's sessions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum AccountRefusal {
+    /// Nothing on disk at all.
+    NotSignedIn,
+    /// A relay was named that holds more than one of this machine's accounts.
+    AmbiguousRelay { relay_url: String, account_ids: Vec<String> },
+    /// The active pointer names an account that is gone, and there is no single obvious successor.
+    ActiveAccountGone { account_id: String, account_ids: Vec<String> },
+    /// The active account's file is present but unreadable. Distinct from `Gone` deliberately: a
+    /// corrupt file must not be answered by acting as somebody else.
+    ActiveAccountUnreadable { account_id: String },
+}
+
+impl std::fmt::Display for AccountRefusal {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotSignedIn => write!(f, "error: no account is signed in on this machine\n  sign in first:  cadre login <relay-url>"),
+            Self::AmbiguousRelay { relay_url, account_ids } => write!(
+                f,
+                "error: this machine holds {} accounts on {relay_url}, so it is not clear which one to act as\n  accounts:  {}\n  pick one by its id once `--account` lands; until then sign out of the ones you are not using",
+                account_ids.len(),
+                account_ids.join(", ")
+            ),
+            Self::ActiveAccountUnreadable { account_id } => write!(
+                f,
+                "error: the active account {account_id} is on disk but could not be read\n  it may be corrupt or half-written\n  sign in again to replace it:  cadre login <relay-url>"
+            ),
+            Self::ActiveAccountGone { account_id, account_ids } => write!(
+                f,
+                "error: the active account {account_id} is no longer on this machine\n  accounts:  {}\n  choose one with `cadre login <relay-url>`",
+                account_ids.join(", ")
+            ),
+        }
+    }
+}
+
+/// Answer "who am I", in one place, for every verb that used to read `user.json` directly.
+///
+/// Migrates a legacy `user.json` first, so a machine that has never seen this code resolves on its
+/// first command rather than reporting itself signed out. A read-only verb therefore may write --
+/// documented rather than avoided, because the alternative is five call sites each remembering to
+/// migrate, which is the class of bug this function exists to remove.
+///
+/// Resolution order, and the reason for it:
+///
+/// 1. `relay_url_override` **matching exactly one** account selects it. This is the seam the verbs
+///    already have -- they all take a `--relay`/`--url` override -- so a two-relay machine is
+///    usable from the CLI with no new flag.
+/// 2. An override matching *several* accounts refuses. Guessing would spend another account's
+///    credential and attach to another account's sessions.
+/// 3. An override matching **none** is not an error: it stays a pure URL override and the active
+///    account is used. That is exactly what a single-account machine does today -- `--relay` has
+///    always meant "talk to this URL with my credential" -- and turning it into a refusal here
+///    would be a regression for anyone using it to reach a relay by a second name. The cost is
+///    that a mistyped relay reaches authentication before it fails; the alternative was rejected
+///    because it changes a working flow to catch a typo.
+/// 4. Otherwise the active account, and a dangling pointer falls back **only** when exactly one
+///    account remains. With several it refuses, for (2)'s reason.
+///
+/// A machine with one account resolves exactly as `read_user_config` did, override or not. That
+/// equivalence is the regression bar for this change.
+///
+/// The returned account's `relay_url` is **not** a substitute for the caller's override: callers
+/// keep `relay_url_override.unwrap_or(&account.relay_url)` so the URL they were given is the URL
+/// they talk to.
+///
+/// # Errors
+///
+/// [`AccountRefusal`], which `Display`s as the message the operator should see.
+pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> Result<Account, AccountRefusal> {
+    let legacy = migrate_user_config(config_dir);
+    let accounts = read_accounts(config_dir);
+    if accounts.is_empty() {
+        // `legacy` is `Some` when a `user.json` was found but could not be persisted into
+        // `accounts/`. Using it keeps a working machine working; `NotSignedIn` is for a machine
+        // that genuinely holds no identity.
+        return legacy.ok_or(AccountRefusal::NotSignedIn);
+    }
+    if let Some(relay_url) = relay_url_override {
+        let matched: Vec<&Account> =
+            accounts.iter().filter(|a| same_relay_url(&a.relay_url, relay_url)).collect();
+        match matched.as_slice() {
+            [only] => return Ok((*only).clone()),
+            [] => {}
+            several => {
+                return Err(AccountRefusal::AmbiguousRelay {
+                    relay_url: relay_url.to_string(),
+                    account_ids: several.iter().map(|a| a.account_id.clone()).collect(),
+                })
+            }
+        }
+    }
+    let ids: Vec<String> = accounts.iter().map(|a| a.account_id.clone()).collect();
+    match read_active_account_id(config_dir) {
+        Some(active) => match accounts.iter().find(|a| a.account_id == active) {
+            Some(account) => Ok(account.clone()),
+            // A file *is* there for the active account, it just did not parse -- `read_accounts`
+            // logs and skips it. Falling back to whatever else is readable would run as an identity
+            // the user did not choose, so this refuses even when one other account remains.
+            // "Corrupt" and "signed out" must not look the same.
+            None if account_path(config_dir, &active).exists() => {
+                Err(AccountRefusal::ActiveAccountUnreadable { account_id: active })
+            }
+            None if accounts.len() == 1 => Ok(accounts[0].clone()),
+            None => Err(AccountRefusal::ActiveAccountGone { account_id: active, account_ids: ids }),
+        },
+        None if accounts.len() == 1 => Ok(accounts[0].clone()),
+        // No pointer and several accounts: the same refusal, with the pointer named as absent
+        // rather than as a stale id, because that is what the operator will find on disk.
+        None => Err(AccountRefusal::ActiveAccountGone { account_id: "<unset>".to_string(), account_ids: ids }),
+    }
 }
 
 #[cfg(test)]
@@ -367,6 +719,7 @@ mod tests {
             public_key: format!("pk-{machine}"),
             secret_key: format!("sk-{machine}"),
             workspace_id: format!("w-{machine}"),
+            account_id: format!("acc-{machine}"),
         };
         let b1 = binding("bbb", "http://relay-b.test", "m-b");
         let b2 = binding("aaa", "http://relay-a.test", "m-a");
@@ -382,14 +735,392 @@ mod tests {
                 assert_eq!(mode & 0o777, 0o600, "{id}");
             }
         }
-        // The keys are in `pair.ts`'s insertion order, so the two CLIs write the same bytes.
+        // The keys are in `pair.ts`'s insertion order, with `accountId` appended.
+        //
+        // The original point of pinning this was byte-parity with the TypeScript CLI writing the
+        // same state dir. That CLI is gone (`packages/cli` was deleted by the Rust port), so the
+        // order is now pinned for a narrower reason: the first six keys must keep their positions,
+        // so a binding written by the previous version stays a prefix of one written by this one
+        // and a diff of two state dirs reads as an addition rather than a rewrite.
         let raw = std::fs::read_to_string(binding_path(&dir, "aaa")).expect("read");
         let keys: Vec<&str> = raw
             .lines()
             .filter_map(|line| line.trim().strip_prefix('"'))
             .filter_map(|line| line.split('"').next())
             .collect();
-        assert_eq!(keys, vec!["bindingId", "relayUrl", "machineId", "publicKey", "secretKey", "workspaceId"]);
+        assert_eq!(
+            keys,
+            vec!["bindingId", "relayUrl", "machineId", "publicKey", "secretKey", "workspaceId", "accountId"]
+        );
+    }
+
+    fn account(id: &str, relay: &str, user: &str) -> Account {
+        Account {
+            account_id: id.to_string(),
+            relay_url: relay.to_string(),
+            user_id: user.to_string(),
+            public_key: format!("pk-{user}"),
+            secret_key: format!("sk-{user}"),
+            display_name: format!("name-{user}"),
+        }
+    }
+
+    #[test]
+    fn an_account_id_is_twelve_lower_case_hex_and_depends_on_both_halves() {
+        let id = account_id_for("http://relay.test", "u1");
+        assert_eq!(id.len(), 12, "{id}");
+        assert!(id.chars().all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)), "{id}");
+        assert_eq!(id, account_id_for("http://relay.test", "u1"), "stable across calls");
+        assert_ne!(id, account_id_for("http://relay.test", "u2"), "the user is part of it");
+        assert_ne!(id, account_id_for("http://other.test", "u1"), "the relay is part of it");
+        // The property the whole issue turns on: same relay, two users, two distinct file names.
+        assert_ne!(account_id_for("http://r", "a"), account_id_for("http://r", "b"));
+    }
+
+    #[test]
+    fn two_accounts_on_one_relay_coexist_and_neither_overwrites_the_other() {
+        let dir = temp_dir("two-on-one-relay");
+        let a = account(&account_id_for("http://relay.test", "u1"), "http://relay.test", "u1");
+        let b = account(&account_id_for("http://relay.test", "u2"), "http://relay.test", "u2");
+        append_account(&dir, &a).expect("a");
+        append_account(&dir, &b).expect("b");
+        let mut expected = vec![a, b];
+        expected.sort_by(|x, y| x.account_id.cmp(&y.account_id));
+        assert_eq!(read_accounts(&dir), expected);
+    }
+
+    #[test]
+    fn accounts_are_read_in_id_order_and_a_broken_one_does_not_hide_the_rest() {
+        let dir = temp_dir("accounts-order");
+        append_account(&dir, &account("zzz", "http://z", "uz")).expect("z");
+        append_account(&dir, &account("aaa", "http://a", "ua")).expect("a");
+        std::fs::write(accounts_dir(&dir).join("broken.json"), "{ not json").expect("write");
+        let ids: Vec<String> = read_accounts(&dir).into_iter().map(|a| a.account_id).collect();
+        assert_eq!(ids, vec!["aaa".to_string(), "zzz".to_string()]);
+    }
+
+    #[test]
+    fn the_active_pointer_is_not_stored_where_the_account_scan_would_read_it() {
+        let dir = temp_dir("active-pointer");
+        append_account(&dir, &account("aaa", "http://a", "ua")).expect("a");
+        write_active_account_id(&dir, "aaa").expect("pointer");
+        // One account, not two: the pointer must not be parsed as a malformed account.
+        assert_eq!(read_accounts(&dir).len(), 1);
+        assert!(!active_account_path(&dir).starts_with(accounts_dir(&dir)));
+        assert_eq!(read_active_account_id(&dir).as_deref(), Some("aaa"));
+    }
+
+    #[test]
+    fn an_appended_account_is_not_world_readable() {
+        let dir = temp_dir("account-mode");
+        append_account(&dir, &account("aaa", "http://a", "ua")).expect("a");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(account_path(&dir, "aaa")).expect("stat").permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
+    }
+
+    #[test]
+    fn user_json_migrates_once_stays_on_disk_and_the_second_run_is_a_no_op() {
+        let dir = temp_dir("migrate");
+        let config = UserConfig {
+            relay_url: "http://relay.test".into(),
+            user_id: "u1".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            display_name: "Yihao".into(),
+        };
+        write_user_config(&dir, &config).expect("user.json");
+
+        let migrated = migrate_user_config(&dir).expect("migrates");
+        let expected_id = account_id_for("http://relay.test", "u1");
+        assert_eq!(migrated.account_id, expected_id);
+        assert_eq!(migrated.secret_key, "sk", "the key comes across, or archives are forfeited");
+        assert_eq!(read_active_account_id(&dir).as_deref(), Some(expected_id.as_str()));
+        assert!(user_config_path(&dir).exists(), "user.json is copied, never moved");
+
+        // Idempotent: nothing further to do, and the account is untouched.
+        assert_eq!(migrate_user_config(&dir), None);
+        assert_eq!(read_accounts(&dir), vec![migrated]);
+    }
+
+    #[test]
+    fn migration_does_not_resurrect_user_json_once_accounts_exist() {
+        // The signed-out case: a stale `user.json` beside a populated `accounts/` must not bring
+        // the old identity back on every command.
+        let dir = temp_dir("migrate-skip");
+        append_account(&dir, &account("aaa", "http://a", "ua")).expect("a");
+        write_user_config(
+            &dir,
+            &UserConfig {
+                relay_url: "http://stale.test".into(),
+                user_id: "old".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "old".into(),
+            },
+        )
+        .expect("user.json");
+        assert_eq!(migrate_user_config(&dir), None);
+        assert_eq!(read_accounts(&dir).len(), 1, "the stale identity was not added");
+    }
+
+    #[test]
+    fn resolving_one_account_with_no_override_matches_what_user_json_used_to_answer() {
+        let dir = temp_dir("resolve-one");
+        let only = account(&account_id_for("http://relay.test", "u1"), "http://relay.test", "u1");
+        append_account(&dir, &only).expect("a");
+        assert_eq!(resolve_account(&dir, None), Ok(only));
+    }
+
+    /// The regression bar, stated as a comparison rather than as a shape: every field the old
+    /// `read_user_config` answered with has to survive migration unchanged, because the secret key
+    /// decrypts archives and the display name is what other humans see.
+    #[test]
+    fn a_migrated_account_carries_every_field_user_json_held() {
+        let dir = temp_dir("resolve-equivalence");
+        let legacy = UserConfig {
+            relay_url: "http://relay.test".into(),
+            user_id: "u1".into(),
+            public_key: "pk-1".into(),
+            secret_key: "sk-1".into(),
+            display_name: "Yihao".into(),
+        };
+        write_user_config(&dir, &legacy).expect("user.json");
+        let resolved = resolve_account(&dir, None).expect("resolves");
+        assert_eq!(resolved.relay_url, legacy.relay_url);
+        assert_eq!(resolved.user_id, legacy.user_id);
+        assert_eq!(resolved.public_key, legacy.public_key);
+        assert_eq!(resolved.secret_key, legacy.secret_key);
+        assert_eq!(resolved.display_name, legacy.display_name);
+    }
+
+    #[test]
+    fn a_relay_override_selects_across_a_trailing_slash() {
+        // `cadre login` has always compared relays with one trailing slash absorbed; an exact
+        // comparison here would fail to select the account that command wrote.
+        let dir = temp_dir("resolve-slash");
+        let a = account("aaa", "http://a.test", "ua");
+        append_account(&dir, &a).expect("a");
+        append_account(&dir, &account("bbb", "http://b.test", "ub")).expect("b");
+        write_active_account_id(&dir, "bbb").expect("pointer");
+        assert_eq!(resolve_account(&dir, Some("http://a.test/")), Ok(a));
+    }
+
+    #[test]
+    fn a_corrupt_active_account_refuses_rather_than_becoming_another_identity() {
+        // `read_accounts` skips a file it cannot parse, so without this the sole *readable* account
+        // looks like "the one obvious successor" and the command runs as somebody the user did not
+        // choose. Corrupt and signed-out must not look the same.
+        let dir = temp_dir("resolve-corrupt-active");
+        append_account(&dir, &account("aaa", "http://a.test", "ua")).expect("a");
+        std::fs::write(account_path(&dir, "bbb"), "{ half-written").expect("corrupt");
+        write_active_account_id(&dir, "bbb").expect("pointer");
+        assert_eq!(
+            resolve_account(&dir, None).expect_err("refuses"),
+            AccountRefusal::ActiveAccountUnreadable { account_id: "bbb".into() }
+        );
+    }
+
+    #[test]
+    fn an_account_id_collision_refuses_rather_than_overwriting_another_key() {
+        // 48 bits of id, so a collision is possible; overwriting would replace a secret key and
+        // make that account's archives unreadable with no error at all.
+        let dir = temp_dir("account-collision");
+        append_account(&dir, &account("shared", "http://a.test", "ua")).expect("first");
+        let intruder = account("shared", "http://b.test", "ub");
+        let err = append_account(&dir, &intruder).expect_err("refuses");
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert!(err.to_string().contains("ua"), "{err}");
+        // The original is untouched.
+        assert_eq!(read_accounts(&dir)[0].user_id, "ua");
+    }
+
+    #[test]
+    fn re_appending_the_same_identity_is_an_update_not_a_collision() {
+        let dir = temp_dir("account-update");
+        append_account(&dir, &account("aaa", "http://a.test", "ua")).expect("first");
+        let mut renamed = account("aaa", "http://a.test/", "ua");
+        renamed.display_name = "New Name".into();
+        append_account(&dir, &renamed).expect("the same identity may be rewritten");
+        assert_eq!(read_accounts(&dir)[0].display_name, "New Name");
+    }
+
+    #[test]
+    fn a_migration_that_cannot_be_persisted_still_resolves_as_the_legacy_identity() {
+        // A machine that worked before must not become "not signed in" because one write failed.
+        // `accounts/` occupied by a *file* is the portable way to make `create_dir_all` refuse.
+        let dir = temp_dir("migrate-unwritable");
+        write_user_config(
+            &dir,
+            &UserConfig {
+                relay_url: "http://relay.test".into(),
+                user_id: "u1".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "Yihao".into(),
+            },
+        )
+        .expect("user.json");
+        std::fs::write(accounts_dir(&dir), "not a directory").expect("block accounts/");
+        let resolved = resolve_account(&dir, None).expect("still resolves");
+        assert_eq!(resolved.user_id, "u1");
+        assert_eq!(resolved.secret_key, "sk");
+    }
+
+    #[test]
+    fn migration_does_not_steal_an_active_pointer_another_login_already_set() {
+        // The race: a resolver reads the legacy identity, a concurrent `cadre login` writes its own
+        // account and makes it active, then the resolver's migration lands. Overwriting the pointer
+        // would move the user back to the identity they had just moved away from.
+        let dir = temp_dir("migrate-pointer-race");
+        write_user_config(
+            &dir,
+            &UserConfig {
+                relay_url: "http://legacy.test".into(),
+                user_id: "old".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "old".into(),
+            },
+        )
+        .expect("user.json");
+        write_active_account_id(&dir, "chosen-by-a-newer-login").expect("pointer");
+        migrate_user_config(&dir).expect("migrates");
+        assert_eq!(
+            read_active_account_id(&dir).as_deref(),
+            Some("chosen-by-a-newer-login"),
+            "the pointer another process set was left alone"
+        );
+    }
+
+    #[test]
+    fn resolving_migrates_a_legacy_user_json_on_the_first_command() {
+        let dir = temp_dir("resolve-migrates");
+        write_user_config(
+            &dir,
+            &UserConfig {
+                relay_url: "http://relay.test".into(),
+                user_id: "u1".into(),
+                public_key: "pk".into(),
+                secret_key: "sk".into(),
+                display_name: "Yihao".into(),
+            },
+        )
+        .expect("user.json");
+        let resolved = resolve_account(&dir, None).expect("resolves");
+        assert_eq!(resolved.user_id, "u1");
+        assert_eq!(read_accounts(&dir).len(), 1, "and left the account behind for next time");
+    }
+
+    #[test]
+    fn a_relay_override_picks_the_account_on_that_relay() {
+        let dir = temp_dir("resolve-override");
+        let a = account("aaa", "http://a.test", "ua");
+        let b = account("bbb", "http://b.test", "ub");
+        append_account(&dir, &a).expect("a");
+        append_account(&dir, &b).expect("b");
+        write_active_account_id(&dir, "aaa").expect("pointer");
+        assert_eq!(resolve_account(&dir, Some("http://b.test")), Ok(b), "the override beats the active account");
+    }
+
+    #[test]
+    fn two_accounts_on_the_named_relay_is_refused_and_names_both() {
+        let dir = temp_dir("resolve-ambiguous");
+        append_account(&dir, &account("aaa", "http://r.test", "ua")).expect("a");
+        append_account(&dir, &account("bbb", "http://r.test", "ub")).expect("b");
+        let refusal = resolve_account(&dir, Some("http://r.test")).expect_err("refuses");
+        assert_eq!(
+            refusal,
+            AccountRefusal::AmbiguousRelay {
+                relay_url: "http://r.test".into(),
+                account_ids: vec!["aaa".into(), "bbb".into()],
+            }
+        );
+        let message = refusal.to_string();
+        assert!(message.contains("aaa") && message.contains("bbb"), "{message}");
+    }
+
+    #[test]
+    fn a_relay_no_account_matches_stays_a_url_override_and_does_not_refuse() {
+        // Today's behaviour on a single-account machine: `--relay` names the URL to talk to and the
+        // only credential is used. Turning that into a refusal would break anyone reaching one
+        // relay by a second name, so the override is a selector *when it matches* and nothing more.
+        let dir = temp_dir("resolve-unmatched-override");
+        let only = account("aaa", "http://a.test", "ua");
+        append_account(&dir, &only).expect("a");
+        assert_eq!(resolve_account(&dir, Some("http://other.test")), Ok(only));
+    }
+
+    #[test]
+    fn an_unmatched_override_with_several_accounts_still_resolves_the_active_one() {
+        let dir = temp_dir("resolve-unmatched-many");
+        let a = account("aaa", "http://a.test", "ua");
+        append_account(&dir, &a).expect("a");
+        append_account(&dir, &account("bbb", "http://b.test", "ub")).expect("b");
+        write_active_account_id(&dir, "aaa").expect("pointer");
+        assert_eq!(resolve_account(&dir, Some("http://nowhere.test")), Ok(a));
+    }
+
+    #[test]
+    fn a_dangling_active_pointer_falls_back_only_when_one_account_remains() {
+        let dir = temp_dir("resolve-dangling-one");
+        let only = account("aaa", "http://a.test", "ua");
+        append_account(&dir, &only).expect("a");
+        write_active_account_id(&dir, "gone").expect("pointer");
+        assert_eq!(resolve_account(&dir, None), Ok(only), "one obvious successor");
+    }
+
+    #[test]
+    fn a_dangling_active_pointer_with_several_accounts_is_refused() {
+        let dir = temp_dir("resolve-dangling-many");
+        append_account(&dir, &account("aaa", "http://a.test", "ua")).expect("a");
+        append_account(&dir, &account("bbb", "http://b.test", "ub")).expect("b");
+        write_active_account_id(&dir, "gone").expect("pointer");
+        assert_eq!(
+            resolve_account(&dir, None).expect_err("refuses"),
+            AccountRefusal::ActiveAccountGone {
+                account_id: "gone".into(),
+                account_ids: vec!["aaa".into(), "bbb".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn no_pointer_and_several_accounts_is_refused_rather_than_guessed() {
+        let dir = temp_dir("resolve-no-pointer");
+        append_account(&dir, &account("aaa", "http://a.test", "ua")).expect("a");
+        append_account(&dir, &account("bbb", "http://b.test", "ub")).expect("b");
+        assert_eq!(
+            resolve_account(&dir, None).expect_err("refuses"),
+            AccountRefusal::ActiveAccountGone {
+                account_id: "<unset>".into(),
+                account_ids: vec!["aaa".into(), "bbb".into()],
+            }
+        );
+    }
+
+    #[test]
+    fn nothing_on_disk_resolves_to_not_signed_in() {
+        let dir = temp_dir("resolve-empty");
+        assert_eq!(resolve_account(&dir, None).expect_err("refuses"), AccountRefusal::NotSignedIn);
+        assert_eq!(resolve_account(&dir, Some("http://a.test")).expect_err("refuses"), AccountRefusal::NotSignedIn);
+    }
+
+    #[test]
+    fn a_binding_written_before_account_ids_reads_back_with_an_empty_owner() {
+        let dir = temp_dir("binding-no-account");
+        std::fs::create_dir_all(dir.join("bindings")).expect("bindings dir");
+        std::fs::write(
+            dir.join("bindings/aaa.json"),
+            r#"{"bindingId":"aaa","relayUrl":"http://r","machineId":"m","publicKey":"p","secretKey":"s","workspaceId":"w"}"#,
+        )
+        .expect("write");
+        let bindings = read_bindings(&dir);
+        assert_eq!(bindings.len(), 1, "an older binding still parses");
+        assert_eq!(bindings[0].account_id, "", "and reads as owned by nobody");
     }
 
     /// `pair.test.ts`: "runs browser device login and persists user.json" — the persistence half.

@@ -64,6 +64,13 @@ chrono = { workspace = true }
 futures = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+# `paths::account_id_for` -- `sha256("{relayUrl}|{userId}")[..12]`, the *file name* an account is
+# stored under, matching how the CLI derives a binding id. Linked here rather than in the CLI
+# because `paths` owns the state-dir vocabulary and the daemon will need accounts too (issue #203
+# §B). This does **not** unblock synthesising a missing binding id in `read_bindings`: that is
+# declined because a *wrong* id advertises a second machine identity to the relay, which is a
+# different and still-standing reason.
+sha2 = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
 uuid = { workspace = true }
