@@ -109,6 +109,131 @@ impl From<&ScriptedEvent> for NormalizedEvent {
     }
 }
 
+/// A terminal that prints one thing and remembers its size.
+///
+/// Everything here is the smallest shape that makes a `pty` binding *observable* from outside the
+/// daemon: bytes on the screen prove the terminal view was reached, and the size proves the geometry
+/// the client measured travelled all the way to the adapter rather than only onto the wire.
+#[derive(Clone, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct FakePtyConfig {
+    /// Written to every subscriber once, shortly after `start`. `\r\n` is *not* appended: a
+    /// terminal is bytes, and a test that wants a line ending says so.
+    #[serde(default)]
+    pub output: String,
+    /// The pid the channel reports. A number rather than this process's, because a `pty` summary
+    /// carries it and a test asserting on it should not have to ask the daemon what it is.
+    #[serde(default)]
+    pub pid: Option<u32>,
+}
+
+/// The channel itself.
+///
+/// `cols`/`rows` are **read from mutable state**, never cached, because the terminal follows the
+/// pane: the view measures itself, sends `pty.resize`, and the daemon re-broadcasts a snapshot built
+/// from these two. A channel reporting the size it was spawned at would letterbox every viewer
+/// against a geometry the child no longer has — the same reason the real `node-pty` channel reads
+/// them live.
+struct FakePtyChannel {
+    size: Mutex<(u16, u16)>,
+    pid: u32,
+    written: Mutex<Vec<u8>>,
+    /// Keyed rather than a `Vec`, so a dropped [`Subscription`] can actually remove one, and behind
+    /// an `Arc` so the unsubscribe closure can hold the map without holding the channel. A fake
+    /// whose listeners only ever accumulate would keep delivering a rebound session's bytes to the
+    /// bridge that was detached from it — quietly, and only in whichever test rebinds.
+    listeners: Arc<Mutex<std::collections::BTreeMap<u64, Arc<crate::types::DataListener>>>>,
+    next_listener: Mutex<u64>,
+    /// Output waiting for somebody to hear it. See [`FakePtyChannel::on_data`].
+    pending: Mutex<Vec<u8>>,
+}
+
+// Hand-written because a `DataListener` is a boxed closure and closures are not `Debug`, and
+// `PtyChannel` requires it — the same reason `cadre_shell`'s own test pty writes one.
+impl std::fmt::Debug for FakePtyChannel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("FakePtyChannel")
+            .field("size", &*self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner))
+            .field("pid", &self.pid)
+            .finish()
+    }
+}
+
+impl crate::types::PtyChannel for FakePtyChannel {
+    fn cols(&self) -> u16 {
+        self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner).0
+    }
+
+    fn rows(&self) -> u16 {
+        self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner).1
+    }
+
+    fn pid(&self) -> u32 {
+        self.pid
+    }
+
+    /// Subscribe — and **flush whatever was produced before anybody was listening**.
+    ///
+    /// A real terminal's first bytes race the daemon's subscription and the loser is simply lost;
+    /// a fake that lost them would be a test that fails on a slow machine and passes on a fast one.
+    /// The first byte here is deterministic instead: it is delivered to whoever subscribes,
+    /// whenever that happens. That removes the only timing guess in this double.
+    fn on_data(&self, listener: crate::types::DataListener) -> crate::types::Subscription {
+        let listener = Arc::new(listener);
+        let id = {
+            let mut next = self.next_listener.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            *next += 1;
+            *next
+        };
+        self.listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(id, Arc::clone(&listener));
+        let waiting =
+            std::mem::take(&mut *self.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+        if !waiting.is_empty() {
+            listener(&waiting);
+        }
+        // Removal, not a no-op: see the `listeners` field.
+        let listeners = Arc::clone(&self.listeners);
+        crate::types::Subscription::new(move || {
+            listeners.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&id);
+        })
+    }
+
+    fn write(&self, data: &[u8]) {
+        self.written.lock().unwrap_or_else(std::sync::PoisonError::into_inner).extend_from_slice(data);
+    }
+
+    fn resize(&self, cols: u16, rows: u16) -> bool {
+        *self.size.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = (cols, rows);
+        true
+    }
+}
+
+impl FakePtyChannel {
+    /// Deliver `chunk`, or **hold it until somebody subscribes**. See [`Self::on_data`].
+    fn emit(&self, chunk: &[u8]) {
+        let listeners: Vec<Arc<crate::types::DataListener>> = self
+            .listeners
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .values()
+            .map(Arc::clone)
+            .collect();
+        if listeners.is_empty() {
+            self.pending
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .extend_from_slice(chunk);
+            return;
+        }
+        for listener in listeners {
+            listener(chunk);
+        }
+    }
+}
+
 /// `FakeAdapterOptions`, as a file.
 ///
 /// Field names are the TypeScript's, `camelCase`, because the party writing this file is a
@@ -146,6 +271,19 @@ pub struct FakeAdapterConfig {
     /// reason to know — pass an absolute one.
     #[serde(default)]
     pub observations: Option<PathBuf>,
+    /// Stand in for the **`pty`** driver rather than the `sdk` one.
+    ///
+    /// Absent — the default — the fake is `sdk`, and that default is load-bearing: `pty` mode is
+    /// resolved by *mode*, so an adapter that claimed it without a [`PtyChannel`] would hand a
+    /// rebind a session advertising a terminal that does not exist. Present, the channel exists,
+    /// and the fake takes the pty adapter's id instead so a `mode: "pty"` spawn resolves to it and
+    /// the real `claude-pty` is gone from the registry — exactly as the `sdk` fake replaces
+    /// `claude`.
+    ///
+    /// One fake serves one mode. A test needing both spawns two daemons, which is what "one daemon
+    /// per observation file" already implies.
+    #[serde(default)]
+    pub pty: Option<FakePtyConfig>,
     /// Which vendor this fake stands in for. Defaults to `claude`, matching the TypeScript's
     /// `vendor = "claude"`.
     ///
@@ -170,6 +308,17 @@ impl FakeAdapterConfig {
             .map_err(|e| format!("{FAKE_ADAPTER_ENV}={} could not be read: {e}", path.display()))?;
         let config: Self = serde_json::from_str(&text)
             .map_err(|e| format!("{FAKE_ADAPTER_ENV}={} is not a valid fake-adapter config: {e}", path.display()))?;
+        // Refused here rather than at registration, so the message names the *file*. A fake that
+        // shadows no real driver is not a double: it would add a `(vendor, mode)` pair the shipping
+        // daemon does not have, and the test built on it would be asserting against a machine
+        // nobody runs.
+        if default_adapter_id_for(config.vendor(), config.mode()).is_none() {
+            return Err(format!(
+                "there is no {:?}/{:?} driver for this fake to stand in for",
+                config.vendor(),
+                config.mode()
+            ));
+        }
         if let Some(observations) = &config.observations {
             // Emptying a path someone else's file happens to be at is the one destructive thing
             // this type does, so it is fenced before it is done: an existing file is only truncated
@@ -210,6 +359,12 @@ impl FakeAdapterConfig {
     pub fn vendor(&self) -> Vendor {
         self.vendor.unwrap_or(Vendor::Claude)
     }
+
+    /// Which driver this fake stands in for. `sdk` unless a [`FakePtyConfig`] was supplied.
+    #[must_use]
+    pub fn mode(&self) -> SessionMode {
+        if self.pty.is_some() { SessionMode::Pty } else { SessionMode::Sdk }
+    }
 }
 
 /// Who made a decision, as the observation file carries them.
@@ -230,8 +385,21 @@ pub struct ObservedDecider {
 pub enum FakeObservation {
     /// A session started. Present so a test can tell "spawn never reached the adapter" from
     /// "spawn reached it and nothing was sent afterwards".
+    ///
+    /// `cols`/`rows` are the geometry the *adapter* was asked for, and they are here rather than
+    /// left to the wire for a specific reason: a `pty` spawn's size is decided by the client, typed
+    /// on `SpawnOptions`, and threaded through the daemon — so a request that carried it and an
+    /// adapter that received it are two different claims. Absent for an `sdk` spawn, which has no
+    /// terminal to size.
     #[serde(rename_all = "camelCase")]
-    Start { seq: u64, cwd: String },
+    Start {
+        seq: u64,
+        cwd: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        cols: Option<u16>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rows: Option<u16>,
+    },
     /// `sent` — an input the daemon delivered.
     #[serde(rename_all = "camelCase")]
     Sent { seq: u64, text: String },
@@ -380,6 +548,7 @@ pub struct FakeSession {
     respond_permission_error: Option<String>,
     session_scoped_approvals: bool,
     observer: Arc<Observer>,
+    pty: Option<Arc<FakePtyChannel>>,
 }
 
 #[async_trait]
@@ -430,6 +599,10 @@ impl AgentSession for FakeSession {
     fn session_scoped_approvals(&self) -> bool {
         self.session_scoped_approvals
     }
+
+    fn pty(&self) -> Option<Arc<dyn crate::types::PtyChannel>> {
+        self.pty.clone().map(|channel| channel as Arc<dyn crate::types::PtyChannel>)
+    }
 }
 
 /// The scriptable double itself.
@@ -443,8 +616,22 @@ pub struct FakeAdapter {
 }
 
 impl FakeAdapter {
+    /// # Panics
+    ///
+    /// If the config names a `(vendor, mode)` pair with no real driver to stand in for. That is the
+    /// same rule [`FakeAdapterConfig::load`] enforces, checked again here because **this
+    /// constructor is public and does not go through `load`**: a Rust caller writing
+    /// `FakeAdapterConfig { vendor: Codex, pty: Some(..), .. }` by hand would otherwise reach
+    /// [`AgentAdapter::id`] and panic there instead, several frames from the mistake. A fake that
+    /// shadows nothing is not a double — see `default_adapter_id_for`.
     #[must_use]
     pub fn new(config: FakeAdapterConfig) -> Self {
+        assert!(
+            default_adapter_id_for(config.vendor(), config.mode()).is_some(),
+            "there is no {:?}/{:?} driver for this fake to stand in for",
+            config.vendor(),
+            config.mode()
+        );
         let observer = Arc::new(Observer::new(config.observations.clone()));
         Self { config, observer }
     }
@@ -498,18 +685,36 @@ impl FakeAdapter {
 ///
 /// Kept in step with `cadre_daemon::registry`'s own table by
 /// `the_fake_takes_the_id_a_default_spawn_resolves_to` in `cadred`.
+///
+/// `mode` picks which driver is being replaced. `Sdk` is the vendor default a spawn naming no
+/// adapter resolves to; `Pty` is the id `resolve_for_mode(vendor, Pty, None)` finds, and there is
+/// **no codex one** — §5.3 closes PTY mode for Codex with measured evidence, so a `pty` fake for
+/// that vendor would shadow nothing and is refused when the config is loaded.
+#[must_use]
+pub fn default_adapter_id_for(vendor: Vendor, mode: SessionMode) -> Option<&'static str> {
+    match (vendor, mode) {
+        (Vendor::Claude, SessionMode::Sdk) => Some("claude"),
+        (Vendor::Codex, SessionMode::Sdk) => Some("codex-app-server"),
+        (Vendor::Claude, SessionMode::Pty) => Some("claude-pty"),
+        // No codex PTY driver (§5.3), and no ACP driver of any vendor in this build. Both answer
+        // "nothing to stand in for" rather than being silently treated as `sdk`.
+        (Vendor::Codex, SessionMode::Pty) | (_, SessionMode::Acp) => None,
+    }
+}
+
+/// The `sdk` id for a vendor, which is what a spawn naming no adapter resolves to.
 #[must_use]
 pub fn default_adapter_id(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "claude",
-        Vendor::Codex => "codex-app-server",
-    }
+    default_adapter_id_for(vendor, SessionMode::Sdk).expect("every vendor has an sdk driver")
 }
 
 #[async_trait]
 impl AgentAdapter for FakeAdapter {
     fn id(&self) -> &'static str {
-        default_adapter_id(self.config.vendor())
+        // The `expect` is unreachable: [`FakeAdapterConfig::load`] refuses a `(vendor, mode)` pair
+        // with no driver to replace, which is the only way this could be `None`.
+        default_adapter_id_for(self.config.vendor(), self.config.mode())
+            .expect("the config was validated when it was loaded")
     }
 
     fn vendor(&self) -> Vendor {
@@ -517,10 +722,24 @@ impl AgentAdapter for FakeAdapter {
     }
 
     fn capabilities(&self) -> AdapterCapabilities {
-        // `sdk`, unconditionally: the fake has no terminal and `pty` mode is resolved by mode
-        // rather than by id, so claiming it would hand a `pty` rebind an adapter with no
-        // `PtyChannel` — a session advertising a terminal that does not exist.
-        AdapterCapabilities { interactive_approvals: true, mode: Some(SessionMode::Sdk) }
+        // The mode is claimed **only when there is a `PtyChannel` behind it**: `pty` is resolved by
+        // mode rather than by id, so an adapter claiming it without a channel would hand a rebind a
+        // session advertising a terminal that does not exist.
+        //
+        // `interactive_approvals` follows the driver being replaced rather than being a constant.
+        // The real `ClaudePtyAdapter` declares `false` because the TUI owns its own prompt and no
+        // `permission_request` is produced in that mode (§8.1); a fake claiming otherwise would put
+        // an approval path in front of a client that the shipping daemon does not.
+        match self.config.mode() {
+            SessionMode::Pty => {
+                AdapterCapabilities { interactive_approvals: false, mode: Some(SessionMode::Pty) }
+            }
+            // `Acp` cannot reach here — `mode()` answers `Sdk` or `Pty` and nothing else — so it
+            // shares the `sdk` arm rather than inventing a third set of capabilities.
+            SessionMode::Sdk | SessionMode::Acp => {
+                AdapterCapabilities { interactive_approvals: true, mode: Some(SessionMode::Sdk) }
+            }
+        }
     }
 
     async fn start(
@@ -535,12 +754,35 @@ impl AgentAdapter for FakeAdapter {
             sink.close();
         }
         let cwd = opts.cwd.clone();
-        self.observer.record(|seq| FakeObservation::Start { seq, cwd });
+        let (cols, rows) = (opts.cols, opts.rows);
+        self.observer.record(|seq| FakeObservation::Start { seq, cwd, cols, rows });
+        let pty = self.config.pty.as_ref().map(|config| {
+            let channel = Arc::new(FakePtyChannel {
+                // 80x24 for a caller that named no size — a terminal with no opinion — and never
+                // `0`, which would describe a screen one column wide.
+                size: Mutex::new((opts.cols.unwrap_or(80).max(1), opts.rows.unwrap_or(24).max(1))),
+                pid: config.pid.unwrap_or(4242),
+                written: Mutex::new(Vec::new()),
+                listeners: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+                next_listener: Mutex::new(0),
+                pending: Mutex::new(Vec::new()),
+            });
+            // Emitted **now**, and held until the daemon subscribes. The daemon builds its binding
+            // after `start` returns, so nothing is listening yet — and a timer chosen to be "long
+            // enough" would be a race whose losing side is a terminal that comes up blank for a
+            // reason no assertion could name. `emit` buffers instead, so the first bytes are
+            // delivered to whoever subscribes, whenever that is.
+            if !config.output.is_empty() {
+                channel.emit(config.output.as_bytes());
+            }
+            channel
+        });
         let session = FakeSession {
             sink,
             respond_permission_error: self.config.respond_permission_error.clone(),
             session_scoped_approvals: self.config.session_scoped_approvals,
             observer: Arc::clone(&self.observer),
+            pty,
         };
         Ok((Box::new(session), events))
     }
@@ -666,7 +908,7 @@ mod tests {
         assert_eq!(
             records,
             vec![
-                FakeObservation::Start { seq: 1, cwd: "/work".into() },
+                FakeObservation::Start { seq: 1, cwd: "/work".into(), cols: None, rows: None },
                 FakeObservation::Sent { seq: 2, text: "hello".into() },
                 FakeObservation::Decision {
                     seq: 3,
@@ -765,8 +1007,125 @@ mod tests {
             FakeAdapter::new(FakeAdapterConfig { vendor: Some(Vendor::Codex), ..Default::default() });
         assert_eq!(codex.id(), "codex-app-server");
         assert_eq!(codex.vendor(), Vendor::Codex);
-        // `sdk` on both: see `capabilities`.
+        // `sdk` on both, because neither asked for a terminal: see `capabilities`.
         assert_eq!(codex.capabilities().mode, Some(SessionMode::Sdk));
+    }
+
+    /// The three facts a `pty` fake has to get right *together*, and the reason they are one test:
+    /// each is satisfiable by getting another wrong. Claiming the mode without a channel is the
+    /// defect the `sdk`-only default existed to prevent; taking the `sdk` id while claiming `pty`
+    /// would leave the real `claude-pty` reachable and shadow the wrong driver.
+    #[tokio::test]
+    async fn a_pty_fake_takes_the_pty_id_claims_the_mode_and_has_a_channel_behind_it() {
+        let adapter = FakeAdapter::new(FakeAdapterConfig {
+            pty: Some(FakePtyConfig { output: "claude> ready\r\n".into(), pid: Some(4242) }),
+            keep_open: true,
+            ..Default::default()
+        });
+        assert_eq!(adapter.id(), "claude-pty");
+        assert_eq!(adapter.capabilities().mode, Some(SessionMode::Pty));
+        // The real `ClaudePtyAdapter`'s declaration, not a convenient one: the TUI owns its prompt.
+        assert!(!adapter.capabilities().interactive_approvals);
+
+        let opts = SpawnOptions { cols: Some(120), rows: Some(40), ..SpawnOptions::new("/work") };
+        let (session, _events) = adapter.start(opts).await.expect("started");
+        let channel = session.pty().expect("a pty binding must have a channel");
+        assert_eq!((channel.cols(), channel.rows()), (120, 40));
+        assert_eq!(channel.pid(), 4242);
+        // The geometry the adapter was *asked* for is observable, which is a different claim from
+        // the geometry it reports: a request that lost `cols` on the way would still produce a
+        // channel with a plausible default.
+        assert_eq!(
+            adapter.observations(),
+            vec![FakeObservation::Start {
+                seq: 1,
+                cwd: "/work".into(),
+                cols: Some(120),
+                rows: Some(40)
+            }]
+        );
+        // Read live, never cached — a viewer that captured the size at open letterboxes every later
+        // frame against a geometry the child no longer has.
+        assert!(channel.resize(80, 24));
+        assert_eq!((channel.cols(), channel.rows()), (80, 24));
+    }
+
+    /// The two properties that replaced a `setTimeout`, and they are one decision: the first bytes
+    /// are **held for whoever subscribes**, and a dropped subscription stops receiving.
+    ///
+    /// Without the first, the fixture is a race the daemon wins on a fast machine and loses on a
+    /// slow one — the terminal comes up blank and no assertion can say why. Without the second, a
+    /// rebind's detached bridge keeps being handed bytes it no longer owns.
+    #[tokio::test]
+    async fn the_first_bytes_wait_for_a_listener_and_a_dropped_subscription_stops_receiving() {
+        use crate::types::PtyChannel as _;
+
+        let adapter = FakeAdapter::new(FakeAdapterConfig {
+            pty: Some(FakePtyConfig { output: "first".into(), pid: None }),
+            keep_open: true,
+            ..Default::default()
+        });
+        let (session, _events) = adapter.start(SpawnOptions::new("/work")).await.expect("started");
+        let channel = session.pty().expect("a channel");
+
+        // Subscribed *after* `start` returned, which is when the daemon does it — and the bytes
+        // produced before that arrive anyway.
+        let heard = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&heard);
+        let subscription = channel.on_data(Box::new(move |chunk: &[u8]| {
+            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+        }));
+        assert_eq!(&*heard.lock().unwrap(), &["first".to_string()], "the first bytes were dropped");
+
+        // A second channel, so `emit` is reachable: the trait has no way to make a terminal speak,
+        // which is the point of it. The rules under test are the channel's, not the adapter's.
+        let direct = FakePtyChannel {
+            size: Mutex::new((80, 24)),
+            pid: 1,
+            written: Mutex::new(Vec::new()),
+            listeners: Arc::new(Mutex::new(std::collections::BTreeMap::new())),
+            next_listener: Mutex::new(0),
+            pending: Mutex::new(Vec::new()),
+        };
+        let seen = Arc::new(Mutex::new(Vec::<String>::new()));
+        let sink = Arc::clone(&seen);
+        let live = direct.on_data(Box::new(move |chunk: &[u8]| {
+            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+        }));
+        direct.emit(b"while listening");
+        drop(live);
+        direct.emit(b"after unsubscribing");
+        assert_eq!(
+            &*seen.lock().unwrap(),
+            &["while listening".to_string()],
+            "a dropped subscription kept receiving"
+        );
+        // ...and the bytes nobody heard are held rather than lost, which is the same rule as above.
+        let sink = Arc::clone(&seen);
+        let _next = direct.on_data(Box::new(move |chunk: &[u8]| {
+            sink.lock().unwrap().push(String::from_utf8_lossy(chunk).into_owned());
+        }));
+        assert_eq!(
+            &*seen.lock().unwrap(),
+            &["while listening".to_string(), "after unsubscribing".to_string()]
+        );
+
+        // The unused-field warning `written` would otherwise carry: writing is what a client does.
+        direct.write(b"typed");
+        assert_eq!(&*direct.written.lock().unwrap(), b"typed");
+    }
+
+    /// A fake that shadows nothing is not a double. Refused when the config is *loaded*, so the
+    /// message names the file rather than surfacing as a daemon with a `(vendor, mode)` pair the
+    /// shipping one does not have.
+    #[test]
+    fn a_pty_fake_for_a_vendor_with_no_pty_driver_is_refused_at_load() {
+        let dir = std::env::temp_dir().join(format!("cadre-fake-nopty-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = write_config(&dir, json!({ "vendor": "codex", "pty": { "output": "x" } }));
+        let error = FakeAdapterConfig::load(&path).expect_err("codex has no pty driver");
+        assert!(error.contains("no Codex/Pty driver"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

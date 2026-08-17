@@ -15,7 +15,7 @@ body:
     attributes:
       label: Component
       description: >-
-        The same vocabulary as the commit scope you'll use. Note `packages/daemon`
+        The same vocabulary as the commit scope you'll use. Note `crates/cadred`
         is `cadred` and `packages/client` is `desktop`.
       options:
         - protocol

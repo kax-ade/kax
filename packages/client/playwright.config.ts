@@ -20,6 +20,28 @@ export default defineConfig({
   // See `playwright.packaged.config.ts`.
   testIgnore: /packaged\.spec\.ts/,
   outputDir: "test-results",
+  /**
+   * Build the `cadre` binary the daemon-backed specs drive, once, before any worker starts. The same
+   * file vitest uses; see `src/test-support/global-setup.ts` for why it may not happen inside a test.
+   */
+  globalSetup: "./src/test-support/global-setup.ts",
+  /**
+   * A ceiling on the **whole run**, under the CI job's own so that a hang is reported rather than
+   * cancelled.
+   *
+   * Playwright's per-test timeout cannot save a run from something that stalls the event loop or
+   * hangs after the last test, and a job cancelled by the workflow uploads no report and no trace —
+   * so the one artifact that would name the offending spec is exactly what gets discarded. This makes
+   * that outcome a *failure* instead, with the reporter's output and the `if: failure()` upload intact.
+   *
+   * **35 minutes, and the number is measured rather than guessed.** This suite takes 2.4 minutes on
+   * a developer machine and **18m45s** on a CI runner — `workbench.spec.ts` alone is 8.3 of those
+   * minutes. A first attempt at 20 minutes therefore killed a perfectly healthy run at 19m40s while
+   * it was still making progress, which is the failure mode a diagnosis bound must not have: too
+   * tight and it becomes the thing that breaks CI. It sits under the workflow's own step and job
+   * limits (40 and 45), so the order in which the three can fire is the order that keeps evidence.
+   */
+  globalTimeout: 35 * 60_000,
   projects: [
     {
       name: "chromium",

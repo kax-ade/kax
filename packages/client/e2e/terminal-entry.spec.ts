@@ -15,24 +15,48 @@
  *
  * Every existing gate for the button, the dialog and the switch seeds `mode` straight into the store
  * (`scenarios/registry.tsx`, `SessionPanel.test.tsx`), which is why a roster that never satisfies the
- * gate stayed invisible. So this drives a **real `SessionManager`** - the daemon's own spawn,
- * `applyBinding` and mirror-registration paths - behind the **shipping entry** (`src/main.tsx`, from
- * the built bundle), and checks both shapes a user actually has:
+ * gate stayed invisible. So this drives a **real `cadred`** - the Rust daemon, in its own process -
+ * behind the **shipping entry** (`src/main.tsx`, from the built bundle), and checks both shapes a
+ * user actually has:
  *
- * - an app-managed session the daemon really started: the button is there;
- * - a mirror: the button is correctly absent, and the pane says so *where the button would be* and
+ * - an app-managed session the daemon really started: the switch is there;
+ * - a mirror: the switch is correctly absent, and the pane says so *where the switch would be* and
  *   offers the take-over that is the documented escape (§3.3) - which really does produce a session
  *   that can enter a terminal.
  *
- * Only the agent process is faked (a queue that stays open rather than a `claude` child). Everything
- * between it and the pixels - binding split, summary flattening, roster broadcast, the socket, the
- * store, the workbench - is the shipping code.
+ * # What the move out of process changed
+ *
+ * The daemon used to be built here, so the two shapes were *injected*: `registerDeferredMirror` for
+ * the mirror and a `fixedProbe` for the occupancy. Neither method exists across a socket, and the
+ * substitutes are the real mechanisms rather than doubles of them:
+ *
+ * - the mirror is a **Claude transcript on disk**, under a home directory belonging to this test,
+ *   discovered by the daemon's own `MirrorDiscovery`;
+ * - the occupancy is a **`~/.claude/sessions/<pid>.json` entry naming a process that exists**, read
+ *   by the daemon's own `ClaudeLiveness`. So "taking it over stops the process" is now literally
+ *   checked: the pid the entry named has to stop existing, which the injected probe could not have
+ *   shown at all.
+ *
+ * Only the agent is faked (`CADRE_FAKE_ADAPTER`, a queue that stays open rather than a `claude`
+ * child). Everything between it and the pixels - binding split, summary flattening, roster
+ * broadcast, the socket, the store, the workbench - is the shipping code.
  */
 import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
-import { AdapterRegistry, AsyncEventQueue, SessionManager } from "cadred";
-import type { AgentAdapter, AgentSession, NormalizedEvent } from "cadred";
-import { TransportServer } from "@cadre/transport";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+  control,
+  idleProcess,
+  interceptingProxy,
+  startDaemon,
+  writeClaudeTranscript,
+  writeLivenessEntry,
+  type DaemonControl,
+  type InterceptingProxy,
+  type RunningDaemon,
+} from "../src/test-support/rust-daemon.js";
 import { startDistServer, type DistServer } from "./_dist-server.js";
 
 let dist: DistServer;
@@ -53,8 +77,11 @@ test.afterAll(async () => {
  * active, and the other is simply not on screen. Sharing a cwd puts both rows in one group; `name`
  * would then be `basename(cwd)` for both, so each is renamed through the daemon's own
  * `session.rename` to keep the rows distinguishable.
+ *
+ * A real directory rather than the literal `C:/work/cadre` this used to name: the daemon starts an
+ * agent in it, and a path that does not exist is a spawn failure rather than a fixture.
  */
-const CWD = "C:/work/cadre";
+const MIRROR_ID = "mirror-1";
 const SPAWNED = "spawned-under-cadre";
 const MIRRORED = "mirror-of-a-terminal";
 /** What the session that *replaces* the mirror is renamed to, once takeover has produced it. */
@@ -63,100 +90,129 @@ const TAKEN_OVER = "taken-over-from-the-mirror";
 const SPAWNED_LINE = "Started under CADRE.";
 const MIRRORED_LINE = "Started in a terminal, outside CADRE.";
 
+let daemon: RunningDaemon | undefined;
+let ctl: DaemonControl | undefined;
+let proxy: InterceptingProxy | undefined;
+let occupant: ReturnType<typeof idleProcess> | undefined;
 /**
- * An agent whose event stream **stays open**, unlike `FakeAdapter`'s.
+ * The directories this spec makes, as opposed to the one `startDaemon` makes and removes.
  *
- * `FakeAdapter` closes its queue as soon as the scripted events are in, and `Session` treats the end
- * of the stream as the end of the session - so a session spawned through it is `ended` almost at
- * once, and every affordance gated on `status === "running"` (which is all of them here) would be
- * absent for the right reason and hide the wrong one.
+ * A mirror is a transcript on disk and a session runs in a real cwd, so both are made here — and
+ * nothing else would ever delete them. One suite run is six of them; a month of them is not.
  */
-const queues: AsyncEventQueue<NormalizedEvent>[] = [];
-
-function openAgent(line: string): AgentSession {
-  const queue = new AsyncEventQueue<NormalizedEvent>();
-  queues.push(queue);
-  queue.push({ kind: "assistant_text", data: { text: line } });
-  return {
-    events: queue,
-    async send() {},
-    async respondPermission() {},
-    async stop() {
-      queue.close();
-    },
-  };
-}
-
-function liveClaudeAdapter(): AgentAdapter {
-  return {
-    id: "claude",
-    vendor: "claude",
-    capabilities: { interactiveApprovals: true },
-    async start() {
-      return openAgent(SPAWNED_LINE);
-    },
-  };
-}
-
-let manager: SessionManager | undefined;
-let daemon: TransportServer | undefined;
-
-const SEED_CTX = { connectionId: "seed", reply: () => {} };
+const scratch: string[] = [];
 
 /** Name a session through the daemon, so the roster row is identifiable. */
 function rename(sessionId: string, name: string): void {
-  manager!.handle({ type: "session.rename", sessionId, name }, SEED_CTX);
+  ctl!.send({ type: "session.rename", sessionId, name });
+}
+
+/** The daemon's roster, as the daemon reports it. */
+async function summaries(): Promise<Record<string, unknown>[]> {
+  return ctl!.sessions();
+}
+
+/**
+ * Every error the daemon has put on the session stream, newest last.
+ *
+ * A take-over that the daemon *refuses* — because the process would not stop, because nothing can
+ * stop it on this platform — produces one of these and no second session. Without reading them, the
+ * only symptom is a roster that stayed at one, and "the take-over never produced a second live
+ * session" is a description of the symptom rather than of the cause. The daemon has already written
+ * the cause down; this is what puts it in the failure.
+ */
+function daemonErrors(): string[] {
+  return ctl!
+    .events()
+    .filter((e) => e.type === "session.event")
+    .map((e) => (e.event as { kind?: string; data?: { message?: string } } | undefined))
+    .filter((event) => event?.kind === "error")
+    .map((event) => event?.data?.message ?? "(no message)");
 }
 
 /**
  * A real daemon holding the two shapes the user's roster is made of, and the app booted against it.
  *
  * The spawn goes through `session.spawn` rather than a hand-built summary, because the field the bug
- * turns on (`mode`) is set by `applyBinding` on that path and by nothing else.
- */
-/**
- * A liveness probe the test controls.
+ * turns on (`mode`) is set by the daemon's own binding path and by nothing else.
  *
- * Occupancy has to be **established**, not assumed: a daemon that can see nothing running a
- * discovered conversation derives `dead`, which is writable and awakenable. That is the model, so a
- * test about a *refusal* has to supply the process that causes it.
+ * `occupied` decides whether anything is executing the mirrored conversation. Occupancy has to be
+ * **established**, not assumed: a daemon that can see nothing running a discovered conversation
+ * derives `dead`, which is writable and awakenable. That is the model, so a test about a *refusal*
+ * has to supply the process that causes it.
  */
-function fixedProbe(occupant: { kind: "process"; pid: number; cwd?: string } | null) {
-  return {
-    occupantOf: () => occupant,
-    refresh: async () => false,
-    stop: async () => null,
-  };
-}
+async function bootAgainstRealDaemon(page: Page, options: { occupied: boolean }): Promise<void> {
+  /**
+   * Playwright's 30 s default was set when the daemon was an object in this process. It is a
+   * process now, and before the first assertion this test pays for a `cargo build` no-op, a daemon
+   * start, a filesystem walk that has to *find* the mirror, and the built bundle booting - none of
+   * which is what any assertion here is about. At 30 s the budget expires inside the take-over poll
+   * and the failure reads as "the take-over never happened" when the take-over had not been
+   * reached.
+   */
+  test.setTimeout(180_000);
+  const cwd = mkdtempSync(join(tmpdir(), "cadre-entry-"));
+  const home = mkdtempSync(join(tmpdir(), "cadre-entry-home-"));
+  scratch.push(cwd, home);
+  writeClaudeTranscript(home, { sessionId: MIRROR_ID, cwd, assistantText: MIRRORED_LINE });
+  if (options.occupied) {
+    occupant = idleProcess();
+    writeLivenessEntry(home, { pid: occupant.pid, sessionId: MIRROR_ID, cwd });
+  }
 
-async function bootAgainstRealDaemon(
-  page: Page,
-  occupant: { kind: "process"; pid: number; cwd?: string } | null = null,
-): Promise<void> {
-  const registry = new AdapterRegistry();
-  registry.register(liveClaudeAdapter());
-  manager = new SessionManager({ registry, liveness: fixedProbe(occupant) });
-
-  manager.handle({ type: "session.spawn", machineId: "local", vendor: "claude", cwd: CWD, args: {} }, SEED_CTX);
-  manager.registerDeferredMirror({
-    sessionId: "mirror-1",
-    machineId: "local",
-    vendor: "claude",
-    cwd: CWD,
-    factory: async () => openAgent(MIRRORED_LINE),
+  daemon = await startDaemon({
+    home,
+    mirror: true,
+    // An agent whose event stream **stays open**. A closed one is a session that has `ended` almost
+    // at once, and every affordance gated on `status === "running"` - which is all of them here -
+    // would then be absent for the right reason and hide the wrong one.
+    fake: { scripted: [{ kind: "assistant_text", data: { text: SPAWNED_LINE } }], keepOpen: true },
   });
-  // The spawn is asynchronous inside the manager; the roster must hold both before the app asks.
-  await expect
-    .poll(() => manager!.listSessionSummaries().length, { timeout: 10_000 })
-    .toBe(2);
-  rename("mirror-1", MIRRORED);
-  rename(manager.listSessionSummaries().find((s) => s.state === "alive")!.sessionId, SPAWNED);
+  ctl = await control(daemon.url);
+  ctl.send({ type: "session.spawn", machineId: "local", vendor: "claude", cwd, args: {} });
 
-  daemon = new TransportServer(manager);
-  await daemon.start();
+  // Both shapes must be on the roster before the app asks for it: the spawn is asynchronous inside
+  // the daemon, and the mirror has to be walked off disk.
+  await expect
+    .poll(async () => (await ctl!.sessions()).length, {
+      timeout: 60_000,
+      message: "the daemon never held both a spawned session and a discovered mirror",
+    })
+    .toBe(2);
+  const rows = await summaries();
+  rename(MIRROR_ID, MIRRORED);
+  rename(rows.find((s) => s.sessionId !== MIRROR_ID)!.sessionId as string, SPAWNED);
+
+  /**
+   * **A machine that can run Claude in a terminal, said rather than inherited.**
+   *
+   * `canEnterPty` consults what the *machine* advertises, so with no `claude` on `PATH` the daemon's
+   * probe drops the vendor from `capabilities` and its `claude/pty` pair with it — and the client
+   * correctly replaces every affordance this spec is about with "This machine can run Claude, but not
+   * in a terminal". That is right behaviour and the wrong fixture: it made these three tests pass on
+   * a developer machine with the CLI installed and fail on a CI runner without one, which is a test
+   * whose subject is the roster deciding its result from the runner's `PATH`.
+   *
+   * Which `(vendor, mode)` pairs a machine offers is a fact about that machine, so it is stated here
+   * and asserted where it belongs — `spawn-mode.spec.ts` owns the advertisement itself, including
+   * every refusal drawn from a machine that cannot. `unavailable` is dropped for the same reason:
+   * left in place it names a vendor this fixture has just claimed works.
+   */
+  proxy = await interceptingProxy(daemon.url, (message) => {
+    if (message.type !== "daemon.info.result") return message;
+    return {
+      ...message,
+      capabilities: ["claude"],
+      adapters: [
+        { vendor: "claude", mode: "sdk" },
+        { vendor: "claude", mode: "pty" },
+      ],
+      unavailable: undefined,
+    };
+  });
 
   const settings = {
-    daemonUrl: `ws://127.0.0.1:${daemon.port}`,
+    daemonUrl: proxy.url,
     userId: "boot-user",
     name: "Boot User",
     themeId: "quiet-editorial",
@@ -172,11 +228,18 @@ async function bootAgainstRealDaemon(
 }
 
 test.afterEach(async () => {
+  ctl?.close();
+  ctl = undefined;
+  await proxy?.close();
+  proxy = undefined;
+  // Graceful: `daemon.shutdown` stops the agent this spec started. A kill would leave it behind.
   await daemon?.stop();
   daemon = undefined;
-  await manager?.stopAll();
-  manager = undefined;
-  for (const queue of queues.splice(0)) queue.close();
+  occupant?.stop();
+  occupant = undefined;
+  // After the daemon: a running one holds a log and a session cwd, and Windows refuses to remove a
+  // directory something has open.
+  for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
 /** Open a conversation from the CHATS pane the way a user does, and wait for its pane. */
@@ -189,11 +252,11 @@ async function openSession(page: Page, name: string, status = "running"): Promis
 }
 
 test("a session the daemon really started offers the way into a terminal", async ({ page }) => {
-  await bootAgainstRealDaemon(page);
+  await bootAgainstRealDaemon(page, { occupied: false });
   await openSession(page, SPAWNED);
 
   await expect(page.getByText(SPAWNED_LINE)).toBeVisible({ timeout: 20_000 });
-  // The affordance itself, on a summary whose `mode` came from the daemon's own `applyBinding`.
+  // The affordance itself, on a summary whose `mode` the daemon decided.
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toBeVisible();
 });
 
@@ -205,7 +268,8 @@ test("a session the daemon really started offers the way into a terminal", async
  * it. Read-only is a consequence of that occupancy, not a category the session was born into.
  */
 test("an occupied session names the process, and taking it over runs it here in place", async ({ page }) => {
-  await bootAgainstRealDaemon(page, { kind: "process", pid: 4821, cwd: CWD });
+  await bootAgainstRealDaemon(page, { occupied: true });
+  const pid = occupant!.pid;
   await openSession(page, MIRRORED);
 
   await expect(page.getByText(MIRRORED_LINE)).toBeVisible({ timeout: 20_000 });
@@ -214,7 +278,7 @@ test("an occupied session names the process, and taking it over runs it here in 
   const note = page.getByRole("note", { name: "terminal unavailable" });
   await expect(note, "an occupied session offers no terminal and says nothing about it").toBeVisible();
   // The pid, not a category: CADRE knows which process it is about to end, so it says which.
-  await expect(note).toContainText(/pid 4821/);
+  await expect(note).toContainText(new RegExp(`pid ${pid}`));
   await expect(note).toContainText(/take over/i);
 
   /**
@@ -243,19 +307,57 @@ test("an occupied session names the process, and taking it over runs it here in 
    * the spawned one, and this conversation now awake under the same id.
    */
   await note.getByRole("button", { name: /take over/i }).click();
+
+  /**
+   * **And here the platforms genuinely differ**, which the injected probe this test used to carry
+   * concealed: it answered `stop: async () => null`, so a take-over always "succeeded".
+   *
+   * A real take-over asks the occupying process to stop and waits for it (§5(b)) — and on Windows
+   * `DefaultProcessProbe::request_stop` returns `false` unconditionally, because the only stop the
+   * platform offers kills the process mid-write, which is how a transcript gets truncated. So the
+   * shipping daemon **refuses** here and says why. That is the product, not a gap in the fixture,
+   * and asserting the POSIX outcome on Windows would be asserting something no user gets.
+   */
+  if (process.platform === "win32") {
+    await expect(
+      page.getByText(/cannot ask pid \d+ to stop gracefully on Windows/i),
+      "the refusal has to reach the person who pressed the button, with its reason",
+    ).toBeVisible({ timeout: 30_000 });
+    // Nothing was taken: the conversation is still the other process's.
+    const refused = await summaries();
+    expect(refused.find((s) => s.sessionId === MIRROR_ID)!.state).toBe("occupied");
+    expect(occupant!.alive(), "a refused take-over must not have signalled anything").toBe(true);
+    return;
+  }
+
   await expect
-    .poll(
-      () => manager!.listSessionSummaries().filter((s) => s.state === "alive" && s.status === "running").length,
-      { timeout: 20_000 },
-    )
-    .toBe(2);
-  expect(manager!.listSessionSummaries()).toHaveLength(2);
-  expect(manager!.listSessionSummaries().map((s) => s.sessionId)).toContain("mirror-1");
+    .poll(async () => (await summaries()).filter((s) => s.state === "alive" && s.status === "running").length, {
+      timeout: 30_000,
+      message: "the take-over never produced a second live session",
+    })
+    .toBe(2)
+    .catch((error: Error) => {
+      // Re-thrown with what the daemon said, which is the difference between "it did not happen"
+      // and "it was refused, and here is why". A refusal is the likeliest cause and the only one
+      // whose reason is already written down.
+      const refusals = daemonErrors();
+      throw new Error(
+        `${error.message}\n\nthe daemon reported: ${refusals.length === 0 ? "(no error at all)" : refusals.join("; ")}`,
+      );
+    });
+  const after = await summaries();
+  expect(after).toHaveLength(2);
+  expect(after.map((s) => s.sessionId)).toContain(MIRROR_ID);
+  // The occupancy was **ended** rather than routed around, and the pid the registry named is where
+  // that is checkable. The injected probe could not have shown it at all.
+  await expect
+    .poll(() => occupant!.alive(), { timeout: 30_000, message: `the take-over left pid ${pid} running` })
+    .toBe(false);
 
   // And the loop closes in the UI: the awakened conversation offers the terminal it could not.
-  const awakened = manager!.listSessionSummaries().find((s) => s.sessionId === "mirror-1")!;
+  const awakened = after.find((s) => s.sessionId === MIRROR_ID)!;
   expect(awakened.mode, "an awakened conversation must be rebindable").toBe("sdk");
-  rename(awakened.sessionId, TAKEN_OVER);
+  rename(MIRROR_ID, TAKEN_OVER);
   await openSession(page, TAKEN_OVER);
   await expect(page.getByRole("button", { name: "Terminal", exact: true })).toBeVisible({ timeout: 20_000 });
 });
@@ -271,7 +373,7 @@ test("an occupied session names the process, and taking it over runs it here in 
  * The sentence is gone and the control is there, which is the direction that closes the gap.
  */
 test("a dead session offers the terminal itself, with nothing to take over and nothing to warn about", async ({ page }) => {
-  await bootAgainstRealDaemon(page, null);
+  await bootAgainstRealDaemon(page, { occupied: false });
   await openSession(page, MIRRORED);
 
   await expect(page.getByText(MIRRORED_LINE)).toBeVisible({ timeout: 20_000 });

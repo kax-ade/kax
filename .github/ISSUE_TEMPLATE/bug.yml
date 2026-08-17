@@ -7,7 +7,7 @@ body:
     attributes:
       label: Component
       description: >-
-        Best guess is fine. Note `packages/daemon` is `cadred` and
+        Best guess is fine. Note `crates/cadred` is `cadred` and
         `packages/client` is `desktop`.
       options:
         - protocol

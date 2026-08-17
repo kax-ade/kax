@@ -13,4 +13,4 @@
 
 pub mod fake;
 
-pub use fake::{FakeAdapter, FakeAdapterConfig, FakeObservation, FAKE_ADAPTER_ENV};
+pub use fake::{FakeAdapter, FakeAdapterConfig, FakeObservation, FakePtyConfig, FAKE_ADAPTER_ENV};

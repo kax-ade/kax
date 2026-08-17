@@ -393,6 +393,24 @@ impl SessionHost for DaemonHost {
         Subscription::new(unsubscribe)
     }
 
+    /// **Say so, or [`Self::handle_binary`] is never called.**
+    ///
+    /// `on_binary_message` checks this *before* it decodes a frame, so a host that implements the
+    /// bulk path and forgets to advertise it has that path silently switched off: `fs.writeFile`
+    /// parses and authorizes, and then waits out its deadline for content the server dropped at the
+    /// socket. Every file the desktop app saved through a local daemon failed that way, with
+    /// nothing logged at either end, until the GUI's filesystem suite started driving a real
+    /// `cadred` and reported `ETIMEDOUT: fs.writeFile.result`.
+    ///
+    /// `self.fs.is_some()` rather than an unconditional `true`, matching the guard in
+    /// [`Self::handle_binary`]: a composition with no filesystem has nothing to hand a frame to,
+    /// and answering `true` there would only buy the decode. The relay's decorator answers `true`
+    /// unconditionally for a different reason, spelled out on `RelayFsHost::handles_binary` — which
+    /// is also where this defect is named as the thing that decorator must not inherit.
+    fn handles_binary(&self) -> bool {
+        self.fs.is_some()
+    }
+
     fn handle_binary(&self, frame: BinaryFrameMessage, ctx: &Arc<ReplyContext>) {
         // File content arrives **here**, not in `handle`: `fs.writeFile` receives its bytes as
         // binary frames. Without this the command parses, authorizes and then waits for a payload
@@ -480,6 +498,27 @@ mod tests {
             Arc::new(info_stub),
             Arc::new(move || *shutdowns.lock().unwrap() += 1),
         )
+    }
+
+    /// **A bulk path nobody is told about is a bulk path that never runs.**
+    ///
+    /// `on_binary_message` consults `handles_binary` before it decodes anything, so this host's
+    /// `handle_binary` was unreachable while the trait default (`false`) stood — and the symptom
+    /// was not an error but a silence: `fs.writeFile` authorized, waited, and expired. Asserted on
+    /// the trait object rather than on the struct, because a bare inherent method of the same name
+    /// would satisfy an assertion here and still leave the transport asking the default.
+    #[test]
+    fn a_daemon_with_a_filesystem_advertises_the_bulk_path_its_writes_arrive_on() {
+        let with_fs = host_with(Arc::new(Mutex::new(0))).with_fs(cadre_fs::FsManager::builder().build());
+        assert!(
+            (&with_fs as &dyn SessionHost).handles_binary(),
+            "fs.writeFile content arrives as binary frames; a host that does not say so has every \
+             upload dropped at the socket"
+        );
+        // ...and a composition with no filesystem still says no, which is what makes the answer a
+        // fact about this host rather than a constant.
+        let without_fs = host_with(Arc::new(Mutex::new(0)));
+        assert!(!(&without_fs as &dyn SessionHost).handles_binary());
     }
 
     #[tokio::test]

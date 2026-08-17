@@ -35,9 +35,11 @@
  *
  *   cargo run -p cadre-archive --bin emit-archive -- target/rust-archive.json
  *
- * Step 2, from a checkout with `node_modules` installed:
+ * Step 2, from a checkout with `node_modules` installed. **`CADRE_FORK_ENTRY` is now required and
+ * has no working value in this repo** — the module it named was deleted with the TypeScript daemon;
+ * see the note on its resolution below:
  *
- *   CADRE_FORK_ENTRY=file:///<repo>/packages/daemon/src/archive/fork.ts \
+ *   CADRE_FORK_ENTRY=file:///<repo>/<a module exporting downloadAndDecrypt> \
  *   CADRE_CRYPTO_ENTRY=file:///<repo>/packages/crypto/src/index.ts \
  *     node_modules/.bin/tsx <worktree>/crates/cadre-archive/interop/verify-rust-archive.mjs \
  *                           <worktree>/crates/target/rust-archive.json
@@ -58,10 +60,34 @@ if (!argPath) {
 }
 
 const here = new URL("./", import.meta.url);
-const forkSpecifier = process.env.CADRE_FORK_ENTRY
-  ?? new URL("../../../packages/daemon/src/archive/fork.ts", here).href;
+/**
+ * **The oracle this step needs no longer exists, and there is no default that could stand in.**
+ *
+ * `packages/daemon/src/archive/fork.ts` was deleted with the TypeScript daemon. The only TypeScript
+ * archive reader left is the client's in-page one, `packages/client/src/crypto/archive-reader.ts`,
+ * and it is not a drop-in: it exports `readArchive(contents, inputs)` rather than
+ * `downloadAndDecrypt(...)`, and takes the viewer's own key material rather than a machine key. So
+ * re-pointing this at it is a real adaptation of the section below, not a path change — see the
+ * follow-up in `docs/superpowers/deferred-followups.md`.
+ *
+ * Refused loudly rather than defaulted, because the failure to avoid is a *silent* one: step (2)
+ * below does the crypto itself and would still print `OK`, leaving the impression that the
+ * Rust → TypeScript direction is fenced when the half that reads it through shipping code is gone.
+ */
+const forkSpecifier = process.env.CADRE_FORK_ENTRY;
 const cryptoSpecifier = process.env.CADRE_CRYPTO_ENTRY
   ?? new URL("../../../packages/crypto/src/index.ts", here).href;
+
+if (!forkSpecifier) {
+  console.error(
+    "CADRE_FORK_ENTRY is required, and its old default is gone: `packages/daemon/src/archive/fork.ts`\n"
+      + "was deleted with the TypeScript daemon. Point it at a module exporting `downloadAndDecrypt`,\n"
+      + "or adapt this script to `packages/client/src/crypto/archive-reader.ts`'s `readArchive`, which\n"
+      + "is now the only shipping TypeScript reader. Running without an oracle would fence the format\n"
+      + "and claim to have fenced the code path.",
+  );
+  process.exit(2);
+}
 
 const { downloadAndDecrypt } = await import(forkSpecifier);
 const { b64, b64decode, boxOpen, convertPublicKey, convertSecretKey, secretboxOpen } =

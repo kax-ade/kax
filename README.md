@@ -91,15 +91,15 @@ that produces one. A `cadre-relay` written in TypeScript existed until 2026-08-1
 [migration spec](./docs/superpowers/specs/2026-08-16-delete-the-typescript-relay.md) is the
 record of what moved and what was lost with it.
 
-The machine side is mid-port. `packages/daemon`, `packages/cli` and `packages/adapter` are
-what runs today; `crates/` is their Rust successor and is compiled and tested in CI, but no
-installer bundles it yet.
+The machine side is Rust. `crates/` holds the daemon and the CLI, the desktop app runs the
+`cadre` binary as a bundled sidecar, and the TypeScript `packages/cli` and `packages/daemon`
+they were ported from have both been deleted. What is left under `packages/` is the front end,
+the shared schema, and the two libraries the webview still imports.
 
 | Package | Purpose |
 | --- | --- |
 | `@cadre/protocol` | **The schema source of truth.** Vendor-agnostic wire schema authored as Zod schemas + inferred types, for commands (spawn, input, permission decision, session list/attach) and events (session event, list result, lifecycle) (DESIGN.md §8). Emits a JSON Schema artifact from which the Go and Rust types are generated. Survives the Rust port. |
 | `@cadre/adapter` | **Now only the normalizers a browser runs**: pure functions turning a Claude Agent SDK message stream and a Codex rollout line into protocol events, for the client's in-page archive reader. The three agent adapters that drove a vendor process (Claude Agent SDK, Codex codex-sdk, Codex app-server) were ported to `crates/cadre-adapter` and deleted. |
-| `cadred` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. Note the name: this package is `packages/daemon`, the **TypeScript** daemon. Being ported to `crates/cadred`. |
 | `@cadre/transport` | Local WebSocket server + client carrying protocol messages, with broadcast and per-request targeted replies, a browser-safe client entry, `RelayTransportClient` (E2E-encrypted relay mode with a WebRTC data path, Phase 4), and `MultiMachineTransport` (Phase 5 — pools one relay client per machine for cross-machine fan-out). |
 | `cadre-cli` | **Rust, not TypeScript** (`crates/cadre-cli`). The CLI and the composition root: daemon lifecycle, relay enrolment, session spawn/attach/run, machine sharing. The TypeScript `cadre` package it was ported from was deleted once the port was complete. [Full surface below](#the-cli). |
 | `@cadre/client` | The desktop GUI — React + a Tauri 2 shell: session sidebar, live transcript, attributed send, inline permission approval, and a relay machine picker with cross-machine fan-out + capability-filtered spawn, over the same protocol/transport. |
@@ -116,16 +116,17 @@ is a standalone crate outside it). Built and tested in CI — `cargo test --work
 
 | Crate | Replaces |
 | --- | --- |
-| `cadred` | The composition root — `packages/cli`'s daemon half. The only crate with a `main.rs`. |
-| `cadre-daemon` | `packages/daemon`'s session core. |
-| `cadre-adapter`, `cadre-claude-sdk` | `packages/adapter`. |
+| `cadred` | The composition root — the daemon half of the deleted `packages/cli`. |
+| `cadre-daemon` | The session core: a `SessionManager` that drives adapters, owns `sessionId`/`seq`/`ts`, tracks session summaries, and buffers events for attach/replay. Was `packages/daemon`. |
+| `cadre-adapter`, `cadre-claude-sdk` | `packages/adapter`'s daemon half. |
 | `cadre-protocol` | Generated types + binding logic. Never reads the Zod source; consumes the emitted JSON Schema. |
 | `cadre-transport`, `cadre-relay-client`, `cadre-webrtc`, `cadre-forwarder` | `packages/transport`'s daemon half. |
 | `cadre-crypto` | `packages/crypto`'s daemon half. |
-| `cadre-shell`, `cadre-fs`, `cadre-vcs`, `cadre-archive`, `cadre-daemon-support` | The corresponding subsystems in `packages/daemon`. |
+| `cadre-shell`, `cadre-fs`, `cadre-vcs`, `cadre-archive`, `cadre-daemon-support` | The daemon's shell, filesystem, VCS, archival and discovery subsystems. |
 
-`crates/cadre-cli` **is** the CLI that ships. The TypeScript `packages/cli` it was ported from
-has been deleted, and the desktop app runs the Rust binary as a bundled sidecar.
+`crates/cadre-cli` **is** the CLI that ships, and `crates/cadred` **is** the daemon. The
+TypeScript `packages/cli` and `packages/daemon` they were ported from have both been deleted,
+and the desktop app runs the Rust binary as a bundled sidecar.
 
 ## Getting started
 
