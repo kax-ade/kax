@@ -130,8 +130,100 @@ function productVersion(): string {
   return conf.version;
 }
 
-export default defineConfig(({ mode }) => {
+/**
+ * The dev server's port, named once because the sign-in default below is an origin built from it.
+ *
+ * `tauri.conf.json`'s `devUrl` is the third copy and cannot import this, so it stays a literal;
+ * `e2e/dev-gateway.test.ts` is what stops the two drifting.
+ */
+const DEV_PORT = 3000;
+
+/**
+ * The two Go services behind the dev gateway, overridable for a host-run stack.
+ *
+ * deploy/docker-compose.dev.yml publishes cadre-api on 8788 and cadre-relay on 8790. Someone
+ * running `go run ./cmd/cadre-api` on the host instead (deploy/README.md, "Development") can move
+ * either without editing this file.
+ */
+const DEV_API_ORIGIN = process.env.CADRE_DEV_API_ORIGIN ?? "http://127.0.0.1:8788";
+const DEV_RELAY_ORIGIN = process.env.CADRE_DEV_RELAY_ORIGIN ?? "http://127.0.0.1:8790";
+
+/**
+ * Caddy's path split (deploy/caddy/Caddyfile), reproduced on the dev server.
+ *
+ * **Why this has to exist at all.** The client drives one `relayUrl` base: sign-in fetches
+ * `/version` and `/auth/*`, and everything after it uses `/machines/*` and the `/relay/v1`
+ * WebSocket. Those are two different binaries -- `internal/server` and `internal/relay` -- and
+ * only the gateway makes them one origin. Without caddy there is no single port that answers the
+ * whole flow: 8790 has no `/version` at all, and 8788 has none of the relay routes.
+ *
+ * **And why a port could not simply be named instead.** Neither service emits any
+ * `Access-Control-*` header, deliberately -- `internal/server/server.go:76` says so, and the
+ * migration spec's premise is "clients see a single origin ... no CORS". So a cross-origin fetch
+ * from the app to a service port is refused by the webview before it reaches Go, which surfaces
+ * as `probeRelay`'s "couldn't reach" rather than as anything naming CORS. Proxying through the
+ * dev server makes every one of these requests same-origin, which is the condition the services
+ * were written for.
+ *
+ * Regexes rather than vite's default prefix matching, because the Caddyfile's table is exact
+ * unless a `/*` says otherwise -- `/invites` and `/invites/*` are listed separately there for
+ * that reason -- and a prefix-matched `/org` would also swallow `/organisation-anything`.
+ *
+ * One key per route rather than one alternation per service, so that devGateway.test.ts can
+ * decode the keys back into path sets and compare them with the Caddyfile's **in both
+ * directions**. Grouped alternations make the reverse check meaningless: a stale route left
+ * inside `(a|b|c)` is still matched by its siblings, so nothing fails when caddy drops it.
+ */
+
+/** Caddy's `@api` table, split by whether the entry carried a `/*`. */
+const API_EXACT = ["/version", "/users", "/org", "/workspaces", "/invites"];
+const API_PREFIX = ["/auth", "/workspaces", "/projects", "/checkouts", "/invites", "/enroll", "/.well-known"];
+
+/** Caddy's `@relay` table, likewise. `/relay/v1` is exact and is handled separately: it is a socket. */
+const RELAY_EXACT = ["/machines", "/ice-servers", "/archives"];
+const RELAY_PREFIX = ["/machines", "/archives"];
+const RELAY_WS = "/relay/v1";
+
+const escapeForRegex = (path: string): string => path.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * An exact route, terminated by end-of-string **or a query string**.
+ *
+ * `$` alone is a real bug rather than a nicety, and it was measured: vite tests these patterns
+ * against `req.url`, which still carries `?...`, while caddy's `path` matcher sees only the path.
+ * So `/machines` proxied to the relay and answered 401, and `/machines?x=1` fell through to the
+ * SPA and answered `200 text/html` -- JSON callers got a page. Fragments need no branch; they
+ * never leave the client.
+ */
+const exactRoute = (path: string): string => `^${escapeForRegex(path)}(?:\\?|$)`;
+
+/** A `/*` route: children only, which is what caddy's star matches and its bare form does not. */
+const prefixRoute = (path: string): string => `^${escapeForRegex(path)}/`;
+
+const DEV_GATEWAY_PROXY: Record<string, string> = {
+  ...Object.fromEntries(API_EXACT.map((path) => [exactRoute(path), DEV_API_ORIGIN])),
+  ...Object.fromEntries(API_PREFIX.map((path) => [prefixRoute(path), DEV_API_ORIGIN])),
+  ...Object.fromEntries(RELAY_EXACT.map((path) => [exactRoute(path), DEV_RELAY_ORIGIN])),
+  ...Object.fromEntries(RELAY_PREFIX.map((path) => [prefixRoute(path), DEV_RELAY_ORIGIN])),
+};
+
+/** The one route that is a WebSocket, and so the one that needs `ws`. */
+const DEV_GATEWAY_WS = exactRoute(RELAY_WS);
+
+export default defineConfig(({ mode, command }) => {
   const isWeb = mode === "web";
+  /**
+   * `vite dev` -- and so `tauri dev`, whose `beforeDevCommand` is this same script.
+   *
+   * **Both halves are load-bearing, and neither alone is enough.** `command` alone would admit
+   * vitest, which also serves (under mode `"test"`): the defines below apply to unit tests too --
+   * buildVersion.test.ts depends on that -- and `RelayStep` preselects the official relay
+   * whenever one exists, so a dev default reaching vitest would silently retarget the probe in
+   * every test that types a URL instead of clicking that radio. `mode` alone would admit
+   * `vite build --mode development`, which is an *artifact*, and an artifact is the one thing
+   * that must never carry the loopback default -- see the define's comment.
+   */
+  const isDevServer = command === "serve" && mode === "development";
 
   return {
     // The meta policy is for the **web** build only. See `cspMeta` for why putting it in the Tauri
@@ -162,16 +254,47 @@ export default defineConfig(({ mode }) => {
       CADRE_TARGET: JSON.stringify(isWeb ? "web" : "tauri"),
       CADRE_APP_VERSION: JSON.stringify(productVersion()),
       // The relay offered as "official" on the first step of sign-in, so a first-run user
-      // does not need to know a URL. Empty is the default and hides the option rather than
-      // pointing it at nothing -- see src/platform/officialRelay.ts. A distribution sets
-      // CADRE_OFFICIAL_RELAY_URL in the build environment.
-      CADRE_OFFICIAL_RELAY_URL: JSON.stringify(process.env.CADRE_OFFICIAL_RELAY_URL ?? ""),
+      // does not need to know a URL. A distribution sets CADRE_OFFICIAL_RELAY_URL in the build
+      // environment; empty hides the option rather than pointing it at nothing -- see
+      // src/platform/officialRelay.ts.
+      //
+      // The dev server falls back to **its own origin**, which is the dev gateway: the proxy in
+      // `server.proxy` below path-splits to cadre-api and cadre-relay exactly as caddy does, so
+      // this is the one address in dev that answers the whole sign-in flow *and* the relay
+      // connection after it. A service port cannot be named here instead -- see
+      // DEV_GATEWAY_PROXY for the two independent reasons why, one of which is that it fails as
+      // "couldn't reach" rather than as anything diagnosable.
+      //
+      // `probeRelay` accepts cleartext to loopback and nowhere else (src/relay/version.ts), so
+      // http here is not a hole. Deliberately not a fallback for builds: a release that offered a
+      // button pointing at a port on the user's own machine would be worse than offering nothing.
+      CADRE_OFFICIAL_RELAY_URL: JSON.stringify(
+        process.env.CADRE_OFFICIAL_RELAY_URL ?? (isDevServer ? `http://localhost:${DEV_PORT}` : ""),
+      ),
     },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: {
-      port: 3000,
+      port: DEV_PORT,
       strictPort: true,
       watch: { ignored: ["**/src-tauri/**"] },
+      /*
+       * Registered for the dev server only, and harmless when the stack is down.
+       *
+       * A proxy entry for an origin nothing is listening on fails that one request; it does not
+       * stop vite serving the app, so this costs nothing for someone working on the GUI with no
+       * containers running. `changeOrigin` because both services see the Host header and the
+       * relay's rate limiter keys on the forwarded address; `secure: false` is absent on purpose,
+       * since these are plaintext http targets and there is no certificate to not verify.
+       */
+      proxy: {
+        ...Object.fromEntries(
+          Object.entries(DEV_GATEWAY_PROXY).map(([path, target]) => [
+            path,
+            { target, changeOrigin: true },
+          ]),
+        ),
+        [DEV_GATEWAY_WS]: { target: DEV_RELAY_ORIGIN, changeOrigin: true, ws: true },
+      },
     },
     build: {
       assetsInlineLimit,
