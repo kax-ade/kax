@@ -40,9 +40,9 @@ use std::fs;
 use std::path::Path;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, DaemonInfoResult, FsError, MachineInfo, PlanEntry, RelayFrame,
-    SessionErrorData, SessionOccupant, SessionSummary, ToolCallData, UplinkHello,
-    WorkspaceArchiveSettingsRequest,
+    BinaryFrameHeader, DaemonInfoResult, DeviceAuthPollResponse, FsError, FsListDirResult,
+    MachineInfo, PlanEntry, PtyInput, PtyOutput, PtyTarget, RelayFrame, SessionErrorData,
+    SessionOccupant, SessionSummary, ToolCallData, UplinkHello, WorkspaceArchiveSettingsRequest,
 };
 use cadre_protocol::{artifact_path, legacy, vectors_dir, CODEGEN_ARTIFACT, PERMISSIVE_ARTIFACT};
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
@@ -71,6 +71,16 @@ const TRANSFORM_DEPENDENT: &[&str] = &["RegistrySession", "SessionSummary"];
 /// By schema name, like [`TRANSFORM_DEPENDENT`], so a rename moves vectors across the boundary
 /// and the pinned label sets below say which ones.
 const DEGRADE_DEPENDENT: &[&str] = &["DaemonInfoResult", "MachineInfo", "UplinkHello"];
+
+/// The consumers `expect.rejectedBy` may name — closed, and matching `REJECTORS` in
+/// `schema/vectors.test.ts` and `rejectors` in `conformance_test.go`.
+///
+/// `rust-serde` is the only one, and **this** runner is the only one that can enforce it: it means
+/// "deserialise the input into the type [`cadre_protocol::generated`] declares for this `$def`",
+/// which is not something a JSON Schema validator can do. The other two runners still refuse to
+/// load a vector naming a consumer outside this list, so a future member meant for one of them
+/// cannot slip through here as somebody else's obligation.
+const REJECTORS: &[&str] = &["rust-serde"];
 
 /// Every vector this runner validates directly, with no transform.
 ///
@@ -109,6 +119,44 @@ const WANT_DIRECT: &[&str] = &[
     "WorkspaceArchiveSettingsRequest/org-key requires a non-blank key",
     "WorkspaceArchiveSettingsRequest/org-key with a key",
     "WorkspaceArchiveSettingsRequest/org-key with an absent key",
+    "PtyInput/padded base64 crosses unchanged",
+    "PtyInput/two padding characters are as valid as one",
+    "PtyInput/the empty string is an empty payload, not a missing one",
+    "PtyInput/prose is refused rather than decoded to whatever prefix is legal",
+    "PtyInput/a trailing newline is not ignored: the pattern is anchored at both ends",
+    "PtyInput/unpadded base64 is refused: the grammar is RFC 4648 with padding",
+    "PtyInput/one character cannot be a base64 quantum",
+    "PtyOutput/zero is inside the bound: `minimum` is inclusive",
+    "PtyOutput/and minus one is outside it",
+    "PtyOutput/an `integer` is not a `number`: a fractional sequence number is refused by all three",
+    "PtyOutput/JavaScript's largest exact integer crosses all three parsers unchanged",
+    "PtyTarget/inside a union the same duplication is accepted, because dispatch buffers first",
+    "PtyTarget/the agent arm carries a sessionId",
+    "PtyTarget/an arm is closed: the other arm's key is not an extra, it is wrong",
+    "PtyTarget/a payload shaped like one arm does not make another arm's discriminant fit",
+    "PtyTarget/a discriminant no build knows is refused: a union is not an open enum",
+    "DeviceAuthPollResponse/an arm may be nothing but its discriminant",
+    "DeviceAuthPollResponse/and a status invented by the server is still refused, so a poller cannot guess",
+    "FsListDirResult/a required nullable field may be null: no parent is an answer",
+    "FsListDirResult/and it may carry its type: null is a value, not a spelling of absent",
+    "FsListDirResult/but it may not be absent, which is the cell a bare Option gets wrong",
+    "FsListDirResult/an optional field's absence is not an explicit null: a present null is a type error",
+    "FsListDirResult/an optional field present with a value is kept, false included",
+    "FsListDirResult/a bound broken inside an array element costs the whole message",
+    "FsListDirResult/and so does a wrong type inside one, however well-formed the envelope is",
+];
+
+/// Every vector whose generated type must **refuse** an input the artifact and zod admit — the
+/// `expect.rejectedBy` set, pinned for the same reason as the other four.
+///
+/// Two today, and they are the two mechanisms the corpus format was extended for: a duplicate JSON
+/// key, which serde's derive reports as `duplicate field` where every other reader takes last-wins,
+/// and 2^63, which is an `integer` to every validator and out of range for the `i64` the generator
+/// renders. A vector leaving this set means the divergence has closed, which is a change to what a
+/// Rust peer can be handed and has to be an explicit edit.
+const WANT_REJECTED: &[&str] = &[
+    "PtyOutput/2^63 satisfies every validator and does not fit the i64 the Rust type renders",
+    "PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde",
 ];
 
 /// Every vector this runner migrates before validating — the 15 the Go runner skips.
@@ -189,6 +237,16 @@ struct Vector {
     schema: String,
     label: String,
     input: Value,
+    /// The input as an ordered key/value list, for the one input class `input` cannot carry: an
+    /// object with the same key twice.
+    ///
+    /// `serde_json` collapses a duplicate on the way in like every other JSON parser here, so the
+    /// duplication has to be described rather than written. Each runner serialises these pairs
+    /// into text itself; this one is the only one that then feeds the *text* to a deserialiser,
+    /// which is where the divergence lives — `from_str` reports `duplicate field`, and
+    /// `from_value` on the same document's parse does not.
+    #[serde(rename = "inputPairs")]
+    input_pairs: Option<Vec<Vec<Value>>>,
     expect: Expect,
     #[serde(skip)]
     file: String,
@@ -202,6 +260,17 @@ struct Expect {
     output: BTreeMap<String, Value>,
     #[serde(default)]
     absent: Vec<String>,
+    /// Consumers that must **refuse** an input `ok` says zod and the artifact accept, mapped to a
+    /// substring their refusal has to contain.
+    ///
+    /// The corpus's one per-language expectation. `ok` alone can only say "every reader agrees",
+    /// and two conforming readers of the same artifact can still disagree about whether a document
+    /// is admissible: a duplicate key is last-wins to `JSON.parse` and a `duplicate field` error to
+    /// serde's derive, and 2^63 is an `integer` to every validator and out of range for the `i64`
+    /// the generated Rust renders. The substring is what makes the assertion specific — "it
+    /// errored" is satisfied by a runner that could not read the input at all.
+    #[serde(rename = "rejectedBy")]
+    rejected_by: Option<BTreeMap<String, String>>,
     /// Keys a fallback answered "the peer did not say" for — `None` here, present-but-undefined
     /// in zod, and gone from the wire in both. Distinct from `absent`, which is zod's strip
     /// *deleting* a key; see `vectors.test.ts`, where the two are observably different.
@@ -271,6 +340,7 @@ fn collect_vectors_in(dir: &Path) -> Result<Vec<Vector>, String> {
             if vector.expect.ok.is_none() {
                 return Err(format!("{name}: vector {} has no expect.ok", vector.key()));
             }
+            check_vector(&name, &vector)?;
             vector.file.clone_from(&name);
             out.push(vector);
         }
@@ -283,6 +353,91 @@ fn collect_vectors_in(dir: &Path) -> Result<Vec<Vector>, String> {
 
 fn file_name(path: &Path) -> String {
     path.file_name().unwrap_or_default().to_string_lossy().into_owned()
+}
+
+/// The load-time rules the derives cannot state.
+///
+/// All three are ways to write a vector that looks like a constraint and is not: an `inputPairs`
+/// that repeats no key is `input` in a costlier spelling, a `rejectedBy` beside `ok: false` asserts
+/// a refusal every reader already agrees on, and a consumer name outside [`REJECTORS`] is an
+/// expectation nobody enforces. The Go and TypeScript loaders apply the same three, because a
+/// corpus that loads in one runner and not another would mean the three test different things.
+fn check_vector(file: &str, vector: &Vector) -> Result<(), String> {
+    let at = format!("{file}: vector {}", vector.key());
+    if let Some(pairs) = &vector.input_pairs {
+        if pairs.is_empty() {
+            return Err(format!("{at} has an empty inputPairs"));
+        }
+        // Keyed by name, collecting the *values* seen for it: a repeated key alone is not enough.
+        // `[["seq", 7], ["seq", 7]]` repeats and still cannot tell first-wins from last-wins, so the
+        // corpus would claim to pin a divergence it no longer observes. (Raised by an independent
+        // review.)
+        let mut seen: BTreeMap<&str, Vec<&Value>> = BTreeMap::new();
+        for pair in pairs {
+            let [key, value] = pair.as_slice() else {
+                return Err(format!(
+                    "{at}: an inputPairs entry has {} elements, want 2",
+                    pair.len()
+                ));
+            };
+            let key = match key.as_str() {
+                Some(key) if !key.is_empty() => key,
+                _ => {
+                    return Err(format!(
+                        "{at}: an inputPairs key must be a non-empty string, got {key}"
+                    ))
+                }
+            };
+            seen.entry(key).or_default().push(value);
+        }
+        let shadowing = seen
+            .values()
+            .any(|values| values.iter().any(|value| *value != values[0]));
+        if !shadowing {
+            return Err(format!(
+                "{at} uses inputPairs and no key occurs twice with different values, so nothing \
+                 here tells first-wins from last-wins"
+            ));
+        }
+    }
+    if let Some(rejected_by) = &vector.expect.rejected_by {
+        if rejected_by.is_empty() {
+            return Err(format!("{at} has an empty rejectedBy"));
+        }
+        if vector.expect.ok != Some(true) {
+            return Err(format!(
+                "{at} is rejectedBy something and `ok` is false — a rejection every reader agrees \
+                 on is an ordinary vector, not a divergence"
+            ));
+        }
+        for (who, because) in rejected_by {
+            if !REJECTORS.contains(&who.as_str()) {
+                return Err(format!(
+                    "{at}: rejectedBy names {who:?}, which the corpus format does not know"
+                ));
+            }
+            if because.is_empty() {
+                return Err(format!(
+                    "{at}: rejectedBy[{who:?}] must say what the refusal looks like"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// The JSON text an `inputPairs` vector describes: the pairs, in order, with no reordering and no
+/// de-duplication.
+///
+/// Built here rather than read out of the corpus as a string, so a corpus claiming one thing and
+/// shipping another has nowhere to hide it. The three runners' serialisations differ in whitespace
+/// and are never compared; what is compared is the value each one parses back.
+fn text_from_pairs(pairs: &[Vec<Value>]) -> String {
+    let body: Vec<String> = pairs
+        .iter()
+        .map(|pair| format!("{}:{}", pair[0], pair[1]))
+        .collect();
+    format!("{{{}}}", body.join(","))
 }
 
 fn load_artifact(file: &str) -> Value {
@@ -303,8 +458,8 @@ fn def_names(artifact: &Value) -> Vec<String> {
 
 /// The Rust counterpart of `schema/compile.test.ts`.
 ///
-/// The corpus reaches five `$defs`, so on its own it says nothing about whether the
-/// other 274 are consumable at all. Compiling each one is what proves the intra-artifact `$ref`
+/// The corpus reaches a short, enumerated list of `$defs`, so on its own it says nothing about
+/// whether the rest are consumable at all. Compiling each one is what proves the intra-artifact `$ref`
 /// graph resolves for a second-language consumer — the property the generated types depend on,
 /// and the one an unresolvable `$ref` in an unreferenced `$def` would break while every vector
 /// still passed.
@@ -382,9 +537,37 @@ fn conformance_vectors() {
     let mut transformed: Vec<String> = Vec::new();
     let mut degrading: Vec<String> = Vec::new();
     let mut diverged: Vec<String> = Vec::new();
+    let mut rejected: Vec<String> = Vec::new();
 
     for vector in &vectors {
         let expected = vector.expect.ok.expect("checked by collect_vectors");
+
+        // An `inputPairs` vector's two halves have to agree before either is used, and the check
+        // is this runner's share of the duplicate-key claim: `serde_json` takes the last
+        // occurrence, like `JSON.parse` and `encoding/json`, and here that is written down instead
+        // of assumed. Every runner does it against its *own* parser, since that is the thing under
+        // test.
+        if let Some(pairs) = &vector.input_pairs {
+            let text = text_from_pairs(pairs);
+            match serde_json::from_str::<Value>(&text) {
+                Ok(reparsed) if reparsed == vector.input => {}
+                Ok(reparsed) => {
+                    failures.push(format!(
+                        "{}: the inputPairs text parses to {reparsed}, and `input` says {}",
+                        vector.at(),
+                        vector.input
+                    ));
+                    continue;
+                }
+                Err(error) => {
+                    failures.push(format!(
+                        "{}: inputPairs does not serialise to JSON ({text}): {error}",
+                        vector.at()
+                    ));
+                    continue;
+                }
+            }
+        }
 
         // The `.catch()` vectors never reach the artifact-verdict comparison below: the artifact
         // *is* the thing that disagrees with zod here, so asserting agreement would be asserting
@@ -402,6 +585,11 @@ fn conformance_vectors() {
         let instance = if is_transform_dependent {
             transformed.push(vector.key());
             migrate(&vector.schema, &vector.input)
+        } else if vector.expect.rejected_by.is_some() {
+            // Its own path, not `direct`: the round trip below asserts the generated type
+            // *accepts* the value, and these are the vectors where it must not.
+            rejected.push(vector.key());
+            vector.input.clone()
         } else {
             direct.push(vector.key());
             vector.input.clone()
@@ -421,10 +609,16 @@ fn conformance_vectors() {
             continue;
         }
 
+        // The one path where the generated type is expected to *disagree* with the verdict above.
+        if vector.expect.rejected_by.is_some() {
+            check_rejected_by(vector, &instance, &mut failures);
+            continue;
+        }
+
         // Deserialise into the generated type and serialise back. This is what Go's runner
         // cannot do and what makes the `output`/`absent` assertions reachable: defaults are
         // applied by the type, so the round-tripped value is the post-parse shape zod produces.
-        match round_trip(&vector.schema, &instance) {
+        match round_trip(&vector.schema, subject_of(vector, &instance)) {
             Ok(parsed) => {
                 if let Err(error) = permissive.validate(&vector.schema, &parsed) {
                     failures.push(format!(
@@ -447,12 +641,13 @@ fn conformance_vectors() {
     // visible; `cargo test -- --nocapture` prints it.
     println!(
         "vectors: {} total, {} validated directly, {} migrated first, {} degraded ({} of those \
-         accepted by zod and rejected by the artifact)",
+         accepted by zod and rejected by the artifact), {} refused by the generated type",
         vectors.len(),
         direct.len(),
         transformed.len(),
         degrading.len(),
-        diverged.len()
+        diverged.len(),
+        rejected.len()
     );
 
     assert!(failures.is_empty(), "{}", failures.join("\n"));
@@ -475,6 +670,15 @@ fn conformance_vectors() {
     // to stop measuring the gap in silence. These are the vectors where zod keeps a message the
     // artifact refuses, which is #108 itself.
     assert_same_set("artifact-rejected", &diverged, WANT_ARTIFACT_REJECTS);
+    // The `rejectedBy` set, and it needs its own floor: this is the only runner that enforces the
+    // expectation at all, so a classification bug that routed both vectors down the ordinary path
+    // would leave `check_rejected_by` uncalled and the run green.
+    assert!(
+        !rejected.is_empty(),
+        "no vector took the rejectedBy path, but the corpus declares {} of them",
+        WANT_REJECTED.len()
+    );
+    assert_same_set("rejectedBy", &rejected, WANT_REJECTED);
 }
 
 /// The `.catch()` path: assert the divergence, then assert the generated type closes it.
@@ -512,7 +716,10 @@ fn degrade_path(
         ));
     }
 
-    match (round_trip(&vector.schema, &vector.input), expected) {
+    match (
+        round_trip(&vector.schema, Source::Value(vector.input.clone())),
+        expected,
+    ) {
         (Ok(parsed), true) => {
             // Post-degrade the value must be describable by the artifact again: the degrade
             // removes the unreadable field rather than replacing it with something invented.
@@ -548,33 +755,142 @@ fn migrate(schema: &str, input: &Value) -> Value {
     }
 }
 
+/// What a round trip starts from — a parsed value, or the raw JSON text.
+///
+/// The distinction is not cosmetic, and the duplicate-key vectors exist because of it: the *same*
+/// document is `duplicate field \`seq\`` through [`Source::Text`] and a silent last-wins through
+/// [`Source::Value`], because a `Value` has already collapsed the repeat. A runner that reached for
+/// `from_value` everywhere could not see the divergence at all, so which door a vector comes
+/// through is part of what it asserts.
+enum Source {
+    Value(Value),
+    Text(String),
+}
+
+/// The source a vector's round trip must use: its raw text when the corpus describes one, and its
+/// parsed `input` otherwise.
+fn subject_of(vector: &Vector, instance: &Value) -> Source {
+    match &vector.input_pairs {
+        Some(pairs) => Source::Text(text_from_pairs(pairs)),
+        None => Source::Value(instance.clone()),
+    }
+}
+
 /// Deserialise into the generated type for the schema named, and serialise back.
 ///
-/// Explicit dispatch on the five schemas the corpus reaches. A sixth appearing in the corpus
-/// fails here rather than silently skipping the round trip — the same reasoning as [`migrate`].
-fn round_trip(schema: &str, value: &Value) -> Result<Value, String> {
+/// Explicit dispatch on the schemas the corpus reaches. One more appearing in the corpus fails here
+/// rather than silently skipping the round trip — the same reasoning as [`migrate`].
+fn round_trip(schema: &str, source: Source) -> Result<Value, String> {
     match schema {
-        "BinaryFrameHeader" => reserialise::<BinaryFrameHeader>(value),
-        "DaemonInfoResult" => reserialise::<DaemonInfoResult>(value),
-        "FsError" => reserialise::<FsError>(value),
-        "MachineInfo" => reserialise::<MachineInfo>(value),
-        "PlanEntry" => reserialise::<PlanEntry>(value),
-        "RelayFrame" => reserialise::<RelayFrame>(value),
-        "SessionErrorData" => reserialise::<SessionErrorData>(value),
-        "SessionOccupant" => reserialise::<SessionOccupant>(value),
-        "SessionSummary" => reserialise::<SessionSummary>(value),
-        "ToolCallData" => reserialise::<ToolCallData>(value),
-        "UplinkHello" => reserialise::<UplinkHello>(value),
-        "WorkspaceArchiveSettingsRequest" => reserialise::<WorkspaceArchiveSettingsRequest>(value),
+        "BinaryFrameHeader" => reserialise::<BinaryFrameHeader>(&source),
+        "DaemonInfoResult" => reserialise::<DaemonInfoResult>(&source),
+        "DeviceAuthPollResponse" => reserialise::<DeviceAuthPollResponse>(&source),
+        "FsError" => reserialise::<FsError>(&source),
+        "FsListDirResult" => reserialise::<FsListDirResult>(&source),
+        "MachineInfo" => reserialise::<MachineInfo>(&source),
+        "PlanEntry" => reserialise::<PlanEntry>(&source),
+        "PtyInput" => reserialise::<PtyInput>(&source),
+        "PtyOutput" => reserialise::<PtyOutput>(&source),
+        "PtyTarget" => reserialise::<PtyTarget>(&source),
+        "RelayFrame" => reserialise::<RelayFrame>(&source),
+        "SessionErrorData" => reserialise::<SessionErrorData>(&source),
+        "SessionOccupant" => reserialise::<SessionOccupant>(&source),
+        "SessionSummary" => reserialise::<SessionSummary>(&source),
+        "ToolCallData" => reserialise::<ToolCallData>(&source),
+        "UplinkHello" => reserialise::<UplinkHello>(&source),
+        "WorkspaceArchiveSettingsRequest" => reserialise::<WorkspaceArchiveSettingsRequest>(&source),
         other => Err(format!(
             "no generated type is wired up for {other}; add it to round_trip"
         )),
     }
 }
 
-fn reserialise<T: DeserializeOwned + Serialize>(value: &Value) -> Result<Value, String> {
-    let parsed: T = serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+fn reserialise<T: DeserializeOwned + Serialize>(source: &Source) -> Result<Value, String> {
+    let parsed: T = match source {
+        Source::Value(value) => serde_json::from_value(value.clone()).map_err(|e| e.to_string())?,
+        Source::Text(text) => serde_json::from_str(text).map_err(|e| e.to_string())?,
+    };
     serde_json::to_value(&parsed).map_err(|e| e.to_string())
+}
+
+/// The `rejectedBy` path: the named consumer must refuse this input, for the reason the corpus
+/// gives, and for no other.
+///
+/// Three claims, and the last two are what stop the assertion passing for the wrong reason. It is
+/// easy to write "the deserialiser errored" and be measuring a typo in the vector, an unreadable
+/// document, or a payload that was never admissible in the first place:
+///
+/// - **the type refuses it.** `Ok` here means the divergence has closed and the corpus is stale.
+/// - **for the stated reason.** The corpus carries a substring of the refusal — `duplicate field
+///   \`seq\``, `expected i64` — so a refusal that has become "missing field `sessionId`" because
+///   somebody edited the input fails instead of reporting the divergence it no longer measures.
+/// - **and the rest of the document is fine.** For an `inputPairs` vector the same payload's
+///   last-wins *value* must go through, which is what makes the duplication the cause rather than a
+///   coincidence; and the text must be readable as a `Value` at all, so "refused" cannot quietly
+///   mean "not JSON".
+///
+/// And a fourth, which is the guard on the guard: the substring must be **specific enough to
+/// distinguish this refusal from any other**. `because.is_empty()` at load time is not enough — a
+/// reason of `" "` is a substring of every serde message there is, and all three runners would stay
+/// green with the wrong-reason check gone. So the message a *deliberately unrelated* failure
+/// produces (a `null` where the schema's type belongs) must **not** contain it. (Raised by an
+/// independent review.)
+fn check_rejected_by(vector: &Vector, instance: &Value, failures: &mut Vec<String>) {
+    let at = vector.at();
+    let Some(rejected_by) = &vector.expect.rejected_by else {
+        return;
+    };
+    for (who, because) in rejected_by {
+        // `check_vector` has already refused an unknown name at load time; this is the runner-side
+        // half, because a member added to `REJECTORS` for another language must not silently become
+        // this runner's claim.
+        if who != "rust-serde" {
+            failures.push(format!(
+                "{at}: rejectedBy names {who:?}, which this runner does not speak for"
+            ));
+            continue;
+        }
+        match round_trip(&vector.schema, subject_of(vector, instance)) {
+            Ok(parsed) => failures.push(format!(
+                "{at}: the generated type accepted an input the corpus says {who} refuses, and \
+                 answered {parsed} — the divergence has closed, or the vector no longer measures it"
+            )),
+            Err(error) if !error.contains(because.as_str()) => failures.push(format!(
+                "{at}: {who} refused it with {error:?}, which does not contain the corpus's \
+                 {because:?} — a refusal for the wrong reason is not the divergence"
+            )),
+            Err(_) => {}
+        }
+        // The negative control: a reason generic enough to match an unrelated refusal is not
+        // pinning anything. `null` is refused by every generated type for a reason that has nothing
+        // to do with this vector, so its message is a fair sample of "some other failure".
+        match round_trip(&vector.schema, Source::Value(Value::Null)) {
+            Ok(_) => failures.push(format!(
+                "{at}: the generated type accepts `null`, so there is no unrelated refusal to \
+                 compare the corpus's reason against"
+            )),
+            Err(unrelated) if unrelated.contains(because.as_str()) => failures.push(format!(
+                "{at}: the corpus's reason {because:?} also appears in an unrelated refusal \
+                 ({unrelated:?}), so it does not distinguish this divergence from any other failure"
+            )),
+            Err(_) => {}
+        }
+    }
+    if let Some(pairs) = &vector.input_pairs {
+        let text = text_from_pairs(pairs);
+        if let Err(error) = serde_json::from_str::<Value>(&text) {
+            failures.push(format!(
+                "{at}: the refused text is not JSON at all ({error}), so the refusal says nothing \
+                 about the generated type"
+            ));
+        }
+        if let Err(error) = round_trip(&vector.schema, Source::Value(instance.clone())) {
+            failures.push(format!(
+                "{at}: the last-wins value is refused too ({error}), so the repeated key is not \
+                 what the type objected to"
+            ));
+        }
+    }
 }
 
 /// Every key the input carries must survive the round trip with an equal value, unless the
@@ -792,7 +1108,8 @@ fn the_migration_is_what_reconciles_the_two_artifacts() {
             );
             // Strip is the stage that closes it. Deserialising into the generated type drops the
             // unmodelled key exactly as zod does, and only then does the closed artifact agree.
-            let parsed = round_trip(&vector.schema, &migrated).expect("parses");
+            let parsed =
+                round_trip(&vector.schema, Source::Value(migrated.clone())).expect("parses");
             assert!(parsed.get("class").is_none(), "{}: strip must drop `class`", vector.at());
             assert!(
                 codegen.validate(&vector.schema, &parsed).is_ok(),
@@ -849,15 +1166,20 @@ fn the_corpus_is_the_size_both_other_runners_pin() {
     assert_eq!(
         per_file,
         BTreeMap::from([
+            ("base64.json", 7),
+            ("duplicate-keys.json", 2),
+            ("nullability.json", 7),
+            ("numbers.json", 5),
             ("open-enum.json", 10),
             ("path-style.json", 9),
             ("refinements.json", 20),
-            ("session-state.json", 15)
+            ("session-state.json", 15),
+            ("unions.json", 6)
         ])
     );
     assert_eq!(
         vectors.len(),
-        WANT_DIRECT.len() + WANT_TRANSFORMED.len() + WANT_DEGRADING.len()
+        WANT_DIRECT.len() + WANT_TRANSFORMED.len() + WANT_DEGRADING.len() + WANT_REJECTED.len()
     );
 }
 

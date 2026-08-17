@@ -22,10 +22,15 @@ import { compileArtifact, validatorFor } from "./testing.js";
  * to describe something no validator can be expected to decide. The corpus stays the set of
  * cases where agreement is required, and disagreement is measured here.
  *
- * Every case below is the artifact accepting what zod rejects — the forward-compatible
+ * All but the last case below are the artifact accepting what zod rejects — the forward-compatible
  * direction, harmless to the one-directional invariant (see "The direction of the residual
  * gap"). If one ever inverts, this test fails and the invariant has a second counterexample
  * beside gap 7.
+ *
+ * The last one is a different animal and is here for the same reason the others are: it is a
+ * disagreement, so it cannot be a vector. Both engines *accept* an integer above 2^53 and this
+ * engine has silently changed its value by the time they do, so what diverges is not the verdict
+ * but the number the two peers now hold. See gap 8.
  */
 
 const artifact = await buildArtifact("permissive");
@@ -117,5 +122,45 @@ describe("measured artifact/zod divergences", () => {
     const short = "\u{1F600}".repeat(50);
     expect(short.length).toBeLessThanOrEqual(bound!);
     expect(diverges("TerminalId", short)).toEqual(AGREES);
+  });
+
+  /**
+   * The number window `vectors/numbers.json` cannot cover, measured here instead.
+   *
+   * JSON has one number type and JavaScript has one too: a double. Between 2^53 and 2^63 a JSON
+   * integer is a perfectly good `{"type": "integer"}` and is **not** representable as a double, so
+   * `JSON.parse` rounds it to the nearest one and hands zod a value that validates. Go's
+   * `json.Number` and Rust's `i64` both keep the exact digits, so the three peers agree that the
+   * message is fine and disagree about what it says — for `PtyOutput.seq`, a stream position, and
+   * for `PtySnapshot.seq`, which decides whether a delta is applied or discarded.
+   *
+   * A conformance vector cannot state this. The corpus is authored as JSON and this runner's own
+   * loader rounds the vector's `input` on the way in, so the assertion would compare the rounded
+   * value against itself and pass while measuring nothing. `numbers.json` therefore stops at the
+   * two edges that *are* exact in all three (2^53 - 1, and 2^63 because a power of two is
+   * representable) and points here for the interval between them.
+   */
+  it("rounds an integer above 2^53 before either engine sees it", () => {
+    const sent = "9007199254740993"; // 2^53 + 1, one above the largest exact double
+    const seq = (JSON.parse(`{"seq":${sent}}`) as { seq: number }).seq;
+    // The rounding, first: what arrived is not what was sent, and nothing has objected yet.
+    expect(String(seq)).not.toBe(sent);
+    expect(seq).toBe(9007199254740992);
+    expect(Number.isSafeInteger(seq)).toBe(false);
+
+    const message = { type: "pty.output", sessionId: "s1", seq, dataB64: "" };
+    // And both engines accept the rounded value, so no verdict anywhere records the loss.
+    expect(diverges("PtyOutput", message)).toEqual(AGREES);
+    // Nothing here can show the artifact holding the *exact* value, and the attempt is instructive
+    // rather than a gap in the test: ajv runs on the same doubles zod does, and a `BigInt` is not a
+    // `number` to it, so it refuses the only JavaScript type that could carry `sent`. The other
+    // half of the divergence — Go and Rust keeping the digits — is measured where those languages
+    // are: `a_json_integer_above_2_pow_53_keeps_its_digits` in
+    // `crates/cadre-protocol/tests/generated_types.rs`.
+    expect(artifactAccepts("Timestamp", BigInt(sent) as unknown as number)).toBe(false);
+    // The boundary is where it is claimed to be: one below is exact, and stays exact.
+    expect(String((JSON.parse('{"seq":9007199254740991}') as { seq: number }).seq)).toBe(
+      "9007199254740991",
+    );
   });
 });

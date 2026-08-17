@@ -32,6 +32,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sort"
 	"testing"
 
@@ -113,15 +114,41 @@ type vector struct {
 	Schema string          `json:"schema"`
 	Label  string          `json:"label"`
 	Input  json.RawMessage `json:"input"`
-	Expect struct {
+	// InputPairs is the input as an ordered key/value list, for the one input class `Input`
+	// cannot carry: an object with the same key twice. Every JSON parser in the corpus — this
+	// one included — collapses a duplicate on the way in, so the duplication has to be
+	// described rather than written, and each runner serialises the pairs into text itself.
+	//
+	// `[]json.RawMessage` rather than `[2]json.RawMessage`: a Go array silently *discards*
+	// elements past its length, so a malformed three-element pair would load as a valid
+	// two-element one. The length is checked in collectVectors instead.
+	//
+	// One asymmetry remains and is left deliberately: an explicit `"inputPairs": null` reads as
+	// absent here and in Rust, and is a load error in TypeScript, where the zod shape is
+	// `.optional()` rather than `.nullish()`. Closing it would take a custom unmarshaller in two
+	// languages to reject a spelling that is nonsense either way — and the strictest of the three
+	// runners rejecting it is enough, because CI runs all three.
+	InputPairs [][]json.RawMessage `json:"inputPairs"`
+	Expect     struct {
 		OK       *bool                      `json:"ok"`
 		Output   map[string]json.RawMessage `json:"output"`
 		Absent   []string                   `json:"absent"`
 		Degraded []string                   `json:"degraded"`
+		// RejectedBy names consumers that must refuse an input this runner accepts, mapped to a
+		// substring their refusal has to contain. No member of the vocabulary is a consumer this
+		// package speaks for — `rust-serde` is a deserialiser, and validation cannot express one —
+		// so nothing here is *enforced* by this runner. What it does is refuse to load a vector
+		// naming a consumer the format does not know, which is what stops a future entry meant for
+		// Go from being accepted here as somebody else's obligation.
+		RejectedBy map[string]string `json:"rejectedBy"`
 	} `json:"expect"`
 
 	file string
 }
+
+// rejectors is the closed vocabulary `expect.rejectedBy` may key on, and it must match the
+// `REJECTORS` list in vectors.test.ts and `REJECTORS` in the Rust runner.
+var rejectors = map[string]bool{"rust-serde": true}
 
 type corpus struct {
 	Note    string   `json:"note"`
@@ -176,6 +203,9 @@ func collectVectors() ([]vector, error) {
 			case v.Expect.OK == nil:
 				return nil, fmt.Errorf("%s: vector %s/%s has no expect.ok", name, v.Schema, v.Label)
 			}
+			if err := checkVector(name, v); err != nil {
+				return nil, err
+			}
 			v.file = name
 			out = append(out, v)
 		}
@@ -184,6 +214,97 @@ func collectVectors() ([]vector, error) {
 		return nil, fmt.Errorf("no vectors found under %s", vectorsGlob)
 	}
 	return out, nil
+}
+
+// checkVector enforces the load-time rules the struct tags cannot state.
+//
+// All three are ways to write a vector that looks like a constraint and is not: an `inputPairs`
+// that repeats no key is `input` in a costlier spelling, a `rejectedBy` beside `ok: false` asserts
+// a refusal every reader already agrees on, and a consumer name outside the vocabulary is an
+// expectation nobody enforces. The other two runners apply the same three; a corpus that loads
+// here and not there would mean the three are testing different things.
+func checkVector(file string, v vector) error {
+	at := fmt.Sprintf("%s: vector %s/%s", file, v.Schema, v.Label)
+	if v.InputPairs != nil {
+		if len(v.InputPairs) == 0 {
+			return fmt.Errorf("%s has an empty inputPairs", at)
+		}
+		// Keyed by name, collecting the *values* seen for it: a repeated key alone is not enough.
+		// `[["seq", 7], ["seq", 7]]` repeats and still cannot tell first-wins from last-wins, so the
+		// corpus would claim to pin a divergence it no longer observes. (Raised by an independent
+		// review.)
+		seen := map[string][]any{}
+		for _, pair := range v.InputPairs {
+			if len(pair) != 2 {
+				return fmt.Errorf("%s: an inputPairs entry has %d elements, want 2", at, len(pair))
+			}
+			// Decoded as `any` and type-asserted, not straight into a string: `json.Unmarshal` of a
+			// JSON `null` into a string succeeds and leaves it empty, so a null key would have
+			// loaded here as "" while the other two loaders rejected it.
+			var token any
+			if err := json.Unmarshal(pair[0], &token); err != nil {
+				return fmt.Errorf("%s: an inputPairs key is not JSON: %w", at, err)
+			}
+			key, ok := token.(string)
+			if !ok || key == "" {
+				return fmt.Errorf("%s: an inputPairs key must be a non-empty string, got %s", at, pair[0])
+			}
+			var value any
+			if err := json.Unmarshal(pair[1], &value); err != nil {
+				return fmt.Errorf("%s: an inputPairs value is not JSON: %w", at, err)
+			}
+			seen[key] = append(seen[key], value)
+		}
+		shadowing := false
+		for _, values := range seen {
+			for _, value := range values[1:] {
+				if !reflect.DeepEqual(value, values[0]) {
+					shadowing = true
+				}
+			}
+		}
+		if !shadowing {
+			return fmt.Errorf("%s uses inputPairs and no key occurs twice with different values, so nothing here tells first-wins from last-wins", at)
+		}
+	}
+	if v.Expect.RejectedBy != nil {
+		if len(v.Expect.RejectedBy) == 0 {
+			return fmt.Errorf("%s has an empty rejectedBy", at)
+		}
+		if !*v.Expect.OK {
+			return fmt.Errorf("%s is rejectedBy something and `ok` is false — a rejection every reader agrees on is an ordinary vector, not a divergence", at)
+		}
+		for who, because := range v.Expect.RejectedBy {
+			if !rejectors[who] {
+				return fmt.Errorf("%s: rejectedBy names %q, which the corpus format does not know", at, who)
+			}
+			if because == "" {
+				return fmt.Errorf("%s: rejectedBy[%q] must say what the refusal looks like", at, who)
+			}
+		}
+	}
+	return nil
+}
+
+// textFromPairs is the JSON text an `inputPairs` vector describes: the pairs, in order, with no
+// reordering and no de-duplication.
+//
+// Built here rather than read out of the corpus as a string, so a corpus claiming one thing and
+// shipping another has nowhere to hide it. The three runners' serialisations differ in whitespace
+// and are never compared; what is compared is the value each one parses back.
+func textFromPairs(pairs [][]json.RawMessage) string {
+	var b bytes.Buffer
+	b.WriteByte('{')
+	for i, pair := range pairs {
+		if i > 0 {
+			b.WriteByte(',')
+		}
+		b.Write(pair[0])
+		b.WriteByte(':')
+		b.Write(pair[1])
+	}
+	b.WriteByte('}')
+	return b.String()
 }
 
 // loadArtifact registers the artifact once and returns the compiler alongside every `$defs`
@@ -246,8 +367,8 @@ func schemaFor(t *testing.T, c *jsonschema.Compiler, cache map[string]*jsonschem
 
 // TestEveryDefCompiles is the Go counterpart of schema/compile.test.ts.
 //
-// The vector corpus reaches five of the 279 `$defs`, so on its own it would say nothing
-// about whether the other 274 are consumable at all. Compiling each one individually is what
+// The vector corpus reaches 17 of the 297 `$defs`, so on its own it would say nothing
+// about whether the other 280 are consumable at all. Compiling each one individually is what
 // proves the intra-artifact `$ref` graph resolves for a second-language consumer — the
 // property a Go struct generator depends on, and the one an unresolvable `$ref` in an
 // unreferenced `$def` would break while every vector still passed.
@@ -313,6 +434,27 @@ func TestConformanceVectors(t *testing.T) {
 		if err != nil {
 			t.Errorf("%s: input is not valid JSON: %v", at, err)
 			continue
+		}
+
+		// For an `inputPairs` vector the value validated is what *this* parser makes of the text,
+		// not the corpus's `input` — otherwise the duplicate key would never reach a JSON parser
+		// here and the last-wins claim would be asserted against itself. That the two agree is
+		// Go's half of the duplicate-key expectation: `encoding/json` takes the last occurrence,
+		// and this is where that is written down rather than assumed.
+		if v.InputPairs != nil {
+			text := textFromPairs(v.InputPairs)
+			reparsed, perr := jsonschema.UnmarshalJSON(bytes.NewReader([]byte(text)))
+			if perr != nil {
+				t.Errorf("%s: inputPairs does not serialise to JSON (%s): %v", at, text, perr)
+				continue
+			}
+			// DeepEqual over the decoded values, which carry numbers as json.Number, so the
+			// comparison is exact rather than through float64.
+			if !reflect.DeepEqual(reparsed, input) {
+				t.Errorf("%s: the inputPairs text parses to %v, and `input` says %v", at, reparsed, input)
+				continue
+			}
+			input = reparsed
 		}
 
 		err = sch.Validate(input)
@@ -416,6 +558,33 @@ var wantRan = []string{
 	"SessionErrorData/a refusal reason invented after this build shipped is preserved verbatim",
 	"SessionErrorData/an absent reason stays absent: 'did not classify' is not a reason of its own",
 	"ToolCallData/an unknown tool kind does not cost the caller the rest of the tool call",
+	"PtyInput/padded base64 crosses unchanged",
+	"PtyInput/two padding characters are as valid as one",
+	"PtyInput/the empty string is an empty payload, not a missing one",
+	"PtyInput/prose is refused rather than decoded to whatever prefix is legal",
+	"PtyInput/a trailing newline is not ignored: the pattern is anchored at both ends",
+	"PtyInput/unpadded base64 is refused: the grammar is RFC 4648 with padding",
+	"PtyInput/one character cannot be a base64 quantum",
+	"PtyOutput/zero is inside the bound: `minimum` is inclusive",
+	"PtyOutput/and minus one is outside it",
+	"PtyOutput/an `integer` is not a `number`: a fractional sequence number is refused by all three",
+	"PtyOutput/JavaScript's largest exact integer crosses all three parsers unchanged",
+	"PtyOutput/2^63 satisfies every validator and does not fit the i64 the Rust type renders",
+	"PtyOutput/a repeated key is last-wins to zod and to a validator, and a refusal to serde",
+	"PtyTarget/inside a union the same duplication is accepted, because dispatch buffers first",
+	"PtyTarget/the agent arm carries a sessionId",
+	"PtyTarget/an arm is closed: the other arm's key is not an extra, it is wrong",
+	"PtyTarget/a payload shaped like one arm does not make another arm's discriminant fit",
+	"PtyTarget/a discriminant no build knows is refused: a union is not an open enum",
+	"DeviceAuthPollResponse/an arm may be nothing but its discriminant",
+	"DeviceAuthPollResponse/and a status invented by the server is still refused, so a poller cannot guess",
+	"FsListDirResult/a required nullable field may be null: no parent is an answer",
+	"FsListDirResult/and it may carry its type: null is a value, not a spelling of absent",
+	"FsListDirResult/but it may not be absent, which is the cell a bare Option gets wrong",
+	"FsListDirResult/an optional field's absence is not an explicit null: a present null is a type error",
+	"FsListDirResult/an optional field present with a value is kept, false included",
+	"FsListDirResult/a bound broken inside an array element costs the whole message",
+	"FsListDirResult/and so does a wrong type inside one, however well-formed the envelope is",
 }
 
 // wantSkipped is every vector whose verdict depends on a zod construct no JSON Schema keyword
