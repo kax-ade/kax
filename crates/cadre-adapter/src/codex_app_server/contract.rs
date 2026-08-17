@@ -532,16 +532,24 @@ pub const CONTRACT: &[MethodSpec] = &[
         method: "error",
         role: Role::ServerNotification,
         provenance: Provenance::Recorded,
-        claims: &[Claim::reads(
-            At::Params,
-            "message",
-            Shape::Text,
-            "normalize.rs::message_of",
-        )],
-        note: "`message_of(params)` reads `params.message`. At the recorded build the payload \
-               carries `error`, `threadId`, `turnId` and `willRetry` and no `message`, so the \
-               normalizer silently falls back to stringifying the whole object. See \
-               KNOWN_DIVERGENCES.",
+        claims: &[
+            Claim::reads(At::Params, "error.message", Shape::Text, "normalize.rs::error_text"),
+            Claim::reads(
+                At::Params,
+                "error.additionalDetails",
+                Shape::Text,
+                "normalize.rs::error_text",
+            ),
+            Claim::reads(At::Params, "willRetry", Shape::Boolean, "normalize.rs::error_text"),
+        ],
+        note: "How a Codex failure reaches the user, so a path that stops resolving here costs \
+               them the error text itself. `error.message` is the `TurnError`'s one required \
+               member and is the sentence shown; `additionalDetails` is nullable and appended when \
+               set. `willRetry` is claimed because it changes what is *said* — a retrying failure \
+               is marked as such — so losing it would silently turn every transient error into a \
+               final one. `codexErrorInfo` is read by nothing and therefore claimed by nothing: it \
+               is a machine classification, and showing it would be the JSON-blob defect again in \
+               miniature.",
     },
     MethodSpec {
         method: "item/started",
@@ -707,11 +715,18 @@ impl KnownDivergence {
 /// until these four entries were deleted. That is the interlock working, and it is the reason the
 /// rule is symmetric — a suppression list that only ever grows is a list nobody trusts.
 ///
-/// # The two that remain
+/// # The fifth, which this gate found itself
 ///
-/// Both live in `normalize.rs`, which #221 did not touch. Neither is excused indefinitely: the
-/// second was found *by this gate* rather than by inspection, which is the payment on the whole
-/// mechanism.
+/// `error` read `params.message`, which `ErrorNotification` does not have, so every Codex error
+/// reached the user as the stringified frame instead of its text. Nothing but this gate had noticed
+/// — it is not a crash, and a JSON blob in a transcript looks like a payload rather than a bug —
+/// which is the payment on the whole mechanism. #228 fixed it by reading the `TurnError` under
+/// `error`, rule 1 went red for excusing a finding that no longer occurred, and the entry was
+/// deleted in that same commit.
+///
+/// # The one that remains
+///
+/// It lives in `normalize.rs`, which #221 did not touch, and it is not excused indefinitely.
 pub const KNOWN_DIVERGENCES: &[KnownDivergence] = &[
     KnownDivergence {
         method: "turn/failed",
@@ -722,17 +737,6 @@ pub const KNOWN_DIVERGENCES: &[KnownDivergence] = &[
                   docs/superpowers/specs/2026-08-17-acp-alignment-and-adapter-strategy-design.md \
                   §1. A turn failure arrives as `error` instead. Delete this entry when the branch \
                   is removed or re-pointed.",
-    },
-    KnownDivergence {
-        method: "error",
-        code: FindingCode::PathAbsent,
-        subject: "params.message",
-        because: "`message_of` reads `params.message`; `ErrorNotification` carries `error`, \
-                  `threadId`, `turnId` and `willRetry`. The normalizer therefore stringifies the \
-                  whole payload into the user-visible error text. **Not** in the §1 list of \
-                  docs/superpowers/specs/2026-08-17-acp-alignment-and-adapter-strategy-design.md — \
-                  this gate found it, and it belongs in the same Spec A batch as the three that \
-                  were: read `params.error.message` and delete this entry.",
     },
 ];
 

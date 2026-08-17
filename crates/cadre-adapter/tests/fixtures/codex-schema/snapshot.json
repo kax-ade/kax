@@ -372,8 +372,27 @@
         "string"
       ]
     },
-    "ServerNotification|error|params|message": {
-      "present": false
+    "ServerNotification|error|params|error.additionalDetails": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
+        "string"
+      ]
+    },
+    "ServerNotification|error|params|error.message": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "string"
+      ]
+    },
+    "ServerNotification|error|params|willRetry": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "boolean"
+      ]
     },
     "ServerNotification|item/completed|params|item.aggregatedOutput": {
       "present": true,
