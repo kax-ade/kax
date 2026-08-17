@@ -12,6 +12,10 @@ function runningStatus(
   startedBy: "app" | "cli" | "foreground" = "app",
   canStop = true,
   protocolVersion = "0.1.0",
+  // What `cadred` actually reports: a static Rust binary spawns `claude`/`codex` directly and
+  // resolves no interpreter. The fixture used to claim `v22.14.0`, which is why the panel's copy
+  // could be wrong about Node for as long as it was.
+  nodeVersion = "none",
 ): DaemonStatus {
   return {
     state: "running",
@@ -25,7 +29,7 @@ function runningStatus(
       startedBy,
       cadreVersion: "0.1.0",
       protocolVersion,
-      nodeVersion: "v22.14.0",
+      nodeVersion,
       capabilities: ["claude", "codex"],
     },
   };
@@ -230,11 +234,53 @@ describe("LocalDaemonSettings", () => {
     const state = screen.getByLabelText("daemon state");
     expect(state.textContent).toContain("running");
     expect(state.textContent).toContain("pid 61176");
-    expect(screen.getByText(/v22\.14\.0/)).toBeDefined();
     expect(screen.getByText(/claude, codex/)).toBeDefined();
 
     fireEvent.click(screen.getByLabelText("stop daemon"));
     expect(stop).toHaveBeenCalledTimes(1);
+  });
+
+  it("names the daemon's version as cadred's own, with no Node it does not spawn", () => {
+    // The defect: `cadreVersion` *is* the running daemon's version, but the line labelled it
+    // `cadre` and then printed `node none (rust cadred 0.0.0)` — the daemon's version smuggled
+    // into a field about a runtime it never launches.
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true) }));
+
+    expect(screen.getByLabelText("daemon versions").textContent)
+      .toBe("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
+  });
+
+  it("hides the Node segment for a daemon still running the pre-fix build", () => {
+    // The upgrade case, and the one that matters most: this app can adopt a `cadre up` started
+    // before the fix, which still answers `none (rust cadred 0.0.0)`. Suppressing only the bare
+    // sentinel would put the smuggled version straight back on screen, beside the `cadred 0.1.0`
+    // that now states it properly.
+    mount(<LocalDaemonSettings />, controls({
+      status: runningStatus("app", true, "0.1.0", "none (rust cadred 0.0.0)"),
+    }));
+
+    expect(screen.getByLabelText("daemon versions").textContent)
+      .toBe("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
+  });
+
+  it("says nothing about Node when the engine reports no version at all", () => {
+    // `status.info` is a cast over `cadre daemon status --json`, not a validated message, so an
+    // engine that omits the field must not turn into `node undefined`.
+    mount(<LocalDaemonSettings />, controls({
+      status: runningStatus("app", true, "0.1.0", undefined as unknown as string),
+    }));
+
+    expect(screen.getByLabelText("daemon versions").textContent)
+      .toBe("cadred 0.1.0 · protocol 0.1.0 - claude, codex");
+  });
+
+  it("names the Node a daemon that does spawn Node-based adapters uses", () => {
+    // The field is not dead copy: it means "the Node this daemon spawns adapters with", and a
+    // daemon with one still reports it.
+    mount(<LocalDaemonSettings />, controls({ status: runningStatus("app", true, "0.1.0", "v22.14.0") }));
+
+    expect(screen.getByLabelText("daemon versions").textContent)
+      .toBe("cadred 0.1.0 · protocol 0.1.0 · node v22.14.0 - claude, codex");
   });
 
   it("shows the origin of an adopted foreground daemon and refuses to offer Stop", () => {

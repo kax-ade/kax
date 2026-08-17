@@ -21,7 +21,7 @@ cadre daemon logs --lines 50   # why, add --follow to watch
 ```
 running  ws://127.0.0.1:7878  pid 91988  port 7878
   origin     started by the cli
-  versions   cadre 0.1.0  protocol 0.1.0  node v26.2.0
+  versions   cadred 0.1.0  protocol 0.1.0
   state dir  C:\Users\you\.cadre
   log        C:\Users\you\.cadre\logs\daemon.log
   vendors    claude, codex
@@ -376,9 +376,11 @@ cadre --version        # the CLI/engine build
 cadre daemon status    # the running daemon's own versions line
 ```
 
-`status` prints `versions   cadre <v>  protocol <v>  node <v>` from the daemon itself, and
-adds one extra line when the running daemon's protocol version differs from the build that
-asked — `warning` if the two are still compatible, `refusing` if they are not:
+`status` prints `versions   cadred <v>  protocol <v>` from the daemon itself — plus `node <v>`
+on a daemon that spawns Node-based adapters, which `cadred` does not: it launches the `claude`
+and `codex` executables directly. It also adds one extra line when the running daemon's protocol
+version differs from the build that asked — `warning` if the two are still compatible, `refusing`
+if they are not:
 
 ```
   warning    this daemon speaks protocol <a>; this build expects <b> — restart it to match

@@ -175,7 +175,7 @@ Two things about `spawn` that surprise people:
 $ cadre daemon start
 running  ws://127.0.0.1:7878  pid 91988  port 7878
   origin     started by the cli
-  versions   cadre 0.1.0  protocol 0.1.0  node v26.2.0
+  versions   cadred 0.1.0  protocol 0.1.0
   state dir  C:\Users\you\.cadre
   log        C:\Users\you\.cadre\logs\daemon.log
   vendors    claude, codex

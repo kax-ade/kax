@@ -2284,7 +2284,10 @@ function daemonRunning(
       startedBy,
       cadreVersion: "0.1.0",
       protocolVersion,
-      nodeVersion: "v22.14.0",
+      // What `cadred` actually answers: a static Rust binary spawns `claude`/`codex` directly and
+      // resolves no Node interpreter. The fixture used to claim a `v22.14.0` no daemon reports,
+      // which is how the panel's Node copy stayed wrong in every screenshot.
+      nodeVersion: "none",
       capabilities: ["claude", "codex"],
     },
   };

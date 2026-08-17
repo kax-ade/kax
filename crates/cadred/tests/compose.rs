@@ -96,8 +96,17 @@ async fn the_daemon_comes_up_and_answers_daemon_info_over_a_real_socket() {
         !info.capabilities.is_empty() || info.unavailable.is_some(),
         "a daemon that advertises neither a capability nor a reason has not probed at all"
     );
-    // Node is gone, and the field says so rather than inventing a version.
-    assert!(info.node_version.starts_with("none"), "{}", info.node_version);
+    // `nodeVersion` describes the Node this daemon spawns adapters with, and this one spawns none.
+    // The sentinel is the *whole* value: it used to trail `(rust cadred <version>)`, which put
+    // cadred's version inside the Node field and made every reader print "node none (rust cadred
+    // 0.0.0)". cadred's version has a field of its own, and this assertion is what keeps a second
+    // copy of it from creeping back in here.
+    assert_eq!(info.node_version, cadre_protocol::DAEMON_NODE_VERSION_NONE, "{}", info.node_version);
+    assert_eq!(
+        info.cadre_version,
+        cadred::CADRE_VERSION,
+        "cadreVersion is the daemon's own version — the one a client prints as `cadred <v>`"
+    );
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&state_dir);
 }

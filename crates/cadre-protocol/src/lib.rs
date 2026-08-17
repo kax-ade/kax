@@ -63,6 +63,22 @@ pub const PERMISSIVE_ARTIFACT: &str = "protocol.schema.json";
 /// legacy row the [`legacy`] transform exists to migrate.
 pub const CODEGEN_ARTIFACT: &str = "protocol.codegen.schema.json";
 
+/// `daemon.info.result`'s `nodeVersion` when the daemon spawns no Node at all.
+///
+/// The field means *the Node interpreter this daemon spawns Node-based adapters with* — never the
+/// daemon's own runtime, which is what `cadreVersion` reports. `cadred` is a static Rust binary
+/// that spawns the `claude` and `codex` executables directly, so it has no Node to name and says
+/// so with this sentinel rather than inventing a version.
+///
+/// A sentinel rather than an absent field because the schema has required `nodeVersion` since
+/// protocol 0.1.0: making it optional would make every message a new daemon sends unparseable to
+/// a client built before the change, and `daemon.info.result` is the message a client needs most
+/// when the two halves are mismatched. Readers hide the value, matching it as a **prefix**: before
+/// this became a sentinel `cadred` answered `none (rust cadred <version>)`, and a reader talks to
+/// whatever daemon is already running. No Node version begins with `none`. See
+/// `packages/protocol/src/events.ts` for the same statement on the zod side.
+pub const DAEMON_NODE_VERSION_NONE: &str = "none";
+
 /// Absolute path to a committed artifact, resolved from this crate's manifest directory.
 ///
 /// `CARGO_MANIFEST_DIR` rather than the process's current directory: `cargo test` runs a test

@@ -296,11 +296,15 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                 path_style: Some(cadre_protocol::host_path_style()),
                 cadre_version: crate::CADRE_VERSION.to_string(),
                 protocol_version: cadre_transport::PROTOCOL_VERSION.to_string(),
-                // The protocol requires this field and there is no Node under this daemon. The
-                // honest answer is the one that cannot be mistaken for a version string: a client
-                // printing "node none (rust cadred)" tells its reader exactly what it is looking
-                // at, where "v0.0.0" would read as a broken Node install.
-                node_version: format!("none (rust cadred {})", crate::CADRE_VERSION),
+                // The Node this daemon spawns Node-based adapters with — and it spawns none: the
+                // `claude` and `codex` executables are launched directly, so no interpreter is
+                // resolved. The sentinel says that; readers omit the field rather than print it.
+                //
+                // This used to be `format!("none (rust cadred {CADRE_VERSION})")`, which put
+                // cadred's version inside the *Node* field and made every reader render "node none
+                // (rust cadred 0.0.0)". `cadre_version` above already carries that number, under
+                // its own name, where a client can label it `cadred`.
+                node_version: cadre_protocol::DAEMON_NODE_VERSION_NONE.to_string(),
                 started_by: options.started_by,
                 started_at: started_at.clone(),
                 capabilities: advertisement.capabilities.clone(),
