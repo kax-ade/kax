@@ -20,7 +20,8 @@
 //! odd value **survives**:
 //!
 //! 1. **`pathStyle` is `.catch(undefined)`** — the one forward-compatible enum field in the whole
-//!    protocol, and the one that already shipped as a bug. See [`tolerate_path_style`].
+//!    protocol, and the one that already shipped as a bug. The generated type degrades it itself
+//!    since #134; a hand-written shim used to do it here.
 //! 2. **A legacy `class` key is migrated to `state` before validation**, including the surprising
 //!    branch where an *unrecognised* class is treated as `app-managed` rather than as absent. See
 //!    [`decode_registry_sessions`].
@@ -48,7 +49,7 @@
 //!   to rediscover.
 
 use cadre_archive::{HttpRequest, HttpTransport};
-use cadre_protocol::generated::{MachineInfo, PathStyle, RegistrySession};
+use cadre_protocol::generated::{MachineInfo, RegistrySession};
 use serde_json::Value;
 
 /// `${relayUrl.replace(/\/$/, "")}${path}`.
@@ -107,60 +108,13 @@ async fn get_json(
     serde_json::from_slice(&response.body).map_err(|err| err.to_string())
 }
 
-/// `pathStyle: PathStyle.optional().catch(undefined)` — the `.catch()` reproduced by hand.
-///
-/// # Why this exists at all
-///
-/// `cadre-protocol`'s generated `MachineInfo.path_style` is `Option<PathStyleField>` where
-/// `PathStyleField = PathStyle`, a closed two-member enum, with `optional_non_null` on it. That is
-/// **stricter than the original in five distinct ways**, and this is the exact defect that already
-/// shipped once: the Go relay's `pathStyle` decode was written stricter than its TypeScript
-/// original and had to be fixed in #112.
-///
-/// `.catch()` cannot be expressed in JSON Schema, so it is absent from the artifact the Rust types
-/// are generated from and no amount of regeneration will produce it. Measured against the built
-/// `@cadre/protocol`, one row at a time:
-///
-/// | input `pathStyle` | zod | generated Rust, unshimmed |
-/// |---|---|---|
-/// | absent | parses, absent | parses, absent |
-/// | `"windows"` / `"posix"` | parses, set | parses, set |
-/// | `"plan9"` | **parses, absent** | **whole row fails** |
-/// | `123`, `null`, `{}`, `[]`, `true` | **parses, absent** | **whole row fails** |
-///
-/// And a failed row is not a lost field — `fetchMachines` parses an *array* with `.parse`, so one
-/// machine advertising a `pathStyle` this build has never heard of would take the entire
-/// `/machines` response down and leave `cadre ps` printing an error instead of a roster.
-///
-/// The comment the protocol package attaches to the field (`paths.ts:53-58`) states the rule this
-/// restores: "an enum is a closed set on the wire, so a value added later — by a newer peer talking
-/// to this one — would otherwise fail the *whole* message's parse and take a machine's whole row
-/// with it."
-///
-/// **Note the asymmetry, because it is the finding rather than an oversight:** `pathStyle` is the
-/// *only* `.catch()` in `packages/protocol/src` or `packages/cli/src`. `Vendor`, `SessionState`,
-/// `RegistrySessionStatus` and `DaemonInfoResult.startedBy` are all closed and all refuse. This
-/// function is therefore deliberately narrow — it tolerates one field, not a class of them.
-fn tolerate_path_style(row: &mut Value) {
-    let Some(object) = row.as_object_mut() else { return };
-    let Some(value) = object.get("pathStyle") else { return };
-    // `.catch()` swallows *every* failure of the wrapped schema, not merely an unknown enum
-    // member — so the test is "does it deserialize as a PathStyle", not "is it a string".
-    if serde_json::from_value::<PathStyle>(value.clone()).is_err() {
-        object.remove("pathStyle");
-    }
-}
-
 /// `MachineInfoList.parse(...)`: every row, or nothing.
 fn decode_machines(body: Value) -> Result<Vec<MachineInfo>, String> {
     let Value::Array(rows) = body else {
         return Err("relay /machines did not return an array".to_string());
     };
     rows.into_iter()
-        .map(|mut row| {
-            tolerate_path_style(&mut row);
-            serde_json::from_value::<MachineInfo>(row).map_err(|err| err.to_string())
-        })
+        .map(|row| serde_json::from_value::<MachineInfo>(row).map_err(|err| err.to_string()))
         .collect()
 }
 
@@ -249,7 +203,7 @@ mod tests {
     use super::*;
     use async_trait::async_trait;
     use cadre_archive::HttpResponse;
-    use cadre_protocol::generated::{SessionState, Vendor};
+    use cadre_protocol::generated::{PathStyle, SessionState, Vendor};
     use std::sync::Mutex;
 
     const TIMESTAMP: &str = "2026-06-14T00:00:00.000Z";
@@ -470,11 +424,20 @@ mod tests {
         }
     }
 
-    /// The measurement that makes the shim a decision rather than a habit: without it, the
-    /// generated type refuses. If a future artifact ever gains `.catch()` semantics this goes red
-    /// and the shim can be deleted deliberately.
+    /// This test used to assert the opposite, and that is the point of it.
+    ///
+    /// A hand-written shim here reproduced `pathStyle`'s `.catch(undefined)` because the generated
+    /// type refused an unknown value and took the whole `/machines` row down with it. The shim
+    /// carried a tripwire — "if a future artifact ever gains `.catch()` semantics this goes red and
+    /// the shim can be deleted deliberately" — and that is exactly what happened: #134 gave the
+    /// generated Rust `optional_degrading`, the tripwire fired on the first build that saw it, and
+    /// the shim was deleted.
+    ///
+    /// Kept, inverted, because the reason for the shim outlives the shim: a row whose `pathStyle`
+    /// this build has never heard of must still parse. If the artifact ever loses that again, this
+    /// goes red and says which of the two mechanisms to restore.
     #[test]
-    fn the_generated_type_alone_would_have_refused_every_one_of_those() {
+    fn the_generated_type_now_degrades_an_unreadable_path_style_by_itself() {
         let row = |style: Value| {
             serde_json::json!({
                 "machineId": "m-1", "name": "alpha", "online": true,
@@ -482,10 +445,9 @@ mod tests {
             })
         };
         for odd in [serde_json::json!("plan9"), serde_json::json!(123), serde_json::json!(null)] {
-            assert!(
-                serde_json::from_value::<MachineInfo>(row(odd.clone())).is_err(),
-                "the unshimmed generated type is expected to refuse {odd}"
-            );
+            let parsed = serde_json::from_value::<MachineInfo>(row(odd.clone()))
+                .unwrap_or_else(|err| panic!("the generated type must degrade {odd}, not refuse it: {err}"));
+            assert_eq!(parsed.path_style, None, "{odd} must degrade to absent, not to a value");
         }
     }
 
