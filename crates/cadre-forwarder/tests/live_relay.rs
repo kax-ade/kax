@@ -180,13 +180,23 @@ struct Relay {
 }
 
 impl Relay {
+    /// [`Self::start_with_fixture`] with the single-machine [`FIXTURE`] every other case uses.
     async fn start(binary: &PathBuf, tag: &str) -> Self {
+        Self::start_with_fixture(binary, tag, FIXTURE).await
+    }
+
+    /// The same relay, seeded from `fixture` instead.
+    ///
+    /// Separate rather than widening [`FIXTURE`], because a machine added to the shared fixture is
+    /// added to every case in this file — including the ones whose whole point is that a stranger
+    /// sees nothing.
+    async fn start_with_fixture(binary: &PathBuf, tag: &str, fixture_json: &str) -> Self {
         let workdir = common::TempDir::new_public(tag);
         let key = signing_key();
         let (kid, document) = jwks(&key);
         let fixture = workdir.0.join("fixture.json");
         let jwks_path = workdir.0.join("jwks.json");
-        std::fs::write(&fixture, FIXTURE).expect("write the fixture");
+        std::fs::write(&fixture, fixture_json).expect("write the fixture");
         std::fs::write(&jwks_path, document).expect("write the jwks");
 
         let port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -263,6 +273,13 @@ impl Drop for Relay {
 struct LiveRest {
     key: SigningKey,
     kid: String,
+    /// Which machine this transport authenticates as.
+    ///
+    /// Was the `MACHINE` constant until a case needed **two** uplinks against one relay: the token
+    /// `/auth/verify` mints is what the relay files the connection under, so a second forwarder
+    /// sharing the first's token would be the *same* machine wearing a different name, and every
+    /// routing assertion over it would pass without routing anything.
+    machine: String,
     owner: SigningKeyPairB64,
     /// The owner's **second** signed-in machine, when the case has one.
     ///
@@ -292,7 +309,7 @@ impl HttpTransport for LiveRest {
         }
         if request.url.ends_with("/auth/verify") {
             return json(serde_json::json!({
-                "token": token(&self.key, &self.kid, "machine", MACHINE),
+                "token": token(&self.key, &self.kid, "machine", &self.machine),
             }));
         }
         if request.url.ends_with("/owner") {
@@ -407,6 +424,7 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -760,6 +778,7 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1106,6 +1125,7 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1245,6 +1265,7 @@ async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
             owner: SigningKeyPairB64 {
                 public_key: laptop.public_key.clone(),
                 secret_key: laptop.secret_key.clone(),
@@ -1375,6 +1396,7 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1542,6 +1564,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1757,6 +1780,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1940,4 +1964,544 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
 
     forwarder.stop().await;
     cadre_archive::revoke_writer_lease(MACHINE);
+}
+
+
+// ------------------------------------------------------------------ two machines, one client (5b)
+
+/// This case's own two machines. **Not** the shared `MACHINE`: `revoke_writer_lease` is keyed by
+/// machine id and this binary runs its tests concurrently, so borrowing `m-1` would let this case
+/// revoke another's lease. (Raised by an independent review.)
+const MM_A: &str = "mm-a";
+const MM_B: &str = "mm-b";
+const SESSION_A: &str = "s-on-machine-a";
+const SESSION_B: &str = "s-on-machine-b";
+
+/// Two machines owned by the same human. Its own fixture rather than a wider [`FIXTURE`], because a
+/// machine added to the shared one is added to every case in this file — including those whose whole
+/// point is that a stranger sees nothing.
+const TWO_MACHINE_FIXTURE: &str = r#"{
+  "machines": [
+    { "id": "mm-a", "ownerUserId": "u-owner" },
+    { "id": "mm-b", "ownerUserId": "u-owner" }
+  ],
+  "sessions": [
+    { "id": "s-on-machine-a", "machineId": "mm-a" },
+    { "id": "s-on-machine-b", "machineId": "mm-b" }
+  ],
+  "shares": [],
+  "users": [{ "id": "u-owner", "displayName": "Owner" }]
+}"#;
+
+/// One pooled client, with every command the pool hands it recorded first.
+///
+/// The routing claims are about **hand-off**, and a receive-side assertion cannot see it: the relay
+/// refuses a session-scoped frame from a client that is not in that room, so a pool that broadcast
+/// instead of routing would leave the wrong daemon empty-handed anyway and a receive-only test would
+/// pass. Measured — mutating the routing arm to broadcast left the first draft of this test green.
+///
+/// A log-scraping assertion replaced that and was no better: logging is not a behavioural contract,
+/// and an implementation that enqueued the frame without naming it would slip through. This records
+/// the command itself, synchronously, on the way past. (Both raised by an independent review.)
+struct Recording {
+    inner: Arc<dyn cadre_transport::session_transport::SessionTransport>,
+    machine: String,
+    handed: Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+}
+
+impl cadre_transport::session_transport::SessionTransport for Recording {
+    fn connect(&self) -> cadre_transport::session_transport::BoxFuture<'_, Result<(), cadre_transport::ClientError>> {
+        self.inner.connect()
+    }
+
+    fn send(&self, command: &cadre_protocol::generated::ClientCommand) {
+        self.handed
+            .lock()
+            .expect("handed mutex")
+            .push((self.machine.clone(), command.clone()));
+        self.inner.send(command);
+    }
+
+    fn on_event(&self, handler: cadre_transport::host::EventHandler) -> cadre_transport::host::Subscription {
+        self.inner.on_event(handler)
+    }
+
+    fn close(&self) -> cadre_transport::session_transport::BoxFuture<'_, ()> {
+        self.inner.close()
+    }
+
+    fn on_close(&self, handler: cadre_transport::session_transport::CloseHandler) -> cadre_transport::host::Subscription {
+        self.inner.on_close(handler)
+    }
+
+    fn transport_info(&self) -> cadre_transport::session_transport::TransportInfo {
+        self.inner.transport_info()
+    }
+
+    fn send_binary(&self, header: &cadre_protocol::generated::BinaryFrameHeader, payload: &[u8]) -> bool {
+        self.inner.send_binary(header, payload)
+    }
+
+    fn on_binary(&self, handler: cadre_transport::session_transport::BinaryHandler) -> Option<cadre_transport::host::Subscription> {
+        self.inner.on_binary(handler)
+    }
+
+    /// Delegated rather than defaulted: the pool reads this to decide whether adopting a session must
+    /// be followed by an attach, and a decorator that answered `false` for the relay would quietly
+    /// switch off the very behaviour #181 added.
+    fn session_events_require_attach(&self) -> bool {
+        self.inner.session_events_require_attach()
+    }
+
+    fn can_receive_binary(&self) -> Option<bool> {
+        self.inner.can_receive_binary()
+    }
+}
+
+/// One machine's uplink against the live relay: a `TestHost` that answers `session.list` with the one
+/// session it owns, and a `RelayForwarder` authenticating as `machine_id`.
+async fn start_machine(
+    relay: &Relay,
+    machine_id: &str,
+    session_id: &str,
+    owner: &SigningKeyPairB64,
+) -> (RelayForwarder, Arc<TestHost>, SigningKeyPairB64, common::TempDir) {
+    let identity = generate_signing_key_pair();
+    let host = TestHost::new(vec![summary(session_id)]);
+    *host.echo.lock().expect("echo") =
+        Some(cadre_protocol::generated::DaemonEvent::SessionListResult(SessionListResult {
+            r#type: SessionListResult::TYPE.to_owned(),
+            sessions: vec![summary(session_id)],
+        }));
+    let fence_dir = common::TempDir::new_public(&format!("live-two-{machine_id}-fence"));
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut options = RelayForwarderOptions::new(
+        relay.http_url(),
+        &format!("binding-live-two-{machine_id}"),
+        MachineIdentity {
+            machine_id: machine_id.to_owned(),
+            public_key: identity.public_key.clone(),
+            secret_key: identity.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            machine: machine_id.to_owned(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some(format!("w-live-two-{machine_id}")),
+    });
+    let tag = machine_id.to_owned();
+    options.log = Some(Arc::new(move |line: &str| eprintln!("forwarder[{tag}]: {line}")));
+    let forwarder = RelayForwarder::new(options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+    (forwarder, host, identity, fence_dir)
+}
+
+/// **The two-machine end-to-end `DESIGN.md` §5b claims and this repo did not have.**
+///
+/// The claim was "a two-machine in-process relay e2e proves merged rosters, per-machine command
+/// routing, and machine removal/prune". The plan specified it as `multi-machine.e2e.test.ts`; that
+/// file died with `packages/cli/` and nothing replaced it, so every "multi-machine" test in the
+/// workspace simulated N machines inside one process — `MultiMachineTransport`'s own suite pools two
+/// `FakeTransport`s that never open a socket. What was left unproven is exactly the part fakes cannot
+/// reach: that a *relay* files two uplinks separately and hands each one only its own traffic.
+///
+/// So: one real relay binary, **two** real `RelayForwarder`s under different machine identities, and
+/// one `MultiMachineTransport` pooling a real `RelayTransportClient` per machine. The four assertions
+/// are the plan's, in its order.
+///
+/// Attribution is read from [`MultiMachineTransport::on_machine_event`]'s first argument and never
+/// from a summary's own `machineId`, because `cadre spawn` puts the literal `"cli"` in that field —
+/// reading it is issue #177's empty roster.
+#[tokio::test]
+async fn one_client_drives_two_machines_through_the_real_relay() {
+    use cadre_forwarder::multi_machine::{MultiMachineTransport, MultiMachineTransportOptions};
+    use cadre_forwarder::relay_transport::{
+        RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    };
+    use cadre_protocol::generated::{
+        ClientCommand, ClientHello, DaemonEvent, SessionAttach, SessionInput, SessionList,
+        SessionSpawn, SpawnArgs, Vendor,
+    };
+    use cadre_transport::session_transport::SessionTransport as _;
+    use std::collections::HashMap;
+
+    let binary = relay_or_skip!("one_client_drives_two_machines_through_the_real_relay");
+    let relay = Relay::start_with_fixture(&binary, "live-two", TWO_MACHINE_FIXTURE).await;
+    let owner = generate_signing_key_pair();
+
+    // ---- both daemons, up before the client, which is the order a client meets them in.
+    let (forwarder_a, host_a, machine_a, _fence_a) =
+        start_machine(&relay, MM_A, SESSION_A, &owner).await;
+    let (forwarder_b, host_b, machine_b, _fence_b) =
+        start_machine(&relay, MM_B, SESSION_B, &owner).await;
+
+    // ---- one client, one pool. The factory is required rather than defaulted: a default would have
+    // to invent a relay URL, an identity and an HTTP transport.
+    let pinned: HashMap<String, String> = HashMap::from([
+        (MM_A.to_owned(), machine_a.public_key.clone()),
+        (MM_B.to_owned(), machine_b.public_key.clone()),
+    ]);
+    // Kept so the test can wait for each member's machine-key grant: a `session.list` sent before it
+    // lands is dropped by design, and the pool exposes no per-member handle.
+    let clients: Arc<Mutex<HashMap<String, Arc<RelayTransportClient>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
+    let made = Arc::clone(&clients);
+    // Every command the pool hands to any member, in order, with the member it was handed to. This is
+    // the observable the routing assertions are made against — see [`Recording`].
+    let handed: Arc<Mutex<Vec<(String, ClientCommand)>>> = Arc::new(Mutex::new(Vec::new()));
+    let handed_sink = Arc::clone(&handed);
+    let relay_url = relay.http_url();
+    let owner_identity = RelayIdentity {
+        user_id: OWNER.to_owned(),
+        public_key: owner.public_key.clone(),
+        secret_key: owner.secret_key.clone(),
+    };
+    let rest_key = relay.key.clone();
+    let rest_kid = relay.kid.clone();
+    let pool = MultiMachineTransport::new(MultiMachineTransportOptions {
+        client_factory: Arc::new(move |machine_id: &str| {
+            let mut options = RelayTransportClientOptions::new(
+                relay_url.clone(),
+                machine_id,
+                owner_identity.clone(),
+                Arc::new(ClientRest {
+                    key: rest_key.clone(),
+                    kid: rest_kid.clone(),
+                    origin: relay_url.clone(),
+                }) as Arc<dyn HttpTransport>,
+            );
+            options.pinned_machine_public_key = pinned.get(machine_id).cloned();
+            let tag = machine_id.to_owned();
+            options.log = Some(Arc::new(move |line: &str| eprintln!("client[{tag}]: {line}")));
+            let client = RelayTransportClient::new(options);
+            made.lock().expect("clients mutex").insert(machine_id.to_owned(), Arc::clone(&client));
+            Arc::new(Recording {
+                inner: client as Arc<dyn cadre_transport::session_transport::SessionTransport>,
+                machine: machine_id.to_owned(),
+                handed: Arc::clone(&handed_sink),
+            }) as Arc<dyn cadre_transport::session_transport::SessionTransport>
+        }),
+        client_hello: Some(ClientHello {
+            name: "two-machine-e2e".to_owned(),
+            protocol_version: None,
+            token: None,
+            r#type: ClientHello::TYPE.to_owned(),
+            user_id: OWNER.to_owned(),
+        }),
+        relay_only: false,
+        dial_backoff: None,
+        now: None,
+    });
+
+    // Attribution as the pool reports it, not as any payload claims it.
+    let attributed: Arc<Mutex<Vec<(String, DaemonEvent)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen = Arc::clone(&attributed);
+    let _subscription = pool.on_machine_event({
+        let seen = Arc::clone(&seen);
+        move |machine_id: &str, event: &DaemonEvent| {
+            seen.lock().expect("events mutex").push((machine_id.to_owned(), event.clone()));
+        }
+    });
+
+    MultiMachineTransport::add_machine(&pool, MM_A).await;
+    MultiMachineTransport::add_machine(&pool, MM_B).await;
+    assert_eq!(
+        pool.connected_machines(),
+        vec![MM_A.to_owned(), MM_B.to_owned()],
+        "both machines joined the pool, sorted"
+    );
+    assert!(
+        pool.machine_dial_failures().is_empty(),
+        "neither dial failed: {:?}",
+        pool.machine_dial_failures()
+    );
+
+    // Both grants have to land before a machine-scoped command means anything.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let ready = {
+            let held = clients.lock().expect("clients mutex");
+            held.len() == 2 && held.values().all(|client| client.has_machine_key())
+        };
+        if ready {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the machine key grants never both reached this client"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    // ---- 1. the roster merges, and each session is filed under the machine that answered.
+    pool.send(&ClientCommand::SessionList(SessionList {
+        r#type: SessionList::TYPE.to_owned(),
+    }));
+    // **Deduplicated inside the wait, not after it.** `add_machine` sends a `session.list` of its own
+    // the moment a member's dial completes — the only moment it can, and what `cadre ps` depends on —
+    // so a machine answers once for that and once for the list above. Waiting on the raw count could
+    // therefore finish on two answers from the *same* machine and then fail with B still in flight.
+    // (Raised by an independent review.)
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let roster = loop {
+        let mut found: Vec<(String, String)> = attributed
+            .lock()
+            .expect("events mutex")
+            .iter()
+            .filter_map(|(machine, event)| match event {
+                DaemonEvent::SessionListResult(result) => Some(
+                    result
+                        .sessions
+                        .iter()
+                        .map(|s| (machine.clone(), s.session_id.clone()))
+                        .collect::<Vec<_>>(),
+                ),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        found.sort();
+        found.dedup();
+        if found.len() >= 2 {
+            break found;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "only {found:?} arrived; the roster never merged"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(
+        roster,
+        vec![(MM_A.to_owned(), SESSION_A.to_owned()), (MM_B.to_owned(), SESSION_B.to_owned())],
+        "each session must be filed under the machine whose uplink answered for it"
+    );
+
+    // ---- 2. a spawn naming B lands on B, and nowhere else.
+    let spawn_on_b = ClientCommand::SessionSpawn(SessionSpawn {
+        args: SpawnArgs {
+            adapter_id: None,
+            cols: None,
+            endpoint: None,
+            env: None,
+            mcp_servers: None,
+            mode: None,
+            model: None,
+            rows: None,
+            extra: std::collections::BTreeMap::new(),
+        },
+        conversation_id: None,
+        cwd: Some("/work".to_owned()),
+        machine_id: MM_B.to_owned(),
+        request_id: Some("spawn-two-machine".to_owned()),
+        target: None,
+        r#type: SessionSpawn::TYPE.to_owned(),
+        vendor: Vendor::Claude,
+    });
+    pool.send(&spawn_on_b);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let on_b = host_b
+            .commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionSpawn(_)));
+        if on_b {
+            break;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the spawn never reached machine B; B saw {:?}",
+            command_types(&host_b)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(
+        !host_a.commands().iter().any(|command| matches!(command, ClientCommand::SessionSpawn(_))),
+        "and machine A must not have seen it: {:?}",
+        command_types(&host_a)
+    );
+
+    // ---- 3. input for a session on B is handled by B. The attach comes first because the relay
+    // forwards a session-scoped frame only from a member of that session's room, which is #181.
+    pool.send(&ClientCommand::SessionAttach(SessionAttach {
+        from_seq: 0,
+        session_id: SESSION_B.to_owned(),
+        r#type: SessionAttach::TYPE.to_owned(),
+    }));
+    pool.send(&ClientCommand::SessionInput(SessionInput {
+        client_msg_id: format!("{OWNER}-0"),
+        session_id: SESSION_B.to_owned(),
+        text: "typed at the machine that is not here".to_owned(),
+        r#type: SessionInput::TYPE.to_owned(),
+        user_id: OWNER.to_owned(),
+    }));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    let delivered = loop {
+        let found = host_b.commands().into_iter().find_map(|command| match command {
+            ClientCommand::SessionInput(input) => Some(input),
+            _ => None,
+        });
+        if let Some(found) = found {
+            break found;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "the input never reached machine B; B saw {:?}",
+            command_types(&host_b)
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    };
+    assert_eq!(delivered.session_id, SESSION_B);
+    assert_eq!(delivered.text, "typed at the machine that is not here");
+    assert!(
+        !host_a.commands().iter().any(|command| matches!(command, ClientCommand::SessionInput(_))),
+        "machine A must not have received another machine's input: {:?}",
+        command_types(&host_a)
+    );
+    // **And the pool must not have *tried*.** The assertion above passes even when the pool
+    // broadcasts, because the relay refuses a session-scoped frame from a client that is not in that
+    // room — measured, by mutating the routing arm to broadcast and watching this test stay green. So
+    // the routing claim is read off the sending side, and from the command itself rather than from a
+    // log line: logging is not a behavioural contract. (Both raised by an independent review.)
+    assert_eq!(
+        for_session(&handed, MM_A, SESSION_B),
+        Vec::<String>::new(),
+        "machine A was handed commands for machine B's session"
+    );
+    assert!(
+        for_session(&handed, MM_B, SESSION_B).iter().any(|kind| kind == "session.input"),
+        "and B was handed the input: {:?}",
+        for_session(&handed, MM_B, SESSION_B)
+    );
+
+    // ---- 4. removing a machine takes its traffic with it. The pool drops a session-scoped command
+    // whose owner it no longer pools rather than broadcasting it — a broadcast here would deliver one
+    // machine's input to another, which is the failure the routing table exists to prevent.
+    let before = host_b
+        .commands()
+        .iter()
+        .filter(|command| matches!(command, ClientCommand::SessionInput(_)))
+        .count();
+    pool.remove_machine(MM_B);
+    assert_eq!(
+        pool.connected_machines(),
+        vec![MM_A.to_owned()],
+        "only machine A is left in the pool"
+    );
+    let handed_before = handed.lock().expect("handed mutex").len();
+    pool.send(&ClientCommand::SessionInput(SessionInput {
+        client_msg_id: format!("{OWNER}-1"),
+        session_id: SESSION_B.to_owned(),
+        text: "sent after the machine was removed".to_owned(),
+        r#type: SessionInput::TYPE.to_owned(),
+        user_id: OWNER.to_owned(),
+    }));
+    // **Handed to nobody at all.** A receive-side check cannot tell "dropped" from "broadcast and
+    // refused by the relay", so it would pass against a pool that kept a broadcast fallback for a
+    // machine it had just removed. `send` is synchronous, so this needs no sleep. (Raised by an
+    // independent review.)
+    assert_eq!(
+        handed.lock().expect("handed mutex").len(),
+        handed_before,
+        "a command for a removed machine must be handed to no member: {:?}",
+        handed_types(&handed)
+    );
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(
+        host_b
+            .commands()
+            .iter()
+            .filter(|command| matches!(command, ClientCommand::SessionInput(_)))
+            .count(),
+        before,
+        "a removed machine must receive nothing more"
+    );
+    assert!(
+        !host_a.commands().iter().any(|command| matches!(command, ClientCommand::SessionInput(_))),
+        "and it must not have been broadcast to the machine that is still pooled: {:?}",
+        command_types(&host_a)
+    );
+
+    pool.close().await;
+    forwarder_a.stop().await;
+    forwarder_b.stop().await;
+    cadre_archive::revoke_writer_lease(MM_A);
+    cadre_archive::revoke_writer_lease(MM_B);
+}
+
+/// How many commands of one type the pool handed to one member.
+fn handed_to(
+    handed: &Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+    machine: &str,
+    kind: &str,
+) -> usize {
+    handed
+        .lock()
+        .expect("handed mutex")
+        .iter()
+        .filter(|(to, command)| to == machine && type_of(command) == kind)
+        .count()
+}
+
+/// The types of every command handed to a member naming `session_id` — the observable both routing
+/// assertions are made against.
+fn for_session(
+    handed: &Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+    machine: &str,
+    session_id: &str,
+) -> Vec<String> {
+    handed
+        .lock()
+        .expect("handed mutex")
+        .iter()
+        .filter(|(to, _)| to == machine)
+        .filter_map(|(_, command)| {
+            let value = serde_json::to_value(command).ok()?;
+            (value.get("sessionId").and_then(|v| v.as_str()) == Some(session_id))
+                .then(|| type_of(command))
+        })
+        .collect()
+}
+
+/// Every hand-off, for a failure message that says what actually happened.
+fn handed_types(
+    handed: &Arc<Mutex<Vec<(String, cadre_protocol::generated::ClientCommand)>>>,
+) -> Vec<(String, String)> {
+    handed
+        .lock()
+        .expect("handed mutex")
+        .iter()
+        .map(|(to, command)| (to.clone(), type_of(command)))
+        .collect()
+}
+
+fn type_of(command: &cadre_protocol::generated::ClientCommand) -> String {
+    serde_json::to_value(command)
+        .ok()
+        .and_then(|value| value.get("type").and_then(|k| k.as_str()).map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// The command types one host saw, for a failure message that says what did arrive.
+fn command_types(host: &Arc<TestHost>) -> Vec<String> {
+    host.commands()
+        .iter()
+        .map(|command| {
+            serde_json::to_value(command)
+                .ok()
+                .and_then(|value| value.get("type").and_then(|k| k.as_str()).map(str::to_owned))
+                .unwrap_or_default()
+        })
+        .collect()
 }
