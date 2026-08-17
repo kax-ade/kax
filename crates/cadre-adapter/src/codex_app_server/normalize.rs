@@ -23,7 +23,7 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
             vec![NormalizedEvent::new(EventKind::Error, json!({ "message": message_of(error) }))]
         }
         "error" => {
-            vec![NormalizedEvent::new(EventKind::Error, json!({ "message": message_of(params) }))]
+            vec![NormalizedEvent::new(EventKind::Error, json!({ "message": error_text(params) }))]
         }
         "item/started" => item_started(params.get("item")),
         "item/completed" => item_completed(params.get("item")),
@@ -70,6 +70,58 @@ fn item_completed(item: Option<&Value>) -> Vec<NormalizedEvent> {
         )],
         _ => Vec::new(),
     }
+}
+
+/// What a person should read when an `error` notification arrives.
+///
+/// `ErrorNotification` has **no top-level `message`** — the text lives in the `TurnError` under
+/// `error`, whose only required member is `message` — so reading `params.message` fell through to
+/// stringifying the whole frame and put a JSON blob where the error text belongs.
+///
+/// Three fields carry information and only two of them are for a human:
+///
+/// - `error.message` is the vendor's own sentence, and is what this returns.
+/// - `error.additionalDetails` is an optional second string, and is appended when set. It is the
+///   only place the *particular* failure appears — `message` is the category — so dropping it
+///   would throw away the half a reader needs to act.
+/// - `error.codexErrorInfo` is deliberately **not** shown. It is a machine classification
+///   (`usageLimitExceeded`, or `{"httpConnectionFailed":{"httpStatusCode":502}}`), it restates in
+///   camel case what `message` says in prose, and rendering its object variants into a transcript
+///   line would be this very defect in miniature.
+///
+/// `willRetry` is required and is not a detail: "the turn failed" asks the user to do something and
+/// "the turn failed, and Codex is trying again" asks them to wait. It is marked on the text rather
+/// than added as a sibling field because the transcript renders `message` and nothing else, so a
+/// structured flag would be information no one ever sees.
+///
+/// # The fallback, and why it is *only* a fallback
+///
+/// A wall of JSON beats losing the error entirely, so an unreadable payload still reaches the user
+/// — as the narrowest thing that was still recognisable, and **undecorated**. Two rules make that
+/// honest rather than a hedge:
+///
+/// - No `error` member at all is a frame this build has never seen, and the whole frame is printed.
+///   It is deliberately *not* retried as `params.message`: that is the off-schema path this fix
+///   exists to remove, and fishing at it here would leave the read alive where `CONTRACT` can no
+///   longer see it.
+/// - Neither string readable under `error` prints the `TurnError`, and nothing is appended to it.
+///   Appending would duplicate the `additionalDetails` the JSON already shows and stop the result
+///   being readable as JSON, which is the one thing the fallback is for.
+fn error_text(params: &Value) -> String {
+    let Some(error) = params.get("error") else { return params.to_string() };
+    let string = |key| error.get(key).and_then(Value::as_str).unwrap_or_default().trim();
+    let mut text = match (string("message"), string("additionalDetails")) {
+        ("", "") => return error.to_string(),
+        (message, "") => message.to_string(),
+        // A vendor that set only the detail still said something. An empty `message` is
+        // schema-legal, and `": …"` is a transcript line that opens with punctuation.
+        ("", details) => details.to_string(),
+        (message, details) => format!("{message}: {details}"),
+    };
+    if params.get("willRetry").and_then(Value::as_bool) == Some(true) {
+        text.push_str(" (retrying)");
+    }
+    text
 }
 
 fn message_of(value: &Value) -> String {
@@ -137,6 +189,87 @@ mod tests {
         );
         assert_eq!(events[0].kind, EventKind::Error);
         assert_eq!(events[0].data["message"], json!("rate limited"));
+    }
+
+    /// One real `ErrorNotification` at the recorded build: the text lives in `error.message`, and
+    /// there is no top-level `message` at all.
+    fn error_notification(message: &str, will_retry: bool) -> Value {
+        json!({
+            "error": { "message": message, "codexErrorInfo": "serverOverloaded" },
+            "threadId": "t-1",
+            "turnId": "turn-1",
+            "willRetry": will_retry,
+        })
+    }
+
+    #[test]
+    fn an_error_notification_shows_the_vendors_text_and_not_a_json_blob() {
+        let frame = error_notification("model overloaded", false);
+        let events = normalize_app_server_notification("error", &frame);
+        assert_eq!(events[0].kind, EventKind::Error);
+        assert_eq!(events[0].data["message"], json!("model overloaded"));
+    }
+
+    #[test]
+    fn a_retry_is_told_apart_from_a_failure_the_user_has_to_act_on() {
+        // `willRetry` is required on every `ErrorNotification`, and "failed" and "failed, retrying"
+        // ask different things of the person reading the transcript.
+        let frame = error_notification("model overloaded", true);
+        let retrying = normalize_app_server_notification("error", &frame);
+        assert_eq!(retrying[0].data["message"], json!("model overloaded (retrying)"));
+    }
+
+    #[test]
+    fn the_vendors_extra_detail_reaches_the_user_when_there_is_any() {
+        let events = normalize_app_server_notification(
+            "error",
+            &json!({
+                "error": { "message": "request failed", "additionalDetails": "HTTP 502" },
+                "threadId": "t-1", "turnId": "turn-1", "willRetry": false,
+            }),
+        );
+        assert_eq!(events[0].data["message"], json!("request failed: HTTP 502"));
+    }
+
+    #[test]
+    fn a_shape_this_build_does_not_know_still_reaches_the_user_as_json() {
+        // The fallback stays: a wall of JSON beats losing the error entirely. It just stops being
+        // the normal path.
+        let events =
+            normalize_app_server_notification("error", &json!({ "somethingNew": "surprise" }));
+        assert_eq!(events[0].kind, EventKind::Error);
+        assert_eq!(events[0].data["message"], json!(r#"{"somethingNew":"surprise"}"#));
+    }
+
+    #[test]
+    fn an_unreadable_error_prints_as_json_and_is_not_decorated() {
+        // The half the previous test cannot reach: a well-formed envelope around a `TurnError` this
+        // build cannot read. The JSON has to survive as JSON — appending `(retrying)` to it would
+        // repeat what the blob already says and stop it parsing.
+        let events = normalize_app_server_notification(
+            "error",
+            &json!({
+                "error": { "codexErrorInfo": { "httpConnectionFailed": {} } },
+                "threadId": "t-1", "turnId": "turn-1", "willRetry": true,
+            }),
+        );
+        let message = events[0].data["message"].as_str().expect("text");
+        assert_eq!(message, r#"{"codexErrorInfo":{"httpConnectionFailed":{}}}"#);
+        assert!(serde_json::from_str::<Value>(message).is_ok(), "the fallback must stay JSON");
+    }
+
+    #[test]
+    fn a_message_the_vendor_left_empty_does_not_become_a_line_of_punctuation() {
+        // `message` is required but may be the empty string, and `": HTTP 502"` or a bare
+        // `" (retrying)"` is a transcript line that says nothing.
+        let events = normalize_app_server_notification(
+            "error",
+            &json!({
+                "error": { "message": "", "additionalDetails": "HTTP 502" },
+                "threadId": "t-1", "turnId": "turn-1", "willRetry": false,
+            }),
+        );
+        assert_eq!(events[0].data["message"], json!("HTTP 502"));
     }
 
     #[test]
