@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { KeyRound, Plus, X } from "lucide-react";
-import { reconstructFromOpenedShares } from "../crypto/shamir.js";
+import { reconstructFromOpenedShares, type ReconstructionCheck } from "../crypto/shamir.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
@@ -8,6 +8,13 @@ import { FOCUS_RING } from "./ui/focus.js";
 
 export interface RecoveryCeremonyDialogProps {
   flow: "guardians" | "org-key";
+  /**
+   * Authenticates what the quorum reconstructs — `matchesPublicKey(...)` for guardians,
+   * `orgSecretOpensArchive(contents, ...)` for an archive's org key. Required, because it is what
+   * turns a mistyped share from silent garbage into a stated error (issue #143): the shares
+   * themselves carry nothing to check against.
+   */
+  check: ReconstructionCheck;
   threshold?: number;
   onRecovered: (secretB64: string) => void;
   onClose: () => void;
@@ -15,6 +22,7 @@ export interface RecoveryCeremonyDialogProps {
 
 export function RecoveryCeremonyDialog({
   flow,
+  check,
   threshold = flow === "org-key" ? 3 : 2,
   onRecovered,
   onClose,
@@ -31,7 +39,10 @@ export function RecoveryCeremonyDialog({
     setBusy(true);
     setError(undefined);
     try {
-      const secret = await reconstructFromOpenedShares(shares.map((share) => share.trim()).filter(Boolean));
+      const secret = await reconstructFromOpenedShares(
+        shares.map((share) => share.trim()).filter(Boolean),
+        check,
+      );
       onRecovered(secret);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));

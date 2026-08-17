@@ -44,6 +44,51 @@ export function verifyDetached(messageB64: string, signatureB64: string, publicK
 }
 
 /**
+ * Does this persisted 64-byte ed25519 secret key really belong to `expectedPublicKeyB64`?
+ *
+ * The one authentication available to a caller holding a secret key it did not watch being
+ * generated — and the reason Shamir recovery can fail loudly at all (issue #143). `combineShares`
+ * cannot check its own output; a recovery call site that already knows *whose* key it is
+ * reconstructing can, by re-deriving the public key and comparing.
+ *
+ * **Both halves are checked, and checking one is not enough.** `nacl.sign.keyPair()` returns
+ * `secretKey = seed ‖ publicKey`, and `nacl.sign.keyPair.fromSecretKey` *copies* `sk[32..64]`
+ * rather than re-deriving it — so comparing only that half passes a key whose seed is wrong,
+ * which is exactly the common corruption: `shamir-secret-sharing` interpolates each byte of the
+ * secret under its own polynomial, so a flipped bit in share byte *i* corrupts recovered byte
+ * *i* and nothing else. A bit flipped in the seed half leaves the trailing public key pristine.
+ * Deriving from the seed catches that; comparing the trailing half catches the mirror case.
+ * Together they pin all 64 bytes.
+ *
+ * Returns `false` — never throws — for undecodable base64, a wrong length, or an invalid point,
+ * because every caller is asking one question and a malformed key is not a different answer.
+ * A bare 32-byte seed is refused rather than accepted-and-derived, matching `cadre-crypto`'s
+ * `signing_key_from_64`, which the golden vectors pin.
+ */
+export function signingKeyMatchesPublicKey(secretKeyB64: string, expectedPublicKeyB64: string): boolean {
+  let secret: Uint8Array;
+  let expected: Uint8Array;
+  try {
+    secret = b64decode(secretKeyB64);
+    expected = b64decode(expectedPublicKeyB64);
+  } catch {
+    return false;
+  }
+  if (secret.length !== 64 || expected.length !== 32) return false;
+
+  let derived: Uint8Array;
+  try {
+    derived = nacl.sign.keyPair.fromSeed(secret.subarray(0, 32)).publicKey;
+  } catch {
+    return false;
+  }
+  // `nacl.verify` is the constant-time comparison. Both operands are public here (the trailing
+  // half of the key *is* the public key), so this is habit rather than necessity — the same
+  // reasoning `cadre-crypto` records on its `ct_eq`.
+  return nacl.verify(derived, expected) && nacl.verify(secret.subarray(32), expected);
+}
+
+/**
  * A curve25519 public key of small order produces a shared secret that does not depend on either
  * party's secret, so anyone can derive it. Sealing to such a key looks like encryption and is not:
  * verified here, a box sealed to the point below is opened by an unrelated third party.
@@ -141,6 +186,14 @@ export async function splitShares(secretB64: string, threshold: number, total: n
  *
  * Both are inherited from the format, not from this wrapper, and `cadre-crypto`'s `combine_shares`
  * records them identically — diverging would break interchange. See DESIGN.md §10.
+ *
+ * **Do not "fix" this by adding a check here** (issue #143). It cannot be done without changing
+ * the share format, and shares are already held by guardians and admins: a MAC or a threshold
+ * field would invalidate every one of them. The check belongs one layer up, at the recovery call
+ * sites, which know *what* they are reconstructing and can therefore authenticate the result
+ * against something they already hold — the user's recovery public key (via
+ * {@link signingKeyMatchesPublicKey}) or the archive's own org wrap. See
+ * `packages/client/src/crypto/shamir.ts` and `archive-reader.ts`.
  */
 export async function combineShares(shareBytesB64: string[]): Promise<string> {
   const shares = shareBytesB64.map((share) => b64decode(share));

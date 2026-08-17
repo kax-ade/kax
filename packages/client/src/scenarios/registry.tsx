@@ -35,6 +35,7 @@ import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
+import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
@@ -3571,8 +3572,12 @@ export const SCENARIOS: Scenario[] = [
       return renderComponent(
         store,
         controller,
+        // The check is bound to a throwaway key, so pasting arbitrary shares here reports the
+        // mismatch rather than "recovering" something (issue #143) - which is the state worth
+        // looking at, since a real ceremony's success leaves no visible trace in this dialog.
         <RecoveryCeremonyDialog
           flow="guardians"
+          check={matchesPublicKey(generateSigningKeyPair().publicKey)}
           threshold={2}
           onRecovered={() => undefined}
           onClose={() => undefined}
