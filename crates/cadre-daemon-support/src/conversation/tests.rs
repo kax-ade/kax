@@ -174,6 +174,31 @@ async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
     let old = store.get_conversation("c-old").await.unwrap().unwrap();
     assert_eq!(old.cwd, None);
     store.close().await.unwrap();
+
+    // **And again on the next boot**, which is the run that exercises the swallowed failure: SQLite
+    // has no `ADD COLUMN IF NOT EXISTS`, so the second daemon start re-issues the same `ALTER` and
+    // must treat `duplicate column name: cwd` as success. Opening once would leave that predicate
+    // untested and a database that works exactly once. (Raised by an independent review.)
+    let reopened = SqliteConversationStore::new(&path);
+    reopened
+        .create_conversation(NewConversation {
+            id: "c-2".into(),
+            cwd: Some("/second/boot".into()),
+            at: "T2".into(),
+            ..NewConversation::default()
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        reopened.get_conversation("c-2").await.unwrap().unwrap().cwd.as_deref(),
+        Some("/second/boot")
+    );
+    assert_eq!(
+        reopened.get_conversation("c-1").await.unwrap().unwrap().cwd.as_deref(),
+        Some("/home/liu/cadre-mm"),
+        "the first boot's row must survive the second boot's migration"
+    );
+    reopened.close().await.unwrap();
 }
 
 /// The actual P1 shape, created here rather than by the current store: `CREATE TABLE IF NOT
