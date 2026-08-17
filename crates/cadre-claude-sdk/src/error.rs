@@ -23,6 +23,23 @@ pub enum ClaudeError {
         source: std::io::Error,
     },
 
+    /// The working directory did not exist, so nothing could be started in it.
+    ///
+    /// A distinct variant because the operating system does not distinguish it: `Command::spawn`
+    /// reports a directory it could not enter as an error against the **program**, `ENOENT` on POSIX
+    /// — the same code as a missing binary — and `ERROR_DIRECTORY` on Windows. Reported as
+    /// [`Self::Spawn`], the sentence blamed an executable that was present and working.
+    ///
+    /// "on this machine" is not padding. A `--machine` spawn names a directory on the *far* machine,
+    /// so this arrives when a client on one host named a path shaped for another, and the one fact
+    /// that resolves it is whose filesystem was asked.
+    #[error("the working directory {cwd} does not exist on this machine: {source}")]
+    SpawnCwd {
+        cwd: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
     /// The child ended. `stderr_tail` is the last few KiB of its stderr, which in practice is the
     /// only place the *reason* appears — a bad `--model`, a missing credential and an unknown flag
     /// all exit non-zero with the explanation on stderr and nothing on stdout.

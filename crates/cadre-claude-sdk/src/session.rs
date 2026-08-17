@@ -538,6 +538,23 @@ impl std::fmt::Debug for Session {
     }
 }
 
+/// Which failure a `spawn` error actually is.
+///
+/// `Command::spawn` attributes a working directory it could not enter to the *program*, so the raw
+/// error cannot be trusted to say which of the two is missing — see [`ClaudeError::SpawnCwd`]. The
+/// directory is therefore checked, and only on the failure path: a spawn that works pays for no
+/// extra filesystem call, and one that has already failed can afford a `stat`.
+///
+/// A race is possible — a directory removed between the failed spawn and this check reads as the
+/// executable's fault — and is the right way round. The alternative is telling somebody their
+/// working directory is missing when it is there.
+fn spawn_failure(options: &ClaudeOptions, source: std::io::Error) -> ClaudeError {
+    match &options.cwd {
+        Some(cwd) if !cwd.is_dir() => ClaudeError::SpawnCwd { cwd: cwd.clone(), source },
+        _ => ClaudeError::Spawn { path: options.executable.clone(), source },
+    }
+}
+
 impl Session {
     /// Spawn the executable named by `options` and start driving it.
     ///
@@ -592,10 +609,7 @@ impl Session {
             cmd.creation_flags(0x0800_0000);
         }
 
-        let mut child = cmd.spawn().map_err(|source| ClaudeError::Spawn {
-            path: options.executable.clone(),
-            source,
-        })?;
+        let mut child = cmd.spawn().map_err(|source| spawn_failure(&options, source))?;
         let stdin = child.stdin.take().expect("stdin was piped");
         let stdout = child.stdout.take().expect("stdout was piped");
         let stderr = child.stderr.take().expect("stderr was piped");

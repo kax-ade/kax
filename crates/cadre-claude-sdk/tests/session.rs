@@ -2063,3 +2063,64 @@ fn fake_child_sleeper() {
     // Longer than any `close_grace` a test uses, so the only way this process ends is being killed.
     std::thread::sleep(Duration::from_secs(120));
 }
+
+/// A directory that does not exist, spelled once so the assertions and the fixture cannot drift.
+const MISSING_CWD: &str = if cfg!(windows) {
+    "C:\\cadre-no-such-directory-9f3a\\nested"
+} else {
+    "/cadre-no-such-directory-9f3a/nested"
+};
+
+/// **A working directory that does not exist must not be reported as a missing executable.**
+///
+/// Measured over a real two-machine relay: a client on Windows named a POSIX cwd for a Linux
+/// machine, and because the shell had rewritten the path into one that existed on neither, the
+/// daemon answered `could not spawn the Claude Code executable at /usr/bin/claude: No such file or
+/// directory` — about a file that was present and worked. `Command::spawn` reports a missing cwd as
+/// an error against the *program*: `ENOENT` on POSIX, indistinguishable from a missing binary, and
+/// `ERROR_DIRECTORY` (os error 267, "The directory name is invalid") on Windows. Neither names the
+/// directory, and cross-machine spawning is exactly where the directory is the likely mistake.
+///
+/// The executable here is this test binary, which certainly exists and is certainly runnable, so the
+/// assertion can only hold if the cwd is what gets blamed.
+#[tokio::test]
+async fn a_missing_working_directory_is_named_rather_than_the_executable() {
+    let real_executable = std::env::current_exe().expect("this test binary has a path");
+    let missing = std::path::Path::new(MISSING_CWD);
+    assert!(!missing.exists(), "the fixture directory must not exist: {}", missing.display());
+
+    let err = cadre_claude_sdk::Session::spawn(
+        cadre_claude_sdk::ClaudeOptions::new(&real_executable).cwd(missing),
+    )
+    .await
+    .expect_err("a spawn into a directory that does not exist must fail");
+
+    let message = err.to_string();
+    assert!(
+        message.contains(MISSING_CWD),
+        "the message must name the working directory: {message}"
+    );
+    assert!(
+        !message.contains("executable"),
+        "and must not blame the executable, which exists: {message}"
+    );
+}
+
+/// The same failure with the cwd present: then the executable really is the thing at fault, and the
+/// original wording is the correct one. Without this the fix could name the cwd unconditionally and
+/// mislead in the other direction.
+#[tokio::test]
+async fn a_bad_executable_in_a_real_directory_still_blames_the_executable() {
+    let here = std::env::current_dir().expect("a cwd");
+    let err = cadre_claude_sdk::Session::spawn(
+        cadre_claude_sdk::ClaudeOptions::new(here.join("definitely-not-an-executable-9f3a")).cwd(&here),
+    )
+    .await
+    .expect_err("a spawn of a file that is not there must fail");
+
+    let message = err.to_string();
+    assert!(
+        message.contains("executable"),
+        "a present cwd leaves the executable as the fault: {message}"
+    );
+}

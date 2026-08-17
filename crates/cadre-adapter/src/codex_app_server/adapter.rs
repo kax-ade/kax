@@ -512,7 +512,7 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
     let mut child = command.spawn().map_err(|err| {
         // A spawn failure is reported asynchronously in Node, long after resolution returned; here
         // it is synchronous, so the prepared diagnosis is raised at the one place that has it.
-        AdapterError::Unavailable(codex_spawn_error(&err, &resolved))
+        AdapterError::Unavailable(codex_spawn_error(&err, &resolved, &opts.cwd))
     })?;
 
     let stdin = child.stdin.take().ok_or_else(|| {
@@ -527,7 +527,26 @@ fn spawn_app_server(opts: &SpawnOptions) -> Result<(Arc<dyn Transport>, String),
 }
 
 /// A child-process failure turned into something the operator can act on.
-fn codex_spawn_error(error: &std::io::Error, resolved: &CodexAppServerCommand) -> String {
+fn codex_spawn_error(
+    error: &std::io::Error,
+    resolved: &CodexAppServerCommand,
+    cwd: &str,
+) -> String {
+    // **Asked before the lookup failure**, because a working directory that does not exist produces
+    // `NotFound` on POSIX — the same kind a missing executable does — and would otherwise be answered
+    // with the prepared "install Codex" diagnosis for a Codex that is installed. `Command::spawn`
+    // attributes a directory it could not enter to the program; only a `stat` can tell the two apart,
+    // and this path has already failed so it can afford one.
+    //
+    // A `--machine` spawn names a directory on the *far* machine, so this is what a client on one
+    // host sees after naming a path shaped for another — and "Check the installation" sent them to
+    // the wrong place entirely.
+    if !cwd.is_empty() && !std::path::Path::new(cwd).is_dir() {
+        return format!(
+            "Could not start the Codex CLI: the working directory {cwd} does not exist on this \
+             machine."
+        );
+    }
     if let Some(prepared) = &resolved.lookup_failure {
         if error.kind() == std::io::ErrorKind::NotFound
             || error.kind() == std::io::ErrorKind::InvalidInput
@@ -1069,5 +1088,47 @@ mod tests {
         let (transport, session, _events) = started(SpawnOptions::new("/repo"), "t-1").await;
         session.stop().await.unwrap();
         assert!(transport.was_closed());
+    }
+
+    /// A working directory that does not exist must not be answered with "Check the installation",
+    /// nor with the prepared "install Codex" diagnosis. Both send the reader to the wrong place, and
+    /// the prepared one is the likelier of the two to fire: a missing cwd raises `NotFound` on POSIX,
+    /// which is the same error kind a missing executable raises.
+    #[test]
+    fn a_missing_working_directory_is_named_rather_than_the_installation() {
+        let resolved = CodexAppServerCommand {
+            command: "/usr/bin/codex".to_owned(),
+            lookup_failure: Some("Codex CLI was not found on PATH.".to_owned()),
+            path_dirs: Vec::new(),
+        };
+        let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+
+        let message = codex_spawn_error(&error, &resolved, "/cadre-no-such-directory-9f3a");
+
+        assert!(
+            message.contains("/cadre-no-such-directory-9f3a"),
+            "the directory must be named: {message}"
+        );
+        assert!(
+            !message.contains("Check the installation") && !message.contains("was not found"),
+            "and the installation must not be blamed: {message}"
+        );
+    }
+
+    /// The control: with the directory present, a `NotFound` really is the executable, and the
+    /// prepared diagnosis is the right answer. Without this the check could fire unconditionally.
+    #[test]
+    fn a_present_working_directory_leaves_the_prepared_diagnosis_alone() {
+        let resolved = CodexAppServerCommand {
+            command: "/usr/bin/codex".to_owned(),
+            lookup_failure: Some("Codex CLI was not found on PATH.".to_owned()),
+            path_dirs: Vec::new(),
+        };
+        let error = std::io::Error::from(std::io::ErrorKind::NotFound);
+        let here = std::env::current_dir().expect("a cwd");
+
+        let message = codex_spawn_error(&error, &resolved, &here.to_string_lossy());
+
+        assert_eq!(message, "Codex CLI was not found on PATH.");
     }
 }
