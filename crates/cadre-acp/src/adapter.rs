@@ -30,9 +30,9 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
 
 use agent_client_protocol::schema::v1::{
-    CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest, PermissionOption,
-    PromptRequest, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
-    SelectedPermissionOutcome, SessionNotification, TextContent,
+    AuthMethod, CancelNotification, ContentBlock, InitializeRequest, NewSessionRequest,
+    PermissionOption, PromptRequest, RequestPermissionOutcome, RequestPermissionRequest,
+    RequestPermissionResponse, SelectedPermissionOutcome, SessionNotification, TextContent,
 };
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::{AcpAgent, AcpAgentConfig, Agent, ConnectionTo, Responder};
@@ -46,7 +46,8 @@ use cadre_adapter::{
 use cadre_protocol::generated::{EventKind, SessionMode, Vendor};
 use serde_json::json;
 
-use crate::executable::{resolve_gemini_command, ACP_FLAG};
+use crate::executable::{resolve_gemini_command, ACP_FLAG, GEMINI};
+use crate::failure::explain;
 use crate::interop::{accept_initialize, AcpPolicy};
 use crate::permission;
 
@@ -152,6 +153,10 @@ impl AgentAdapter for GeminiAcpAdapter {
         let (sink, events) = cadre_adapter::queue::channel::<NormalizedEvent>();
         let pending: PendingMap = Arc::new(Mutex::new(HashMap::new()));
         let vendor_session_id = Arc::new(Mutex::new(None::<String>));
+        // What `initialize` advertised, kept so a *later* failure can be diagnosed against it.
+        // Shared rather than owned by the driver closure because the connection can also fail from
+        // outside it, and both paths owe the user the same sentence.
+        let auth_methods: Arc<Mutex<Vec<AuthMethod>>> = Arc::new(Mutex::new(Vec::new()));
         let (commands, mut inbox) = tokio::sync::mpsc::unbounded_channel::<Command>();
         // **`stop` is a separate signal from the command channel, and that is a fix rather than a
         // second door.** The first version ended the session with a `Command::Stop` the driver
@@ -177,6 +182,8 @@ impl AgentAdapter for GeminiAcpAdapter {
         let driver_pending = Arc::clone(&pending);
         let teardown_pending = Arc::clone(&pending);
         let driver_session_id = Arc::clone(&vendor_session_id);
+        let driver_auth_methods = Arc::clone(&auth_methods);
+        let teardown_auth_methods = Arc::clone(&auth_methods);
         let cwd = opts.cwd.clone();
 
         // The connection runs for the life of the session. No `JoinHandle` is kept: `stop` ends it
@@ -254,13 +261,30 @@ impl AgentAdapter for GeminiAcpAdapter {
                             json!({ "phase": "capability", "message": note }),
                         );
                     }
+                    // **Kept, not used.** CADRE never calls `authenticate` (see [`crate::failure`]
+                    // for the three reasons and the measurement behind them); this is the list the
+                    // *diagnosis* is built from when a later call fails for want of credentials,
+                    // so that the fix a user is offered is the agent's own rather than one this
+                    // crate invented.
+                    *lock(&driver_auth_methods) = initialized.auth_methods.clone();
 
                     let session = connection
                         .send_request(NewSessionRequest::new(std::path::PathBuf::from(&cwd)))
                         .block_task()
                         .await?;
+                    // **The id is published before the first event goes out**, so that anything a
+                    // consumer can *see* implies the session is fully established. Pushing the
+                    // snapshot first left a window where a reader woken by it asked
+                    // `vendor_session_id()` and got `None` — a race, not a rare one, since the
+                    // sink hands the event to another task immediately. (Raised by an independent
+                    // review.)
                     let session_id = session.session_id;
                     *lock(&driver_session_id) = Some(session_id.0.to_string());
+                    // The agent's mode menu, which this driver used to read and discard. It is the
+                    // session's approval posture — see `crate::normalize::mode_snapshot`.
+                    if let Some(modes) = &session.modes {
+                        loop_sink.push(crate::normalize::mode_snapshot(modes));
+                    }
 
                     while let Some(command) = inbox.recv().await {
                         match command {
@@ -272,8 +296,36 @@ impl AgentAdapter for GeminiAcpAdapter {
                                     session_id.clone(),
                                     vec![ContentBlock::Text(TextContent::new(text))],
                                 ));
+                                let sink = loop_sink.clone();
+                                let methods = lock(&driver_auth_methods).clone();
                                 connection.spawn(async move {
-                                    prompt.block_task().await?;
+                                    // **Reported, not propagated**, and the difference is the
+                                    // whole session. `ConnectionTo::spawn` runs this inside the
+                                    // connection's task actor, so a `?` here returns `Err` from
+                                    // the *connection future* — which ends it, drops the
+                                    // `ChildGuard`, and kills the agent. One failed turn would
+                                    // therefore destroy the session, and on an unauthenticated
+                                    // machine the very first turn fails. A turn that failed is a
+                                    // turn that failed; the person must be able to fix the cause
+                                    // and send another.
+                                    match prompt.block_task().await {
+                                        Ok(_) => {}
+                                        // A turn that ended because somebody cancelled it is not
+                                        // a fault, and `Command::Interrupt` below is usually the
+                                        // one who did. See `failure::is_cancellation`.
+                                        Err(error) if crate::failure::is_cancellation(&error) => {}
+                                        Err(error) => sink.emit(
+                                            EventKind::Error,
+                                            json!({
+                                                "message": explain(
+                                                    &error,
+                                                    GEMINI.label,
+                                                    GEMINI.command,
+                                                    &methods,
+                                                ),
+                                            }),
+                                        ),
+                                    }
                                     Ok(())
                                 })?;
                             }
@@ -305,7 +357,14 @@ impl AgentAdapter for GeminiAcpAdapter {
                 _ = stopped => Ok(()),
             };
             if let Err(error) = outcome {
-                driver_sink.emit(EventKind::Error, json!({ "message": error.to_string() }));
+                // Through `explain`, not `to_string`: an `initialize` or `session/new` that fails
+                // for want of credentials arrives here, and the SDK's `Display` would render the
+                // nested envelope plus a CADRE source location. See [`crate::failure`].
+                let methods = lock(&teardown_auth_methods).clone();
+                driver_sink.emit(
+                    EventKind::Error,
+                    json!({ "message": explain(&error, GEMINI.label, GEMINI.command, &methods) }),
+                );
             }
             // Nothing can answer these now. Responding while the transport may already be gone is
             // best-effort by nature; dropping them silently is not, so it is attempted.
@@ -437,7 +496,31 @@ impl AgentSession for AcpSession {
             .respond(RequestPermissionResponse::new(RequestPermissionOutcome::Selected(
                 SelectedPermissionOutcome::new(selection.option_id),
             )))
-            .map_err(|error| AdapterError::Other(error.to_string()))
+            .map_err(|error| AdapterError::Other(crate::failure::readable(&error)))
+    }
+
+    /// **Refused, and the refusal names ACP rather than this session.**
+    ///
+    /// The default on the trait says "this session cannot change model in place", which reads as a
+    /// property of the adapter. It is a property of the *protocol*: `agent-client-protocol` 2.0.0
+    /// defines no model-selection method at any version it exposes — a repo-wide search of the
+    /// schema crate for `set_model` and `availableModels` returns nothing — so there is no request
+    /// to send.
+    ///
+    /// This is not academic, and it is the sharpest edge found against the live agent: `gemini
+    /// --acp` 0.55.1 **does** answer `session/new` with a `models` block (`availableModels`
+    /// including `auto`, plus `currentModelId`), and the SDK's `NewSessionResponse` has no field
+    /// for it, so serde discards it before this crate could read it. CADRE cannot surface a menu
+    /// it never receives, and cannot choose from one it cannot receive. The fix is upstream — a
+    /// `session/set_model` in the SDK, or the unstable protocol D5 keeps off — so what is owed
+    /// here is an accurate refusal rather than a workaround.
+    async fn set_model(&self, _model: &str) -> Result<(), AdapterError> {
+        Err(AdapterError::Other(
+            "Agent Client Protocol v1 defines no way to change an agent's model, so CADRE cannot \
+             do it in place for an ACP session. Start the session again with the model you want, \
+             set through the agent's own configuration."
+                .to_owned(),
+        ))
     }
 
     /// End the session, from **whatever state the driver is in**.
@@ -549,6 +632,23 @@ mod tests {
     fn an_unknown_request_id_cannot_claim_a_session_scope() {
         let session = empty_session();
         assert!(!session.supports(SessionCapability::SessionScopedApprovals { request_id: "no" }));
+    }
+
+    /// A model change is refused **because ACP has no such request**, not because this session is
+    /// special — and the sentence has to say so, or a user reads it as a CADRE limitation and goes
+    /// looking for the setting that would lift it. The live agent advertises models CADRE never
+    /// receives (see [`AcpSession::set_model`]), which is exactly the situation that produces that
+    /// search.
+    #[tokio::test]
+    async fn a_model_change_is_refused_by_naming_the_protocol_rather_than_the_session() {
+        let session = empty_session();
+        let error = session
+            .set_model("gemini-3.1-pro-preview")
+            .await
+            .expect_err("v1 has no model-selection method");
+        let message = error.to_string();
+        assert!(message.contains("Agent Client Protocol v1"), "{message}");
+        assert!(!message.contains("this session cannot"), "the trait default leaked: {message}");
     }
 
     /// The per-session answer stays `false` even where a per-request answer could be `true` —

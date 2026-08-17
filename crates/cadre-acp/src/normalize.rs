@@ -15,6 +15,12 @@
 //! That round trip is asserted at the bottom of this file rather than asserted in prose, because
 //! it is the only thing that keeps two hand-written mappings in step.
 //!
+//! **The mode events are the one stated exception, and it is asserted too.** A
+//! `current_mode_update` and [`mode_snapshot`] both write an `EventKind::Status`, which
+//! `cadre_protocol::acp::domain` **excludes** from the projection — so they do not round trip, by
+//! that module's decision rather than by an oversight here. The alternative was leaving them
+//! dropped, and what they carry is the session's approval posture; see [`mode_snapshot`].
+//!
 //! # What is dropped, and why each is a decision
 //!
 //! | v1 update | CADRE | Loss |
@@ -26,14 +32,15 @@
 //! | `tool_call_update` | `tool_result` when it reports a terminal status, `tool_call` otherwise | an *intermediate* update (still `in_progress`, new content) has no CADRE kind of its own, so it re-states the call rather than fabricating a result |
 //! | `plan` | `plan` | nothing — this is the kind CADRE adopted *from* v1 |
 //! | `usage_update` | `usage_update` | nothing — likewise |
-//! | `available_commands_update`, `current_mode_update`, `config_option_update`, `session_info_update` | **nothing** | CADRE models no slash-command list, no agent-side mode, and no agent-side config. Dropping is honest; inventing a `status` event for each would fill the log with entries no renderer knows what to do with |
+//! | `current_mode_update` | `status`, `phase: mode` | the mode's *name* and *description*, which only the `session/new` snapshot carries. **Reversed from the first version of this module**, which dropped it: see [`mode_snapshot`] for why a mode is not an aside |
+//! | `available_commands_update`, `config_option_update`, `session_info_update` | **nothing** | CADRE models no slash-command list and no agent-side config. Dropping is honest; inventing a `status` event for each would fill the log with entries no renderer knows what to do with |
 //!
 //! An update kind this build does not know never reaches here at all: the SDK's dispatch loop
 //! ignores a notification no handler claims, which is its documented baseline guarantee for
 //! extension-bearing peers.
 
 use agent_client_protocol::schema::v1::{
-    ContentBlock, ContentChunk, SessionUpdate, ToolCallStatus, ToolCallUpdate,
+    ContentBlock, ContentChunk, SessionModeState, SessionUpdate, ToolCallStatus, ToolCallUpdate,
 };
 use cadre_adapter::NormalizedEvent;
 use cadre_protocol::generated::EventKind;
@@ -78,6 +85,14 @@ pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
             Some(NormalizedEvent::new(EventKind::ToolCall, Value::Object(payload)))
         }
         SessionUpdate::ToolCallUpdate(update) => Some(tool_call_update(update)),
+        // **Recorded, where it used to be dropped.** See [`mode_snapshot`] for why: the snapshot
+        // taken at `session/new` describes the session's approval posture, and a change nobody
+        // logged makes that snapshot a claim about a session that has since moved. The payload is
+        // the snapshot's minus the menu, because a change carries only the new id.
+        SessionUpdate::CurrentModeUpdate(update) => Some(NormalizedEvent::new(
+            EventKind::Status,
+            json!({ "phase": "mode", "currentModeId": update.current_mode_id.0.as_ref() }),
+        )),
         SessionUpdate::Plan(plan) => {
             let entries: Vec<Value> = plan
                 .entries
@@ -109,11 +124,62 @@ pub fn normalize(update: &SessionUpdate) -> Option<NormalizedEvent> {
         // `#[non_exhaustive]`, so a `_` arm is *required* by the compiler and stands only for
         // "a variant this build of the SDK does not know", never for one it does.
         SessionUpdate::AvailableCommandsUpdate(_)
-        | SessionUpdate::CurrentModeUpdate(_)
         | SessionUpdate::ConfigOptionUpdate(_)
         | SessionUpdate::SessionInfoUpdate(_) => None,
         _ => None,
     }
+}
+
+/// The mode menu an agent returns from `session/new`, as one event.
+///
+/// # Why a discarded menu was the bug
+///
+/// v1's `session/new` reply carries `modes` — `currentModeId` plus the whole `availableModes`
+/// list — and this crate read neither. Measured against a real `gemini --acp` 0.55.1, the four it
+/// offers are `default` ("Prompts for approval"), `autoEdit` ("Auto-approves edit tools"), `yolo`
+/// ("Auto-approves all tools") and `plan` ("Read-only mode").
+///
+/// That list is **the session's approval posture**, which is the one thing about an agent CADRE's
+/// whole permission model depends on: in `yolo` the agent approves its own tool calls and no
+/// `session/request_permission` ever arrives, so the human sees an obedient session and no
+/// approvals rather than a session that stopped asking. Recording which mode it started in is the
+/// difference between an audit trail that says that and one that cannot.
+///
+/// # What this deliberately does **not** do
+///
+/// It does not *choose* a mode. `session/set_mode` exists in v1 and CADRE does not send it: the
+/// mode decides whether a human is asked before a tool runs, so switching it is a permission
+/// decision, and CADRE's permission decisions belong to the daemon's policy and the people in the
+/// session — not to an adapter picking on their behalf at startup. Wiring it needs an operation on
+/// [`cadre_adapter::contract::AgentOperation`], which is that contract's to add.
+///
+/// It is an `EventKind::Status` rather than a kind of its own because CADRE models no agent-side
+/// mode (`cadre_protocol::acp::domain` says so where it excludes `status` from the projection),
+/// and inventing one here would be a protocol change smuggled in through an adapter.
+#[must_use]
+pub fn mode_snapshot(modes: &SessionModeState) -> NormalizedEvent {
+    let offered: Vec<Value> = modes
+        .available_modes
+        .iter()
+        .map(|mode| {
+            json!({
+                "id": mode.id.0.as_ref(),
+                "name": mode.name,
+                // Carried because it is the only place the agent says what a mode *does* — and
+                // "Auto-approves all tools" is the sentence that makes a `yolo` line legible to
+                // someone reading the log a week later.
+                "description": mode.description,
+            })
+        })
+        .collect();
+    NormalizedEvent::new(
+        EventKind::Status,
+        json!({
+            "phase": "mode",
+            "currentModeId": modes.current_mode_id.0.as_ref(),
+            "availableModes": offered,
+        }),
+    )
 }
 
 /// A `tool_call_update` reporting a **terminal** status is a result; anything else re-states the
@@ -191,8 +257,9 @@ fn wire<T: serde::Serialize>(value: &Option<T>) -> Value {
 mod tests {
     use super::*;
     use agent_client_protocol::schema::v1::{
-        Content, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus, TextContent, ToolCall,
-        ToolCallContent, ToolCallId, ToolCallUpdateFields, ToolKind, UsageUpdate,
+        Content, CurrentModeUpdate, Plan, PlanEntry, PlanEntryPriority, PlanEntryStatus,
+        SessionMode as AcpSessionMode, SessionModeState, TextContent, ToolCall, ToolCallContent,
+        ToolCallId, ToolCallUpdateFields, ToolKind, UsageUpdate,
     };
 
     fn chunk(text: &str) -> ContentChunk {
@@ -321,17 +388,72 @@ mod tests {
         }
     }
 
-    /// The four v1 updates CADRE models nowhere. Dropped, and the drop is asserted so that
+    /// The v1 updates CADRE models nowhere. Dropped, and the drop is asserted so that
     /// "we chose not to" cannot be confused with "we forgot".
     #[test]
     fn updates_cadre_models_nowhere_are_dropped_rather_than_disguised() {
-        use agent_client_protocol::schema::v1::{AvailableCommandsUpdate, CurrentModeUpdate};
+        use agent_client_protocol::schema::v1::AvailableCommandsUpdate;
         assert!(normalize(&SessionUpdate::AvailableCommandsUpdate(
             AvailableCommandsUpdate::new(vec![])
         ))
         .is_none());
-        assert!(
-            normalize(&SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("ask"))).is_none()
-        );
+    }
+
+    /// **The measured menu**, from a real `gemini --acp` 0.55.1 `session/new` reply. Reproduced
+    /// rather than invented because the point of the snapshot is that a reader can tell
+    /// `default` ("Prompts for approval") from `yolo` ("Auto-approves all tools"), and a fixture
+    /// with placeholder names would assert nothing about that.
+    fn live_modes() -> SessionModeState {
+        SessionModeState::new(
+            "default",
+            vec![
+                AcpSessionMode::new("default", "Default").description("Prompts for approval"),
+                AcpSessionMode::new("autoEdit", "Auto Edit").description("Auto-approves edit tools"),
+                AcpSessionMode::new("yolo", "YOLO").description("Auto-approves all tools"),
+                AcpSessionMode::new("plan", "Plan").description("Read-only mode"),
+            ],
+        )
+    }
+
+    /// The whole menu reaches the log, with the descriptions that are the only thing saying which
+    /// modes bypass the approval flow.
+    #[test]
+    fn the_agents_mode_menu_reaches_the_log_rather_than_being_discarded() {
+        let event = mode_snapshot(&live_modes());
+        assert_eq!(event.kind, EventKind::Status);
+        assert_eq!(event.data["phase"], json!("mode"));
+        assert_eq!(event.data["currentModeId"], json!("default"));
+        let offered = event.data["availableModes"].as_array().expect("the menu");
+        assert_eq!(offered.len(), 4);
+        assert_eq!(offered[2]["id"], json!("yolo"));
+        assert_eq!(offered[2]["name"], json!("YOLO"));
+        assert_eq!(offered[2]["description"], json!("Auto-approves all tools"));
+    }
+
+    /// **The half that keeps the snapshot from going stale.** A mode change is what silently
+    /// turns the approval flow off mid-session, so it is recorded rather than dropped — which is
+    /// a reversal of this module's original decision, taken because the snapshot above would
+    /// otherwise describe a session that has since moved.
+    #[test]
+    fn a_mode_change_mid_session_is_recorded_rather_than_dropped() {
+        let event = normalize(&SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("yolo")))
+            .expect("a mode change is not a drop any more");
+        assert_eq!(event.kind, EventKind::Status);
+        assert_eq!(event.data, json!({ "phase": "mode", "currentModeId": "yolo" }));
+    }
+
+    /// A `status` does **not** project back out to ACP — `cadre_protocol::acp::domain` excludes
+    /// the kind — so the fixed-point claim above does not extend to these two. Asserted rather
+    /// than left to the reader, because a silent exception to a stated invariant is how the
+    /// invariant stops being true.
+    #[test]
+    fn the_mode_events_are_the_documented_exception_to_the_fixed_point() {
+        for event in [
+            mode_snapshot(&live_modes()),
+            normalize(&SessionUpdate::CurrentModeUpdate(CurrentModeUpdate::new("plan"))).unwrap(),
+        ] {
+            assert_eq!(event.kind, EventKind::Status);
+            assert!(cadre_protocol::acp::project(1, event.kind, &event.data).is_none());
+        }
     }
 }

@@ -12,6 +12,24 @@
 //! the reference implementation of a problem CADRE does not have. We never run a bridge, so we
 //! never need a runtime: we spawn the command the user installed, and if npm's shim is the only
 //! thing on `PATH` the resolver says so in a sentence naming both fixes.
+//!
+//! # Measured on Windows, and it is a gap rather than a detail
+//!
+//! `npm i -g @google/gemini-cli` on Windows installs **`gemini.cmd`, `gemini.ps1` and a `sh`
+//! script — and no executable image**. All three are refused: the first two by
+//! [`cadre_adapter::path_search::BATCH_SHIM_EXTENSIONS`] and the rule behind it (a shell-less
+//! `CreateProcess` cannot run a batch file), and the third because it is not launchable either.
+//! So [`resolve_gemini_command`] returns the bare-name last resort with a `lookup_failure`, and
+//! `GeminiAcpAdapter::start` refuses with it. **Gemini CLI is therefore unrunnable on Windows as
+//! npm installs it.**
+//!
+//! The shared resolver's second fix — "set `CADRE_GEMINI_PATH` to the executable the shim
+//! invokes" — does not close it either: the thing this shim invokes is `node` *plus a script
+//! path*, which is two tokens, and the override takes one path. That is the honest state of it;
+//! resolving it needs a decision about launching Node programs that D3 deliberately did not take,
+//! and it is recorded here rather than discovered again by the next person whose spawn fails.
+//! (The live test was run against a purpose-built launcher `.exe` outside the repository, so the
+//! *wire* is verified even though this path is not.)
 
 use cadre_adapter::path_search::{
     resolve_vendor_command, PathSearchDeps, ResolvedCommand, VendorCommand,
@@ -31,7 +49,9 @@ pub const GEMINI_COMMAND: &str = "gemini";
 /// is loud either way — an older build rejects the unknown `--acp` at launch, which surfaces as a
 /// spawn failure naming the flag rather than as a session that starts and does nothing.
 ///
-/// **Documented, not measured**: no `gemini` was installed on the machine where this was written.
+/// **Measured** on `@google/gemini-cli` 0.55.1: `--acp` is accepted and speaks JSON-RPC on stdio;
+/// `--experimental-acp` still exists and is marked deprecated. So sending only the current one is
+/// right, and `crates/cadre-acp/tests/live_acp.rs` is what keeps that true.
 pub const ACP_FLAG: &str = "--acp";
 
 /// The three vendor-specific facts the shared chain needs.

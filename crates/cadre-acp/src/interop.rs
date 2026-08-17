@@ -42,11 +42,14 @@
 //!
 //! | Peer trait | CADRE's behaviour | Verified? |
 //! |---|---|---|
-//! | Speaks v1 exactly | drives it | **No live run** — no `gemini` on the machine this was written on. The decision function is tested; the wire is not |
+//! | Speaks v1 exactly | drives it | **live** — `gemini --acp` 0.55.1 answered `protocolVersion: 1`, and `crates/cadre-acp/tests/live_acp.rs` drives the handshake and `session/new` end to end |
 //! | Speaks v0 only | refused at `initialize`, named | tested (pure function) |
 //! | Speaks v2 only | refused at `initialize`, named | tested (pure function) |
-//! | Advertises capabilities CADRE does not model (`loadSession`, MCP, provider config, …) | **ignored, never refused.** A capability is the agent saying what it *can* do; nothing obliges a client to use it. Refusing would make every future agent capability a breaking change, which is the opposite of what capabilities are for | tested |
-//! | Advertises `loadSession` | ignored — CADRE does not resume ACP sessions. See [`AcpPolicy::LOAD_SESSION`] | tested |
+//! | Advertises capabilities CADRE does not model (`loadSession`, MCP, provider config, …) | **ignored, never refused.** A capability is the agent saying what it *can* do; nothing obliges a client to use it. Refusing would make every future agent capability a breaking change, which is the opposite of what capabilities are for | tested; and live — the measured reply carries `promptCapabilities` and `mcpCapabilities: {http, sse}`, neither of which CADRE models, and the session proceeded |
+//! | Advertises `loadSession` | ignored — CADRE does not resume ACP sessions. See [`AcpPolicy::LOAD_SESSION`] | tested; the live agent advertises it, and the `status` note naming the refusal is what the live run sees |
+//! | Advertises `authMethods` | **kept, never acted on.** CADRE does not call `authenticate` — see [`crate::failure`] for the three reasons — and uses the list to say *how* the agent can be authenticated when a call fails for want of credentials | tested; and live — the diagnosis printed all four of Gemini's methods, and the live test asserts the list and one of its ids |
+//! | Returns `modes` from `session/new` | recorded as the session's approval posture; **not chosen from**. See `crate::normalize::mode_snapshot` | tested; and live — the four Gemini offers reach the log |
+//! | Returns a field the **SDK** does not model (Gemini's `models`) | invisible: serde drops it before this crate is reached. `set_model` therefore refuses, naming ACP rather than the session | tested (the refusal); the drop is a property of `agent-client-protocol` 2.0.0 |
 //! | Sends a `sessionUpdate` kind this build does not know | **dropped, session continues.** The SDK's dispatch loop ignores a notification no handler claims, which is a documented baseline guarantee of the transport ("peers that use optional protocol-level or vendor extensions interoperate with components that do not support them") rather than something this crate implements | inherited from the SDK; not re-tested here |
 //! | Calls `fs/*` on us | refused, per [`AcpPolicy`] | tested |
 //! | Calls `terminal/*` on us | refused, per [`AcpPolicy`] | tested |
