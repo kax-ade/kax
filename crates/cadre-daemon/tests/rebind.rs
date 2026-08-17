@@ -1273,6 +1273,219 @@ async fn a_rebind_of_a_discovered_conversation_awakens_it_into_the_mode_asked_fo
     manager.stop_all().await;
 }
 
+/// #149 C6 — the same branch, asked for something other than a mode.
+///
+/// `session.setModel` against a discovered conversation is a `session.rebind` carrying `model` and
+/// nothing else, so it lands in the branch above. That branch used to forward `to.mode` alone: the
+/// conversation woke under the vendor default, the caller was told nothing, and the roster then
+/// reported a binding nobody asked for. Silent wrong-model, reported as success.
+///
+/// Asserted at both ends, because either alone can pass while the defect stands: the adapter is what
+/// the process was actually started with, and `binding_of` is what every client is shown.
+#[tokio::test]
+async fn awakening_a_discovered_conversation_carries_the_model_that_was_asked_for() {
+    let adapter = FakeAdapter::new(adapter_options());
+    let mut registry = AdapterRegistry::new();
+    registry.register(adapter.clone());
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.now = Arc::new(|| T.to_string());
+    let manager = SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let queue = cadre_daemon::testing::EventQueue::new();
+    manager.adopt(
+        "found-2",
+        "m",
+        Vendor::Claude,
+        "/x",
+        cadre_daemon::StartedAgent {
+            session: Arc::new(common::ReadOnlyAgent::new(queue.clone())),
+            events: queue.take_stream(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(manager.state_of("found-2"), SessionState::Dead);
+
+    let caller = ctx("conn", Some(("u", "U")), &out);
+    manager
+        .handle(
+            ClientCommand::SessionSetModel(SessionSetModel {
+                r#type: SessionSetModel::TYPE.to_string(),
+                session_id: "found-2".to_string(),
+                model: "opus".to_string(),
+            }),
+            &caller,
+        )
+        .await;
+
+    assert_eq!(manager.state_of("found-2"), SessionState::Alive);
+    assert_eq!(adapter.starts().len(), 1);
+    assert_eq!(
+        adapter.starts()[0].model.as_deref(),
+        Some("opus"),
+        "the agent was started with the model the caller asked for"
+    );
+    assert_eq!(
+        manager.binding_of("found-2").and_then(|b| b.model),
+        Some("opus".to_string()),
+        "and the recorded binding says so, so the roster does not report a model nobody chose"
+    );
+    manager.stop_all().await;
+}
+
+/// #149 C6, the rest of the target — because a fix that only carried `model` would still drop four
+/// fields, and a test that only asserts `model` cannot tell the two apart.
+///
+/// One rebind into the terminal view carrying everything a `RebindTarget` can say, asserted on the
+/// `SpawnOptions` the adapter was actually handed and on the binding the roster then reports.
+/// `endpoint` is checked as the *env var the vendor reads*, which is the only form in which it
+/// reaches the process, and `cols`/`rows` are checked because a terminal asked for at a size and
+/// started at another is a redraw the user sees.
+#[tokio::test]
+async fn awakening_a_discovered_conversation_carries_the_whole_binding_not_only_the_mode() {
+    let adapter = FakeAdapter::new(FakeAdapterOptions {
+        mode: Some(SessionMode::Pty),
+        ..adapter_options()
+    });
+    let mut registry = AdapterRegistry::new();
+    registry.register(adapter.clone());
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.now = Arc::new(|| T.to_string());
+    let manager = SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let queue = cadre_daemon::testing::EventQueue::new();
+    manager.adopt(
+        "found-4",
+        "m",
+        Vendor::Claude,
+        "/x",
+        cadre_daemon::StartedAgent {
+            session: Arc::new(common::ReadOnlyAgent::new(queue.clone())),
+            events: queue.take_stream(),
+        },
+        None,
+        None,
+    );
+    assert_eq!(manager.state_of("found-4"), SessionState::Dead);
+
+    let caller = ctx("conn", Some(("u", "U")), &out);
+    manager
+        .handle(
+            ClientCommand::SessionRebind(SessionRebind {
+                r#type: SessionRebind::TYPE.to_string(),
+                session_id: "found-4".to_string(),
+                to: RebindTarget {
+                    mode: Some(SessionMode::Pty),
+                    model: Some("opus".to_string()),
+                    endpoint: Some("https://proxy.test".to_string()),
+                    mcp_servers: Some(BTreeMap::from([(
+                        "fs".to_string(),
+                        stdio("mcp-fs", "/a"),
+                    )])),
+                    cols: Some(120),
+                    rows: Some(40),
+                    vendor: None,
+                },
+                accept_tier: RebindTier::T1,
+                interrupt: false,
+            }),
+            &caller,
+        )
+        .await;
+
+    assert_eq!(manager.state_of("found-4"), SessionState::Alive);
+    let start = &adapter.starts()[0];
+    assert_eq!(start.model.as_deref(), Some("opus"), "model");
+    assert_eq!(
+        start.env,
+        BTreeMap::from([(
+            "ANTHROPIC_BASE_URL".to_string(),
+            "https://proxy.test".to_string()
+        )]),
+        "endpoint, materialised into the variable the vendor reads"
+    );
+    assert_eq!(
+        start.mcp_servers,
+        BTreeMap::from([("fs".to_string(), stdio("mcp-fs", "/a"))]),
+        "mcpServers"
+    );
+    assert_eq!((start.cols, start.rows), (Some(120), Some(40)), "the size asked for");
+    assert_eq!(
+        manager.binding_of("found-4"),
+        Some(BindingSpec {
+            vendor: Vendor::Claude,
+            mode: SessionMode::Pty,
+            model: Some("opus".to_string()),
+            endpoint: Some("https://proxy.test".to_string()),
+            mcp: Some(vec!["fs".to_string()]),
+            cols: Some(120),
+            rows: Some(40),
+        }),
+        "and the recorded binding describes the process that is running"
+    );
+    assert_eq!(out.errors(), Vec::<String>::new());
+    manager.stop_all().await;
+}
+
+/// The one field an awakening cannot honour is refused, not dropped (#149 C6).
+///
+/// A discovered conversation's vendor is decided by the transcript on disk, so there is no honest
+/// way to wake a Claude transcript as Codex — and the *bound* path already refuses a vendor change
+/// as tier T3. Answering "done" and starting Claude anyway is the same defect as the wrong model,
+/// one field over.
+#[tokio::test]
+async fn refuses_to_awaken_a_discovered_conversation_under_a_different_vendor() {
+    let adapter = FakeAdapter::new(adapter_options());
+    let mut registry = AdapterRegistry::new();
+    registry.register(adapter.clone());
+    let mut deps = Deps::new(Arc::new(registry));
+    deps.now = Arc::new(|| T.to_string());
+    let manager = SessionManager::new(deps);
+    let out = Sink::new();
+    let sink = out.clone();
+    std::mem::forget(manager.on_event(move |event| sink.push(event)));
+    let queue = cadre_daemon::testing::EventQueue::new();
+    manager.adopt(
+        "found-3",
+        "m",
+        Vendor::Claude,
+        "/x",
+        cadre_daemon::StartedAgent {
+            session: Arc::new(common::ReadOnlyAgent::new(queue.clone())),
+            events: queue.take_stream(),
+        },
+        None,
+        None,
+    );
+
+    let caller = ctx("conn", Some(("u", "U")), &out);
+    manager
+        .handle(
+            ClientCommand::SessionRebind(SessionRebind {
+                r#type: SessionRebind::TYPE.to_string(),
+                session_id: "found-3".to_string(),
+                to: RebindTarget { vendor: Some(Vendor::Codex), ..target() },
+                accept_tier: RebindTier::T1,
+                interrupt: false,
+            }),
+            &caller,
+        )
+        .await;
+
+    assert_eq!(manager.state_of("found-3"), SessionState::Dead, "nothing was started");
+    assert_eq!(adapter.starts().len(), 0);
+    assert!(
+        out.errors().iter().any(|m| m.contains("its vendor is fixed by the transcript")),
+        "the caller has to be told, not answered with a success: {:?}",
+        out.errors()
+    );
+    manager.stop_all().await;
+}
+
 // ------------------------------------------------------ manager.binding.test.ts
 
 #[tokio::test]
