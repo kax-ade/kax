@@ -327,6 +327,12 @@ struct State {
     /// evicted**: a transcript path is stable for a session's lifetime and takeover claims
     /// persist. This is half of the footprint design's §3.4; see the module docs for the size.
     claimed_paths: HashSet<PathBuf>,
+    /// Paths `locate` refused, keyed to the mtime it refused at. Re-checked only when the file
+    /// changes, and pruned by a full sweep that no longer sees the path — so unlike
+    /// `claimed_paths` this one is bounded by what a sweep sees. Without it every refused file is
+    /// re-opened and re-parsed on each sweep, and once the agent-session rules are in place the
+    /// refused files outnumber the adopted ones.
+    rejected: HashMap<PathBuf, i64>,
 }
 
 /// Discovers transcripts under each vendor source's roots and registers each into the manager.
@@ -381,6 +387,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             return;
         };
         let now = (self.now_ms)();
+        let mut seen = HashSet::new();
         for source in &self.opts.sources {
             for root in &source.roots {
                 // Collected per root rather than visited inline: `visit` awaits (stat, locate,
@@ -390,10 +397,20 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 let mut paths = Vec::new();
                 walk::find_jsonl(root, |path| paths.push(path)).await;
                 for path in paths {
+                    seen.insert(path.clone());
                     self.visit(source, &path, now).await;
                 }
             }
         }
+        // A full sweep is authoritative about what exists, so it is the one place that can retire
+        // a refusal: drop entries for paths it did not see, which covers both a deleted file and
+        // one that fell out of the freshness window. `scan_paths` must never do this — it visits a
+        // subset by definition, and would forget every refusal outside the watcher's report.
+        self.state
+            .lock()
+            .expect("mirror state")
+            .rejected
+            .retain(|path, _| seen.contains(path));
     }
 
     /// Handle exactly the paths a watcher reported, with no `readdir` sweep. A full sweep costs
@@ -538,6 +555,19 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             return;
         }
 
+        // Refused before, and unchanged since: `locate` would read the same bytes to the same
+        // answer.
+        {
+            let mut state = self.state.lock().expect("mirror state");
+            match state.rejected.get(path) {
+                Some(&at) if at == info.modified_ms => return,
+                Some(_) => {
+                    state.rejected.remove(path);
+                }
+                None => {}
+            }
+        }
+
         let freshness_ms =
             i64::try_from(self.opts.tuning.freshness.as_millis()).unwrap_or(i64::MAX);
         if now - info.modified_ms > freshness_ms {
@@ -556,6 +586,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         now: i64,
     ) {
         let Some(loc) = source.locate.locate(path).await else {
+            self.state
+                .lock()
+                .expect("mirror state")
+                .rejected
+                .insert(path.to_path_buf(), modified_ms);
             return;
         };
         {

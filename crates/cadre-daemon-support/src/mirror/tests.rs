@@ -118,6 +118,21 @@ impl MirrorLocator for TestLocator {
     }
 }
 
+/// A locator that refuses every path and counts how often it was asked — the shape the
+/// agent-session rules produce, where `locate` reads a file only to reject it.
+#[derive(Default)]
+struct RefusingLocator {
+    calls: AtomicUsize,
+}
+
+#[async_trait::async_trait]
+impl MirrorLocator for RefusingLocator {
+    async fn locate(&self, _path: &Path) -> Option<MirrorLocation> {
+        self.calls.fetch_add(1, Ordering::SeqCst);
+        None
+    }
+}
+
 /// An adapter that counts `start()` calls instead of tailing a real file — the TypeScript's
 /// `countingSource`.
 #[derive(Default)]
@@ -1037,4 +1052,72 @@ async fn idle_mirrors_end_in_adoption_order() {
         .filter_map(|call| call.strip_prefix("ended:").map(str::to_string))
         .collect();
     assert_eq!(ended, adopted, "ended events did not follow adoption order");
+}
+
+/// `adopt` recorded nothing when `locate` refused, so a refused file was re-opened and re-parsed
+/// on every sweep. Harmless while almost nothing was refused; not harmless once the
+/// agent-session rules refuse more files than they accept.
+#[tokio::test]
+async fn a_refused_path_is_not_relocated_until_its_mtime_moves() {
+    let root = TempDir::new("cadre-disc");
+    let path = root.write(
+        Path::new("refused.jsonl"),
+        "{\"isSidechain\":true,\"cwd\":\"/home/me/proj\"}\n".to_string(),
+    );
+    let locate = Arc::new(RefusingLocator::default());
+    let counted = Arc::clone(&locate);
+    let root_path = root.path().to_path_buf();
+    let f = build(
+        move |adapter| {
+            vec![MirrorSource {
+                vendor: Vendor::Claude,
+                roots: vec![root_path],
+                locate: counted as Arc<dyn MirrorLocator>,
+                adapter,
+            }]
+        },
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+
+    f.discovery.scan_once().await;
+    f.discovery.scan_once().await;
+    assert_eq!(locate.calls.load(Ordering::SeqCst), 1, "re-located an unchanged refusal");
+
+    set_mtime(&path, 2_000_000_000_000);
+    f.discovery.scan_once().await;
+    assert_eq!(locate.calls.load(Ordering::SeqCst), 2, "a changed file must be reconsidered");
+}
+
+/// The memo is bounded by what a sweep sees, unlike `claimed_paths`.
+#[tokio::test]
+async fn a_full_sweep_forgets_a_refusal_for_a_path_it_no_longer_sees() {
+    let root = TempDir::new("cadre-disc");
+    let body = "{\"isSidechain\":true,\"cwd\":\"/home/me/proj\"}\n".to_string();
+    let path = root.write(Path::new("refused.jsonl"), body.clone());
+    let locate = Arc::new(RefusingLocator::default());
+    let counted = Arc::clone(&locate);
+    let root_path = root.path().to_path_buf();
+    let f = build(
+        move |adapter| {
+            vec![MirrorSource {
+                vendor: Vendor::Claude,
+                roots: vec![root_path],
+                locate: counted as Arc<dyn MirrorLocator>,
+                adapter,
+            }]
+        },
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+
+    f.discovery.scan_once().await;
+    assert_eq!(locate.calls.load(Ordering::SeqCst), 1);
+    std::fs::remove_file(&path).unwrap();
+    f.discovery.scan_once().await; // the sweep no longer sees it: the entry is pruned
+    root.write(Path::new("refused.jsonl"), body);
+    f.discovery.scan_once().await;
+    assert_eq!(locate.calls.load(Ordering::SeqCst), 2, "a re-created path must be reconsidered");
 }
