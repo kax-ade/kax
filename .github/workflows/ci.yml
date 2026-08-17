@@ -19,10 +19,62 @@ permissions:
 # trailing comment is the tag that SHA carried when it was pinned - update both
 # together.
 jobs:
+  # The `cadre` binary the GUI's daemon-backed suites drive, built **once** for every job that needs
+  # one.
+  #
+  # Those suites used to construct the daemon in the test process, which worked while the shipping
+  # daemon was a library in this workspace. It is `crates/cadred` now, so the only way for a GUI test
+  # to talk to the daemon that ships is to start it — and both `node` and `e2e` need the same
+  # artifact. Building it in each of them compiled this workspace three times per run, counting the
+  # `crates` job that tests it; that is the actual waste. It also put `cargo` on the critical path of
+  # two jobs whose subject is JavaScript, and — the reason this job exists rather than a cache — it
+  # let a build happen *inside a test body*, where a blocking `spawnSync` runs no JS timers and so
+  # defeats both runners' timeouts. See `src/test-support/global-setup.ts`.
+  #
+  # Ubuntu, so the artifact matches the runners that consume it. Measured cold: 2m40s.
+  daemon-binary:
+    name: cadre binary (for the GUI suites)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # The same profile shaping the `crates` job explains: nothing here reads a backtrace symbol,
+      # and the artifact is uploaded rather than cached, so debug info is pure transfer cost.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      # Its own cache entry — rust-cache keys on the job name, so this does not collide with the
+      # `rust`/`crates` jobs' and each stays useful. `workspaces` is relative to the workspace root.
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates
+
+      - name: Build
+        run: cargo build -p cadre-cli --locked
+        working-directory: crates
+
+      # `retention-days: 1`: this is scaffolding for the two jobs below in this same run and has no
+      # value afterwards — the installer workflow builds its own release binary.
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: cadre-binary-linux
+          path: crates/target/debug/cadre
+          if-no-files-found: error
+          retention-days: 1
+
   node:
     name: node (build, typecheck, test)
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # `pnpm test` drives the real daemon, so it needs the binary — but not a Rust toolchain, and not
+    # the two and a half minutes of compiling one.
+    needs: daemon-binary
     # No services, on purpose. This is the fast-feedback job — install, build, typecheck,
     # test — and every step in it runs without a database.
     #
@@ -71,37 +123,21 @@ jobs:
           go-version: '1.26'
           cache-dependency-path: '**/go.sum'
 
-      # The GUI's daemon-backed suites drive the **real** `cadre` binary out of
-      # process (`packages/client/src/test-support/rust-daemon.ts`), so `pnpm
-      # test` needs a Rust toolchain the same way it already needs a Go one.
-      #
-      # They used to construct the daemon in the test process, which worked
-      # while the shipping daemon was a library in this workspace. It is
-      # `crates/cadred` now, so the only way for a GUI test to talk to the
-      # daemon that ships is to start it — and the alternative, skipping those
-      # suites when no binary is present, is a green run that tested nothing.
-      #
-      # Pinned to the same version as the two `rust` jobs below.
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+      # The daemon the GUI's suites drive, compiled by `daemon-binary` above.
+      # `CADRE_TEST_BINARY` is how the harness is told where it is; given that,
+      # it never invokes `cargo`, which is what keeps a build off the critical
+      # path of a JavaScript job — and, more importantly, out of a test body,
+      # where a blocking `spawnSync` defeats vitest's own timeouts.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          toolchain: '1.96.0'
+          name: cadre-binary-linux
+          path: ${{ runner.temp }}/cadre-bin
 
-      # Its own cache entry: the key includes the workspace path, so this does
-      # not collide with the `rust` jobs' and each stays useful.
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: crates
+      - name: Make it executable
+        run: chmod +x "$RUNNER_TEMP/cadre-bin/cadre"
 
       - name: Install
         run: pnpm install --frozen-lockfile
-
-      # Built here rather than left to the first test that needs it, so a
-      # compile failure is reported as a compile failure instead of as a suite
-      # timing out. The harness builds on demand too, which is what makes a
-      # local `pnpm test` work; this only moves the cost out of a test budget.
-      - name: Build the daemon the GUI suites drive
-        run: cargo build -p cadre-cli --locked
-        working-directory: crates
 
       - name: Build
         run: pnpm build
@@ -130,7 +166,20 @@ jobs:
       # were clean. Serialising the packages costs ~15s locally (58s vs 43s) and
       # buys back a deterministic suite for developers as well as for CI, so the
       # bound lives in the root script instead of being a CI-only flag.
+      #
+      # `timeout-minutes` on the **step**, not only on the job, and it is a
+      # diagnosis bound rather than a performance one. When the job's own limit
+      # fires, the run is *cancelled* — and a cancelled job publishes no log and
+      # no `if: failure()` artifact, so the output that would say which suite
+      # stopped is discarded with it. That is exactly what happened here: two
+      # 30-minute cancellations, `BlobNotFound` for both logs, and the cause had
+      # to be inferred from step timings. A step that dies first fails, and a
+      # failed step keeps everything it printed. 20 minutes against a measured
+      # 5 minutes leaves room for a slow runner and none for a hang.
       - name: Test
+        timeout-minutes: 20
+        env:
+          CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
         run: pnpm test
 
       # `pnpm test` runs the Go suites without `-race`, because the race detector needs cgo
@@ -548,6 +597,8 @@ jobs:
     name: client e2e (playwright)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    # Two of these specs drive the real daemon; the binary comes from one job rather than from here.
+    needs: daemon-binary
     env:
       # Pin where Playwright unpacks Chromium so the cache path is one literal
       # instead of `~/.cache/ms-playwright` on Linux and `%LOCALAPPDATA%` here.
@@ -562,23 +613,19 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      # `shell-terminal` and `terminal-entry` start the real `cadre` binary; see
-      # the note on the same pair of steps in `node`. (`spawn-mode` does too and
-      # is not in `test:e2e`, so it is built for but not run here.)
-      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+      # `shell-terminal` and `terminal-entry` start the real `cadre` binary, and
+      # it arrives already compiled — see `daemon-binary` and the same pair of
+      # steps in `node`.
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          toolchain: '1.96.0'
+          name: cadre-binary-linux
+          path: ${{ runner.temp }}/cadre-bin
 
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          workspaces: crates
+      - name: Make it executable
+        run: chmod +x "$RUNNER_TEMP/cadre-bin/cadre"
 
       - name: Install
         run: pnpm install --frozen-lockfile
-
-      - name: Build the daemon the GUI suites drive
-        run: cargo build -p cadre-cli --locked
-        working-directory: crates
 
       # A separate job from `node`, not a step in it: the browser download and
       # the 2.5-minute suite would otherwise sit in front of the fast
@@ -617,7 +664,17 @@ jobs:
       # `reuseExistingServer` is off under CI (playwright.config.ts), so
       # Playwright starts its own vite on port 3100 and the worktree port
       # collision that makes this unreliable locally cannot happen here.
+      #
+      # `timeout-minutes` for the reason the `node` job's `Test` step carries
+      # one: a job cancelled by its own limit uploads neither its log nor the
+      # `playwright-report` below, so the two artifacts that name the offending
+      # spec are lost precisely when they are needed. Sits above
+      # `globalTimeout` in `playwright.config.ts`, which is the bound that
+      # should actually fire — Playwright at least writes a report first.
       - name: Test
+        timeout-minutes: 25
+        env:
+          CADRE_TEST_BINARY: ${{ runner.temp }}/cadre-bin/cadre
         run: pnpm --filter @cadre/client test:e2e
 
       - if: failure()

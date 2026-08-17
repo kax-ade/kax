@@ -39,7 +39,7 @@
  * would be a green run that tested nothing.
  */
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,33 +117,68 @@ export interface RunningDaemon {
   stop(): Promise<void>;
 }
 
-let built = false;
+/**
+ * `CADRE_TEST_BINARY` — a `cadre` that is already built, and a promise not to build one.
+ *
+ * CI sets it, to a binary a single job compiled and published as an artifact. That matters for more
+ * than the two or three minutes it saves per job: it takes `cargo` out of the *test* path
+ * altogether. See {@link resolveCadreBinary}.
+ */
+const BINARY_ENV = "CADRE_TEST_BINARY";
 
 /**
- * Build `cadre` if this process has not already, and return its path.
+ * Where the `cadre` these suites drive is, without building anything.
  *
- * Exported so a Playwright `globalSetup`-style hook can pay the cost once, before any test's
- * timeout is running.
+ * **Nothing here may block.** A `spawnSync` in a test body stalls the event loop, and both runners
+ * implement their timeouts as JS timers — so a slow or blocked build cannot be interrupted by
+ * either, and a suite that would have failed in 60 s instead runs until the *job* is cancelled,
+ * taking its log with it. The build therefore happens exactly once, in a global setup, before any
+ * worker exists ({@link buildCadreBinary}), or not at all when CI has already published one.
  */
-export function ensureCadreBinary(): string {
-  if (built) return BINARY;
+export function resolveCadreBinary(): string {
+  const provided = process.env[BINARY_ENV];
+  if (provided !== undefined && provided !== "") return provided;
+  if (!existsSync(BINARY)) {
+    throw new Error(
+      `${BINARY} does not exist, and these suites drive the real Rust cadred rather than a `
+        + "double of it. Run `cargo build -p cadre-cli` under `crates/`, or set "
+        + `${BINARY_ENV} to a binary you already have. (The vitest and Playwright global setups `
+        + "do the former for you, so seeing this means one of them did not run.)",
+    );
+  }
+  return BINARY;
+}
+
+/**
+ * Build `cadre`, for a global setup to call **once** before any test runs.
+ *
+ * A no-op when `CADRE_TEST_BINARY` names one, which is how CI avoids compiling the same binary in
+ * three jobs. Fails loudly without `cargo` rather than skipping the suites that need it: a skip
+ * would be a green run that tested nothing.
+ */
+export function buildCadreBinary(): string {
+  const provided = process.env[BINARY_ENV];
+  if (provided !== undefined && provided !== "") {
+    if (!existsSync(provided)) throw new Error(`${BINARY_ENV}=${provided} does not exist`);
+    return provided;
+  }
   const build = spawnSync("cargo", ["build", "-p", "cadre-cli", "--locked"], {
     cwd: join(REPO_ROOT, "crates"),
     encoding: "utf8",
-    // 10 minutes: a cold workspace compiles ~250 crates. A warm one is under a second.
-    timeout: 10 * 60_000,
+    stdio: ["ignore", "inherit", "inherit"],
+    // 15 minutes: a cold workspace compiles ~250 crates, which took 2m40s on a four-core CI runner
+    // and is under a second warm. Bounded so a wedged cargo is reported rather than waited on.
+    timeout: 15 * 60_000,
   });
   if (build.error !== undefined && (build.error as NodeJS.ErrnoException).code === "ENOENT") {
     throw new Error(
       "cargo is not on PATH, and these suites drive the real Rust cadred. Install the Rust "
-        + "toolchain (https://rustup.rs) and re-run; skipping them would be a green run that "
-        + "tested nothing.",
+        + `toolchain (https://rustup.rs), or set ${BINARY_ENV} to a binary you already have; `
+        + "skipping them would be a green run that tested nothing.",
     );
   }
-  if (build.status !== 0) {
-    throw new Error(`cargo build -p cadre-cli failed (${build.status}):\n${build.stdout}\n${build.stderr}`);
-  }
-  built = true;
+  if (build.error !== undefined) throw build.error;
+  if (build.status !== 0) throw new Error(`cargo build -p cadre-cli failed (${build.status})`);
   return BINARY;
 }
 
@@ -170,7 +205,7 @@ export function observationsOf(path: string): FakeObservation[] {
  * cannot be early: it is written after the socket is accepting.
  */
 export async function startDaemon(options: DaemonOptions = {}): Promise<RunningDaemon> {
-  const binary = ensureCadreBinary();
+  const binary = resolveCadreBinary();
   const root = mkdtempSync(join(tmpdir(), "cadre-e2e-"));
   const stateDir = join(root, "state");
   const home = options.home ?? join(root, "home");
@@ -221,7 +256,40 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
   const args = ["up", "--port", "0", "--state-dir", stateDir];
   if (options.mirror !== true) args.push("--no-mirror");
 
-  const child: ChildProcess = spawn(binary, args, { env, stdio: ["ignore", "pipe", "pipe"] });
+  const child: ChildProcess = spawn(binary, args, {
+    env,
+    stdio: ["ignore", "pipe", "pipe"],
+    /**
+     * **Its own process group on POSIX, so the whole tree can be ended.**
+     *
+     * A daemon spawns pty children — a `sh` per terminal a suite opens. Signalling the daemon alone
+     * leaves those orphaned, and an orphan holding a pty is a process the runner's own exit has to
+     * wait behind. With a group, {@link RunningDaemon.stop} can address the tree. Windows has no
+     * process groups in this sense and `detached` there means "new console", which is not wanted, so
+     * it is POSIX-only and `taskkill /T` does the same job on the other side.
+     */
+    detached: process.platform !== "win32",
+  });
+  /**
+   * **Unreferenced, all three.**
+   *
+   * This is the fence for the failure that cost two 30-minute CI cancellations rather than two test
+   * failures: with a referenced child and referenced pipes, *any* daemon still alive at the end of a
+   * run keeps the runner's event loop alive, so a leak anywhere in a suite presents as a job that
+   * hangs until the workflow kills it — and a cancelled job uploads no log and no artifact, so the
+   * one thing that would say which suite it was is discarded.
+   *
+   * Unreferencing costs nothing a test can observe: while a test is running there is always another
+   * handle (a socket, a timer) holding the loop, and `exited` still resolves because the `exit`
+   * event still fires. It only removes the harness's ability to be the *last* thing standing.
+   */
+  child.unref();
+  // The pipes are `Socket`s at run time and `Readable`s in the types, and only the former has
+  // `unref` — so the cast is narrowing to what node actually hands back, and the optional call is
+  // what makes it safe if that ever stops being true.
+  for (const pipe of [child.stdout, child.stderr]) {
+    (pipe as unknown as { unref?: () => void } | null)?.unref?.();
+  }
   let transcript = "";
   child.stdout?.setEncoding("utf8");
   child.stderr?.setEncoding("utf8");
@@ -241,8 +309,7 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
     // handed a rejection rather than a handle — so there is nothing left that could stop it. Killed
     // here or it outlives the run.
     const abandon = (error: Error) => {
-      child.kill();
-      setTimeout(() => child.kill("SIGKILL"), 2_000).unref?.();
+      endTree(child, "SIGKILL");
       reject(error);
     };
     const deadline = setTimeout(() => {
@@ -293,27 +360,38 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       if (stopped) return;
       stopped = true;
       /**
-       * Asked to leave before it is killed, and the difference is the shells and agents it holds.
+       * Asked to leave, then told, then ended — and the whole escalation fits in six seconds.
        *
-       * `daemon.shutdown` runs the real teardown — every PTY child is stopped and every session
-       * closed. A `SIGTERM`/`TerminateProcess` skips all of that on Windows, leaving a `cmd.exe`
-       * per terminal the suite opened, alive for the rest of the run.
-       */
-      /**
-       * Three steps, and the budget is what makes them usable from an `afterEach`.
+       * `daemon.shutdown` runs the real teardown: every PTY child stopped, every session closed. A
+       * signal skips all of that and leaves a shell per terminal the suite opened, so asking first
+       * is what keeps a run from accumulating them.
        *
-       * Vitest's hook timeout is 10 s, so the whole escalation has to finish inside it or a daemon
-       * that will not leave turns into a hook failure that says nothing about the test. 2 s per
-       * stage: ask, terminate, and then `SIGKILL`, which is the only one nothing can ignore —
-       * `child.kill()` is `SIGTERM` on Linux and a daemon stuck in shutdown would survive it.
+       * The budget matters because this is called from an `afterEach`, and vitest's hook timeout is
+       * 10 s: an escalation that could exceed it would turn a daemon that will not leave into a hook
+       * failure naming no test. Two seconds per stage, and the last stage is `SIGKILL` to the whole
+       * *tree* — `child.kill()` is `SIGTERM` on Linux, which a daemon mid-shutdown can outlast, and
+       * which never reaches its pty children at all.
        */
-      const gone = async (ms: number) =>
-        Promise.race([exited.then(() => true), new Promise<boolean>((r) => setTimeout(() => r(false), ms))]);
+      const gone = async (ms: number) => {
+        let timer: NodeJS.Timeout | undefined;
+        try {
+          return await Promise.race([
+            exited.then(() => true),
+            new Promise<boolean>((r) => {
+              timer = setTimeout(() => r(false), ms);
+            }),
+          ]);
+        } finally {
+          // Cleared, not left to fire: the losing timer of every race would otherwise hold the event
+          // loop for its full duration after the answer was already known.
+          if (timer !== undefined) clearTimeout(timer);
+        }
+      };
       await shutdownGracefully(`ws://127.0.0.1:${port}`, 2_000).catch(() => undefined);
       if (!(await gone(2_000))) {
-        child.kill();
+        endTree(child, "SIGTERM");
         if (!(await gone(2_000))) {
-          child.kill("SIGKILL");
+          endTree(child, "SIGKILL");
           await gone(2_000);
         }
       }
@@ -324,6 +402,35 @@ export async function startDaemon(options: DaemonOptions = {}): Promise<RunningD
       }
     },
   };
+}
+
+/**
+ * End a daemon **and everything it started**.
+ *
+ * A daemon owns pty children, and `ChildProcess.kill` signals one pid. On POSIX the daemon was given
+ * its own process group (`detached`), so a negative pid addresses the group; on Windows there is no
+ * equivalent and `taskkill /T` walks the tree instead. Best-effort throughout: by the time this runs
+ * the process is often already gone, and "no such process" is the outcome being asked for.
+ */
+function endTree(child: ChildProcess, signal: "SIGTERM" | "SIGKILL"): void {
+  const pid = child.pid;
+  if (pid === undefined) return;
+  if (process.platform === "win32") {
+    // `/T` is the tree and `/F` is unconditional; there is no graceful spelling on Windows, which is
+    // why `daemon.shutdown` is asked for first.
+    spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { stdio: "ignore" });
+    return;
+  }
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    // The group is gone. Try the process alone in case it was never given one.
+    try {
+      child.kill(signal);
+    } catch {
+      // Already reaped.
+    }
+  }
 }
 
 /** Ask a daemon to exit, over its own protocol, and wait for the ack. */
@@ -344,6 +451,9 @@ async function shutdownGracefully(url: string, timeoutMs: number): Promise<void>
     });
     socket.addEventListener("error", () => {
       clearTimeout(give);
+      // Closed on this path too. A socket left in `CONNECTING` is a referenced handle, and the whole
+      // point of this teardown is that nothing it touches outlives it.
+      socket.close();
       fail(new Error("could not reach the daemon to shut it down"));
     });
   });
