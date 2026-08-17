@@ -212,6 +212,12 @@ struct Session {
     attach_on_adopt: bool,
     /// Woken when the run has an answer it cannot wait for: a correlated spawn refusal.
     failed: tokio::sync::Notify,
+    /// Woken when the spawn has an answer of *either* kind — the session was adopted, or it was
+    /// refused. Separate from [`Self::failed`] rather than folded into it, because the two are read
+    /// in opposite situations and one of them must not imply the other: `failed` ends the input loop
+    /// and adoption must never do that, while this is awaited only *after* input has ended, where a
+    /// refusal and an adoption are equally an answer to stop waiting on.
+    settled: tokio::sync::Notify,
     stdout: LineSink,
     stderr: LineSink,
     state: Mutex<State>,
@@ -305,6 +311,10 @@ impl Session {
         for line in &buffered {
             self.send_input(&mut state, line);
         }
+        // After the flush, never before it: a run waiting past its closed pipe wakes on this and
+        // then returns, so a notification sent while the buffer was still full would race the very
+        // delivery it is announcing.
+        self.settled.notify_one();
     }
 
     /// `respond` — always `scope: "once"`. A CLI answering for a session it may share must not
@@ -451,6 +461,7 @@ impl Session {
                         Some(or_else(field(d, "message"), "the spawn was refused"));
                     drop(state);
                     self.failed.notify_one();
+                    self.settled.notify_one();
                 }
             }
         } else {
@@ -492,6 +503,7 @@ pub async fn run_session(options: RunSessionOptions) -> Result<(), RunSessionErr
         spawning,
         spawn_request_id: spawning.then(mint_request_id),
         failed: tokio::sync::Notify::new(),
+        settled: tokio::sync::Notify::new(),
         stdout,
         stderr,
         state: Mutex::new(State {
@@ -646,6 +658,33 @@ async fn drive(
             continue;
         }
         session.send_input(&mut state, &line);
+    }
+
+    // **An input stream that ends is not an answer.** `echo prompt | cadre spawn` closes stdin in
+    // the same breath as it writes the line, while the spawn it just sent is still a process launch
+    // — and, over a relay, two hops — away from being answered. Judging the spawn here reported "the
+    // spawn produced no session" about a session that was *about* to exist: measured against a real
+    // two-machine relay, every piped spawn discarded its prompt, exited 1, and left the session the
+    // daemon did create running with nobody attached to it. The message was not merely unhelpful, it
+    // was false.
+    //
+    // So wait for the answer this run already asked for, under the same bound and for the same
+    // reason as the in-loop deadline — and on the loopback path too, which armed no deadline at all
+    // because nothing there is silently dropped. Nothing is silently dropped here either; it is
+    // simply not instant.
+    //
+    // Only the unresolved case waits. An adopted session and a refusal already in hand are both
+    // answers, and re-waiting on either would add a minute to the ordinary end of every run.
+    if session.spawning {
+        let unresolved = {
+            let state = session.state.lock().expect("session state");
+            Session::ready(&state).is_none() && state.spawn_refusal.is_none()
+        };
+        if unresolved {
+            // A permit `notify_one` stored before this future existed is still consumed by it, so an
+            // answer that landed between the check above and this await is not lost.
+            let _ = tokio::time::timeout(SPAWN_DEADLINE, session.settled.notified()).await;
+        }
     }
 
     // **The run is over; did the spawn ever produce a session?** Before issue #181 this returned
@@ -1048,7 +1087,7 @@ mod tests {
     }
 
     /// `session-client.test.ts`: "carries the binding's model and endpoint into session.spawn args".
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn carries_the_bindings_model_and_endpoint_into_the_spawn_args() {
         let client = Arc::new(FakeTransport::default());
         let mut harness = start(
@@ -1297,7 +1336,7 @@ mod tests {
     }
 
     /// `session-client.test.ts`: "sends client.hello with the provided name before spawning".
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn the_hello_carries_the_display_name_and_precedes_the_spawn() {
         let client = Arc::new(FakeTransport::default());
         let mut harness = start(Arc::clone(&client), spawn_start(), PermissionPolicy::Deny, false);
@@ -1445,7 +1484,7 @@ mod tests {
     /// The looseness the parity inventory names: `d.phase` is read off a `z.unknown()` payload
     /// with **strict** equality, so a numeric `phase` is not `"spawned"` and the run keeps
     /// waiting. A port that stringified first would adopt a session on `phase: 0`.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn a_phase_that_is_not_the_string_spawned_does_not_start_the_session() {
         for odd in [json!(0), json!(true), json!(["spawned"]), json!({ "phase": "spawned" })] {
             let client = Arc::new(FakeTransport::default());
@@ -1730,7 +1769,11 @@ mod tests {
     /// **The exit code.** `echo hi | cadre spawn --machine other` used to exit 0 having put the
     /// line in a buffer nothing ever flushed. A spawn that adopted no session delivered nothing,
     /// and the run has to say so.
-    #[tokio::test]
+    // Paused, like every test here that ends its input on a spawn no daemon answers: the run now
+    // waits `SPAWN_DEADLINE` for the answer instead of assuming there is none, so on the clock this
+    // would be a minute of real sleeping. Paused time auto-advances once the runtime is idle, which
+    // is exactly the state a run waiting on a daemon that will never speak is in.
+    #[tokio::test(start_paused = true)]
     async fn input_that_ends_before_a_session_exists_is_reported_rather_than_discarded() {
         let client = Arc::new(FakeTransport::relay());
         let mut harness =
@@ -1829,6 +1872,104 @@ mod tests {
             Some(json!("s-local"))
         );
         harness.end().await;
+    }
+
+    // ------------------------------------------------- a pipe that closes before the daemon answers
+
+    /// **The reproduction, measured against a real two-machine relay.**
+    /// `echo prompt | cadre spawn` closes stdin in the same breath as it writes the line, while the
+    /// spawn it just sent is still a process launch away from being answered. The run used to give
+    /// up the instant its input ended: it reported "the spawn produced no session", discarded the
+    /// prompt, and left the session the daemon *did* create running with nobody attached to it.
+    ///
+    /// So the assertion is on delivery, not on the exit code. #181 made this path exit non-zero,
+    /// which was right about the outcome and silent about the cause: the run had abandoned a
+    /// question it had already asked.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipe_that_closes_before_the_session_exists_still_delivers_its_line() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+
+        harness.line("the only thing the user piped in");
+        flush().await;
+        assert_eq!(client.find("session.input"), None, "buffered until a session exists");
+
+        // stdin ends here — the whole of `echo prompt | cadre spawn`.
+        harness.input = None;
+        flush().await;
+
+        // The daemon answers *after* the pipe closed, which is the ordinary case rather than a
+        // slow one: closing a pipe costs nothing and launching a vendor CLI costs a process.
+        client.emit(&created("s-remote", Some(&request_id)));
+        flush().await;
+
+        assert_eq!(
+            client.find("session.input"),
+            Some(json!({
+                "type": "session.input", "sessionId": "s-remote", "userId": "u",
+                "text": "the only thing the user piped in", "clientMsgId": "u-0",
+            })),
+            "the piped line must reach the session the spawn created"
+        );
+        (&mut harness.run).await.expect("join").expect("the run must succeed");
+    }
+
+    /// The same race on the failing side, and the reason it is worth fixing rather than merely
+    /// tolerating: the daemon knows exactly why it could not start the vendor, and a piped run threw
+    /// that sentence away in favour of a generic one. Measured on a machine with no Codex on PATH —
+    /// interactively `cadre spawn --vendor codex` names the missing binary, and through a pipe it
+    /// said only "the spawn produced no session".
+    ///
+    /// Local transport, not relay: the loopback daemon armed no deadline at all, so this is the path
+    /// that had nothing to wait on it.
+    #[tokio::test(start_paused = true)]
+    async fn a_refusal_that_lands_after_the_pipe_closed_is_the_error_the_user_gets() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        let request_id = spawn_request_id(&client);
+
+        harness.line("do some work");
+        flush().await;
+        harness.input = None;
+        flush().await;
+
+        client.emit(&spawn_refusal(
+            Some(&request_id),
+            "Codex CLI was not found on PATH (looked for codex).",
+        ));
+
+        let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message)
+                if message.contains("Codex CLI was not found on PATH")),
+            "the daemon's own sentence, not a paraphrase: {err}"
+        );
+    }
+
+    /// The bound. Waiting past the pipe must not become a hang for the failure mode the deadline was
+    /// written for — a spawn nobody ever answers — and that failure mode is now reachable on the
+    /// loopback path too, because this is where the wait was added.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipe_that_closes_on_a_spawn_nobody_answers_still_ends() {
+        let client = Arc::new(FakeTransport::default());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        harness.line("is anybody there");
+        flush().await;
+        harness.input = None;
+
+        tokio::time::advance(SPAWN_DEADLINE + Duration::from_secs(1)).await;
+        let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message) if message.contains("1 line")),
+            "the discarded line is still worth naming when nothing ever answered: {err}"
+        );
     }
 
     /// Two runs mint two ids. Stated as a test because the whole correlation rests on it, and a

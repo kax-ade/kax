@@ -128,6 +128,31 @@ const MACHINE_SCOPE_COMMANDS: [&str; 3] = ["client.hello", "session.list", "sess
 /// [`RelayTransportClient::hold_until_joined`].
 const MAX_HELD_FRAMES: usize = 256;
 
+/// How long [`SessionTransport::close`] waits for a room join to settle before tearing the
+/// connection down.
+///
+/// A frame held by the join gate is not on the wire yet, so closing while one waits discards it —
+/// and the gate's whole purpose is that such a frame is *not* lost. Measured over a real two-machine
+/// relay: `echo prompt | cadre spawn --machine other` adopted its session, flushed the prompt into
+/// the gate, and closed inside the same millisecond, so the prompt died in the gate and the run
+/// still exited 0. A close that discards what a caller was told would be sent is the silent loss
+/// issue #183 is about, arriving one layer down.
+///
+/// Bounded because a join is not guaranteed to settle: the relay may never answer, and `close` must
+/// stay an exit rather than becoming a hang. `join_session` is itself bounded by the client's ack
+/// timeout, so this is generous by design and is reached only when the connection is already gone,
+/// where it costs a close nobody is waiting on.
+const JOIN_DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// How often [`RelayTransportClient::drain_joins`] re-reads the gate.
+///
+/// Polled rather than woken by a `Notify`, deliberately. The condition is "nothing is held", which a
+/// waiter has to observe *before* it awaits and can therefore miss between the two — the classic
+/// lost wakeup, and the failure it produces here is a close that stalls for the whole of
+/// [`JOIN_DRAIN`] on a connection that had already drained. A poll cannot miss a state it re-reads,
+/// and on the close path ten milliseconds is not a latency anyone can measure.
+const JOIN_DRAIN_POLL: std::time::Duration = std::time::Duration::from_millis(10);
+
 /// The user keypair this client authenticates and unwraps grants with.
 ///
 /// From `cadre login` / the GUI's relay settings — the *user's* ed25519 identity, not the machine's.
@@ -561,6 +586,42 @@ impl RelayTransportClient {
             tokio::spawn(async move {
                 let _ = client.leave_session(session_id).await;
             });
+        }
+    }
+
+    /// Wait, bounded, until no session's room join is still holding frames.
+    ///
+    /// Called only from [`SessionTransport::close`]. Every gate is opened by an attach and removed
+    /// by [`Self::flush_joined`], which the join task runs on **every** outcome — admitted, denied
+    /// or errored — so an empty map means every held frame has had its turn at the wire, not that a
+    /// join succeeded. That distinction is the point: this method owes the caller an attempt, and
+    /// `flush_joined` already says out loud when the attempt failed.
+    ///
+    /// A timeout is reported rather than swallowed, on the same principle as the flush's own log: a
+    /// frame the caller was told would be sent, that then was not, is worth a line.
+    async fn drain_joins(&self) {
+        let held = || {
+            let joining = self.inner.joining.lock().expect("joining mutex poisoned");
+            joining.values().map(|held| held.frames.len()).sum::<usize>()
+        };
+        if held() == 0 {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + JOIN_DRAIN;
+        while tokio::time::Instant::now() < deadline {
+            tokio::time::sleep(JOIN_DRAIN_POLL).await;
+            if held() == 0 {
+                return;
+            }
+        }
+        let stranded = held();
+        if stranded > 0 {
+            self.log(&format!(
+                "[cadre:relay] closing with {stranded} command(s) still waiting on a room join \
+                 after {}s: the relay never settled the join, so they were never sent. Whatever \
+                 was typed has to be sent again.",
+                JOIN_DRAIN.as_secs(),
+            ));
         }
     }
 
@@ -1525,6 +1586,11 @@ impl SessionTransport for RelayTransportClient {
 
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
+            // **Before anything is torn down**, and before the disconnect above stops being news: a
+            // frame waiting on its room join has been accepted from the caller but is not yet on the
+            // wire, and the join task needs both the client and the gate to still be here to put it
+            // there. See [`JOIN_DRAIN`].
+            self.drain_joins().await;
             // From here on a disconnect is the answer to this call, not news.
             self.inner.close_announced.store(true, Ordering::SeqCst);
             // Half-assembled transfers must not outlive the transport: a group id is unique only
