@@ -654,6 +654,23 @@ fn pretty<T: serde::Serialize>(value: &T) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    /// The verb is wired into clap at all. Every other assertion about `cadre bindings` is on its
+    /// formatter, which would keep passing with the subcommand deleted — and a subcommand that does
+    /// not parse is exactly the failure this whole change is fixing. (Raised by an independent
+    /// review.)
+    #[test]
+    fn bindings_parses_as_its_own_verb_and_takes_no_arguments() {
+        let Command::Bindings = Cli::try_parse_from(["cadre", "bindings"]).expect("parses").command
+        else {
+            panic!("`cadre bindings` must parse as Command::Bindings");
+        };
+        assert!(
+            Cli::try_parse_from(["cadre", "bindings", "extra"]).is_err(),
+            "it takes no positional argument"
+        );
+    }
+
     use super::*;
     use clap::CommandFactory as _;
 

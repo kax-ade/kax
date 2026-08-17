@@ -473,13 +473,30 @@ async fn run_parsed(parsed: &EnrollmentCommand) -> u8 {
 /// **The keys are not printed**, which is the one thing this must never do: a binding file carries
 /// `secretKey`, and §7.3's rule for `daemon.info` — ids and URLs only — is the same rule here.
 ///
-/// One deliberate deviation from the TypeScript: with no bindings at all it *says so* rather than
-/// printing nothing. The command exists to answer "did the enrolment take?", and silence is the one
-/// answer that cannot be told apart from a command that did nothing. The daemon's status line
-/// already spells this case `(none)`.
+/// With no bindings, **stdout stays empty** as the TypeScript's did, and the sentence a human wants
+/// goes to stderr. A first draft put it on stdout, which was the wrong trade twice over: it broke the
+/// one-line-per-binding shape that a script carried over from the TypeScript CLI parses, and it
+/// asserted "(none)" on the very channel that had just failed to enumerate anything — including when
+/// `read_bindings` skipped files it could not parse, where "none exist" is false. stderr is where a
+/// diagnostic belongs, and it answers "did the enrolment take?" without claiming to be data.
+/// (Raised by an independent review.)
+///
+/// The legacy case needs nothing here: `read_bindings` already prints its own line for a
+/// `relay.json` with no `bindings/` directory, naming the directory and saying to re-run
+/// `cadre login`. Adding a second sentence about it would be this verb guessing at a state the layer
+/// below it has already described.
 pub fn run_bindings() -> u8 {
     let config_dir = cadred::paths::default_config_dir();
-    for line in binding_lines(&cadred::paths::read_bindings(&config_dir)) {
+    let bindings = cadred::paths::read_bindings(&config_dir);
+    if bindings.is_empty() {
+        eprintln!(
+            "no relay bindings in {} — enrol this machine with `cadre login <relay-url> --key \
+             <auth-key>`",
+            config_dir.display()
+        );
+        return 0;
+    }
+    for line in binding_lines(&bindings) {
         println!("{line}");
     }
     0
@@ -489,11 +506,6 @@ pub fn run_bindings() -> u8 {
 /// without a home directory: `default_config_dir` resolves `CADRE_CONFIG_DIR`, and a test that set
 /// it would be racing every other test in the binary for one process-wide variable.
 fn binding_lines(bindings: &[cadred::paths::Binding]) -> Vec<String> {
-    if bindings.is_empty() {
-        return vec![
-            "(none) — enrol this machine with `cadre login <relay-url> --key <auth-key>`".to_string(),
-        ];
-    }
     bindings
         .iter()
         .map(|binding| {
@@ -555,14 +567,12 @@ mod tests {
         assert!(!lines.iter().any(|line| line.contains("pk")), "nor the public key: {lines:?}");
     }
 
-    /// Silence would be indistinguishable from a command that did nothing, and this one exists to
-    /// answer "did the enrolment take?". A deliberate deviation from `cli.ts`, which printed nothing.
+    /// **Nothing on stdout for no bindings**, as `cli.ts` had it. The sentence a human wants is on
+    /// stderr instead — see [`run_bindings`] — so a script that parses every stdout line as a binding
+    /// still sees exactly none. (Raised by an independent review.)
     #[test]
-    fn no_bindings_says_so_rather_than_printing_nothing() {
-        let lines = binding_lines(&[]);
-        assert_eq!(lines.len(), 1);
-        assert!(lines[0].starts_with("(none)"), "{lines:?}");
-        assert!(lines[0].contains("cadre login"), "and it names the way out: {lines:?}");
+    fn no_bindings_puts_nothing_on_stdout() {
+        assert_eq!(binding_lines(&[]), Vec::<String>::new());
     }
 
     /// Every binding, not just the first: a machine may be enrolled with several relays, which is the

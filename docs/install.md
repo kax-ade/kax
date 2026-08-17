@@ -394,10 +394,13 @@ A `bindings` line naming your relay means the daemon is dialling out to it. It d
 mean the relay answered — see
 [troubleshooting](./troubleshooting.md#the-relay-is-unreachable).
 
-To undo an enrolment, delete `~/.cadre/bindings/<bindingId>.json` — the id is the first column
-above — and `cadre daemon restart`. There is no `cadre logout`: the TypeScript CLI had one, and it
-was not ported because it cannot be made correct for a machine still holding a pre-multi-binding
-`relay.json`, where it would silently remove nothing.
+To undo an enrolment, delete `bindings/<bindingId>.json` under the CADRE config directory — that
+is `~/.cadre` unless `CADRE_CONFIG_DIR` says otherwise, and the id is the first column above — then
+`cadre daemon restart`. A machine enrolled before multi-binding support has a single `relay.json`
+there instead, and `cadre bindings` lists nothing for it while saying so; delete that file.
+
+There is no `cadre logout`: the TypeScript CLI had one, and it was not ported because it cannot be
+made correct in exactly that legacy case, where it would silently remove nothing.
 
 ### 6c. Work across machines
 
