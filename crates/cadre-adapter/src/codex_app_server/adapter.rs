@@ -235,7 +235,7 @@ impl AgentSession for CodexAppServerSession {
         request_id: &str,
         allow: bool,
         scope: ApprovalScope,
-        _by: Option<&ApprovalDecider>,
+        by: Option<&ApprovalDecider>,
     ) -> Result<(), AdapterError> {
         let entry = self
             .approvals
@@ -254,15 +254,26 @@ impl AgentSession for CodexAppServerSession {
         // requests use `approved`/`denied`. Sending the wrong one is a hard rejection, not a
         // fallback — which is why the method is remembered beside the id rather than guessed.
         let value = if method.starts_with("item/") {
-            match (allow, scope) {
+            json!(match (allow, scope) {
                 (true, ApprovalScope::Session) => "acceptForSession",
                 (true, ApprovalScope::Once) => "accept",
                 (false, _) => "decline",
-            }
+            })
         } else if allow {
-            "approved"
+            json!("approved")
         } else {
-            "denied"
+            // `ReviewDecision::denied` is an externally-tagged object with a **required**
+            // `rejection`, not a bare string — verified against the 0.147 schema. A plain
+            // `"denied"` matches none of the seven variants and fails to deserialize exactly the
+            // way a legacy value sent to an `item/*` method does.
+            //
+            // `rejection` is prompt content: the vendor shows it as why the command did not run.
+            // CADRE's decision carries no free-text reason, so the honest string is the one fact
+            // we do have — who refused it — worded as on the Claude path.
+            json!({ "denied": { "rejection": format!(
+                "{} denied this tool call in CADRE",
+                crate::pty::describe_decider(by)
+            ) } })
         };
         self.client.respond(&id, json!({ "decision": value }));
         Ok(())
@@ -538,8 +549,32 @@ mod tests {
 
         let replies: Vec<Value> =
             transport.sent().into_iter().filter(|m| m.get("method").is_none() && m.get("id").is_some()).collect();
-        assert_eq!(replies[0]["result"]["decision"], json!("denied"));
+        assert_eq!(
+            replies[0]["result"]["decision"],
+            json!({ "denied": { "rejection": "a CADRE reviewer denied this tool call in CADRE" } })
+        );
         assert_eq!(replies[1]["result"]["decision"], json!("decline"));
+    }
+
+    #[tokio::test]
+    async fn a_legacy_denial_names_who_refused_it_in_the_rejection_the_schema_requires() {
+        // `ReviewDecision::denied` is an externally-tagged object with a **required** `rejection`
+        // at 0.147; a bare `"denied"` is not one of the seven variants and fails to deserialize.
+        let (transport, session, mut events) = started(SpawnOptions::new("/repo"), "t-1").await;
+        transport.feed(json!({ "jsonrpc": "2.0", "id": "a1", "method": "execCommandApproval", "params": {} }));
+        events.recv().await.unwrap();
+        let by = ApprovalDecider { user_id: "u-1".into(), name: "Ada".into() };
+        session.respond_permission("a1", false, ApprovalScope::Once, Some(&by)).await.unwrap();
+
+        let reply = transport
+            .sent()
+            .into_iter()
+            .find(|m| m.get("method").is_none() && m.get("id") == Some(&json!("a1")))
+            .expect("a reply to a1");
+        assert_eq!(
+            reply["result"]["decision"],
+            json!({ "denied": { "rejection": "Ada (u-1) denied this tool call in CADRE" } })
+        );
     }
 
     #[tokio::test]
