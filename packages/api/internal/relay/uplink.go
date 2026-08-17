@@ -246,9 +246,23 @@ type KeyGrant struct {
 	// row, or a rotation would write a second grant nothing looks for.
 	SessionID     *string `json:"sessionId,omitempty"`
 	GranteeUserID string  `json:"granteeUserId"`
-	BoxedKey      string  `json:"boxedKey"`
-	Nonce         string  `json:"nonce"`
-	SenderPubKey  string  `json:"senderPublicKey"`
+	// GranteeDeviceID names *which of the grantee's devices* this box was sealed for, and it is
+	// part of the row's identity exactly as KeyID is: `KeyGrant`'s primary key carries
+	// `granteeDeviceId`, so a machine sealing one box per live device writes one row per device.
+	//
+	// This is the storage half of issue #180. A user signed in on two machines holds two device
+	// keypairs; the relay now serves both (see MachineShareInfo.Devices), and without this member
+	// the two boxes a machine seals from them would collide on one row -- the second silently
+	// replacing the first, so exactly one of the two devices could still read anything. Which is
+	// the bug, moved rather than fixed.
+	//
+	// Optional on the wire, and `""` is a *real value* rather than a missing one: it is the row a
+	// daemon that predates per-device grants writes, and the row every grant written before this
+	// change occupies. Absent and `""` are the same row, like `sessionId` and `keyId`.
+	GranteeDeviceID string `json:"granteeDeviceId,omitempty"`
+	BoxedKey        string `json:"boxedKey"`
+	Nonce           string `json:"nonce"`
+	SenderPubKey    string `json:"senderPublicKey"`
 	// KeyID is the archive key epoch, and it is **part of the row's identity**, not an attribute of
 	// it: `KeyGrant`'s composite primary key includes it, so a rotation *adds* a grant beside the
 	// old one. Collapsing that -- keying the upsert without it, or defaulting a rotation onto epoch
@@ -317,6 +331,14 @@ func DecodeKeyGrant(raw json.RawMessage) (KeyGrant, error) {
 	if !ok {
 		return KeyGrant{}, ErrMalformedPayload
 	}
+	// Absent collapses to `""` here rather than travelling as a pointer, unlike `sessionId`. The
+	// difference is that `sessionId` round-trips out again through `Session()` and an absent one
+	// must serialise back to absent; a device id is only ever a primary-key component, and the
+	// column's default *is* `""`, so there is nothing for the distinction to carry.
+	granteeDeviceID, ok := optionalString(members, "granteeDeviceId", 1)
+	if !ok {
+		return KeyGrant{}, ErrMalformedPayload
+	}
 	// `z.number().int().nonnegative().optional()`, bounded here so a corrupt epoch is refused at
 	// the edge rather than failing an INSERT against an `integer` column.
 	keyID, ok := optionalNonNegativeInt(members, "keyId")
@@ -337,7 +359,8 @@ func DecodeKeyGrant(raw json.RawMessage) (KeyGrant, error) {
 	// machine-scoped and a session-scoped grant for one (machine, grantee, epoch) are two rows.
 	return KeyGrant{
 		Scope: scope, MachineID: machineID, SessionID: sessionID, GranteeUserID: granteeUserID,
-		BoxedKey: boxedKey, Nonce: nonce, SenderPubKey: senderPublicKey, KeyID: keyID,
+		GranteeDeviceID: derefString(granteeDeviceID),
+		BoxedKey:        boxedKey, Nonce: nonce, SenderPubKey: senderPublicKey, KeyID: keyID,
 	}, nil
 }
 

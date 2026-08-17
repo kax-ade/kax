@@ -307,3 +307,13 @@ type RevokedEvent struct {
 // pointer is a one-line helper for the optional members above, so a call site can say what it
 // means rather than allocating a named local.
 func pointer[T any](value T) *T { return &value }
+
+// derefString is its inverse for a member whose absence and whose zero value are the same state --
+// `granteeDeviceId`, whose column defaults to `""`. Not used for members where the distinction is
+// real: `sessionId` must serialise back to absent, and collapsing it here would be wrong.
+func derefString(value *string) string {
+	if value == nil {
+		return ""
+	}
+	return *value
+}

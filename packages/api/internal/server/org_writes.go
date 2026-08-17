@@ -926,12 +926,13 @@ func (h *orgWriteHandlers) removeWorkspaceMember(w http.ResponseWriter, r *http.
 			if err != nil {
 				return err
 			}
-			if org.CanRead(role) && target.PublicKey != "" {
+			if org.CanRead(role) && len(target.Devices) > 0 {
 				surviving = append(surviving, MachineShare{
 					MachineID:   machine.ID,
 					UserID:      targetID,
 					Role:        string(org.ToDaemonShareRole(role)),
-					PublicKey:   target.PublicKey,
+					PublicKey:   target.PublicKey(),
+					Devices:     target.Devices,
 					DisplayName: target.DisplayName,
 				})
 				continue
@@ -989,9 +990,9 @@ func (h *orgWriteHandlers) writeWorkspaceMember(ctx context.Context, session *or
 		return memberInfoResponse{}, nil, err
 	}
 	var shares []MachineShare
-	if target.PublicKey != "" {
-		// No key, no fan-out: a daemon cannot be told about somebody it has no way to talk to,
-		// and the relay skips the emit entirely for the same reason.
+	if len(target.Devices) > 0 {
+		// No live device, no fan-out: a daemon cannot be told about somebody it has no way to talk
+		// to, and the relay skips the emit entirely for the same reason.
 		machines, err := session.ListMachinesInWorkspace(ctx, workspaceID)
 		if err != nil {
 			return memberInfoResponse{}, nil, err
@@ -1001,7 +1002,8 @@ func (h *orgWriteHandlers) writeWorkspaceMember(ctx context.Context, session *or
 				MachineID:   machine.ID,
 				UserID:      member.UserID,
 				Role:        string(org.ToDaemonShareRole(member.Role)),
-				PublicKey:   target.PublicKey,
+				PublicKey:   target.PublicKey(),
+				Devices:     target.Devices,
 				DisplayName: target.DisplayName,
 			})
 		}

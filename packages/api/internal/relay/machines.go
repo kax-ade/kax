@@ -492,10 +492,36 @@ func (m *MachineRoutes) putKeyGrant(w http.ResponseWriter, r *http.Request, prin
 
 // ---- GET /machines/{id}/owner ----
 
+// machineOwnerResponse is `GET /machines/{id}/owner`.
+//
+// `devices` is every live device the owner holds and `publicKey` is the oldest of them, for
+// MachineShareInfo's reason: a daemon that predates issue #180's fix reads the scalar, and taking
+// it away would break the single-device case to fix the two-device one.
+//
+// **This route is a pull, and that bounds what the fix reaches.** A daemon reads it when it
+// connects and seeds its owner grantee from the answer, so a change to the owner's device set does
+// not reach a connected daemon until it reconnects. Both directions:
+//
+//   - an **enrolled** device is not sealed to, so the owner's new machine stays dark;
+//   - a **revoked** device stays in the daemon's set, so it keeps sealing to a credential that was
+//     deliberately retired.
+//
+// The second is the worse of the two and is *not new*: before the device set existed this route
+// served one key with exactly the same staleness, and revoking that device left the daemon sealing
+// to it until reconnect in precisely the same way. The sharee half has no such gap -- the share
+// sweep re-derives and re-announces within a tick, in both directions, because it diffs the whole
+// device set (sharesweep.go) -- but nothing pushes an owner change, and inventing an event for it
+// is a protocol change and a daemon change rather than a relay one. Raised by an independent
+// review; recorded here rather than fixed because the fix does not live in this package.
+//
+// Note also what a revoked device does *not* stop being able to do: open a grant sealed to it
+// before the revocation. Revocation retires a credential for authentication; it cannot reach into
+// a box already sealed, and the relay could not open one to re-seal it if it wanted to.
 type machineOwnerResponse struct {
-	UserID      string `json:"userId"`
-	PublicKey   string `json:"publicKey"`
-	DisplayName string `json:"displayName"`
+	UserID      string      `json:"userId"`
+	PublicKey   string      `json:"publicKey"`
+	Devices     []DeviceKey `json:"devices"`
+	DisplayName string      `json:"displayName"`
 }
 
 // readOwner serves the key a daemon boxes its grants to.
@@ -523,12 +549,13 @@ func (m *MachineRoutes) readOwner(w http.ResponseWriter, r *http.Request, princi
 		m.storeFailure(w, err, "a machine owner's identity")
 		return
 	}
-	if owner.PublicKey == "" {
+	if len(owner.Devices) == 0 {
 		conceal(w)
 		return
 	}
 	writeJSON(w, http.StatusOK, machineOwnerResponse{
-		UserID: owner.ID, PublicKey: owner.PublicKey, DisplayName: owner.DisplayName,
+		UserID: owner.ID, PublicKey: owner.PublicKey(), Devices: owner.Devices,
+		DisplayName: owner.DisplayName,
 	})
 }
 
@@ -718,7 +745,7 @@ func (m *MachineRoutes) createShare(w http.ResponseWriter, r *http.Request, prin
 		m.storeFailure(w, err, "the identity behind a new share")
 		return
 	}
-	if sharee.PublicKey == "" || sharee.ID == machine.OwnerUserID {
+	if len(sharee.Devices) == 0 || sharee.ID == machine.OwnerUserID {
 		refuseBody(w)
 		return
 	}
@@ -731,7 +758,7 @@ func (m *MachineRoutes) createShare(w http.ResponseWriter, r *http.Request, prin
 	// could only return the same thing or something raced.
 	m.announce(machineShareEvent, MachineShareInfo{
 		MachineID: machine.ID, UserID: sharee.ID, Role: string(role),
-		PublicKey: sharee.PublicKey, DisplayName: sharee.DisplayName,
+		PublicKey: sharee.PublicKey(), Devices: sharee.Devices, DisplayName: sharee.DisplayName,
 	}, machine.ID)
 	writeJSON(w, http.StatusOK, shareResponse{MachineID: machine.ID, UserID: sharee.ID, Role: string(role)})
 }
@@ -834,10 +861,10 @@ func (m *MachineRoutes) announceDerivedRole(ctx context.Context, machine Machine
 		if err != nil && !errors.Is(err, ErrNotFound) {
 			return err
 		}
-		if err == nil && user.PublicKey != "" {
+		if err == nil && len(user.Devices) > 0 {
 			m.announce(machineShareEvent, MachineShareInfo{
 				MachineID: machine.ID, UserID: userID, Role: string(toDaemonShareRole(role)),
-				PublicKey: user.PublicKey, DisplayName: user.DisplayName,
+				PublicKey: user.PublicKey(), Devices: user.Devices, DisplayName: user.DisplayName,
 			}, machine.ID)
 			return nil
 		}

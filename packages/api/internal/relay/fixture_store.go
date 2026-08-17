@@ -65,13 +65,41 @@ type FixtureMachine struct {
 // FixtureUser is a user as the machine routes and a derived share see them.
 //
 // `DisplayName` is what a presence list shows; a user absent from the document is reported by id,
-// which is what `live-core.ts` falls back to. `PublicKey` stands in for the first live device's key
-// -- the fixture has no `Device` table, and the only thing anything here asks of that join is
-// whether the answer is empty, so the document carries the answer rather than the join.
+// which is what `live-core.ts` falls back to. The fixture has no `Device` table, so the document
+// carries the *answer* to the device join rather than the join.
+//
+// Two spellings of that answer, and both are kept:
+//
+//   - `publicKey` is the one-device shorthand, and it is what every fixture written before issue
+//     #180 uses. It stands for a single live device whose id is `""` -- the same id a grant from a
+//     daemon that predates per-device grants carries, so a fixture relay reproduces the legacy row
+//     exactly.
+//   - `devices` is the full set, oldest first, and is what a multi-device case needs. When it is
+//     present `publicKey` is ignored, because two sources for one fact is how they drift.
 type FixtureUser struct {
-	ID          string `json:"id"`
-	DisplayName string `json:"displayName"`
-	PublicKey   string `json:"publicKey,omitempty"`
+	ID          string      `json:"id"`
+	DisplayName string      `json:"displayName"`
+	PublicKey   string      `json:"publicKey,omitempty"`
+	Devices     []DeviceKey `json:"devices,omitempty"`
+}
+
+// deviceKeys is the fixture's device set, with the one-device shorthand expanded.
+//
+// A **copy**, never the document's own slice. Store's contract is that a caller owns what it is
+// handed (see User.Devices), and the share sweep is why that matters: it keeps the previous
+// derivation as its snapshot and diffs the next one against it, so if both shared one backing array
+// an in-place edit would move the held value and the new one together, reflect.DeepEqual would
+// report no change, and the re-seal a device enrolment is supposed to trigger would never be
+// announced. The Postgres store gets this for free -- json.Unmarshal allocates per call -- and this
+// one had to be told. Raised by an independent review.
+func (u FixtureUser) deviceKeys() []DeviceKey {
+	if len(u.Devices) > 0 {
+		return append([]DeviceKey(nil), u.Devices...)
+	}
+	if u.PublicKey == "" {
+		return nil
+	}
+	return []DeviceKey{{PublicKey: u.PublicKey}}
 }
 
 type FixtureSession struct {
@@ -182,7 +210,7 @@ func (s *FixtureStore) ListWorkspacesForUser(_ context.Context, userID string) (
 func (s *FixtureStore) FindUser(_ context.Context, userID string) (User, error) {
 	for _, user := range s.fixture.Users {
 		if user.ID == userID {
-			return User{ID: user.ID, DisplayName: user.DisplayName, PublicKey: user.PublicKey}, nil
+			return User{ID: user.ID, DisplayName: user.DisplayName, Devices: user.deviceKeys()}, nil
 		}
 	}
 	return User{}, fmt.Errorf("%w: user %q", ErrNotFound, userID)

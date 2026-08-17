@@ -44,6 +44,12 @@ func SeedMachineFence(t *testing.T, dsn, machineID string, fenceEpoch int, write
 // SeedKeyGrant writes one boxed scope key, the row an uplink's `key.grant` leaves behind. `keyID`
 // is part of the primary key, so seeding two epochs for one (machine, session, grantee) is what a
 // rotation looks like on this table.
+//
+// `granteeDeviceId` is seeded as `""`, which is the *legacy* row: a grant from a daemon that
+// predates per-device grants, and what every row written before issue #180 holds. It is not the
+// only legal value any more -- a machine now seals one grant per live device of a grantee -- so a
+// case that needs two devices' grants side by side writes them through
+// `PostgresRegistryStore.UpsertKeyGrant` rather than here.
 func SeedKeyGrant(t *testing.T, dsn, machineID, scope, sessionID, granteeUserID string, keyID int, boxed, nonce, senderPublicKey string) {
 	t.Helper()
 	execFixture(t, dsn,

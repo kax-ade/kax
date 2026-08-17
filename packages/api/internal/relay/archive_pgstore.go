@@ -786,13 +786,23 @@ func (s *PostgresArchiveStore) FindArchiveKeyWrap(ctx context.Context, archiveID
 //
 // Ascending, matching `store-prisma.ts`: a consumer that keeps only one live key per session must
 // end up holding the newest, not an arbitrary older one.
+//
+// **Every grantee *device*, not one of them.** A user signed in on two machines now has two grants
+// per (scope, session, epoch) -- one per device -- and this returns both, because the caller is
+// `GET /machines/{id}/keys` and the caller's job is to find the one its own private key opens. It
+// cannot be narrowed to the requesting device: the relay has no idea which device is asking (a
+// user token names a user), and a grantee that received only somebody else's box would be back in
+// issue #180 by a different road. `granteeDeviceId` breaks the epoch tie so the order is total --
+// two devices' grants at one epoch would otherwise come back in plan order, and this body is
+// diffed by clients.
 func (s *PostgresArchiveStore) ListKeyGrants(ctx context.Context, machineID, granteeUserID string) ([]KeyGrant, error) {
 	rows, err := s.writer.query(ctx,
-		`SELECT "scope", "machineId", "sessionId", "granteeUserId", "boxedKey", "nonce",
-		        "senderPublicKey", "keyId"
+		`SELECT "scope", "machineId", "sessionId", "granteeUserId", "granteeDeviceId", "boxedKey",
+		        "nonce", "senderPublicKey", "keyId"
 		   FROM public."KeyGrant"
 		  WHERE "machineId" = $1 AND "granteeUserId" = $2
-		  ORDER BY "keyId" ASC`, machineID, granteeUserID)
+		  ORDER BY "keyId" ASC, "granteeDeviceId" ASC, "scope" ASC, "sessionId" ASC`,
+		machineID, granteeUserID)
 	if err != nil {
 		return nil, fmt.Errorf("relay: listing the key grants of machine %q: %w", machineID, err)
 	}
@@ -804,7 +814,8 @@ func (s *PostgresArchiveStore) ListKeyGrants(ctx context.Context, machineID, gra
 		var sessionID string
 		var keyID int
 		if err := rows.Scan(&grant.Scope, &grant.MachineID, &sessionID, &grant.GranteeUserID,
-			&grant.BoxedKey, &grant.Nonce, &grant.SenderPubKey, &keyID); err != nil {
+			&grant.GranteeDeviceID, &grant.BoxedKey, &grant.Nonce, &grant.SenderPubKey,
+			&keyID); err != nil {
 			return nil, fmt.Errorf("relay: listing the key grants of machine %q: %w", machineID, err)
 		}
 		// `""` in the column is a machine-scoped grant with no session, and `toKeyGrant` in the
