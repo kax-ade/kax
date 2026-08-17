@@ -613,8 +613,11 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
  *   changeable by rebind, so a rule keyed on the mode a session happens to start in is a rule that
  *   stops holding the moment somebody switches.
  *
- * Codex is empty, and again as a finding rather than an omission: `codex-sdk`'s option intake has no
- * persistence toggle, and its rollout file is written unconditionally.
+ * Codex is empty, and again as a finding rather than an omission: none of the `args` keys the only
+ * codex driver reads — `codex-app-server`, since `codex-sdk` was retired — can switch persistence
+ * off. It reads `resumeThreadId` and nothing else, and starts a thread from `cwd`,
+ * `approvalPolicy` and an optional `model`, so there is no key here to reserve. What a user's own
+ * `~/.codex/config.toml` does is outside this table's reach either way.
  *
  * Gemini is empty for a *third* reason, which is worth separating from Codex's. There is no option
  * intake to smuggle into at all: the ACP client adapter does not spread unmodelled `args` keys into

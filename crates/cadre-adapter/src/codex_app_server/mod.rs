@@ -2,8 +2,9 @@
 //! driver**.
 //!
 //! `DEFAULT_ADAPTER_BY_VENDOR` maps `codex` to this adapter, so an unpinned
-//! `session.spawn --vendor codex` lands here. That is why it is ported and `codex-sdk` is not: this
-//! is the path a user actually gets.
+//! `session.spawn --vendor codex` lands here. That is why it was ported and `codex-sdk` was not:
+//! this is the path a user actually gets — and since `codex-sdk`'s retirement (issue #147) it is
+//! the *only* codex path, so a `codex` binary this adapter cannot resolve is one no driver can.
 //!
 //! # What it is honest about
 //!

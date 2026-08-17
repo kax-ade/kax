@@ -635,8 +635,11 @@ type ReservedArgValue = (&'static str, fn(&Value) -> bool);
 /// flag is deliberately absent from [`reserved_cli_flags`]. Under the SDK there is no such
 /// refusal.
 ///
-/// Codex is empty, and again as a finding rather than an omission: `codex-sdk`'s option intake
-/// has no persistence toggle, and its rollout file is written unconditionally.
+/// Codex is empty, and again as a finding rather than an omission: none of the `args` keys the only
+/// codex driver reads — `codex-app-server`, since `codex-sdk` was retired — can switch persistence
+/// off. It reads `resumeThreadId` and nothing else, and starts a thread from `cwd`,
+/// `approvalPolicy` and an optional `model`, so there is no key here to reserve. What a user's own
+/// `~/.codex/config.toml` does is outside this table's reach either way.
 fn reserved_arg_values(vendor: Vendor) -> &'static [ReservedArgValue] {
     match vendor {
         Vendor::Claude => &[("persistSession", is_json_false)],

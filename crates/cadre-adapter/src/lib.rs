@@ -16,16 +16,23 @@
 //!
 //! # Two deliberate omissions, stated so they are not read as gaps
 //!
-//! ## `codex-sdk` is not ported
+//! ## `codex-sdk` is not ported — and is now retired outright
 //!
-//! `packages/adapter/src/codex-sdk/` drives `@openai/codex-sdk`. It is **not** the default codex
+//! `packages/adapter/src/codex-sdk/` drove `@openai/codex-sdk`. It was **not** the default codex
 //! driver — `DEFAULT_ADAPTER_BY_VENDOR` maps `codex` to `codex-app-server`, which is
-//! [`codex_app_server`] here — and the 2026-08-06 Rust-engine evaluation recommends retiring it
-//! (option 4: "days, TypeScript, removes one of the two no-Rust-equivalent SDKs"). It also has no
-//! Rust equivalent at all: porting it would mean owning a *second* undocumented vendor protocol
-//! for a driver that is scheduled for removal and that nothing selects by default.
+//! [`codex_app_server`] here — and it had no Rust equivalent at all: porting it would have meant
+//! owning a *second* undocumented vendor protocol for a driver nothing selected by default. So it
+//! was deliberately skipped, on the 2026-08-06 Rust-engine evaluation's option 4 ("days,
+//! TypeScript, removes one of the two no-Rust-equivalent SDKs").
 //!
-//! What is ported from that directory is the part `codex-app-server` shares and depends on: the
+//! **That retirement has since happened on the TypeScript side too** (issue #147): the driver, its
+//! normalizer and the `@openai/codex-sdk` dependency are gone from `packages/`, which closes the
+//! divergence from the other side — nothing in `packages/` drives Codex at all now, so
+//! [`codex_app_server`] is not merely the default codex driver but the only one anywhere.
+//! `mode: "sdk"` for `codex` is still a live mode and resolves *here*, because
+//! [`codex_app_server`] declares no mode and the registry reads that as `sdk`.
+//!
+//! What was ported from that directory is the part `codex-app-server` shares and depends on: the
 //! `CADRE_CODEX_PATH` override check, the `PATH` walk, and the vendored-layout sidecar discovery
 //! (`codex::executable`). So the default codex path is covered end to end; only the SDK driver is
 //! absent, and a caller asking for `--adapter codex-sdk` gets nothing here rather than a stub that

@@ -366,9 +366,9 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
       }
 
       case "tool_result": {
-        // `output`, never `content`: every adapter (claude, codex-app-server, codex-sdk,
-        // codex-tail) normalizes to `output`, and reading `content` shipped for months rendering
-        // every tool result empty (fixed in cbc67fd). Only a *missing* output is substituted, and
+        // `output`, never `content`: every adapter normalizes to `output` — the SDK, app-server,
+        // ACP and transcript-mirror normalizers alike — and reading `content` shipped for months
+        // rendering every tool result empty (fixed in cbc67fd). Only a *missing* output is substituted, and
         // only because `result === undefined` is how the library spells "still running"; an
         // explicit `null` is a real value and is passed through.
         const result = d.output === undefined ? "" : d.output;

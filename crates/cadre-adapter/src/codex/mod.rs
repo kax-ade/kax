@@ -3,12 +3,13 @@
 //!
 //! # What is ported and what is not
 //!
-//! `packages/adapter/src/codex-sdk/executable.ts` serves two callers: the `codex-sdk` driver (which
-//! this crate deliberately does not port — see [`crate`]) and `codex-app-server` (which it does).
-//! What is here is the half `codex-app-server` uses: the `CADRE_CODEX_PATH` override check, the
-//! `PATH` walk, and the vendored-layout sidecar discovery. What is *not* here is everything about
-//! the SDK's own resolution — `sdkCanResolve`, `codexPathOverride`, `codexSdkOptions` — because
-//! there is no `@openai/codex-sdk` in this process to defer to.
+//! `packages/adapter/src/codex-sdk/executable.ts` served two callers: the `codex-sdk` driver (which
+//! this crate deliberately did not port, and which has since been retired outright — see [`crate`])
+//! and `codex-app-server` (which it does). What is here is the half `codex-app-server` uses: the
+//! `CADRE_CODEX_PATH` override check, the `PATH` walk, and the vendored-layout sidecar discovery.
+//! What is *not* here is everything about the SDK's own resolution — `sdkCanResolve`,
+//! `codexPathOverride`, `codexSdkOptions` — because there is no `@openai/codex-sdk` in this
+//! process, or in any CADRE process now, to defer to.
 //!
 //! # The sidecars, and why they are not optional
 //!
