@@ -15,6 +15,8 @@
 //! | `deferred_session_grants_are_held_until_the_epoch_is_known` | the `defer_session_grants` guard disabled | red |
 //! | `a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one` | `refresh_grantees` uses `admit` instead of `replace_shares` | red |
 //! | `a_revoked_share_stops_receiving_keys_from_the_next_reconnect` | the reconnect calls `sync_shares` (the TypeScript's own code path) | red |
+//! | `both_of_an_owners_devices_can_open_the_grant_sealed_for_it` | `Grantees` back to one key per user (`iter` yields `devices[0]` only) | red |
+//! | `both_of_a_sharees_devices_receive_a_key_they_can_open` | the same | red |
 //!
 //! The two `#[test]`s at the bottom need no relay and no runtime, which is deliberate: the guard is
 //! the one property that must be checkable without any of this crate's machinery working.
@@ -22,10 +24,19 @@
 mod common;
 
 use cadre_crypto::{b64_encode, generate_signing_key_pair};
-use cadre_forwarder::grants::{seal_key_to, GrantScope};
-use cadre_protocol::generated::{FrameScope, ShareRole};
+use cadre_forwarder::grants::{seal_key_to, GranteeDevice, GrantScope};
+use cadre_protocol::generated::{FrameScope, KeyGrant, ShareRole};
 
-use common::{harness, open_grant, open_meta, summary};
+use common::{harness, harness_with_rest, open_grant, open_meta, summary};
+
+/// Every grant addressed to `user`, keyed by the device it names.
+fn grants_by_device(grants: &[KeyGrant], user: &str, scope: FrameScope) -> Vec<(String, KeyGrant)> {
+    grants
+        .iter()
+        .filter(|grant| grant.grantee_user_id == user && grant.scope == scope)
+        .map(|grant| (grant.grantee_device_id.clone().unwrap_or_default(), grant.clone()))
+        .collect()
+}
 
 /// The owner is a grantee from the first connect, for both scopes, and the keys really open.
 ///
@@ -64,6 +75,195 @@ async fn the_owner_receives_a_machine_and_a_session_grant_it_can_open() {
         serde_json::json!({ "vendor": "claude", "cwd": "C:/work" }),
         "the key the grant carried is the key the snapshot was sealed with"
     );
+}
+
+/// **Issue #180, end to end: one human, two machines, and both can decrypt.**
+///
+/// Every `cadre login` mints a fresh device keypair, so the owner signed in on a laptop and a
+/// desktop holds two unrelated private keys. The relay now serves both on
+/// `GET /machines/{id}/owner`; this asserts what the daemon does with them — one box **per device**,
+/// each stamped with the device it is addressed to, and each openable by that device's own secret
+/// key and no other.
+///
+/// The assertions are in the order the bug travelled. With one key per user there is only *one*
+/// grant, so `grants.len() == 2` fails first; hand it two boxes without the stamp and the
+/// `granteeDeviceId` assertion fails; hand it two stamps sealed to the same key and the cross-open
+/// negative fails.
+#[tokio::test]
+async fn both_of_an_owners_devices_can_open_the_grant_sealed_for_it() {
+    let desktop = generate_signing_key_pair();
+    let desktop_key = desktop.public_key.clone();
+    let h = harness_with_rest(
+        "m-devices",
+        vec![summary("s-1")],
+        move |rest| {
+            *rest.owner_second_device.lock().expect("owner device mutex") =
+                Some(("d-desktop".to_owned(), desktop_key));
+        },
+        |_| {},
+    )
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let grants = recorded.grants();
+
+    for scope in [FrameScope::Machine, FrameScope::Session] {
+        let addressed = grants_by_device(&grants, "u-owner", scope);
+        let devices: Vec<&str> = addressed.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(
+            devices,
+            vec!["d-first", "d-desktop"],
+            "a {scope:?} key must be sealed once per live device of the owner, each stamped with \
+             the device it is addressed to. One box reaches whichever machine signed in first and \
+             leaves the other unable to decrypt anything -- issue #180."
+        );
+
+        // Each device opens the box addressed to *it*, with its own secret key.
+        let (_, first_grant) = &addressed[0];
+        let (_, desktop_grant) = &addressed[1];
+        let by_laptop = open_grant(first_grant, &h.rest.owner.secret_key)
+            .expect("the first device opens the grant stamped with its id");
+        let by_desktop = open_grant(desktop_grant, &desktop.secret_key).unwrap_or_else(|| {
+            panic!(
+                "the owner's second device could not open the {scope:?} grant addressed to it -- \
+                 which is exactly #180's symptom: box_open fails and every command it sends is \
+                 dropped"
+            )
+        });
+        assert_eq!(by_laptop, by_desktop, "both devices must recover the same scope key");
+
+        // The negative half: the two boxes really are distinct, so the two assertions above are
+        // not passing on one grant that happens to be readable by both.
+        assert!(
+            open_grant(first_grant, &desktop.secret_key).is_none(),
+            "the desktop opened the first device's {scope:?} grant, so the boxes are not per-device"
+        );
+        assert!(
+            open_grant(desktop_grant, &h.rest.owner.secret_key).is_none(),
+            "the first device opened the desktop's {scope:?} grant"
+        );
+    }
+}
+
+/// The same for a **sharee** admitted by a live `share` push, which is the other half of the fan-out
+/// PR #182 widened.
+///
+/// A different code path from the owner's: `admit_sharee` publishes the machine key and every
+/// session key it currently holds, per device, rather than going through `publish_grant`.
+#[tokio::test]
+async fn both_of_a_sharees_devices_receive_a_key_they_can_open() {
+    let laptop = generate_signing_key_pair();
+    let desktop = generate_signing_key_pair();
+    let h = harness("m-share-devices", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    h.relay.push(
+        "share",
+        serde_json::json!({
+            "machineId": "m-share-devices", "userId": "u-two", "role": "collaborator",
+            // `publicKey` stays the oldest device, for a daemon that predates `devices`.
+            "publicKey": laptop.public_key, "displayName": "Two Machines",
+            "devices": [
+                {"deviceId": "d-laptop", "publicKey": laptop.public_key},
+                {"deviceId": "d-desktop", "publicKey": desktop.public_key},
+            ],
+        }),
+    );
+
+    let recorded = h
+        .relay
+        .wait_for("both of the sharee's session grants", |r| {
+            grants_by_device(&r.grants(), "u-two", FrameScope::Session).len() >= 2
+        })
+        .await;
+    let grants = recorded.grants();
+
+    for scope in [FrameScope::Machine, FrameScope::Session] {
+        let addressed = grants_by_device(&grants, "u-two", scope);
+        let devices: Vec<&str> = addressed.iter().map(|(id, _)| id.as_str()).collect();
+        assert_eq!(devices, vec!["d-laptop", "d-desktop"], "one {scope:?} box per live device");
+        assert!(
+            open_grant(&addressed[0].1, &laptop.secret_key).is_some(),
+            "the laptop opens the grant stamped d-laptop"
+        );
+        assert!(
+            open_grant(&addressed[1].1, &desktop.secret_key).is_some(),
+            "the sharee's second machine opens the grant stamped d-desktop"
+        );
+    }
+}
+
+/// A device the owner enrols **while the daemon is running** is sealed to at the next republish.
+///
+/// `GET /machines/{id}/owner` is a pull -- the relay has no event for "the owner signed in on
+/// another machine" -- so an owner set read once at `start` and never again goes stale in both
+/// directions: the new machine is never sealed to, and a revoked one keeps being sealed to. Since
+/// one human signing in on a second machine is exactly what #180 is about, that would have left the
+/// ordinary case broken until the daemon happened to reconnect.
+///
+/// Mutation-checked by deleting the owner re-read from `refresh_grantees`: the desktop's grant
+/// never appears and this times out.
+#[tokio::test]
+async fn a_device_the_owner_enrols_while_running_is_sealed_to_at_the_next_republish() {
+    let desktop = generate_signing_key_pair();
+    let h = harness("m-late-device", vec![summary("s-1")], |_| {}).await;
+    h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+
+    // The human signs in on a second machine. The relay's directory answer changes; nothing is
+    // pushed, because there is no event for it.
+    *h.rest.owner_second_device.lock().expect("owner device mutex") =
+        Some(("d-desktop".to_owned(), desktop.public_key.clone()));
+
+    let rotated = cadre_crypto::generate_symmetric_key();
+    h.keys.rotate("s-1", &rotated, Some(1));
+    h.forwarder.republish_session_key("s-1", Some(&rotated)).await;
+
+    let recorded = h
+        .relay
+        .wait_for("a grant for the newly enrolled device", |r| {
+            r.grants()
+                .iter()
+                .any(|grant| grant.grantee_device_id.as_deref() == Some("d-desktop"))
+        })
+        .await;
+    let grant = recorded
+        .grants()
+        .into_iter()
+        .rfind(|grant| grant.grantee_device_id.as_deref() == Some("d-desktop"))
+        .expect("a grant for the new device");
+    assert_eq!(
+        open_grant(&grant, &desktop.secret_key).as_deref(),
+        Some(rotated.as_str()),
+        "the newly enrolled machine must be able to open the rotated key"
+    );
+}
+
+/// A relay that says nothing about devices still gets exactly one grant per grantee, unstamped.
+///
+/// The compatibility floor in the direction the fix could quietly break: a daemon that only sealed
+/// to `devices` would seal to nobody at all against a relay that predates #180, and every existing
+/// deployment would go dark. `granteeDeviceId` is **omitted** rather than sent empty, because the
+/// schema's minimum length is 1 and the relay reads an absent member as the legacy `""` row.
+#[tokio::test]
+async fn a_relay_that_serves_no_device_set_still_gets_one_unstamped_grant() {
+    let h = harness("m-legacy-directory", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let grants = recorded.grants();
+
+    for scope in [FrameScope::Machine, FrameScope::Session] {
+        let addressed: Vec<&KeyGrant> = grants
+            .iter()
+            .filter(|grant| grant.grantee_user_id == "u-owner" && grant.scope == scope)
+            .collect();
+        assert_eq!(addressed.len(), 1, "one grantee, one box: {addressed:?}");
+        assert_eq!(
+            addressed[0].grantee_device_id, None,
+            "an unstamped grant is the legacy row; sending it empty would be a different row"
+        );
+        assert!(
+            open_grant(addressed[0], &h.rest.owner.secret_key).is_some(),
+            "and it is still sealed to the key the directory named"
+        );
+    }
 }
 
 /// A session grant names the epoch the key store holds, not a constant.
@@ -387,7 +587,10 @@ fn building_a_grant_refuses_a_key_that_cannot_be_sealed_to() {
         &machine.public_key,
         &machine.secret_key,
         "u-hostile",
-        &b64_encode(&identity_point),
+        &GranteeDevice {
+            device_id: Some("d-hostile".to_owned()),
+            public_key: b64_encode(&identity_point),
+        },
         &GrantScope::Machine,
         &cadre_crypto::generate_symmetric_key(),
     )

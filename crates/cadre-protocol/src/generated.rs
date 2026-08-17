@@ -1435,6 +1435,17 @@ pub struct DeviceInfo {
     pub revoked_at: Option<Timestamp>,
 }
 
+/// `#/$defs/DeviceKey`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct DeviceKey {
+    #[serde(rename = "deviceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub device_id: Option<String>,
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+}
+
 /// `#/$defs/DeviceKind`
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum DeviceKind {
@@ -2069,6 +2080,8 @@ pub enum InviteKind {
 pub struct KeyGrant {
     #[serde(rename = "boxedKey")]
     pub boxed_key: String,
+    #[serde(rename = "granteeDeviceId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub grantee_device_id: Option<String>,
     #[serde(rename = "granteeUserId")]
     pub grantee_user_id: UserId,
     #[serde(rename = "keyId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
@@ -2208,6 +2221,8 @@ impl MachineJoin {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineOwnerResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub devices: Option<Vec<DeviceKey>>,
     #[serde(rename = "displayName")]
     pub display_name: String,
     #[serde(rename = "publicKey")]
@@ -2221,6 +2236,8 @@ pub struct MachineOwnerResponse {
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MachineShareInfo {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub devices: Option<Vec<DeviceKey>>,
     #[serde(rename = "displayName")]
     pub display_name: String,
     #[serde(rename = "machineId")]
