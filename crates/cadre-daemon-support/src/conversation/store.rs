@@ -228,6 +228,13 @@ CREATE TABLE IF NOT EXISTS live_session (
 const MIGRATIONS: &[&str] = &[
     "ALTER TABLE binding ADD COLUMN term_cols INTEGER",
     "ALTER TABLE binding ADD COLUMN term_rows INTEGER",
+    // `conversation.cwd` is declared in [`SCHEMA`] above as well, which reads like a duplicate and
+    // is not: the declaration serves a database being created now, and this serves one that already
+    // exists. The column was added to `SCHEMA` after the first databases were written, so those kept
+    // the five-column shape and every `create_conversation` failed with `no column named cwd` — and
+    // a spawn records its conversation before it launches anything, so the daemon could start no
+    // session at all. Exactly what the comment beside `live_session` warns about, missed once.
+    "ALTER TABLE conversation ADD COLUMN cwd TEXT",
 ];
 
 /// SQLite's own wording for a column that is already there — the one failure a rerun may ignore.

@@ -124,6 +124,58 @@ async fn round_trips_a_pty_bindings_terminal_size() {
     assert_eq!(store.live_binding("c-1").await.unwrap(), Some(binding));
 }
 
+/// **new.** The same rule as the test below, for the column that was missed by it.
+///
+/// `conversation.cwd` is declared *inside* `CREATE TABLE IF NOT EXISTS conversation` and was not in
+/// `MIGRATIONS`, so a `cadre.db` written before that column existed kept the five-column shape and
+/// every `create_conversation` failed with `table conversation has no column named cwd` — which is
+/// every spawn, because a spawn records its conversation before it starts anything. Measured on a
+/// real daemon whose database predated the column: it could not launch a single session.
+///
+/// The test below did not catch it because its "P1 shape" already spells `cwd TEXT`. A legacy
+/// fixture that already has the column under test cannot fail, so this one states the real thing —
+/// `id, project_id, title, created_at, updated_at`, exactly what `PRAGMA table_info` reported on the
+/// database that was stuck.
+#[tokio::test]
+async fn adds_the_cwd_column_to_a_database_written_before_it_existed() {
+    let dir = TempDir::new("cadre-conv-cwd");
+    let path = dir.join("cadre.db");
+    {
+        let legacy = rusqlite::Connection::open(&path).unwrap();
+        legacy
+            .execute_batch(
+                "CREATE TABLE conversation (id TEXT PRIMARY KEY, project_id TEXT, title TEXT,
+                   created_at TEXT NOT NULL, updated_at TEXT NOT NULL);
+                 CREATE TABLE binding (conversation_id TEXT NOT NULL, vendor TEXT NOT NULL, mode TEXT NOT NULL,
+                   model TEXT, endpoint TEXT, mcp TEXT, started_at TEXT NOT NULL, ended_at TEXT);
+                 INSERT INTO conversation VALUES ('c-old', NULL, NULL, 'T0', 'T0');",
+            )
+            .unwrap();
+    }
+
+    let store = SqliteConversationStore::new(&path);
+    // The failure was here, on the INSERT, before any binding was opened.
+    store
+        .create_conversation(NewConversation {
+            id: "c-1".into(),
+            cwd: Some("/home/liu/cadre-mm".into()),
+            at: "T1".into(),
+            ..NewConversation::default()
+        })
+        .await
+        .unwrap();
+
+    // And it has to be readable, not merely writable: the migrated column is the one every resume
+    // path reads back.
+    let record = store.get_conversation("c-1").await.unwrap().unwrap();
+    assert_eq!(record.cwd.as_deref(), Some("/home/liu/cadre-mm"));
+
+    // The row that predates the column reads back with no cwd rather than failing.
+    let old = store.get_conversation("c-old").await.unwrap().unwrap();
+    assert_eq!(old.cwd, None);
+    store.close().await.unwrap();
+}
+
 /// The actual P1 shape, created here rather than by the current store: `CREATE TABLE IF NOT
 /// EXISTS` does nothing to a file that already exists, so without `MIGRATIONS` a P1 `cadre.db`
 /// keeps the old columns and every `open_binding` fails with `no such column: term_cols`. A test
