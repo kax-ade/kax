@@ -78,7 +78,7 @@ mod permission;
 mod session;
 pub mod wire;
 
-pub use error::{ClaudeError, Result};
+pub use error::{ClaudeError, CwdProblem, Result};
 pub use options::ClaudeOptions;
 pub use permission::{PermissionCancelReason, PermissionKey, PermissionResult};
 pub use session::{

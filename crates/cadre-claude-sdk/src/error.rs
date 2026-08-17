@@ -12,6 +12,28 @@ use thiserror::Error;
 
 pub type Result<T> = std::result::Result<T, ClaudeError>;
 
+/// What is wrong with a working directory, in the two ways worth telling apart.
+///
+/// Only these two: anything else — a `stat` refused for permissions, an I/O error from a share —
+/// leaves the executable as the reported fault, because a diagnosis this code cannot establish is
+/// worse than the generic one it replaces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CwdProblem {
+    /// Nothing is at the path.
+    Missing,
+    /// Something is, and it is not a directory.
+    NotADirectory,
+}
+
+impl std::fmt::Display for CwdProblem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Missing => "does not exist",
+            Self::NotADirectory => "is not a directory",
+        })
+    }
+}
+
 #[derive(Debug, Error)]
 pub enum ClaudeError {
     /// The executable could not be launched. Carries the path so the message names the thing that
@@ -19,6 +41,28 @@ pub enum ClaudeError {
     #[error("could not spawn the Claude Code executable at {path}: {source}")]
     Spawn {
         path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+
+    /// The working directory did not exist, so nothing could be started in it.
+    ///
+    /// A distinct variant because the operating system does not distinguish it: `Command::spawn`
+    /// reports a directory it could not enter as an error against the **program**, `ENOENT` on POSIX
+    /// — the same code as a missing binary — and `ERROR_DIRECTORY` on Windows. Reported as
+    /// [`Self::Spawn`], the sentence blamed an executable that was present and working.
+    ///
+    /// "on this machine" is not padding. A `--machine` spawn names a directory on the *far* machine,
+    /// so this arrives when a client on one host named a path shaped for another, and the one fact
+    /// that resolves it is whose filesystem was asked.
+    ///
+    /// [`CwdProblem`] rather than a flat "does not exist", because a path that *is* there and is a
+    /// file is a different mistake with a different fix, and answering it with "does not exist" would
+    /// replace one false sentence with another. (Raised by an independent review.)
+    #[error("the working directory {cwd} {problem} on this machine: {source}")]
+    SpawnCwd {
+        cwd: PathBuf,
+        problem: CwdProblem,
         #[source]
         source: std::io::Error,
     },
