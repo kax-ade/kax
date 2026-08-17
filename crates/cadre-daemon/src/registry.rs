@@ -27,18 +27,24 @@ fn mode_of(adapter: &dyn AgentAdapter) -> SessionMode {
     adapter.capabilities().mode.unwrap_or(SessionMode::Sdk)
 }
 
-fn default_adapter_id(vendor: Vendor) -> &'static str {
+/// The adapter id a `session.spawn` naming none resolves to.
+///
+/// `pub(crate)` because `ops.rs` builds a *hint* out of the same fact when nothing resolves, and
+/// two tables answering "what would you have picked?" is how a refusal comes to name an adapter
+/// the registry would never have chosen.
+///
+/// **`gemini` is the first vendor whose default is not an `sdk` driver** — it has only the ACP
+/// one — so a reader must not infer a mode from this.
+pub(crate) fn default_adapter_id(vendor: Vendor) -> &'static str {
     match vendor {
         Vendor::Claude => "claude",
         Vendor::Codex => "codex-app-server",
+        Vendor::Gemini => "gemini-acp",
     }
 }
 
 fn vendor_str(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "claude",
-        Vendor::Codex => "codex",
-    }
+    cadre_protocol::binding::vendor_wire_name(vendor)
 }
 
 fn mode_str(mode: SessionMode) -> &'static str {

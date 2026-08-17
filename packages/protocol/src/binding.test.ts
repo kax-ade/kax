@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
-  BindingChangedData, MachineCapability, McpServerConfig, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
+  BindingChangedData, MODE_REFUSAL_REASONS, MachineCapability, McpServerConfig,
+  ModeRefusalReason, RESERVED_ARG_KEYS, RESERVED_CLI_FLAGS,
   SpawnArgs, TERMINAL_CAPABLE_VENDORS, advertisesMode, endpointEnv, maxTier, mcpNames, modeRefusal,
   rebindTier, redactEndpoint, reservedCliFlag, reservedCliFlagRefusal, reservedSpawnArg,
-  reservedSpawnArgRefusal, tierExceeds, vendorCanRunMode,
+  reservedSpawnArgRefusal, takeoverRefusal, tierExceeds, vendorCanRunMode,
   type BindingSpec,
 } from "./binding.js";
 import { ClientCommand } from "./commands.js";
@@ -81,6 +82,8 @@ describe("endpointEnv", () => {
   it("names the variable each vendor actually reads", () => {
     expect(endpointEnv("claude", "https://p.test")).toEqual({ ANTHROPIC_BASE_URL: "https://p.test" });
     expect(endpointEnv("codex", "https://p.test")).toEqual({ OPENAI_BASE_URL: "https://p.test" });
+    expect(endpointEnv("gemini", "https://p.test"))
+      .toEqual({ GOOGLE_GEMINI_BASE_URL: "https://p.test" });
   });
 });
 
@@ -368,29 +371,70 @@ describe("session.spawn correlation", () => {
  */
 describe("which vendors can run in a terminal", () => {
   it("keeps the fact in one place, so no surface can promise what the daemon refuses", () => {
-    expect(vendorCanRunMode("claude", "pty")).toBe(true);
+    // **D9: `pty` is gated out for Preview and the code is retained.** It holds the buggiest
+    // logic in the tree — the paste-vs-submit timing heuristic and the fail-open approval hook —
+    // so the support surface shrinks here rather than through a one-way deletion of `pty/`.
+    expect(vendorCanRunMode("claude", "pty")).toBe(false);
     expect(vendorCanRunMode("codex", "pty")).toBe(false);
-    expect(TERMINAL_CAPABLE_VENDORS).toEqual(["claude"]);
-    // Both run under an SDK adapter, and neither implements `acp` (design §6).
+    expect(TERMINAL_CAPABLE_VENDORS).toEqual([]);
     expect(vendorCanRunMode("codex", "sdk")).toBe(true);
     expect(vendorCanRunMode("claude", "acp")).toBe(false);
+  });
+
+  it("runs gemini in acp mode and nothing else, because that is the only driver it has", () => {
+    // D11's first ACP batch. `sdk` would mean the vendor's own Agent SDK as a subprocess, which
+    // CADRE does not drive for Gemini, and `pty` is gated for everyone.
+    expect(vendorCanRunMode("gemini", "acp")).toBe(true);
+    expect(vendorCanRunMode("gemini", "sdk")).toBe(false);
+    expect(vendorCanRunMode("gemini", "pty")).toBe(false);
   });
 
   it("says a codex terminal is CADRE's boundary, and names what it can be instead", () => {
     const refusal = modeRefusal("codex", "pty", ["sdk"]);
     expect(refusal.reason).toBe("vendor-has-no-adapter");
-    expect(refusal.message).toMatch(/no terminal adapter for codex/i);
+    expect(refusal.message).toMatch(/cannot run in a terminal/i);
     expect(refusal.message).toMatch(/chat \(sdk\) binding/);
     // The one thing it must not say: no daemon anywhere has this adapter.
     expect(refusal.message).not.toMatch(/on this daemon/);
   });
 
-  it("says a missing claude pty adapter is this install's, which another machine may not share", () => {
-    // The distinction is the point of the two reasons: one is permanent everywhere, the other is a
-    // `node-pty` that failed to load here.
+  it("says a claude terminal is gated for Preview rather than absent forever", () => {
+    // The two reasons still differ; what changed is which one `pty` falls under. A gate is a
+    // product decision, so "another machine may offer one" would be a lie — but so would
+    // "no terminal adapter exists", since `pty/` is retained and re-enabling it is one table row.
     const refusal = modeRefusal("claude", "pty", ["sdk"]);
-    expect(refusal.reason).toBe("not-registered-here");
-    expect(refusal.message).toMatch(/on this daemon/);
-    expect(refusal.message).toMatch(/another machine may offer one/);
+    expect(refusal.reason).toBe("vendor-has-no-adapter");
+    expect(refusal.message).toMatch(/Preview/);
+    expect(refusal.message).not.toMatch(/on this daemon/);
+  });
+});
+
+/**
+ * **D12: mirror take-over is unsupported for ACP-vendored sessions**, refused by name.
+ *
+ * The deciding argument is upstream of the protocol question. Mirror *discovery* finds sessions
+ * by tailing vendor transcript files under `~/.claude/projects/**` and `~/.codex/sessions/**`; an
+ * ACP agent need not write any such file, so there is typically nothing to discover and mapping
+ * take-over onto `session/load` would specify a path discovery never reaches.
+ */
+describe("takeoverRefusal", () => {
+  it("refuses an ACP vendor by name rather than failing obscurely", () => {
+    const refusal = takeoverRefusal("gemini");
+    expect(refusal?.reason).toBe("takeover-not-supported");
+    expect(refusal?.message).toMatch(/gemini/);
+    // It has to say *why*, or the reader retries on another machine — the same failure the two
+    // existing reasons exist to separate.
+    expect(refusal?.message).toMatch(/transcript/i);
+  });
+
+  it("says nothing about the two native vendors, whose take-over is supported", () => {
+    expect(takeoverRefusal("claude")).toBeUndefined();
+    expect(takeoverRefusal("codex")).toBeUndefined();
+  });
+
+  it("is an open-enum member, so an older peer degrades rather than failing to parse", () => {
+    expect(MODE_REFUSAL_REASONS).toContain("takeover-not-supported");
+    expect(ModeRefusalReason.parse("takeover-not-supported")).toBe("takeover-not-supported");
+    expect(ModeRefusalReason.parse("invented-later")).toBe("invented-later");
   });
 });

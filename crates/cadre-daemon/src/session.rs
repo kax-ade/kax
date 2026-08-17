@@ -161,8 +161,14 @@ impl Session {
         self.agent.vendor_session_id()
     }
 
-    pub fn can_scope_approvals(&self) -> bool {
-        self.agent.session_scoped_approvals()
+    /// Can `scope: "session"` be honoured **for this request**?
+    ///
+    /// Named per request rather than per session because that is the shape of the truth (see
+    /// [`crate::AgentSession::session_scoped_approvals_for`]). Agents with one session-wide answer
+    /// inherit the default and are unchanged; an ACP agent, whose answer depends on the option set
+    /// *that request* offered, could not otherwise be asked at all.
+    pub fn can_scope_approvals(&self, request_id: &str) -> bool {
+        self.agent.session_scoped_approvals_for(request_id)
     }
 
     /// Stamp an event with the next seq, retain it for replay, and hand it back to be published.

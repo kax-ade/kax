@@ -4,8 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::availability::AvailabilityProbe;
 use crate::path_search::{
-    basename, dirname, find_executable_on_path, is_absolute, PathSearchDeps, Platform,
-    BATCH_SHIM_EXTENSIONS,
+    basename, dirname, resolve_vendor_command, PathSearchDeps, Platform, VendorCommand,
 };
 
 /// The override. Same variable the `codex-sdk` driver honoured, so an override set because `codex`
@@ -41,21 +40,25 @@ pub struct CodexAppServerCommand {
     pub lookup_failure: Option<String>,
 }
 
-/// Resolution order, most explicit first:
+/// The three vendor-specific facts; the chain itself is
+/// [`crate::path_search::resolve_vendor_command`]'s.
+pub const CODEX: VendorCommand = VendorCommand {
+    command: CODEX_COMMAND,
+    override_env: CODEX_PATH_ENV,
+    label: "Codex CLI",
+    install_url: "https://developers.openai.com/codex/cli/",
+};
+
+/// Resolution order, most explicit first — override, then `PATH` minus batch shims, then a bare
+/// spawn with a prepared diagnosis. All three live in
+/// [`crate::path_search::resolve_vendor_command`]; what this adds is the **vendored sidecar
+/// directories**, which are a Codex packaging fact and nothing else's.
 ///
-/// 1. `CADRE_CODEX_PATH` — checked by the same rules the search enforces, so a bad value is fatal
-///    rather than skipped.
-/// 2. `codex` on `PATH`, resolved the way the OS would (`PATHEXT` on Windows), **excluding
-///    `.cmd`/`.bat` shims**: this path is spawned without a shell, and a batch file is not
-///    launchable that way.
-/// 3. A bare `codex`, letting the OS resolve it — **today's behaviour, kept as the last resort.**
-///
-/// Step 3 is where this chain deliberately differs from the SDK driver's. `codex-app-server` spawns
-/// a binary rather than resolving one from a package, so there is no vendored copy to defer to and
-/// nothing an override could switch off. What is left is the OS's own lookup, which sees things this
-/// walk deliberately does not (relative `PATH` entries, Windows app-execution aliases) — and, being
-/// exactly what ships today, cannot regress a working install. So it stays, and the diagnosis is
-/// deferred to the spawn.
+/// The bare-spawn last resort is where this chain deliberately differs from the SDK driver's.
+/// `codex-app-server` spawns a binary rather than resolving one from a package, so there is no
+/// vendored copy to defer to and nothing an override could switch off. What is left is the OS's own
+/// lookup, which sees things the walk deliberately does not (relative `PATH` entries, Windows
+/// app-execution aliases) — and, being exactly what ships today, cannot regress a working install.
 ///
 /// # Errors
 ///
@@ -63,76 +66,18 @@ pub struct CodexAppServerCommand {
 pub fn resolve_codex_app_server_command(
     deps: &PathSearchDeps,
 ) -> Result<CodexAppServerCommand, String> {
-    if let Some(override_path) = deps.env.get(CODEX_PATH_ENV).map(|v| v.trim()) {
-        if !override_path.is_empty() {
-            let command = check_codex_override(override_path, deps)?;
-            let path_dirs = sidecar_path_dirs(&command, deps);
-            return Ok(CodexAppServerCommand { command, path_dirs, lookup_failure: None });
-        }
-    }
-
-    if let Some(on_path) = find_executable_on_path(CODEX_COMMAND, deps, &BATCH_SHIM_EXTENSIONS) {
-        let path_dirs = sidecar_path_dirs(&on_path, deps);
-        return Ok(CodexAppServerCommand {
-            command: on_path,
-            path_dirs,
-            lookup_failure: None,
-        });
-    }
-
+    let resolved = resolve_vendor_command(CODEX, deps)?;
+    let path_dirs = if resolved.lookup_failure.is_none() {
+        sidecar_path_dirs(&resolved.command, deps)
+    } else {
+        // Nothing was found, so `command` is the bare name and there is no binary to sit beside.
+        Vec::new()
+    };
     Ok(CodexAppServerCommand {
-        command: CODEX_COMMAND.to_string(),
-        path_dirs: Vec::new(),
-        lookup_failure: Some(not_found_message(deps)),
+        command: resolved.command,
+        path_dirs,
+        lookup_failure: resolved.lookup_failure,
     })
-}
-
-/// The diagnosis for a bare spawn that the OS could not satisfy either — the counterpart of the
-/// error the Claude resolver returns, naming the problem and both fixes.
-///
-/// A shim-only `PATH` gets its own wording: "not found" would send someone to reinstall the thing
-/// they have already installed, and a bare spawn fails on a `.cmd` just as directly as on nothing at
-/// all.
-fn not_found_message(deps: &PathSearchDeps) -> String {
-    if let Some(shim) = find_executable_on_path(CODEX_COMMAND, deps, &[]) {
-        let ext = shim.rfind('.').map_or_else(String::new, |i| shim[i..].to_string());
-        return format!(
-            "The only Codex CLI on PATH is {shim}, a shim CADRE cannot launch directly (a {ext} is \
-             not an executable image, so it cannot be spawned without a shell). Install the native \
-             build (https://developers.openai.com/codex/cli/), or set {CODEX_PATH_ENV} to the \
-             executable the shim invokes."
-        );
-    }
-    let exe = if deps.platform == Platform::Windows { "codex.exe" } else { "codex" };
-    format!(
-        "Codex CLI was not found on PATH (looked for {exe}). Install Codex \
-         (https://developers.openai.com/codex/cli/), or set {CODEX_PATH_ENV} to the full path of \
-         the executable."
-    )
-}
-
-/// Same two rules the search enforces, because the result reaches the same spawn.
-fn check_codex_override(override_path: &str, deps: &PathSearchDeps) -> Result<String, String> {
-    if !is_absolute(override_path, deps.platform) {
-        return Err(format!(
-            "{CODEX_PATH_ENV} must be an absolute path to the Codex CLI executable (got \
-             {override_path})."
-        ));
-    }
-    let lower = override_path.to_lowercase();
-    if BATCH_SHIM_EXTENSIONS.iter().any(|ext| lower.ends_with(ext)) {
-        return Err(format!(
-            "{CODEX_PATH_ENV} points at {override_path}; a batch shim cannot be spawned without a \
-             shell. Set it to the executable the shim invokes."
-        ));
-    }
-    if !(deps.is_executable)(override_path) {
-        return Err(format!(
-            "{CODEX_PATH_ENV} points at {override_path}, which is not an executable file. Correct \
-             it, or unset {CODEX_PATH_ENV} to search PATH instead."
-        ));
-    }
-    Ok(override_path.to_string())
 }
 
 /// The sidecar directory belonging to a binary we picked ourselves, in the two vendored layouts:

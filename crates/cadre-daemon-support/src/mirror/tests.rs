@@ -108,6 +108,10 @@ impl MirrorLocator for TestLocator {
                     payload.get("cwd")?.as_str()?.to_string(),
                 )
             }
+            // No transcript layout, because an ACP agent need not write a transcript — which is
+            // the whole of D12's argument. `None` is a locator saying "this file is not one of
+            // mine", which is the true answer for every file.
+            Vendor::Gemini => return None,
         };
         Some(MirrorLocation {
             vendor: self.vendor,

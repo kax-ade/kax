@@ -39,6 +39,11 @@ type ArchiveVendor string
 const (
 	VendorClaude ArchiveVendor = "claude"
 	VendorCodex  ArchiveVendor = "codex"
+	// VendorGemini is an ACP-driven agent (ACP alignment design D11). Nothing about archival is
+	// ACP-specific -- an archive stores CADRE's own normalized log -- but the member has to exist
+	// here or the daemon's `Vendor` -> `ArchiveVendor` translation is unrepresentable, and the
+	// session silently loses its archive.
+	VendorGemini ArchiveVendor = "gemini"
 )
 
 // ArchiveKeyWrapRecipient is who a wrap is boxed for.

@@ -25,7 +25,7 @@ describe("SessionSpawn", () => {
     const r = SessionSpawn.safeParse({
       type: "session.spawn",
       machineId: "m-1",
-      vendor: "gemini",
+      vendor: "goose",
       cwd: "/repo",
     });
     expect(r.success).toBe(false);

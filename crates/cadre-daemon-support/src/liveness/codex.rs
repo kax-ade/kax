@@ -210,9 +210,11 @@ impl LivenessProbe for VendorLiveness {
 }
 
 /// The wire spelling of a vendor, for the one message that interpolates it.
+///
+/// The protocol's table, not a local `match`. A liveness probe exists per vendor and this string
+/// only ever reaches a refusal sentence, so a drifted spelling here would be invisible until
+/// somebody read "this daemon cannot stop a Gemini process" and went looking for a vendor by that
+/// name.
 fn vendor_name(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "claude",
-        Vendor::Codex => "codex",
-    }
+    cadre_protocol::binding::vendor_wire_name(vendor)
 }

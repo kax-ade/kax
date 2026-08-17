@@ -1475,11 +1475,11 @@ pub(crate) fn format_ms(ms: i64) -> String {
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
 }
 
+/// The protocol's table rather than a local `match`: this string is interpolated into refusals a
+/// user reads, and a second spelling of a vendor's name is a second thing that can drift from the
+/// wire value the same message is about.
 pub(crate) fn vendor_name(vendor: Vendor) -> &'static str {
-    match vendor {
-        Vendor::Claude => "claude",
-        Vendor::Codex => "codex",
-    }
+    cadre_protocol::binding::vendor_wire_name(vendor)
 }
 
 /// The last path component of `cwd`, for a session's default display name.

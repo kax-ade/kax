@@ -132,10 +132,10 @@ impl TranscriptVault {
     /// greppable.
     #[must_use]
     pub fn copy_path(&self, vendor: Vendor, native_session_id: &str) -> PathBuf {
-        let vendor = match vendor {
-            Vendor::Claude => "claude",
-            Vendor::Codex => "codex",
-        };
+        // The protocol's table rather than a fourth hand-written `match`: the directory name here
+        // *is* the vendor's wire spelling, and two independent spellings of one name is how a
+        // mirrored transcript ends up in a directory nothing reads.
+        let vendor = cadre_protocol::binding::vendor_wire_name(vendor);
         self.root
             .join(vendor)
             .join(format!("{native_session_id}.jsonl"))

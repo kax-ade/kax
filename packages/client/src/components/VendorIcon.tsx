@@ -1,20 +1,24 @@
-import { Layers, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Gem, Layers, Sparkles, SquareTerminal, type LucideIcon } from "lucide-react";
 import type { Vendor } from "@cadre/protocol";
 import { cn } from "../lib/utils.js";
 
 /**
  * What the icon slot on a session row can hold.
  *
- * `Vendor` is the protocol's enum and today has exactly two members, so only those two ever reach
- * this component. `"mixed"` is here for the row that later stands for several vendors at once; it
- * costs one map entry now and saves changing every call site's type then. No vendor that the
- * protocol does not express is invented here - widening `Vendor` widens this automatically.
+ * `Vendor` is the protocol's enum, so only its members ever reach this component. `"mixed"` is
+ * here for the row that later stands for several vendors at once; it costs one map entry now and
+ * saves changing every call site's type then. No vendor that the protocol does not express is
+ * invented here - widening `Vendor` widens this automatically, and the `Record` below is what
+ * makes that widening a *build failure* rather than a blank square at runtime. It just was one:
+ * `gemini` (ACP alignment design D11) landed here as a missing key, which is the intended cost of
+ * the enum staying closed.
  */
 export type VendorSlot = Vendor | "mixed";
 
 const ICONS: Record<VendorSlot, { icon: LucideIcon; label: string }> = {
   claude: { icon: Sparkles, label: "claude" },
   codex: { icon: SquareTerminal, label: "codex" },
+  gemini: { icon: Gem, label: "gemini" },
   mixed: { icon: Layers, label: "mixed" },
 };
 

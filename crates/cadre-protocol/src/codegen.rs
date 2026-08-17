@@ -441,7 +441,27 @@ type Result<T> = std::result::Result<T, String>;
 /// between the two artifacts. Every one of these is a case where emitting *something* would be
 /// worse than emitting nothing, because the something would compile — or, in the
 /// variant-collision case, because it would not.
+///
+/// # Ordering
+///
+/// The input is key-sorted first ([`key_sorted`]), so the output does not depend on how
+/// `serde_json::Map` happens to be configured in this build. `preserve_order` is a feature any
+/// crate in the workspace can turn on for everybody.
 pub fn generate(codegen: &Value, permissive: &Value) -> Result<String> {
+    // **Key order is normalised before anything reads the document**, because until it was, the
+    // generator's output silently depended on a *cargo feature of a different crate*.
+    //
+    // `serde_json::Map` is a `BTreeMap` by default and an `IndexMap` under the `preserve_order`
+    // feature, and features unify across a workspace build: `cadre-acp`'s ACP SDK asks for
+    // `preserve_order`, so `cargo test --workspace` gave every `for (name, schema) in defs` in
+    // this file *document* order where a single-crate build gave it *sorted* order. Same input,
+    // different `generated.rs`, and the freshness gate failing for a reason nobody changed.
+    //
+    // Under the default feature this is a no-op; under `preserve_order` it restores the sorted
+    // reading the committed artifact was generated with. Either way the generator now states its
+    // own ordering instead of inheriting one.
+    let codegen = &key_sorted(codegen);
+    let permissive = &key_sorted(permissive);
     let codegen_defs = defs_of(codegen, CODEGEN_LABEL)?;
     let permissive_defs = defs_of(permissive, PERMISSIVE_LABEL)?;
 
@@ -624,6 +644,32 @@ fn find_open_refs(
             }
         }
         _ => {}
+    }
+}
+
+/// The same document with every object's keys in sorted order, at every depth.
+///
+/// A rebuild rather than a sort in place, because `serde_json::Map` exposes no reordering API —
+/// which is the point: under `preserve_order` it is an `IndexMap` whose order is *insertion*
+/// order, so the only way to impose one is to insert in the order you want. Under the default
+/// `BTreeMap` this is a structural no-op that costs one clone of the artifact at generate time.
+///
+/// Arrays keep their order untouched. JSON Schema is order-significant inside `anyOf`/`oneOf` and
+/// `required`, and the generator names union variants by index; sorting an array would rename
+/// types.
+fn key_sorted(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort_unstable();
+            let mut out = Map::with_capacity(map.len());
+            for key in keys {
+                out.insert(key.clone(), key_sorted(&map[key]));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(items.iter().map(key_sorted).collect()),
+        other => other.clone(),
     }
 }
 
@@ -2467,6 +2513,41 @@ const PASSTHROUGH_FIELD: &str = concat!(
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// The generator's output must not depend on `serde_json`'s `preserve_order` feature, which
+    /// any crate in the workspace can turn on for every crate in the workspace — and one does
+    /// (`cadre-acp`'s ACP SDK). Before [`key_sorted`], `cargo test --workspace` emitted struct
+    /// fields in *document* order while `cargo test -p cadre-protocol` emitted them sorted, and
+    /// the freshness gate failed on a file nobody had touched.
+    ///
+    /// **Honest about its own strength**: under the default `BTreeMap` this passes trivially,
+    /// because the map sorts on the way in. It is a real assertion only in a build where
+    /// `preserve_order` is on — which is the build that broke — so it is written to be run in
+    /// both rather than to look impressive in one.
+    #[test]
+    fn key_sorting_is_independent_of_how_serde_json_orders_a_map() {
+        let mut inner = Map::new();
+        inner.insert("zeta".into(), json!(1));
+        inner.insert("alpha".into(), json!(2));
+        let mut outer = Map::new();
+        outer.insert("second".into(), Value::Object(inner));
+        outer.insert("first".into(), json!([{"b": 1, "a": 2}]));
+        assert_eq!(
+            serde_json::to_string(&key_sorted(&Value::Object(outer))).unwrap(),
+            r#"{"first":[{"a":2,"b":1}],"second":{"alpha":2,"zeta":1}}"#
+        );
+    }
+
+    /// Arrays keep their order, and that is load-bearing rather than an omission: the generator
+    /// names union variants by their index in `anyOf`, so sorting an array would rename types.
+    #[test]
+    fn key_sorting_leaves_array_order_alone() {
+        let document = json!({"anyOf": [{"const": "z"}, {"const": "a"}]});
+        assert_eq!(
+            serde_json::to_string(&key_sorted(&document)).unwrap(),
+            r#"{"anyOf":[{"const":"z"},{"const":"a"}]}"#
+        );
+    }
 
     #[test]
     fn snake_case_handles_the_artifacts_awkward_names() {

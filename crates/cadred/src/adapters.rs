@@ -38,14 +38,27 @@
 //!    into the event log — and its bytes stop here. Nothing pretends otherwise; there is no field
 //!    to put them in.
 //!
-//! # Why `pty` is registered unconditionally, where the TypeScript probes
+//! # Why `pty` is not registered at all, for Preview
 //!
-//! `host.ts` wraps `new ClaudePtyAdapter()` in a `try`/`catch` around `loadNodePty()`, because
-//! `node-pty` is a native addon that may not have a prebuild for this platform — and an adapter
-//! that fails at `start()` would kill the conversation a T1 rebind was moving. `portable-pty` is a
-//! Rust dependency compiled into this binary. There is no load to probe and no way for it to be
-//! absent: if `cadred` exists, so does its PTY support. The probe is not "skipped", it is
-//! *answered at compile time* — which is the same class of win as `runtime.json` disappearing.
+//! **D9 of the ACP alignment design gates terminal bindings out of Preview, and this is the second
+//! half of that gate** — `cadre_protocol::binding::vendor_modes` is the first. The two have to
+//! move together or they disagree: that table decides what a *refusal* says, and this list decides
+//! what the machine *advertises*, so gating one alone produces a machine advertising `claude/pty`
+//! and a protocol refusing it.
+//!
+//! `crates/cadre-adapter/src/pty/` is retained, compiled and tested. Re-enabling the mode is the
+//! `vendor_modes` row plus the registration line below, which is exactly why the gate is spelled
+//! as two small omissions rather than a deletion.
+//!
+//! The reason is the adapter's own risk, not the port's: it holds the paste-versus-submit timing
+//! heuristic and an approval hook that fails *open*, and shipping an unsupported approval gate is
+//! worse than shipping no terminal.
+//!
+//! (The historical note this replaces: `host.ts` wrapped `new ClaudePtyAdapter()` in a `try`/`catch`
+//! around `loadNodePty()` because `node-pty` is a native addon that may lack a prebuild. That
+//! probe was already unnecessary here — `portable-pty` is compiled into this binary, so its
+//! presence is answered at compile time. What removes the adapter now is a product decision, not
+//! a load failure.)
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -204,6 +217,18 @@ impl dm::AgentSession for BridgedSession {
 
     fn session_scoped_approvals(&self) -> bool {
         self.inner.session_scoped_approvals()
+    }
+
+    /// Forwarded to `cadre_adapter::AgentSession::supports`, which is **where the per-request
+    /// answer lives** — a driver overrides `supports`, not the boolean above.
+    ///
+    /// Without this line the bridge would silently flatten the two traits' finer method onto the
+    /// coarser one, and an ACP session's `allow_always` check would never run. `supports`'s own
+    /// default reads `session_scoped_approvals()`, so a driver that has not overridden it answers
+    /// exactly as before.
+    fn session_scoped_approvals_for(&self, request_id: &str) -> bool {
+        self.inner
+            .supports(ad::contract::SessionCapability::SessionScopedApprovals { request_id })
     }
 
     fn can_set_model(&self) -> bool {
@@ -473,7 +498,10 @@ pub fn registrations() -> Vec<BridgedAdapter> {
         // `true` here and nowhere else — see the module docs.
         BridgedAdapter::new(Arc::new(ad::claude::ClaudeAdapter::new()), true),
         BridgedAdapter::new(Arc::new(ad::codex_app_server::CodexAppServerAdapter::new()), false),
-        BridgedAdapter::new(Arc::new(ad::pty::ClaudePtyAdapter::default()), false),
+        BridgedAdapter::new(Arc::new(cadre_acp::GeminiAcpAdapter::new()), false),
+        // `ad::pty::ClaudePtyAdapter` is **deliberately absent** — D9's Preview gate, whose other
+        // half is `cadre_protocol::binding::vendor_modes`. See the module docs; the code is
+        // retained and this is one line to restore.
     ]
 }
 
@@ -483,11 +511,23 @@ pub fn registrations() -> Vec<BridgedAdapter> {
 /// not something `session.spawn` may select. It is handed to discovery, which builds a tailer for a
 /// transcript it found. Registering it would make `--adapter claude-tail` a spawnable mode and let
 /// a client ask CADRE to "run" a file.
+/// `None` for a vendor that writes no transcript to tail — which is a **statement**, not a gap.
+///
+/// Passive mirroring works by reading a file the vendor wrote for its own resume feature. An ACP
+/// agent need not write one, so there is nothing to tail and nothing to discover; that is the
+/// argument D12 rests on, and returning `None` is where it becomes code rather than prose. An
+/// `Option` rather than a panic because "this vendor has no mirror" is an ordinary fact about the
+/// product, and a caller that has to handle it is a caller that cannot forget it.
 #[must_use]
-pub fn tail_adapter(vendor: cadre_protocol::generated::Vendor) -> Arc<dyn ad::AgentAdapter> {
+pub fn tail_adapter(
+    vendor: cadre_protocol::generated::Vendor,
+) -> Option<Arc<dyn ad::AgentAdapter>> {
     match vendor {
-        cadre_protocol::generated::Vendor::Claude => Arc::new(ad::claude_tail::ClaudeTailAdapter),
-        cadre_protocol::generated::Vendor::Codex => Arc::new(ad::codex_tail::CodexTailAdapter),
+        cadre_protocol::generated::Vendor::Claude => {
+            Some(Arc::new(ad::claude_tail::ClaudeTailAdapter))
+        }
+        cadre_protocol::generated::Vendor::Codex => Some(Arc::new(ad::codex_tail::CodexTailAdapter)),
+        cadre_protocol::generated::Vendor::Gemini => None,
     }
 }
 
@@ -521,7 +561,26 @@ mod tests {
         // And the whole table is registered, so "only claude" is a statement about all three.
         let registered: Vec<String> =
             registrations().iter().map(|a| dm::AgentAdapter::id(a).to_string()).collect();
-        assert_eq!(registered, vec!["claude", "codex-app-server", "claude-pty"]);
+        assert_eq!(registered, vec!["claude", "codex-app-server", "gemini-acp"]);
+    }
+
+    /// **D9's gate, asserted where it is applied.** `claude-pty` is absent from the registration
+    /// table for Preview and the code is retained — so the fence is not "the module still
+    /// compiles" (it would either way) but "nothing registers it", which is what decides whether a
+    /// machine advertises a terminal.
+    #[test]
+    fn no_terminal_driver_is_registered_for_preview() {
+        let registered: Vec<String> =
+            registrations().iter().map(|a| dm::AgentAdapter::id(a).to_string()).collect();
+        assert!(!registered.iter().any(|id| id == "claude-pty"), "{registered:?}");
+        assert!(
+            registrations()
+                .iter()
+                .all(|a| dm::AgentAdapter::capabilities(a).mode != Some(SessionMode::Pty)),
+            "a driver still advertises pty mode"
+        );
+        // …and the protocol agrees, which is the half a registration list cannot enforce alone.
+        assert!(cadre_protocol::binding::terminal_capable_vendors().is_empty());
     }
 
     /// A session that records what the bridge handed it. `cadre-adapter`'s trait requires `Debug`;
@@ -655,49 +714,49 @@ mod tests {
             .resolve_for_mode(Vendor::Claude, SessionMode::Sdk, None)
             .expect("resolved by mode");
         assert!(by_mode.probe().is_none(), "a mode-resolved sdk spawn found the real driver");
-        let pty = registry
-            .resolve_for_mode(Vendor::Claude, SessionMode::Pty, None)
-            .expect("the pty adapter survives");
-        assert_eq!(pty.id(), "claude-pty");
+        // Nothing registers a `pty` driver for Preview (D9), so there is no terminal slot left for
+        // a fake to take — which this asserts rather than assumes, because the failure the old
+        // version of this test guarded against was silent.
+        assert!(registry.resolve_for_mode(Vendor::Claude, SessionMode::Pty, None).is_none());
     }
 
-    /// The same property for the **other** driver: a `pty` fake takes `claude-pty`'s slot, and
-    /// leaves the `sdk` one alone.
+    /// The same property for the **other** vendor with its own mode: an `acp` fake takes
+    /// `gemini-acp`'s slot and leaves the `sdk` drivers alone.
     ///
     /// Asserted here rather than only in `cadre-adapter` because the id table lives in two places —
     /// `registrations()` above and `default_adapter_id_for` — and the failure they can produce
     /// together is silent: a fake registered under an id nothing resolves to would leave the
-    /// **real** `claude-pty` in place, so a GUI spec asking for a terminal would launch a real
-    /// `claude` and fail somewhere else entirely.
+    /// **real** driver in place, so a scenario asking for a Gemini session would try to launch a
+    /// real `gemini` and fail somewhere else entirely.
     #[test]
-    fn a_pty_fake_replaces_the_pty_driver_and_leaves_the_sdk_one_alone() {
+    fn an_acp_fake_replaces_the_acp_driver_and_leaves_the_sdk_ones_alone() {
         let mut registry = create_adapter_registry();
         let before = registry.supported_adapters().len();
+        // No `mode` field: the fake reads it from the vendor's own table, and Gemini's is `acp`.
         let fake = ad::testing::FakeAdapter::new(ad::testing::FakeAdapterConfig {
-            pty: Some(ad::testing::FakePtyConfig { output: "ready".into(), pid: None }),
+            vendor: Some(Vendor::Gemini),
             ..Default::default()
         });
         registry.register(Arc::new(BridgedAdapter::new(Arc::new(fake), false)));
-        let pty = registry
-            .resolve_for_mode(Vendor::Claude, SessionMode::Pty, None)
+        let acp = registry
+            .resolve_for_mode(Vendor::Gemini, SessionMode::Acp, None)
             .expect("resolved by mode");
-        assert_eq!(pty.id(), "claude-pty");
-        assert!(pty.probe().is_none(), "a pty spawn resolved to the real driver, not the fake");
+        assert_eq!(acp.id(), "gemini-acp");
+        assert!(acp.probe().is_none(), "an acp spawn resolved to the real driver, not the fake");
         let sdk = registry.resolve(Vendor::Claude, None).expect("the sdk driver survives");
-        assert!(sdk.probe().is_some(), "the pty fake displaced the sdk driver as well");
+        assert!(sdk.probe().is_some(), "the acp fake displaced an sdk driver as well");
         assert_eq!(registry.supported_adapters().len(), before, "a new (vendor, mode) pair appeared");
     }
 
     #[test]
-    fn the_registry_advertises_both_vendors_and_the_pty_mode() {
+    fn the_registry_advertises_every_vendor_and_no_terminal() {
         let registry = create_adapter_registry();
         // `supported` is the product fact and must not depend on what is installed on this machine
         // — that is `available`, which is deliberately not asserted here (CI has no `claude`).
         let mut vendors = registry.supported_vendors();
         vendors.sort_by_key(|v| format!("{v:?}"));
-        assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex]);
-        let modes = registry.modes_for(Vendor::Claude);
-        assert!(modes.contains(&SessionMode::Pty), "pty must be a legal rebind destination: {modes:?}");
-        assert!(modes.contains(&SessionMode::Sdk), "{modes:?}");
+        assert_eq!(vendors, vec![Vendor::Claude, Vendor::Codex, Vendor::Gemini]);
+        assert_eq!(registry.modes_for(Vendor::Claude), vec![SessionMode::Sdk]);
+        assert_eq!(registry.modes_for(Vendor::Gemini), vec![SessionMode::Acp]);
     }
 }

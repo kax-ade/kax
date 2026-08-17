@@ -652,6 +652,53 @@ async fn an_awakening_that_does_not_take_reports_rather_than_looping() {
     assert!(!manager.is_claimed("mirror-1"));
 }
 
+/// **D12: a discovered ACP conversation cannot be taken over, and is refused by name.**
+///
+/// The cause is upstream of the protocol — discovery finds sessions by tailing vendor transcript
+/// files and an ACP agent need not write one — so the refusal has to be its own reason rather than
+/// the resume path's "its native thread id is not known", which would be true and useless.
+///
+/// Registered here through the same door discovery uses, because the property under test is
+/// exactly "origin is `Discovered`": a Gemini conversation *this daemon spawned* is a different
+/// question.
+#[tokio::test]
+async fn a_discovered_acp_conversation_is_refused_a_take_over_by_name() {
+    let h = Harness::build(HarnessOptions::default());
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Gemini,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        None,
+    );
+    let replies = Sink::new();
+    h.manager
+        .handle(input("mirror-1", "hello"), &ctx("c-1", Some(("u-1", "Alice")), &replies))
+        .await;
+    h.settle().await;
+    let message = replies.error_text();
+    assert!(message.contains("cannot take over an existing gemini conversation"), "{message}");
+    assert!(message.contains("transcript"), "{message}");
+    let reasons: Vec<Option<String>> = replies
+        .session_events(EventKind::Error)
+        .into_iter()
+        .map(|e| {
+            e.event.data.and_then(|d| {
+                d.get("denied").and_then(serde_json::Value::as_str).map(str::to_string)
+            })
+        })
+        .collect();
+    // The reason has to be branchable, not only readable — that is the whole point of the open
+    // enum this joined.
+    assert_eq!(reasons, vec![Some("takeover-not-supported".to_string())]);
+    // Nothing was started, and the conversation is left exactly as discovery found it.
+    assert_eq!(h.manager.state_of("mirror-1"), SessionState::Dead);
+    assert!(h.adapter.sessions().is_empty(), "a refused take-over must not spawn an agent");
+}
+
 /// An observer cannot awaken a conversation: resuming it is a write.
 #[tokio::test]
 async fn an_observer_cannot_awaken_a_dead_conversation() {

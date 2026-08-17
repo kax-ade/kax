@@ -150,6 +150,24 @@ pub trait AgentSession: Send + Sync {
         false
     }
 
+    /// The same question **about one outstanding request**, which is the form the answer really
+    /// takes.
+    ///
+    /// P0 established that the capability is per *request*, not per session, in two independent
+    /// ways: Codex's two approval dialects coexist inside one session and spell the session-scoped
+    /// answer differently, and an ACP agent's answer depends on whether *that* request offered an
+    /// `allow_always` option — the option set being the agent's to define.
+    ///
+    /// **The default delegates to [`AgentSession::session_scoped_approvals`], so every existing
+    /// agent is unaffected**, and the whole point of the method is that the daemon's pre-check now
+    /// goes through here. Without it the finer answer was unreachable: `respond_permission`
+    /// consults this one round trip before the adapter ever sees the decision, so an adapter that
+    /// answered `false` per session — which an ACP session must, since it has no session-wide
+    /// answer to give — had its per-request override refused before it was asked.
+    fn session_scoped_approvals_for(&self, _request_id: &str) -> bool {
+        self.session_scoped_approvals()
+    }
+
     /// Whether this agent can change model without a restart — the T0/T1 rebind difference.
     ///
     /// Presence *is* the advertisement, so an adapter cannot claim a capability the running process

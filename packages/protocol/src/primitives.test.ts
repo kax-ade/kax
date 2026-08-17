@@ -3,13 +3,18 @@ import { Vendor, SessionId, Timestamp } from "./primitives.js";
 import { ProjectId, WorktreeId } from "./primitives.js";
 
 describe("Vendor", () => {
-  it("accepts claude and codex", () => {
+  it("accepts the three vendors CADRE drives", () => {
     expect(Vendor.parse("claude")).toBe("claude");
     expect(Vendor.parse("codex")).toBe("codex");
+    // The ACP batch, D11: Gemini CLI alone, because it is the only agent with verified native
+    // in-tree ACP support and therefore needs no Node bridge (D3).
+    expect(Vendor.parse("gemini")).toBe("gemini");
   });
 
-  it("rejects unknown vendors", () => {
-    expect(Vendor.safeParse("gemini").success).toBe(false);
+  it("rejects unknown vendors, because the enum is closed on purpose (D8)", () => {
+    // Every new agent is a protocol change shipped to all peers. The compiler finding each
+    // exhaustive switch site is the benefit that cost buys.
+    expect(Vendor.safeParse("goose").success).toBe(false);
   });
 });
 

@@ -361,10 +361,27 @@ impl FakeAdapterConfig {
         self.vendor.unwrap_or(Vendor::Claude)
     }
 
-    /// Which driver this fake stands in for. `sdk` unless a [`FakePtyConfig`] was supplied.
+    /// Which driver this fake stands in for.
+    ///
+    /// `pty` when a [`FakePtyConfig`] was supplied; otherwise **the vendor's own mode**, read from
+    /// `cadre_protocol::binding::vendor_modes` rather than assumed to be `sdk`. Gemini is why: it
+    /// has an ACP driver and no `sdk` one, so a hardcoded `sdk` would make every Gemini fake stand
+    /// in for a driver that does not exist and panic in [`FakeAdapter::new`].
+    ///
+    /// `sdk` remains the answer for a vendor whose table lists it, so no existing fake moves.
     #[must_use]
     pub fn mode(&self) -> SessionMode {
-        if self.pty.is_some() { SessionMode::Pty } else { SessionMode::Sdk }
+        if self.pty.is_some() {
+            return SessionMode::Pty;
+        }
+        let modes = cadre_protocol::binding::vendor_modes(self.vendor());
+        if modes.contains(&SessionMode::Sdk) {
+            SessionMode::Sdk
+        } else {
+            // One entry, by construction of the table; `Sdk` is a last resort that keeps this
+            // total rather than a claim about any vendor.
+            modes.first().copied().unwrap_or(SessionMode::Sdk)
+        }
     }
 }
 
@@ -688,25 +705,43 @@ impl FakeAdapter {
 /// `the_fake_takes_the_id_a_default_spawn_resolves_to` in `cadred`.
 ///
 /// `mode` picks which driver is being replaced. `Sdk` is the vendor default a spawn naming no
-/// adapter resolves to; `Pty` is the id `resolve_for_mode(vendor, Pty, None)` finds, and there is
-/// **no codex one** — §5.3 closes PTY mode for Codex with measured evidence, so a `pty` fake for
-/// that vendor would shadow nothing and is refused when the config is loaded.
+/// adapter resolves to; `Pty` is the id `resolve_for_mode(vendor, Pty, None)` finds; `Acp` is the
+/// ACP client driver's.
+///
+/// **This answers "what is that driver called", not "is it registered here"**, and D9 made the
+/// difference matter. `claude-pty` still has an entry because the driver still exists — the
+/// Preview gate removes it from `cadred`'s registration list, not from the tree — so a test that
+/// builds its own registry can still stand a fake in for it. What a `pty` fake will *not* do is
+/// shadow anything in the default registry, because nothing is there to shadow.
 #[must_use]
 pub fn default_adapter_id_for(vendor: Vendor, mode: SessionMode) -> Option<&'static str> {
     match (vendor, mode) {
         (Vendor::Claude, SessionMode::Sdk) => Some("claude"),
         (Vendor::Codex, SessionMode::Sdk) => Some("codex-app-server"),
+        (Vendor::Gemini, SessionMode::Acp) => Some("gemini-acp"),
         (Vendor::Claude, SessionMode::Pty) => Some("claude-pty"),
-        // No codex PTY driver (§5.3), and no ACP driver of any vendor in this build. Both answer
-        // "nothing to stand in for" rather than being silently treated as `sdk`.
-        (Vendor::Codex, SessionMode::Pty) | (_, SessionMode::Acp) => None,
+        // Every remaining pair answers "nothing to stand in for" rather than being silently
+        // treated as `sdk`: Codex has no PTY driver (§5.3), Gemini has no `sdk` driver (its whole
+        // driver is the ACP one) and no PTY one, and the two native vendors have no `acp` driver
+        // (D2 keeps them native).
+        (Vendor::Codex | Vendor::Gemini, SessionMode::Pty)
+        | (Vendor::Gemini, SessionMode::Sdk)
+        | (Vendor::Claude | Vendor::Codex, SessionMode::Acp) => None,
     }
 }
 
-/// The `sdk` id for a vendor, which is what a spawn naming no adapter resolves to.
+/// The default id for a vendor, which is what a spawn naming no adapter resolves to.
+///
+/// **Not "the `sdk` id" any more, and the difference is D11's.** Every vendor used to have an
+/// `sdk` driver, so this could name the mode; `gemini` has only an ACP one, so the mode has to be
+/// read off the vendor's own table instead of assumed. Answering `sdk` for it would have handed
+/// back `None` and panicked.
 #[must_use]
 pub fn default_adapter_id(vendor: Vendor) -> &'static str {
-    default_adapter_id_for(vendor, SessionMode::Sdk).expect("every vendor has an sdk driver")
+    cadre_protocol::binding::vendor_modes(vendor)
+        .iter()
+        .find_map(|mode| default_adapter_id_for(vendor, *mode))
+        .expect("every vendor has a driver in the mode its own table names")
 }
 
 #[async_trait]
@@ -735,10 +770,13 @@ impl AgentAdapter for FakeAdapter {
             SessionMode::Pty => {
                 AdapterCapabilities { interactive_approvals: false, mode: Some(SessionMode::Pty) }
             }
-            // `Acp` cannot reach here — `mode()` answers `Sdk` or `Pty` and nothing else — so it
-            // shares the `sdk` arm rather than inventing a third set of capabilities.
-            SessionMode::Sdk | SessionMode::Acp => {
-                AdapterCapabilities { interactive_approvals: true, mode: Some(SessionMode::Sdk) }
+            // `Acp` **does** reach here now: `mode()` reads the vendor's own table, and Gemini's
+            // only mode is `acp`. It shares the `sdk` arm's `interactive_approvals` because the
+            // real ACP driver declares the same — the agent asks and a human answers — but the
+            // *mode* must be reported as the mode this fake stands in for, or `resolve_for_mode`
+            // finds nothing and the fake shadows a driver nobody can reach.
+            mode @ (SessionMode::Sdk | SessionMode::Acp) => {
+                AdapterCapabilities { interactive_approvals: true, mode: Some(mode) }
             }
         }
     }

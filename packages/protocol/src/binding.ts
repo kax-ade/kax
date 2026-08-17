@@ -111,14 +111,22 @@ export function advertisesMode(
  * requires it to "be reported, not hidden"). A PTY wrapper needs the native session id *before* the
  * first byte so the daemon can claim the transcript it is about to write; `claude` hands that over
  * with `--session-id` and Codex offers no equivalent for an interactive TUI.
- * `packages/adapter/src/pty/adapter.ts` declares `vendor = "claude"` and there is no second PTY
- * adapter, so this table is the whole of it.
  *
- * `acp` appears for no vendor: §6 designs it and nothing implements it.
+ * **`pty` now appears for no vendor either, and that is a gate rather than a boundary** (ACP
+ * alignment design D9). The `pty` adapter holds the buggiest logic in the tree — the
+ * paste-vs-submit timing heuristic, and an approval hook that fails *open* — so Preview ships
+ * without it. The code is retained, not deleted: re-enabling it is this one table row, which is
+ * exactly why the gate lives here instead of in a `#[cfg]` or a deletion commit. `modeRefusal`
+ * says "gated for Preview" for that reason; see {@link modeRefusal}.
+ *
+ * `gemini` runs in `acp` and nothing else (D11). There is no `sdk` row for it because `sdk` names
+ * *the vendor's own Agent SDK driven as a subprocess*, which CADRE does not do for Gemini — the
+ * ACP client adapter speaks JSON-RPC to `gemini --acp` instead.
  */
 const VENDOR_MODES: Record<Vendor, readonly SessionMode[]> = {
-  claude: ["sdk", "pty"],
+  claude: ["sdk"],
   codex: ["sdk"],
+  gemini: ["acp"],
 };
 
 /** Does CADRE have an adapter for this `(vendor, mode)` anywhere? See {@link VENDOR_MODES}. */
@@ -126,7 +134,12 @@ export function vendorCanRunMode(vendor: Vendor, mode: SessionMode): boolean {
   return VENDOR_MODES[vendor].includes(mode);
 }
 
-/** The vendors CADRE can run in a terminal — `claude` only. See {@link VENDOR_MODES}. */
+/**
+ * The vendors CADRE can run in a terminal — **none, for Preview**. See {@link VENDOR_MODES}.
+ *
+ * Derived rather than declared, which is what makes D9's gate one edit: this list empties itself
+ * when the `pty` rows go, and refills when they come back.
+ */
 export const TERMINAL_CAPABLE_VENDORS: readonly Vendor[] =
   (Object.keys(VENDOR_MODES) as Vendor[]).filter((vendor) => vendorCanRunMode(vendor, "pty"));
 
@@ -153,6 +166,18 @@ export const MODE_REFUSAL_REASONS = [
    * may well offer it.
    */
   "not-registered-here",
+  /**
+   * The conversation exists, but CADRE cannot **adopt** it: this vendor is driven over ACP, and
+   * take-over is native-only (ACP alignment design D12).
+   *
+   * A third reason rather than a flavour of the first two, because it answers a different
+   * question. Those two are about a `(vendor, mode)` *adapter*; this one is about **acquiring a
+   * conversation CADRE did not start**. The deciding argument is upstream of the protocol: mirror
+   * discovery finds sessions by tailing vendor transcript files, and an ACP agent need not write
+   * one — so mapping take-over onto `session/load` would specify a path discovery never reaches.
+   * A fresh session with this vendor is unaffected and is what the message points at.
+   */
+  "takeover-not-supported",
 ] as const;
 export const ModeRefusalReason = openEnum(MODE_REFUSAL_REASONS);
 export type ModeRefusalReason = OpenEnum<(typeof MODE_REFUSAL_REASONS)[number]>;
@@ -163,7 +188,45 @@ export interface ModeRefusal {
   message: string;
 }
 
-const VENDOR_LABELS: Record<Vendor, string> = { claude: "Claude", codex: "Codex" };
+const VENDOR_LABELS: Record<Vendor, string> = {
+  claude: "Claude",
+  codex: "Codex",
+  gemini: "Gemini CLI",
+};
+
+/**
+ * Which vendors CADRE drives over the Agent Client Protocol, as opposed to a native driver.
+ *
+ * Derived from {@link VENDOR_MODES} rather than declared, for the same reason
+ * {@link TERMINAL_CAPABLE_VENDORS} is: a hand-written list is a second place to update, and the
+ * one that gets forgotten is the one a take-over path reads.
+ */
+export const ACP_VENDORS: readonly Vendor[] =
+  (Object.keys(VENDOR_MODES) as Vendor[]).filter((vendor) => vendorCanRunMode(vendor, "acp"));
+
+/**
+ * Why this conversation cannot be **taken over**, or `undefined` when it can be.
+ *
+ * D12: take-over stays native-only. Every other refusal in this file is about starting a binding;
+ * this one is about acquiring a conversation CADRE did not start, which is a different question
+ * with a different cause — see the `takeover-not-supported` entry of {@link MODE_REFUSAL_REASONS}.
+ *
+ * Keyed on {@link ACP_VENDORS} rather than on a literal, so a second ACP vendor inherits the
+ * refusal instead of silently reaching a code path nobody thought about for it.
+ */
+export function takeoverRefusal(vendor: Vendor): ModeRefusal | undefined {
+  if (!ACP_VENDORS.includes(vendor)) return undefined;
+  const name = VENDOR_LABELS[vendor];
+  return {
+    reason: "takeover-not-supported",
+    message: `CADRE cannot take over an existing ${vendor} conversation. ${name} is driven over `
+      + "the Agent Client Protocol, and taking a conversation over means finding it first — which "
+      + "CADRE does by tailing the transcript files a vendor writes under its own home directory. "
+      + "An ACP agent need not write one, so there is nothing to adopt and nothing another machine "
+      + `will do better. Start a new ${vendor} session instead; it will be CADRE's from the first `
+      + "turn.",
+  };
+}
 
 /**
  * Why `(vendor, mode)` cannot be executed, said the same way at every surface that has to say it.
@@ -183,18 +246,27 @@ export function modeRefusal(
 ): ModeRefusal {
   const name = VENDOR_LABELS[vendor];
   if (!vendorCanRunMode(vendor, mode)) {
+    // Named as a limitation with a stated cause and a stated alternative. "No adapter" alone reads
+    // as breakage, and a user who reads breakage retries, switches machines, and files a bug —
+    // three things that cannot work.
+    //
+    // The `pty` arm no longer says anything per vendor, because since D9 the answer no longer
+    // varies by vendor: the mode is gated off for all of them. (Codex's own separate reason for
+    // never having had one — no way to tie an interactive TUI to a known conversation id before
+    // the first byte — is recorded on {@link VENDOR_MODES}, where it will be needed again if the
+    // gate lifts.)
+    const runnable = [...VENDOR_MODES[vendor]].join(", ") || "nothing";
     return {
       reason: "vendor-has-no-adapter",
       message: mode === "pty"
-        // Named as a limitation with a stated cause and a stated alternative. "No adapter" alone
-        // reads as breakage, and a user who reads breakage retries, switches machines, and files a
-        // bug — three things that cannot work.
-        ? `CADRE has no terminal adapter for ${vendor}, so this conversation cannot run in a `
-          + `terminal — only as a chat (sdk) binding. ${name} gives CADRE no way to tie its CLI to a `
-          + "known conversation before the first byte, which is what owning a terminal requires. "
-          + "This is a known limitation of CADRE, not a failure of this session, and no other "
-          + "machine will do better."
-        : `CADRE has no ${mode} adapter for ${vendor}, so this conversation cannot run in ${mode} mode.`,
+        ? "Terminal (pty) bindings are gated off for the CADRE Preview, so this conversation "
+          + "cannot run in a terminal — only as a chat (sdk) binding. The terminal adapter is "
+          + "retained rather than removed, but its paste-versus-submit timing heuristic and its "
+          + "fail-open approval hook are the two least trustworthy paths in CADRE, and shipping "
+          + "them unsupported would be worse than not shipping them. This is a product decision, "
+          + "not a failure of this session, and no other machine will do better."
+        : `CADRE has no ${mode} adapter for ${vendor}, so this conversation cannot run in ${mode} `
+          + `mode. ${name} runs in: ${runnable}.`,
     };
   }
   return {
@@ -352,6 +424,21 @@ export type SpawnArgs = z.infer<typeof SpawnArgs>;
  * **subcommands** (`codex resume`, `codex fork`), its interactive flag set carries none, and no
  * adapter feeds it `cliArgs` today. Reserving bare words like `resume` there would refuse a legal
  * prompt (`codex "resume the build"`) to guard a path that does not exist yet.
+ *
+ * **Gemini's entries guard the approval gate, not conversation identity**, which is the `--bare`
+ * class rather than the `--session-id` class. In ACP mode a conversation is named by a
+ * `sessionId` the *agent* mints in its `session/new` reply — there is no flag that joins one, so
+ * there is no identity to smuggle. What there is, is a flag that stops the agent asking:
+ * `--yolo` / `-y` and `--approval-mode yolo` make Gemini CLI auto-accept, and an agent that never
+ * sends `session/request_permission` produces a CADRE session whose approval trail is empty
+ * because nothing was ever asked — indistinguishable, from the outside, from a session where
+ * nothing needed approval.
+ *
+ * **These three are read from Gemini CLI's documented flag set and are not measured**, because no
+ * `gemini` was installed on the machine where this was written. That is the same fail-closed call
+ * `--setting-sources` was originally reserved on, and it is stated here for the same reason: a
+ * reservation resting on an unverified reading should say so, so that whoever can run the binary
+ * knows what to check rather than inheriting it as a fact.
  */
 export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
   claude: [
@@ -374,6 +461,7 @@ export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
     "--",
   ],
   codex: [],
+  gemini: ["--yolo", "-y", "--approval-mode"],
 };
 
 /**
@@ -394,8 +482,21 @@ export const RESERVED_CLI_FLAGS: Record<Vendor, readonly string[]> = {
  * `-p`, `-v` — are not, so scanning continues past them.
  *
  * Codex has no entry because it has no reserved short to find.
+ *
+ * Gemini has one, and it is here to prevent a **false** refusal rather than to enable a true one.
+ * Its single reserved short is the boolean `-y`, so with an empty string a cluster like `-pyolo`
+ * — which is `--prompt yolo` — would be scanned past the `p` and refused for the `y` it contains.
+ * The value-taking shorts in Gemini CLI's documented help are `-e`, `-i`, `-m`, `-o`, `-p`;
+ * listing them stops the scan where the value starts. **Documented, not measured** (no `gemini`
+ * on the machine where this was written), and erring in the direction of a false *refusal* would
+ * have been the safer error had this list been about identity — it is not, so a missing entry
+ * here costs a user a legal prompt.
  */
-const VALUE_ATTACHING_SHORTS: Record<Vendor, string> = { claude: "dnrw", codex: "" };
+const VALUE_ATTACHING_SHORTS: Record<Vendor, string> = {
+  claude: "dnrw",
+  codex: "",
+  gemini: "eimop",
+};
 
 /**
  * The first reserved flag in a spawn's `cliArgs`, or undefined when there is none.
@@ -457,6 +558,18 @@ export function reservedCliFlag(vendor: Vendor, args: Record<string, unknown> | 
  * message names so a refused caller is redirected rather than stopped.
  */
 export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
+  // Gemini's reservations are the *approval-gate* class, not the identity class, so the identity
+  // sentence below would be a false explanation — there is no `gemini` flag that joins an existing
+  // conversation, because in ACP mode the agent mints the session id. Naming the wrong cause is
+  // worse than naming none: it sends the reader to `args.resume`, which does not exist here.
+  if (vendor === "gemini") {
+    return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: it turns off `
+      + "Gemini CLI's own permission prompting, and an agent that never asks produces a CADRE "
+      + "session whose approval trail is empty because nothing was ever requested — which reads "
+      + "exactly like a session that needed no approvals. Approvals are the daemon's to arbitrate; "
+      + "if you want them relaxed, relax them in CADRE where the decision is recorded against a "
+      + "person.";
+  }
   return `${flag} is reserved by the daemon and cannot be passed in args.cliArgs: it decides which `
     + `${vendor} conversation the process joins, and cliArgs is appended after the identity the `
     + `daemon minted — so the CLI would silently write a different transcript than the one CADRE is `
@@ -502,16 +615,24 @@ export function reservedCliFlagRefusal(flag: string, vendor: Vendor): string {
  *
  * Codex is empty, and again as a finding rather than an omission: `codex-sdk`'s option intake has no
  * persistence toggle, and its rollout file is written unconditionally.
+ *
+ * Gemini is empty for a *third* reason, which is worth separating from Codex's. There is no option
+ * intake to smuggle into at all: the ACP client adapter does not spread unmodelled `args` keys into
+ * anything — it builds a `session/new` request out of `cwd` and `mcpServers` and drops the rest —
+ * so the second escape hatch this table guards does not exist for it. If that ever changes, this
+ * row is where the change has to be answered.
  */
 const RESERVED_ARG_VALUES: Record<Vendor, Readonly<Record<string, (value: unknown) => boolean>>> = {
   claude: { persistSession: (value) => value === false },
   codex: {},
+  gemini: {},
 };
 
 /** The reserved key names, for tests and for anything that wants to state the namespace. */
 export const RESERVED_ARG_KEYS: Record<Vendor, readonly string[]> = {
   claude: Object.keys(RESERVED_ARG_VALUES.claude),
   codex: Object.keys(RESERVED_ARG_VALUES.codex),
+  gemini: Object.keys(RESERVED_ARG_VALUES.gemini),
 };
 
 /**
@@ -717,9 +838,24 @@ function sortKeys(value: unknown): unknown {
  * There is no vendor-neutral mechanism for this — Anthropic's CLI reads `ANTHROPIC_BASE_URL` and
  * Codex reads `OPENAI_BASE_URL` — so `endpoint` is a first-class binding field that materialises
  * into `env` at spawn time rather than something callers are expected to spell per vendor.
+ *
+ * **`gemini`'s variable is the weakest of the three, and it is named here with that caveat.**
+ * `GOOGLE_GEMINI_BASE_URL` is read by the `@google/genai` SDK that Gemini CLI embeds rather than
+ * by the CLI itself, and it is honoured only under API-key auth — a cached OAuth session makes the
+ * CLI reach Google's own endpoint regardless. So setting a `gemini` endpoint is best-effort: CADRE
+ * puts the variable in the child's environment and cannot verify that the child obeyed it. Named
+ * anyway rather than dropped, because dropping it silently would be the worse failure — a binding
+ * that records an endpoint nothing was ever asked to use.
  */
 export function endpointEnv(vendor: Vendor, endpoint: string): Record<string, string> {
-  return vendor === "claude" ? { ANTHROPIC_BASE_URL: endpoint } : { OPENAI_BASE_URL: endpoint };
+  switch (vendor) {
+    case "claude":
+      return { ANTHROPIC_BASE_URL: endpoint };
+    case "codex":
+      return { OPENAI_BASE_URL: endpoint };
+    case "gemini":
+      return { GOOGLE_GEMINI_BASE_URL: endpoint };
+  }
 }
 
 /**
