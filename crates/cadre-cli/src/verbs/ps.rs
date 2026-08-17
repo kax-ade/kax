@@ -18,7 +18,9 @@
 //! two runs would be noise. `Map.set` on an existing key also updates **in place** rather than
 //! moving the entry to the end, which is what [`PsSessions::add`] reproduces.
 
-use cadre_protocol::generated::{MachineInfo, SessionState, SessionSummary};
+use cadre_protocol::generated::{
+    MachineInfo, SessionOccupant, SessionState, SessionStatus, SessionSummary, Vendor,
+};
 
 /// `Map<machineId, Map<sessionId, SessionSummary>>`, insertion-ordered on both levels.
 #[derive(Clone, Debug, Default)]
@@ -67,6 +69,31 @@ impl PsSessions {
         }
     }
 
+    /// Records that a machine replied, whatever it replied with.
+    ///
+    /// A `session.list.result` carrying no sessions leaves nothing behind otherwise — [`add`] is
+    /// called once per summary — so "answered with none" and "never answered" would be the same
+    /// state. The text renders both as `(no sessions)` and always has; `--json` says which, and
+    /// this is the only place that difference is observable.
+    ///
+    /// [`add`]: Self::add
+    pub fn mark_answered(&mut self, machine_id: &str) {
+        if !self.answered(machine_id) {
+            self.machines.push((machine_id.to_string(), Vec::new()));
+        }
+    }
+
+    /// Whether a `session.list.result` arrived from this machine during the grace period.
+    ///
+    /// A machine that sent a summary answered by construction: [`add`] files it under the same
+    /// entry, so the flag cannot fall out of step with the sessions beside it.
+    ///
+    /// [`add`]: Self::add
+    #[must_use]
+    pub fn answered(&self, machine_id: &str) -> bool {
+        self.machines.iter().any(|(id, _)| id == machine_id)
+    }
+
     /// The sessions recorded for one machine, in arrival order. Empty for a machine that sent none.
     #[must_use]
     pub fn for_machine(&self, machine_id: &str) -> &[(String, SessionSummary)] {
@@ -75,6 +102,99 @@ impl PsSessions {
             .find(|(id, _)| id == machine_id)
             .map_or(&[][..], |(_, sessions)| sessions.as_slice())
     }
+}
+
+/// `cadre ps --json`'s payload: the roster as data, beside — never derived from — the lines.
+///
+/// # Why this is a second function and not a reshaped first one
+///
+/// `--json` used to serialise [`format_ps_roster`]'s `Vec<String>`, so a script got the rendered
+/// roster in a JSON array and had to re-parse it, inferring a session's owning machine from two
+/// leading spaces (#189). The obvious repair — build this structure and render the text from it —
+/// would put every line of human output at the mercy of a future field rename. The text is read by
+/// people and pinned character for character by the tests above, so it keeps its own function; the
+/// two share [`PsSessions`], which is where the facts actually live.
+///
+/// # The shape
+///
+/// An **object** with a `machines` key rather than a bare array: a sibling key (the relay answered,
+/// the machines dialled that never replied) can be added later without moving anything a consumer
+/// already reads, which an array cannot offer. Field names are the protocol's wire spellings
+/// (`machineId`, `sessionId`, `cwd`) — the enums serialise themselves, so `vendor`, `status` and
+/// `state` are the same strings the daemon sent.
+#[must_use]
+pub fn format_ps_json(machines: &[MachineInfo], sessions: &PsSessions) -> String {
+    let roster = PsRoster {
+        machines: machines
+            .iter()
+            .map(|machine| PsRosterMachine {
+                machine_id: &machine.machine_id,
+                name: &machine.name,
+                online: machine.online,
+                // Reported for an offline machine too, where the text suppresses it. That is not an
+                // oversight in either direction: `caps=` beside the word `offline` would read to a
+                // person as current, while a script has `online` as a field to qualify it with, and
+                // withholding data from `--json` answers a question the caller did not ask.
+                capabilities: &machine.capabilities,
+                answered: sessions.answered(&machine.machine_id),
+                sessions: sessions
+                    .for_machine(&machine.machine_id)
+                    .iter()
+                    .map(|(_, session)| PsRosterSession {
+                        session_id: &session.session_id,
+                        vendor: session.vendor,
+                        status: session.status,
+                        state: session.state,
+                        cwd: &session.cwd,
+                        occupant: session.occupant.as_ref(),
+                    })
+                    .collect(),
+            })
+            .collect(),
+    };
+    // Pretty, as the line-array output was: `cadre ps` is run by hand at least as often as it is
+    // piped, and a parser cannot tell the difference.
+    serde_json::to_string_pretty(&roster)
+        .unwrap_or_else(|err| format!("{{\"error\":\"{err}\"}}"))
+}
+
+/// The `--json` payload. Borrowed throughout: it is built and serialised inside one call.
+#[derive(Debug, serde::Serialize)]
+struct PsRoster<'a> {
+    machines: Vec<PsRosterMachine<'a>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PsRosterMachine<'a> {
+    machine_id: &'a str,
+    name: &'a str,
+    online: bool,
+    capabilities: &'a [Vendor],
+    /// Whether this machine replied to the `session.list` it was sent, within the grace period
+    /// `ps` waits. `false` beside an empty `sessions` means *unknown*, not *none* — a machine can
+    /// be listed `online` and still be wedged, and the text has no room to say so.
+    answered: bool,
+    /// Empty for a machine that reported none — never absent, and never the `(no sessions)` string
+    /// the text prints, which is a fact about a line rather than about the machine. Read it with
+    /// `answered`: empty is only "runs nothing" when the machine actually answered.
+    sessions: Vec<PsRosterSession<'a>>,
+}
+
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct PsRosterSession<'a> {
+    session_id: &'a str,
+    vendor: Vendor,
+    status: SessionStatus,
+    /// `state` **and** `status`, because they answer different questions and the text prints both:
+    /// `status` is what the process is doing, `state` is whether anyone is holding the session.
+    state: SessionState,
+    cwd: &'a str,
+    /// The protocol object, not the `[occupied by pid N]` badge — and serialised as `null` rather
+    /// than skipped, so the key is there for every session and a consumer never has to tell an
+    /// absent field from an unheld session.
+    occupant: Option<&'a SessionOccupant>,
 }
 
 /// `printPsRoster`, as lines.
@@ -363,5 +483,193 @@ mod tests {
     fn an_empty_machine_name_is_printed_rather_than_refused() {
         let lines = format_ps_roster(&[machine("m-1", "", true, vec![])], &PsSessions::new());
         assert_eq!(lines[0], "  m-1  online  caps=");
+    }
+
+    // ---- `--json` as data (#189) ---------------------------------------------------------------
+
+    fn parsed_json(machines: &[MachineInfo], sessions: &PsSessions) -> serde_json::Value {
+        serde_json::from_str(&format_ps_json(machines, sessions)).expect("`--json` emits JSON")
+    }
+
+    /// The whole payload, field for field: nesting instead of indentation, and one object per
+    /// machine and per session rather than a rendered line.
+    ///
+    /// **Issue #189.** `--json` used to serialise [`format_ps_roster`]'s `Vec<String>`, so a script
+    /// had to re-parse the human format and infer a session's owning machine from two leading
+    /// spaces. Every name here is the protocol's wire spelling (`machineId`, `sessionId`, `cwd`),
+    /// which is what the CLI's other `--json` outputs emit.
+    #[test]
+    fn the_json_roster_nests_each_machines_sessions_inside_it() {
+        let mut sessions = PsSessions::new();
+        sessions.add("m-a", summary("cli", "s-1", SessionState::Alive));
+        sessions.add("m-b", summary("cli", "s-2", SessionState::Dead));
+        let machines = vec![
+            machine("m-a", "alpha", true, vec![Vendor::Claude, Vendor::Codex]),
+            machine("m-b", "beta", true, vec![Vendor::Claude]),
+        ];
+        assert_eq!(
+            parsed_json(&machines, &sessions),
+            serde_json::json!({
+                "machines": [
+                    {
+                        "machineId": "m-a",
+                        "name": "alpha",
+                        "online": true,
+                        "capabilities": ["claude", "codex"],
+                        "answered": true,
+                        "sessions": [{
+                            "sessionId": "s-1",
+                            "vendor": "claude",
+                            "status": "running",
+                            "state": "alive",
+                            "cwd": "/repo",
+                            "occupant": null,
+                        }],
+                    },
+                    {
+                        "machineId": "m-b",
+                        "name": "beta",
+                        "online": true,
+                        "capabilities": ["claude"],
+                        "answered": true,
+                        "sessions": [{
+                            "sessionId": "s-2",
+                            "vendor": "claude",
+                            "status": "running",
+                            "state": "dead",
+                            "cwd": "/repo",
+                            "occupant": null,
+                        }],
+                    },
+                ],
+            })
+        );
+    }
+
+    /// The top level is an **object**, not the array the machines alone would make.
+    ///
+    /// An array's only extension point is the element; an object can grow a sibling key — the relay
+    /// the roster came from, the machines that were dialled and never answered — without moving
+    /// anything a consumer already reads. That costs one `.machines` in every script, once.
+    #[test]
+    fn the_json_roster_is_an_object_so_a_sibling_key_can_be_added_later() {
+        let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &PsSessions::new());
+        let object = roster.as_object().expect("the top level is an object, not an array");
+        assert_eq!(object.keys().collect::<Vec<_>>(), vec!["machines"]);
+        assert_eq!(roster["machines"][0]["sessions"], serde_json::json!([]));
+    }
+
+    /// An online machine running nothing is an empty `sessions` array — never the `(no sessions)`
+    /// string, and never a missing key. The rendered placeholder is a fact about a line of text.
+    #[test]
+    fn a_machine_with_no_sessions_is_an_empty_array_rather_than_the_rendered_placeholder() {
+        let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &PsSessions::new());
+        assert_eq!(roster["machines"][0]["sessions"], serde_json::json!([]));
+    }
+
+    /// The occupant is the protocol object, not the `[occupied by pid N]` badge: a script that
+    /// wants the pid should read `occupant.pid`, and one that wants "is anyone on it" should read
+    /// `state`. `occupant` is present-and-`null` rather than absent so the shape does not change
+    /// under a consumer between two sessions.
+    #[test]
+    fn the_json_roster_carries_the_occupant_rather_than_the_rendered_badge() {
+        let mut sessions = PsSessions::new();
+        let mut occupied = summary("m-1", "s-1", SessionState::Occupied);
+        occupied.occupant = Some(SessionOccupant {
+            cwd: None,
+            detail: None,
+            kind: SessionOccupantKind::Process,
+            pid: Some(4242),
+            proc_start: None,
+        });
+        sessions.add("m-1", occupied);
+        sessions.add("m-1", summary("m-1", "s-2", SessionState::Alive));
+
+        let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &sessions);
+        let listed = &roster["machines"][0]["sessions"];
+        assert_eq!(listed[0]["state"], "occupied");
+        assert_eq!(listed[0]["occupant"], serde_json::json!({ "kind": "process", "pid": 4242 }));
+        assert!(
+            !format_ps_json(&[machine("m-1", "alpha", true, vec![])], &sessions)
+                .contains("[occupied by pid"),
+            "the badge is a rendering; the data path must not carry it"
+        );
+        assert_eq!(listed[1]["occupant"], serde_json::Value::Null, "present, and null");
+    }
+
+    /// **The two paths diverge here, deliberately.** The text suppresses an offline machine's
+    /// capabilities and its sessions because a reader would take the last-known list as current;
+    /// `online: false` is a field a script filters on, so the data path reports what is known and
+    /// lets the consumer qualify it. Dropping the data instead would make `--json` answer a
+    /// question the caller did not ask.
+    #[test]
+    fn an_offline_machine_keeps_its_capabilities_and_sessions_in_the_data_path() {
+        let mut sessions = PsSessions::new();
+        sessions.add("m-off", summary("m-off", "s-1", SessionState::Alive));
+        let machines = [machine("m-off", "beta", false, vec![Vendor::Claude])];
+
+        assert_eq!(
+            format_ps_roster(&machines, &sessions),
+            vec!["beta  m-off  offline".to_string()],
+            "the human output is unchanged by any of this"
+        );
+        let roster = parsed_json(&machines, &sessions);
+        assert_eq!(roster["machines"][0]["online"], false);
+        assert_eq!(roster["machines"][0]["capabilities"], serde_json::json!(["claude"]));
+        assert_eq!(roster["machines"][0]["sessions"][0]["sessionId"], "s-1");
+    }
+
+    /// **An empty `sessions` array is not the same fact as silence**, and the data path has to say
+    /// which one it is.
+    ///
+    /// `cadre ps` waits one fixed grace period and prints whatever arrived: a machine listed
+    /// `online` that never answers is indistinguishable, in the text, from one running nothing —
+    /// both render `(no sessions)`, which the verb's module docs call the honest rendering for a
+    /// reader. A script cannot act on that: "zero sessions" invites a spawn, "did not answer" is a
+    /// machine to retry or report. `answered` is the fact the text collapses.
+    #[test]
+    fn a_machine_that_answered_with_no_sessions_is_not_a_machine_that_never_answered() {
+        let mut sessions = PsSessions::new();
+        sessions.mark_answered("m-empty");
+        let machines =
+            [machine("m-empty", "alpha", true, vec![]), machine("m-silent", "beta", true, vec![])];
+
+        let roster = parsed_json(&machines, &sessions);
+        assert_eq!(roster["machines"][0]["answered"], true);
+        assert_eq!(roster["machines"][0]["sessions"], serde_json::json!([]), "and it has none");
+        assert_eq!(roster["machines"][1]["answered"], false, "dialled, and silent");
+        assert_eq!(roster["machines"][1]["sessions"], serde_json::json!([]));
+
+        // A machine that sent a summary answered by construction — the flag is not a second thing
+        // to remember to set.
+        let mut sessions = PsSessions::new();
+        sessions.add("m-1", summary("m-1", "s-1", SessionState::Alive));
+        assert!(sessions.answered("m-1"));
+        assert!(!sessions.answered("m-2"));
+
+        // ...and none of it reaches the text, which still cannot tell the two apart.
+        assert_eq!(
+            format_ps_roster(&machines, &PsSessions::new()),
+            format_ps_roster(&machines, &{
+                let mut answered = PsSessions::new();
+                answered.mark_answered("m-empty");
+                answered
+            }),
+            "recording the reply must not move a byte of the human roster",
+        );
+    }
+
+    /// A session whose summary says `machineId: "cli"` is still filed under the machine that
+    /// answered — the same #177 attribution the text path uses, since both read [`PsSessions`].
+    /// A machine the relay did not list contributes nothing, in either path.
+    #[test]
+    fn the_json_roster_lists_only_the_machines_the_relay_named() {
+        let mut sessions = PsSessions::new();
+        sessions.add("m-ghost", summary("m-ghost", "s-ghost", SessionState::Alive));
+        sessions.add("m-1", summary("cli", "s-1", SessionState::Alive));
+        let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &sessions);
+        assert_eq!(roster["machines"].as_array().expect("machines is an array").len(), 1);
+        assert_eq!(roster["machines"][0]["machineId"], "m-1");
+        assert_eq!(roster["machines"][0]["sessions"][0]["sessionId"], "s-1");
     }
 }
