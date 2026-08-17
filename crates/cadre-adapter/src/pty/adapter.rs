@@ -711,15 +711,28 @@ impl AgentSession for SessionHandle {
             // `stopped` covers both ways a PTY stops taking writes: `stop()`, and the CLI exiting
             // under us. Checked again after the wait, because the gap is exactly when either can
             // happen.
+            //
+            // **An error, not `Ok(())`, and issue #187 is why.** Both of these return without
+            // typing the message, and reporting that as success is a lie the caller then has no
+            // way to correct: the daemon answers the sender nothing, the session goes on reporting
+            // `running`, and the person who typed it watches a terminal that will never show it.
+            // The caller now surfaces a refusal (`ops.rs`, `session.input`), so saying so costs one
+            // line and buys the difference between a lost message and a reported one.
             if session.stopped.load(Ordering::SeqCst) {
-                return Ok(());
+                return Err(AdapterError::BadRequest(
+                    "this terminal session has ended, so your message was not typed".to_string(),
+                ));
             }
             session.channel.write(text.as_bytes());
             if !session.submit_delay.is_zero() {
                 tokio::time::sleep(session.submit_delay).await;
             }
             if session.stopped.load(Ordering::SeqCst) {
-                return Ok(());
+                return Err(AdapterError::BadRequest(
+                    "this terminal session ended while your message was being typed, so it was \
+                     never submitted"
+                        .to_string(),
+                ));
             }
             session.channel.write(&CR);
             session.arm_silence_check();

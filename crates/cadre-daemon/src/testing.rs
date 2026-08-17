@@ -110,6 +110,10 @@ pub struct FakeSession {
     state: Mutex<FakeState>,
     queue: EventQueue,
     respond_error: Option<String>,
+    /// A `send` that fails. The double for an adapter that refuses to deliver a message -- a PTY
+    /// whose type-ahead queue is full, an SDK query that has already ended -- which is the whole of
+    /// what issue #187's user could not see.
+    send_error: Option<String>,
     can_set_model: bool,
     /// Decremented exactly once, on the first `stop`. See [`FakeAdapter::live_peak`].
     live: Arc<Mutex<LiveAgents>>,
@@ -186,6 +190,9 @@ impl FakeSession {
 #[async_trait::async_trait]
 impl AgentSession for FakeSession {
     async fn send(&self, text: &str) -> Result<(), AgentError> {
+        if let Some(message) = &self.send_error {
+            return Err(AgentError::new(message.clone()));
+        }
         self.state.lock().unwrap().sent.push(text.to_string());
         Ok(())
     }
@@ -271,6 +278,8 @@ pub struct FakeAdapterOptions {
     pub keep_open: bool,
     pub session_scoped_approvals: bool,
     pub respond_permission_error: Option<String>,
+    /// Every `send` on a session this adapter starts fails with this message.
+    pub send_error: Option<String>,
     pub vendor_session_id: Option<String>,
     pub probe: Option<AdapterAvailability>,
     pub start_error: Option<String>,
@@ -389,6 +398,7 @@ impl AgentAdapter for FakeAdapter {
             state: Mutex::new(FakeState::default()),
             queue: queue.clone(),
             respond_error: self.options.respond_permission_error.clone(),
+            send_error: self.options.send_error.clone(),
             stall: self.options.stall.clone(),
             vendor_session_id: self.options.vendor_session_id.clone(),
             session_scoped_approvals: self.options.session_scoped_approvals,

@@ -200,6 +200,7 @@ pub struct HarnessOptions {
     pub liveness: Option<Arc<dyn cadre_daemon::LivenessProbe>>,
     pub session_scoped_approvals: bool,
     pub respond_permission_error: Option<String>,
+    pub send_error: Option<String>,
     pub stall: Option<Arc<cadre_daemon::testing::StallGate>>,
     pub max_live_mirrors: usize,
 }
@@ -216,6 +217,7 @@ impl Default for HarnessOptions {
             liveness: None,
             session_scoped_approvals: false,
             respond_permission_error: None,
+            send_error: None,
             stall: None,
             max_live_mirrors: 8,
         }
@@ -236,6 +238,7 @@ impl Harness {
             keep_open: options.keep_open,
             session_scoped_approvals: options.session_scoped_approvals,
             respond_permission_error: options.respond_permission_error.clone(),
+            send_error: options.send_error.clone(),
             stall: options.stall.clone(),
             ..FakeAdapterOptions::default()
         });
