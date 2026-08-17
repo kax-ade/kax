@@ -10,16 +10,18 @@
  *
  * Everything reachable from here is pure: no `node:` import, no process spawn, no filesystem. The
  * code that *launched* Claude and Codex — the vendor drivers, PTY and shell handling, executable
- * resolution, availability probes — was ported to `crates/cadre-adapter` and deleted; the part the
- * last TypeScript consumer (`packages/daemon`) still needed moved into that package, under
- * `src/adapter/`, and dies with it.
+ * resolution, availability probes — was ported to `crates/cadre-adapter` and deleted. #200 moved the
+ * part its last TypeScript consumer still needed into `packages/daemon/src/adapter/` and said it
+ * would die with that package; the package is gone, so it did.
  *
  * The rule for adding anything here: a browser has to execute it. `normalizeClaudeTranscriptLine`
  * is the near miss worth naming (#197) — an archive holds the vendor's transcript file verbatim,
  * so it is the *right* normalizer for what `archive-reader.ts` fetches, and `archive-reader.ts` calls
  * {@link normalizeClaude} instead. It is still not here, because correcting that needs the branch
  * and rewind reconstruction (`ClaudeThread`) as well, which is a change with its own tests rather
- * than a re-export. Both live in `packages/daemon/src/adapter/claude-tail/`.
+ * than a re-export. Neither is in this workspace any more: both are
+ * `crates/cadre-adapter/src/claude_tail/`, so re-deriving them here means porting *from Rust* — or
+ * lifting the pair out of git history at the commit that deleted `packages/daemon`.
  */
 export type { NormalizedEvent } from "./types.js";
 
@@ -33,10 +35,10 @@ export { normalizeCodexRollout } from "./codex-tail/normalize.js";
  * The shared, pure pieces `normalizeCodexRollout` is built from.
  *
  * They are exported rather than kept private because the *Claude transcript* normalizer is built
- * from the same pieces and lives in `packages/daemon/src/adapter/`, where the rest of the
- * TypeScript adapter layer went. Nothing here costs the browser anything it was not already
- * loading: `mirror/transcript.ts` and `mirror/human-input.ts` are runtime dependencies of
- * `normalizeCodexRollout`, so they are in the bundle either way.
+ * from the same pieces, and it is no longer in TypeScript at all — `crates/cadre-adapter` has it, so
+ * these are what a future in-page port of it would be assembled from. Nothing here costs the browser
+ * anything it was not already loading: `mirror/transcript.ts` and `mirror/human-input.ts` are runtime
+ * dependencies of `normalizeCodexRollout`, so they are in the bundle either way.
  */
 export { humanTurn, reportUnknown, unclassifiedRecord } from "./mirror/transcript.js";
 export type { TranscriptNormalizeOptions } from "./mirror/transcript.js";

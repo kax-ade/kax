@@ -662,6 +662,24 @@ rejected:
 
 ### From retiring the TypeScript daemon
 
+- [ ] **Re-point the archive interop fence at the reader that is left.**
+  `crates/cadre-archive/interop/verify-rust-archive.mjs` is the **Rust → TypeScript** half of the
+  archive fence: it makes shipping TypeScript read an archive the Rust archiver sealed, which is the
+  check that decides whether a Rust daemon may write to a real archive. Its oracle was
+  `packages/daemon/src/archive/fork.ts`'s `downloadAndDecrypt`, deleted with that package.
+  - **State today:** the script now *refuses to run* without `CADRE_FORK_ENTRY` rather than
+    defaulting to a path that no longer exists. That is deliberate — its step (2) does the crypto
+    itself and would otherwise still print `OK`, fencing the *format* while silently losing the half
+    that fences the *code path* (the grant filter, the `(keyId, index)` sort, the double base64, the
+    concatenation). The TS → Rust direction is unaffected: `tests/fork.rs` still opens the frozen
+    two-epoch archive from `packages/crypto/src/vectors/golden-vectors.ts`.
+  - **Fix sketch:** adapt it to `packages/client/src/crypto/archive-reader.ts`'s `readArchive`, now
+    the only shipping TypeScript archive reader. Not a path change: the signature is
+    `readArchive(contents, inputs)` and it takes the viewer's own key material rather than a machine
+    key, so the wrap re-tagging the script already documents needs rewriting for that shape.
+  - **Not a CI regression:** this harness is a documented two-step manual procedure and is run by
+    neither `cargo test` nor any workflow, which is why the workspace suite stays green without it.
+
 - [ ] **A live-PTY GUI suite against the Rust daemon.** `packages/client/e2e/pty-live-sync.spec.ts`
   was deleted when `packages/daemon` was, and it is the only coverage loss of that change. It drove
   the **TypeScript** `SessionManager` and the **TypeScript** `ClaudePtyAdapter` in the test process,
