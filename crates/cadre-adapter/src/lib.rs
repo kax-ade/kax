@@ -11,6 +11,7 @@
 //! | [`codex_app_server`] | `codex-app-server/` — JSON-RPC over stdio, the **default** codex driver |
 //! | [`claude`] | `claude/` — executable resolution, SDK normalization, and the `sdk`-mode adapter |
 //! | [`availability`], [`path_search`], [`queue`], [`types`] | `availability.ts`, `internal/`, `types.ts` |
+//! | [`contract`] | *no TypeScript twin* — the adapter boundary split into operations (daemon -> agent) and events (agent -> daemon), which the ACP-alignment design requires and neither tree had |
 //! | [`testing`] | `testing/fake.ts` — the scriptable double, re-expressed so a daemon in *another process* can be driven and observed |
 //!
 //! # Two deliberate omissions, stated so they are not read as gaps
@@ -64,6 +65,7 @@ pub mod claude_tail;
 pub mod codex;
 pub mod codex_app_server;
 pub mod codex_tail;
+pub mod contract;
 pub mod mirror;
 pub mod path_search;
 pub mod pty;
