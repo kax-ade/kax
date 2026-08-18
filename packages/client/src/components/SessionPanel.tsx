@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Crown, Eye, Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { TERMINAL_GATED_NOTE, terminalAvailability } from "./SpawnModeChoice.js";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
+import { permissionBarState } from "./permissionBar.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
 import { SessionHeader } from "./SessionHeader.js";
 import { DiffSummary } from "./DiffSummary.js";
@@ -567,52 +568,21 @@ export function SessionPanel({
     onOpenView?.(next);
   };
 
-  const resolvedIds = new Set(
-    events
-      .filter((e) => e.event.kind === "approval_resolved")
-      .map((e) => String((e.event.data as { requestId?: string }).requestId ?? "")),
-  );
   /**
-   * Requests that were retired without anyone deciding them - a gate's deadline refused the call,
-   * the agent went away, the conversation was rebound (`permission_withdrawn`).
+   * The permission bar's state, in one pass and memoized on the transcript's identity.
    *
-   * Kept apart from `resolvedIds` all the way through, rather than merged into one "settled" set,
-   * because the two mean opposite things to a reader: one names a person who decided, the other
-   * exists precisely because nobody did. Merging them here is how a withdrawal would end up
-   * rendered as somebody's decision.
+   * This was five scans of the whole event array inline here, re-run on every render of the pane -
+   * and the pane re-renders on every event of its own session *and* on every portal mutation
+   * anywhere in the window, so the cost was O(events) x 5 for a derivation that only changes when
+   * the transcript does. `transcripts` hands out a new array exactly when it changes
+   * (`insertBySeq` copies rather than pushing), which is what makes the identity a sound key.
+   *
+   * The rules themselves are unchanged and now testable: see `permissionBar.ts`.
    */
-  const withdrawnById = new Map<string, { reason: string }>();
-  for (const e of events) {
-    if (e.event.kind !== "permission_withdrawn") continue;
-    const d = e.event.data as { requestId?: string; reason?: string };
-    // First withdrawal wins: a session's own gate withdraws with the reason only it knows, and a
-    // later sweep would otherwise overwrite it with the daemon's more generic one.
-    const id = String(d.requestId ?? "");
-    if (!withdrawnById.has(id)) withdrawnById.set(id, { reason: String(d.reason ?? "no longer answerable") });
-  }
-  const requests = events.filter((e) => e.event.kind === "permission_request");
-  // Prefer the latest request that is still a *question*; fall back to the most recent request so
-  // its decided (or withdrawn) badge stays visible. Picking the first match would stick on an
-  // already-decided prompt and hide a later one (deferred-followups, 3c). A withdrawn request
-  // counts as settled here for the same reason a decided one does: it is no longer the thing this
-  // bar should be offering to answer.
-  const settled = (e: (typeof requests)[number]): boolean => {
-    const id = String((e.event.data as { requestId?: string }).requestId ?? "");
-    return resolvedIds.has(id) || withdrawnById.has(id);
-  };
-  const pending = [...requests].reverse().find((e) => !settled(e)) ?? requests.at(-1);
-  const pendingData = (pending?.event.data ?? {}) as { requestId?: string; tool?: string };
-  const requestId = String(pendingData.requestId ?? "");
-  const resolvedEvent = events.find(
-    (e) => e.event.kind === "approval_resolved" && (e.event.data as { requestId?: string }).requestId === requestId,
+  const { pending, requestId, tool, resolution, withdrawal } = useMemo(
+    () => permissionBarState(events),
+    [events],
   );
-  const resolution = resolvedEvent
-    ? (() => {
-        const d = resolvedEvent.event.data as { name?: string; userId?: string; decision: "allow" | "deny" };
-        return { name: String(d.name ?? d.userId ?? "?"), decision: d.decision };
-      })()
-    : undefined;
-  const withdrawal = withdrawnById.get(requestId);
 
   /**
    * Only attach a session the daemon has told us about.
@@ -1086,7 +1056,7 @@ export function SessionPanel({
           resolution ? (
             <PermissionPrompt
               requestId={requestId}
-              tool={String(pendingData.tool ?? "tool")}
+              tool={tool}
               onDecide={() => {}}
               resolution={resolution}
             />
@@ -1100,7 +1070,7 @@ export function SessionPanel({
             */
             <PermissionPrompt
               requestId={requestId}
-              tool={String(pendingData.tool ?? "tool")}
+              tool={tool}
               onDecide={() => {}}
               withdrawal={withdrawal}
             />
@@ -1119,7 +1089,7 @@ export function SessionPanel({
           ) : (
             <PermissionPrompt
               requestId={requestId}
-              tool={String(pendingData.tool ?? "tool")}
+              tool={tool}
               onDecide={(rid, decision) => controller.decide(sessionId, rid, decision)}
             />
           )
