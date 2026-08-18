@@ -55,7 +55,7 @@ permissions:
 jobs:
   stale-base:
     name: stale base (rebase gate)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 5
     steps:
       # No `actions/checkout`. Everything below is three REST calls against
