@@ -173,11 +173,12 @@ export type PtyResizeMsg = z.infer<typeof PtyResize>;
  *   This entry used to say focus reports were *all* a terminal view sends unsolicited, and
  *   `packages/client/e2e/pty-live-sync.spec.ts` falsified it against the same CLI it was measured on.
  *   `claude` 2.1.218 through the shipping client sends `ESC[1;1R`, `ESC[I`, `ESC[1;1R`, `ESC[I`,
- *   `ESC[I` — a **Cursor Position Report** among them, which the note below excludes on purpose. So
- *   the consequence that note calls hypothetical ("*if* a future TUI asks for the cursor position")
- *   is the behaviour of the CLI CADRE ships against today: opening a terminal view to read it claims
- *   the turn lease. That spec pins the loss and names the inversion; the trade below is unchanged and
- *   still the reason the CPR stays out.
+ *   `ESC[I` — a **Cursor Position Report** among them, which this list excludes on purpose. A TUI
+ *   asking for the cursor is **today**, not a hypothetical future one.
+ *
+ *   That measurement is unchanged by issue #295: the client still sends exactly those five frames,
+ *   and this function still refuses the CPR among them. What changed is what `cadred` does with the
+ *   refusal — see the note below.
  * - `CSI ? … c` / `CSI > … c` — Primary/Secondary Device Attributes **replies**. The private-marker
  *   prefix is required: a bare `CSI c` is the *request*, which a program sends downstream.
  * - `CSI <digits> n`, `CSI ? <digits> n` — Device Status Report replies (`CSI 0 n`).
@@ -190,10 +191,16 @@ export type PtyResizeMsg = z.infer<typeof PtyResize>;
  * **Cursor Position Report (`CSI <row> ; <col> R`) is deliberately absent**, and its absence is the
  * one interesting decision here. It is the single report a keyboard *can* also produce: xterm encodes
  * modified F3 as `CSI 1 ; 2 R`, and nothing in the bytes distinguishes that keystroke from a cursor at
- * row 1, column 2. Admitting it would let one keypress bypass the turn lease; excluding it means that
- * *if* a future TUI asks for the cursor position, the reply claims the keyboard again and this defect
- * returns for that CLI. Between a re-appearing nuisance and an unarbitrated keystroke, the nuisance
- * wins — and it is why this is an allowlist rather than "anything that starts with ESC".
+ * row 1, column 2. **No function that sees only the chunk can classify it**, which is why it is out of
+ * this allowlist and why the allowlist is an allowlist rather than "anything that starts with ESC".
+ *
+ * **`cadred` resolves it with context instead, and this list is unaffected** (issue #295). A report is
+ * a report only if something asked for it: the daemon counts the `ESC[6n` queries a binding sends
+ * downstream and admits exactly that many cursor reports back, so opening a terminal view to read it
+ * no longer claims the lease *and* an unsolicited `CSI 1;2R` still claims it, as the modified F3 it
+ * might be. That correlation needs the *output* stream, which exists in `cadred` and not in a page —
+ * so this function keeps its narrower, shape-only meaning and stays exactly as strict. A browser
+ * cannot enforce §7.2 R3 anyway; a client's word about its own keystrokes is worth nothing.
  */
 /**
  * Above this, a chunk is not an answer whatever it looks like.
@@ -233,16 +240,20 @@ const TERMINAL_REPORT = new RegExp(
  * nothing can ride in behind a report. Everything the grammar admits is unreachable from a keyboard:
  * a client that lies here cannot type a character, press Return, or send a control code.
  *
- * **What it *can* do, stated rather than implied.** Nothing here correlates an answer with a question,
- * because nothing in this process saw the question — the query went to the emulators, not through the
- * daemon. So a participant who is already allowed to write (an observer is refused before this is
+ * **What it *can* do, stated rather than implied.** Nothing *here* correlates an answer with a
+ * question. So a participant who is already allowed to write (an observer is refused before this is
  * consulted) can deliver an *unsolicited* answer while somebody else holds the keyboard: a fabricated
  * terminal size, a fabricated colour, a device-attributes reply for a query nobody made. A TUI may act
  * on one — redraw at the wrong width, say. That is a nuisance available only to a collaborator, who
  * can take the turn legitimately anyway; the alternative, admitting only the one report a `claude`
- * was measured to send, re-creates the original defect for every other CLI and emulator. The
- * narrowing that would remove it is query correlation, which needs the daemon to parse the *output*
- * stream, and that is a bigger instrument than this problem justifies today.
+ * was measured to send, re-creates the original defect for every other CLI and emulator.
+ *
+ * The narrowing that would remove it is query correlation, and `cadred` now does exactly that — but
+ * only for the **cursor** report, which is the only one whose shape a keyboard can also produce and
+ * therefore the only one where the correlation buys a decision rather than a restriction (#295). The
+ * reports above are unreachable from a keyboard whether or not anybody asked for them, so correlating
+ * them would trade a nuisance for a *new* failure: a report the daemon happened not to see the query
+ * for would become somebody's keystroke.
  *
  * Empty is **not** a report: an empty write is not an answer to anything, and treating it as one
  * would hand every client a free "does this session exist" probe that skips the lease.

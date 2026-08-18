@@ -93,12 +93,16 @@
  * # What running it has already found
  *
  * The three cases in the free describe were run against `claude` 2.1.218 with D9's registration line
- * restored locally, and they pass. The keyboard case passes **pinned to a loss**: opening a terminal
- * view to read it claims the turn lease, because the CLI answers a cursor query and R3's allowlist
+ * restored locally, and they pass. The keyboard case passed **pinned to a loss**: opening a terminal
+ * view to read it claimed the turn lease, because the CLI answers a cursor query and R3's allowlist
  * excludes cursor reports on purpose. `pty.ts` said that consequence was hypothetical and that focus
  * reports were the only unsolicited input a terminal view sends; both statements were measurements,
  * and this suite falsified them on its first run. That is the class of defect #211 says only this
  * file can see, and it is the argument for keeping it even while it cannot run in CI.
+ *
+ * Issue #295 then decided the case that pin recorded — `cadred` correlates the answer with the
+ * `ESC[6n` that asked for it — so case 5 now asserts "Keyboard free". The inversion is what the pin
+ * was for; the `pty.ts` measurements it corrected are unchanged and still true.
  */
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -495,7 +499,8 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
   });
 
   /**
-   * **Case 5, and it is pinned to a loss — read this before "fixing" the assertion at the bottom.**
+   * **Case 5, and it was pinned to a loss until issue #295 decided it.** The inversion the old note
+   * named has happened; this is what it now asserts and why.
    *
    * The property it was written for: opening a terminal view to *read* it leaves the keyboard alone.
    * The defect it was written for: opening one *took* the turn lease with nobody having typed, so a
@@ -507,32 +512,32 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
    * - the Claude TUI turns **focus reporting** on and asks for the **cursor position**, and
    *   `xterm.js` answers both through the same `onData` event a keystroke arrives on;
    * - `TerminalView` forwards every `onData` chunk as `pty.input`, which is right: the program asked;
-   * - `cadred` claims the turn on `pty.input` unless `isTerminalReportOnly` says the chunk is
-   *   *nothing but* emulator answers (§7.2 R3 puts enforcement there and nowhere else).
+   * - `cadred` claims the turn on `pty.input` unless the chunk is *nothing but* emulator answers
+   *   (§7.2 R3 puts enforcement there and nowhere else).
    *
-   * **What this suite measured, which is why the last assertion reads the way it does.** Against
-   * `claude` 2.1.218 through the shipping client, the unsolicited frames are
-   * `ESC[1;1R`, `ESC[I`, `ESC[1;1R`, `ESC[I`, `ESC[I` — a **Cursor Position Report** and three focus
-   * reports. `isTerminalReportOnly` classifies the focus reports and **deliberately refuses the CPR**:
-   * xterm encodes modified F3 as `CSI 1 ; 2 R`, so admitting it would let one keypress bypass the
-   * lease, and `pty.ts` states the trade explicitly — "between a re-appearing nuisance and an
-   * unarbitrated keystroke, the nuisance wins". The nuisance is here. One CPR is enough to make the
-   * chunk ordinary input, so the lease **is** claimed and the bar reads "You hold the keyboard —
-   * 58s left" with nothing typed.
+   * **What this suite measured, and it is unchanged.** Against `claude` 2.1.218 through the shipping
+   * client, the unsolicited frames are `ESC[1;1R`, `ESC[I`, `ESC[1;1R`, `ESC[I`, `ESC[I` — a
+   * **Cursor Position Report** and three focus reports. `isTerminalReportOnly` classifies the focus
+   * reports and still **refuses the CPR**, and that refusal is still right: xterm encodes modified F3
+   * as `CSI 1 ; 2 R`, so nothing that sees only those bytes can tell an answer from a keypress.
    *
-   * So this test pins the loss and names the inversion, exactly as the original did five times over:
-   * when R3 learns to answer a cursor query without counting it as typing — a client that dropped
-   * the reply is not an option, a terminal must answer — the last two assertions swap and the note
-   * goes. Pinning the *wrong* thing here would be worse than not testing it, because the byte
-   * channel below is the only place the regression is visible at all.
+   * **What changed is that `cadred` stopped deciding it from the bytes.** A report is a report only
+   * if something asked for it: the daemon counts the `ESC[6n` queries the child sends downstream and
+   * admits exactly that many cursor reports back. So the assertion below is inverted from the loss
+   * this case used to pin — the reader does **not** hold the keyboard — while the assertion that
+   * `isTerminalReportOnly` refuses those same bytes stays exactly as it was. Both are true at once,
+   * and holding them together is the point: shape alone still says "keystroke", context says
+   * "answer", and only the daemon has the context.
    *
-   * `pty.ts`'s own measurement ("the only unsolicited `pty.input` a terminal view sends is a pair of
-   * `ESC [ I`") was falsified by this run and has been corrected there.
+   * The counterweight — an unsolicited `CSI 1;2R` still claiming the turn, so modified F3 is not
+   * silently swallowed — is fenced where it can be driven exactly, in
+   * `crates/cadre-daemon/tests/pty.rs`. A live CLI cannot be made to *not* ask for the cursor on
+   * demand.
    *
    * This is the one case in the file that **cannot** be expressed against a fake at all: the bytes it
    * classifies are ones a real TUI decides to send.
    */
-  test("merely opening the terminal view claims the keyboard, because a cursor report is not a report", async ({ page }) => {
+  test("merely opening the terminal view leaves the keyboard alone, cursor report and all", async ({ page }) => {
     await bootAgainstRealDaemon(page);
     const summary = await spawnTerminalSession(page);
     const sessionId = String(summary.sessionId);
@@ -564,31 +569,40 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
       `the CLI sent unsolicited input that is neither a focus nor a cursor report: ${JSON.stringify(answers)}`,
     ).toBe(true);
     /*
-      ...and at least one of them is the cursor report R3 refuses to classify, which is the *cause* of
-      the pinned outcome below. Asserted separately so that a CLI which stops asking for the cursor
-      makes the cause disappear here — one assertion, one reason — rather than turning the outcome
-      assertion below into a mystery.
+      ...and at least one of them is the cursor report, which is what makes the outcome below a test
+      of the #295 correlation rather than of the focus reports that were never in doubt. Asserted
+      separately so that a CLI which stops asking for the cursor says so here — one assertion, one
+      reason — rather than letting the outcome assertion below pass for the wrong reason.
     */
     expect(
       answers.some((text) => /\[\d+;\d+R/.test(text)),
-      "the CLI no longer answers a cursor query, so the outcome below should be inverted",
+      "the CLI no longer answers a cursor query, so the outcome below no longer tests #295",
     ).toBe(true);
+    /*
+      **And shape alone still calls that chunk a keystroke — deliberately.** `CSI 1;2R` is modified
+      F3, so a classifier that sees only the bytes must refuse a cursor report, and this one does. The
+      daemon admits it anyway, because it counted the `ESC[6n` that asked for it. This assertion is
+      the one that would flip if somebody "fixed" #295 by widening the allowlist instead — the change
+      that silently swallows modified F3 for everybody.
+    */
     expect(
       decoded.every((bytes) => isTerminalReportOnly(bytes)),
-      "R3 now classifies every unsolicited answer — invert the outcome assertion below",
+      "a cursor report is being classified by its shape, which swallows modified F3 — the daemon "
+      + "should admit it by correlating the query instead (#295)",
     ).toBe(false);
 
     await show(page, "Chat", sessionId);
     /*
-      **The pinned loss.** Nothing was typed, and the reader holds the keyboard anyway. Read the note
-      above this test before changing it: this is the assertion to invert to "Keyboard free" the day
-      R3 can answer a cursor query without counting it as an act of typing.
+      **The decision (#295).** Nothing was typed, so nobody holds the keyboard — even though the
+      terminal answered a cursor query on the reader's behalf, and even though those bytes are
+      indistinguishable from a keypress. This case was pinned to the opposite outcome until the
+      daemon learned to correlate the answer with the query; see the note above this test.
     */
     await expect(
       page.getByRole("status", { name: "keyboard" }),
-      "the lease is no longer claimed by an unsolicited cursor report — invert this and the three "
-      + "assertions above, and delete the note",
-    ).toContainText("You hold the keyboard", { timeout: 30_000 });
+      "opening a terminal view to read it claimed the turn lease — the `ESC[6n` the CLI sent is not "
+      + "being correlated with the answer coming back (#295)",
+    ).toContainText("Keyboard free", { timeout: 30_000 });
   });
 
   /**
