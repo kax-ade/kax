@@ -35,6 +35,55 @@ pub struct MirrorLocation {
 /// memory to answer "what `cwd` is this": both vendors put the metadata record first, so the answer
 /// is always in the first few hundred bytes, and a file whose first line is longer than 64 KiB is
 /// not one either locator can read anyway.
+/// Every **complete** line in the first `budget` bytes of a file.
+///
+/// [`first_line`]'s neighbour, and bounded for the same reason: a locator must not read a transcript
+/// that a live agent is appending to.
+///
+/// Exists because "the first line" turned out not to be where a Claude transcript keeps its `cwd` —
+/// the file opens with a `queue-operation` record that has none. See `locate_claude`.
+///
+/// **The budget is bytes and there is no record count**, deliberately. A cap of "the first N records"
+/// is a second, arbitrary bound, and the failure it produces is the one this helper exists to fix: a
+/// vendor adding an (N+1)th preamble record switches mirroring off again, silently and permanently,
+/// because a file's opening records never change. One bound is enough.
+///
+/// The last line is dropped unless the read ended on a newline. A truncated JSON object does not
+/// parse, so keeping it would usually be a slower route to the same `None` — but it could also
+/// truncate a `cwd` into something shorter that still parses, and a wrong directory is worse than a
+/// retry. (Both raised by an independent review.)
+pub async fn head_lines(path: &std::path::Path, budget: usize) -> Vec<String> {
+    use tokio::io::AsyncReadExt as _;
+    let Ok(mut file) = tokio::fs::File::open(path).await else { return Vec::new() };
+    let mut buf = vec![0u8; budget];
+    let mut filled = 0usize;
+    // `read` in a loop rather than once: a single call may return a short count for a file being
+    // appended to, and stopping at the first short read is how the record after a large prompt goes
+    // missing.
+    while filled < buf.len() {
+        match file.read(&mut buf[filled..]).await {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(_) => return Vec::new(),
+        }
+    }
+    if filled == 0 {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&buf[..filled]);
+    let complete = match text.rfind('\n') {
+        Some(end) => &text[..end],
+        // Nothing complete yet: one line still being written, and no way to know how much of it.
+        None => return Vec::new(),
+    };
+    complete
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
 pub async fn first_line(path: &std::path::Path) -> Option<String> {
     use tokio::io::AsyncReadExt as _;
     let mut file = tokio::fs::File::open(path).await.ok()?;
