@@ -44,7 +44,44 @@ const FAILURE_TEXT: Record<ArchiveFailure, string> = {
     "This account holds no secret that can unwrap the archive's key. If your organisation configured recovery, the ceremony below can supply it.",
   "decrypt-failed": "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
   "fetch-failed": "The archive's encrypted chunks could not be downloaded from the relay.",
+  "too-large": "This archive is larger than this client will open in one page, so none of it has been rendered.",
 };
+
+/**
+ * The one failure whose text is not a constant: a size refusal is only useful if it names **both**
+ * numbers - how big this archive is, and how big is too big (#224). `FAILURE_TEXT` above is the
+ * fallback for a `too-large` that arrives without them.
+ *
+ * And it says that nothing was rendered, because nothing was: a truncated transcript is
+ * indistinguishable from a short session everywhere in this UI, and Claude's DAG reconstruction
+ * makes a prefix worse than incomplete - it can resolve parents differently from the whole file, so
+ * it can be wrong about which messages were really sent. Refusing out loud is the honest state.
+ */
+function failureText(err: ArchiveReadError): string {
+  if (err.reason !== "too-large" || err.tooLarge === undefined) return FAILURE_TEXT[err.reason];
+  /*
+   * Neither number is stated as a plain fact, because neither is one.
+   *
+   * `manifest` is the relay's stored `totalBytes`, and the relay never sees a payload byte (#168/
+   * #169) so it cannot have checked it - "reports itself as" is the whole difference between
+   * describing the archive and repeating a server's claim about it.
+   *
+   * `received` counts only the chunks decrypted before the read stopped, so it is a floor on the
+   * real size rather than the size; "at least" keeps that number honest too.
+   */
+  const size = err.tooLarge.source === "received"
+    ? `is at least ${formatBytes(err.tooLarge.bytes)}`
+    : `reports itself as ${formatBytes(err.tooLarge.bytes)}`;
+  return `This archive ${size}, larger than the ${formatBytes(err.tooLarge.limitBytes)} this client will open in one page. `
+    + "None of it has been rendered: a partial transcript cannot be told apart from a short conversation.";
+}
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} bytes`;
+  const [value, unit] = bytes < 1024 * 1024 ? [bytes / 1024, "KB"] : [bytes / (1024 * 1024), "MB"];
+  // `Number(...)` drops a pointless ".0", so the 32 MB ceiling reads as "32 MB".
+  return `${Number(value.toFixed(1))} ${unit}`;
+}
 
 export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   /**
@@ -101,7 +138,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
         // through rather than flattening it to a token.
         setState(
           err instanceof ArchiveReadError
-            ? { status: "error", reason: err.reason, message: FAILURE_TEXT[err.reason] }
+            ? { status: "error", reason: err.reason, message: failureText(err) }
             : { status: "error", message: err instanceof Error ? err.message : String(err) },
         );
       }
