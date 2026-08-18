@@ -282,7 +282,10 @@ func (h *orgHarness) token(t *testing.T, userID string) string {
 // wrong-kind column of the matrix.
 func (h *orgHarness) machineToken(t *testing.T, machineID string) string {
 	t.Helper()
-	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: tokens.KindMachine, ID: machineID})
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{
+		Kind: tokens.KindMachine, ID: machineID,
+		KeyThumbprint: machineKeyThumbprint(t, tokens.KindMachine),
+	})
 	if err != nil {
 		t.Fatalf("mint a machine token: %v", err)
 	}

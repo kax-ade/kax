@@ -191,7 +191,10 @@ func TestDeviceApproveAnswersOneStatusForEveryBadCode(t *testing.T) {
 // that `/auth/device/approve` does not either.
 func (h *accountHarness) machineTokenFor(t *testing.T, machineID string) string {
 	t.Helper()
-	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: tokens.KindMachine, ID: machineID})
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{
+		Kind: tokens.KindMachine, ID: machineID,
+		KeyThumbprint: machineKeyThumbprint(t, tokens.KindMachine),
+	})
 	if err != nil {
 		t.Fatalf("mint a machine token: %v", err)
 	}
