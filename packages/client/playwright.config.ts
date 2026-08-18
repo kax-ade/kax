@@ -1,3 +1,5 @@
+import os from "node:os";
+
 import { defineConfig } from "@playwright/test";
 
 /**
@@ -12,8 +14,59 @@ import { defineConfig } from "@playwright/test";
 const PORT = Number(process.env.CADRE_E2E_PORT ?? 3100);
 const ORIGIN = `http://localhost:${PORT}`;
 
+/**
+ * **One quarter of the cores, because a worker here is a Monaco editor rather than a unit test.**
+ *
+ * Playwright's default is half the cores, and with `fullyParallel` below that default is what
+ * decides whether this suite is fast or merely broken. Measured on a 32-core machine:
+ *
+ * | workers | wall clock | result |
+ * |---|---|---|
+ * | file-parallel (the old default) | 178s | 258 passed |
+ * | 16 (Playwright's default here) | 73s | **4 failed** |
+ * | 8 (this) | 83s | 258 passed |
+ *
+ * The four were `scenarios.spec.ts`'s fence-colouring case and three `workbench.spec.ts` markdown
+ * cases, and none of them failed on their logic: one waited 25s for a fence to tokenize, two gave
+ * a locator 5s to find an element, and the third slept a flat 1000ms and asserted the preview had
+ * stopped scrolling. Every one is a fixed time budget missed because sixteen Monaco instances were
+ * dividing the machine between them. They are not order-dependent, so `test.describe.serial` would
+ * have been the wrong instrument — it would have serialised cases that race nothing, and left the
+ * starvation to reappear wherever the next tight timeout happened to be.
+ *
+ * Trading 10s against those four is the deal on offer, and the suite is still 2.1x faster than it
+ * was. The floor of 1 keeps a small CI runner from over-subscribing itself; on such a runner this
+ * lands at or below Playwright's default, so sharding across runners stays the lever there, not
+ * this number.
+ */
+const WORKERS = Math.max(1, Math.floor((os.cpus().length || 4) / 4));
+
 export default defineConfig({
   testDir: "e2e",
+  /**
+   * **Parallel within a file, not merely across files.** Playwright's default gives each *file* to
+   * one worker, so a file's own cases run one after another however many cores are idle — and this
+   * suite's weight is concentrated in exactly the wrong shape for that. `workbench.spec.ts` holds
+   * 80 of the 259 cases, so it was one worker's serial queue and therefore the run's floor:
+   * measured at **159.6s alone against 37.4s parallel (4.3x)**, and the whole suite at
+   * **178s against 74s**.
+   *
+   * That also explains the CI figure in `globalTimeout` below. 18m45s on a runner with
+   * `workbench.spec.ts` at 8.3 of those minutes is not a slow machine, it is a machine that was
+   * never allowed to use itself; and because CI shards by file, no amount of sharding could reach
+   * inside the one file that dominates.
+   *
+   * No spec needed `test.describe.serial` to survive this: the cases in this suite carry their own
+   * state, and the four that failed on the first parallel run failed on CPU starvation rather than
+   * ordering. `WORKERS` above is where that is dealt with, and why it is a quarter of the cores
+   * rather than Playwright's half.
+   *
+   * New specs: keep files small — CI shards by file, so cases concentrated in one file are one
+   * worker's queue no matter how many runners are free — and put genuinely order-dependent cases
+   * in a `test.describe.serial` block rather than relying on the order they happen to be declared.
+   */
+  fullyParallel: true,
+  workers: WORKERS,
   /**
    * **The suite is this directory, minus the three files named here.** `test:e2e` used to enumerate
    * its specs instead, and an enumerated list fails silently in one direction: a spec that is
