@@ -243,8 +243,27 @@ function duplicateOf(
   return roster.find((workspace) => normalizeName(workspace.name) === wanted);
 }
 
+/*
+ * What the rail would show, reduced to what a reader could tell apart.
+ *
+ * NFC first, because the same letter has more than one spelling: `Café` typed on a Mac arrives
+ * decomposed (`Cafe` + a combining acute) and matches nothing a Windows keyboard produced, though
+ * the two are the same five glyphs on the rail. Then the characters with no glyph at all - a
+ * zero-width space pasted in from a web page splits `Acme` into something that renders identically
+ * and compares differently, which is the cheapest way there is to walk past this guard. Both found
+ * in review.
+ *
+ * Not a security boundary and not trying to be one: a determined homoglyph (Cyrillic `Аcme`)
+ * still passes, and only the relay can make a name actually unique. This is about the confusion an
+ * ordinary paste produces by accident.
+ */
 function normalizeName(name: string): string {
-  return name.trim().replace(/\s+/g, " ").toLowerCase();
+  return name
+    .normalize("NFC")
+    .replace(/[​-‍⁠﻿]/g, "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .toLowerCase();
 }
 
 function TabButton({

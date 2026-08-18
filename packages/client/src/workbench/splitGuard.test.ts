@@ -173,11 +173,29 @@ describe("editor split guard", () => {
     await flush();
 
     expect(split).toEqual(taken);
-    // The vendored handler is doing the splitting again, so ours must have stopped being called.
-    expect(togglePreview).toHaveBeenCalledTimes(1);
+    // Zero, not one: `split` above is what proves our handlers are gone, and the press made before
+    // `stop()` was still queued when the layout went away. See the test below for why it is dropped.
+    expect(togglePreview).not.toHaveBeenCalled();
     // The refusal reported while it was installed is not retracted by uninstalling: the user
     // pressed the button and got an answer, and Dismiss is theirs to press.
     expect(workbenchProblems().map((problem) => problem.what)).toEqual([SPLIT_UNAVAILABLE]);
+  });
+
+  /*
+   * A press is for the layout that was on screen when the button went down. By the time a queued
+   * one resolves that layout can be gone - and a toggle acting on it then opens a placeholder into
+   * a workbench with no enforcement loop to take it away again, where it survives into the saved
+   * layout and returns next launch beside a real file.
+   */
+  it("drops a press that had not run by the time buddy mode stopped", async () => {
+    const commands = new FakeCommands();
+    const { stop, togglePreview } = install(commands);
+
+    commands.run("workbench.action.splitEditor");
+    stop();
+    await flush();
+
+    expect(togglePreview).not.toHaveBeenCalled();
   });
 
   it("says the same thing however many times it is pressed", () => {

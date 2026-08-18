@@ -148,8 +148,20 @@ export function installPreviewSplit(
    * press leaves a settled promise behind rather than a rejected one that swallows the next press.
    */
   let pending: Promise<void> = Promise.resolve();
+  /*
+   * A press that lands after the disposer is dropped rather than run.
+   *
+   * Unregistering the commands stops new presses; it says nothing about the one already in the
+   * queue, which resolves a microtask later and would then act on a layout that no longer exists -
+   * opening a placeholder into a workbench nobody is enforcing, where it survives into the
+   * serialized layout and comes back next launch beside a real file. The press was for the layout
+   * that was there when the button was pressed, so the honest answer once that layout is gone is
+   * to do nothing. Found in review.
+   */
+  let stopped = false;
   const press = (): void => {
     pending = pending.then(async () => {
+      if (stopped) return;
       try {
         await actions.togglePreview();
       } catch (err: unknown) {
@@ -172,6 +184,7 @@ export function installPreviewSplit(
     ),
   ];
   return () => {
+    stopped = true;
     for (const registration of registrations) registration.dispose();
   };
 }

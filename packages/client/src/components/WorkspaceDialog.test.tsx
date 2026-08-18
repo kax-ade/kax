@@ -98,6 +98,26 @@ describe("WorkspaceDialog duplicate names", () => {
     },
   );
 
+  /*
+   * Two spellings of the same word, neither of them typed on purpose. A name copied off a Mac
+   * arrives decomposed, and a name pasted from a web page can carry a zero-width space; both render
+   * on the rail as exactly the name that is already there, which is the confusion this guard is for.
+   */
+  it.each([
+    ["Café", "Café"],
+    ["Ac​me", "Acme"],
+  ])("treats %j as the invisible-character twin of %j", async (typed, existing) => {
+    const user = userEvent.setup();
+    const { store, controller, createWorkspace } = seed([workspace("ws-x", existing)]);
+    mount(store, controller);
+
+    await user.type(screen.getByLabelText("new workspace name"), typed);
+
+    expect(await screen.findByRole("alert")).not.toBeNull();
+    expect(createButton().disabled).toBe(true);
+    expect(createWorkspace).not.toHaveBeenCalled();
+  });
+
   it("still creates a name the server does not have", async () => {
     const user = userEvent.setup();
     const { store, controller, createWorkspace } = seed([workspace("ws-acme", "Acme")]);
