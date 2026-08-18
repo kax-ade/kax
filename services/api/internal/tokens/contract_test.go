@@ -2,6 +2,7 @@ package tokens
 
 import (
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"flag"
 	"os"
@@ -104,6 +105,32 @@ var fixtureSeed = sha256.Sum256([]byte("cadre-api relay contract fixture seed v1
 // a verifier that skipped signature checking entirely would pass every other case here.
 var foreignSeed = sha256.Sum256([]byte("cadre-api relay contract intruder seed v1"))
 
+// machineSeed derives the *machine's* enrolment key -- the key `cnf.jkt` binds a machine token
+// to (issue #153). A third keypair rather than a reuse of either above, because it plays a
+// different role: this one never signs a token, it is the key a daemon proves possession of.
+var machineSeed = sha256.Sum256([]byte("cadre-api relay contract machine key seed v1"))
+
+// fixtureMachineKey is that key in the spelling `public."Machine"."publicKey"` stores, and
+// fixtureMachineJKT is its thumbprint. Computed rather than written down, so the fixture cannot
+// carry a thumbprint that names a key it does not also carry.
+func fixtureMachineKey(t *testing.T) (publicKey, jkt string) {
+	t.Helper()
+	signer, err := NewSignerFromSeed(machineSeed[:])
+	if err != nil {
+		t.Fatalf("signer from machine seed: %v", err)
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(signer.JWKS().Keys[0].X)
+	if err != nil {
+		t.Fatalf("decode the machine public key: %v", err)
+	}
+	publicKey = MachineKeyEncoding.EncodeToString(raw)
+	jkt, err = KeyThumbprint(publicKey)
+	if err != nil {
+		t.Fatalf("thumbprint the machine public key: %v", err)
+	}
+	return publicKey, jkt
+}
+
 // Fixed instants, so the file is byte-stable. 2026-01-01T00:00:00Z and 2100-01-01T00:00:00Z.
 //
 // A far-future `exp` rather than a relative one because the committed artifact has to keep
@@ -204,6 +231,22 @@ func buildFixture(t *testing.T) contractFixture {
 		return claims
 	}
 
+	// machineBase is the machine counterpart of base: the uplink audience, kind=machine, and
+	// `cnf.jkt` naming the enrolment key. Every machine case below deviates from *this*, so a
+	// machine rejection isolates one rule rather than also failing the cnf requirement.
+	_, machineJKT := fixtureMachineKey(t)
+	machineBase := with(func(c *Claims) {
+		c.Sub = "m-fixture-1"
+		c.Kind = string(KindMachine)
+		c.Aud = fixtureMachineAud
+		c.Cnf = &Confirmation{JKT: machineJKT}
+	})
+	withMachine := func(mutate func(c *Claims)) Claims {
+		claims := machineBase
+		mutate(&claims)
+		return claims
+	}
+
 	type spec struct {
 		name      string
 		verdict   string
@@ -232,14 +275,10 @@ func buildFixture(t *testing.T) contractFixture {
 		{
 			name:      "machine-valid",
 			verdict:   verdictAccept,
-			why:       "a machine token carries the uplink audience instead, so product routes reject it by default (§4.1)",
+			why:       "a machine token carries the uplink audience instead, so product routes reject it by default (§4.1), and cnf.jkt binding it to the machine's enrolment key (#153)",
 			principal: &contractPrincipal{Kind: "machine", ID: "m-fixture-1"},
 			header:    edHeader,
-			claims: with(func(c *Claims) {
-				c.Sub = "m-fixture-1"
-				c.Kind = string(KindMachine)
-				c.Aud = fixtureMachineAud
-			}),
+			claims:    machineBase,
 		},
 		{
 			name:      "user-with-aze-no-floor",
@@ -288,11 +327,28 @@ func buildFixture(t *testing.T) contractFixture {
 			verdict: verdictReject,
 			why:     "the audience is kind-keyed: a machine credential bearing the user audience is a machine that can call user routes",
 			header:  edHeader,
-			claims: with(func(c *Claims) {
-				c.Sub = "m-fixture-1"
-				c.Kind = string(KindMachine)
-				c.Aud = fixtureUserAud
-			}),
+			claims:  withMachine(func(c *Claims) { c.Aud = fixtureUserAud }),
+		},
+		{
+			name:    "machine-without-cnf",
+			verdict: verdictReject,
+			why:     "a machine token with no cnf is the pre-#153 bearer credential: replayable from any host for the whole TTL. Refused outright rather than accepted for a transition - see internal/relay/pop.go for the decision and its cost",
+			header:  edHeader,
+			claims:  withMachine(func(c *Claims) { c.Cnf = nil }),
+		},
+		{
+			name:    "machine-with-empty-cnf-jkt",
+			verdict: verdictReject,
+			why:     "a present-but-empty jkt is not a binding; it would name every key and no key, and a verifier comparing a thumbprint against \"\" would admit any proof",
+			header:  edHeader,
+			claims:  withMachine(func(c *Claims) { c.Cnf = &Confirmation{JKT: ""} }),
+		},
+		{
+			name:    "user-with-cnf",
+			verdict: verdictReject,
+			why:     "the cnf rule is a pair, like the audience rule: nothing challenges a user connection for a signature, so a cnf on a user token would read as a binding that is not enforced anywhere",
+			header:  edHeader,
+			claims:  with(func(c *Claims) { c.Cnf = &Confirmation{JKT: machineJKT} }),
 		},
 		{
 			name:    "user-token-with-uplink-audience",
@@ -332,7 +388,7 @@ func buildFixture(t *testing.T) contractFixture {
 		{
 			name:    "expired",
 			verdict: verdictReject,
-			why:     "exp is in the past; the bearer token TTL is the only bound there is until proof-of-possession lands (§4.1)",
+			why:     "exp is in the past. For a user token the TTL is still the only bound on a stolen credential; a machine token gained cnf plus the relay's nonce challenge in #153",
 			header:  edHeader,
 			claims:  with(func(c *Claims) { c.Exp = fixtureExpiredAt }),
 		},

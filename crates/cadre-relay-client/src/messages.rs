@@ -28,6 +28,50 @@ pub struct Hello<'a> {
     pub token: &'a str,
 }
 
+/// The `data` of the relay's `challenge` (§3, issue #153). **Verified against the running Go
+/// relay** by `tests/live_relay.rs`, which authenticates a real uplink through this exchange.
+///
+/// One member, and it is opaque: 32 bytes of the relay's own randomness, base64 in
+/// `@cadre/crypto`'s alphabet (standard, padded), fresh per connection.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct Challenge {
+    /// The nonce to fold into the signed transcript. Never signed on its own — see
+    /// [`possession_transcript`].
+    pub nonce: String,
+}
+
+/// The `data` of a machine's `proof`: the enrolment key, and a signature over the transcript.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Proof {
+    /// The machine's public key in the spelling it was enrolled with — base64, padded, exactly
+    /// the string `POST /auth/challenge` is given. A different alphabet is a different string and
+    /// would not match its own thumbprint at the relay.
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
+    /// The detached Ed25519 signature over [`possession_transcript`], base64.
+    pub signature: String,
+}
+
+/// The bytes a machine signs to prove possession of its enrolment key.
+///
+/// ```text
+/// "cadre-relay-pop:v1:" + <machine id> + ":" + <base64 nonce>
+/// ```
+///
+/// Transcribed from the Go relay's `internal/relay/pop.go`, where the argument for each component
+/// lives. Two of them are worth restating on this side, because they are what a client would be
+/// tempted to drop:
+///
+/// - **The machine id is this process's own**, not something the relay sent. A daemon knows which
+///   machine it is; taking it from the peer would mean signing an identity the peer chose.
+/// - **The domain prefix is not decoration.** `POST /auth/challenge` makes this same key sign a
+///   bare 32-byte nonce. Without a prefix, a signature produced here would be a valid answer to
+///   that route, which would make any relay a signing oracle against the identity service.
+#[must_use]
+pub fn possession_transcript(machine_id: &str, nonce: &str) -> Vec<u8> {
+    format!("cadre-relay-pop:v1:{machine_id}:{nonce}").into_bytes()
+}
+
 /// Which kind of principal the relay authenticated. It decides which messages the connection may
 /// send (§4): a `user` may send `room`, a `machine` may not and is answered `{"ok":false}`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]

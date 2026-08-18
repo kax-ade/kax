@@ -63,8 +63,19 @@ pub mod close_code {
     /// A broken framing rule: a non-`hello` first message, or **any** binary message (§7).
     pub const PROTOCOL: u16 = 4400;
     /// The single handshake refusal verdict. It says nothing about which rule refused the token —
-    /// signature, issuer, audience, expiry and the revocation floor are one answer.
+    /// signature, issuer, audience, expiry, the revocation floor, and a machine token carrying no
+    /// `cnf` binding are one answer.
     pub const UNAUTHORIZED: u16 = 4401;
+    /// A machine handshake whose token was accepted and whose **proof of possession** was not
+    /// (issue #153).
+    ///
+    /// Its own code rather than a 4401, and this crate is the reason the relay spends one: the
+    /// two verdicts call for opposite behaviour here. A 4401 can mean an expired credential, so a
+    /// [`TokenSource`](crate::TokenSource) that mints per attempt makes redialling worth trying;
+    /// a 4403 means this process does not hold the key its own token names, which no redial
+    /// fixes. Folding them together would give a daemon with a wrong or missing machine key an
+    /// infinite backoff loop and nothing in any log to say why.
+    pub const PROOF_FAILED: u16 = 4403;
     /// No `hello` within [`super::HANDSHAKE_TIMEOUT`].
     pub const HANDSHAKE_TIMEOUT: u16 = 4408;
     /// A message past [`super::MAX_SOCKET_MESSAGE_BYTES`]. Emitted by the WebSocket layer, not by
@@ -88,6 +99,11 @@ pub mod event {
     pub const HELLO: &str = "hello";
     /// Relay -> client, the handshake's answer.
     pub const READY: &str = "ready";
+    /// Relay -> machine, a nonce to prove possession of the enrolment key with (§3, issue #153).
+    /// Only a machine principal is ever sent one.
+    pub const CHALLENGE: &str = "challenge";
+    /// Machine -> relay, the answer to a [`CHALLENGE`].
+    pub const PROOF: &str = "proof";
     /// Relay -> client, the correlated reply to a `room` request.
     pub const ACK: &str = "ack";
     /// Client -> relay, join/leave a room.

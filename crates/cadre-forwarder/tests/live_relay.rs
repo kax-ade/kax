@@ -120,6 +120,39 @@ fn jwks(key: &SigningKey) -> (String, String) {
     (kid, document)
 }
 
+/// The RFC 7638 thumbprint of a machine's enrolment key — `cnf.jkt` (#153).
+///
+/// The input is the key as `public."Machine"."publicKey"` stores it: **standard, padded** base64,
+/// which is what `@cadre/crypto` writes and what the forwarder is configured with. The output is
+/// base64url without padding, as a JWT claim carries. Written out here rather than imported,
+/// because the point of this fence is that the Go relay agrees with a value produced independently
+/// of `internal/tokens`.
+fn key_thumbprint(public_key_b64_std: &str) -> String {
+    let raw = cadre_crypto::b64_decode(public_key_b64_std).expect("the machine key is base64");
+    let canonical = format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{}"}}"#, b64(&raw));
+    b64(&Sha256::digest(canonical.as_bytes()))
+}
+
+/// A machine token as `POST /auth/verify` now mints one: the uplink audience and `cnf.jkt`.
+fn machine_token(key: &SigningKey, kid: &str, subject: &str, machine_public_key: &str) -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("the clock is after 1970")
+        .as_secs();
+    let header = b64(format!(r#"{{"alg":"EdDSA","typ":"JWT","kid":"{kid}"}}"#).as_bytes());
+    let claims = b64(
+        format!(
+            r#"{{"iss":"{ISSUER}","sub":"{subject}","aud":"{MACHINE_AUDIENCE}","kind":"machine","iat":{now},"exp":{},"cnf":{{"jkt":"{}"}}}}"#,
+            now + 3600,
+            key_thumbprint(machine_public_key),
+        )
+        .as_bytes(),
+    );
+    let signing_input = format!("{header}.{claims}");
+    let signature = key.sign(signing_input.as_bytes());
+    format!("{signing_input}.{}", b64(&signature.to_bytes()))
+}
+
 fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
     let audience = if kind == "machine" { MACHINE_AUDIENCE } else { USER_AUDIENCE };
     let now = std::time::SystemTime::now()
@@ -280,6 +313,11 @@ struct LiveRest {
     /// sharing the first's token would be the *same* machine wearing a different name, and every
     /// routing assertion over it would pass without routing anything.
     machine: String,
+    /// The machine's **enrolment** public key, which the minted token is bound to through `cnf.jkt`
+    /// (#153). Stands in for `public."Machine"."publicKey"`: this fake is the identity service, so
+    /// it is the thing that decides what a machine token is bound to, and binding it to anything
+    /// but the key the forwarder was configured with would make every handshake fail 4403.
+    machine_public_key: String,
     owner: SigningKeyPairB64,
     /// The owner's **second** signed-in machine, when the case has one.
     ///
@@ -309,7 +347,7 @@ impl HttpTransport for LiveRest {
         }
         if request.url.ends_with("/auth/verify") {
             return json(serde_json::json!({
-                "token": token(&self.key, &self.kid, "machine", &self.machine),
+                "token": machine_token(&self.key, &self.kid, &self.machine, &self.machine_public_key),
             }));
         }
         if request.url.ends_with("/owner") {
@@ -425,6 +463,7 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -779,6 +818,7 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1126,6 +1166,7 @@ async fn a_relay_transport_client_lists_a_machines_sessions_through_the_real_rel
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1266,6 +1307,7 @@ async fn both_of_an_owners_devices_get_an_openable_grant_from_the_real_relay() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: laptop.public_key.clone(),
                 secret_key: laptop.secret_key.clone(),
@@ -1397,6 +1439,7 @@ async fn the_first_input_after_an_attach_reaches_the_daemon() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1565,6 +1608,7 @@ async fn what_the_spawning_terminal_types_reaches_the_daemon() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -1781,6 +1825,7 @@ async fn a_spawn_that_closes_as_soon_as_it_adopts_still_delivers_its_prompt() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -2095,6 +2140,7 @@ async fn start_machine(
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: machine_id.to_owned(),
+            machine_public_key: identity.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),
@@ -2618,6 +2664,7 @@ async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
             machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
             owner: SigningKeyPairB64 {
                 public_key: owner.public_key.clone(),
                 secret_key: owner.secret_key.clone(),

@@ -2,7 +2,9 @@ package relay
 
 import (
 	"context"
+	"crypto/ed25519"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
@@ -43,6 +45,24 @@ func testFixture() Fixture {
 		Machines: []FixtureMachine{{ID: testMachine, OwnerUserID: testOwner}},
 		Sessions: []FixtureSession{{ID: testSession, MachineID: testMachine}},
 	}
+}
+
+// The machine's enrolment key: the one `cnf.jkt` binds a machine token to and the one a `proof`
+// signs the relay's nonce with (issue #153).
+//
+// **One key for every harness in this package**, derived from a fixed sentence rather than
+// generated per harness, and that is load-bearing for twonode_test.go: a machine that connects to
+// node A and then to node B is one machine with one key, so two harnesses that minted tokens
+// bound to two different keys would make a legitimate failover look like an impostor.
+var testMachineSeed = sha256.Sum256([]byte("relay server test machine enrolment key"))
+
+// testMachineKeyPair returns the machine's key in the two spellings this file needs: the stored,
+// padded-base64 public key (which is what a `proof` carries and what the thumbprint is computed
+// from) and the private key that signs.
+func testMachineKeyPair() (publicKey string, private ed25519.PrivateKey) {
+	private = ed25519.NewKeyFromSeed(testMachineSeed[:])
+	public, _ := private.Public().(ed25519.PublicKey)
+	return tokens.MachineKeyEncoding.EncodeToString(public), private
 }
 
 type harness struct {
@@ -111,7 +131,9 @@ func newHarnessWithFloor(t *testing.T, fixture Fixture, floor auth.EpochFloor, c
 
 func (h *harness) token(t *testing.T, kind tokens.Kind, id string) string {
 	t.Helper()
-	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id})
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{
+		Kind: kind, ID: id, KeyThumbprint: machineThumbprint(t, kind),
+	})
 	if err != nil {
 		t.Fatalf("cannot issue a token: %v", err)
 	}
@@ -122,11 +144,29 @@ func (h *harness) token(t *testing.T, kind tokens.Kind, id string) string {
 // row in `authorization_epoch` at mint time.
 func (h *harness) tokenAt(t *testing.T, kind tokens.Kind, id string, aze int64) string {
 	t.Helper()
-	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id, Aze: &aze})
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{
+		Kind: kind, ID: id, Aze: &aze, KeyThumbprint: machineThumbprint(t, kind),
+	})
 	if err != nil {
 		t.Fatalf("cannot issue a token at epoch %d: %v", aze, err)
 	}
 	return token
+}
+
+// machineThumbprint is #153's `cnf.jkt` for a machine principal and "" for a user, matching
+// tokens.confirmationFor's kind-keyed rule. In one helper so that every mint in this package
+// binds to the key `client.hello` signs with, rather than each call site remembering to.
+func machineThumbprint(t *testing.T, kind tokens.Kind) string {
+	t.Helper()
+	if kind != tokens.KindMachine {
+		return ""
+	}
+	publicKey, _ := testMachineKeyPair()
+	jkt, err := tokens.KeyThumbprint(publicKey)
+	if err != nil {
+		t.Fatalf("cannot thumbprint the test machine key: %v", err)
+	}
+	return jkt
 }
 
 // client is the reference client of `docs/relay-ws-protocol.md`, in Go. Written from the
@@ -372,10 +412,20 @@ func (c *client) closeCode(timeout time.Duration) websocket.StatusCode {
 }
 
 // hello performs the handshake and returns the principal from `ready`.
+//
+// It answers a `challenge` transparently, with the one machine key every token in this package is
+// bound to (#153). Transparent because a machine handshake is a *precondition* of nearly every
+// case in this file rather than the thing under test: the proof's own rules -- a wrong key, a
+// replayed signature, a missing proof -- are asserted in pop_test.go, which drives the exchange by
+// hand.
 func (c *client) hello(token, id string) (kind, principalID string) {
 	c.t.Helper()
 	c.sendJSON("hello", id, map[string]string{"token": token})
 	envelope := c.next(5 * time.Second)
+	if envelope.Type == "challenge" {
+		c.answerChallenge(envelope, subjectOf(c.t, token), id)
+		envelope = c.next(5 * time.Second)
+	}
 	if envelope.Type != "ready" {
 		c.t.Fatalf("expected ready, got %+v", envelope)
 	}
@@ -392,6 +442,51 @@ func (c *client) hello(token, id string) (kind, principalID string) {
 		c.t.Fatalf("cannot read the ready payload %s: %v", envelope.Data, err)
 	}
 	return payload.Principal.Kind, payload.Principal.ID
+}
+
+// answerChallenge signs the relay's nonce and sends the `proof` (§3, #153).
+//
+// The transcript is rebuilt here from the machine id and the nonce rather than taken from the
+// relay, which is what a daemon does: it knows its own machine id, so nothing it signs is chosen
+// by the peer beyond the random nonce.
+func (c *client) answerChallenge(envelope Envelope, machineID, id string) {
+	c.t.Helper()
+	if envelope.ID == nil || *envelope.ID != id {
+		c.t.Fatalf("challenge echoed id %v, want %q", envelope.ID, id)
+	}
+	var payload popChallenge
+	if err := json.Unmarshal(envelope.Data, &payload); err != nil {
+		c.t.Fatalf("cannot read the challenge payload %s: %v", envelope.Data, err)
+	}
+	publicKey, private := testMachineKeyPair()
+	c.sendJSON("proof", id, map[string]string{
+		"publicKey": publicKey,
+		"signature": tokens.MachineKeyEncoding.EncodeToString(
+			ed25519.Sign(private, popTranscript(machineID, payload.Nonce)),
+		),
+	})
+}
+
+// subjectOf reads a token's `sub` without verifying it -- the one thing a client legitimately
+// knows about its own credential, and how the reference client here learns the machine id it must
+// bind its proof to. A real daemon is configured with its machine id and needs no such helper.
+func subjectOf(t *testing.T, token string) string {
+	t.Helper()
+	parts := strings.Split(token, ".")
+	if len(parts) != 3 {
+		t.Fatalf("a compact JWS has three segments, this has %d", len(parts))
+	}
+	raw, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		t.Fatalf("the token payload is not base64url: %v", err)
+	}
+	var claims struct {
+		Sub string `json:"sub"`
+	}
+	if err := json.Unmarshal(raw, &claims); err != nil {
+		t.Fatalf("the token payload is not JSON: %v", err)
+	}
+	return claims.Sub
 }
 
 // room sends a correlated room request and returns the ack's verdict.

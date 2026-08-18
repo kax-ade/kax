@@ -44,7 +44,7 @@
  * a running relay in TypeScript at all.)
  */
 import { execFile, spawn } from "node:child_process";
-import { generateKeyPairSync, sign as signBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, sign as signBytes } from "node:crypto";
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -142,6 +142,14 @@ const startGoRelay = async (jwksPath: string, fixturePath: string): Promise<GoRe
 describe.skipIf(!RUN)("the Go relay answers the raw-protocol client the desktop and CLI now ship", () => {
   let relay: GoRelay;
   let sign: (kind: "user" | "machine", id: string) => string;
+  /**
+   * Sign the relay's possession challenge with the machine's enrolment key (§3.1, issue #153).
+   *
+   * The transcript is rebuilt from the machine id this client believes it is, never from anything
+   * the relay sent — which is the property the Rust daemon has and the reason the relay does not
+   * put the id in the challenge.
+   */
+  let proveMachine: (machineId: string, nonce: string) => { publicKey: string; signature: string };
   const open: RelaySocket[] = [];
 
   /**
@@ -160,6 +168,9 @@ describe.skipIf(!RUN)("the Go relay answers the raw-protocol client the desktop 
     const socket = createRelayWsSocket({
       relayUrl: relay.origin,
       getToken: async () => sign(kind, id),
+      // Only a machine is challenged (§3.1). Passing it for a user as well would be untrue to how
+      // a real client is configured and would hide a relay that challenged the wrong kind.
+      ...(kind === "machine" ? { signPossessionChallenge: async (nonce: string) => proveMachine(id, nonce) } : {}),
       heartbeat: false,
       retry: { baseMs: 20, maxMs: 50 },
       log: () => undefined,
@@ -194,6 +205,25 @@ describe.skipIf(!RUN)("the Go relay answers the raw-protocol client the desktop 
     writeFileSync(fixturePath, JSON.stringify(FIXTURE));
 
     const key = privateKey; // already a KeyObject: generateKeyPairSync returns one by default
+
+    /**
+     * The machine's **enrolment** key: a second keypair, playing the part of
+     * `public."Machine"."publicKey"` and the daemon's own secret. This file is both the identity
+     * service that mints the `cnf` binding and the machine that proves it, so a disagreement
+     * between what TypeScript signs and what the Go relay verifies shows up as a `4403`.
+     */
+    const machineKeys = generateKeyPairSync("ed25519");
+    const machinePublicKeyDer = machineKeys.publicKey.export({ format: "jwk" }) as { x: string };
+    // The relay reads the key in `@cadre/crypto`'s alphabet: standard base64, padded. The JWK's `x`
+    // is base64url, so it is re-encoded rather than passed through — the two spellings are
+    // different strings and only one of them thumbprints to the claim below.
+    const machineKeyRaw = Buffer.from(machinePublicKeyDer.x, "base64url");
+    const machinePublicKey = machineKeyRaw.toString("base64");
+    // `cnf.jkt`: the RFC 7638 thumbprint of that key, canonical members only, in order.
+    const machineJkt = createHash("sha256")
+      .update(`{"crv":"Ed25519","kty":"OKP","x":"${machineKeyRaw.toString("base64url")}"}`)
+      .digest("base64url");
+
     sign = (kind, id) => {
       const now = Math.floor(Date.now() / 1000);
       const header = b64url(JSON.stringify({ alg: "EdDSA", kid: KID, typ: "JWT" }));
@@ -201,10 +231,22 @@ describe.skipIf(!RUN)("the Go relay answers the raw-protocol client the desktop 
         kind, sub: id, iss: ISSUER,
         aud: kind === "machine" ? MACHINE_AUDIENCE : USER_AUDIENCE,
         iat: now, exp: now + 300,
+        // A machine token carries the binding; a user token must not, and the relay refuses both
+        // mistakes (issue #153).
+        ...(kind === "machine" ? { cnf: { jkt: machineJkt } } : {}),
       }));
       const signature = signBytes(null, Buffer.from(`${header}.${payload}`), key as unknown as Parameters<typeof signBytes>[2]);
       return `${header}.${payload}.${b64url(signature)}`;
     };
+
+    proveMachine = (machineId, nonce) => ({
+      publicKey: machinePublicKey,
+      signature: signBytes(
+        null,
+        Buffer.from(`cadre-relay-pop:v1:${machineId}:${nonce}`, "utf8"),
+        machineKeys.privateKey as unknown as Parameters<typeof signBytes>[2],
+      ).toString("base64"),
+    });
 
     relay = await startGoRelay(jwksPath, fixturePath);
   }, 240_000);

@@ -325,7 +325,20 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 	machineID, err := h.routes.Identity.MachineIDByPublicKey(r.Context(), publicKey)
 	switch {
 	case err == nil:
-		h.mintAndWrite(w, r, tokens.KindMachine, machineID)
+		// The key the caller just proved possession of *is* the binding (issue #153). It is
+		// taken from the challenge rather than re-read from the row on purpose: the row is what
+		// resolved the id, and a second read could resolve a different spelling of the key --
+		// whereas this is, byte for byte, the string whose signature was verified a few lines up.
+		thumbprint, thumbErr := tokens.KeyThumbprint(publicKey)
+		if thumbErr != nil {
+			// Unreachable through a real enrolment -- MachineIDByPublicKey matched this exact
+			// string against `Machine."publicKey"`, so the row exists and the column holds a
+			// base64 Ed25519 key. A 500 rather than a 401 because it means the *stored* key is
+			// malformed, which is an operator's problem and not the caller's.
+			writeInternalError(w)
+			return
+		}
+		h.mintAndWriteBound(w, r, tokens.KindMachine, machineID, thumbprint)
 	case errors.Is(err, identity.ErrNotFound):
 		// A key that is neither a live device's nor a machine's. The signature was valid, which
 		// is exactly the fact that must not be distinguishable from an invalid one: both are
@@ -336,8 +349,19 @@ func (h *accountHandlers) verify(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// mintAndWrite stamps the epoch and answers with the token.
+// mintAndWrite stamps the epoch and answers with the token, for a principal with no key binding.
+//
+// User principals only now: every machine mint goes through mintAndWriteBound, and
+// tokens.IssueAccessToken refuses a machine principal with no thumbprint, so a machine reaching
+// this helper is an error at the mint rather than a bearer token that slipped out.
 func (h *accountHandlers) mintAndWrite(w http.ResponseWriter, r *http.Request, kind tokens.Kind, id string) {
+	h.mintAndWriteBound(w, r, kind, id, "")
+}
+
+// mintAndWriteBound stamps the epoch, binds the token to a key when there is one, and answers.
+func (h *accountHandlers) mintAndWriteBound(
+	w http.ResponseWriter, r *http.Request, kind tokens.Kind, id, keyThumbprint string,
+) {
 	epoch, err := h.routes.Epoch.FloorFor(r.Context(), kind, id)
 	if err != nil {
 		// Fails closed. A token minted without the epoch is a token the relay accepts *until*
@@ -346,7 +370,9 @@ func (h *accountHandlers) mintAndWrite(w http.ResponseWriter, r *http.Request, k
 		writeInternalError(w)
 		return
 	}
-	token, err := h.routes.Issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id, Aze: &epoch})
+	token, err := h.routes.Issuer.IssueAccessToken(tokens.Principal{
+		Kind: kind, ID: id, Aze: &epoch, KeyThumbprint: keyThumbprint,
+	})
 	if err != nil {
 		writeInternalError(w)
 		return

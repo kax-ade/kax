@@ -34,6 +34,22 @@ type Principal struct {
 	//
 	// Bounded by MaxAze on the way out - see there.
 	Aze *int64
+	// KeyThumbprint is the RFC 7638 thumbprint of the machine's enrolment key, and it becomes
+	// the `cnf.jkt` claim (§4.1's proof-of-possession, issue #153). Compute it with
+	// KeyThumbprint from the key the principal authenticated with.
+	//
+	// **Required for KindMachine and refused for KindUser**, which is the one asymmetry in this
+	// struct and is deliberate:
+	//
+	//   - Required for a machine, because a machine token without it is the bearer credential
+	//     this claim exists to abolish: replayable from any host for the whole TTL. The relay
+	//     refuses one, so minting one would produce a token that authenticates nowhere.
+	//   - Refused for a user, because nothing challenges a user connection for a signature. A
+	//     `cnf` nobody verifies is worse than no `cnf`: it is a claim that *reads* as a binding
+	//     to anyone auditing the token, while the credential behind it stays pure bearer. The
+	//     day a device is challenged at connect, this is where that decision gets made -- not
+	//     silently, by a claim that was already being minted.
+	KeyThumbprint string
 }
 
 // MaxAze is the largest authorization epoch that can be minted: 2^53-1.
@@ -59,8 +75,17 @@ type IssuerConfig struct {
 	// configured both services from one file.
 	UserAudience    string
 	MachineAudience string
-	// AccessTokenTTL bounds how long a compromised bearer token is useful. §4.1 records
-	// proof-of-possession as out of scope, which makes this the only limit there is.
+	// AccessTokenTTL bounds how long a compromised token is useful.
+	//
+	// It used to say "which makes this the only limit there is", and that stopped being true
+	// with issue #153: a `kind:"machine"` token now carries `cnf.jkt` and the relay makes the
+	// connecting peer sign a fresh nonce with the key it names, so a stolen machine token is
+	// not usable from a host that does not also hold the machine's private key -- at any TTL.
+	//
+	// The TTL is still the only limit on a stolen **user** token, and it is still the only limit
+	// on what a stolen machine token can do against a REST route: `cnf` binds the credential, and
+	// the socket handshake is the one place possession is currently proven (internal/relay/pop.go
+	// says why a per-request proof is a separate piece of work).
 	AccessTokenTTL time.Duration
 }
 
@@ -126,6 +151,10 @@ func (i *Issuer) IssueAccessToken(principal Principal) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	confirmation, err := confirmationFor(principal)
+	if err != nil {
+		return "", err
+	}
 	now := time.Now
 	if i.now != nil {
 		now = i.now
@@ -141,8 +170,35 @@ func (i *Issuer) IssueAccessToken(principal Principal) (string, error) {
 			Iat:  issuedAt.Unix(),
 			Exp:  issuedAt.Add(i.config.AccessTokenTTL).Unix(),
 			Aze:  principal.Aze,
+			Cnf:  confirmation,
 		},
 	)
+}
+
+// confirmationFor is the kind→`cnf` rule of Principal.KeyThumbprint, in one place.
+//
+// Stated as its own function for the same reason audienceFor is: the rule is a *pair* -- present
+// for one kind, absent for the other -- and a pair enforced at two call sites is a pair that ends
+// up enforced at one.
+func confirmationFor(principal Principal) (*Confirmation, error) {
+	switch principal.Kind {
+	case KindMachine:
+		if principal.KeyThumbprint == "" {
+			// Refusing to mint is the fail-closed direction. The alternative -- mint without the
+			// claim and let the relay refuse it -- turns a caller's omission into a machine that
+			// authenticates against `cadre-api`'s REST surface and then cannot open a socket,
+			// which is a far harder failure to read than an error at the mint.
+			return nil, errors.New("a machine principal needs the thumbprint of its enrolment key")
+		}
+		return &Confirmation{JKT: principal.KeyThumbprint}, nil
+	case KindUser:
+		if principal.KeyThumbprint != "" {
+			return nil, errors.New("a user principal takes no cnf: nothing verifies one")
+		}
+		return nil, nil
+	default:
+		return nil, fmt.Errorf("unknown principal kind %q", string(principal.Kind))
+	}
 }
 
 // header is a JWS protected header. `Kid` is `omitempty` only so the contract fixture can
@@ -171,6 +227,10 @@ type Claims struct {
 	Iat  int64  `json:"iat"`
 	Exp  int64  `json:"exp"`
 	Aze  *int64 `json:"aze,omitempty"`
+	// Cnf is RFC 7800's confirmation claim: present on every machine token and on no user
+	// token. A pointer so that "absent" is a shape on the wire rather than `"cnf":{"jkt":""}`,
+	// which a verifier would have to special-case.
+	Cnf *Confirmation `json:"cnf,omitempty"`
 }
 
 // signRaw is the whole JWS: two base64url JSON segments, an Ed25519 signature over them.
