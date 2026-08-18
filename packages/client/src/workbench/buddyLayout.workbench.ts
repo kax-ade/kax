@@ -28,7 +28,9 @@ import {
 import { isWorkbenchStarted } from "./host.js";
 import { setEditorLayoutEnforced } from "./layoutPolicy.js";
 import { sessionRefFromResource } from "./panes.js";
-import { refuseEditorSplits } from "./splitGuard.js";
+import { PREVIEW_PLACEHOLDER_TYPE_ID, planPreviewToggle } from "./previewColumn.js";
+import { registerPreviewPane } from "./previewPane.js";
+import { installPreviewSplit } from "./splitGuard.js";
 
 interface Disposable {
   dispose(): void;
@@ -139,6 +141,10 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     // is deliberately not carried into the memory: I4 remembers references, and a
     // `cadre-session:` URI handed to `openReference` would have nothing to read.
     if (sessionId !== undefined) return { key, sessionId, ...dirty };
+    // The previewer's placeholder for exactly the same reason - `cadre-preview:/empty` names no
+    // file and has no provider - with the flag that tells `planBuddyLayout` to close it once a real
+    // file has taken its place. See `previewColumn.ts`.
+    if (editor.typeId === PREVIEW_PLACEHOLDER_TYPE_ID) return { key, placeholder: true, ...dirty };
     return { key, ...(resource === undefined ? {} : { resource }), ...dirty };
   }
 
@@ -199,6 +205,67 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
     },
   };
 
+  /**
+   * What a Split Editor press does: open the previewer, close it, or focus it.
+   *
+   * The read is its own, keyless one - **not** `workbench.snapshot()` - for the reason
+   * `direction.snapshot()` gives at length below: that call clears and refills `byKey`, which the
+   * enforcement loop resolves its pending moves through, and re-keying underneath a loop that is
+   * mid-step drops a correction with no sign that it happened. A press can land in that window,
+   * because a press is one of the things the loop is reacting to. So the map below is local, lives
+   * for one press, and is thrown away.
+   *
+   * Only the three verbs are here. *Which* of them a press deserves is `planPreviewToggle`'s, so
+   * that the rule the user notices - a press never closes a file tab - is table-tested.
+   */
+  async function togglePreview(): Promise<void> {
+    const held = new Map<string, { group: GroupLike; editor: EditorLike }>();
+    const snapshot: BuddySnapshot = {
+      groups: orderedGroups().map((group) => ({
+        key: String(group.id),
+        editors: group.editors.map((editor, index) => {
+          const key = `${group.id}::${index}`;
+          held.set(key, { group, editor });
+          const sessionId = sessionIdOf(editor);
+          if (sessionId !== undefined) return { key, sessionId };
+          const placeholder = editor.typeId === PREVIEW_PLACEHOLDER_TYPE_ID;
+          return { key, ...(placeholder ? { placeholder: true } : {}) };
+        }),
+      })),
+    };
+
+    const plan = planPreviewToggle(snapshot);
+    if (plan.kind === "open") {
+      // No group named: `directBuddyOpens` routes a reference into the right column and makes it
+      // if it is not there, which is the whole reason the empty state is an editor.
+      await (await registerPreviewPane()).open();
+      return;
+    }
+    if (plan.kind === "close") {
+      const perGroup = new Map<GroupLike, EditorLike[]>();
+      for (const key of plan.editorKeys) {
+        const entry = held.get(key);
+        if (!entry) continue;
+        const list = perGroup.get(entry.group) ?? [];
+        list.push(entry.editor);
+        perGroup.set(entry.group, list);
+      }
+      // Closing the last editor in the right group leaves it empty, which I2 forbids and the
+      // enforcement loop removes a task later. That removal is the column closing, and letting the
+      // loop do it is what keeps this from being a second writer of the layout.
+      for (const [group, editors] of perGroup) await group.closeEditors(editors);
+      return;
+    }
+    // Found by the editor rather than by the group it was in when the plan was made: the
+    // enforcement loop can move a stray file out of the session group between that read and this
+    // line, and activating the group it *was* in would put the focus on the chat. An editor that
+    // has gone entirely in that window is left alone - the next press reads again and decides
+    // again, which is cheaper than guessing what the user meant about an editor that is not there.
+    const focused = held.get(plan.editorKey);
+    const target = focused ? orderedGroups().find((group) => group.editors.includes(focused.editor)) : undefined;
+    if (target) groupsService.activateGroup(target as never);
+  }
+
   live?.dispose();
   let undirect: (() => void) | undefined;
   let unguard: (() => void) | undefined;
@@ -229,7 +296,7 @@ export async function attachBuddyLayout(deps: BuddyLayoutDeps): Promise<BuddyLay
   setEditorLayoutEnforced(true);
   // Same edge, and for the same reason - but a command rather than a context key, because VS Code's
   // own Split Editor button carries a `when` we do not own. See `splitGuard.ts`.
-  unguard = refuseEditorSplits(CommandsRegistry);
+  unguard = installPreviewSplit(CommandsRegistry, { togglePreview });
 
   const direction: BuddyOpenDirection = {
     /**
