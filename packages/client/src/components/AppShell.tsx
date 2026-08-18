@@ -20,6 +20,7 @@ import {
   activeSessionEditorId,
   initSessionPanes,
   openSessionEditor,
+  refreshSessionLabels,
   setSessionLabelSource,
 } from "../workbench/panes.js";
 import { attachBuddyLayout } from "../workbench/buddyLayout.workbench.js";
@@ -28,7 +29,7 @@ import { useWorkbenchStarted } from "../workbench/useWorkbenchStarted.js";
 import { WorkbenchProblems } from "../workbench/WorkbenchProblems.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { watchWorkbenchTheme } from "../workbench/theme.js";
-import { sessionTitle } from "./session-list.js";
+import { watchSessionLabels } from "./sessionLabels.js";
 import { useState } from "react";
 
 function isScenarioPage(): boolean {
@@ -137,20 +138,14 @@ export function AppShell() {
     openSettings("connection");
   }, [daemonNeedsSettings, openSettings, settingsOpen]);
 
-  // Tab titles. The pane module must not import the store, so the store is
-  // pushed to it instead - and re-pushed whenever a rename or a first user
-  // message would change what `sessionTitle` returns.
-  useEffect(() => {
-    const publish = () => {
-      const state = store.getState();
-      setSessionLabelSource((sessionId) => {
-        const session = state.sessions.get(sessionId);
-        return session ? sessionTitle(session, state.transcripts) : undefined;
-      });
-    };
-    publish();
-    return store.subscribe(publish);
-  }, [store]);
+  // Tab titles. The pane module must not import the store, so the store is pushed
+  // to it instead - once, and refreshed only when a rename or a first user message
+  // could change what `sessionTitle` returns. The policy is in `watchSessionLabels`;
+  // see there for why this used to re-push on every notification and what it cost.
+  useEffect(
+    () => watchSessionLabels(store, setSessionLabelSource, refreshSessionLabels),
+    [store],
+  );
 
   // Open or focus the active session's editor tab whenever the active session
   // changes, and mirror the other direction: clicking a session tab makes that
