@@ -367,10 +367,27 @@ async fn a_rotated_key_reaches_current_sharees_and_not_a_withdrawn_one() {
             "publicKey": withdrawn.public_key, "displayName": "Withdrawn",
         }),
     );
+    // **Both scopes, not the first grant that mentions them.** `admit_sharee` publishes the machine
+    // grant to each device and *then* loops the session keys publishing one per session, so the two
+    // arrive as separate records with the machine first. Waiting for *any* grant for this user
+    // therefore returned between those two loops, and the assertion below read a partial result as a
+    // complete one: it passed on Windows and failed on Linux, in isolation, with `[Machine]`. The
+    // first Linux run of this workspace found it, because CI's Rust job is windows-only.
+    //
+    // Not a product gap being papered over — both publishes are unconditional in that one function —
+    // and a session grant that genuinely never arrived would still fail here rather than pass: the
+    // wait is bounded by idleness and prints everything it did record. The label names both scopes so
+    // that failure says which one was missing. (Label raised by an independent review.)
     let recorded = h
         .relay
-        .wait_for("the pushed sharee's grants", |r| {
-            r.grants().iter().any(|grant| grant.grantee_user_id == "u-withdrawn")
+        .wait_for("both the machine and session grants for the pushed sharee", |r| {
+            let scopes: Vec<cadre_protocol::generated::FrameScope> = r
+                .grants()
+                .iter()
+                .filter(|grant| grant.grantee_user_id == "u-withdrawn")
+                .map(|grant| grant.scope)
+                .collect();
+            scopes.contains(&FrameScope::Machine) && scopes.contains(&FrameScope::Session)
         })
         .await;
     let pushed: Vec<cadre_protocol::generated::FrameScope> = recorded
