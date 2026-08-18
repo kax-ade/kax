@@ -856,10 +856,22 @@ impl<T: TokenSource> Driver<T> {
             return Err(CloseCause::Transport(err.to_string()));
         }
 
-        // Everything before `ready` is forwarded rather than dropped. Nothing should arrive —
-        // the relay writes `ready` before it joins any room — but a client that silently
-        // discarded a message it did not expect would hide exactly the ordering bug worth
-        // knowing about.
+        // Everything before `ready` is forwarded rather than dropped, and a **terminal** event
+        // before `ready` ends the handshake with the relay's own verdict.
+        //
+        // This used to say nothing should arrive, on the grounds that the relay wrote `ready`
+        // before it joined any room. That is no longer true and was never something to rely on:
+        // since the Go relay made `ready` mean attached (protocol §3, issue #216), a connection is
+        // in `user:<id>` / `uplink:<id>` *before* the response is written, so a revocation sweep or
+        // the writer-lease fence can reach it inside its own handshake. Both close with 1000, which
+        // says nothing on its own — so a `fenced`/`revoked` read here and then classified by the
+        // close code alone would come out `Transport`, which is retryable, and the daemon would
+        // reconnect forever against a credential the relay has already refused. Recognised by the
+        // event, exactly as `serve` does.
+        //
+        // Anything non-terminal is still dispatched and the loop keeps waiting: §3's promise is
+        // about `ready` arriving, not about it arriving first, and a client that silently discarded
+        // a message it did not expect would hide the ordering bugs worth knowing about.
         let deadline = tokio::time::sleep(self.options.handshake_timeout);
         tokio::pin!(deadline);
         loop {
@@ -896,7 +908,15 @@ impl<T: TokenSource> Driver<T> {
                                     })?;
                                 return Ok(Connection { write, read, principal: ready.principal });
                             }
+                            let terminal = matches!(
+                                envelope.name.as_str(),
+                                event::FENCED | event::REVOKED
+                            );
+                            let name = envelope.name.clone();
                             self.dispatch(envelope);
+                            if terminal {
+                                return Err(classify(None, "", Some(&name)));
+                            }
                         }
                         Ok(Message::Close(frame)) => {
                             let (code, reason) = close_parts(frame.as_ref());
