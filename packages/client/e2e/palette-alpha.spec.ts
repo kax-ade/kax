@@ -60,9 +60,14 @@ async function paintOf(locator: Locator): Promise<Paint> {
  * wash against the wrong surface certifies an invisible state, which is precisely the failure this
  * whole change exists to end. Only the screenshot caught it.
  */
-async function washOverSurface(
-  locator: Locator,
-): Promise<{ surface: number[]; blended: number[]; delta: number; contrast: number; luminance: number }> {
+async function washOverSurface(locator: Locator): Promise<{
+  surface: number[];
+  blended: number[];
+  delta: number;
+  contrast: number;
+  luminance: number;
+  labelContrast: number;
+}> {
   return locator.evaluate((element) => {
     /**
      * A computed colour as `[r, g, b, a]` in bytes.
@@ -114,17 +119,34 @@ async function washOverSurface(
       });
       return 0.2126 * r! + 0.7152 * g! + 0.0722 * b!;
     };
-    const [high, low] = [luminance(blended), luminance(surface)].sort((x, y) => y - x) as [number, number];
+    const ratio = (a: number[], b: number[]) => {
+      const [top, bottom] = [luminance(a), luminance(b)].sort((x, y) => y - x) as [number, number];
+      return (top + 0.05) / (bottom + 0.05);
+    };
+    // The label, composited over the fill it is drawn on rather than over the page. A translucent
+    // text colour is unusual and would otherwise be read as opaque.
+    const label = bytes(getComputedStyle(element).color);
     return {
       surface: surface.slice(0, 3),
       blended,
       // Largest per-channel difference in bytes. Zero means the state is invisible however
       // impressive the declaration behind it looks.
       delta: Math.max(...[0, 1, 2].map((i) => Math.abs(blended[i]! - surface[i]!))),
-      contrast: (high + 0.05) / (low + 0.05),
+      contrast: ratio(blended, surface),
       // Relative luminance of the composited fill. `contrast` is unsigned - it cannot say whether a
       // state got lighter or darker, which is the whole claim for a hover that must darken.
       luminance: luminance(blended),
+      /**
+       * The element's own text against its own fill — the number `buttonVariants` was changed *for*.
+       *
+       * Its comment records the measurement: `hover:bg-primary/90` composited the brand colour
+       * towards the page, and on a light one that lightened it until the white label fell to
+       * 3.81-4.43 against the 4.5 body-text floor, on palettes that clear it at rest. So the state a
+       * user is definitely looking at was the worst one. Neither the delta nor the luminance above
+       * can see that: an opaque hover that darkens by plenty and still leaves the label at 4.4
+       * satisfies both.
+       */
+      labelContrast: ratio(over(label, blended), blended),
     };
   });
 }
@@ -139,6 +161,16 @@ const MIN_SELECTION_CONTRAST = 1.2;
 
 /** Bytes of per-channel change below which a tint is banding rather than a state. */
 const MIN_VISIBLE_DELTA = 4;
+
+/**
+ * WCAG AA for body text, and the number `buttonVariants`' `color-mix` change was made to hold.
+ *
+ * Its comment measures the old `hover:bg-primary/90` at **3.81-4.43** for the white label on a light
+ * page - under this floor, in the state a user is definitely looking at, on palettes that clear it at
+ * rest. A test that pins only the new mechanism would let a different implementation fail the same
+ * way, so the floor itself is asserted.
+ */
+const MIN_LABEL_CONTRAST = 4.5;
 
 /**
  * The separation a **hover fill** needs, copied from `theme/contrast.ts`'s `MIN_ACCENT_CONTRAST`.
@@ -316,6 +348,25 @@ for (const mode of MODES) {
       hovered.luminance,
       `hover must darken: rest ${rest.blended} -> hover ${hovered.blended}`,
     ).toBeLessThan(rest.luminance);
+
+    /**
+     * And the reason the variant was changed, asserted as a threshold rather than as a direction.
+     *
+     * The three assertions above pin *this* implementation: opaque, visibly different, darker. They
+     * do not pin the **property** that motivated it. A future variant that darkens by plenty and
+     * still leaves the label at 4.4 would pass all three and reintroduce exactly the defect
+     * `buttonVariants`' comment describes, which is the difference between testing a mechanism and
+     * testing a requirement. So: the label clears the 4.5 body-text floor while hovered, and hover
+     * never *costs* contrast - the comment's claim is that it "only ever rises on hover".
+     */
+    expect(
+      hovered.labelContrast,
+      `hovered label on fill ${hovered.blended} must clear the body-text floor`,
+    ).toBeGreaterThanOrEqual(MIN_LABEL_CONTRAST);
+    expect(
+      hovered.labelContrast,
+      `label contrast must not fall on hover: rest ${rest.labelContrast} -> hover ${hovered.labelContrast}`,
+    ).toBeGreaterThanOrEqual(rest.labelContrast);
 
     await page.screenshot({ path: `screenshots/palette-hover-primary-${mode}.png` });
     await button.screenshot({ path: `screenshots/palette-hover-primary-${mode}-hover.png` });

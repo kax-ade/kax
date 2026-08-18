@@ -24,12 +24,41 @@
  *
  * `<minimum>` is a floor rather than an equality: a new case in the suite should not fail the
  * workflow, but a suite that quietly shrinks to nothing should.
+ *
+ * # Why a floor alone is not enough either
+ *
+ * A floor proves **cardinality, not preservation**. Once a twelfth case exists, deleting one of the
+ * original eleven still leaves eleven and the guard passes — so the suite can be substituted a case
+ * at a time while every run stays green. Codex pointed that out. Each `--require <substring>`
+ * therefore pins one case that must be among the ones that passed, which keeps the floor additive
+ * while making *replacement* visible. Name the load-bearing few, not the whole list: this is a fence
+ * against silent erosion, not a second copy of the suite.
+ *
+ *     assert-vitest-ran.mjs report.json 11 --require "forwards a user's frame" --require "1009"
  */
 import { readFileSync } from "node:fs";
 
-const [reportPath, rawMinimum] = process.argv.slice(2);
+const argv = process.argv.slice(2);
+/** @type {string[]} */
+const required = [];
+/** @type {string[]} */
+const positional = [];
+for (let i = 0; i < argv.length; i += 1) {
+  if (argv[i] === "--require") {
+    const value = argv[i + 1];
+    if (value === undefined) {
+      console.error("--require needs a substring of a test title");
+      process.exit(2);
+    }
+    required.push(value);
+    i += 1;
+  } else {
+    positional.push(String(argv[i]));
+  }
+}
+const [reportPath, rawMinimum] = positional;
 if (reportPath === undefined || rawMinimum === undefined) {
-  console.error("usage: assert-vitest-ran.mjs <report.json> <minimum-tests>");
+  console.error("usage: assert-vitest-ran.mjs <report.json> <minimum-tests> [--require <title substring>]...");
   process.exit(2);
 }
 const minimum = Number(rawMinimum);
@@ -48,6 +77,7 @@ try {
 const cases = (report.testResults ?? []).flatMap((file) =>
   (file.assertionResults ?? []).map((assertion) => ({
     where: `${file.name ?? "?"} › ${assertion.title ?? "?"}`,
+    title: assertion.title ?? "",
     status: assertion.status ?? "unknown",
   })),
 );
@@ -72,4 +102,21 @@ if (passed.length < minimum) {
   process.exit(1);
 }
 
-console.log(`${passed.length} tests ran and passed (floor ${minimum}), none skipped.`);
+// Substitution, which the floor above cannot see: an eleven-case floor is still met after a twelfth
+// case is added and one of the original eleven is deleted.
+const missing = required.filter((needle) => !passed.some((one) => one.title.includes(needle)));
+if (missing.length > 0) {
+  console.error(
+    `::error::${missing.length} required test(s) did not pass in this run, so the suite has been ` +
+      "substituted rather than extended. Renamed, deleted, or no longer reached:",
+  );
+  for (const needle of missing) console.error(`  required, absent: ${needle}`);
+  console.error("  present:");
+  for (const one of passed) console.error(`    ${one.title}`);
+  process.exit(1);
+}
+
+console.log(
+  `${passed.length} tests ran and passed (floor ${minimum}), none skipped` +
+    `${required.length > 0 ? `, and all ${required.length} required title(s) among them` : ""}.`,
+);

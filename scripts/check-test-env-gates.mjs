@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
- * Every environment variable a test file reads is declared here, or this fails.
+ * Every environment variable a test file reads is declared here, and every declared **gate** is
+ * *assigned its enabling value* by a workflow — or this fails.
  *
  * # The failure mode it exists to end
  *
@@ -11,37 +12,67 @@
  * why nobody noticed: a satisfiable gate nobody satisfies looks identical to a suite that passes.
  * Issue #245, and #150's Perforce fixture behind `CADRE_LIVE_P4=1` before it.
  *
- * Both were found by **audit**. An audit is not a mechanism, so this is the mechanism: a gate that
- * is not in {@link REGISTRY} fails this check, and a gate declared `runsOnlyWhenSet` fails it unless
- * a workflow actually sets the variable. Adding a suite nothing runs is therefore no longer
- * something that can happen quietly — it takes an entry here, which a diff shows.
+ * Both were found by **audit**. An audit is not a mechanism, so this is the mechanism.
  *
- * # What it does not claim
+ * # Exactly what it checks, and exactly what it does not
  *
- * It cannot tell a *gate* from an ordinary input by reading the source: `CADRE_GO_RELAY_BIN` names a
- * binary and `GO_RELAY_CONFORMANCE` decides whether eleven tests exist, and both are
- * `process.env.NAME`. So the classification is declared rather than inferred, and the value is in
- * having to declare it. What is mechanical is the part that rots: an undeclared name, a declaration
- * for a file that no longer reads it, and an opt-in gate no workflow satisfies.
+ * It is easy to write this check so that it licenses a belief it cannot support, which would be the
+ * same defect one level up. So the scope is stated rather than implied.
  *
- * Scope is the two places gated suites live, stated rather than universal:
+ * **Scanned** — the three places a gated suite lives in this repo:
  *
- *   - TypeScript test files under `packages/` (`*.test.ts`, `*.spec.ts`, and the `tsx` forms).
- *   - Rust **integration** tests, `crates/<crate>/tests/`. Unit tests inside `src` share their file
- *     with production code, where an `env::var` is usually configuration rather than a gate; every
- *     live/gated Rust suite in this repo is an integration test.
+ *   1. TypeScript test files under `packages/`: `*.test.ts`, `*.spec.ts`, and the `tsx` forms.
+ *   2. Rust **integration** tests: `crates/<crate>/tests/`.
+ *   3. Go test files under `services/`: `*_test.go`.
+ *
+ * **Not scanned, deliberately, and therefore not covered by anything here:**
+ *
+ *   - **Rust unit tests inside a crate's `src/`.** A `#[cfg(test)] mod tests` shares its file with
+ *     production code, where an `env::var` is usually configuration — `CADRE_STARTED_BY` and
+ *     `CADRE_REQUIRE_TOKEN` are read by the daemon itself, not by a test deciding whether to run.
+ *     Separating the two needs a Rust parser, not a regex, and every live or gated Rust suite in
+ *     this repo is an integration test. A gate added to a `src` unit test is invisible here.
+ *   - **Test-support helpers**, e.g. `packages/client/src/test-support/` and
+ *     `services/api/internal/dbtest/`. `dbtest.go` reads the database DSN through a constant, so
+ *     the Go suites' Postgres gate does not appear in a `*_test.go` file at all. `ci.yml`'s `go-db`
+ *     job fences that one directly, by allowlisting the skips it tolerates by name.
+ *   - **Reads a lexical scanner cannot see.** {@link TS_ENV} understands `process.env.NAME`,
+ *     `process.env["NAME"]` and destructuring (`const { NAME } = process.env`), which is the common
+ *     case. It does not understand an alias (`const env = process.env; env[key]`), a computed key,
+ *     or a gate decided in an imported helper and re-exported as a boolean. It also cannot tell a
+ *     **commented-out** read from a live one, so a declaration can outlive its reader without the
+ *     rot check below noticing.
+ *
+ * So the claim is: *a gate added in the ordinary way, in one of the three scanned scopes, cannot
+ * skip everywhere in silence.* It is **not**: *there are no unsatisfied gates in this repository.*
+ *
+ * # Why a substring match is not enough
+ *
+ * An earlier version asked whether the variable's **name appeared anywhere** in
+ * `.github/workflows/`. That cannot support the claim: this file's own prose and `ci.yml`'s
+ * explanatory comments spell gates out as `NAME=1`, so deleting the real `env:` entry and leaving
+ * the comment behind kept the check green — and so did assigning `'0'`. Codex found that, and it is
+ * the same class of defect as the bug being fixed, which is why the check now parses assignments
+ * from comment-stripped lines and compares the **value** against {@link Gate.enablingValue}.
+ *
+ * An assignment this cannot resolve to that literal — an expression, a secret, another variable —
+ * fails rather than passes. It is not able to prove such an assignment enables anything.
  *
  * Run it: `pnpm check:env-gates`, or the `node` job's step of the same name.
  */
-import { readdirSync, readFileSync, statSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { join, relative, resolve } from "node:path";
 
 const ROOT = resolve(import.meta.dirname, "..");
 
 /**
  * @typedef {object} Gate
- * @property {"gate" | "opt-out" | "ignored-by-default" | "input" | "tooling"} kind
- *   - `gate` — its value decides whether the tests run at all. Must be satisfied by a workflow.
+ * @property {"gate" | "allowlisted-skip" | "opt-out" | "ignored-by-default" | "input" | "tooling"} kind
+ *   - `gate` — its value decides whether the tests run at all, and a workflow **must assign it**
+ *     {@link Gate.enablingValue}.
+ *   - `allowlisted-skip` — a gate nothing sets, whose skip is *enumerated by test name* in a
+ *     workflow guard, so the skip is a named, deliberate exception rather than a silent one. The
+ *     name in {@link Gate.allowlistedTest} must still appear in a workflow.
  *   - `opt-out` — the suite runs (or fails) by default and this variable is how you *decline* it.
  *     Nothing needs to set it; that is the whole point of the pattern.
  *   - `ignored-by-default` — the test carries `#[ignore]`, so cargo reports it as not run. A
@@ -49,15 +80,27 @@ const ROOT = resolve(import.meta.dirname, "..");
  *   - `input` — names a path, a port or a URL the test uses when it is already running.
  *   - `tooling` — re-records a golden file rather than asserting against it.
  * @property {string} why What the variable does, and for a `gate`, where it is satisfied.
+ * @property {string} [enablingValue] Required for `gate`: the value a workflow has to assign.
+ * @property {string} [allowlistedTest] Required for `allowlisted-skip`: the test name a workflow
+ *   guard enumerates as a tolerated skip.
  */
 
 /** @type {Record<string, Gate>} */
 const REGISTRY = {
   GO_RELAY_CONFORMANCE: {
     kind: "gate",
+    enablingValue: "1",
     why:
       "The TypeScript relay client against a real `cadre-relay`. `=1` runs it; unset skips all of " +
       "it. Satisfied by ci.yml's `relay wire conformance` job, which is the entire subject of #245.",
+  },
+  CADRE_ARCHIVE_S3_TEST: {
+    kind: "allowlisted-skip",
+    allowlistedTest: "TestPresignedURLsRoundTripThroughRealObjectStorage",
+    why:
+      "`=1` runs the presigned-URL round trip against the dev stack's MinIO. Nothing sets it, so it " +
+      "skips in CI - but `go-db`'s skip guard allowlists that test **by name**, and any other skip " +
+      "in those suites is red. That named exception is the difference between this and #245.",
   },
   CADRE_GO_RELAY_BIN: {
     kind: "input",
@@ -128,12 +171,19 @@ const REGISTRY = {
   },
 };
 
-/** Where a variable counts as *satisfied*: an env block or a command line in a workflow. */
-const WORKFLOWS = join(ROOT, ".github", "workflows");
-
+const NAME = "[A-Z][A-Z0-9_]{2,}";
 const TS_TEST = /\.(test|spec)\.tsx?$/;
-const TS_ENV = /process\.env(?:\.([A-Z][A-Z0-9_]{2,})|\[\s*["']([A-Z][A-Z0-9_]{2,})["']\s*\])/g;
-const RS_ENV = /env::var(?:_os)?\(\s*"([A-Z][A-Z0-9_]{2,})"/g;
+/** `process.env.NAME` and `process.env["NAME"]`. */
+const TS_ENV = new RegExp(`process\\.env(?:\\.(${NAME})|\\[\\s*["'](${NAME})["']\\s*\\])`, "g");
+/** `const { A, B } = process.env` — the destructuring form a read-site regex alone misses. */
+const TS_DESTRUCTURE = /\{([^{}]*)\}\s*=\s*process\.env\b/g;
+const RS_ENV = new RegExp(`env::var(?:_os)?\\(\\s*"(${NAME})"`, "g");
+const GO_ENV = new RegExp(`os\\.(?:Getenv|LookupEnv)\\(\\s*"(${NAME})"`, "g");
+const IS_NAME = new RegExp(`^${NAME}$`);
+
+const SKIP_DIRS = new Set([
+  "node_modules", "dist", "target", ".git", "screenshots", "test-results", "playwright-report",
+]);
 
 /** Every file under `dir` matching `keep`, skipping the directories a build leaves behind. */
 function walk(dir, keep, found = []) {
@@ -146,7 +196,7 @@ function walk(dir, keep, found = []) {
   for (const entry of entries) {
     const path = join(dir, entry.name);
     if (entry.isDirectory()) {
-      if (["node_modules", "dist", "target", ".git", "screenshots", "test-results"].includes(entry.name)) continue;
+      if (SKIP_DIRS.has(entry.name)) continue;
       walk(path, keep, found);
     } else if (keep(path)) {
       found.push(path);
@@ -155,48 +205,135 @@ function walk(dir, keep, found = []) {
   return found;
 }
 
-const testFiles = [
-  ...walk(join(ROOT, "packages"), (path) => TS_TEST.test(path)).map((path) => ({ path, pattern: TS_ENV })),
-  // `crates/<crate>/tests/**` only — see the scope note above.
-  ...walk(join(ROOT, "crates"), (path) => /[\\/]tests[\\/].*\.rs$/.test(path)).map((path) => ({ path, pattern: RS_ENV })),
+/** @type {string[]} */
+const problems = [];
+
+/** The three scanned scopes, each labelled so a pattern that stops matching is reported as such. */
+const SCOPES = [
+  {
+    label: "TypeScript test files under packages/",
+    files: walk(join(ROOT, "packages"), (path) => TS_TEST.test(path)),
+    names: (source) => {
+      /** @type {(string | undefined)[]} */
+      const found = [];
+      for (const match of source.matchAll(TS_ENV)) found.push(match[1] ?? match[2]);
+      for (const match of source.matchAll(TS_DESTRUCTURE)) {
+        for (const part of (match[1] ?? "").split(",")) {
+          // `{ NAME }` and `{ NAME: alias }` both declare a read of NAME.
+          const bare = part.split(":")[0]?.trim() ?? "";
+          if (IS_NAME.test(bare)) found.push(bare);
+        }
+      }
+      return found;
+    },
+  },
+  {
+    label: "Rust integration tests under crates/*/tests/",
+    files: walk(join(ROOT, "crates"), (path) => /[\\/]tests[\\/].*\.rs$/.test(path)),
+    names: (source) => [...source.matchAll(RS_ENV)].map((match) => match[1]),
+  },
+  {
+    label: "Go test files under services/",
+    files: walk(join(ROOT, "services"), (path) => path.endsWith("_test.go")),
+    names: (source) => [...source.matchAll(GO_ENV)].map((match) => match[1]),
+  },
 ];
 
 /** name -> the test files that read it. */
 /** @type {Map<string, string[]>} */
 const read = new Map();
-for (const { path, pattern } of testFiles) {
-  const source = readFileSync(path, "utf8");
-  for (const match of source.matchAll(pattern)) {
-    const name = match[1] ?? match[2];
-    if (name === undefined) continue;
+let scanned = 0;
+
+for (const scope of SCOPES) {
+  // A glob that matches nothing exits 0 and proves nothing, which is this check's own failure mode.
+  if (scope.files.length === 0) {
+    problems.push(`no files were scanned for "${scope.label}" - the root or the pattern is wrong`);
+  }
+  scanned += scope.files.length;
+  for (const path of scope.files) {
     const where = relative(ROOT, path).replaceAll("\\", "/");
-    const seen = read.get(name) ?? [];
-    if (!seen.includes(where)) seen.push(where);
-    read.set(name, seen);
+    for (const name of scope.names(readFileSync(path, "utf8"))) {
+      if (name === undefined) continue;
+      const seen = read.get(name) ?? [];
+      if (!seen.includes(where)) seen.push(where);
+      read.set(name, seen);
+    }
   }
 }
 
-const workflowText = walk(WORKFLOWS, (path) => /\.ya?ml$/.test(path))
-  .map((path) => readFileSync(path, "utf8"))
-  .join("\n");
+const workflowFiles = walk(join(ROOT, ".github", "workflows"), (path) => /\.ya?ml$/.test(path));
+if (workflowFiles.length === 0) problems.push("no workflow files were found - .github/workflows moved");
+const workflowSources = workflowFiles.map((path) => readFileSync(path, "utf8"));
 
-/** @type {string[]} */
-const problems = [];
+/**
+ * `NAME -> the values workflows assign it`, from comment-stripped lines only.
+ *
+ * A whole-line comment says nothing about what runs, and neither does a trailing one — this repo's
+ * workflows explain gates in prose *as* `NAME=1`, which is precisely how a substring match came to
+ * accept a comment as satisfaction. Both YAML (`NAME: value`) and shell (`NAME=value`,
+ * `export NAME=value`) assignments count, because both really do set the variable for what follows.
+ *
+ * The `\s#` cut is a heuristic rather than a YAML parser: it would also cut a `#` inside a quoted
+ * shell string on a `run:` line. That direction is safe — it can only make this check *stricter*,
+ * never make an unsatisfied gate look satisfied.
+ */
+function assignmentsInWorkflows() {
+  /** @type {Map<string, Set<string>>} */
+  const assigned = new Map();
+  const pattern = new RegExp(`(?:^|[\\s;&|(])(?:export\\s+)?(${NAME})\\s*(?::|=)\\s*(\\S+)`, "g");
+  for (const source of workflowSources) {
+    for (const raw of source.split(/\r?\n/)) {
+      if (/^\s*#/.test(raw)) continue;
+      const line = raw.replace(/\s#.*$/, "");
+      for (const match of line.matchAll(pattern)) {
+        const name = match[1];
+        if (name === undefined) continue;
+        const value = (match[2] ?? "").replace(/^['"]/, "").replace(/['"],?$/, "");
+        const values = assigned.get(name) ?? new Set();
+        values.add(value);
+        assigned.set(name, values);
+      }
+    }
+  }
+  return assigned;
+}
+
+const assigned = assignmentsInWorkflows();
+/** Comments included here on purpose: an `allowlisted-skip` is fenced *by* a guard's literal. */
+const workflowText = workflowSources.join("\n");
 
 for (const [name, files] of [...read].sort()) {
   const declared = REGISTRY[name];
   if (declared === undefined) {
     problems.push(
       `${name} is read by ${files.join(", ")} and is not declared in scripts/check-test-env-gates.mjs.\n` +
-        `  If it decides whether those tests run, it needs a workflow that sets it (kind "gate").\n` +
-        `  If it is a path, a port or an opt-out, say so there - the declaration is the point.`,
+        `    If it decides whether those tests run, it needs a workflow that assigns it (kind "gate").\n` +
+        `    If it is a path, a port or an opt-out, say so there - the declaration is the point.`,
     );
     continue;
   }
-  if (declared.kind === "gate" && !workflowText.includes(name)) {
+  if (declared.kind === "gate") {
+    const values = assigned.get(name);
+    if (values === undefined) {
+      problems.push(
+        `${name} gates ${files.join(", ")} and no workflow assigns it, so those tests run nowhere.\n` +
+          `    Wire it into .github/workflows/, or invert the gate so the default is to run (kind "opt-out").\n` +
+          `    A comment that merely mentions it does not count.`,
+      );
+    } else if (!values.has(String(declared.enablingValue))) {
+      problems.push(
+        `${name} gates ${files.join(", ")}, and the only value a workflow assigns it is ` +
+          `${[...values].map((value) => `"${value}"`).join(", ")} - never its enabling value ` +
+          `"${declared.enablingValue}".\n` +
+          `    An assignment that cannot be resolved to that literal is not proof the suite runs.`,
+      );
+    }
+  }
+  if (declared.kind === "allowlisted-skip" && !workflowText.includes(String(declared.allowlistedTest))) {
     problems.push(
-      `${name} gates ${files.join(", ")} and no workflow sets it, so those tests run nowhere.\n` +
-        `  Wire it into .github/workflows/, or invert the gate so the default is to run (kind "opt-out").`,
+      `${name} gates ${files.join(", ")}, nothing sets it, and no workflow names ` +
+        `${declared.allowlistedTest} as a tolerated skip any more.\n` +
+        `    That fence is the only thing keeping this skip from being a silent one. Restore it, or run the suite.`,
     );
   }
 }
@@ -206,15 +343,9 @@ for (const [name, files] of [...read].sort()) {
 for (const name of Object.keys(REGISTRY)) {
   if (!read.has(name)) {
     problems.push(
-      `${name} is declared in scripts/check-test-env-gates.mjs and no test file reads it any more. Delete the entry.`,
+      `${name} is declared in scripts/check-test-env-gates.mjs and no scanned test file reads it any more. Delete the entry.`,
     );
   }
-}
-
-if (testFiles.length === 0) {
-  // A glob that matches nothing exits 0 and proves nothing; this check would then be the very
-  // thing it guards against.
-  problems.push("no test files were scanned at all - the roots or the patterns above are wrong");
 }
 
 if (problems.length > 0) {
@@ -223,7 +354,12 @@ if (problems.length > 0) {
   process.exit(1);
 }
 
+const gates = Object.values(REGISTRY).filter((gate) => gate.kind === "gate");
 console.log(
-  `env gates: ${read.size} variable(s) read by ${testFiles.length} test file(s), all declared; ` +
-    `${Object.values(REGISTRY).filter((gate) => gate.kind === "gate").length} gate(s) satisfied by a workflow.`,
+  `env gates: ${read.size} variable(s) read by ${scanned} test file(s) across ${SCOPES.length} scanned ` +
+    `scopes, all declared; ${gates.length} gate(s) assigned their enabling value by a workflow.`,
+);
+console.log(
+  "Out of scope, by design: Rust unit tests inside a crate's src/, test-support helpers, and reads a " +
+    "lexical scanner cannot see (aliases, computed keys, imported decisions). See this file's header.",
 );

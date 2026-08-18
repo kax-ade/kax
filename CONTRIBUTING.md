@@ -68,11 +68,19 @@ GO_RELAY_CONFORMANCE=1 CADRE_GO_RELAY_BIN=/path/to/cadre-relay \
 
 CI runs it in the `relay wire conformance (ts client vs go relay)` job, which is new: for
 months nothing set that variable, so all eleven tests skipped everywhere while the job stayed
-green (#245). `pnpm check:env-gates` is what stops that recurring — it fails if a test file is
-gated on an environment variable no workflow sets, or on one that
-[`scripts/check-test-env-gates.mjs`](./scripts/check-test-env-gates.mjs) does not declare. If
-you add a gated suite, declare it there; if the gate means "runs nowhere unless set", wire a
-workflow up too.
+green (#245). `pnpm check:env-gates` is what stops that recurring — it fails if a test file
+reads an environment variable that
+[`scripts/check-test-env-gates.mjs`](./scripts/check-test-env-gates.mjs) does not declare, or if
+a variable declared as a *gate* is never assigned its enabling value by a workflow. **A comment
+mentioning it does not count**, and neither does assigning it something else. If you add a gated
+suite, declare it there; if the gate means "runs nowhere unless set", wire a workflow up too.
+
+That check covers three scopes and no more: TypeScript test files under `packages/`, Rust
+**integration** tests under `crates/*/tests/`, and `*_test.go` under `services/`. Rust unit tests
+inside a crate's `src/` (where an `env::var` is usually production configuration), test-support
+helpers, and reads a regex cannot follow — an alias, a computed key, a gate decided in an imported
+helper — are outside it. The script's header states this in full; a green run means *a gate added
+the ordinary way cannot skip in silence*, not *this repo has no unsatisfied gates*.
 
 `pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
 starts every suite at once and each spawns a Vitest worker thread per

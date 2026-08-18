@@ -36,8 +36,15 @@ export default defineConfig({
    *   is how `pnpm screenshots` still runs it, because `testIgnore` also filters a file named
    *   explicitly on the command line (measured: `playwright test e2e/packaged.spec.ts` reports "No
    *   tests found").
+   *
+   * **Anchored to the two exact basenames, and that is not pedantry.** `testIgnore` is matched
+   * against the whole path, so the unanchored `/(packaged|screenshots)\.spec\.ts/` this shipped with
+   * for one commit would also have excluded `unpackaged.spec.ts`, `new-packaged.spec.ts` or
+   * `visual-screenshots.spec.ts` — from bare, explicit, `--grep`ped and `--shard`ed runs alike. A
+   * spec that exists and silently never runs is #227 itself, reintroduced by the fix for it. Codex
+   * caught it.
    */
-  testIgnore: /(packaged|screenshots)\.spec\.ts/,
+  testIgnore: [/[\\/]packaged\.spec\.ts$/, /[\\/]screenshots\.spec\.ts$/],
   outputDir: "test-results",
   /**
    * Build the `cadre` binary the daemon-backed specs drive, once, before any worker starts. The same

@@ -155,11 +155,19 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
-      # Every environment variable a test file reads is declared, and every declared *gate* is set by
-      # some workflow. Two suites had already been found by hand-audit to be gated on a variable
-      # nothing set - `GO_RELAY_CONFORMANCE` (#245) and, before it, `CADRE_LIVE_P4` (#150) - each
-      # skipping silently and reporting green. An audit is not a mechanism; this is. Here rather than
-      # in its own job because it reads files and runs in under a second.
+      # Every environment variable a test file reads is declared, and every declared *gate* is
+      # **assigned its enabling value** by some workflow. Two suites had already been found by
+      # hand-audit to be gated on a variable nothing set - `GO_RELAY_CONFORMANCE` (#245) and, before
+      # it, `CADRE_LIVE_P4` (#150) - each skipping silently and reporting green. An audit is not a
+      # mechanism; this is. Here rather than in its own job because it reads files and runs in under
+      # a second.
+      #
+      # Its scope is three globs and is deliberately narrower than "the repo": TypeScript test files
+      # under `packages/`, Rust *integration* tests under `crates/*/tests/`, and `*_test.go` under
+      # `services/`. Rust unit tests inside a crate's `src/`, test-support helpers, and env reads a
+      # lexical scanner cannot see (aliases, computed keys, a decision imported from elsewhere) are
+      # **not** covered, and the script's header says so at length rather than implying otherwise.
+      # A check that licenses a belief it cannot support would be this same bug one level up.
       - name: Env gates in test files are declared
         run: pnpm check:env-gates
 
@@ -554,6 +562,13 @@ jobs:
       #
       # The floor is 11, the count measured when this was first run. A twelfth case must not fail the
       # step; a suite that shrinks to nothing must.
+      #
+      # `--require` on top of the floor, because a floor proves cardinality and not preservation:
+      # once a twelfth case exists, deleting one of the original eleven leaves eleven and the floor
+      # is still met. The four named here are the wire properties with no other coverage anywhere -
+      # relay-stamped sender identity on a forwarded frame, reconnect-and-rejoin, recovery from the
+      # server's 1009 close, and a refused token closing rather than answering. Deliberately not the
+      # whole list: this is a fence against silent erosion, not a second copy of the suite.
       - name: Test
         timeout-minutes: 10
         env:
@@ -563,7 +578,11 @@ jobs:
           set -euo pipefail
           pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts \
             --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/relay-wire.json"
-          node scripts/assert-vitest-ran.mjs "$RUNNER_TEMP/relay-wire.json" 11
+          node scripts/assert-vitest-ran.mjs "$RUNNER_TEMP/relay-wire.json" 11 \
+            --require "forwards a user's frame to the machine's uplink" \
+            --require "redials the Go relay after the transport dies" \
+            --require "recovers from the relay's 1009" \
+            --require "is closed, not answered, when its token is refused"
 
   rust:
     name: rust (tauri shell)

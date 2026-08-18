@@ -18,7 +18,10 @@ import base from "./playwright.config.js";
  */
 const { testIgnore: _excludedFromTheSuite, ...inherited } = base;
 
+// Anchored to the basename for the reason the base config's `testIgnore` is: an unanchored
+// `/screenshots\.spec\.ts/` matches `visual-screenshots.spec.ts` too, and would quietly adopt it
+// into the capture run.
 export default defineConfig({
   ...inherited,
-  testMatch: /screenshots\.spec\.ts/,
+  testMatch: /[\\/]screenshots\.spec\.ts$/,
 });
