@@ -214,10 +214,15 @@ async fn an_up_to_date_workspace_reports_behind_one() {
     );
 }
 
-/// Defect 1: files opened in a *numbered* changelist are invisible to `status` and visible to
-/// `fileStatuses`, so the summary and the detail contradict each other.
+/// Defect 1, fixed: a file opened in a *numbered* changelist counts. `status` used to ask
+/// `p4 opened -c default`, which the server filters the numbered change out of, while
+/// `fileStatuses` asked plain `p4 opened` and saw it — so the summary said clean about a workspace
+/// its own file list said had an open file.
+///
+/// The fake keeps the `-c default` filtering it always had, so this test still fails if `status`
+/// goes back to asking the narrower question.
 #[tokio::test]
-async fn a_numbered_changelist_is_invisible_to_status_and_visible_to_file_statuses() {
+async fn a_file_opened_in_a_numbered_changelist_counts_towards_status() {
     let opened_numbered = "... clientFile /ws/a.txt\n... action edit\n... change 4711\n";
     let runner = ScriptedP4::new(move |args, _| {
         match args {
@@ -232,9 +237,136 @@ async fn a_numbered_changelist_is_invisible_to_status_and_visible_to_file_status
     let status = provider.status(&ws(), None, None).await.expect("status");
     let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
 
-    assert_eq!(status.state, WorktreeState::Clean, "the recorded defect");
+    assert_eq!(status.state, WorktreeState::Dirty);
+    assert_eq!(status.changed_files, 1);
+    assert_eq!(files.len(), 1, "and the file list agrees");
+    assert_eq!(
+        status.summary.as_deref(),
+        Some("1 open in a pending changelist")
+    );
+    assert!(
+        !runner
+            .argv()
+            .iter()
+            .any(|args| args.contains(&"default".to_string())),
+        "status must not narrow itself to the default changelist: {:?}",
+        runner.argv()
+    );
+}
+
+/// Issue #244, and defect 4: a file changed on disk without `p4 edit` — normal on an `allwrite`
+/// client — is in no changelist, so `p4 opened` never mentions it. `status` used to read only
+/// `p4 opened` and reported such a workspace clean while `fileStatuses`, which reads `p4 status`,
+/// reported the very same file as modified.
+#[tokio::test]
+async fn an_edit_made_without_p4_edit_makes_the_workspace_dirty() {
+    let runner = ScriptedP4::new(|args, _| match args {
+        // Nothing is open: the user never ran `p4 edit`.
+        ["-ztag", "opened", ..] => OK(""),
+        // Reconcile's preview sees the changed content on disk.
+        ["-ztag", "status"] => OK("... clientFile /ws/a.txt\n... action edit\n"),
+        _ => OK(""),
+    });
+    let provider = PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>)
+        .client_root("/ws");
+    let status = provider.status(&ws(), None, None).await.expect("status");
+    let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
+
+    assert_eq!(status.state, WorktreeState::Dirty);
+    assert_eq!(status.changed_files, 1);
+    assert_eq!(files.len(), 1);
+    assert_eq!(files[0].path, "a.txt");
+    assert_eq!(files[0].status, FileEntryStatus::Modified);
+    // `state` cannot say "changed behind p4's back", so `summary` does.
+    assert_eq!(
+        status.summary.as_deref(),
+        Some("1 changed on disk but not opened")
+    );
+    // …and it is not *ahead*: nothing would submit a file that is in no changelist. Zero here is
+    // the whole claim — what `ahead` counts when it is non-zero is defect 2's wrong number and is
+    // deliberately not pinned by this test.
+    assert_eq!(status.ahead, Some(0));
+}
+
+/// The invariant behind #244, stated as one assertion: `changedFiles` is the length of the list
+/// `fileStatuses` returns, because both are built from the same two row sets.
+#[tokio::test]
+async fn changed_files_is_the_length_of_the_file_list() {
+    let runner = ScriptedP4::new(|args, _| match args {
+        ["-ztag", "opened", ..] => OK("... clientFile /ws/a.txt\n... action edit\n\
+                                       \n... clientFile /ws/b.txt\n... action add\n"),
+        ["-ztag", "status"] => OK("... clientFile /ws/c.txt\n... action edit\n\
+                                   \n... clientFile /ws/d.txt\n... action add\n"),
+        _ => OK(""),
+    });
+    let provider = PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>)
+        .client_root("/ws");
+    let status = provider.status(&ws(), None, None).await.expect("status");
+    let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
+
+    assert_eq!(files.len(), 4);
+    assert_eq!(status.changed_files, files.len() as i64);
+    assert_eq!(status.state, WorktreeState::Dirty);
+    assert_eq!(
+        status.summary.as_deref(),
+        Some("2 open in a pending changelist, 2 changed on disk but not opened")
+    );
+    // Only the two *opened* files are queued for the server; the two reconcile rows are in no
+    // changelist, so nothing would send them. `2` here says "the reconcile rows were excluded",
+    // not that counting opened files is the right unit for `ahead` — see defect 2, which this
+    // change leaves alone: `opened` counts files and `changes -s shelved` counts changelists.
+    assert_eq!(status.ahead, Some(2));
+    assert_eq!(
+        files
+            .iter()
+            .find(|file| file.path == "d.txt")
+            .map(|file| file.status),
+        Some(FileEntryStatus::Untracked)
+    );
+}
+
+/// A clean workspace carries no summary, rather than one saying "0 open".
+#[tokio::test]
+async fn a_clean_workspace_has_no_summary() {
+    let runner = ScriptedP4::new(|_, _| OK(""));
+    let status = provider(&runner).status(&ws(), None, None).await.expect("status");
+    assert_eq!(status.state, WorktreeState::Clean);
     assert_eq!(status.changed_files, 0);
-    assert_eq!(files.len(), 1, "…while the file list sees the open file");
+    assert_eq!(status.summary, None);
+}
+
+/// An unresolved file still wins over everything else, and the new reconcile rows do not mask it.
+///
+/// The transcript models the state `p4` actually produces: resolving applies only to files that
+/// are *open*, so the conflicted file is in `p4 opened`, and `p4 status` is silent because
+/// reconcile ignores open files. (An earlier version of this test had the file in `p4 status` and
+/// nothing in `p4 opened`, which is not a state a depot can be in.)
+///
+/// It also shows defect 8 — `p4` has no `action` meaning "unresolved", so `fileStatuses` calls the
+/// conflicted file `modified` while `status` calls the workspace `conflict`. Asserted rather than
+/// left implicit, because that is the one summary/detail mismatch this change knowingly leaves.
+#[tokio::test]
+async fn an_unresolved_open_file_reports_conflict_but_is_not_a_conflicted_file_entry() {
+    let runner = ScriptedP4::new(|args, _| match args {
+        ["-ztag", "opened", ..] => OK("... clientFile /ws/a.txt\n... action edit\n"),
+        // Reconcile ignores files that are already open, so it has nothing to say here.
+        ["-ztag", "status"] => OK(""),
+        ["-ztag", "resolve", "-n"] => OK("... depotFile //depot/dev/a.txt\n... clientFile /ws/a.txt\n"),
+        _ => OK(""),
+    });
+    let provider = PerforceProvider::with_runner(Arc::clone(&runner) as Arc<dyn P4Runner>)
+        .client_root("/ws");
+    let status = provider.status(&ws(), None, None).await.expect("status");
+    let files = provider.file_statuses(&ws(), None).await.expect("fileStatuses");
+
+    assert_eq!(status.state, WorktreeState::Conflict);
+    assert_eq!(status.changed_files, 1);
+    assert_eq!(files.len(), 1);
+    assert_eq!(
+        files[0].status,
+        FileEntryStatus::Modified,
+        "defect 8: nothing joins `p4 resolve -n` onto the file list, so it is not `conflicted`"
+    );
 }
 
 #[tokio::test]
