@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -148,6 +149,14 @@ func (h *harness) tokenAt(t *testing.T, kind tokens.Kind, id string, aze int64) 
 // `expectNothing` meaning what it says: a test asserting that a frame was *not* forwarded still
 // asserts silence on the forwarding channel rather than being weakened into "no frame among the
 // noise". The registry cases below read `events` and assert on it just as strictly.
+//
+// # Why one client can turn the two channels back into one
+//
+// Two channels are the right default -- see above -- but they discard exactly one fact: the order
+// `ready` and an unsolicited push arrived in. Issue #216's decision is an ordering claim about that
+// pair, so a client that has already sorted them cannot state it. `dialInterleaved` keeps every
+// envelope in `messages`, in arrival order, and `split` restores the routing once the ordering has
+// been asserted -- so a test can name the sequence and then go on using the ordinary helpers.
 type client struct {
 	t      *testing.T
 	socket *websocket.Conn
@@ -158,6 +167,9 @@ type client struct {
 	// `fenced`.
 	events chan Envelope
 	closed chan websocket.StatusCode
+	// interleaved routes *everything* to `messages`, in arrival order. Read by the pump goroutine
+	// and written by split, hence atomic.
+	interleaved atomic.Bool
 }
 
 // pushedEventTypes are the envelope types the relay sends unbidden. `org`, `share` and
@@ -169,6 +181,18 @@ var pushedEventTypes = map[string]bool{
 }
 
 func (h *harness) dial(t *testing.T) *client {
+	t.Helper()
+	return h.dialWith(t, false)
+}
+
+// dialInterleaved is dial with every envelope kept in one ordered stream, so a test can assert what
+// the relay wrote *first*. Call split once the ordering assertions are done.
+func (h *harness) dialInterleaved(t *testing.T) *client {
+	t.Helper()
+	return h.dialWith(t, true)
+}
+
+func (h *harness) dialWith(t *testing.T, interleaved bool) *client {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -183,9 +207,17 @@ func (h *harness) dial(t *testing.T) *client {
 		events:   make(chan Envelope, 32),
 		closed:   make(chan websocket.StatusCode, 1),
 	}
+	c.interleaved.Store(interleaved)
 	go c.pump()
 	return c
 }
+
+// split stops interleaving: pushed events go back to `events` from here on.
+//
+// Envelopes already delivered stay where they landed, which is the point rather than a caveat -- the
+// ordering a test just asserted on is in `messages`, and moving it afterwards would erase the
+// evidence. Called after the sequence under test and before the ordinary helpers are used again.
+func (c *client) split() { c.interleaved.Store(false) }
 
 func (c *client) pump() {
 	for {
@@ -203,7 +235,7 @@ func (c *client) pump() {
 		if err != nil {
 			continue
 		}
-		if pushedEventTypes[envelope.Type] {
+		if pushedEventTypes[envelope.Type] && !c.interleaved.Load() {
 			c.events <- envelope
 			continue
 		}
@@ -404,32 +436,19 @@ func (c *client) room(request any, id string) bool {
 
 // awaitAttached blocks until this connection is in the rooms its own handshake entitles it to.
 //
-// `hello` returning is **not** that fact. Server.serve writes `ready` from inside the handshake and
-// only afterwards joins `user:<id>` and calls attach, on the connection's own goroutine -- so
-// between the two this socket is admitted and in no room at all, and anything another connection
-// addresses at `user:<id>` in that window is fanned out to an empty room and dropped.
+// **Belt-and-braces since issue #216.** `hello` returning now *is* that fact: Server.serve joins the
+// principal room and runs attach before it writes `ready`, so a peer that has read `ready` is in
+// every room its admission entitles it to, and a targeted frame another connection addresses at it
+// the instant afterwards is delivered. TestAFrameTargetedAtAUserThatHasJustBecomeReadyIsDelivered
+// asserts exactly that, with no barrier and no sleep, and
+// TestReadyIsNotWrittenUntilAttachHasReturned is the deterministic falsifier of the ordering.
 //
-// **That window is a real defect, reachable in production, and tracked separately -- it is not just
-// a test-ordering artefact, and this barrier does not fix it.** Issue #216 tracks the design
-// decision it needs (does `ready` mean attached, or does the protocol want a public
-// attachment-complete milestone?); it is not answerable in a test, which is the only reason it is
-// not answered here. Three interleavings survive today. `targetUserId` names a *user*, not a
-// connection, so the frame that answers an action taken on another tab, another device or a since-
-// closed socket can land on a socket still inside its own window. A machine reconnecting attaches
-// its second uplink after the first's teardown has counted one and announced the machine offline.
-// And a `key.grant` push dropped after the client's REST snapshot came back empty loses the
-// *notification* even though the row is safe -- nothing tells the client to read again. Storage
-// prevents data loss, not delivery loss. Protocol doc §8 says rooms are "derived per connection at
-// handshake time" without saying on which side of `ready`, and §4.3 writes `revoked` after `ready`,
-// so the fix is a protocol call rather than an obvious reordering.
-//
-// What this barrier does fix is the *test*: no cross-connection ordering is promised today, so a
-// case that has one connection send the instant another's `hello` returns is racing that
-// connection's read loop for the membership its own assertion depends on. The only symptom is a
-// `next` that waits out its whole deadline, so no timeout is large enough to fix it -- issue #109's
-// first failure is exactly this, and it reproduces 5/5 with a 200ms sleep injected before that join.
-// The coverage that would have caught the product half of this lives with #216,
-// not here: these cases were never asserting it deliberately.
+// This is kept anyway, and the callers below keep using it, for two reasons. It is a *second*
+// oracle: a case whose subject is a key grant or machine presence should fail in its own assertion
+// rather than in the admission ordering, and a barrier that is now a no-op costs one round trip.
+// And it documents the window's history -- before #216 this socket really was admitted and in no
+// room at all, which is what made issue #109's first failure ("expected a message, waited 5s and
+// got none") reproduce 5/5 with a 200ms sleep injected before the join.
 //
 // The probe is a `session.leave` for a session nobody joined: acked `true` unconditionally,
 // touching no store and changing nothing, and -- crucially -- dispatched from the read loop, which
@@ -772,10 +791,10 @@ func TestAMachineFrameWithATargetReachesThatUserAlone(t *testing.T) {
 	owner.room(map[string]string{"type": "session.join", "sessionId": testSession}, "r1")
 	stranger := h.dial(t)
 	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
-	// Wait for the join, not for the clock. `user:<id>` is joined at the handshake but *after*
-	// `ready`, and the frame below is addressed at that room from another connection's goroutine --
-	// so a test that sends the instant `hello` returns is racing this connection's read loop for the
-	// membership its own assertion depends on. See awaitAttached; this is issue #109's first failure.
+	// Belt-and-braces since issue #216: `user:<id>` is now joined *before* `ready`, so `hello`
+	// returning already establishes the membership this delivery needs -- which is what
+	// TestAFrameTargetedAtAUserThatHasJustBecomeReadyIsDelivered asserts without any barrier. Kept
+	// here so a failure of *this* case is about targeting rather than about admission ordering.
 	stranger.awaitAttached("attach-stranger")
 
 	// Addressed at the stranger, who is in no *explicit* room: `user:<id>` is joined at the
@@ -1095,5 +1114,193 @@ func TestAPeerThatStopsReadingDoesNotStallTheSender(t *testing.T) {
 	// detector: a relay that stopped forwarding fails the test instead of blocking the package.
 	if envelope := watcher.next(5 * time.Second); envelope.Type != "frame" {
 		t.Fatalf("the uplink stopped forwarding, got %+v", envelope)
+	}
+}
+
+// --- `ready` means attached (issue #216) -----------------------------------------------
+
+// The four cases below are the decision recorded on issue #216, and they are deliberately of two
+// kinds. Two assert what a client may now rely on -- a targeted frame lands on a socket that has
+// only just read `ready`, and a user's own `registry.user.online` still arrives after it. One is the
+// deterministic falsifier: it holds attach open inside a store read and asserts that `ready` has not
+// been written yet, which fails on any relay that admits before it attaches, with no sleep and no
+// dependence on how fast a map insert is. And one asserts the instrumentation: a targeted payload
+// that reaches nobody is counted, a broadcast into an empty room is not.
+//
+// The falsifier is separate for a measured reason. A *pure* revert of the reordering does **not**
+// fail the delivery case -- 20 runs of it stayed green -- because the client round trip that carries
+// the machine's frame is slower than the map insert the reorder moved. That is why issue #109's
+// flake needed a 200 ms injected sleep to reproduce, and why the delivery case alone must not be
+// described as proof of the ordering.
+
+// gatedDisplayName is a Store that blocks inside FindUserDisplayName until the test releases it.
+//
+// That read is Server.attach's, and it is the only store read on the attach path for a user
+// principal -- so blocking it holds attach open at a point that is *inside* the admission and says
+// nothing about the handshake's own reads. `entered` reports arrival, `release` lets it finish.
+type gatedDisplayName struct {
+	Store
+	entered chan string
+	release chan struct{}
+}
+
+func newGatedDisplayName(t *testing.T, inner Store) *gatedDisplayName {
+	t.Helper()
+	gate := &gatedDisplayName{
+		Store:   inner,
+		entered: make(chan string, 8),
+		release: make(chan struct{}),
+	}
+	// Released unconditionally at the end of the test, so a case that fails before releasing leaves
+	// no goroutine parked in a store read for the rest of the package's run.
+	t.Cleanup(gate.releaseOnce)
+	return gate
+}
+
+func (g *gatedDisplayName) releaseOnce() {
+	select {
+	case <-g.release:
+	default:
+		close(g.release)
+	}
+}
+
+func (g *gatedDisplayName) FindUserDisplayName(ctx context.Context, userID string) (string, error) {
+	select {
+	case g.entered <- userID:
+	default:
+	}
+	select {
+	case <-g.release:
+	case <-ctx.Done():
+		return "", ctx.Err()
+	}
+	return g.Store.FindUserDisplayName(ctx, userID)
+}
+
+// A frame targeted at a user who has just read `ready` is delivered -- the coverage #220 replaced
+// with a barrier, restored as a test of the decision rather than a race against it.
+//
+// No barrier and no sleep, and the stranger has sent **nothing**: this is precisely the non-causal
+// case the review pass on #109 raised, since `targetUserId` names a *user* and the action that
+// produced this frame may have come from another tab, another device or a socket that has since
+// closed. It is dialled interleaved so `hello` reading `ready` as the *first* envelope is part of
+// the assertion, then split so the registry noise stops standing between the frame and `next`.
+func TestAFrameTargetedAtAUserThatHasJustBecomeReadyIsDelivered(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+
+	stranger := h.dialInterleaved(t)
+	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
+	stranger.split()
+
+	frame := sessionFrame("targeted-at-a-newcomer")
+	frame["targetUserId"] = testStranger
+	machine.sendJSON("frame", "", frame)
+
+	// A hang detector, not a wait for a membership: `ready` means attached, so a failure here is a
+	// relay that did not forward.
+	if envelope := stranger.next(5 * time.Second); envelope.Type != "frame" {
+		t.Fatalf("a user that had just read `ready` did not receive a frame targeted at them, got %+v", envelope)
+	}
+}
+
+// `ready` is not written until attach has returned. **This is the falsifier**: revert the reorder in
+// Server.serve and it fails every time, because the gate below holds attach open indefinitely rather
+// than relying on one goroutine being slower than another.
+func TestReadyIsNotWrittenUntilAttachHasReturned(t *testing.T) {
+	t.Parallel()
+	var gate *gatedDisplayName
+	h := newHarness(t, testFixture(), func(config *Config) {
+		gate = newGatedDisplayName(t, config.Store)
+		config.Store = gate
+	})
+
+	user := h.dial(t)
+	user.sendJSON("hello", "h", map[string]string{"token": h.token(t, tokens.KindUser, testOwner)})
+
+	// The handshake has authenticated and attach has begun: this read is inside it.
+	select {
+	case <-gate.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatalf("attach never read the display name, so this case proves nothing about the ordering")
+	}
+
+	// The point of the whole change. Anything at all here -- and on a relay that admits before it
+	// attaches it is `ready` -- fails.
+	user.expectNothing(300 * time.Millisecond)
+
+	gate.releaseOnce()
+	if envelope := user.next(5 * time.Second); envelope.Type != "ready" {
+		t.Fatalf("expected `ready` once attach returned, got %+v", envelope)
+	}
+}
+
+// A targeted payload that reaches nobody is counted; a broadcast into an empty room is not.
+//
+// Each step is behind uplinkBarrier, which proves the frame before it has been dispatched -- the
+// counter is read from the test's goroutine, so without that the assertion would race the relay's.
+func TestATargetedPayloadThatReachesNobodyIsCountedAndABroadcastIsNot(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+	machine := h.dial(t)
+	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
+
+	// A session-scoped frame with nobody watching that session. Ordinary, and deliberately not
+	// counted: instrumenting it would report every unobserved session as a fault.
+	machine.sendJSON("frame", "", sessionFrame("nobody-is-watching"))
+	machine.uplinkBarrier("drain-broadcast")
+	if got := h.relay.undeliveredTargeted.Load(); got != 0 {
+		t.Fatalf("a broadcast into an empty room was counted as undelivered: count = %d, want 0", got)
+	}
+
+	// Addressed at a user who is not connected at all.
+	targeted := sessionFrame("targeted-at-nobody")
+	targeted["targetUserId"] = testStranger
+	machine.sendJSON("frame", "", targeted)
+	machine.uplinkBarrier("drain-frame")
+	if got := h.relay.undeliveredTargeted.Load(); got != 1 {
+		t.Fatalf("a targeted frame that reached nobody: count = %d, want 1", got)
+	}
+
+	machine.sendJSON("signal", "", map[string]any{
+		"type": "relay.signal", "machineId": testMachine, "peerId": "p-1", "targetUserId": testStranger,
+		"body": map[string]any{"kind": "answer", "sdp": "v=0"},
+	})
+	machine.uplinkBarrier("drain-signal")
+	if got := h.relay.undeliveredTargeted.Load(); got != 2 {
+		t.Fatalf("a targeted signal that reached nobody: count = %d, want 2", got)
+	}
+}
+
+// A user's own `registry.user.online` still arrives *after* `ready`.
+//
+// The one ordering the reorder would otherwise have inverted on a client's own socket, and the
+// reason attach hands its arrival announcement back to serve instead of broadcasting it in place.
+func TestReadyIsWrittenBeforeAUsersOwnOnlineEvent(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, testFixture(), nil)
+
+	user := h.dialInterleaved(t)
+	user.sendJSON("hello", "h", map[string]string{"token": h.token(t, tokens.KindUser, testOwner)})
+
+	if first := user.next(5 * time.Second); first.Type != "ready" {
+		t.Fatalf("the first envelope on a user socket must be `ready`, got %+v", first)
+	}
+	second := user.next(5 * time.Second)
+	if second.Type != "registry" {
+		t.Fatalf("expected the user's own presence event after `ready`, got %+v", second)
+	}
+	var payload struct {
+		Type   string `json:"type"`
+		UserID string `json:"userId"`
+	}
+	if err := json.Unmarshal(second.Data, &payload); err != nil {
+		t.Fatalf("cannot read the registry payload %s: %v", second.Data, err)
+	}
+	if payload.Type != "registry.user.online" || payload.UserID != testOwner {
+		t.Fatalf("expected registry.user.online for %s, got %+v", testOwner, payload)
 	}
 }
