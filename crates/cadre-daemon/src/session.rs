@@ -21,6 +21,7 @@ use std::sync::Arc;
 use cadre_protocol::generated::{
     ApprovalResolvedData, EventKind, PermissionWithdrawnData, SessionEvent, SessionEventEvent,
 };
+use cadre_protocol::lifecycle::Lifecycle;
 use serde_json::{json, Map, Value};
 
 use crate::adapter::AgentSession;
@@ -77,6 +78,22 @@ pub(crate) struct Session {
     /// Which registration this is. A rollback compares epochs to tell "the conversation was rebound"
     /// from "the CLI exited"; see `lib.rs`.
     pub epoch: u64,
+    /// §3b's per-session state machine, and **the one production instance of it**.
+    ///
+    /// It lives here rather than in a driver for three reasons, in descending force. An adapter is
+    /// per *binding*: a T1 rebind replaces it, so a driver-owned machine would be one per binding,
+    /// contradicting the reducer's "one per session" rule. Half its inputs are the daemon's own and
+    /// reach no adapter — `approval_resolved`, `binding_changed`, the withdrawal sweeps, and the
+    /// `user_message` an `sdk` send writes — so a driver-owned machine could never leave
+    /// `requires_action`. And only the daemon holds the replayed-history guard the reducer's header
+    /// demands (`State::on_emitted`'s `alive` test), which is what keeps a mirror re-reading a
+    /// week-old transcript from driving one.
+    ///
+    /// **Fresh per registration, never carried across a rebind.** [`SessionOptions`] seeds the
+    /// replay ring and the seq because those are properties of the *conversation*; where the work
+    /// is, is a property of the *process*, and the process is exactly what a rebind replaced. A
+    /// machine inherited from a stopped agent would claim `running` for a turn nothing is executing.
+    pub lifecycle: Lifecycle,
     seq: i64,
     buffer: VecDeque<Buffered>,
     buffer_bytes: usize,
@@ -110,6 +127,7 @@ impl Session {
             session_id,
             agent,
             epoch,
+            lifecycle: Lifecycle::new(),
             seq: options.start_seq,
             buffer: VecDeque::new(),
             buffer_bytes: 0,
