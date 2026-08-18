@@ -46,6 +46,30 @@ It also means there is never a third destination to decide.
 session as one tab among many and rely on the user not opening a second there; a group whose
 membership is enforced cannot drift.
 
+### 2.0 The file previewer satisfies I2 with an editor, not with an empty group
+
+*(Added 2026-08-18, when Split Editor stopped refusing and started opening a previewer.)*
+
+The right column can now be opened deliberately, with no file in it. That looks like a hole in I2 -
+a right group with nothing to hold - and it is not one: what the previewer opens is a **placeholder
+editor** (`cadre.previewPlaceholder`, `src/workbench/previewPane.tsx`), a non-session editor like any
+other. I2 makes the group for it without an exception, and the empty state is real content rather
+than a group VS Code would draw its own watermark in.
+
+An empty group was considered and rejected. It is exactly what §2.2's enforcement removes as
+surplus, so it would appear and vanish - the original Split Editor defect, reintroduced by the
+feature meant to replace it. It is also unrenderable: the watermark in an empty group is VS Code's,
+and "Choose a file..." has to be ours.
+
+Two consequences follow, both deliberate:
+
+- The placeholder is **transient**. `planBuddyLayout` puts it in `close` as soon as any real
+  reference editor exists, so a file arriving replaces it rather than sitting beside it - decided in
+  the layer that already owns closing, so nothing races the enforcement loop.
+- The placeholder carries **no resource**, so I4 never remembers it (`cadre-preview:/empty` names
+  no file and has no provider). An empty previewer therefore survives a session switch instead of
+  being restored per session, and closes when the incoming session's own files return.
+
 ### 2.1 Enforcement, not hope
 
 VS Code lets a user drag a tab between groups, so the invariants have to be restored rather

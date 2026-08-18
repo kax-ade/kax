@@ -55,6 +55,14 @@ export interface BuddyEditor {
   readonly resource?: string;
   /** Unsaved work. Only the memory swap reads it - see {@link BuddySwapReport}. */
   readonly dirty?: boolean;
+  /**
+   * The file previewer's empty state (`previewColumn.ts`), which is an input and not a group.
+   *
+   * A reference like any other for I2's purposes - it is what makes the right group exist with no
+   * file open - but a transient one: {@link BuddyPlan.close} drops it as soon as a real file
+   * arrives, and it carries no `resource`, so I4 never remembers it.
+   */
+  readonly placeholder?: boolean;
 }
 
 export interface BuddyGroupState {
@@ -100,6 +108,12 @@ export interface BuddyPlan {
    * chat list (see `panes.tsx`'s header). A *file* is never closed by the planner,
    * which is what keeps §4's "neither direction closes an editor" true of the only
    * editors whose contents this app could lose.
+   *
+   * The one other thing that can appear here is the previewer's placeholder
+   * (`previewColumn.ts`), once a real file has arrived to take its place. It is the same
+   * argument, not an exception to it: the placeholder holds no contents, it exists only so the
+   * right group can exist while empty, and leaving it beside a file would be a permanent tab
+   * reading "no file open" next to an open file.
    */
   readonly close: readonly BuddyEditor[];
   /** Editors that are not in the group their role requires. */
@@ -125,7 +139,13 @@ export function planBuddyLayout(snapshot: BuddySnapshot, activeSessionId: string
   });
 
   const sessions = placed.filter((entry) => entry.editor.sessionId !== undefined);
-  const reference = placed.filter((entry) => entry.editor.sessionId === undefined);
+  const opened = placed.filter((entry) => entry.editor.sessionId === undefined);
+  // A real file makes the placeholder redundant, so it stops being part of the layout here and
+  // becomes something to close - decided in the one layer that already owns closing, rather than
+  // in a listener that would be a second writer racing the enforcement loop.
+  const files = opened.filter((entry) => entry.editor.placeholder !== true);
+  const stale = files.length > 0 ? opened.filter((entry) => entry.editor.placeholder === true) : [];
+  const reference = files.length > 0 ? files : opened;
   const chosen =
     sessions.find((entry) => entry.editor.sessionId === activeSessionId) ?? sessions[0];
 
@@ -142,7 +162,7 @@ export function planBuddyLayout(snapshot: BuddySnapshot, activeSessionId: string
     if (entry.groupIndex !== referenceIndex) moves.push({ editor: entry.editor, to: "reference" });
   }
 
-  const close = sessions.filter((entry) => entry !== chosen).map((entry) => entry.editor);
+  const close = [...sessions.filter((entry) => entry !== chosen), ...stale].map((entry) => entry.editor);
   // At least one group always exists in VS Code, empty or not, so "no roles" means
   // one empty group rather than none - the editor part as it looks today (I3).
   const wantedGroups = Math.max(roles.length, 1);
@@ -672,8 +692,11 @@ export function createBuddyLayout(options: BuddyLayoutOptions): BuddyLayoutHandl
      *   switch or lose the edit.
      * - **Resource-less.** An editor with no resource cannot be remembered (I4 stores
      *   resources) and therefore cannot be reopened, so closing it would be a
-     *   one-way door - the only editor in this app that is both is a hypothetical
-     *   contribution, and "we lost it" is not an acceptable answer for one.
+     *   one-way door, and "we lost it" is not an acceptable answer for one. The previewer's
+     *   placeholder is one of these, deliberately: a column the user asked for stays open across
+     *   a session switch rather than vanishing with the files it was beside. Nothing is lost by
+     *   not remembering it - it is not a file - and if the incoming session's own references
+     *   arrive, {@link planBuddyLayout} closes it.
      *
      * Either way it stays on screen into the incoming session, and is remembered for
      * *that* session on the next swap. That misattribution is the accepted cost; the

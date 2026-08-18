@@ -1,0 +1,170 @@
+import { describe, expect, it, vi } from "vitest";
+import { act, render, screen, fireEvent, waitFor } from "@testing-library/react";
+import type { SessionSummary } from "@cadre/protocol";
+import { AppProvider } from "../react/context.js";
+import type { Controller } from "../store/controller.js";
+import { createSessionStore } from "../store/store.js";
+import { PreviewEmpty, openPickedFile, parentDirectory, type PreviewOpen } from "./PreviewEmpty.js";
+
+const SESSION = {
+  sessionId: "s-1",
+  machineId: "m1",
+  vendor: "claude",
+  cwd: "/home/u/project",
+  name: "",
+  status: "idle",
+  startedAt: "2026-08-13T00:00:00.000Z",
+  lastSeq: -1,
+  state: "dead",
+} as unknown as SessionSummary;
+
+function stubController() {
+  return {
+    browseRoots: vi.fn(async () => ({ home: "/home/u", roots: [{ name: "/", path: "/" }], separator: "/" })),
+    browseDir: vi.fn(async (_machineId: string, path: string) => ({
+      machineId: "m1",
+      path,
+      parent: "/home/u",
+      entries: [{ name: "beta.txt", path: `${path}/beta.txt`, isDir: false }],
+    })),
+  } as unknown as Controller;
+}
+
+function mount(options: { session?: boolean; open?: PreviewOpen } = {}) {
+  const store = createSessionStore();
+  if (options.session !== false) {
+    store.setState({ sessions: new Map([[SESSION.sessionId, SESSION]]), activeSessionId: SESSION.sessionId });
+  }
+  const controller = stubController();
+  render(
+    <AppProvider value={{ store, controller }}>
+      <PreviewEmpty {...(options.open ? { open: options.open } : {})} />
+    </AppProvider>,
+  );
+  return { store, controller };
+}
+
+function spyOpen(overrides: Partial<PreviewOpen> = {}): PreviewOpen & { calls: string[] } {
+  const calls: string[] = [];
+  return {
+    calls,
+    registerRoot: overrides.registerRoot ?? vi.fn(async (_machineId: string, root: string) => {
+      calls.push(`register:${root}`);
+      return "cadre://m1/root";
+    }),
+    openFile: overrides.openFile ?? vi.fn(async (_machineId: string, path: string) => {
+      calls.push(`open:${path}`);
+    }),
+  };
+}
+
+describe("PreviewEmpty", () => {
+  it("says why the column is empty and offers the way out of it", () => {
+    mount();
+    expect(screen.getByText("No file open")).toBeTruthy();
+    expect((screen.getByRole("button", { name: "Choose a file..." }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  /*
+   * The picker browses a machine, and with no chat open there is none. Disabled *with the reason
+   * on screen*: a button that does nothing when pressed is the failure this replaces.
+   */
+  it("cannot browse with no chat open, and says so", () => {
+    mount({ session: false });
+    expect((screen.getByRole("button", { name: "Choose a file..." }) as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByText("Open a chat first, so there is a machine to browse.")).toBeTruthy();
+  });
+
+  it("browses the active session's machine, starting in its folder", async () => {
+    const { controller } = mount();
+    fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
+    await waitFor(() =>
+      expect(controller.browseDir).toHaveBeenCalledWith("m1", "/home/u/project", { signal: expect.anything() }),
+    );
+  });
+
+  it("registers the folder before opening the file it was picked from", async () => {
+    const open = spyOpen();
+    mount({ open });
+    fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
+    await waitFor(() => screen.getByText("beta.txt"));
+    fireEvent.click(screen.getByText("beta.txt"));
+
+    await waitFor(() => expect(open.calls).toEqual(["register:/home/u/project", "open:/home/u/project/beta.txt"]));
+    expect(open.openFile).toHaveBeenCalledWith("m1", "/home/u/project/beta.txt");
+  });
+
+  /*
+   * The machine is the one the picker was opened for. A chat that moves - or ends, handing the
+   * active slot to a chat on another machine - must not turn the row on screen into that machine's
+   * spelling of the same path, which is at best missing and at worst a different file.
+   */
+  it("opens on the machine the picker was opened for, not the one active when a row is clicked", async () => {
+    const open = spyOpen();
+    const { store } = mount({ open });
+    fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
+    await waitFor(() => screen.getByText("beta.txt"));
+
+    act(() => store.setState({ sessions: new Map([[SESSION.sessionId, { ...SESSION, machineId: "m2" }]]) }));
+    fireEvent.click(screen.getByText("beta.txt"));
+
+    await waitFor(() => expect(open.openFile).toHaveBeenCalledWith("m1", "/home/u/project/beta.txt"));
+    expect(open.registerRoot).toHaveBeenCalledWith("m1", "/home/u/project");
+  });
+
+  // A file that will not open has to say so *here*: the previewer is the only thing on screen, and
+  // a press that silently does nothing is indistinguishable from a broken button.
+  it("reports a file that would not open", async () => {
+    const open = spyOpen({ openFile: vi.fn(async () => Promise.reject(new Error("NoPermissions (FileSystemError)"))) });
+    mount({ open });
+    fireEvent.click(screen.getByRole("button", { name: "Choose a file..." }));
+    await waitFor(() => screen.getByText("beta.txt"));
+    fireEvent.click(screen.getByText("beta.txt"));
+
+    expect((await screen.findByRole("alert")).textContent).toBe("NoPermissions (FileSystemError)");
+  });
+});
+
+/**
+ * The order is the whole point (see `openPickedFile`), so it is asserted on the call log rather
+ * than on the two mocks separately - two `toHaveBeenCalled`s pass whichever way round they ran.
+ */
+describe("openPickedFile", () => {
+  it("registers the folder, then opens", async () => {
+    const open = spyOpen();
+    await openPickedFile("m1", "/home/u/project/a.ts", open);
+    expect(open.calls).toEqual(["register:/home/u/project", "open:/home/u/project/a.ts"]);
+  });
+
+  it("does not open a file whose folder could not be registered", async () => {
+    const open = spyOpen({ registerRoot: vi.fn(async () => Promise.reject(new Error("no machine"))) });
+    await expect(openPickedFile("m1", "/home/u/a.ts", open)).rejects.toThrow("no machine");
+    expect(open.openFile).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The quiet half of the same failure: `registerWorkspaceRoot` answers `undefined` when it
+   * registered nothing rather than throwing, and opening anyway would surface the *provider's*
+   * refusal - `NoPermissions` - for a folder this client never managed to allow in the first place.
+   */
+  it("does not open a file whose folder registered nothing", async () => {
+    const open = spyOpen({ registerRoot: vi.fn(async () => undefined) });
+    await expect(openPickedFile("m1", "/home/u/a.ts", open)).rejects.toThrow("/home/u");
+    expect(open.openFile).not.toHaveBeenCalled();
+  });
+});
+
+describe("parentDirectory", () => {
+  it.each([
+    ["/home/u/a.ts", "/home/u"],
+    ["C:\\Users\\u\\a.ts", "C:\\Users\\u"],
+    // A drive root keeps its slash: `C:` alone names the current directory on C:, not a folder.
+    ["C:\\a.ts", "C:\\"],
+    ["/a.ts", "/"],
+    // No separator at all is not a path this picker produces; answering it with "" would register
+    // an empty root, which `registerWorkspaceRoot` refuses - so the input is handed back instead.
+    ["a.ts", "a.ts"],
+  ])("reads %j as %j", (path, parent) => {
+    expect(parentDirectory(path)).toBe(parent);
+  });
+});

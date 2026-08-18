@@ -54,6 +54,7 @@ import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
 import { registerMarkdownEditor } from "./markdownPane.js";
+import { registerPreviewPane } from "./previewPane.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import {
   DEFAULT_SESSION_VIEW_KIND,
@@ -368,6 +369,9 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
      * that explains itself" fails with the await and passes without it.
      */
     const markdownReady = registerMarkdownEditor();
+    // The file previewer's placeholder pane, on the same schedule and for the same reason: its
+    // serializer has to exist before the editor part restores a persisted previewer column.
+    const previewReady = registerPreviewPane();
     const [
       {
         EditorPane,
@@ -745,6 +749,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     }
 
     const markdownEditor = await markdownReady;
+    const previewPane = await previewReady;
     const editorService = await getService(IEditorService);
     const groupsService = await getService(IEditorGroupsService);
     // The editor part restores its persisted layout during `initialize`; opening
@@ -846,6 +851,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
       dispose() {
         for (const registration of registrations) registration.dispose();
         markdownEditor.dispose();
+        previewPane.dispose();
         api = undefined;
       },
     };

@@ -9,7 +9,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -35,6 +35,7 @@ import { RelayControls } from "../components/RelayControls.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { SignInDialog } from "../components/SignInDialog.js";
 import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
+import { installVirtualRelay } from "./virtual-relay.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { matchesPublicKey } from "../crypto/shamir.js";
@@ -1228,6 +1229,7 @@ function WorkbenchBoot({
   markdownSideBySide = false,
   markdownScrollLine,
   pressSplitEditor = false,
+  chooseFile = false,
 }: {
   machineId: string;
   openPath?: string;
@@ -1245,6 +1247,8 @@ function WorkbenchBoot({
   markdownScrollLine?: number;
   /** Press VS Code's Split Editor button once everything else has settled. */
   pressSplitEditor?: boolean;
+  /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
+  chooseFile?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -1427,26 +1431,50 @@ function WorkbenchBoot({
         );
         // Thrown rather than skipped with `?.`, so a selector that stops matching - relabelled
         // action, changed markup, wrong editor active - leaves a console error and an unfinished
-        // boot instead of quietly shooting a window with no banner in it.
+        // boot instead of quietly shooting a window with nothing in it.
         //
         // It does **not** fail the run: `markReady` in `main.tsx` gates on the loading wrapper and
         // the workbench parts, not on this effect, so the page is marked ready either way and the
         // rejection is unhandled. That is the harness's contract for every boot step here, not
         // something this one changes. The gate for the behaviour is the e2e test
-        // ("Split Editor says why instead of flashing a third column"), which asserts the banner
-        // and does fail without it; this scenario is the picture.
+        // ("Split Editor opens a file previewer"), which asserts the column and does fail without
+        // it; this scenario is the picture.
         if (!button) throw new Error("pressSplitEditor: no Split Editor action in the editor title bar");
         button.click();
-        // The refusal is synchronous; the banner it renders is React's next commit. Waited on
-        // rather than assumed, for the same reason.
-        for (let attempts = 0; attempts < 200 && !document.querySelector("[data-workbench-problem]"); attempts += 1) {
+        // The press opens an editor, which is several awaits away - and buddy mode then has to
+        // arrange the column it lands in. Waited on rather than assumed, for the same reason.
+        for (
+          let attempts = 0;
+          attempts < 200 && !document.querySelector("[data-cadre-preview-empty]");
+          attempts += 1
+        ) {
           await sleep(25);
         }
-        if (!document.querySelector("[data-workbench-problem]")) {
-          throw new Error("pressSplitEditor: Split Editor was pressed and nothing was reported");
+        if (!document.querySelector("[data-cadre-preview-empty]")) {
+          throw new Error("pressSplitEditor: Split Editor was pressed and no previewer opened");
         }
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
         await nextFrame();
         await nextFrame();
+        if (chooseFile) {
+          // Our own markup this time, so a role query rather than a `data-` hook: the button is
+          // what a user presses, and its label is part of what the screenshot is evidence for.
+          const choose = [...document.querySelectorAll<HTMLButtonElement>("[data-cadre-preview-empty] button")]
+            .find((candidate) => candidate.textContent?.startsWith("Choose a file"));
+          if (!choose) throw new Error("chooseFile: the previewer offered no Choose a file... button");
+          choose.click();
+          // The picker lists a directory over the transport before it has rows to show, so
+          // "the dialog is mounted" is not "the dialog is worth photographing".
+          const listed = (): boolean =>
+            [...document.querySelectorAll('[role="dialog"] button')].some((row) =>
+              row.textContent?.startsWith("["),
+            );
+          for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
+          if (!listed()) throw new Error("chooseFile: the picker listed nothing to choose from");
+          await nextFrame();
+          await nextFrame();
+        }
       }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
       // only, exactly like `window.__cadreScenario`: the behaviours it exposes
@@ -1754,6 +1782,8 @@ function workbenchScenario(
     markdownScrollLine?: number;
     /** Press VS Code's own Split Editor button after settling, and shoot what it answers. */
     pressSplitEditor?: boolean;
+    /** With `pressSplitEditor`, go on to press **Choose a file...** and shoot the picker. */
+    chooseFile?: boolean;
     secondRoot?: boolean;
     /**
      * Seed and open a second session, so "what does this mode do with two of them"
@@ -1780,7 +1810,8 @@ function workbenchScenario(
     activeProjectKey?: string;
   },
 ): ReactElement {
-  const { store, controller } = createScenarioContext(options);
+  const { store, controller, mock } = createScenarioContext(options);
+  if (options.chooseFile) answerBrowse(mock);
   workspacePinned = false;
   seedMachines(store, [MACHINES[0]]);
   // The project is what the workspace roots come from now, so every workbench
@@ -1921,6 +1952,7 @@ function workbenchScenario(
             markdownSideBySide={options.markdownSideBySide}
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
+            chooseFile={options.chooseFile}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -2621,6 +2653,64 @@ function focusRingScenario(theme: Theme, mode: "light" | "dark"): ReactElement {
 }
 
 
+/**
+ * Answer the two filesystem commands the picker sends, over the workbench fixture's own paths.
+ *
+ * `installMemoryFileSystem` is the seam for *reading a file*, and it is a different seam entirely:
+ * the picker browses through the controller and the transport, so a workbench scenario that opens
+ * one would otherwise photograph a dialog stuck on its first listing. The tree is small and
+ * Windows-shaped because `EDITOR_CWD` is - `machine-studio` is a Windows machine, and a picker
+ * showing `/home/u` over it would be a picture of the wrong path rules.
+ */
+function answerBrowse(mock: MockSessionTransport): void {
+  const cwd = EDITOR_CWD;
+  const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
+    "C:/": { parent: null, entries: [{ name: "work", path: "C:/work", isDir: true }] },
+    "C:/work": { parent: "C:/", entries: [{ name: "cadre", path: cwd, isDir: true }] },
+    [cwd]: {
+      parent: "C:/work",
+      entries: [
+        { name: "docs", path: `${cwd}/docs`, isDir: true },
+        { name: "packages", path: `${cwd}/packages`, isDir: true },
+        { name: "DESIGN.md", path: `${cwd}/DESIGN.md`, isDir: false },
+        { name: "README.md", path: `${cwd}/README.md`, isDir: false },
+        { name: "package.json", path: `${cwd}/package.json`, isDir: false },
+      ],
+    },
+    [`${cwd}/docs`]: {
+      parent: cwd,
+      entries: [{ name: "BUDGETS.md", path: EDITOR_MARKDOWN_PATH, isDir: false }],
+    },
+  };
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    queueMicrotask(() => {
+      if (command.type === "fs.roots") {
+        mock.emit({
+          type: "fs.roots.result",
+          requestId: command.requestId,
+          machineId: command.machineId,
+          home: cwd,
+          roots: [{ name: "C:", path: "C:/" }],
+          separator: String.fromCharCode(92),
+        } as never);
+      } else if (command.type === "fs.listDir") {
+        const node = tree[String(command.path)];
+        mock.emit({
+          type: "fs.listDir.result",
+          requestId: command.requestId,
+          machineId: command.machineId,
+          path: command.path,
+          parent: node?.parent ?? null,
+          entries: node?.entries ?? [],
+          ...(node ? {} : { error: `ENOENT no such directory: ${String(command.path)}` }),
+        } as never);
+      }
+    });
+  };
+}
+
 /** The daemon-backed picker over a fake FS, opened on `initialPath`. */
 function pathPickerScenario(initialPath: string): ReactElement {
       const { store, controller, mock } = createScenarioContext();
@@ -2865,6 +2955,123 @@ function oversizeArchiveScenario(mode: "light" | "dark"): ReactElement {
     return jsonResponse({ error: "not found" }, 404);
   };
   return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={oversize} />);
+}
+
+/**
+ * A server you can actually join, for looking at rather than for testing.
+ *
+ * Every other scenario here poses a state; this one poses a *machine* and lets someone walk it.
+ * It starts where a new install starts - local workspace, nothing joined - and the corner's
+ * "Join a server..." leads all the way through: the public server (the dev define points it at
+ * `http://localhost:3000`, and no such relay has to be running) or any address typed into the
+ * invite box, then an account, then enrolment, then a recovery code, then a rail full of
+ * workspaces belonging to the server just joined.
+ *
+ * Two fakes and no more. `installVirtualRelay` answers the REST calls (see virtual-relay.ts), and
+ * `switchContext` is replaced the way `workspace-rail` and `server-switcher` already replace it,
+ * because a joined server is *dialled* next and there is no socket at the other end. Everything
+ * between - the dialog, the probe, the keypair, the store, the rail - is the real thing.
+ *
+ * The roster is seeded on the switch rather than up front, because the `serverId` it has to be
+ * keyed by does not exist until someone has typed an address and a name: it is
+ * `relayUrl#userId`, both of them chosen in the dialog. Joining a second server produces a second
+ * roster, so the switcher has something to switch between.
+ */
+function virtualServerScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ connection: "connected", themeMode: mode });
+  seedLocalMode(store);
+  installVirtualRelay();
+
+  const rostered = new Set<string>();
+  function fillRoster(contextId: string): void {
+    if (contextId === "local" || rostered.has(contextId)) return;
+    rostered.add(contextId);
+    // The machines a relay context would have reported on connecting. Without them a workspace's
+    // projects name a machine nothing knows about, which reads as an unhealthy checkout.
+    store.getState().setMachines([MACHINES[0], MACHINES[1]], contextId);
+    store.getState().setOrgTree({ workspaces: virtualWorkspaces() }, contextId);
+  }
+
+  // Counts *workspaces*, and is why this is not `rostered.size`: that counts servers, so every
+  // workspace added after a join got the same number, and two with the same name then got the same
+  // `workspaceId` - one workspace wearing two icons, both selecting the other.
+  let created = 0;
+
+  function addWorkspace(contextId: string, name: string): OrgWorkspaceNode {
+    created += 1;
+    const workspace: OrgWorkspaceNode = {
+      workspaceId: `workspace-virtual-${created}-${slug(name)}`,
+      name,
+      role: "owner",
+      createdAt: new Date().toISOString(),
+      projects: [],
+    };
+    const existing = store.getState().contexts.get(contextId)?.org?.workspaces ?? [];
+    store.getState().setOrgTree({ workspaces: [...existing, workspace] }, contextId);
+    return workspace;
+  }
+
+  const scenarioController: Controller = {
+    ...controller,
+    async switchContext(scope) {
+      store.getState().setActiveScope(scope);
+      store.getState().setConnection("connected", undefined, scope.contextId);
+      fillRoster(scope.contextId);
+    },
+    // `+` works too: the dialog's create and join both act on the active context, so a preview
+    // that let you open it and not use it would stop exactly where the interesting part starts.
+    async createWorkspace(name) {
+      return addWorkspace(store.getState().active.contextId, name);
+    },
+    async joinWorkspace(code) {
+      addWorkspace(store.getState().active.contextId, `Invited (${code})`);
+    },
+  };
+  return renderApp(store, scenarioController);
+}
+
+/** The roster a freshly joined server hands over: enough to fill the rail and one real project. */
+function virtualWorkspaces(): OrgWorkspaceNode[] {
+  return [
+    {
+      workspaceId: "workspace-virtual-acme",
+      name: "Acme",
+      role: "owner",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [{
+        projectId: "org-project-virtual-acme",
+        workspaceId: "workspace-virtual-acme",
+        name: "Acme App",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        checkouts: [{
+          checkoutId: "checkout-virtual-acme",
+          projectId: "org-project-virtual-acme",
+          machineId: "machine-studio",
+          path: "C:/work/acme",
+          daemonProjectId: "daemon-virtual-acme",
+          createdAt: "2026-06-25T00:00:00.000Z",
+        }],
+      }],
+    },
+    {
+      workspaceId: "workspace-virtual-design",
+      name: "Design Guild",
+      role: "member",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [],
+    },
+    {
+      workspaceId: "workspace-virtual-weekend",
+      name: "Weekend Hacks",
+      role: "owner",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [],
+    },
+  ];
+}
+
+function slug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "workspace";
 }
 
 export const SCENARIOS: Scenario[] = [
@@ -4526,6 +4733,26 @@ export const SCENARIOS: Scenario[] = [
       return joinServerScenario("dark");
     },
   },
+  {
+    /**
+     * Not a state to photograph but a machine to walk: a first run with a relay behind it that
+     * answers, so the whole join can be *done* rather than posed. See `virtualServerScenario`.
+     */
+    id: "virtual-server",
+    title: "Join a virtual server",
+    description: "A first run wired to a relay that does not exist: join it, and the rail fills.",
+    render() {
+      return virtualServerScenario("light");
+    },
+  },
+  {
+    id: "virtual-server-dark",
+    title: "Join a virtual server (dark)",
+    description: "The same walkable join under the dark theme.",
+    render() {
+      return virtualServerScenario("dark");
+    },
+  },
   // --- sign-in and workspaces ---------------------------------------------------------------
   //
   // `AddWorkspaceDialog` had no scenario, which is why the redesign that replaced it had no
@@ -4641,20 +4868,51 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "buddy-split-editor-refused",
-    title: "Buddy - Split Editor answers instead of flashing",
+    id: "buddy-preview-empty",
+    title: "Buddy - Split Editor opens the file previewer",
     description:
-      "VS Code's own Split Editor Right pressed while buddy mode is enforcing. The button belongs "
-      + "to the view-common override and carries a `when` we cannot flip, so unlike Open Preview to "
-      + "the Side it stays on screen - what changes is that pressing it now says why a third column "
-      + "cannot exist, where before it added one and had it taken away a frame later.",
+      "VS Code's own Split Editor pressed with nothing but a chat open. The button belongs to the "
+      + "view-common override and carries a `when` we cannot flip, so it stays on screen - what "
+      + "changes is what it does: it used to add a third column and have it taken away a frame "
+      + "later, then to refuse, and now it opens the previewer. The empty state is an editor and "
+      + "not an empty group, which is what lets I2 make the column for it (`previewColumn.ts`).",
     render() {
       return workbenchScenario({
         themeMode: "light",
         layoutMode: "buddy",
-        openFile: true,
-        secondSession: true,
         pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-preview-empty-dark",
+    title: "Buddy - the file previewer (dark)",
+    description:
+      "The same empty previewer under the dark tokens, where the muted copy and the group border "
+      + "between the two columns both have to stay readable.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-preview-picker",
+    title: "Buddy - choosing a file for the previewer",
+    description:
+      "**Choose a file...** pressed in the empty previewer. There is no file tree in this app, so "
+      + "this picker is the only way to open a file from the GUI - it browses the *active chat's* "
+      + "machine, starting in that chat's working directory, and what it selects is registered as "
+      + "a workspace root before it is opened (the `cadre://` provider refuses anything outside "
+      + "one).",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pressSplitEditor: true,
+        chooseFile: true,
       });
     },
   },
