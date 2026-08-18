@@ -34,10 +34,23 @@ use std::path::{Path, PathBuf};
 /// itself `async`, and awaiting *inside* the walk would interleave the tree traversal with
 /// `stat`/`locate` I/O in a way the TypeScript's collect-then-iterate shape does not. Collect
 /// what you need here, act on it after.
-pub(crate) async fn find_jsonl(dir: &Path, mut visit: impl FnMut(PathBuf)) {
+/// Walk `dir` for `.jsonl` files, reporting whether the walk was **complete**.
+///
+/// `false` means at least one directory could not be enumerated — a permission error, a home that is
+/// not mounted, a directory removed mid-walk. The paths found are still reported, because a partial
+/// answer is fine for *adopting*: the next sweep picks up whatever was missed.
+///
+/// It is not fine for *retiring*. A caller that treats "not in the walk" as "gone" would, on a root it
+/// could not read, retire every mirror under it — a transient I/O error would wipe the roster. So the
+/// completeness is returned rather than assumed, and `scan_once` retires nothing on an incomplete
+/// sweep. (Raised by an independent review.)
+#[must_use]
+pub(crate) async fn find_jsonl(dir: &Path, mut visit: impl FnMut(PathBuf)) -> bool {
     let mut stack: Vec<PathBuf> = vec![dir.to_path_buf()];
+    let mut complete = true;
     while let Some(current) = stack.pop() {
-        let Ok(mut entries) = tokio::fs::read_dir(&current).await else {
+        let Ok(entries) = tokio::fs::read_dir(&current).await else {
+            complete = false;
             continue;
         };
         // Sub-directories are pushed onto the stack after this directory's own files have been
@@ -45,7 +58,15 @@ pub(crate) async fn find_jsonl(dir: &Path, mut visit: impl FnMut(PathBuf)) {
         // TypeScript's ordering closely enough that a test asserting on "which file was adopted
         // first" behaves the same, without holding the whole listing in memory.
         let mut dirs: Vec<PathBuf> = Vec::new();
-        while let Ok(Some(entry)) = entries.next_entry().await {
+        // An error here ends this directory early, so the walk is no longer complete either.
+        let mut entries = entries;
+        while let Some(entry) = match entries.next_entry().await {
+            Ok(entry) => entry,
+            Err(_) => {
+                complete = false;
+                None
+            }
+        } {
             let path = entry.path();
             match entry.file_type().await {
                 Ok(kind) if kind.is_dir() => dirs.push(path),
@@ -67,4 +88,5 @@ pub(crate) async fn find_jsonl(dir: &Path, mut visit: impl FnMut(PathBuf)) {
         }
         stack.extend(dirs.into_iter().rev());
     }
+    complete
 }
