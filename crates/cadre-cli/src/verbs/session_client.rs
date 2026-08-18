@@ -87,6 +87,20 @@ use super::session_format::{field, format_event, or_chain, or_else, or_empty, st
 /// is far past any of that and still short enough to be an answer rather than a hang.
 const SPAWN_DEADLINE: Duration = Duration::from_secs(60);
 
+/// How long an attach waits for the key that lets it send anything at all.
+///
+/// Much shorter than [`SPAWN_DEADLINE`], and the difference is the point: that one waits on a process
+/// launch and two relay hops, while this waits on a grant the machine published *before* this run
+/// started, fetched over REST as the connection opens. If it is coming it is already on its way.
+///
+/// It exists because the alternative is silence. A session-scoped frame sealed under no key is
+/// dropped by the sender, so an attach to a session whose machine is no longer serving it never
+/// reaches the wire — and the machine therefore never gets to answer `unknown session`. Measured
+/// against a real relay: `cadre attach` on such a session wrote nothing to either stream and exited
+/// **0**. See `a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker` in
+/// `cadre-forwarder`, which records why the refusal cannot arrive.
+const ATTACH_KEY_DEADLINE: Duration = Duration::from_secs(10);
+
 /// `--permissions allow|deny|prompt`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PermissionPolicy {
@@ -107,13 +121,17 @@ pub enum RunSessionError {
     Transport(ClientError),
     /// The spawn produced no session. Already a sentence addressed to the user.
     Spawn(String),
+    /// The attach could not be made. Separate from [`Self::Spawn`] because a caller can tell the
+    /// variants apart even where `Display` cannot, and filing an attach's failure under `Spawn` puts
+    /// a wrong answer in front of whoever matches on it next. (Raised by an independent review.)
+    Attach(String),
 }
 
 impl std::fmt::Display for RunSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(err) => write!(f, "{err}"),
-            Self::Spawn(message) => write!(f, "{message}"),
+            Self::Spawn(message) | Self::Attach(message) => write!(f, "{message}"),
         }
     }
 }
@@ -122,7 +140,7 @@ impl std::error::Error for RunSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(err) => Some(err),
-            Self::Spawn(_) => None,
+            Self::Spawn(_) | Self::Attach(_) => None,
         }
     }
 }
@@ -588,6 +606,23 @@ async fn drive(
             }));
         }
         RunSessionStart::Attach { session_id } => {
+            // **Before the attach, not after it.** The transport drops a session-scoped frame it
+            // cannot seal, so sending first would discard the attach and leave nothing to wait on —
+            // see [`ATTACH_KEY_DEADLINE`]. A transport with nothing to be ready for answers `true`
+            // immediately, so the loopback path does not wait at all.
+            let deadline = tokio::time::Instant::now() + ATTACH_KEY_DEADLINE;
+            while !client.session_scope_ready(session_id) {
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(RunSessionError::Attach(format!(
+                        "session {session_id} is in the relay's registry, but no key for it \
+                         arrived in {}s — which is what a session whose machine has stopped \
+                         serving it looks like. Nothing could be sent, so nothing was. `cadre \
+                         ps` lists what that machine is actually running.",
+                        ATTACH_KEY_DEADLINE.as_secs(),
+                    )));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
             client.send(&ClientCommand::SessionAttach(SessionAttach {
                 from_seq: 0,
                 session_id: session_id.clone(),
@@ -805,6 +840,10 @@ mod tests {
         /// The relay's answer to [`SessionTransport::session_events_require_attach`]. Default
         /// `false`, which is the loopback daemon and every pre-#181 test.
         room_scoped: bool,
+        /// Whether a session scope has no key **yet**. Default `false` — ready — so every test that
+        /// predates the attach wait is unaffected. A `Mutex` rather than a plain `bool` so a test can
+        /// let the key arrive mid-run, which is the case the poll exists for.
+        no_session_key: Mutex<bool>,
     }
 
     impl FakeTransport {
@@ -812,6 +851,17 @@ mod tests {
         /// it has attached.
         fn relay() -> Self {
             Self { room_scoped: true, ..Self::default() }
+        }
+
+        /// A relay holding no key for the session — what a session its machine has stopped serving
+        /// looks like: the grant was never published and never will be.
+        fn relay_without_the_session_key() -> Self {
+            Self { room_scoped: true, no_session_key: Mutex::new(true), ..Self::default() }
+        }
+
+        /// The grant arriving, as `accept_grant` would deliver it.
+        fn grant_the_session_key(&self) {
+            *self.no_session_key.lock().expect("session key flag") = false;
         }
 
         fn sent(&self) -> Vec<Value> {
@@ -886,6 +936,10 @@ mod tests {
 
         fn session_events_require_attach(&self) -> bool {
             self.room_scoped
+        }
+
+        fn session_scope_ready(&self, _session_id: &str) -> bool {
+            !*self.no_session_key.lock().expect("session key flag")
         }
     }
 
@@ -2066,6 +2120,95 @@ mod tests {
                 if message.contains("never answered this spawn")),
             "the deadline's own sentence, not the generic one: {err}"
         );
+    }
+
+    /// **An attach that could never send anything says so, instead of exiting 0.**
+    ///
+    /// The relay drops a session-scoped frame it cannot seal, and it can only seal one for a session
+    /// whose machine published a key grant — which a machine does only for a session it is serving.
+    /// So an attach to a session that has ended is discarded before it reaches the wire, the machine
+    /// never gets to answer `unknown session`, and nothing ever arrives to wait for. Measured against
+    /// a real relay, `cadre attach` on such a session wrote nothing to either stream and exited 0.
+    ///
+    /// `cadre-forwarder`'s ignored `a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker`
+    /// records the other half — that the refusal cannot cross the relay — and why.
+    #[tokio::test(start_paused = true)]
+    async fn an_attach_with_no_key_for_its_session_is_refused_rather_than_silent() {
+        let client = Arc::new(FakeTransport::relay_without_the_session_key());
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach { session_id: "s-ended".to_string() },
+            PermissionPolicy::Allow,
+            false,
+        );
+
+        let err = harness.await_error().await;
+        assert!(
+            matches!(&err, RunSessionError::Attach(message)
+                if message.contains("no key for it arrived")
+                    && message.contains("cadre ps")),
+            "it must name what happened and where to look: {err}"
+        );
+        // And it must not have sent the attach it could not seal.
+        assert_eq!(client.find("session.attach"), None, "{:?}", client.types());
+    }
+
+    /// The control: a relay that *does* hold the key attaches immediately, with no wait to speak of.
+    #[tokio::test(start_paused = true)]
+    async fn an_attach_whose_key_is_present_does_not_wait() {
+        let client = Arc::new(FakeTransport::relay());
+        let before = tokio::time::Instant::now();
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach { session_id: "s-live".to_string() },
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        assert_eq!(
+            client.find("session.attach").map(|c| c["sessionId"].clone()),
+            Some(json!("s-live"))
+        );
+        // Under one poll interval, which is what "did not wait" means here: the loop sleeps in 20ms
+        // steps, so anything below that proves it never slept once. Not zero — `flush` yields, and
+        // paused time advances a little for that on its own. (Bound suggested by an independent
+        // review; zero was too strict for the harness rather than for the code.)
+        assert!(
+            tokio::time::Instant::now() - before < Duration::from_millis(20),
+            "a ready scope must not be waited on: {:?} passed",
+            tokio::time::Instant::now() - before
+        );
+        harness.end().await;
+    }
+
+    /// The path the poll is actually for: not ready, then ready, and the attach goes out once it is.
+    /// Without this the loop could be replaced by a single check and both other tests would pass.
+    /// (Raised by an independent review.)
+    #[tokio::test(start_paused = true)]
+    async fn an_attach_waits_for_a_key_that_arrives_and_then_sends() {
+        let client = Arc::new(FakeTransport::relay_without_the_session_key());
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach { session_id: "s-soon".to_string() },
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        assert_eq!(client.find("session.attach"), None, "nothing sent while unready");
+
+        client.grant_the_session_key();
+        flush().await;
+        // Paused time advances only as the poll sleeps, so this is the loop noticing.
+        tokio::time::advance(Duration::from_millis(40)).await;
+        flush().await;
+
+        assert_eq!(
+            client.find("session.attach").map(|c| c["sessionId"].clone()),
+            Some(json!("s-soon")),
+            "the attach must go out once the key is there: {:?}",
+            client.types()
+        );
+        harness.end().await;
     }
 
     /// Two runs mint two ids. Stated as a test because the whole correlation rests on it, and a
