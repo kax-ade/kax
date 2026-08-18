@@ -196,35 +196,33 @@ pub const DEFAULT_SUBMIT_DELAY_MS: u64 = 150;
 ///
 /// # Kept, deliberately, beside Spec B2's state machine — and why
 ///
-/// `cadre_protocol::lifecycle` supersedes the *reasoning* this check stands in for, and its module
-/// header carries the failure-mode-by-failure-mode analysis. The short version: what the state
-/// machine genuinely subsumes is the **arming**, which is this check's three ad-hoc flags
-/// (`saw_line`, `warned_silent`, `silence_armed`) doing by hand what a state plus an observation
-/// counter do by construction — and with them the two limits they impose, that it fires only
-/// before the first line and only once per session. What it does **not** subsume is the timer:
-/// detecting that nothing arrived is a question about elapsed time, and a state machine has no
-/// clock. Nor should it subsume the *message*: "the transcript is not being written" is a claim
-/// about a file, and `state_update` is a claim about the work, and collapsing two meanings into
-/// one word is the `SessionClass` mistake this codebase has already made once.
+/// **The machine subsumes none of this check's five failure modes, and #239's table said two and a
+/// half.** That table presupposed a *driver-owned* `Lifecycle`. The instance lives in
+/// `cadre_daemon::session::Session` instead — see the field's own comment for the three reasons —
+/// and a driver cannot reach into the daemon, so this file cannot consult a `Lifecycle` at all.
+/// Mode by mode, at the numbering the reducer's header uses: 1 and 5 were already "no" and are
+/// unchanged; 2, 3 and 4 are fixed *here*, locally, and not by the machine.
 ///
-/// So the intended end state is this timer, re-founded on the predicate "still `running`, and
-/// `Lifecycle::observations` has not moved since the send armed it". It is **not** done here, for
-/// one blunt reason and one sharp one.
+/// What the reducer really contributed is the **shape** of the predicate, and that was worth
+/// taking. The check is now "this window elapsed and the count of normalized events pushed did not
+/// move", asked afresh on every arming — which is [`cadre_protocol::lifecycle::Lifecycle`]'s own
+/// argument for a counter over a latch ("a watchdog asks *has anything arrived since I started
+/// waiting*, which a latch can only answer once"), re-founded on this session's own state. It is
+/// also strictly better than the raw-line check it replaces: a transcript written with records
+/// CADRE cannot normalize leaves the chat view just as empty, and counting lines calls that
+/// healthy. `requires_action` comes from the same place — the driver's own outstanding-approval
+/// set is the fact the reducer's state is computed *from*, so the gate needs no reducer.
 ///
-/// The blunt reason: **nothing constructs a `Lifecycle` yet.** No driver holds one, so there is no
-/// instance for this timer to consult, and creating one here would put the reducer's only
-/// production instance inside the mode D9 gates out of Preview.
+/// Three things are kept and are not oversights.
 ///
-/// The sharp one, stated more carefully than the first draft of this comment did — an independent
-/// review was right that the first version overweighted it. Most of the false-positive protection
-/// comes from the **observation counter**, not from `requires_action`: an approval wait is
-/// normally preceded by the transcript line for the user turn, which moves the counter and
-/// disarms the check on its own. What `requires_action` adds is the case the counter cannot
-/// cover — a block that begins with *no* intervening observation, where the only thing that
-/// distinguishes "waiting for a human" from "the transcript is dead" is that CADRE knows it asked
-/// a question. That needs the approval gate to feed the machine, which is the same driver-wiring
-/// change as above. So the two land together rather than the timer going first, and until they do
-/// `saw_line` keeps covering both cases by refusing to fire once any line has been read.
+/// **The timer**, because detecting that nothing arrived is a question about elapsed time and a
+/// state machine has no clock. **The send-arming**, because output alone is not evidence of
+/// anything — a person browsing `/config` in the TUI produces bytes for as long as they scroll and
+/// no transcript line is due for any of it, where a message CADRE typed *is* evidence. And **the
+/// wording**, because "the transcript is not being written" is a claim about a *file* while
+/// `state_update` is a claim about the *work*; they are different assertions, both are wanted, and
+/// collapsing two meanings into one word is the `SessionClass` mistake this codebase has already
+/// made once.
 pub const DEFAULT_TRANSCRIPT_SILENCE_MS: u64 = 10_000;
 
 /// How long a dead reader is given to be explained by the child exiting, before it is reported as a
@@ -564,13 +562,14 @@ impl AgentAdapter for ClaudePtyAdapter {
             stopped,
             queued: Arc::new(AtomicU64::new(0)),
             writes: tokio::sync::Mutex::new(()),
-            saw_line: Arc::new(AtomicBool::new(false)),
+            observations: Arc::new(AtomicU64::new(0)),
             warned_silent: Arc::new(AtomicBool::new(false)),
             bytes_since_send: Arc::new(AtomicU64::new(0)),
             transcript_path: opts.arg_str("transcriptPath").map(str::to_string),
             tail_offset: Arc::new(AtomicU64::new(0)),
             silence_armed: Arc::new(AtomicBool::new(false)),
             byte_sub: Mutex::new(None),
+            verdict: Mutex::new(()),
         });
 
         session.start_channels(&opts, reader_end_rx);
@@ -741,9 +740,13 @@ async fn report_reader_end(
 ///   TUI produces bytes for as long as they scroll, and no transcript line is due for any of it. A
 ///   message CADRE typed *is* evidence.
 ///
-///   And it fires only while **no line has ever been read**. A long block cannot trip it: the user
-///   turn that started the block is itself a line, so by the time the agent has been working for
-///   ten seconds the channel has already proved itself.
+///   It is asked **on every turn**, not once per session. The predicate is "this window elapsed and
+///   [`PtySession::observations`] did not move", so a transcript that worked and then stopped is
+///   reported — which is how a `pty` binding actually fails, since the user turn that starts a
+///   block is itself a line and the old first-line-only check called that healthy for the rest of
+///   the session. Two things keep it from crying wolf: the counter is over *normalized events*, so
+///   a channel producing anything a chat view can draw disarms it; and an outstanding approval
+///   disarms it too, because a session waiting on a human is not a session whose transcript died.
 ///
 ///   The wording reports what was observed (a send, an elapsed time, whether the terminal is
 ///   producing output) rather than a cause: the same silence is produced by a disabled transcript,
@@ -766,13 +769,33 @@ struct PtySession {
     queued: Arc<AtomicU64>,
     /// Serializes `send()`, so two messages cannot interleave across the gap before the CR.
     writes: tokio::sync::Mutex<()>,
-    saw_line: Arc<AtomicBool>,
+    /// Normalized events this binding's transcript has produced, ever.
+    ///
+    /// A counter and not a latch, which is the whole of the watchdog's re-founding: a check asks
+    /// "has anything arrived since I armed", and a latch can only answer that once. Counting
+    /// *normalized* events rather than lines is the second half — a record CADRE cannot normalize
+    /// leaves the chat view as empty as no record at all.
+    observations: Arc<AtomicU64>,
+    /// Whether a silence warning is currently standing. **Not** "has ever warned": it is cleared by
+    /// the retraction, so a channel that recovered and went quiet again can be reported again.
     warned_silent: Arc<AtomicBool>,
+    /// Terminal bytes seen during the window that is armed now. Reset and re-subscribed per arming;
+    /// see [`PtySession::arm_silence_check`].
     bytes_since_send: Arc<AtomicU64>,
     transcript_path: Option<String>,
     tail_offset: Arc<AtomicU64>,
+    /// One window at a time. Not a record of whether the check has ever run.
     silence_armed: Arc<AtomicBool>,
     byte_sub: Mutex<Option<crate::types::Subscription>>,
+    /// Serializes the watchdog's warn / retract decision.
+    ///
+    /// The decision is three steps — compare the observation count, flip [`Self::warned_silent`],
+    /// say so — taken from two tasks: a check expiring, and a transcript line arriving. Atomics make
+    /// each step atomic and the sequence atomic in none, which admits a retraction published before
+    /// the warning it retracts and a warning that no later line can take back. Held across
+    /// `sink.emit`, which is a send on an unbounded channel and never blocks; nothing awaits under
+    /// it.
+    verdict: Mutex<()>,
 }
 
 impl PtySession {
@@ -848,14 +871,6 @@ impl PtySession {
             return;
         };
 
-        // Only while a divergence check could still be pending: counting bytes for the whole life
-        // of a healthy binding would subscribe a listener to a TUI's redraws for nothing.
-        let counter = Arc::clone(&self.bytes_since_send);
-        let sub = self.channel.on_data(Box::new(move |chunk| {
-            counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
-        }));
-        *self.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sub);
-
         let (mut tailer, mut lines) =
             FileTailer::new(&path, FileTailerOptions::from_args(&opts.args));
         let raw_unknown = opts.arg_true("rawUnknownLines");
@@ -872,9 +887,14 @@ impl PtySession {
                 tailer.poll().await;
                 offset.store(tailer.offset(), Ordering::Relaxed);
                 while let Some(line) = lines.try_recv() {
-                    session.note_line();
                     let opts = TranscriptNormalizeOptions::raw(raw_unknown);
-                    for event in normalize_claude_transcript_line(&line, &opts) {
+                    let events = normalize_claude_transcript_line(&line, &opts);
+                    // Counted **before** the events are pushed, so the counter can only lead the
+                    // sink and never lag it. Counting afterwards leaves a window in which a check
+                    // expiring reads an unmoved count and reports a dead transcript whose events
+                    // are already in the stream. (Raised by an independent review.)
+                    session.note_observations(events.len() as u64);
+                    for event in events {
                         session.sink.push(event);
                     }
                 }
@@ -886,13 +906,27 @@ impl PtySession {
         });
     }
 
-    /// The structure channel proved itself. Disarms the watchdog, and retracts a warning it emitted.
-    fn note_line(&self) {
-        if self.saw_line.swap(true, Ordering::SeqCst) {
+    /// The structure channel produced something a chat view can draw.
+    ///
+    /// **Normalized events, not raw lines**, which is the difference §3b's reducer establishes and
+    /// this borrows: a transcript being written with records CADRE cannot normalize leaves the chat
+    /// view exactly as empty as one that is not written at all, and counting bytes calls that
+    /// healthy. A line that yields nothing therefore proves nothing and is not counted.
+    ///
+    /// Retracts a standing warning as well. `warned_silent` is cleared here rather than latched for
+    /// the session, which is what lets a channel that recovered and then went quiet again be
+    /// reported a second time.
+    fn note_observations(&self, produced: u64) {
+        if produced == 0 {
             return;
         }
-        *self.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        if !self.warned_silent.load(Ordering::SeqCst) {
+        // Under the verdict lock, because "count it, decide whether a warning stands, and retract
+        // it" has to be one step against a check expiring in the same instant. With three separate
+        // atomics each move is atomic and the sequence is not, which admits a retraction published
+        // before the warning it retracts. (Raised by an independent review.)
+        let _verdict = self.verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.observations.fetch_add(produced, Ordering::SeqCst);
+        if !self.warned_silent.swap(false, Ordering::SeqCst) {
             return;
         }
         self.sink.emit(
@@ -908,46 +942,95 @@ impl PtySession {
         );
     }
 
-    /// Arm the divergence check on the first send. See the type comment for why a send and not
-    /// bytes.
+    /// Arm the divergence check on a send. See the type comment for why a send and not bytes.
+    ///
+    /// **Re-armable, and that is the whole re-founding.** The predicate is "this window elapsed and
+    /// the observation count did not move", asked afresh on every turn, where the three ad-hoc flags
+    /// it replaces could only ask it once and only before the first line. `silence_armed` survives
+    /// as the "one window at a time" guard and nothing more.
+    ///
+    /// **A send arriving while a window is open gets no window of its own**, and that is a stated
+    /// limitation rather than an oversight. Giving it one means two timers sharing `before`, the
+    /// byte counter and the subscription, which is a generation problem for a check whose whole
+    /// output is one advisory line. What it costs is a second turn inside ten seconds of the first
+    /// going unchecked — on a channel that demonstrably worked ten seconds ago, and the turn after
+    /// the window closes is checked normally. The check it replaces did not cover that case either,
+    /// nor any case after the first line.
     fn arm_silence_check(self: &Arc<Self>) {
-        if self.transcript_path.is_none()
-            || self.saw_line.load(Ordering::SeqCst)
-            || self.warned_silent.load(Ordering::SeqCst)
-            || self.silence_armed.swap(true, Ordering::SeqCst)
-        {
+        if self.transcript_path.is_none() {
             return;
         }
+        // Read **before** the window is declared open, which is the conservative order: an
+        // observation landing between this load and the swap disarms the check that is about to be
+        // armed, where reading afterwards would fold that observation into the baseline and warn
+        // about a line that had already arrived. A missed warning is recoverable by the next send;
+        // a warning about a healthy transcript is what this check exists not to do.
+        let before = self.observations.load(Ordering::SeqCst);
+        if self.silence_armed.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // Subscribed per arming, and dropped when the window closes. Two reasons, and the second is
+        // a defect the first version had: counting bytes for the whole life of a healthy binding
+        // subscribes a listener to a TUI's redraws for nothing, and a subscription taken once at
+        // start-up and dropped at the first line answers zero for every later check — so a warning
+        // about a live terminal would say it had produced nothing.
         self.bytes_since_send.store(0, Ordering::SeqCst);
+        let counter = Arc::clone(&self.bytes_since_send);
+        let sub = self.channel.on_data(Box::new(move |chunk| {
+            counter.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+        }));
+        *self.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(sub);
         let session = Arc::clone(self);
         tokio::spawn(async move {
             tokio::time::sleep(session.transcript_silence).await;
+            // This window's byte accounting is read and torn down **before** the flag is released,
+            // and the verdict is taken before it too. Releasing first lets a fresh arming zero the
+            // counter this check is about to read and install a subscription this task then drops
+            // on its behalf, leaving the next warning blind to a live terminal. (Raised by an
+            // independent review.)
+            let bytes = session.bytes_since_send.load(Ordering::SeqCst);
+            *session.byte_sub.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            session.report_silence(before, bytes);
             session.silence_armed.store(false, Ordering::SeqCst);
-            if session.stopped.load(Ordering::SeqCst)
-                || session.saw_line.load(Ordering::SeqCst)
-                || session.warned_silent.swap(true, Ordering::SeqCst)
-            {
-                return;
-            }
-            let seconds = session.transcript_silence.as_secs();
-            let terminal = if session.bytes_since_send.load(Ordering::SeqCst) > 0 {
-                "the terminal is producing output"
-            } else {
-                "the terminal has produced nothing either"
-            };
-            session.sink.emit(
-                EventKind::Status,
-                json!({
-                    "phase": "running",
-                    "structured": false,
-                    "reason": format!(
-                        "no transcript lines {seconds}s after a message was sent ({terminal}); \
-                         chat stays empty while {} is not being written",
-                        session.transcript_path.clone().unwrap_or_else(|| "the transcript".into())
-                    ),
-                }),
-            );
         });
+    }
+
+    /// Say the structure channel looks dead, unless something says otherwise.
+    ///
+    /// Taken under the verdict lock so that the comparison, the flag and the emission are one step
+    /// against a transcript line arriving in the same instant — see [`PtySession::verdict`].
+    fn report_silence(&self, before: u64, bytes: u64) {
+        let _verdict = self.verdict.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.stopped.load(Ordering::SeqCst)
+            || self.observations.load(Ordering::SeqCst) != before
+            // **`requires_action`, computed locally.** The reducer's state is the daemon's and is
+            // not reachable from here, but the fact underneath it is this driver's own: a question
+            // CADRE asked and nobody has answered. A block that begins with no intervening
+            // observation is the one case the counter cannot cover, and this is what separates
+            // "waiting for a human" from "the transcript is dead".
+            || self.approvals.as_ref().is_some_and(|a| a.open_count() > 0)
+            || self.warned_silent.swap(true, Ordering::SeqCst)
+        {
+            return;
+        }
+        let seconds = self.transcript_silence.as_secs();
+        let terminal = if bytes > 0 {
+            "the terminal is producing output"
+        } else {
+            "the terminal has produced nothing either"
+        };
+        self.sink.emit(
+            EventKind::Status,
+            json!({
+                "phase": "running",
+                "structured": false,
+                "reason": format!(
+                    "no transcript lines {seconds}s after a message was sent ({terminal}); \
+                     chat stays empty while {} is not being written",
+                    self.transcript_path.clone().unwrap_or_else(|| "the transcript".into())
+                ),
+            }),
+        );
     }
 
     /// Stop writing and stop watching. Shared by `stop()` and by the CLI exiting on its own,
@@ -1189,6 +1272,7 @@ impl AgentSession for SessionHandle {
 
 #[cfg(test)]
 mod tests {
+    use super::super::approval_gate::{ApprovalTarget, HookRequest};
     use super::*;
 
     fn opts_with(args: serde_json::Value) -> SpawnOptions {
@@ -1446,7 +1530,7 @@ mod tests {
             stopped,
             queued: Arc::new(AtomicU64::new(0)),
             writes: tokio::sync::Mutex::new(()),
-            saw_line: Arc::new(AtomicBool::new(false)),
+            observations: Arc::new(AtomicU64::new(0)),
             warned_silent: Arc::new(AtomicBool::new(false)),
             bytes_since_send: Arc::new(AtomicU64::new(0)),
             // `None`, so nothing arms the divergence check: this test is about the write, and an
@@ -1455,6 +1539,7 @@ mod tests {
             tail_offset: Arc::new(AtomicU64::new(0)),
             silence_armed: Arc::new(AtomicBool::new(false)),
             byte_sub: Mutex::new(None),
+            verdict: Mutex::new(()),
         });
         (SessionHandle(session), events, on_reader_end)
     }
@@ -1780,5 +1865,274 @@ mod tests {
         assert_eq!(lost["exitCode"], json!(1));
         assert_eq!(lost["exitCodeSynthetic"], json!(true));
         assert!(lost["reason"].as_str().unwrap_or_default().contains("EINTR"), "{lost}");
+    }
+
+    /* ------------------------------------------- the transcript-silence watchdog */
+
+    /// A terminal whose bytes the test drives, and which says how many listeners are subscribed.
+    ///
+    /// The subscriber count is the point of one case below: the byte counter is what decides which
+    /// of two sentences the warning ends with, and a subscription taken once at start-up and
+    /// dropped at the first line answers `0` for every check after that.
+    /// **Dropping a `Subscription` really removes the listener**, which is load-bearing rather than
+    /// tidy: a double that only decremented a counter would leave the *first* window's callback
+    /// still feeding `bytes_since_send`, and the per-window test below would then pass against an
+    /// implementation that never re-subscribed. (Raised by an independent review.)
+    type Listeners = Arc<Mutex<Vec<(u64, crate::types::DataListener)>>>;
+
+    #[derive(Default)]
+    struct WatchedChannel {
+        listeners: Listeners,
+        next: AtomicU64,
+        live: Arc<AtomicU64>,
+    }
+
+    impl std::fmt::Debug for WatchedChannel {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.debug_struct("WatchedChannel").field("live", &self.live).finish()
+        }
+    }
+
+    impl WatchedChannel {
+        fn open() -> (Arc<Self>, Arc<AtomicU64>) {
+            let channel = Arc::new(Self::default());
+            let live = Arc::clone(&channel.live);
+            (channel, live)
+        }
+
+        /// Push output, as a TUI redrawing would.
+        fn produce(&self, bytes: &[u8]) {
+            for (_, listener) in self.listeners.lock().expect("listeners").iter() {
+                listener(bytes);
+            }
+        }
+    }
+
+    impl PtyChannel for WatchedChannel {
+        fn cols(&self) -> u16 {
+            DEFAULT_PTY_COLS
+        }
+        fn rows(&self) -> u16 {
+            DEFAULT_PTY_ROWS
+        }
+        fn pid(&self) -> u32 {
+            0
+        }
+        fn on_data(&self, listener: crate::types::DataListener) -> crate::types::Subscription {
+            let id = self.next.fetch_add(1, Ordering::SeqCst);
+            {
+                let mut listeners = self.listeners.lock().expect("listeners");
+                listeners.push((id, listener));
+                self.live.store(listeners.len() as u64, Ordering::SeqCst);
+            }
+            let listeners = Arc::clone(&self.listeners);
+            let live = Arc::clone(&self.live);
+            crate::types::Subscription::new(move || {
+                let mut listeners = listeners.lock().expect("listeners");
+                listeners.retain(|(known, _)| *known != id);
+                live.store(listeners.len() as u64, Ordering::SeqCst);
+            })
+        }
+        fn write(&self, _data: &[u8]) -> bool {
+            true
+        }
+    }
+
+    /// A session with a transcript path, so the watchdog is reachable, and a 10 ms deadline so the
+    /// test can wait it out rather than pausing the clock (the check sleeps on the same runtime as
+    /// the assertions).
+    fn watched_session(
+        channel: Arc<dyn PtyChannel>,
+        approvals: Option<Arc<SessionApprovals>>,
+    ) -> (Arc<PtySession>, Events) {
+        let (file, args) = if cfg!(windows) {
+            ("cmd.exe".to_string(), vec!["/c".to_string(), "exit".to_string()])
+        } else {
+            ("/bin/sh".to_string(), vec!["-c".to_string(), "exit 0".to_string()])
+        };
+        let handle = spawn_pty(&SpawnPtyOptions {
+            file,
+            args,
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cols: DEFAULT_PTY_COLS,
+            rows: DEFAULT_PTY_ROWS,
+            env: None,
+            term: None,
+            on_reader_end: None,
+        })
+        .expect("a PTY and a shell");
+        let (sink, events) = queue::channel();
+        if let Some(approvals) = &approvals {
+            approvals.attach(sink.clone());
+        }
+        let session = Arc::new(PtySession {
+            channel,
+            handle: Arc::new(handle),
+            vendor_session_id: None,
+            approvals,
+            gate: Arc::clone(ClaudePtyAdapter::default().gate()),
+            token: None,
+            sink,
+            submit_delay: Duration::ZERO,
+            transcript_silence: Duration::from_millis(10),
+            reader_end_grace: Duration::from_millis(DEFAULT_READER_END_GRACE_MS),
+            stopped: Arc::new(AtomicBool::new(false)),
+            queued: Arc::new(AtomicU64::new(0)),
+            writes: tokio::sync::Mutex::new(()),
+            observations: Arc::new(AtomicU64::new(0)),
+            warned_silent: Arc::new(AtomicBool::new(false)),
+            bytes_since_send: Arc::new(AtomicU64::new(0)),
+            transcript_path: Some("/x/transcript.jsonl".to_string()),
+            tail_offset: Arc::new(AtomicU64::new(0)),
+            silence_armed: Arc::new(AtomicBool::new(false)),
+            byte_sub: Mutex::new(None),
+            verdict: Mutex::new(()),
+        });
+        (session, events)
+    }
+
+    /// Wait out one silence deadline with room for the timer task to run.
+    async fn past_the_deadline() {
+        tokio::time::sleep(Duration::from_millis(60)).await;
+    }
+
+    /// The complaint the watchdog makes, or `None` if it stayed quiet.
+    ///
+    /// `structured: false` is what makes this a complaint and not a retraction — the recovery
+    /// notice carries `structured: true` — so a test asserting "it warned again" cannot be
+    /// satisfied by the retraction that preceded it.
+    fn warning(events: &mut Events) -> Option<String> {
+        while let Some(event) = events.try_recv() {
+            if event.kind == EventKind::Status && event.data["structured"] == json!(false) {
+                return event.data["reason"].as_str().map(str::to_string);
+            }
+        }
+        None
+    }
+
+    /// **Failure modes 2 and 3 of the five, together.** The old check latched on the first line ever
+    /// read and warned at most once per session, so a transcript that worked and then stopped was
+    /// never reported — which is the shape a `pty` binding actually fails in, since the user turn
+    /// that starts a block is itself a line.
+    ///
+    /// The predicate is now "still armed, and the observation count has not moved since the arming",
+    /// which can be asked on every turn. `warned_silent` survives only as a retraction flag, so a
+    /// channel that recovered and went quiet again warns again.
+    #[tokio::test]
+    async fn a_transcript_that_works_and_then_stops_is_reported_on_the_later_turn() {
+        let (channel, _live) = WatchedChannel::open();
+        let (session, mut events) = watched_session(channel, None);
+
+        // Turn one: the transcript answers, so nothing is said.
+        session.arm_silence_check();
+        session.note_observations(1);
+        past_the_deadline().await;
+        assert_eq!(warning(&mut events), None, "a channel that answered must not be reported");
+
+        // Turn two: it does not.
+        session.arm_silence_check();
+        past_the_deadline().await;
+        let first = warning(&mut events).expect("a transcript that stopped mid-session is reported");
+        assert!(first.contains("no transcript lines"), "{first}");
+
+        // It recovers, is retracted, and goes quiet a third time — which is reported again.
+        session.note_observations(1);
+        session.arm_silence_check();
+        past_the_deadline().await;
+        assert!(
+            warning(&mut events).is_some(),
+            "a recovered-then-silent channel must be reportable more than once"
+        );
+    }
+
+    /// **The predicate counts normalized events, not raw lines**, which is strictly better than what
+    /// it replaces: a transcript being written with records CADRE cannot normalize leaves the chat
+    /// view exactly as empty as one that is not written at all, and the old check called that
+    /// healthy because bytes had arrived.
+    #[tokio::test]
+    async fn a_line_that_normalizes_to_nothing_does_not_prove_the_channel_works() {
+        // Grounded in the real normalizer rather than in a hand-written `0`, because the count the
+        // tail loop passes is `events.len()` and a test that invents the number would pass even if
+        // that wiring reported a raw line as an event. (Raised by an independent review.)
+        let line = r#"{"type":"summary","summary":"nothing a chat view can draw"}"#;
+        let produced = normalize_claude_transcript_line(line, &TranscriptNormalizeOptions::raw(false));
+        assert!(produced.is_empty(), "the fixture must really normalize to nothing: {produced:?}");
+
+        let (channel, _live) = WatchedChannel::open();
+        let (session, mut events) = watched_session(channel, None);
+
+        session.arm_silence_check();
+        session.note_observations(produced.len() as u64);
+        past_the_deadline().await;
+
+        let reason = warning(&mut events).expect("an unnormalizable transcript is still empty");
+        assert!(reason.contains("no transcript lines"), "{reason}");
+    }
+
+    /// **`requires_action`, computed locally.** A block that begins with no intervening observation
+    /// is the one case the counter cannot cover, and the only thing separating "waiting for a human"
+    /// from "the transcript is dead" is that CADRE knows it asked a question. The driver's own
+    /// outstanding-approval set is that knowledge, so the check consults it rather than the daemon.
+    #[tokio::test]
+    async fn an_outstanding_approval_is_not_a_dead_transcript() {
+        let (channel, _live) = WatchedChannel::open();
+        let approvals = Arc::new(SessionApprovals::new(None, 600_000));
+        let (session, mut events) = watched_session(channel, Some(Arc::clone(&approvals)));
+
+        let asked = Arc::clone(&approvals);
+        let pending = tokio::spawn(async move {
+            asked
+                .decide(HookRequest {
+                    request_id: "t-1".into(),
+                    tool: "Bash".into(),
+                    input: json!({}),
+                    vendor_session_id: "s-1".into(),
+                })
+                .await
+        });
+        // Let the question be raised before the check is armed, and drain the prompt.
+        tokio::time::sleep(Duration::from_millis(10)).await;
+        assert_eq!(approvals.open_count(), 1);
+        let _ = warning(&mut events);
+
+        session.arm_silence_check();
+        past_the_deadline().await;
+        assert_eq!(
+            warning(&mut events),
+            None,
+            "a session waiting on a human is not a session whose transcript died"
+        );
+
+        approvals.close("done");
+        let _ = pending.await;
+    }
+
+    /// **The byte counter is subscribed per arming.** It decides which of two sentences the warning
+    /// ends with — whether the terminal is producing output at all — and the subscription used to be
+    /// taken once at start-up and dropped at the first line, so every later check read zero and
+    /// reported a healthy TUI as producing nothing.
+    #[tokio::test]
+    async fn the_byte_counter_is_read_for_the_check_that_is_running_not_the_first_one() {
+        let (channel, live) = WatchedChannel::open();
+        let (session, mut events) = watched_session(Arc::clone(&channel) as Arc<dyn PtyChannel>, None);
+
+        // A first turn that answered: whatever it subscribed must not still be live afterwards.
+        session.arm_silence_check();
+        session.note_observations(1);
+        past_the_deadline().await;
+        assert_eq!(live.load(Ordering::SeqCst), 0, "a finished check leaves no listener behind");
+
+        // A second turn, with the terminal visibly alive and the transcript not.
+        session.arm_silence_check();
+        assert_eq!(live.load(Ordering::SeqCst), 1, "the check subscribes for its own window");
+        channel.produce(b"\x1b[2Kredrawing");
+        past_the_deadline().await;
+
+        let reason = warning(&mut events).expect("the transcript is silent");
+        assert!(
+            reason.contains("the terminal is producing output"),
+            "the byte counter must describe this check's window, not the first one's: {reason}"
+        );
+        assert_eq!(live.load(Ordering::SeqCst), 0);
     }
 }
