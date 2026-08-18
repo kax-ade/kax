@@ -592,6 +592,23 @@ export function writeLivenessEntry(home: string, entry: { pid: number; sessionId
  * command with silence rather than with an empty advertisement.
  *
  * Binary frames pass through unread.
+ *
+ * # {@link InterceptingProxy.hold}, and why *withholding* belongs in a test seam at all
+ *
+ * The other thing a proxy can do that no daemon knob should is **stop delivering to one viewer**.
+ * `emit_session_event` fans out over a session's subscribers and orders nothing, so a spec about
+ * two viewers can only ever observe *whichever* order the scheduler happened to produce — which is
+ * why races of that shape (#250, #201, #109, #218) show up once in CI and pass on identical code.
+ *
+ * `hold()` makes that order the caller's to choose: the held viewer receives **nothing at all**
+ * until `release()`, so "the direct viewer has it and the held one does not" is true by
+ * construction rather than by winning a 400 ms head start. A wall-clock delay was the first
+ * attempt and was rejected for exactly that reason — it makes the demonstration of a race depend
+ * on a race, which on a loaded runner is the same bug one layer down.
+ *
+ * Withholding applies to daemon-to-client frames only, text and binary alike, and the queue is
+ * strictly serial, so on release the client sees its stream in the order the daemon produced it.
+ * Commands travel upstream untouched.
  */
 export interface InterceptingProxy {
   url: string;
@@ -603,6 +620,15 @@ export interface InterceptingProxy {
    * and the daemon happened to resolve the same adapter". Only the args say which.
    */
   commands(): Record<string, unknown>[];
+  /**
+   * Stop delivering daemon-to-client frames, queueing them in order.
+   *
+   * Idempotent. **A proxy closed while holding drops what it holds** — the socket is gone, so
+   * there is nowhere to put it. Release before teardown if the frames matter.
+   */
+  hold(): void;
+  /** Deliver everything queued since {@link InterceptingProxy.hold}, in order, and resume. */
+  release(): void;
   close(): Promise<void>;
 }
 
@@ -617,6 +643,17 @@ export async function interceptingProxy(
   await new Promise<void>((ready) => server.once("listening", ready));
   const sockets = new Set<{ close(): void }>();
   const commands: Record<string, unknown>[] = [];
+  /*
+    One flag for the whole proxy, and one flush list, because `hold` is a property of the *link* a
+    client was pointed at rather than of a socket: a client that reconnects mid-hold is still the
+    viewer being withheld from, and a per-socket flag would silently release it.
+
+    No timers anywhere. Nothing here is scheduled, so nothing can fire into a later test, arrive
+    out of order, or accumulate latency across a burst — the whole class of defect a delay-based
+    version had.
+  */
+  let held = false;
+  const flushes: (() => void)[] = [];
 
   server.on("connection", (downstream) => {
     const upstream = new NodeWebSocket(target);
@@ -624,6 +661,21 @@ export async function interceptingProxy(
     sockets.add(upstream);
     const queued: { data: Buffer; isBinary: boolean }[] = [];
     let live = false;
+    let open = true;
+    // Text and binary go through the *same* queue: a binary frame sent straight out while a text
+    // frame was being withheld would reorder the daemon's stream, which is the one thing a link
+    // may not do.
+    const withheld: { data: string | Buffer; binary: boolean }[] = [];
+    const sendNow = (data: string | Buffer, binary: boolean) => {
+      if (open) downstream.send(data, { binary });
+    };
+    const deliver = (data: string | Buffer, binary: boolean) => {
+      if (held) withheld.push({ data, binary });
+      else sendNow(data, binary);
+    };
+    flushes.push(() => {
+      for (const frame of withheld.splice(0)) sendNow(frame.data, frame.binary);
+    });
     upstream.on("open", () => {
       live = true;
       for (const frame of queued.splice(0)) upstream.send(frame.data, { binary: frame.isBinary });
@@ -637,13 +689,14 @@ export async function interceptingProxy(
     });
     upstream.on("message", (data: Buffer, isBinary: boolean) => {
       if (isBinary) {
-        downstream.send(data, { binary: true });
+        deliver(data, true);
         return;
       }
       const replacement = rewrite(JSON.parse(data.toString()) as Record<string, unknown>);
-      if (replacement !== null) downstream.send(JSON.stringify(replacement));
+      if (replacement !== null) deliver(JSON.stringify(replacement), false);
     });
     const bothDown = () => {
+      open = false;
       downstream.close();
       upstream.close();
     };
@@ -657,6 +710,13 @@ export async function interceptingProxy(
   return {
     url: `ws://127.0.0.1:${port}`,
     commands: () => [...commands],
+    hold() {
+      held = true;
+    },
+    release() {
+      held = false;
+      for (const flush of flushes) flush();
+    },
     async close() {
       for (const socket of sockets) socket.close();
       await new Promise<void>((done) => server.close(() => done()));
