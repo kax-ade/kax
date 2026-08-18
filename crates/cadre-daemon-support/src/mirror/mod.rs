@@ -26,12 +26,13 @@
 //!    [`DEFAULT_MAX_LISTED_MIRRORS`], evicting the least-recently-active listed mirror. A
 //!    candidate that is itself the least recently active stays tracked-but-unlisted rather than
 //!    displacing something newer.
-//! 6. **`check_idle`** — a mirror flips to `ended` once nobody is working on it, which is true
-//!    either when this daemon has seen no growth for `idleMs` or when the transcript's own mtime
-//!    is already that old. The second is what a *restart* needs: `lastActivityMs` starts counting
-//!    at adoption, so without it every transcript a fresh daemon adopts looks active for a full
-//!    idle window. Deliberately does **not** stop the tailer, so a file that grows again flips
-//!    back seamlessly.
+//! 6. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. Growth is the
+//!    signal: no growth for `idleMs` ends it. But `lastActivityMs` only starts counting at
+//!    adoption, so a daemon that has *never* seen a given file grow would call every transcript it
+//!    just adopted active for a full idle window, however long it had really been sitting there —
+//!    so until the first observed growth the transcript's own mtime is used instead, and after it
+//!    the mtime is not consulted at all. Deliberately does **not** stop the tailer, so a file that
+//!    grows again flips back seamlessly.
 //!
 //! # What the briefing said, and what is actually true
 //!
@@ -308,6 +309,12 @@ struct Tracked {
     /// the daemon was down, and "when was this session last worked on" is a question only the
     /// file can answer.
     modified_ms: i64,
+    /// True once *this daemon* has seen the file grow. Until then `last_activity_ms` is only the
+    /// moment of adoption and says nothing about the session, which is why [`Self::modified_ms`]
+    /// is consulted instead; after it, growth is the better signal and the mtime is not consulted
+    /// at all. Keeping the two eras apart is what stops a stat whose mtime somehow trailed its own
+    /// size from ending a session the daemon just watched being written.
+    seen_growth: bool,
     status: MirrorStatus,
     /// False once the summary was dropped to stay under `max_listed_mirrors`. The entry stays
     /// tracked so the next sweep does not re-adopt it and thrash the roster.
@@ -514,7 +521,11 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 // there. `modified_ms` is the file's own mtime, which answers "when was this
                 // last worked on" without waiting to find out.
                 let unseen = now - entry.last_activity_ms > idle_ms;
-                let untouched = now - entry.modified_ms > idle_ms;
+                // Only while growth has never been observed, so this can never overrule the
+                // stronger signal: once the daemon has watched the file grow, `last_activity_ms`
+                // decides alone. It also keeps the *filesystem's* clock out of the comparison for
+                // every mirror the daemon is actually following.
+                let untouched = !entry.seen_growth && now - entry.modified_ms > idle_ms;
                 if unseen || untouched {
                     entry.status = MirrorStatus::Ended;
                     ended.push((entry.seq, entry.session_id.clone()));
@@ -606,6 +617,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     if let Some(entry) = state.tracked.get_mut(path) {
                         entry.last_size = info.size;
                         entry.last_activity_ms = now;
+                        entry.seen_growth = true;
                     }
                 }
                 if !existing.listed {
@@ -687,6 +699,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     last_size: size,
                     last_activity_ms: now,
                     modified_ms,
+                    seen_growth: false,
                     status: MirrorStatus::Running,
                     listed: false,
                 },
