@@ -4,9 +4,12 @@
 //!
 //! The daemon lifecycle (`up`, `daemon start|stop|restart|status|logs|enable|disable` and the two
 //! new top-level aliases), the client verbs (`ps`, `attach`, `spawn`, `run`) and the auth flows
-//! (`login`, `pair`, `invite`, `workspaces`). What is left — `users`, `share`, `bindings` and
-//! `logout` — is a later PR and is **absent rather than stubbed**, because a stub reads as done.
-//! The TypeScript CLI still ships and still answers all of them.
+//! (`login`, `logout`, `invite`, `workspaces`, `accounts`, `pair`). What is left — `users` and
+//! `share` — is a later PR and is **absent rather than stubbed**, because a stub reads as done.
+//!
+//! `bindings` landed in #266. `logout` landed with issue #203 §F, which is also what made it
+//! possible: the verb it used to mean removed bindings, and this one keeps them. `accounts` arrived
+//! with it, as the store the desktop app reads instead of keeping credentials in `localStorage`.
 //!
 //! # `cadre daemon …` may not change
 //!
@@ -117,6 +120,8 @@ pub enum Command {
     Workspaces(WorkspacesArgs),
     /// List this machine's relay bindings.
     Bindings,
+    /// Read or write this machine's relay accounts. The desktop app's credential store.
+    Accounts(AccountsArgs),
 }
 
 /// `cadre login <relay-url> [--name <display-name>]`, and its `--key` form.
@@ -147,6 +152,41 @@ pub struct LoginArgs {
 pub struct LogoutArgs {
     /// `[relay-url]`.
     pub relay_url: Option<String>,
+    /// Which account on that relay, when the machine holds more than one. `AmbiguousRelay`'s
+    /// refusal says to pick one by its id; this is that discriminator. Not a secret, so a command
+    /// line is a fine place for it.
+    #[arg(long = "user")]
+    pub user_id: Option<String>,
+}
+
+/// `cadre accounts list --json` and `cadre accounts upsert`.
+///
+/// The store side of the desktop app's credentials: the app reads this machine's accounts and writes
+/// the one it just enrolled, rather than keeping its own copy in webview `localStorage`. Exposed as a
+/// CLI verb group because the desktop shell drives the bundled sidecar instead of linking the daemon
+/// or reimplementing the format — see the design spec's C16.
+#[derive(Debug, Args)]
+pub struct AccountsArgs {
+    #[command(subcommand)]
+    pub verb: AccountsVerb,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum AccountsVerb {
+    /// Print this machine's accounts. Signed-out ones are omitted unless `--all` is given.
+    List {
+        #[arg(long)]
+        json: bool,
+        /// Include signed-out accounts. They stay on disk to hold decryption keys, so a tool that
+        /// audits the store needs a way to see them; nothing that asks "who is signed in" does.
+        #[arg(long)]
+        all: bool,
+    },
+    /// Create or update one account, reading it as JSON **from stdin**.
+    ///
+    /// Stdin rather than an argument because the payload carries a secret key, a usk and a recovery
+    /// key, and a command line is readable by every process on the machine.
+    Upsert,
 }
 
 /// `cadre pair` — retired, and answered rather than deleted.
@@ -426,7 +466,8 @@ impl Command {
             // the daemon ones because it takes no `--state-dir`: `CADRE_CONFIG_DIR` is the only way
             // to point it elsewhere, which is what `login` — the thing that writes what this reads —
             // already honours.
-            | Self::Bindings => None,
+            | Self::Bindings
+            | Self::Accounts(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
             Self::Daemon { verb } => match verb {
@@ -475,11 +516,15 @@ pub async fn run(command: Command) -> u8 {
         Command::Stop(args) => run_stop(&args).await,
         Command::Restart(args) => run_restart(&args).await,
         Command::Login(args) => crate::verbs::login_verb::run_login(&args).await,
-        Command::Logout(args) => crate::verbs::logout_verb::run_logout(args.relay_url.as_deref()).await,
+        Command::Logout(args) => {
+            crate::verbs::logout_verb::run_logout(args.relay_url.as_deref(), args.user_id.as_deref())
+                .await
+        }
         Command::Pair(_) => crate::verbs::login_verb::run_pair(),
         Command::Invite(args) => crate::verbs::enroll_verb::run_invite(&args).await,
         Command::Workspaces(args) => crate::verbs::enroll_verb::run_workspaces(&args).await,
         Command::Bindings => crate::verbs::enroll_verb::run_bindings(),
+        Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
     }
 }
 

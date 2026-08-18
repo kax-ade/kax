@@ -113,18 +113,65 @@ pub async fn revoke_refresh_token(
     }
 }
 
-/// `cadre logout [relay-url]`.
+/// Which account to sign out, given an optional relay and an optional user.
+///
+/// With `--user` this is a direct lookup over the store rather than a call into `resolve_account`,
+/// and deliberately so: `resolve_account` answers "who am I", which a signed-out account is not, and
+/// it refuses an ambiguous relay. Naming the user *resolves* that ambiguity, so routing through the
+/// refusal would reject the one input that answers it.
+///
+/// Signing out an account that is already signed out is refused rather than repeated, so the GUI and
+/// a script both learn that nothing happened instead of seeing a second success.
+fn select_account(
+    config_dir: &std::path::Path,
+    relay_url: Option<&str>,
+    user_id: Option<&str>,
+) -> Result<cadred::paths::Account, String> {
+    let Some(user_id) = user_id else {
+        return cadred::paths::resolve_account(config_dir, relay_url).map_err(|err| err.to_string());
+    };
+    let matched: Vec<cadred::paths::Account> = cadred::paths::read_accounts(config_dir)
+        .into_iter()
+        .filter(|account| {
+            account.user_id == user_id
+                && relay_url.is_none_or(|relay| {
+                    cadred::paths::same_relay_url(&account.relay_url, relay)
+                })
+        })
+        .collect();
+    match matched.as_slice() {
+        [] => Err(format!(
+            "error: this machine holds no account for {user_id}{}\n  see them with:  cadre accounts list",
+            relay_url.map(|relay| format!(" on {relay}")).unwrap_or_default()
+        )),
+        [only] if only.signed_out => Err(format!(
+            "error: {user_id} is already signed out on {}\n  its keys are kept so its archives stay readable",
+            only.relay_url
+        )),
+        [only] => Ok(only.clone()),
+        several => Err(format!(
+            "error: {user_id} names {} accounts on this machine, so it is not clear which to sign out\n  relays:  {}\n  name one with a relay url:  cadre logout <relay-url> --user {user_id}",
+            several.len(),
+            several.iter().map(|a| a.relay_url.clone()).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
+/// `cadre logout [relay-url] [--user <userId>]`.
 ///
 /// Exit codes match the rest of the CLI: `0` when the account was signed out, `1` when the machine
 /// holds no account to sign out of or the relay named is ambiguous. A failed revocation is **not**
 /// a non-zero exit — the local sign-out succeeded, which is what was asked for, and the warning
 /// carries the rest.
-pub async fn run_logout(relay_url: Option<&str>) -> u8 {
+pub async fn run_logout(relay_url: Option<&str>, user_id: Option<&str>) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
-    let account = match cadred::paths::resolve_account(&config_dir, relay_url) {
+    // `--user` names the account outright, which is what makes this usable on a machine holding two
+    // accounts on one relay -- the case `resolve_account` refuses rather than guessing. Without it,
+    // the ordinary resolution applies, so a single-account machine needs no flag.
+    let account = match select_account(&config_dir, relay_url, user_id) {
         Ok(account) => account,
-        Err(refusal) => {
-            eprintln!("{refusal}");
+        Err(message) => {
+            eprintln!("{message}");
             return 1;
         }
     };
@@ -190,5 +237,76 @@ mod tests {
         let text = report(&Revocation::Revoked);
         assert!(!text.contains("warning:"), "{text}");
         assert!(!text.contains("nothing needed revoking"), "{text}");
+    }
+
+    fn store(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("cadre-logout-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    fn held(relay: &str, user: &str) -> cadred::paths::Account {
+        cadred::paths::Account {
+            account_id: cadred::paths::account_id_for(relay, user),
+            relay_url: relay.to_string(),
+            user_id: user.to_string(),
+            public_key: format!("pk-{user}"),
+            secret_key: format!("sk-{user}"),
+            display_name: user.to_string(),
+            ..Default::default()
+        }
+    }
+
+    /// C18: naming the user is what makes a two-accounts-on-one-relay machine signable-out. Routing
+    /// through `resolve_account` would refuse the very input that disambiguates.
+    #[test]
+    fn naming_a_user_resolves_the_ambiguity_resolve_account_refuses() {
+        let dir = store("ambiguous-relay");
+        cadred::paths::append_account(&dir, &held("https://r", "one")).expect("append");
+        cadred::paths::append_account(&dir, &held("https://r", "two")).expect("append");
+
+        assert!(
+            cadred::paths::resolve_account(&dir, Some("https://r")).is_err(),
+            "the premise: the relay alone is ambiguous"
+        );
+        let picked = select_account(&dir, Some("https://r"), Some("two")).expect("names one");
+        assert_eq!(picked.user_id, "two");
+    }
+
+    #[test]
+    fn an_unknown_user_is_refused_with_the_command_that_lists_them() {
+        let dir = store("unknown-user");
+        cadred::paths::append_account(&dir, &held("https://r", "one")).expect("append");
+
+        let err = select_account(&dir, None, Some("nobody")).expect_err("must refuse");
+        assert!(err.contains("holds no account for nobody"), "{err}");
+        assert!(err.contains("cadre accounts list"), "it names the way to look: {err}");
+    }
+
+    /// Signing out twice must not read as two successes -- the GUI retries, and a second "signed
+    /// out" line would hide that the first one had already done it.
+    #[test]
+    fn an_account_that_is_already_signed_out_is_refused_rather_than_repeated() {
+        let dir = store("already-signed-out");
+        cadred::paths::append_account(&dir, &held("https://r", "one")).expect("append");
+        cadred::paths::sign_out_account(&dir, "https://r", "one").expect("sign out");
+
+        let err = select_account(&dir, None, Some("one")).expect_err("must refuse");
+        assert!(err.contains("already signed out"), "{err}");
+        assert!(err.contains("archives stay readable"), "it says why the keys are still there: {err}");
+    }
+
+    /// One user id on two different relays is a real shape (the same person on two servers), so it
+    /// refuses and names the relays rather than signing out whichever sorted first.
+    #[test]
+    fn one_user_on_two_relays_is_refused_and_names_both() {
+        let dir = store("user-on-two-relays");
+        cadred::paths::append_account(&dir, &held("https://a", "same")).expect("append");
+        cadred::paths::append_account(&dir, &held("https://b", "same")).expect("append");
+
+        let err = select_account(&dir, None, Some("same")).expect_err("must refuse");
+        assert!(err.contains("names 2 accounts"), "{err}");
+        assert!(err.contains("https://a") && err.contains("https://b"), "{err}");
     }
 }

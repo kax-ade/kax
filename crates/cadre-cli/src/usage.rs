@@ -69,11 +69,15 @@ pub const USAGE: &str = r#"usage:
     enrol this machine into the workspace the auth key was minted for, and join that workspace
     yourself. Sign in with the line above first: redeeming the key is what makes you a member,
     and it is single-use. --machine-only skips the membership half, for a headless machine.
-  cadre logout [relay-url]
+  cadre logout [relay-url] [--user <userId>]
     sign one account out: revoke its refresh token and stop acting as it. Keeps the device
     keypair (archive grants are sealed to it), this machine's relay binding, and every running
     session. Name a relay to pick which account on a machine holding several.
   cadre bindings
+  cadre accounts list [--json] [--all]
+  cadre accounts upsert
+    the credential store the desktop app reads. `upsert` takes one account as JSON on stdin,
+    never as an argument: a command line is readable by every process on the machine.
   cadre invite [--workspace <id|name>] [--role admin|member|viewer] [--uses <n>] [--ttl <30m|2h|7d>] [--name <label>] [--url <relay-url>] [--json]
     mint an enrollment key for a teammate's machine and print the `cadre login` line they run.
     Defaults to single-use and one hour, and the relay refuses any lifetime over 30d: the key
@@ -108,7 +112,7 @@ mod tests {
             "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon mirror ",
             "cadre daemon enable ",
             "cadre login <relay-url> [", "cadre login <relay-url> --key ", "cadre bindings",
-            "cadre logout [relay-url]",
+            "cadre logout [relay-url] [", "cadre accounts list ", "cadre accounts upsert",
             "cadre invite [", "cadre invite list ", "cadre invite revoke ",
             "cadre workspaces [", "cadre workspaces create ",
             "cadre ps ", "cadre attach ", "cadre spawn ", "cadre run claude ",

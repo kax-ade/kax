@@ -10,6 +10,7 @@
 //! | [`pair`] | `pair.ts`'s two network flows — `cadre login`'s device and `--key` halves |
 //! | [`invite`] | `invite.ts` |
 //! | [`login_verb`] | `cli.ts`'s `login` and `pair` dispatch |
+//! | [`accounts_verb`] | nothing — the credential store the desktop app reads, added with #203 §F |
 //! | [`logout_verb`] | nothing — `cli.ts`'s `logout` was declined, and this is issue #203 §F's verb instead |
 //! | [`enroll_verb`] | `cli.ts`'s `parseInviteArgs`, `parseWorkspacesArgs`, `runEnrollmentCommand` |
 //! | [`spawn_verb`], [`attach_verb`], [`run_verb`] | the three verb bodies in `cli.ts` |
@@ -22,6 +23,7 @@
 
 pub mod ps;
 pub mod ps_verb;
+pub mod accounts_verb;
 pub mod attach_verb;
 pub mod enroll_verb;
 pub mod invite;
