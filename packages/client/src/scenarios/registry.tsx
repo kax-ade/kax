@@ -2719,6 +2719,30 @@ function unreadableArchiveScenario(mode: "light" | "dark"): ReactElement {
   return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={refusing} />);
 }
 
+/**
+ * An archive over the page's byte ceiling (#224): refused whole, with both numbers named and no
+ * prefix rendered.
+ *
+ * The manifest declares 48 MB, which is all it takes - `readArchive` refuses on the declared total
+ * before it fetches a chunk, so this scenario costs nothing to render.
+ */
+function oversizeArchiveScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  const fixture = archivedScenarioFixture();
+  activateRelayAccount(store, fixture.account);
+  store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+    if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+  });
+  const oversize: typeof fetch = async (input) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+    if (url.pathname === `/archives/${fixture.sessionId}/contents`) {
+      return jsonResponse({ ...fixture.contents, archive: { ...fixture.contents.archive, totalBytes: 48 * 1024 * 1024 } });
+    }
+    return jsonResponse({ error: "not found" }, 404);
+  };
+  return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={oversize} />);
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "unknown-states",
@@ -2750,6 +2774,22 @@ export const SCENARIOS: Scenario[] = [
     description: "The same failure under the dark tokens.",
     render() {
       return unreadableArchiveScenario("dark");
+    },
+  },
+  {
+    id: "archive-too-large",
+    title: "Archive - too large to open",
+    description: "Over the page's byte ceiling: the refusal names the archive's size and the ceiling, and renders no prefix.",
+    render() {
+      return oversizeArchiveScenario("light");
+    },
+  },
+  {
+    id: "archive-too-large-dark",
+    title: "Archive - too large to open (dark)",
+    description: "The same refusal under the dark tokens.",
+    render() {
+      return oversizeArchiveScenario("dark");
     },
   },
   {

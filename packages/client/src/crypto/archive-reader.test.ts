@@ -2,7 +2,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   b64,
   b64decode,
@@ -18,6 +18,7 @@ import { buildProvisioning } from "./recovery.js";
 import {
   ArchiveReadError,
   hasOrgUnwrap,
+  MAX_ARCHIVE_PLAINTEXT_BYTES,
   orgSecretOpensArchive,
   readArchive,
   unwrapArchiveSessionKey,
@@ -229,6 +230,207 @@ describe("ArchiveReader", () => {
     };
 
     expect(unwrapArchiveSessionKey(contents, { deviceSecretKeyB64: device.secretKey })).toBe(sessionKey);
+  });
+});
+
+/**
+ * The byte ceiling (#224), decided as: bound bytes **as received**, refuse the whole archive.
+ *
+ * The threat is not a hostile archive so much as an honest enormous one - this runs in a browser tab
+ * whose peak is roughly twice the plaintext plus the parsed thread, so a large-but-valid transcript
+ * can get the tab killed before it renders anything. None of these tests allocates 32 MB: the
+ * ceiling is injectable, and the one test that exercises the production default trips it with a
+ * *declared* total, which costs nothing to state.
+ */
+describe("the archive size ceiling", () => {
+  const codexLine = (message: string): string => `${JSON.stringify({ type: "event_msg", payload: { type: "agent_message", message } })}\n`;
+  const urlOf = (index: number): string => `https://minio.test/bound-${index}`;
+
+  /** One chunk per message, plus a fetch that records what was actually asked for. */
+  function codexArchive(opts: { messages: string[]; declaredTotalBytes?: number }) {
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const parts = opts.messages.map((message) => new TextEncoder().encode(codexLine(message)));
+    const sealed = parts.map((bytes, index) => sealChunk({ bytes, sessionKey, index, getUrl: urlOf(index) }));
+    const plaintextBytes = parts.reduce((total, part) => total + part.byteLength, 0);
+    const fetched: string[] = [];
+    const cipherByUrl = new Map(sealed.map((chunk, index) => [urlOf(index), chunk.cipherBytes]));
+    const fetchImpl = (async (input: string) => {
+      fetched.push(input);
+      const bytes = cipherByUrl.get(input);
+      if (bytes === undefined) throw new Error(`unexpected fetch ${input}`);
+      return {
+        ok: true,
+        status: 200,
+        arrayBuffer: async () => bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength),
+      } as Response;
+    }) as unknown as typeof fetch;
+
+    const contents: ArchiveContentsResponse = {
+      archive: {
+        ...archiveBase("codex"),
+        chunkCount: sealed.length,
+        totalBytes: opts.declaredTotalBytes ?? plaintextBytes,
+      },
+      chunks: sealed.map((chunk) => chunk.entry),
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
+      urlTtlSeconds: 60,
+    };
+    return {
+      contents,
+      inputs: { deviceSecretKeyB64: device.secretKey, fetchImpl },
+      fetched,
+      plaintextBytes,
+      chunkBytes: parts.map((part) => part.byteLength),
+    };
+  }
+
+  it("refuses a manifest that declares more than the ceiling before fetching anything", async () => {
+    // 64 MB *claimed*, against the shipped 32 MB default - so this covers the production ceiling
+    // without allocating a byte of it.
+    const archive = codexArchive({ messages: ["one", "two"], declaredTotalBytes: 64 * 1024 * 1024 });
+
+    const err = await readArchive(archive.contents, archive.inputs).catch((e: unknown) => e);
+
+    expect(err).toBeInstanceOf(ArchiveReadError);
+    expect(err).toMatchObject({ reason: "too-large" });
+    expect((err as ArchiveReadError).tooLarge).toEqual({
+      bytes: 64 * 1024 * 1024,
+      limitBytes: MAX_ARCHIVE_PLAINTEXT_BYTES,
+      source: "manifest",
+    });
+    // "Early and cheaply" means exactly this: no chunk was downloaded.
+    expect(archive.fetched).toEqual([]);
+  });
+
+  it("counts bytes as they arrive, so a manifest that under-reports is still refused", async () => {
+    // `totalBytes: 0` is the lie the early check cannot catch. The relay never sees payload bytes,
+    // so it cannot validate that number either - the accumulator is the authority.
+    const archive = codexArchive({ messages: ["one", "two", "three"], declaredTotalBytes: 0 });
+    const ceiling = archive.chunkBytes[0]!; // the first chunk fits exactly; the second crosses
+
+    const err = await readArchive(archive.contents, { ...archive.inputs, maxBytes: ceiling }).catch((e: unknown) => e);
+
+    expect(err).toMatchObject({ reason: "too-large" });
+    expect((err as ArchiveReadError).tooLarge).toEqual({
+      bytes: archive.chunkBytes[0]! + archive.chunkBytes[1]!,
+      limitBytes: ceiling,
+      source: "received",
+    });
+    // The check is *inside* the loop, which is where most of its value is: the third chunk was
+    // never fetched, never decrypted, and the concatenation never ran.
+    expect(archive.fetched).toEqual([urlOf(0), urlOf(1)]);
+  });
+
+  it("renders no prefix when the bound trips - it throws rather than returning what fit", async () => {
+    const archive = codexArchive({ messages: ["one", "two"], declaredTotalBytes: 0 });
+
+    const outcome = await readArchive(archive.contents, { ...archive.inputs, maxBytes: archive.chunkBytes[0]! })
+      .catch((e: unknown) => e);
+
+    // A truncated transcript is indistinguishable from a short session, and a partial Claude file
+    // can resolve its DAG differently from the whole one - so a prefix is not merely incomplete, it
+    // can be wrong about which messages were really sent. Nothing readable comes back.
+    expect(outcome).toBeInstanceOf(ArchiveReadError);
+    expect((outcome as { events?: unknown }).events).toBeUndefined();
+    expect((outcome as { rawJsonl?: unknown }).rawJsonl).toBeUndefined();
+  });
+
+  it("admits an archive that lands exactly on the ceiling", async () => {
+    const archive = codexArchive({ messages: ["one", "two"] });
+
+    const result = await readArchive(archive.contents, { ...archive.inputs, maxBytes: archive.plaintextBytes });
+
+    expect(result.bytesRead).toBe(archive.plaintextBytes);
+    expect(result.events).toEqual([
+      { kind: "assistant_text", data: { text: "one" } },
+      { kind: "assistant_text", data: { text: "two" } },
+    ]);
+  });
+
+  it("defaults to 32 MB of plaintext when no ceiling is injected", async () => {
+    expect(MAX_ARCHIVE_PLAINTEXT_BYTES).toBe(32 * 1024 * 1024);
+    const archive = codexArchive({ messages: ["one"] });
+
+    await expect(readArchive(archive.contents, archive.inputs)).resolves.toMatchObject({
+      bytesRead: archive.plaintextBytes,
+    });
+  });
+
+  /*
+   * An unusable ceiling means the default, never *no* ceiling. This is the failure mode a byte bound
+   * is most likely to die of quietly: every check in the reader is a `>` comparison, and `x > NaN` is
+   * `false`, so one `Number("32mb")` upstream would have switched the whole bound off with no error,
+   * no warning, and a passing test suite. `Infinity` is the same hole worn openly, and a negative or
+   * fractional ceiling is a caller's mistake rather than a policy worth honouring.
+   */
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5])(
+    "ignores a ceiling of %p and applies the default rather than no bound at all",
+    async (maxBytes) => {
+      const archive = codexArchive({ messages: ["one", "two"], declaredTotalBytes: 64 * 1024 * 1024 });
+
+      const err = await readArchive(archive.contents, { ...archive.inputs, maxBytes }).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(ArchiveReadError);
+      expect((err as ArchiveReadError).tooLarge).toEqual({
+        bytes: 64 * 1024 * 1024,
+        limitBytes: MAX_ARCHIVE_PLAINTEXT_BYTES,
+        source: "manifest",
+      });
+      expect(archive.fetched).toEqual([]);
+    },
+  );
+});
+
+/**
+ * The Claude half of this lives in the adapter (`src/claude-tail/transcript.test.ts`); the two
+ * guards were written apart and disagreed, and the comment on the Claude one described the trimmed
+ * behaviour it did not have (#224).
+ */
+describe("what counts as a blank line", () => {
+  /** One single-chunk Codex archive holding exactly `raw`, sealed to a fresh device key. */
+  function codexArchiveOf(raw: string, url: string) {
+    const device = generateSigningKeyPair();
+    const sessionKey = generateSymmetricKey();
+    const rawBytes = new TextEncoder().encode(raw);
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: url });
+    const contents: ArchiveContentsResponse = {
+      archive: { ...archiveBase("codex"), totalBytes: rawBytes.byteLength },
+      chunks: [chunk.entry],
+      unwraps: [grantWrap(sessionKey, device.publicKey)],
+      urlTtlSeconds: 60,
+    };
+    return {
+      contents,
+      inputs: { deviceSecretKeyB64: device.secretKey, fetchImpl: fakeFetch({ [url]: chunk.cipherBytes }) },
+    };
+  }
+
+  it("skips a whitespace-only line on the Codex path, as the Claude side does", async () => {
+    // `"  ".length > 0`, so an untrimmed guard hands this to the normalizer and it reports a
+    // diagnostic-only `<unparseable>`. Both vendor paths now agree on what a blank line is.
+    const blank = codexArchiveOf(`${codexJsonl}   \n\t\n`, "https://minio.test/blank-0");
+    // The control, and this test is worthless without it: the adapter reports an unrecognized record
+    // type *once per process* (`warnOnce`, `packages/adapter/src/mirror/transcript.ts`). Any earlier
+    // `<unparseable>` in this process would spend that memo, and then "no `<unparseable>` warning"
+    // would be true no matter what the guard did. Reading a genuinely torn line proves the channel
+    // is still live - a spent memo fails the test here instead of faking a pass above.
+    const torn = codexArchiveOf('{"type":"event_ms', "https://minio.test/torn-0");
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    try {
+      const result = await readArchive(blank.contents, blank.inputs);
+
+      expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "grant hello" } }]);
+      expect(warn.mock.calls.flat().join("\n")).not.toContain("<unparseable>");
+
+      const tornResult = await readArchive(torn.contents, torn.inputs);
+
+      expect(tornResult.events).toEqual([]);
+      expect(warn.mock.calls.flat().join("\n")).toContain("<unparseable>");
+    } finally {
+      warn.mockRestore();
+    }
   });
 });
 
