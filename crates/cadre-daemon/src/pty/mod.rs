@@ -8,6 +8,8 @@
 //! 2. [`bridge`] — the fan-out, the coalescer, the activity edge, and the backpressure policy.
 //! 3. [`is_terminal_report_only`] — why a terminal answering the program is not a person typing, and
 //!    what a lying client can and cannot buy with it.
+//! 4. [`classify_pty_input`] — the one answer whose *shape* settles nothing, because a keyboard
+//!    spells it too, and what the daemon looks at instead (issue #295).
 //!
 //! # Where these two helpers "should" live
 //!
@@ -246,6 +248,10 @@ pub enum PtyInputKind {
 
 /// Is this chunk **nothing but** terminal reports — i.e. did the emulator write it, rather than a
 /// person (§7.2 R3)?
+///
+/// The **shape-only** answer, and the twin of `isTerminalReportOnly` in `@cadre/protocol` — a
+/// browser has nothing else to go on. The daemon's own gate asks [`classify_pty_input`] instead,
+/// because it does have something else to go on; this is where the reasoning that both share lives.
 ///
 /// The question matters because `pty.input` carries both. A terminal view opened to *read* still
 /// answers the program's questions, and `cadred` used to take that as an act of typing: measured
