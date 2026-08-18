@@ -96,7 +96,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 use crate::envelope::{
     close_code, decode_envelope, encode_envelope, event, Envelope, MAX_FRAME_BYTES, PATH,
 };
-use crate::messages::{Ack, Hello, Principal, Ready};
+use crate::messages::{Ack, Challenge, Hello, Principal, Proof, Ready};
 
 /// Where a token comes from.
 ///
@@ -114,6 +114,41 @@ pub trait TokenSource: Send + Sync + 'static {
     /// Any failure to mint. Treated as a **retryable** connection failure: the authenticator
     /// being unreachable is an outage, not a refusal.
     async fn token(&self) -> Result<String, String>;
+
+    /// Sign the relay's proof-of-possession challenge (§3, issue #153).
+    ///
+    /// # Why this lives on the token source rather than in the options
+    ///
+    /// A machine token now carries `cnf.jkt`, the thumbprint of the machine's enrolment key, and
+    /// the relay makes the connecting peer sign a fresh nonce with that key before admitting it.
+    /// The thing that already holds the key is *this* — a token source for a machine is the
+    /// challenge/verify client, which signs `POST /auth/challenge`'s nonce with the same key to
+    /// get the token in the first place. Putting the key anywhere else would mean two places to
+    /// configure one credential, and a `RelayClientOptions` carrying a secret would put it inside
+    /// a `Debug` derive.
+    ///
+    /// Only the nonce is passed, and the omission is deliberate: the transcript
+    /// ([`possession_transcript`](crate::messages::possession_transcript)) also binds the machine
+    /// id, which the implementer must take from **its own configuration**. This crate could not
+    /// supply it honestly — it learns the principal from `ready`, which has not arrived yet — and
+    /// the relay does not send it, so that nothing a peer chose ends up in what this key signs.
+    ///
+    /// # The default is a refusal, and that is the correct default
+    ///
+    /// A user principal is never challenged, so most implementations never need this — but a
+    /// source that *is* asked and has no key must fail loudly rather than send something. The
+    /// error ends the handshake as [`CloseCause::TokenUnavailable`], which is retryable: a
+    /// misconfigured daemon then backs off instead of hammering the relay, and says why in the
+    /// message.
+    ///
+    /// # Errors
+    ///
+    /// Any failure to sign, including "this source holds no machine key".
+    async fn prove_possession(&self, nonce: &str) -> Result<Proof, String> {
+        let _ = nonce;
+        Err("this token source holds no machine key, so it cannot answer a possession challenge"
+            .to_owned())
+    }
 }
 
 /// A token that never changes. For tests, and for a caller holding a long-lived credential.
@@ -222,6 +257,14 @@ pub enum CloseCause {
     /// means a bug in it — the two ways to earn a 4400 are a first message that is not a
     /// well-formed `hello` and *any* binary message.
     Protocol(String),
+    /// Close `4403`: the token was accepted and the proof of possession was not (issue #153).
+    ///
+    /// **Terminal**, and distinctly so. This means the machine key this process signed with is not
+    /// the one its own token is bound to — a wrong key file, a machine re-enrolled under a new
+    /// key, or a stolen token being replayed from a host that does not hold the key. None of those
+    /// is fixed by redialling, and unlike [`Self::Unauthorized`] no `retry_unauthorized` escape
+    /// applies, because minting a *fresh* token would produce a token bound to the same key.
+    ProofFailed,
     /// Close `4408`, or no `ready` within [`RelayClientOptions::handshake_timeout`].
     HandshakeTimeout,
     /// Close `1009`: a message exceeded [`MAX_SOCKET_MESSAGE_BYTES`]. Emitted by the WebSocket
@@ -261,6 +304,7 @@ impl CloseCause {
         match self {
             Self::Requested
             | Self::Protocol(_)
+            | Self::ProofFailed
             | Self::Revoked
             | Self::Fenced
             | Self::ProtocolMismatch
@@ -908,6 +952,43 @@ impl<T: TokenSource> Driver<T> {
                                     })?;
                                 return Ok(Connection { write, read, principal: ready.principal });
                             }
+                            // The proof-of-possession challenge (§3, issue #153). Answered inline
+                            // rather than dispatched, because it is part of *this* handshake: the
+                            // relay reads exactly one message after the challenge and closes 4403
+                            // on anything else, so there is nowhere for the answer to be produced
+                            // asynchronously.
+                            //
+                            // Only a machine principal is ever challenged. A user connection never
+                            // takes this branch, which is why the default `prove_possession` can
+                            // be a refusal.
+                            if envelope.name == event::CHALLENGE && mine {
+                                let challenge: Challenge = envelope
+                                    .data
+                                    .clone()
+                                    .and_then(|data| serde_json::from_value(data).ok())
+                                    // Fatal for the same reason a malformed `ready` is: waiting
+                                    // out the deadline would report "handshake timeout" about a
+                                    // relay that answered instantly with nonsense.
+                                    .ok_or_else(|| {
+                                        CloseCause::Protocol("challenge carried no usable nonce".into())
+                                    })?;
+                                let proof = self
+                                    .tokens
+                                    .prove_possession(&challenge.nonce)
+                                    .await
+                                    .map_err(CloseCause::TokenUnavailable)?;
+                                let answer = Envelope::correlated(
+                                    event::PROOF,
+                                    &id,
+                                    serde_json::to_value(&proof).expect("a proof always serializes"),
+                                );
+                                if let Err(err) =
+                                    write.send(Message::Text(encode_envelope(&answer).into())).await
+                                {
+                                    return Err(CloseCause::Transport(err.to_string()));
+                                }
+                                continue;
+                            }
                             let terminal = matches!(
                                 envelope.name.as_str(),
                                 event::FENCED | event::REVOKED
@@ -1311,6 +1392,7 @@ fn classify(code: Option<u16>, reason: &str, saw_terminal: Option<&str>) -> Clos
     match code {
         Some(close_code::PROTOCOL) => CloseCause::Protocol(reason.to_owned()),
         Some(close_code::UNAUTHORIZED) => CloseCause::Unauthorized,
+        Some(close_code::PROOF_FAILED) => CloseCause::ProofFailed,
         Some(close_code::HANDSHAKE_TIMEOUT) => CloseCause::HandshakeTimeout,
         Some(close_code::TOO_LARGE) => CloseCause::TooLarge,
         Some(code) if code == cadre_transport::PROTOCOL_MISMATCH_CLOSE_CODE => {

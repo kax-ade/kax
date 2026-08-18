@@ -170,6 +170,41 @@ impl RelayRest {
         Ok(verified.token)
     }
 
+    /// Answer the relay's proof-of-possession challenge (§3, issue #153).
+    ///
+    /// # The same key, one layer up
+    ///
+    /// [`Self::authenticate`] already signs a nonce with this key to *get* the token; the token now
+    /// carries `cnf.jkt`, the thumbprint of that key, and the relay makes the socket prove
+    /// possession of it again before admitting the connection. So this is not a second credential
+    /// — it is the same one, presented on the seam where a stolen bearer token used to be enough.
+    ///
+    /// # What is signed, and what is not taken from the relay
+    ///
+    /// [`cadre_relay_client::possession_transcript`] folds a fixed domain prefix and **this
+    /// forwarder's own `machine_id`** in with the relay's nonce. The machine id comes from local
+    /// configuration on purpose: the only thing the peer contributes to what this key signs is 32
+    /// bytes of randomness inside a message shape it does not control.
+    ///
+    /// No network call, so this cannot fail for an outage; the only failure is a secret key this
+    /// process cannot sign with, which is a misconfiguration.
+    ///
+    /// # Errors
+    ///
+    /// [`RelayRestError::Signing`] if the configured secret key cannot produce a signature.
+    pub fn prove_possession(&self, nonce: &str) -> Result<cadre_relay_client::Proof, RelayRestError> {
+        let transcript = cadre_relay_client::possession_transcript(&self.machine_id, nonce);
+        // `sign_detached` takes its message base64-encoded, as the whole `@cadre/crypto` surface
+        // does; the relay signs and verifies the decoded bytes.
+        let signature =
+            cadre_crypto::sign_detached(&cadre_crypto::b64_encode(&transcript), &self.secret_key)
+                .map_err(|err| RelayRestError::Signing(err.to_string()))?;
+        Ok(cadre_relay_client::Proof {
+            public_key: self.public_key.clone(),
+            signature,
+        })
+    }
+
     /// `GET /machines/:id/owner`. The owner is the first grantee and the only one a machine always
     /// has.
     ///
