@@ -709,6 +709,26 @@ rejected:
   - **Not a CI regression:** the suite was in neither `pnpm test` nor
     `pnpm --filter @cadre/client test:e2e`, and it spends real API calls, so it only ever ran when
     somebody ran it by hand.
+  - **Mostly done (#211, `fix/211-live-pty-suite`).** `packages/client/e2e/pty-live-sync.spec.ts` is
+    back, out of process, with **seven of the nine** cases and its own config
+    (`pnpm --filter @cadre/client test:pty-live`; `testIgnore`d from the default suite because it
+    needs a credentialled `claude` and half of it bills). It reads D9's gate off the daemon's own
+    `daemon.info` advertisement and **throws** rather than skipping, naming the two lines to restore.
+    Three corrections to the sketch above, all found by running it:
+    - **`pty.snapshot` carries no pid**, so "one process, two views" is proved by the ring's `seq`,
+      the session identity and the screen's persistence instead. A pid field on `pty.snapshot` is the
+      honest way to get the original assertion back.
+    - **still open: the two fixtures.** The transcript-path and approval-deadline overrides were not
+      invented, because they are product surface on gated code. Cases 6 ("a pty binding with no
+      transcript explains itself") and 9 ("an expired approval withdraws itself") are therefore the
+      two that stay uncovered, and the spec's header carries the same record.
+    - **it found a live defect on its first run**, which is the argument for the whole exercise:
+      opening a terminal view to read it *does* claim the turn lease against `claude` 2.1.218,
+      because the TUI answers a cursor query and `isTerminalReportOnly` excludes cursor reports on
+      purpose (`CSI 1;2R` is also modified F3). `pty.ts`'s two measurements — "focus reports are the
+      only unsolicited input" and "*if* a future TUI asks for the cursor position" — were both
+      falsified and are corrected there. Whether to admit the report is a decision about §7.2 R3 and
+      is **not** made: the case is pinned to the loss and names the inversion.
 
 ## Out of this list (tracked elsewhere)
 
