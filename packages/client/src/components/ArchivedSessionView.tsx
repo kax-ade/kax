@@ -59,12 +59,20 @@ const FAILURE_TEXT: Record<ArchiveFailure, string> = {
  */
 function failureText(err: ArchiveReadError): string {
   if (err.reason !== "too-large" || err.tooLarge === undefined) return FAILURE_TEXT[err.reason];
-  // `received` counts only the chunks decrypted before the read stopped, so it is a floor on the
-  // real size rather than the size; saying "at least" keeps the number honest.
+  /*
+   * Neither number is stated as a plain fact, because neither is one.
+   *
+   * `manifest` is the relay's stored `totalBytes`, and the relay never sees a payload byte (#168/
+   * #169) so it cannot have checked it - "reports itself as" is the whole difference between
+   * describing the archive and repeating a server's claim about it.
+   *
+   * `received` counts only the chunks decrypted before the read stopped, so it is a floor on the
+   * real size rather than the size; "at least" keeps that number honest too.
+   */
   const size = err.tooLarge.source === "received"
-    ? `at least ${formatBytes(err.tooLarge.bytes)}`
-    : formatBytes(err.tooLarge.bytes);
-  return `This archive is ${size}, larger than the ${formatBytes(err.tooLarge.limitBytes)} this client will open in one page. `
+    ? `is at least ${formatBytes(err.tooLarge.bytes)}`
+    : `reports itself as ${formatBytes(err.tooLarge.bytes)}`;
+  return `This archive ${size}, larger than the ${formatBytes(err.tooLarge.limitBytes)} this client will open in one page. `
     + "None of it has been rendered: a partial transcript cannot be told apart from a short conversation.";
 }
 

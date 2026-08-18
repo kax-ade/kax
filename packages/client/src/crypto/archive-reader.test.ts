@@ -357,6 +357,29 @@ describe("the archive size ceiling", () => {
     });
   });
 
+  /*
+   * An unusable ceiling means the default, never *no* ceiling. This is the failure mode a byte bound
+   * is most likely to die of quietly: every check in the reader is a `>` comparison, and `x > NaN` is
+   * `false`, so one `Number("32mb")` upstream would have switched the whole bound off with no error,
+   * no warning, and a passing test suite. `Infinity` is the same hole worn openly, and a negative or
+   * fractional ceiling is a caller's mistake rather than a policy worth honouring.
+   */
+  it.each([Number.NaN, Number.POSITIVE_INFINITY, -1, 1.5])(
+    "ignores a ceiling of %p and applies the default rather than no bound at all",
+    async (maxBytes) => {
+      const archive = codexArchive({ messages: ["one", "two"], declaredTotalBytes: 64 * 1024 * 1024 });
+
+      const err = await readArchive(archive.contents, { ...archive.inputs, maxBytes }).catch((e: unknown) => e);
+
+      expect(err).toBeInstanceOf(ArchiveReadError);
+      expect((err as ArchiveReadError).tooLarge).toEqual({
+        bytes: 64 * 1024 * 1024,
+        limitBytes: MAX_ARCHIVE_PLAINTEXT_BYTES,
+        source: "manifest",
+      });
+      expect(archive.fetched).toEqual([]);
+    },
+  );
 });
 
 /**
@@ -365,29 +388,46 @@ describe("the archive size ceiling", () => {
  * behaviour it did not have (#224).
  */
 describe("what counts as a blank line", () => {
-  it("skips a whitespace-only line on the Codex path, as the Claude side does", async () => {
+  /** One single-chunk Codex archive holding exactly `raw`, sealed to a fresh device key. */
+  function codexArchiveOf(raw: string, url: string) {
     const device = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
-    // `"  ".length > 0`, so an untrimmed guard hands this to the normalizer and it reports a
-    // diagnostic-only `<unparseable>`. Both vendor paths now agree on what a blank line is.
-    const rawBytes = new TextEncoder().encode(`${codexJsonl}   \n\t\n`);
-    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: "https://minio.test/blank-0" });
+    const rawBytes = new TextEncoder().encode(raw);
+    const chunk = sealChunk({ bytes: rawBytes, sessionKey, index: 0, getUrl: url });
     const contents: ArchiveContentsResponse = {
       archive: { ...archiveBase("codex"), totalBytes: rawBytes.byteLength },
       chunks: [chunk.entry],
       unwraps: [grantWrap(sessionKey, device.publicKey)],
       urlTtlSeconds: 60,
     };
+    return {
+      contents,
+      inputs: { deviceSecretKeyB64: device.secretKey, fetchImpl: fakeFetch({ [url]: chunk.cipherBytes }) },
+    };
+  }
+
+  it("skips a whitespace-only line on the Codex path, as the Claude side does", async () => {
+    // `"  ".length > 0`, so an untrimmed guard hands this to the normalizer and it reports a
+    // diagnostic-only `<unparseable>`. Both vendor paths now agree on what a blank line is.
+    const blank = codexArchiveOf(`${codexJsonl}   \n\t\n`, "https://minio.test/blank-0");
+    // The control, and this test is worthless without it: the adapter reports an unrecognized record
+    // type *once per process* (`warnOnce`, `packages/adapter/src/mirror/transcript.ts`). Any earlier
+    // `<unparseable>` in this process would spend that memo, and then "no `<unparseable>` warning"
+    // would be true no matter what the guard did. Reading a genuinely torn line proves the channel
+    // is still live - a spent memo fails the test here instead of faking a pass above.
+    const torn = codexArchiveOf('{"type":"event_ms', "https://minio.test/torn-0");
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
 
     try {
-      const result = await readArchive(contents, {
-        deviceSecretKeyB64: device.secretKey,
-        fetchImpl: fakeFetch({ "https://minio.test/blank-0": chunk.cipherBytes }),
-      });
+      const result = await readArchive(blank.contents, blank.inputs);
 
       expect(result.events).toEqual([{ kind: "assistant_text", data: { text: "grant hello" } }]);
       expect(warn.mock.calls.flat().join("\n")).not.toContain("<unparseable>");
+
+      const tornResult = await readArchive(torn.contents, torn.inputs);
+
+      expect(tornResult.events).toEqual([]);
+      expect(warn.mock.calls.flat().join("\n")).toContain("<unparseable>");
     } finally {
       warn.mockRestore();
     }

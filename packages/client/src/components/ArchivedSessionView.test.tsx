@@ -188,8 +188,10 @@ describe("ArchivedSessionView", () => {
       </AppProvider>,
     );
 
-    // Both numbers, or the refusal tells the reader nothing they can act on (#224).
-    await waitFor(() => expect(screen.getByText(/48 MB/)).toBeDefined());
+    // Both numbers, or the refusal tells the reader nothing they can act on (#224). And the size is
+    // attributed rather than asserted: `totalBytes` is a claim by a relay that never saw a payload
+    // byte, so "this archive is 48 MB" would be the view repeating a server's word as its own.
+    await waitFor(() => expect(screen.getByText(/reports itself as 48 MB/)).toBeDefined());
     expect(screen.getByText(/32 MB/)).toBeDefined();
     // And it says outright that nothing was rendered: a prefix would read as a short conversation.
     expect(screen.getByText(/none of it has been rendered/i)).toBeDefined();
@@ -219,7 +221,9 @@ describe("ArchivedSessionView", () => {
       </AppProvider>,
     );
 
-    await waitFor(() => expect(screen.getByText(/at least 33 MB/)).toBeDefined());
+    await waitFor(() => expect(screen.getByText(/is at least 33 MB/)).toBeDefined());
+    // Not the manifest's phrasing: this number is the client's own count, not a relayed claim.
+    expect(screen.queryByText(/reports itself as/)).toBeNull();
   });
 
   it("passes a relay failure's own explanation through instead of the word 'unknown'", async () => {

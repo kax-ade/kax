@@ -20,8 +20,33 @@ import type { ArchiveContentsResponse } from "@cadre/protocol";
  *
  * Bytes, not records, deliberately: a record bound says nothing about one enormous record, and the
  * cost being defended here is memory, which is measured in bytes.
+ *
+ * **What this does not bound: one chunk bigger than the ceiling.** By the time any code here can
+ * weigh a chunk, `Response.arrayBuffer()` has already materialised the whole body, and
+ * {@link secretboxOpen} then holds a plaintext copy of it — so a single 200 MB chunk is resident
+ * before the accumulator gets a look in. Bounding that needs a streaming read, which the decision on
+ * #224 explicitly deferred (Claude's DAG resolution needs the whole file, so streaming is a redesign
+ * rather than a tweak). It is a narrower gap than it sounds: the case this defends against is the
+ * honest enormous archive, and that one declares its size, so the manifest check below refuses it
+ * before a single byte is fetched. What is left uncovered is a server that both lies about
+ * `totalBytes` *and* hands back one oversized chunk — which costs the tab, not the archive's secrecy.
  */
 export const MAX_ARCHIVE_PLAINTEXT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The ceiling actually used, because `>` against a non-number is silently false: `bytesRead > NaN`
+ * and `totalBytes > NaN` are both `false`, so a caller passing `maxBytes: NaN` — a parsed config
+ * string, an arithmetic slip — would have disabled every check in this file and nothing would have
+ * said so. `Infinity` disables it just as thoroughly while at least being honest about it, and a
+ * negative or fractional ceiling is a mistake rather than a policy. Anything that is not a
+ * non-negative safe integer falls back to the default: an unusable ceiling means the shipped one,
+ * never no ceiling.
+ */
+function ceilingOf(maxBytes: number | undefined): number {
+  if (maxBytes === undefined) return MAX_ARCHIVE_PLAINTEXT_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return MAX_ARCHIVE_PLAINTEXT_BYTES;
+  return maxBytes;
+}
 
 export interface DecryptInputs {
   /** Caller's USK (b64 ed25519 secret key), required if unwrap.kind === "owner". */
@@ -33,7 +58,8 @@ export interface DecryptInputs {
   /**
    * Plaintext ceiling in bytes; defaults to {@link MAX_ARCHIVE_PLAINTEXT_BYTES}. Injectable so a
    * test can trip the bound with a few dozen bytes instead of allocating 32 MB, and so a host that
-   * knows it has more headroom than a tab can raise it.
+   * knows it has more headroom than a tab can raise it. Anything that is not a non-negative safe
+   * integer is ignored in favour of the default — see `ceilingOf`; `NaN` must not mean "unbounded".
    */
   maxBytes?: number;
   /** Optional fetch override for tests. */
@@ -78,7 +104,7 @@ export class ArchiveReadError extends Error {
 }
 
 export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
-  const maxBytes = inputs.maxBytes ?? MAX_ARCHIVE_PLAINTEXT_BYTES;
+  const maxBytes = ceilingOf(inputs.maxBytes);
   /*
    * The declared total is a hint, never the authority. The relay stores `totalBytes` but never sees
    * a payload byte (#168/#169), so it cannot validate the number either — which is why this check
