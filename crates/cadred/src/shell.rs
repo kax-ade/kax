@@ -515,4 +515,162 @@ mod tests {
         use base64::Engine as _;
         base64::engine::general_purpose::STANDARD.decode(text).expect("base64")
     }
+
+    /* ---------------------------------------------------------------- *
+     * The composed authorizer: which refusal a real caller can hear
+     * ---------------------------------------------------------------- */
+
+    /// Everything one connection was told, and nothing else.
+    #[derive(Default)]
+    struct Wire(Mutex<Vec<DaemonEvent>>);
+
+    impl cadre_transport::ReplyChannel for Wire {
+        fn reply(&self, event: &DaemonEvent) {
+            self.0.lock().unwrap().push(event.clone());
+        }
+    }
+
+    impl Wire {
+        /// The refusal messages, or the empty list if the caller was allowed.
+        fn refusals(&self) -> Vec<String> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|e| match e {
+                    DaemonEvent::ShellError(err) => Some(err.message.clone()),
+                    _ => None,
+                })
+                .collect()
+        }
+
+        fn allowed(&self) -> bool {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e, DaemonEvent::ShellListResult(_)))
+        }
+    }
+
+    /// `shell.list` from one connection, described by the two facts the authorizer separates.
+    ///
+    /// `shell.list` rather than `shell.open` on purpose: every operation consults
+    /// [`cadre_shell::authorize_shell`] (that is §4's rule, and the reason `open` alone would be an
+    /// approval bypass), so this reads the decision without spawning a process.
+    fn ask(
+        shells: &cadre_shell::ShellManager,
+        connection_id: &str,
+        user_id: &str,
+        local: bool,
+    ) -> Arc<Wire> {
+        let wire = Arc::new(Wire::default());
+        let ctx = Arc::new(cadre_transport::ReplyContext::new(
+            connection_id.to_string(),
+            local,
+            Arc::clone(&wire) as Arc<dyn cadre_transport::ReplyChannel>,
+        ));
+        ctx.set_identity(cadre_transport::CallerIdentity {
+            user_id: user_id.to_string(),
+            name: user_id.to_string(),
+        });
+        assert!(
+            shells.handle(
+                &cadre_protocol::generated::ClientCommand::ShellList(
+                    cadre_protocol::generated::ShellList {
+                        r#type: cadre_protocol::generated::ShellList::TYPE.to_string(),
+                        request_id: Some("r-1".to_string()),
+                    }
+                ),
+                &ctx,
+            ),
+            "the shell manager declined to answer shell.list"
+        );
+        wire
+    }
+
+    /// **Which refusal each kind of caller actually hears from the daemon as composed here** — and
+    /// therefore why the `role` refusal is not reachable over any transport this daemon answers.
+    ///
+    /// Issue #212 proposed recovering the deleted GUI test with a relay-authenticated client holding
+    /// a share role below `owner`. This is the measurement that says what that client would hear,
+    /// and it is **not** the role refusal: `authorize_shell` checks locality *before* role, every
+    /// relay caller's server-measured `local` is false, so the relay principal is refused
+    /// `not-local` and the role branch is never reached. Meanwhile the only caller whose role the
+    /// share table is consulted for is one with a `relay:` connection id — an id only the relay
+    /// path mints — so a loopback caller is `owner` whatever the share table says.
+    ///
+    /// The two facts together make the pair unsatisfiable in production: `role` needs a caller that
+    /// is *both* server-verified local *and* relay-namespaced, and nothing can be both. (`shell.*`
+    /// is not even routed over a relay binding — see `crate::host`'s header — which is the second
+    /// independent reason.) So the role refusal lives in `cadre-shell`'s own tests, where the
+    /// resolver is injected, and no end-to-end suite can provoke it.
+    #[tokio::test]
+    async fn a_relay_caller_is_refused_for_locality_and_a_local_one_is_owner_whatever_the_share_says()
+    {
+        let state_dir = std::env::temp_dir().join(format!(
+            "cadred-shell-role-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&state_dir).expect("temp state dir");
+        let manager = cadre_daemon::SessionManager::new(cadre_daemon::Deps::new(Arc::new(
+            crate::adapters::create_adapter_registry(),
+        )));
+        let projects =
+            Arc::new(ProjectManager::new(cadre_daemon_support::projects::ProjectManagerDeps {
+                vcs: Arc::new(cadre_vcs::VcsRegistry::new()),
+                store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                    state_dir.join("state.json"),
+                )),
+                worktree_root: Some(state_dir.join("worktrees")),
+                new_id: cadre_daemon_support::projects::uuid_ids(),
+                now: cadre_daemon_support::projects::iso_clock(),
+                create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+            }));
+        let shells = create_shell_manager(
+            &projects,
+            &manager,
+            &state_dir,
+            Arc::new(cadre_daemon::manager::TokioTimers),
+        );
+
+        // The share table says this user is a collaborator on this machine — the very grant the
+        // deleted test stood in for.
+        manager.set_default_role("u-collab", cadre_protocol::generated::Role::Collaborator);
+
+        // Over a loopback socket that grant is not consulted at all: the connection id is the
+        // transport server's uuid, so `local_owner_role_resolver` answers `owner`. This is the
+        // sentence "a local test connection is an owner by construction", as an assertion.
+        let local = ask(&shells, "9f1c8f3e-0d2b-4a44-9a1e-2c0a5f6b7c8d", "u-collab", true);
+        assert!(local.allowed(), "a loopback collaborator was refused: {:?}", local.refusals());
+
+        // The caller issue #212 proposed building a relay for, in its production shape. It is
+        // refused — for **locality**, which is a different message from the one the deleted test
+        // asserted, so a relay e2e would not have restored that test's claim.
+        let relay = ask(&shells, "relay:m1:u-collab", "u-collab", false);
+        assert_eq!(
+            relay.refusals(),
+            vec![
+                "terminals are local-only in this release: this connection did not come from this machine"
+                    .to_string()
+            ]
+        );
+
+        // The role rule *is* wired to the share table — this is the shape that proves it, and it is
+        // also the shape no transport can produce: a `relay:` id whose socket the server measured as
+        // local. Asserted so that a future resolver that stopped consulting the table (or dropped
+        // the identity on the way through `create_shell_manager`'s conversion) is caught here rather
+        // than silently granting every relay principal `owner`.
+        let impossible = ask(&shells, "relay:m1:u-collab", "u-collab", true);
+        assert_eq!(
+            impossible.refusals(),
+            vec!["this caller's role does not permit a terminal on this machine".to_string()]
+        );
+
+        let _ = std::fs::remove_dir_all(&state_dir);
+    }
 }
