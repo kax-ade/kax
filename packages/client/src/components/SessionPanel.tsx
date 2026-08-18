@@ -37,6 +37,27 @@ function composerReason(status: string | undefined, isObserver: boolean): string
   return undefined;
 }
 
+/**
+ * What an observer is told **in place of** every control that takes this session over (issue #251).
+ *
+ * The daemon already refuses all three: `session.takeover` and `turn.acquire` both run
+ * `refuse_observer` before they decide anything (`crates/cadre-daemon/src/ops.rs` - the take-over
+ * gate is the first thing inside `takeover`'s `with_state`, above the `alive`/`dead`/`occupied`
+ * routing, so the lease, the awaken and the stop-the-process routes are all behind it). So this is
+ * not a second authorization check and must not be read as one: it is the pane telling the reader
+ * what their role is, rather than offering a button whose only outcome is "observer role is
+ * read-only" arriving in the transcript seconds later.
+ *
+ * **It states the role and the way out of it**, in that order, because "you cannot do this" alone
+ * sends a reader looking for a fault in CADRE. Phrased about the *machine* rather than the session:
+ * the role that produced this is the machine-level share (`default_roles`), and a revoked share
+ * resolves to `observer` too (`state.rs`'s `effective_role` short-circuit), so a reader whose access
+ * was withdrawn gets the same sentence rather than a per-session one that would be wrong for them.
+ */
+const OBSERVER_NO_TAKEOVER =
+  "Your role on this machine is observer, so you cannot take this session over. An owner can make "
+  + "you a collaborator.";
+
 
 /**
  * How long a command that costs something stays acknowledged before its control re-arms.
@@ -413,8 +434,16 @@ export function SessionPanel({
    * then the gate, so nothing is promised that stopping the process would not deliver.
    *
    * Below the unsupported arm, an observer is told about their role rather than about takeover,
-   * because takeover is refused for observers too (`manager.ts`: "observer role is read-only") and
-   * pointing them at it would be an invitation to be refused.
+   * because takeover is refused for observers too ("observer role is read-only") and pointing them
+   * at it would be an invitation to be refused.
+   *
+   * **The `occupied` arm above says the same thing now, and used to be the hole** (issue #251). It
+   * ordered ahead of the observer arm, so an observer reading an occupied session was handed the one
+   * control that seizes it - and the daemon refuses that, in the take-over path itself
+   * (`crates/cadre-daemon/src/ops.rs`, `refuse_observer` inside `takeover`), so the click bought
+   * them nothing but a refusal in the transcript. The order is unchanged, because occupancy really
+   * is the more specific fact; what changed is that the arm reads the role instead of assuming a
+   * collaborator. See {@link OBSERVER_NO_TAKEOVER}.
    *
    * Nothing is said about an ended session or one already in a terminal: the first is already
    * explained by the composer, and the second has the switch.
@@ -467,9 +496,16 @@ export function SessionPanel({
             // is running and that it cannot, and the state is reachable (a daemon whose `PATH` does
             // not find the executable a user's shell does). The gate is the one reason that is true
             // *whatever* this machine can launch, so it is the one that can be said alongside.
-            why: `${occupancy.says} ${occupancy.caveat}`
+            //
+            // **An observer gets their role instead of the caveat** (issue #251). The caveat is a
+            // description of what the button does - "this asks pid 4821 to stop, waits for it to
+            // finish writing" - and for an observer there is no button and none of that happens, so
+            // saying it would promise the one thing this arm is refusing to offer. Which process
+            // holds the conversation is still said, because that is the answer to "why is this
+            // read-only" and it is true whatever the reader's role is.
+            why: `${occupancy.says} ${isObserver ? OBSERVER_NO_TAKEOVER : occupancy.caveat}`
               + (terminal.reason === "vendor" ? ` ${unsupportedWhy}` : ""),
-            takeover: true,
+            takeover: !isObserver,
           }
         : !terminal.supported
           ? { why: unsupportedWhy, takeover: false }
@@ -966,6 +1002,26 @@ export function SessionPanel({
             >
               Release
             </button>
+          ) : isObserver ? (
+            /*
+              **The other two commands an observer cannot send, and the second half of issue #251.**
+              "Take the keyboard" is `turn.acquire` and "Take the keyboard from X" ends in
+              `session.takeover { force: true }` - the *same* command the block under the transcript
+              sends, so gating one and not the other would have hidden an invitation-to-be-refused
+              behind a cosmetic fix. Both are refused by `refuse_observer` (`ops.rs`: the take-over
+              gate, and `acquire_turn`'s own), and the composer beside this row already tells this
+              reader they cannot send - so a live "Take the keyboard" here contradicted the pane's own
+              disabled input.
+
+              **Who holds it is still said**, above: that is information an observer has every reason
+              to want and no way to act on wrongly. Only the controls go.
+
+              After `iHoldIt`, deliberately. A collaborator holding the lease who is demoted mid-turn
+              keeps a working Release - `turn.release` is gated on *holding* it and not on a role
+              (`manager.rs`'s `TurnRelease` arm), so hiding it would strand a live lease on someone
+              the daemon will happily let hand it back.
+            */
+            <span>Observer - only a collaborator can hold the keyboard.</span>
           ) : holder ? (
             /*
               Contested. `turn.acquire` will not steal - deliberately, because an advisory lease that
@@ -990,7 +1046,13 @@ export function SessionPanel({
               {keyboardSent ? "Asking…" : "Take the keyboard"}
             </button>
           )}
-          {takingLease && holder ? (
+          {/*
+            `!isObserver` closes the one way the confirmation outlives the control that opens it: a
+            collaborator opens it and is demoted while it is on screen, and `Take it` would still send
+            the forced take-over. Safe to unmount from under a reader - the strip's cleanup restores
+            focus to this row, which is mounted whatever the role - and the row now says why.
+          */}
+          {takingLease && holder && !isObserver ? (
             <TakeKeyboardConfirm
               holderName={holder.name}
               fallbackFocus={keyboardRow}
@@ -1068,6 +1130,29 @@ export function SessionPanel({
         */}
         <SendFailureNotice sessionId={sessionId} />
         {occupied && status === "running" ? (
+          isObserver ? (
+            /*
+              **Issue #251: the control this replaced was the defect.** An occupied session put
+              "Take over (stops that process)" here for every reader, role unread, so an observer -
+              the role whose whole definition is that it cannot drive the session - was offered the
+              one button that seizes it. The daemon refuses it (`ops.rs`, `refuse_observer` at the
+              top of `takeover`), so nothing was ever seized; what the reader got was a button that
+              did nothing visible and, seconds later, "observer role is read-only" in the transcript.
+              Learning your role from an error is the defect.
+
+              `role="note"` and not `status`: this is a standing fact about the reader's role, not a
+              change being announced, and the same reasoning as the terminal note above. Named, so a
+              test can assert the *absence* of the control by the presence of the reason - "no button
+              here" is also what a broken render looks like.
+            */
+            <p
+              role="note"
+              aria-label="takeover unavailable"
+              className="m-2 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
+            >
+              {occupancy.says} {OBSERVER_NO_TAKEOVER}
+            </p>
+          ) : (
           <div className="m-2 rounded-md bg-accent px-3 py-2">
             <button
               type="button"
@@ -1090,6 +1175,7 @@ export function SessionPanel({
             */}
             <p className="px-1 pt-1 text-xs text-muted-foreground">{occupancy.caveat}</p>
           </div>
+          )
         ) : (
           /*
             The composer's disabled state used to be conveyed by `disabled:opacity-50` and nothing

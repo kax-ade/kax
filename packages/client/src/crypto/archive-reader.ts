@@ -9,6 +9,45 @@ import {
 import { normalizeClaudeTranscript, normalizeCodexRollout, type NormalizedEvent } from "@cadre/adapter/normalize";
 import type { ArchiveContentsResponse } from "@cadre/protocol";
 
+/**
+ * How much decrypted transcript this page will hold: **32 MB of plaintext** (issue #224).
+ *
+ * `readArchive` runs in a browser tab, and its peak is roughly *twice* the plaintext — `parts` and
+ * the concatenated copy are both live across {@link concatUint8} — plus the parsed `ClaudeThread`,
+ * whose object overhead can be several times the source text again. A tab has on the order of a few
+ * hundred MB of workable heap, so the safe plaintext ceiling is well under 100 MB; 32 MB is far
+ * above any real session and leaves the doubling room to spare.
+ *
+ * Bytes, not records, deliberately: a record bound says nothing about one enormous record, and the
+ * cost being defended here is memory, which is measured in bytes.
+ *
+ * **What this does not bound: one chunk bigger than the ceiling.** By the time any code here can
+ * weigh a chunk, `Response.arrayBuffer()` has already materialised the whole body, and
+ * {@link secretboxOpen} then holds a plaintext copy of it — so a single 200 MB chunk is resident
+ * before the accumulator gets a look in. Bounding that needs a streaming read, which the decision on
+ * #224 explicitly deferred (Claude's DAG resolution needs the whole file, so streaming is a redesign
+ * rather than a tweak). It is a narrower gap than it sounds: the case this defends against is the
+ * honest enormous archive, and that one declares its size, so the manifest check below refuses it
+ * before a single byte is fetched. What is left uncovered is a server that both lies about
+ * `totalBytes` *and* hands back one oversized chunk — which costs the tab, not the archive's secrecy.
+ */
+export const MAX_ARCHIVE_PLAINTEXT_BYTES = 32 * 1024 * 1024;
+
+/**
+ * The ceiling actually used, because `>` against a non-number is silently false: `bytesRead > NaN`
+ * and `totalBytes > NaN` are both `false`, so a caller passing `maxBytes: NaN` — a parsed config
+ * string, an arithmetic slip — would have disabled every check in this file and nothing would have
+ * said so. `Infinity` disables it just as thoroughly while at least being honest about it, and a
+ * negative or fractional ceiling is a mistake rather than a policy. Anything that is not a
+ * non-negative safe integer falls back to the default: an unusable ceiling means the shipped one,
+ * never no ceiling.
+ */
+function ceilingOf(maxBytes: number | undefined): number {
+  if (maxBytes === undefined) return MAX_ARCHIVE_PLAINTEXT_BYTES;
+  if (!Number.isSafeInteger(maxBytes) || maxBytes < 0) return MAX_ARCHIVE_PLAINTEXT_BYTES;
+  return maxBytes;
+}
+
 export interface DecryptInputs {
   /** Caller's USK (b64 ed25519 secret key), required if unwrap.kind === "owner". */
   uskB64?: string;
@@ -16,6 +55,13 @@ export interface DecryptInputs {
   deviceSecretKeyB64?: string;
   /** Reconstructed org recovery secret (b64 ed25519), required if unwrap.kind === "org". */
   orgSecretKeyB64?: string;
+  /**
+   * Plaintext ceiling in bytes; defaults to {@link MAX_ARCHIVE_PLAINTEXT_BYTES}. Injectable so a
+   * test can trip the bound with a few dozen bytes instead of allocating 32 MB, and so a host that
+   * knows it has more headroom than a tab can raise it. Anything that is not a non-negative safe
+   * integer is ignored in favour of the default — see `ceilingOf`; `NaN` must not mean "unbounded".
+   */
+  maxBytes?: number;
   /** Optional fetch override for tests. */
   fetchImpl?: typeof fetch;
 }
@@ -26,10 +72,31 @@ export interface ArchiveReadResult {
   bytesRead: number;
 }
 
+export type ArchiveReadFailure = "no-key" | "decrypt-failed" | "fetch-failed" | "no-unwrap-secret" | "too-large";
+
+/**
+ * The two numbers a size refusal is worthless without: how big the archive is, and how big is too
+ * big. Carried structurally rather than only in the message so the view can phrase them itself.
+ */
+export interface ArchiveTooLarge {
+  /**
+   * Plaintext bytes. Exact when `source` is `"manifest"` — that is the archive's own declared
+   * `totalBytes` — and a **lower bound** when it is `"received"`, since the read stops at the chunk
+   * that crossed the line and never learns how much more there was.
+   */
+  bytes: number;
+  /** The ceiling that refused it, i.e. {@link MAX_ARCHIVE_PLAINTEXT_BYTES} unless one was injected. */
+  limitBytes: number;
+  /** Whether `bytes` is the manifest's claim about the archive, or bytes this client actually decrypted. */
+  source: "manifest" | "received";
+}
+
 export class ArchiveReadError extends Error {
   constructor(
-    public readonly reason: "no-key" | "decrypt-failed" | "fetch-failed" | "no-unwrap-secret",
+    public readonly reason: ArchiveReadFailure,
     message: string,
+    /** Set when, and only when, `reason` is `"too-large"`. */
+    public readonly tooLarge?: ArchiveTooLarge,
   ) {
     super(message);
     this.name = "ArchiveReadError";
@@ -37,6 +104,17 @@ export class ArchiveReadError extends Error {
 }
 
 export async function readArchive(contents: ArchiveContentsResponse, inputs: DecryptInputs): Promise<ArchiveReadResult> {
+  const maxBytes = ceilingOf(inputs.maxBytes);
+  /*
+   * The declared total is a hint, never the authority. The relay stores `totalBytes` but never sees
+   * a payload byte (#168/#169), so it cannot validate the number either — which is why this check
+   * exists only to refuse *early and for free*, before a key is unwrapped, a chunk downloaded or a
+   * byte decrypted. A manifest that under-reports is caught by the accumulator in the loop below; a
+   * manifest that over-reports costs the reader nothing but a clear refusal.
+   */
+  if (contents.archive.totalBytes > maxBytes) {
+    throw tooLargeError({ bytes: contents.archive.totalBytes, limitBytes: maxBytes, source: "manifest" });
+  }
   const sessionKeys = unwrapArchiveSessionKeys(contents, inputs);
   const fetchImpl = inputs.fetchImpl ?? fetch;
   const chunks = [...contents.chunks].sort((a, b) => a.keyId - b.keyId || a.index - b.index);
@@ -71,12 +149,37 @@ export async function readArchive(contents: ArchiveContentsResponse, inputs: Dec
       throw new ArchiveReadError("decrypt-failed", `chunk ${chunk.keyId}:${chunk.index} plaintext decode failed`);
     }
 
-    parts.push(deltaBytes);
     bytesRead += deltaBytes.byteLength;
+    /*
+     * Inside the loop, and that placement is most of the value. Failing here means the *next* chunk
+     * is never fetched or decrypted and `concatUint8` never commits a second copy of what has
+     * already been read; failing after the loop would peak at twice the whole archive first, which
+     * is exactly the tab-kill this bounds. `deltaBytes` is dropped rather than pushed, so the chunk
+     * that crossed the line is not retained either.
+     */
+    if (bytesRead > maxBytes) {
+      throw tooLargeError({ bytes: bytesRead, limitBytes: maxBytes, source: "received" });
+    }
+    parts.push(deltaBytes);
   }
 
   const rawJsonl = bytesToUtf8(concatUint8(parts));
   return { events: normalizeArchive(contents.archive.vendor, rawJsonl), rawJsonl, bytesRead };
+}
+
+/**
+ * The refusal, and it refuses the **whole** archive: no prefix is returned, ever.
+ *
+ * A truncated transcript is indistinguishable from a short session at every point in the UI, and
+ * Claude's DAG reconstruction makes a prefix worse than merely incomplete — a partial file can
+ * resolve parents differently from the whole one, so it can be wrong about which messages were
+ * really sent. Throwing is what keeps that lie off the screen (issue #224).
+ */
+function tooLargeError(detail: ArchiveTooLarge): ArchiveReadError {
+  const seen = detail.source === "manifest"
+    ? `declares ${detail.bytes} plaintext bytes`
+    : `has already yielded ${detail.bytes} plaintext bytes`;
+  return new ArchiveReadError("too-large", `archive ${seen}, over this client's ${detail.limitBytes}-byte ceiling`, detail);
 }
 
 /**
@@ -101,7 +204,11 @@ function normalizeArchive(vendor: ArchiveContentsResponse["archive"]["vendor"], 
   if (vendor !== "codex") return [];
   const events: NormalizedEvent[] = [];
   for (const line of splitLines(rawJsonl)) {
-    if (line.length === 0) continue;
+    // Trimmed, so this agrees with the Claude side (`packages/adapter/src/claude-tail/
+    // transcript.ts`) about what a blank line is: neither a trailing newline nor a line holding
+    // only whitespace is a record, and a whitespace-only line fed to the normalizer produces a
+    // diagnostic-only `<unparseable>` report rather than an event.
+    if (line.trim().length === 0) continue;
     events.push(...normalizeCodexRollout(line));
   }
   return events;

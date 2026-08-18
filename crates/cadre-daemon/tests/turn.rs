@@ -214,13 +214,22 @@ fn occupied_probe() -> Arc<FixedProbe> {
     }))
 }
 
+async fn occupied(deferred: bool) -> Harness {
+    occupied_with_probe(deferred).await.0
+}
+
 /// A discovered conversation with a process **positively found** running it, i.e. `occupied`.
 ///
 /// The probe is not optional decoration: with no probe the daemon sees no signal and the
 /// conversation reads `dead`, which is writable. Read-only is a consequence of `occupied`.
-async fn occupied(deferred: bool) -> Harness {
+///
+/// The probe is handed back as well as installed, because for a take-over the interesting assertion
+/// is not only the refusal but that **nothing was asked to stop** — the refusal is worth little if
+/// the external process died on the way to it.
+async fn occupied_with_probe(deferred: bool) -> (Harness, Arc<FixedProbe>) {
+    let probe = occupied_probe();
     let h = Harness::build(HarnessOptions {
-        liveness: Some(occupied_probe()),
+        liveness: Some(probe.clone()),
         ..HarnessOptions::default()
     });
     let adapter = h.adapter.clone();
@@ -240,6 +249,7 @@ async fn occupied(deferred: bool) -> Harness {
             None,
             None,
             None,
+            None,
         );
     } else {
         use cadre_daemon::AgentAdapter;
@@ -247,7 +257,7 @@ async fn occupied(deferred: bool) -> Harness {
         h.manager.adopt("mirror-1", "local", Vendor::Claude, "/x", started, None, None);
     }
     h.out.clear();
-    h
+    (h, probe)
 }
 
 #[tokio::test]
@@ -359,6 +369,56 @@ async fn take_over_of_a_live_session_is_refused_for_an_observer() {
         "Alice",
         "force must not let an observer past the role gate"
     );
+}
+
+/// **Issue #251, and the reason it is a client defect rather than a hole here.** The pane offered an
+/// observer "Take over (stops that process)" with no role check, so the first question was whether
+/// this side accepts it. It does not — and this is the route that had no test.
+///
+/// The `alive` route above covers the lease, which costs an interruption. **This one ends a process**
+/// outside CADRE: `stop_occupant` asks it to stop and waits. `refuse_observer` runs before the
+/// `alive`/`dead`/`occupied` routing in `takeover`, so one gate covers all three, and the assertion
+/// that matters is the probe's — an error reply while the process was killed anyway would satisfy a
+/// test that only read `errors()`.
+#[tokio::test]
+async fn take_over_of_an_occupied_conversation_is_refused_for_an_observer() {
+    let (h, probe) = occupied_with_probe(false).await;
+    h.manager.set_default_role("u-2", Role::Observer);
+    let replies = Sink::new();
+    h.manager
+        .handle(takeover("mirror-1", "u-2", true), &ctx("c-2", Some(("u-2", "Bob")), &replies))
+        .await;
+
+    assert!(
+        replies.errors().contains(&"observer role is read-only".to_string()),
+        "got: {:?}",
+        replies.errors()
+    );
+    assert!(probe.stopped().is_empty(), "an observer's take-over stopped pid 4821: {:?}", probe.stopped());
+}
+
+/// **An observer by revocation is the same observer** at this gate, which is not free: `effective_role`
+/// reaches `Observer` two different ways. A machine-level share says so directly; a *withdrawn* share
+/// stores `None`, which short-circuits both lookups and answers `Observer` because the
+/// `collaborator` fallback would otherwise promote the person whose access was just taken away
+/// (issue #103, and issue #148's S1). Nothing tested that second path through take-over, and it is
+/// the one where a wrong answer hands a stranger the power to end somebody's process.
+#[tokio::test]
+async fn take_over_of_an_occupied_conversation_is_refused_after_a_revocation() {
+    let (h, probe) = occupied_with_probe(false).await;
+    h.manager.set_default_role("u-2", Role::Observer);
+    h.manager.revoke_default_role("u-2");
+    let replies = Sink::new();
+    h.manager
+        .handle(takeover("mirror-1", "u-2", true), &ctx("c-2", Some(("u-2", "Bob")), &replies))
+        .await;
+
+    assert!(
+        replies.errors().contains(&"observer role is read-only".to_string()),
+        "a revoked share fell through to the collaborator default: {:?}",
+        replies.errors()
+    );
+    assert!(probe.stopped().is_empty(), "a revoked user's take-over stopped pid 4821");
 }
 
 /// **Issue #148's S4: take-over role-checks the person it records, not a different one.**

@@ -413,6 +413,7 @@ async fn a_deferred_mirror_is_listed_before_it_is_materialised() {
         None,
         None,
         None,
+        None,
     );
     assert!(h.manager.is_deferred_mirror("mirror-1"));
     assert!(h.manager.list_sessions().is_empty(), "no tailer yet");
@@ -422,6 +423,76 @@ async fn a_deferred_mirror_is_listed_before_it_is_materialised() {
     // **No mode.** A conversation nothing of CADRE's is executing has no binding.
     assert_eq!(summary.mode, None);
     assert_eq!(h.out.lifecycle_changes(), vec!["created".to_string()]);
+}
+
+/// A mirror is dated from its transcript, not from the moment the daemon happened to look.
+///
+/// Both halves matter, and the second is what a restart hits: on a machine with a day's worth of
+/// finished transcripts, stamping `startedAt` with the discovery instant makes every mirror claim
+/// to have started at the restart — and to have been *modified before it started*, which cannot
+/// happen. Measured on a real two-machine rig before this was fixed: 20 of 24 mirrors reported
+/// `modifiedAt` earlier than `startedAt`, all 24 within a millisecond of the restart.
+#[tokio::test]
+async fn a_mirror_is_dated_from_its_transcript_rather_than_from_being_found() {
+    const CREATED: &str = "2026-06-13T09:00:00.000Z";
+    const MODIFIED: &str = "2026-06-14T10:00:00.000Z";
+
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        Some(MODIFIED.to_owned()),
+        Some(CREATED.to_owned()),
+    );
+
+    let summary = h.manager.list_session_summaries().pop().unwrap();
+    assert_eq!(summary.started_at, CREATED, "the transcript's creation time");
+    assert_eq!(summary.modified_at.as_deref(), Some(MODIFIED));
+    assert!(
+        summary.modified_at.as_deref().unwrap() >= summary.started_at.as_str(),
+        "a session cannot be modified before it started: {:?}",
+        summary
+    );
+}
+
+/// The filesystem does not always record a creation time, so the fallback has to be the mtime and
+/// not the clock: it is at least an instant the session demonstrably existed, and unlike `now` it
+/// cannot land after the last write.
+#[tokio::test]
+async fn a_mirror_the_filesystem_cannot_date_falls_back_to_its_mtime() {
+    const MODIFIED: &str = "2026-06-14T10:00:00.000Z";
+
+    let h = Harness::build(HarnessOptions {
+        liveness: Some(FixedProbe::reporting(Some(process_occupant()))),
+        ..HarnessOptions::default()
+    });
+    h.manager.register_deferred_mirror(
+        "mirror-1",
+        "local",
+        Vendor::Claude,
+        "/x",
+        factory(h.adapter.clone()),
+        None,
+        None,
+        Some(MODIFIED.to_owned()),
+        None,
+    );
+
+    let summary = h.manager.list_session_summaries().pop().unwrap();
+    assert_eq!(summary.started_at, MODIFIED, "the mtime, not the clock");
+    assert!(
+        summary.modified_at.as_deref().unwrap() >= summary.started_at.as_str(),
+        "the impossible ordering has to be impossible in the fallback too: {:?}",
+        summary
+    );
 }
 
 #[tokio::test]
@@ -436,6 +507,7 @@ async fn the_first_attach_materialises_the_tailer() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -460,6 +532,7 @@ async fn concurrent_attaches_produce_exactly_one_tailer() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -494,6 +567,7 @@ async fn drop_mirror_retires_a_discovered_one() {
         None,
         None,
         None,
+        None,
     );
     h.manager.drop_mirror("mirror-1").await;
     assert!(h.manager.list_session_summaries().is_empty());
@@ -516,6 +590,7 @@ async fn materialising_past_the_cap_evicts_the_least_recently_attached_unwatched
             Vendor::Claude,
             "/x",
             factory(h.adapter.clone()),
+            None,
             None,
             None,
             None,
@@ -559,6 +634,7 @@ async fn refresh_liveness_broadcasts_an_occupied_to_dead_transition() {
         None,
         None,
         None,
+        None,
     );
     assert_eq!(h.manager.state_of("mirror-1"), SessionState::Occupied);
     h.out.clear();
@@ -585,6 +661,7 @@ async fn refresh_liveness_says_nothing_when_nothing_changed() {
         None,
         None,
         None,
+        None,
     );
     h.out.clear();
     h.manager.refresh_liveness().await;
@@ -602,6 +679,7 @@ async fn a_discovered_conversation_with_no_probe_reads_dead() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -623,6 +701,7 @@ async fn typing_into_a_dead_conversation_awakens_it_and_delivers() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -668,6 +747,7 @@ async fn an_awakening_that_does_not_take_reports_rather_than_looping() {
         None,
         None,
         None,
+        None,
     );
     manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
     assert!(
@@ -703,6 +783,7 @@ async fn a_discovered_acp_conversation_is_refused_a_take_over_by_name() {
         Vendor::Gemini,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -742,6 +823,7 @@ async fn an_observer_cannot_awaken_a_dead_conversation() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -811,6 +893,7 @@ async fn typing_into_an_occupied_conversation_is_refused_by_name() {
         None,
         None,
         None,
+        None,
     );
     h.manager.handle(input("mirror-1", "hello"), &quiet_ctx("c-1", Some(("u-1", "Alice")))).await;
     assert!(h.out.error_text().contains("pid 4821"), "{}", h.out.error_text());
@@ -833,6 +916,7 @@ async fn take_over_of_an_occupied_conversation_refuses_an_unstoppable_process() 
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,
@@ -875,6 +959,7 @@ async fn take_over_of_an_occupied_conversation_stops_the_process_then_awakens() 
         None,
         None,
         None,
+        None,
     );
     h.manager
         .handle(
@@ -907,6 +992,7 @@ async fn mark_status_flips_a_mirror_and_broadcasts_once() {
         None,
         None,
         None,
+        None,
     );
     h.out.clear();
     h.manager.mark_status("mirror-1", SessionStatus::Ended);
@@ -925,6 +1011,7 @@ async fn mark_modified_is_silent_and_monotonic() {
         Vendor::Claude,
         "/x",
         factory(h.adapter.clone()),
+        None,
         None,
         None,
         None,

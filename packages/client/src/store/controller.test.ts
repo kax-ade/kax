@@ -257,13 +257,50 @@ describe("controller", () => {
     });
   });
 
-  it("openSession sets active and sends session.attach from 0", () => {
+  it("openSession sets active and sends session.attach from 0 for a session it holds nothing for", () => {
     const store = createSessionStore();
     const engine = fakeEngine();
     const controller = createController(store, engine);
     controller.openSession("s-9");
     expect(store.getState().activeSessionId).toBe("s-9");
     expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-9", fromSeq: 0 });
+  });
+
+  /**
+   * **A switch onto a session the window already holds must not re-request the
+   * conversation.**
+   *
+   * This used to send `fromSeq: 0` unconditionally, so every click replayed the
+   * daemon's whole ring - up to `DEFAULT_BUFFER_LIMIT` (1000) events, one JSON
+   * frame each. Every one of them was a duplicate the store already had, and a
+   * duplicate was not free: it published a store state and refreshed every open
+   * tab's label. Switching onto a long session blocked the window for as long as
+   * that took, which is the lag this pins shut.
+   *
+   * `resumeSeq` is what every *other* attach caller already used; only the click
+   * path was hardcoded.
+   */
+  it("openSession attaches from the last event already held", () => {
+    const store = createSessionStore();
+    const engine = fakeEngine();
+    const controller = createController(store, engine);
+    for (const seq of [0, 1, 2]) {
+      store.getState().applyEvent({
+        type: "session.event",
+        sessionId: "s-9",
+        seq,
+        ts: "2026-06-08T10:00:00Z",
+        event: { kind: "assistant_text", data: { text: "x" } },
+      });
+    }
+
+    controller.openSession("s-9");
+
+    // Inclusive, like every other attach: `Session.buffered(fromSeq)` returns the event at
+    // `fromSeq` too, and re-asking for the last held event is the deliberate off-by-one
+    // (see `resumeSeq`) - `insertBySeq` de-duplicates that single repeat.
+    expect(engine.sent).toContainEqual({ type: "session.attach", sessionId: "s-9", fromSeq: 2 });
+    expect(engine.sent).not.toContainEqual({ type: "session.attach", sessionId: "s-9", fromSeq: 0 });
   });
 
   it("sendInput uses the store userId and a unique clientMsgId", () => {

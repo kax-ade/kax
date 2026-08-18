@@ -36,6 +36,7 @@
 //! verified nothing. `CADRE_PTY_LIVE=skip` is the deliberate opt-out; it has to be *asked for*,
 //! which is the whole point.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -133,6 +134,121 @@ fn session_id() -> String {
         &hex[15..18],
         &hex[18..30]
     )
+}
+
+/// Where the CLI keeps its own conversations: `$CLAUDE_CONFIG_DIR/projects`, else `~/.claude/projects`.
+///
+/// The child inherits this process's environment (`pty_child_env`), so reading the variables the CLI
+/// reads is reading its actual configuration rather than assuming a default.
+///
+/// `USERPROFILE` before `HOME` on Windows, for `cadre_archive::paths::home_dir`'s reason: that is
+/// what `os.homedir()` uses there, and this repo is developed under Git Bash, which sets a
+/// POSIX-flavoured `HOME` pointing somewhere the Node CLI never writes.
+fn claude_projects_root() -> PathBuf {
+    if let Some(dir) = non_empty_env("CLAUDE_CONFIG_DIR") {
+        return PathBuf::from(dir.trim()).join("projects");
+    }
+    let mut home = None;
+    if cfg!(windows) {
+        home = non_empty_env("USERPROFILE");
+    }
+    let home = home.or_else(|| non_empty_env("HOME")).unwrap_or_default();
+    PathBuf::from(home).join(".claude").join("projects")
+}
+
+fn non_empty_env(key: &str) -> Option<String> {
+    std::env::var(key).ok().filter(|value| !value.trim().is_empty())
+}
+
+/// The CLI's own transcript for `session`, **searched for** rather than computed.
+///
+/// The per-project directory name is Claude Code's mangling of `cwd`, which is the vendor's
+/// business and not something this test should reproduce — a temp directory's name in particular
+/// mangles differently across versions. The session id, by contrast, is a v4 UUID this run minted
+/// and passed as `--session-id`, so it is unique on the machine: one `read_dir` over the project
+/// directories finds the file without guessing.
+///
+/// Polled, because the JSONL is written by another process: measured, it appears within ~450 ms of
+/// the first submit, so ten seconds is generous rather than tuned.
+async fn vendor_transcript(session: &str) -> Option<PathBuf> {
+    let root = claude_projects_root();
+    let needle = format!("{session}.jsonl");
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+    loop {
+        if let Ok(entries) = std::fs::read_dir(&root) {
+            for entry in entries.flatten() {
+                let candidate = entry.path().join(&needle);
+                if candidate.is_file() {
+                    return Some(candidate);
+                }
+            }
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return None;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+}
+
+/// Every tool result the CLI recorded, as text.
+///
+/// The one channel in which a *blocked* tool call is unambiguous. `toolUseResult` is the CLI's own
+/// record of what it handed the model for one `tool_use_id`: the shim's stderr when a `PreToolUse`
+/// hook exited 2, the command's output when it ran. Restricted to tool results on purpose — the
+/// prompt this test types names the command, so scanning whole lines would match the *request* and
+/// call it output.
+///
+/// # Panics
+///
+/// On a transcript it cannot read, and on a **complete** record it cannot parse. A record the CLI
+/// finished writing and this function skipped is a record it did not rule *out*, and the one it
+/// would most want to rule out is a command that ran — silently skipping it is how a security test
+/// goes green on evidence it never read. The exemption is the last line when it carries no newline:
+/// that is the partial append `mirror::tail` exists to hold, and `stop()` can kill the CLI
+/// mid-write. It is not dropped either — it is returned unparsed, so a half-written success cannot
+/// hide in it.
+fn tool_results(transcript: &std::path::Path) -> Vec<String> {
+    let text = std::fs::read_to_string(transcript).unwrap_or_else(|e| {
+        panic!(
+            "the transcript at {} could not be read ({e}), so whether the tool call ran cannot be \
+             observed and this run verified nothing",
+            transcript.display()
+        )
+    });
+    let mut out = Vec::new();
+    let mut rest = text.as_str();
+    while let Some(newline) = rest.find('\n') {
+        let (line, after) = rest.split_at(newline);
+        rest = &after[1..];
+        let line = line.trim_end_matches('\r');
+        if line.trim().is_empty() {
+            continue;
+        }
+        let entry: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|e| {
+            panic!(
+                "a complete record in {} did not parse ({e}); this test cannot claim to have read \
+                 the transcript it is judging. The record:\n{line}",
+                transcript.display()
+            )
+        });
+        if let Some(result) = entry.get("toolUseResult") {
+            out.push(match result.as_str() {
+                Some(s) => s.to_string(),
+                None => result.to_string(),
+            });
+        }
+        // The same content as the model saw it, for a CLI version that stops writing the summary
+        // field. Both are read so neither one alone is load-bearing.
+        if let Some(blocks) = entry.pointer("/message/content").and_then(|c| c.as_array()) {
+            for block in blocks.iter().filter(|b| b["type"] == serde_json::json!("tool_result")) {
+                out.push(block["content"].to_string());
+            }
+        }
+    }
+    if !rest.trim().is_empty() {
+        out.push(rest.to_string());
+    }
+    out
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -248,6 +364,9 @@ async fn live_pty_approval_gate_fires() {
 /// This is the property the whole `command`-hook-exiting-2 design exists for (spike run `G` versus
 /// runs `D`/`P2`/`C`), and it is the one a mock cannot establish: what is under test is what
 /// *Claude Code* does with exit 2.
+///
+/// Observed through the CLI's **own transcript**, not the terminal. The reason is measured and is
+/// recorded beside the assertion.
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "launches the real Claude Code CLI and spends a turn"]
 async fn live_pty_an_unreachable_gate_blocks_the_tool_call() {
@@ -264,7 +383,8 @@ async fn live_pty_an_unreachable_gate_blocks_the_tool_call() {
     });
 
     let mut opts = SpawnOptions::new(cwd.path().to_string_lossy().into_owned());
-    opts.args.insert("sessionId".into(), serde_json::json!(session_id()));
+    let vendor_session = session_id();
+    opts.args.insert("sessionId".into(), serde_json::json!(vendor_session));
     opts.model = Some("claude-haiku-4-5-20251001".to_string());
     let (session, mut events) = adapter.start(opts).await.expect("the CLI to start under a PTY");
 
@@ -306,24 +426,73 @@ async fn live_pty_an_unreachable_gate_blocks_the_tool_call() {
         settle(&transcript, Duration::from_secs(3), Duration::from_secs(20)).await;
     }
 
-    let terminal = String::from_utf8_lossy(&transcript.lock().unwrap().clone()).into_owned();
     session.stop().await.expect("the session to stop");
+
+    // **The observation channel is the CLI's own transcript, not the terminal, and that is a
+    // measured correction rather than a convenience.** This used to assert
+    // `terminal.contains("CADRE refused this tool call")`, and that assertion fails on a run in
+    // which the gate blocked the call perfectly — as it did on every run measured here. The refusal
+    // *is* on the screen; it is never contiguous in the byte stream, for two reasons both captured
+    // from a real run (`claude` 2.1.218, 80x24):
+    //
+    // - the TUI wraps by **moving the cursor**, not by emitting a newline, so the phrase arrives as
+    //   `…--approve-hook]: CADRE ` `ESC[19;6H` `refused this tool call: …`;
+    // - it repaints **only changed cells**, skipping an unchanged one with a cursor-forward — the
+    //   same message ends `CADRE da` `ESC[1C` `mon and try again.`, with the `e` of "daemon" left
+    //   where it already was.
+    //
+    // No unescaping recovers a phrase that can be cut at an arbitrary column *and* mid-word, and
+    // chasing it with a VT emulator would only move the assertion onto the vendor's line breaks.
+    // The old test was pinning a rendering, which is not a contract, in place of the property.
+    //
+    // `<claude config>/projects/<slug>/<id>.jsonl` is where the property is exact: one
+    // `toolUseResult` per `tool_use_id`, verbatim, carrying either the shim's refusal or the
+    // command's output. It is the same file the mirror subsystem reads, so it is not a private
+    // back door either.
+    let transcript_path = match vendor_transcript(&vendor_session).await {
+        Some(path) => path,
+        None => panic!(
+            "no transcript for session {vendor_session} appeared under {}, so whether the tool \
+             call was blocked cannot be observed and this run verified nothing. That file is how \
+             this test sees a blocked tool call — the TUI renders the refusal through cursor-move \
+             escapes, so the terminal cannot answer it. If this CLI writes its conversations \
+             elsewhere, point CLAUDE_CONFIG_DIR at it. Terminal tail:\n{}",
+            claude_projects_root().display(),
+            tail(&transcript)
+        ),
+    };
+    let results = tool_results(&transcript_path);
 
     // **Two assertions, and the first one is what stops this passing vacuously.** "the command did
     // not run" is also true of a run in which the agent never tried, so on its own it proves
-    // nothing. Requiring the shim's own refusal in the terminal proves the whole chain actually
+    // nothing. Requiring the shim's own refusal *in a tool result* proves the whole chain actually
     // happened: the CLI ran the hook, the hook could not reach the gate, it exited 2, and the CLI
-    // rendered the block. Without this the test would be green on a session that did nothing.
+    // turned that into a blocked call rather than falling through to its own permission logic —
+    // which, in the `bypass permissions` mode this run was measured in, runs the tool. Without this
+    // the test would be green on a session that did nothing.
+    //
+    // **Not correlated to the `tool_use_id` of the `echo`, and that is deliberate.** A review asked
+    // for it. The property is "a session whose gate is unreachable blocks the tool call", so a
+    // refusal on *any* gated call demonstrates the whole chain; the one run the correlation would
+    // reject — some other gated tool blocked, the `echo` never attempted — is a run in which the
+    // property held. Meanwhile a fail-open regression cannot hide behind it: if the `echo` runs, its
+    // output is a tool result and the second assertion is red regardless of what else was blocked.
+    // Requiring the id would buy precision this test does not need and add a way for it to fail on
+    // a session that behaved correctly, which is how a live test stops being run.
     assert!(
-        terminal.contains("CADRE refused this tool call"),
-        "the shim's refusal never reached the terminal, so nothing proves the hook ran at all; \
-         terminal tail:\n{}",
+        results.iter().any(|r| r.contains("CADRE refused this tool call")),
+        "no tool result carries the shim's refusal, so nothing proves the hook ran at all. \
+         {} tool result(s) in {}:\n{:#?}\nterminal tail:\n{}",
+        results.len(),
+        transcript_path.display(),
+        results,
         tail(&transcript)
     );
-    // And the fail-open bug itself: the command's own output, with no refusal beside it.
+    // And the fail-open bug itself: the command's own output, in a tool result, with no refusal.
     assert!(
-        !terminal.contains("cadre-live-should-not-run\r\n"),
-        "the command ran despite an unreachable gate; terminal tail:\n{}",
-        tail(&transcript)
+        !results.iter().any(|r| r.contains("cadre-live-should-not-run")),
+        "the command ran despite an unreachable gate; tool results in {}:\n{:#?}",
+        transcript_path.display(),
+        results
     );
 }

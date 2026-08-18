@@ -495,7 +495,13 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     // Deliberately not counted in `attachCounts`: the panel this opens calls `attach` on mount and
     // `detach` on unmount, and one paired source of truth is what keeps the count from drifting up
     // for sessions no panel is watching any more.
-    engine.send({ type: "session.attach", sessionId, fromSeq: 0 });
+    //
+    // `resumeSeq`, not 0. This asked for the whole conversation on every click, which for a session
+    // the window already held meant the daemon replayed its entire ring (up to 1000 events, one
+    // frame each) as duplicates - and a duplicate still cost a store publish and a label refresh
+    // per open tab. A first open still sends 0, because that is what `resumeSeq` returns when
+    // there is no transcript yet.
+    engine.send({ type: "session.attach", sessionId, fromSeq: resumeSeq(sessionId) });
   }
 
   /**

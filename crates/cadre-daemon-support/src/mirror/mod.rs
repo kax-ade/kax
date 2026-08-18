@@ -26,8 +26,13 @@
 //!    [`DEFAULT_MAX_LISTED_MIRRORS`], evicting the least-recently-active listed mirror. A
 //!    candidate that is itself the least recently active stays tracked-but-unlisted rather than
 //!    displacing something newer.
-//! 6. **`check_idle`** — a mirror with no growth for `idleMs` flips to `ended`. Deliberately does
-//!    **not** stop its tailer, so a file that grows again flips back seamlessly.
+//! 6. **`check_idle`** — a mirror flips to `ended` once nobody is working on it. Growth is the
+//!    signal: no growth for `idleMs` ends it. But `lastActivityMs` only starts counting at
+//!    adoption, so a daemon that has *never* seen a given file grow would call every transcript it
+//!    just adopted active for a full idle window, however long it had really been sitting there —
+//!    so until the first observed growth the transcript's own mtime is used instead, and after it
+//!    the mtime is not consulted at all. Deliberately does **not** stop the tailer, so a file that
+//!    grows again flips back seamlessly.
 //!
 //! # What the briefing said, and what is actually true
 //!
@@ -220,6 +225,11 @@ pub struct DeferredMirror<Tail> {
     pub binding_id: Option<String>,
     /// The transcript file's mtime, as an ISO-8601 instant.
     pub modified_at: String,
+    /// When the session really began, as an ISO-8601 instant, where the filesystem records the
+    /// transcript's creation time. `None` leaves the manager to fall back — the daemon's own
+    /// notion of "now" is the only other candidate, and it is the moment of *discovery*, which
+    /// for anything a human started earlier is simply wrong.
+    pub started_at: Option<String>,
 }
 
 /// The six methods `MirrorDiscovery` calls on `SessionManager`, and nothing else.
@@ -304,6 +314,15 @@ struct Tracked {
     /// the daemon was down, and "when was this session last worked on" is a question only the
     /// file can answer.
     modified_ms: i64,
+    /// The transcript's creation time as of adoption, where the filesystem records one. Never
+    /// re-read: a file is created once, so the answer cannot improve.
+    created_ms: Option<i64>,
+    /// True once *this daemon* has seen the file grow. Until then `last_activity_ms` is only the
+    /// moment of adoption and says nothing about the session, which is why [`Self::modified_ms`]
+    /// is consulted instead; after it, growth is the better signal and the mtime is not consulted
+    /// at all. Keeping the two eras apart is what stops a stat whose mtime somehow trailed its own
+    /// size from ending a session the daemon just watched being written.
+    seen_growth: bool,
     status: MirrorStatus,
     /// False once the summary was dropped to stay under `max_listed_mirrors`. The entry stays
     /// tracked so the next sweep does not re-adopt it and thrash the roster.
@@ -500,7 +519,22 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         {
             let mut state = self.state.lock().expect("mirror state");
             for entry in state.tracked.values_mut() {
-                if entry.status == MirrorStatus::Running && now - entry.last_activity_ms > idle_ms {
+                if entry.status != MirrorStatus::Running {
+                    continue;
+                }
+                // Two ways to be idle, and the second is the one a restart needs.
+                // `last_activity_ms` is when *this daemon* last saw the file grow, so it only
+                // starts counting at adoption: every transcript a fresh daemon adopts looks
+                // active for a full idle window, however long it had actually been sitting
+                // there. `modified_ms` is the file's own mtime, which answers "when was this
+                // last worked on" without waiting to find out.
+                let unseen = now - entry.last_activity_ms > idle_ms;
+                // Only while growth has never been observed, so this can never overrule the
+                // stronger signal: once the daemon has watched the file grow, `last_activity_ms`
+                // decides alone. It also keeps the *filesystem's* clock out of the comparison for
+                // every mirror the daemon is actually following.
+                let untouched = !entry.seen_growth && now - entry.modified_ms > idle_ms;
+                if unseen || untouched {
                     entry.status = MirrorStatus::Ended;
                     ended.push((entry.seq, entry.session_id.clone()));
                 }
@@ -591,6 +625,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     if let Some(entry) = state.tracked.get_mut(path) {
                         entry.last_size = info.size;
                         entry.last_activity_ms = now;
+                        entry.seen_growth = true;
                     }
                 }
                 if !existing.listed {
@@ -631,18 +666,15 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         if now - info.modified_ms > freshness_ms {
             return; // stale
         }
-        self.adopt(source, path, info.size, info.modified_ms, now)
-            .await;
+        self.adopt(source, path, &info, now).await;
     }
 
-    async fn adopt(
-        &self,
-        source: &MirrorSource<Tail>,
-        path: &Path,
-        size: u64,
-        modified_ms: i64,
-        now: i64,
-    ) {
+    async fn adopt(&self, source: &MirrorSource<Tail>, path: &Path, info: &StatInfo, now: i64) {
+        let StatInfo {
+            size,
+            modified_ms,
+            created_ms,
+        } = *info;
         let Some(loc) = source.locate.locate(path).await else {
             self.state
                 .lock()
@@ -672,6 +704,8 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     last_size: size,
                     last_activity_ms: now,
                     modified_ms,
+                    created_ms,
+                    seen_growth: false,
                     status: MirrorStatus::Running,
                     listed: false,
                 },
@@ -714,13 +748,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     }
 
     fn list(&self, source: &MirrorSource<Tail>, path: &Path, loc: &MirrorLocation) {
-        let modified_ms = {
+        let (modified_ms, created_ms) = {
             let mut state = self.state.lock().expect("mirror state");
             let Some(entry) = state.tracked.get_mut(path) else {
                 return;
             };
             entry.listed = true;
-            entry.modified_ms
+            (entry.modified_ms, entry.created_ms)
         };
 
         // Deferred: the tailer is built on the first `session.attach`, never at discovery. This
@@ -752,6 +786,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             resume_id: Some(loc.resume_id.clone()),
             binding_id: self.opts.binding_id.clone(),
             modified_at: iso_8601(modified_ms),
+            // Clamped to the mtime, because a creation time can legitimately be *later*: copying
+            // or restoring a transcript stamps the new file with today's birth time while
+            // preserving the old mtime, and Windows does this on every copy. Unclamped that would
+            // reintroduce the impossible ordering it is here to remove, only inverted — a session
+            // last written before it began. Whichever is earlier is a time the session provably
+            // existed, which is the claim `startedAt` should make.
+            started_at: created_ms.map(|created| iso_8601(created.min(modified_ms))),
         });
     }
 
@@ -960,9 +1001,17 @@ impl Drop for ScanGuard<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct StatInfo {
     size: u64,
     modified_ms: i64,
+    /// When the transcript was created, where the filesystem will say — which for a file one
+    /// vendor process opens once and appends to is when the *session* began.
+    ///
+    /// `Option` because not every platform and filesystem records it: Windows always does, ext4
+    /// and btrfs do, and older kernels or exotic mounts return `Unsupported`. Nothing may depend
+    /// on it being present.
+    created_ms: Option<i64>,
 }
 
 async fn safe_stat(path: &Path) -> Option<StatInfo> {
@@ -971,6 +1020,7 @@ async fn safe_stat(path: &Path) -> Option<StatInfo> {
     Some(StatInfo {
         size: meta.len(),
         modified_ms: system_time_ms(modified),
+        created_ms: meta.created().ok().map(system_time_ms),
     })
 }
 

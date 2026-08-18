@@ -114,7 +114,7 @@ const SESSION_RESOURCE_GLOB = `${SESSION_SCHEME}:/**`;
 // Injected app knowledge
 // ---------------------------------------------------------------------------
 
-type LabelSource = (sessionId: string) => string | undefined;
+export type LabelSource = (sessionId: string) => string | undefined;
 
 let labelSource: LabelSource = () => undefined;
 
@@ -404,6 +404,17 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
     class SessionEditorInput extends SimpleEditorInput implements SessionInputLike {
       static readonly ID = SESSION_EDITOR_TYPE_ID;
 
+      /**
+       * The label last handed to `setName`, so {@link refreshLabel} can skip a no-op.
+       *
+       * Kept beside the base class's `name` rather than read back out of it, and
+       * **not** compared against `getName()`: that override returns
+       * `composeName()`, so comparing to it would always find the two equal and no
+       * tab would ever be renamed. This cache cannot go stale either, because
+       * `refreshLabel` is the only caller of `setName` on this class.
+       */
+      private lastLabel: string | undefined;
+
       constructor(
         readonly sessionId: string,
         public view: SessionViewKind = DEFAULT_SESSION_VIEW_KIND,
@@ -418,7 +429,7 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
             return ConfirmResult.DONT_SAVE;
           },
         };
-        this.setName(this.composeName());
+        this.refreshLabel();
       }
 
       get typeId(): string {
@@ -456,7 +467,18 @@ export function initSessionPanes(): Promise<SessionPaneApi> {
        * indistinguishable from the ones that did not.
        */
       refreshLabel(): void {
-        this.setName(this.composeName());
+        const next = this.composeName();
+        /**
+         * Compared, because `setName` is not free and does not compare for us:
+         * `SimpleEditorInput.setName` fires `onDidChangeLabel` unconditionally, and
+         * the tabs control, the editor title control and the history service all
+         * listen for it. So a refresh that changed no title used to cost three
+         * workbench updates per open tab - and refreshes arrive in bursts, one per
+         * replayed transcript event.
+         */
+        if (next === this.lastLabel) return;
+        this.lastLabel = next;
+        this.setName(next);
       }
 
       override matches(other: unknown): boolean {

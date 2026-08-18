@@ -168,6 +168,69 @@ describe("ArchivedSessionView", () => {
     expect(screen.queryByText(/no-key/)).toBeNull();
   });
 
+  it("names the archive's size and the ceiling when it is too large to open", async () => {
+    const store = activateRelayServer({
+      serverId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "device-secret",
+      displayName: "User",
+    });
+    vi.mocked(getArchiveContents).mockResolvedValue(contents);
+    vi.mocked(readArchive).mockRejectedValue(
+      new ArchiveReadError("too-large", "over the ceiling", {
+        bytes: 48 * 1024 * 1024,
+        limitBytes: 32 * 1024 * 1024,
+        source: "manifest",
+      }),
+    );
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <ArchivedSessionView sessionId="s-1" fetchImpl={vi.fn() as unknown as typeof fetch} />
+      </AppProvider>,
+    );
+
+    // Both numbers, or the refusal tells the reader nothing they can act on (#224). And the size is
+    // attributed rather than asserted: `totalBytes` is a claim by a relay that never saw a payload
+    // byte, so "this archive is 48 MB" would be the view repeating a server's word as its own.
+    await waitFor(() => expect(screen.getByText(/reports itself as 48 MB/)).toBeDefined());
+    expect(screen.getByText(/32 MB/)).toBeDefined();
+    // And it says outright that nothing was rendered: a prefix would read as a short conversation.
+    expect(screen.getByText(/none of it has been rendered/i)).toBeDefined();
+  });
+
+  it("says the size is a floor when the accumulator, not the manifest, tripped the bound", async () => {
+    const store = activateRelayServer({
+      serverId: "http://relay.test#u-1",
+      relayUrl: "http://relay.test",
+      userId: "u-1",
+      publicKey: "pk",
+      secretKey: "device-secret",
+      displayName: "User",
+    });
+    vi.mocked(getArchiveContents).mockResolvedValue(contents);
+    // A read that stopped mid-archive knows only what it decrypted, so the number is a lower bound.
+    vi.mocked(readArchive).mockRejectedValue(
+      new ArchiveReadError("too-large", "over the ceiling", {
+        bytes: 33 * 1024 * 1024,
+        limitBytes: 32 * 1024 * 1024,
+        source: "received",
+      }),
+    );
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <ArchivedSessionView sessionId="s-1" fetchImpl={vi.fn() as unknown as typeof fetch} />
+      </AppProvider>,
+    );
+
+    await waitFor(() => expect(screen.getByText(/is at least 33 MB/)).toBeDefined());
+    // Not the manifest's phrasing: this number is the client's own count, not a relayed claim.
+    expect(screen.queryByText(/reports itself as/)).toBeNull();
+  });
+
   it("passes a relay failure's own explanation through instead of the word 'unknown'", async () => {
     const store = activateRelayServer({
       serverId: "http://relay.test#u-1", relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk",

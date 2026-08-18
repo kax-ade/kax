@@ -2843,6 +2843,30 @@ function joinServerScenario(mode: "light" | "dark"): ReactElement {
   );
 }
 
+/**
+ * An archive over the page's byte ceiling (#224): refused whole, with both numbers named and no
+ * prefix rendered.
+ *
+ * The manifest declares 48 MB, which is all it takes - `readArchive` refuses on the declared total
+ * before it fetches a chunk, so this scenario costs nothing to render.
+ */
+function oversizeArchiveScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  const fixture = archivedScenarioFixture();
+  activateServer(store, fixture.server);
+  store.getState().patchContext(fixture.server.serverId, (ctx) => {
+    if (ctx.identity) ctx.identity.accessToken = "scenario-token";
+  });
+  const oversize: typeof fetch = async (input) => {
+    const url = new URL(typeof input === "string" || input instanceof URL ? input.toString() : input.url);
+    if (url.pathname === `/archives/${fixture.sessionId}/contents`) {
+      return jsonResponse({ ...fixture.contents, archive: { ...fixture.contents.archive, totalBytes: 48 * 1024 * 1024 } });
+    }
+    return jsonResponse({ error: "not found" }, 404);
+  };
+  return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={oversize} />);
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "unknown-states",
@@ -2874,6 +2898,22 @@ export const SCENARIOS: Scenario[] = [
     description: "The same failure under the dark tokens.",
     render() {
       return unreadableArchiveScenario("dark");
+    },
+  },
+  {
+    id: "archive-too-large",
+    title: "Archive - too large to open",
+    description: "Over the page's byte ceiling: the refusal names the archive's size and the ceiling, and renders no prefix.",
+    render() {
+      return oversizeArchiveScenario("light");
+    },
+  },
+  {
+    id: "archive-too-large-dark",
+    title: "Archive - too large to open (dark)",
+    description: "The same refusal under the dark tokens.",
+    render() {
+      return oversizeArchiveScenario("dark");
     },
   },
   {
@@ -3935,6 +3975,39 @@ export const SCENARIOS: Scenario[] = [
       const session = occupiedSession("session-occupied");
       seedSession(store, session, { active: true });
       seedTranscript(store, session.sessionId, transcriptSample());
+      return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
+    },
+  },
+  {
+    id: "occupied-session-observer",
+    /*
+      The same conversation read by somebody who may not seize it - the state issue #251 was about,
+      and the one nothing rendered. `occupied-session` seeds no presence, so its reader takes the
+      pane's `collaborator` default and both take-over controls appear; there was no scenario in which
+      the role branch was on screen at all, which is why the pane offering an observer a button the
+      daemon refuses went unseen for as long as it did.
+
+      What to look at: the view bar states the occupancy and then the *role* instead of the caveat
+      about stopping pid 4821 (there is no button to caveat), the strip above the composer says the
+      same thing rather than holding "Take over (stops that process)", and the composer is disabled
+      with its own observer sentence - three surfaces that used to disagree with each other.
+    */
+    title: "Occupied session - observer",
+    description:
+      "A process outside CADRE is running this conversation, read by an observer: the pane names the "
+      + "process and says the role, and offers no take-over the daemon would refuse.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      seedMachines(store, [MACHINES[0]]);
+      const session = occupiedSession("session-occupied-observer");
+      seedSession(store, session, { active: true });
+      seedTranscript(store, session.sessionId, transcriptSample());
+      // `gui-scenario` is the reader (`createScenarioContext`), so this is *their* role and not a
+      // bystander's - which is the whole difference between this scenario and `multi-human-presence`.
+      seedPresence(store, session.sessionId, [
+        { userId: "gui-scenario", name: "Scenario User", role: "observer", verified: true },
+        { userId: "user-bea", name: "Bea", role: "owner", verified: true },
+      ]);
       return renderComponent(store, controller, <SessionPanel sessionId={session.sessionId} />);
     },
   },
