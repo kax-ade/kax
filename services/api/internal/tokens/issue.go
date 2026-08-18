@@ -212,11 +212,14 @@ type header struct {
 // Claims is the access-token claim set: identity, lifetime, and the lifecycle epoch. This is
 // the final set, not an interim one.
 //
-// It carries *no* authorization claims, and none are coming. §4.2's resolved claims
-// (`mach`/`ws`/`asnap`) were withdrawn on 2026-08-18 (#154): authorization resolves from the
-// database on every request that needs it, via relay.EffectiveRole, and there is no size
-// budget, no snapshot store, and no claims-omitted branch to build. Do not add a field here
-// on the strength of an older reading of §4.2 - the spec section is marked withdrawn.
+// It carries *no* authorization claims, and none are coming. §4.2's resolved `mach`/`ws`
+// claims and their 4 KiB budget were withdrawn on 2026-08-18 (#154). Authorization is a
+// lookup: today relay.EffectiveRole against Postgres, and by design an authorization snapshot
+// in Redis - §4.2's `>4 KiB` fallback promoted to the only path. Either way it is read at the
+// point of use, never signed in here. Do not add a role field on the strength of an older
+// reading of §4.2; that section is marked withdrawn. (A `cnf` proof-of-possession claim, if
+// #153 lands one, is a different thing entirely - it binds *this* token to a key rather than
+// saying what its holder may do, and nothing above argues against it.)
 //
 // What that leaves is a token that says who you are and nothing about what you may do, so a
 // role change lands at the next lookup instead of waiting out the token's TTL. That is not
