@@ -182,6 +182,28 @@ pub struct SessionMachine {
     pub online: bool,
 }
 
+/// Ask again whether one machine is connected.
+///
+/// Only called when a refusal is about to be printed. [`resolve_session_machine`] reads `online` from
+/// the `/machines` request it makes *before* walking each machine's session list, so by the time the
+/// walk finishes that flag can be several round trips old — long enough for a daemon to have come
+/// back. Refusing on it would then be a false refusal where the old code would have dialled
+/// successfully. This does not close the race (nothing short of an acknowledgement from the machine
+/// can), it narrows it from the whole fanout to one request, and it costs that request only on the
+/// path that was already going to fail. (Raised by an independent review.)
+pub async fn machine_is_online(
+    http: &dyn HttpTransport,
+    relay_url: &str,
+    token: &str,
+    machine_id: &str,
+) -> Result<bool, String> {
+    Ok(fetch_machines(http, relay_url, token)
+        .await?
+        .into_iter()
+        .find(|machine| machine.machine_id == machine_id)
+        .is_some_and(|machine| machine.online))
+}
+
 pub async fn resolve_session_machine(
     http: &dyn HttpTransport,
     relay_url: &str,

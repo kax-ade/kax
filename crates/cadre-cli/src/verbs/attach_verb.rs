@@ -27,7 +27,7 @@ use cadre_forwarder::relay_transport::{
 };
 use cadre_forwarder::rest::RelayRest;
 
-use super::relay_rest::resolve_session_machine;
+use super::relay_rest::{machine_is_online, resolve_session_machine};
 use super::session_client::{run_session, RunSessionOptions, RunSessionStart};
 use super::spawn_verb::{parse_permissions, report_error, usage_refusal};
 use super::NOT_LOGGED_IN;
@@ -91,8 +91,20 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
         // machine stopped, `cadre attach` wrote nothing to either stream and exited **0**, which a
         // script cannot tell from having joined.
         Ok(Some(machine)) if !machine.online => {
-            eprintln!("{}", offline_refusal(session_id, &machine.name, &machine.machine_id));
-            return 1;
+            // Asked once more before refusing: the flag above predates the session-list walk, so a
+            // daemon that reconnected during it would otherwise be refused for being offline when it
+            // is not. See `machine_is_online`.
+            match machine_is_online(http.as_ref(), &relay_url, &token, &machine.machine_id).await {
+                Ok(false) => {
+                    eprintln!(
+                        "{}",
+                        offline_refusal(session_id, &machine.name, &machine.machine_id)
+                    );
+                    return 1;
+                }
+                Ok(true) => machine.machine_id,
+                Err(message) => return report_error(&message),
+            }
         }
         Ok(Some(machine)) => machine.machine_id,
         Ok(None) => {
@@ -152,8 +164,16 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
 /// the second says what to do about it. It names the machine rather than only its id, because the
 /// reader is about to go and start a daemon on it.
 fn offline_refusal(session_id: &str, name: &str, machine_id: &str) -> String {
+    // A blank name would read "on machine  (m-2)". `MachineInfo.name` is a `String` with no
+    // non-empty guarantee, and a registry row written before names were required would have one.
+    // (Raised by an independent review.)
+    let named = if name.trim().is_empty() {
+        machine_id.to_string()
+    } else {
+        format!("{name} ({machine_id})")
+    };
     format!(
-        "error: session {session_id} is on machine {name} ({machine_id}), which is offline\n\
+        "error: session {session_id} is on machine {named}, which is offline\n\
          hint: its daemon is not connected to the relay, so nothing there can answer. Start it on \
          that machine (`cadre daemon start`), then retry — `cadre ps` shows when it is back."
     )
@@ -174,6 +194,17 @@ mod tests {
         assert!(message.contains("cadre daemon start"), "it names the fix: {message}");
         assert!(message.contains("cadre ps"), "and how to see it took: {message}");
         assert_eq!(message.lines().count(), 2, "two lines, like the not-found refusal: {message}");
+    }
+
+    /// A blank name must not print "on machine  (m-2)". The id alone is still enough to act on.
+    /// (Raised by an independent review.)
+    #[test]
+    fn a_machine_with_no_name_is_still_named_by_its_id() {
+        for blank in ["", "   "] {
+            let message = offline_refusal("s-1", blank, "m-2");
+            assert!(message.contains("on machine m-2, which is offline"), "{message}");
+            assert!(!message.contains("machine  "), "no double space: {message}");
+        }
     }
 
     /// `cli.test.ts`: "parses attach with options and errors without a session id" — the usage
