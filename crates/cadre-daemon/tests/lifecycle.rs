@@ -34,6 +34,39 @@ fn input(session_id: &str, text: &str) -> ClientCommand {
     })
 }
 
+// ------------------------------------------------- attaching to a session that is not here
+
+/// **new.** An attach for a session this daemon does not have is refused *to the requester*, and the
+/// refusal has to actually reach them.
+///
+/// Chased down from the far end: over a real relay, `cadre attach` on a session id that the relay's
+/// registry still lists but the machine no longer has wrote nothing to either stream and exited 0.
+/// The daemon's side of that is this reply, and nothing pinned it — so the first question was whether
+/// it is sent at all. It is, and this is the test that says so, which narrows the remaining silence
+/// to the path between here and the client.
+///
+/// Replied, not broadcast: one connection's mistake is not news for every other client attached to
+/// this daemon. The assertion checks both halves — the requester hears it, and the broadcast sink
+/// does not.
+#[tokio::test]
+async fn an_attach_for_a_session_this_daemon_does_not_have_is_refused_to_the_asker() {
+    let h = Harness::build(HarnessOptions::default());
+    let asker = Sink::new();
+
+    h.manager.handle(attach("s-not-here"), &ctx("c-1", Some(("u-1", "Ann")), &asker)).await;
+
+    assert_eq!(
+        asker.errors(),
+        vec!["unknown session s-not-here".to_string()],
+        "the asker is told, in the daemon's own words"
+    );
+    assert!(
+        h.out.errors().is_empty(),
+        "and nobody else is: {:?}",
+        h.out.errors()
+    );
+}
+
 // ------------------------------------------------------------------ spawn
 
 #[tokio::test]
