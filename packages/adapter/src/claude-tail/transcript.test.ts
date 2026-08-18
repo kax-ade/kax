@@ -92,4 +92,17 @@ describe("normalizeClaudeTranscript", () => {
     ]);
     expect(normalizeClaudeTranscript("", silent)).toEqual([]);
   });
+
+  it("skips a whitespace-only line, which is what the guard always claimed to do", () => {
+    const seen: string[] = [];
+    // The guard was `line.length > 0`, and `"  ".length > 0` - so a line of spaces or a stray tab
+    // reached the normalizer and reported a diagnostic-only `<unparseable>` despite the comment
+    // above it calling blank lines skipped (#224).
+    const events = normalizeClaudeTranscript(`${root}\n   \n${human("u2", "a1", "final")}\n\t\n`, {
+      onUnknown: (t) => seen.push(t),
+    });
+
+    expect(events).toEqual([{ kind: "user_message", data: { text: "final" } }]);
+    expect(seen).toEqual([]);
+  });
 });

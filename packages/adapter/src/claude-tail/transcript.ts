@@ -36,8 +36,12 @@ export function normalizeClaudeTranscript(
 ): NormalizedEvent[] {
   const thread = new ClaudeThread({ maxNodes: Number.MAX_SAFE_INTEGER });
   for (const line of jsonl.split(/\r?\n/)) {
-    // A trailing newline is not a record, and neither is the blank line some writers leave.
-    if (line.length > 0) thread.push(line);
+    // A trailing newline is not a record, and neither is the blank line some writers leave — which
+    // is why this trims: `"  ".length > 0`, so an untrimmed test let a whitespace-only line reach
+    // the normalizer and report a diagnostic-only `<unparseable>` (#224). The Codex reader's guard
+    // (`packages/client/src/crypto/archive-reader.ts`) trims for the same reason, so the two
+    // vendors agree on what a blank line is.
+    if (line.trim().length > 0) thread.push(line);
   }
   return thread.flush().flatMap((item) => eventsOf(item, opts));
 }
