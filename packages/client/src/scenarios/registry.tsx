@@ -9,7 +9,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -35,6 +35,7 @@ import { RelayControls } from "../components/RelayControls.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { SignInDialog } from "../components/SignInDialog.js";
 import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
+import { installVirtualRelay } from "./virtual-relay.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { matchesPublicKey } from "../crypto/shamir.js";
@@ -2956,6 +2957,123 @@ function oversizeArchiveScenario(mode: "light" | "dark"): ReactElement {
   return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={oversize} />);
 }
 
+/**
+ * A server you can actually join, for looking at rather than for testing.
+ *
+ * Every other scenario here poses a state; this one poses a *machine* and lets someone walk it.
+ * It starts where a new install starts - local workspace, nothing joined - and the corner's
+ * "Join a server..." leads all the way through: the public server (the dev define points it at
+ * `http://localhost:3000`, and no such relay has to be running) or any address typed into the
+ * invite box, then an account, then enrolment, then a recovery code, then a rail full of
+ * workspaces belonging to the server just joined.
+ *
+ * Two fakes and no more. `installVirtualRelay` answers the REST calls (see virtual-relay.ts), and
+ * `switchContext` is replaced the way `workspace-rail` and `server-switcher` already replace it,
+ * because a joined server is *dialled* next and there is no socket at the other end. Everything
+ * between - the dialog, the probe, the keypair, the store, the rail - is the real thing.
+ *
+ * The roster is seeded on the switch rather than up front, because the `serverId` it has to be
+ * keyed by does not exist until someone has typed an address and a name: it is
+ * `relayUrl#userId`, both of them chosen in the dialog. Joining a second server produces a second
+ * roster, so the switcher has something to switch between.
+ */
+function virtualServerScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ connection: "connected", themeMode: mode });
+  seedLocalMode(store);
+  installVirtualRelay();
+
+  const rostered = new Set<string>();
+  function fillRoster(contextId: string): void {
+    if (contextId === "local" || rostered.has(contextId)) return;
+    rostered.add(contextId);
+    // The machines a relay context would have reported on connecting. Without them a workspace's
+    // projects name a machine nothing knows about, which reads as an unhealthy checkout.
+    store.getState().setMachines([MACHINES[0], MACHINES[1]], contextId);
+    store.getState().setOrgTree({ workspaces: virtualWorkspaces() }, contextId);
+  }
+
+  // Counts *workspaces*, and is why this is not `rostered.size`: that counts servers, so every
+  // workspace added after a join got the same number, and two with the same name then got the same
+  // `workspaceId` - one workspace wearing two icons, both selecting the other.
+  let created = 0;
+
+  function addWorkspace(contextId: string, name: string): OrgWorkspaceNode {
+    created += 1;
+    const workspace: OrgWorkspaceNode = {
+      workspaceId: `workspace-virtual-${created}-${slug(name)}`,
+      name,
+      role: "owner",
+      createdAt: new Date().toISOString(),
+      projects: [],
+    };
+    const existing = store.getState().contexts.get(contextId)?.org?.workspaces ?? [];
+    store.getState().setOrgTree({ workspaces: [...existing, workspace] }, contextId);
+    return workspace;
+  }
+
+  const scenarioController: Controller = {
+    ...controller,
+    async switchContext(scope) {
+      store.getState().setActiveScope(scope);
+      store.getState().setConnection("connected", undefined, scope.contextId);
+      fillRoster(scope.contextId);
+    },
+    // `+` works too: the dialog's create and join both act on the active context, so a preview
+    // that let you open it and not use it would stop exactly where the interesting part starts.
+    async createWorkspace(name) {
+      return addWorkspace(store.getState().active.contextId, name);
+    },
+    async joinWorkspace(code) {
+      addWorkspace(store.getState().active.contextId, `Invited (${code})`);
+    },
+  };
+  return renderApp(store, scenarioController);
+}
+
+/** The roster a freshly joined server hands over: enough to fill the rail and one real project. */
+function virtualWorkspaces(): OrgWorkspaceNode[] {
+  return [
+    {
+      workspaceId: "workspace-virtual-acme",
+      name: "Acme",
+      role: "owner",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [{
+        projectId: "org-project-virtual-acme",
+        workspaceId: "workspace-virtual-acme",
+        name: "Acme App",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        checkouts: [{
+          checkoutId: "checkout-virtual-acme",
+          projectId: "org-project-virtual-acme",
+          machineId: "machine-studio",
+          path: "C:/work/acme",
+          daemonProjectId: "daemon-virtual-acme",
+          createdAt: "2026-06-25T00:00:00.000Z",
+        }],
+      }],
+    },
+    {
+      workspaceId: "workspace-virtual-design",
+      name: "Design Guild",
+      role: "member",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [],
+    },
+    {
+      workspaceId: "workspace-virtual-weekend",
+      name: "Weekend Hacks",
+      role: "owner",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [],
+    },
+  ];
+}
+
+function slug(name: string): string {
+  return name.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "workspace";
+}
+
 export const SCENARIOS: Scenario[] = [
   {
     id: "unknown-states",
@@ -4613,6 +4731,26 @@ export const SCENARIOS: Scenario[] = [
     description: "The same join dialog under the dark theme.",
     render() {
       return joinServerScenario("dark");
+    },
+  },
+  {
+    /**
+     * Not a state to photograph but a machine to walk: a first run with a relay behind it that
+     * answers, so the whole join can be *done* rather than posed. See `virtualServerScenario`.
+     */
+    id: "virtual-server",
+    title: "Join a virtual server",
+    description: "A first run wired to a relay that does not exist: join it, and the rail fills.",
+    render() {
+      return virtualServerScenario("light");
+    },
+  },
+  {
+    id: "virtual-server-dark",
+    title: "Join a virtual server (dark)",
+    description: "The same walkable join under the dark theme.",
+    render() {
+      return virtualServerScenario("dark");
     },
   },
   // --- sign-in and workspaces ---------------------------------------------------------------
