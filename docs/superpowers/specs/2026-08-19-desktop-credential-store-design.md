@@ -129,6 +129,24 @@ pub struct Account {
   (`services/api/internal/accounts/accounts.go:238-241`) and revocation invalidates every
   grant sealed to that key.
 
+## 4a. Amended by review
+
+An independent review pass found five defects in the first implementation. The decisions they
+changed are recorded here rather than left implicit in the diff.
+
+| # | Decision |
+|---|---|
+| C19 | **`load()` returns signed-out records too, flagged.** C6 said the store excludes them; that made migration unable to distinguish "never held" from "signed out", so it re-wrote the stale `localStorage` row over a signed-out record — resurrecting the account *and* replacing its `usk` with the row's absent one. The Tauri command asks for `--all`; callers that want identities filter. C6 still holds for what reaches the rail. |
+| C20 | **`accounts upsert` merges; an absent field means unchanged, never cleared.** A caller that knows less than the record must not be able to erase what it does not know — a client predating E2E enrolment carries no `usk`, and a wholesale replace nulled the stored one. |
+| C21 | **`cadre logout` refuses a relay override naming no signed-in account, and revokes at the account's own relay.** `resolve_account`'s A9 rule (an unmatched override stays a bare URL override) is right for verbs that *talk to* a relay and wrong where the relay *names the account*: with a.test signed out and b.test live, `logout https://a.test` resolved to b.test, posted B's refresh token to relay A, and signed B out. |
+| C22 | **The store is handed the credential store only on a successful read.** C10 gated write-through on `credentials.external`, which is "is there a bridge" — true in a packaged window whose bundled binary is missing. Sign-out then deleted the `localStorage` row, the only copy, before failing to reach the machine. |
+| C23 | **Write-through is chained, and the migration redacts immediately.** Independently fired writes can land reversed, leaving the machine signed in to an account the client dropped. And `adoptCredentials` only set a flag, so `servers: []` reached `localStorage` on the next incidental save — a launch that migrated and closed left the whole blob behind. |
+
+Two findings were **rejected as pre-existing rather than introduced here**: account writes are not
+atomic (`write_private_json` truncates in place, and has for every binding and account file since
+the store existed), and `cadre login`'s read-modify-write can lose a concurrent update. Both are
+real; neither is this change's to fix, and C20's merge narrows the damage of the second.
+
 ## 5. Tests
 
 Each written to fail before the change, per the repo's rule and the
