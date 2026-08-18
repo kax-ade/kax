@@ -1903,46 +1903,61 @@ impl RelayForwarder {
             );
             return;
         }
-        let key = match frame.scope {
-            FrameScope::Machine => self.machine_key(),
+        // The keys this frame might be sealed under, in the order they are tried, each paired with
+        // whether it is the machine-key **fallback**.
+        //
+        // A session-scoped frame is normally the session's key alone. The machine key is tried after
+        // it because a client holding no session key seals `session.attach` under the machine key
+        // rather than discarding it - see `relay_transport.rs`'s `MACHINE_KEY_FALLBACK_COMMAND` for
+        // the deadlock that forces this. The command type is *inside* the ciphertext, so which key
+        // applies cannot be known before opening; the fallback is therefore tried second and then
+        // checked below to be the one command it is allowed to carry. Preferring the session key
+        // keeps every ordinary frame on exactly the path it was on.
+        let mut candidates: Vec<(String, bool)> = Vec::new();
+        let mut held_session_key = false;
+        match frame.scope {
+            FrameScope::Machine => candidates.push((self.machine_key(), false)),
             FrameScope::Session => {
                 let Some(session_id) = frame.session_id.as_deref() else {
                     self.report_inbound_drop(
                         frame,
                         sender,
                         InboundDrop::NoSessionId,
-                        "it is session-scoped and carries no sessionId, so there is no key to open \
-                         it with",
+                        "it is session-scoped and carries no sessionId, so there is no key to open                          it with",
                     );
                     return;
                 };
                 // `get`, never `ensure`: a frame for a session this daemon holds no key for is not
-                // an invitation to mint one — the sender could not have sealed it under a key that
+                // an invitation to mint one - the sender could not have sealed it under a key that
                 // does not exist, so this is either a stale frame or a probe.
-                let Some(key) = self.inner.keys.get(session_id) else {
-                    self.report_inbound_drop(
-                        frame,
-                        sender,
-                        InboundDrop::NoKey,
-                        "this daemon holds no key for that session. Either the session ended and \
-                         its key was dropped, or the frame names a session this daemon never ran",
-                    );
-                    return;
-                };
-                key
+                if let Some(key) = self.inner.keys.get(session_id) {
+                    held_session_key = true;
+                    candidates.push((key, false));
+                }
+                candidates.push((self.machine_key(), true));
             }
-        };
+        }
         let sealed =
             Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() };
-        let Some(plain) = secretbox_open(&sealed, &key) else {
-            self.report_inbound_drop(
-                frame,
-                sender,
-                InboundDrop::Unopenable,
-                "the scope key this daemon holds does not open it. The sender sealed it under a \
-                 different key — a grant it has not replaced yet, or a key this daemon rotated \
-                 after the grant it holds was published",
-            );
+        let Some((plain, via_machine_fallback)) = candidates
+            .iter()
+            .find_map(|(key, fallback)| secretbox_open(&sealed, key).map(|plain| (plain, *fallback)))
+        else {
+            if frame.scope == FrameScope::Session && !held_session_key {
+                self.report_inbound_drop(
+                    frame,
+                    sender,
+                    InboundDrop::NoKey,
+                    "this daemon holds no key for that session, and the machine key does not open                      it either. Either the session ended and its key was dropped, or the frame                      names a session this daemon never ran",
+                );
+            } else {
+                self.report_inbound_drop(
+                    frame,
+                    sender,
+                    InboundDrop::Unopenable,
+                    "the scope key this daemon holds does not open it. The sender sealed it under                      a different key - a grant it has not replaced yet, or a key this daemon                      rotated after the grant it holds was published",
+                );
+            }
             return;
         };
         let json = match serde_json::from_str::<serde_json::Value>(&plain) {
@@ -1974,6 +1989,26 @@ impl RelayForwarder {
             );
             return;
         };
+
+        // **The fallback is confined here, and this is the check that keeps it narrow.**
+        //
+        // A session-scoped frame opened under the *machine* key may only be the one command that
+        // cannot be sealed any other way. Without this, holding the machine key would be enough to
+        // issue any session command against any session on it - which is a widening far past the
+        // deadlock the fallback exists to break, and it cannot be enforced at key-selection time
+        // because the command is inside the ciphertext.
+        if via_machine_fallback && !matches!(command, ClientCommand::SessionAttach(_)) {
+            self.report_inbound_drop(
+                frame,
+                sender,
+                InboundDrop::MachineKeyNotAttach,
+                &format!(
+                    "it is session-scoped and opened under this machine's key rather than the \
+                     session's, which only `session.attach` may do; {payload_type} may not"
+                ),
+            );
+            return;
+        }
 
         if let ClientCommand::ClientHello(hello) = &command {
             self.on_client_hello(hello, sender);
@@ -2425,6 +2460,8 @@ enum InboundDrop {
     NotCommand,
     /// It opened into a command, from a sender this daemon refused at `client.hello`.
     RefusedSender,
+    /// It opened under the **machine** key but is not the one command that fallback may carry.
+    MachineKeyNotAttach,
 }
 
 impl InboundDrop {
@@ -2436,6 +2473,7 @@ impl InboundDrop {
             Self::Unopenable => "unopenable",
             Self::NotCommand => "not-a-command",
             Self::RefusedSender => "refused-sender",
+            Self::MachineKeyNotAttach => "machine-key-not-attach",
         }
     }
 }

@@ -44,7 +44,8 @@
 mod common;
 
 use cadre_protocol::generated::{
-    BinaryFrameHeader, DaemonEvent, FrameScope, Presence, PresenceViewer, SessionListResult,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, FrameScope, Presence, PresenceViewer,
+    SessionListResult,
 };
 use cadre_webrtc::chunking::{
     exceeds_message_limit, BinaryChunkReassembler, ChunkReassemblerLimits,
@@ -970,6 +971,80 @@ async fn an_inbound_frame_for_an_unknown_session_is_reported() {
     assert!(line.contains("s-gone"), "the line must name the session: {line}");
     assert!(line.contains("u-a"), "the line must name the sender: {line}");
     assert!(line.contains("session-scope"), "the line must name the scope: {line}");
+}
+
+/// **The machine key opens a `session.attach` for a session this daemon has no key for.**
+///
+/// The far side of the deadlock recorded in `live_relay.rs`: a client that holds no session key
+/// discards its own attach, and the attach is the request that would *cause* the grant, so waiting
+/// cannot produce one. `relay_transport.rs` therefore falls back to the machine key for that one
+/// command, and this is the daemon agreeing to open it.
+///
+/// The frame is still **session**-scoped and still carries its `sessionId` - only the sealing key
+/// differs - so the relay routes and authorizes it exactly as before.
+#[tokio::test]
+async fn a_session_attach_sealed_under_the_machine_key_is_served() {
+    let h = harness("m-attach-fallback", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    // `s-gone` is a session this daemon holds no key for, which is the case that deadlocked.
+    deliver_sealed(
+        &h,
+        "m-attach-fallback",
+        "session",
+        Some("s-gone"),
+        &key,
+        &serde_json::json!({ "type": "session.attach", "sessionId": "s-gone", "fromSeq": 0 })
+            .to_string(),
+        Some("u-a"),
+    );
+
+    wait_until("the attach to reach the host", || {
+        h.host
+            .commands()
+            .iter()
+            .any(|command| matches!(command, ClientCommand::SessionAttach(_)))
+    })
+    .await;
+}
+
+/// **And nothing else.** The fallback must not become a way to drive a session with the machine key.
+///
+/// This is the check that keeps the widening to the one command that cannot be sealed any other
+/// way. It cannot be enforced when the key is chosen, because the command is inside the ciphertext -
+/// so the daemon opens the frame and only then refuses it.
+#[tokio::test]
+async fn a_session_command_that_is_not_attach_is_refused_under_the_machine_key() {
+    let h = harness("m-attach-only", vec![summary("s-1")], |_| {}).await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    deliver_sealed(
+        &h,
+        "m-attach-only",
+        "session",
+        Some("s-1"),
+        &key,
+        // Fully formed, or it is refused as `not-a-command` before ever reaching the guard - which
+        // is a different drop and would leave this test asserting nothing about the fallback.
+        &serde_json::json!({
+            "type": "session.input",
+            "sessionId": "s-1",
+            "text": "hi",
+            "userId": "u-a",
+            "clientMsgId": "u-a-0"
+        })
+        .to_string(),
+        Some("u-a"),
+    );
+
+    let line = wait_for_log(&h, "the machine-key refusal", |line| {
+        line.contains("machine-key-not-attach")
+    })
+    .await;
+    assert!(line.contains("s-1"), "the line must name the session: {line}");
+    assert!(line.contains("u-a"), "the line must name the sender: {line}");
 }
 
 /// A frame the daemon's own key will not open is named too — the shape a key rotation the sender
