@@ -42,6 +42,11 @@ function file(path: string, extra: Partial<BuddyEditor> = {}): BuddyEditor {
   return { key: `file:${path}`, resource: `cadre://machine${path}`, ...extra };
 }
 
+/** The previewer's empty state: a reference, marked, and with no resource (`previewColumn.ts`). */
+function placeholder(): BuddyEditor {
+  return { key: "preview:empty", placeholder: true };
+}
+
 function snapshot(...groups: BuddyEditor[][]): BuddySnapshot {
   return {
     groups: groups.map((editors, index) => ({ key: `g${index}`, editors, activeKey: editors[0]?.key })),
@@ -103,6 +108,34 @@ describe("planBuddyLayout", () => {
     );
     expect(plan.close.every((editor) => editor.sessionId !== undefined)).toBe(true);
     expect(plan.close).toHaveLength(1);
+  });
+
+  /*
+   * The previewer with nothing in it. It is a reference like any other here, which is the whole
+   * point of making the empty state an input: I2 needs no exception, because the group is not
+   * empty.
+   */
+  it("gives the placeholder the reference group, so the previewer can open with no file", () => {
+    const plan = planBuddyLayout(snapshot([session("s-1")], [placeholder()]), "s-1");
+    expect(plan.roles).toEqual(["session", "reference"]);
+    expect(plan.reference.map((editor) => editor.key)).toEqual(["preview:empty"]);
+    expect(plan.close).toEqual([]);
+    expect(plan.settled).toBe(true);
+  });
+
+  it("closes the placeholder once a real file has taken its place", () => {
+    const plan = planBuddyLayout(snapshot([session("s-1")], [placeholder(), file("/a.ts")]), "s-1");
+    expect(plan.close.map((editor) => editor.key)).toEqual(["preview:empty"]);
+    expect(plan.reference.map((editor) => editor.key)).toEqual(["file:/a.ts"]);
+    expect(plan.settled).toBe(false);
+  });
+
+  // The file is in the left group *and* the placeholder is on the right: the placeholder still
+  // goes, and the move that follows is planned for where the file will be, not where it is.
+  it("closes the placeholder even before the file has reached the right group", () => {
+    const plan = planBuddyLayout(snapshot([session("s-1"), file("/a.ts")], [placeholder()]), "s-1");
+    expect(plan.close.map((editor) => editor.key)).toEqual(["preview:empty"]);
+    expect(plan.moves).toEqual([{ editor: expect.objectContaining({ key: "file:/a.ts" }), to: "reference" }]);
   });
 
   /**
@@ -875,6 +908,30 @@ describe("createBuddyLayout", () => {
 
     expect(workbench.layout()).toEqual([["session:s-1"], ["anonymous-editor"]]);
     expect(memory.entries.get("s-1")?.resources).toEqual([]);
+  });
+
+  /**
+   * The previewer's placeholder across a switch, which is the resource-less rule above applied to
+   * the one editor that really is resource-less: the column the user opened stays, it is never
+   * written into I4's memory, and the moment the incoming session's own files come back it goes.
+   */
+  it("carries an empty previewer into the next session and closes it when files return", async () => {
+    const workbench = new FakeWorkbench();
+    const memory = memoryStore({ "s-2": { resources: ["cadre://machine/a.ts"] } });
+    workbench.existing.add("cadre://machine/a.ts");
+    workbench.open(session("s-1"));
+    const { handle, setActiveSession } = start(workbench, { activeSessionId: "s-1", memory });
+    await handle.settled();
+    workbench.open(placeholder());
+    await handle.settled();
+    expect(workbench.layout()).toEqual([["session:s-1"], ["preview:empty"]]);
+
+    setActiveSession("s-2");
+    workbench.open(session("s-2"));
+    await handle.settled();
+
+    expect(memory.entries.get("s-1")).toEqual({ resources: [] });
+    expect(workbench.layout()).toEqual([["session:s-2"], ["file:cadre://machine/a.ts"]]);
   });
 
   /**

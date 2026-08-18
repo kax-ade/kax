@@ -1674,8 +1674,13 @@ test.describe("buddy mode", () => {
    * `requestAnimationFrame` only looks near a paint, so an add and a remove that both landed
    * inside one frame would read as a steady 2. A `MutationObserver` keeps a record per mutation,
    * so a group that existed for a microtask is still a record it cannot have missed.
+   *
+   * What the press *means* has changed twice since - it refused, and now it opens the previewer -
+   * but the third column is still the defect, and this is still the only test that can see one.
+   * Here the previewer is already open in the sense that matters (a file is in the right group),
+   * so the press focuses it: no new column, and the file tab survives.
    */
-  test("Split Editor says why instead of flashing a third column", async ({ page }) => {
+  test("Split Editor never flashes a third column", async ({ page }) => {
     await gotoScenario(page, "buddy-split");
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     const before = await page.evaluate(() => window.__cadreWorkbench!.editorLayout());
@@ -1722,33 +1727,109 @@ test.describe("buddy mode", () => {
     await split.click();
     expect(await peak).toBe(2);
 
-    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
     expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual(before);
+    // A press with a file open focuses the column rather than closing it - one press must never
+    // destroy a file tab - so the file is both still open and now the active editor.
+    expect((await page.evaluate(() => window.__cadreWorkbench!.activeEditor()))?.typeId).not.toBe(
+      "cadre.sessionEditor",
+    );
+    // An answered press is not a problem to report.
+    await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
+  });
+
+  /**
+   * The feature the button now has: a previewer that opens with nothing in it.
+   *
+   * Two presses, because the second one is the decision that needed making. An empty previewer
+   * toggles closed, which is the only way to get the width back when there is no tab to close -
+   * and the column going away is the enforcement loop removing a group I2 no longer allows, not a
+   * second writer taking the layout into its own hands.
+   */
+  test("Split Editor opens a file previewer, and a second press closes it", async ({ page }) => {
+    await gotoScenario(page, "buddy-session-only");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toEqual([
+      { typeIds: ["cadre.sessionEditor"] },
+    ]);
+
+    const split = page.locator('[aria-label="Editor actions"]').getByLabel(/Split Editor Right/);
+    await expect(split).toHaveCount(1);
+    await split.click();
+    await expect
+      .poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
+      .toEqual([{ typeIds: ["cadre.sessionEditor"] }, { typeIds: ["cadre.previewPlaceholder"] }]);
+    // The React body, not just the tab: the placeholder is the one editor here whose whole purpose
+    // is what it renders, and a pane that registered but never mounted would still pass above.
+    await expect(page.locator("[data-cadre-preview-empty]")).toContainText("No file open");
+
+    await split.first().click();
+    await expect
+      .poll(() => page.evaluate(() => window.__cadreWorkbench!.editorLayout()))
+      .toEqual([{ typeIds: ["cadre.sessionEditor"] }]);
+    await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
   });
 
   /**
    * …and the keyboard, which a hidden button would never have covered.
    *
    * `Ctrl+\` and the palette reach `workbench.action.splitEditor` directly, and the Alt variant on
-   * the same button reaches `workbench.action.splitEditorDown`. Guarding the command rather than
-   * the control is what makes all three answer the same way, so all three are asserted.
+   * the same button reaches `workbench.action.splitEditorDown`. Taking the command rather than the
+   * control is what makes all four answer the same way, so all four are asserted.
    */
-  test("every split that would add a column is refused, whichever route asks", async ({ page }) => {
-    await gotoScenario(page, "buddy-split");
-    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
-
+  test("every route to Split Editor reaches the previewer, and none adds a column", async ({ page }) => {
     for (const command of [
       "workbench.action.splitEditor",
       "workbench.action.splitEditorDown",
       "workbench.action.splitEditorRight",
       "workbench.action.splitEditorOrthogonal",
     ]) {
+      // A fresh chat-only page per route, deliberately. Run against a scenario that already has a
+      // file open and every route answers `focus`, which a handler that did nothing at all would
+      // pass just as well - so each route is asked the one question only the previewer can answer:
+      // make a column that is not there.
+      await gotoScenario(page, "buddy-session-only");
+      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      // The editor part restores what the previous route left open - the placeholder's serializer
+      // is doing its job - so the previewer is put away first. Asserted rather than assumed,
+      // because "the previewer opened" means nothing from a page that already had one.
+      if ((await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).length > 1) {
+        await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditor"));
+        await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+      }
+      expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toEqual([
+        { typeIds: ["cadre.sessionEditor"] },
+      ]);
+
+      await page.evaluate((id) => window.__cadreWorkbench!.runCommand(id), command);
+      await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+      expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toEqual([
+        { typeIds: ["cadre.sessionEditor"] },
+        { typeIds: ["cadre.previewPlaceholder"] },
+      ]);
+      await expect(page.locator("[data-workbench-problem]")).toHaveCount(0);
+    }
+  });
+
+  /**
+   * The palette-only half, which still refuses.
+   *
+   * `newGroup*` and `duplicateActiveEditorGroup*` add a group too, and are the same bug by a
+   * different route - but they say "another group" and "this group again", not "preview", so
+   * answering them with a file previewer would be a lie about what the command does.
+   */
+  test("a palette command that only means another group is still refused", async ({ page }) => {
+    await gotoScenario(page, "buddy-split");
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+
+    for (const command of ["workbench.action.newGroupRight", "workbench.action.duplicateActiveEditorGroupRight"]) {
       await page.evaluate((id) => window.__cadreWorkbench!.runCommand(id), command);
       await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
       expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout()), command).toHaveLength(2);
     }
-    await expect(page.locator("[data-workbench-problem]")).toHaveCount(1);
+    // Keyed by `what`, so two refusals of the same rule are one message.
+    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
   });
 
   /**
@@ -1784,12 +1865,14 @@ test.describe("buddy mode", () => {
     await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
 
     await page.evaluate(() => window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight"));
-    await expect(page.locator("[data-workbench-problem]")).toContainText(/needs a column/i);
+    await page.evaluate(() => window.__cadreWorkbench!.buddySettled());
+    // Ours answered it: two groups, not the three the vendored handler would have made.
+    expect(await page.evaluate(() => window.__cadreWorkbench!.editorLayout())).toHaveLength(2);
 
     await page.evaluate(() => window.__cadreWorkbench!.setLayoutMode("workbench"));
 
     // Polled: `AppShell` tears the enforcer down from an effect, and `onStopped` is what hands the
-    // commands back - so the split is refused for as long as that has not run.
+    // commands back - so the split still opens the previewer for as long as that has not run.
     await expect
       .poll(() => page.evaluate(async () => {
         await window.__cadreWorkbench!.runCommand("workbench.action.splitEditorRight");

@@ -1,0 +1,140 @@
+import { useState } from "react";
+import { useSessionState } from "../react/context.js";
+import { Button } from "./ui/button.js";
+import { PathPicker } from "./PathPicker.js";
+
+/**
+ * What the file previewer shows before there is a file in it.
+ *
+ * The previewer opens from **Split Editor** whether or not anything is open (`previewColumn.ts`),
+ * which is the whole point of the feature - so this is not a decoration for a rare state, it is the
+ * first thing every user of the button sees. It therefore has to do two things: say why the column
+ * is empty, and offer the one way out of it, since this app has no file tree (`views.tsx`
+ * deregisters the Explorer) and nothing else in the GUI opens a file.
+ */
+
+/** The two calls opening a picked file takes, injected so the order below can be tested. */
+export interface PreviewOpen {
+  /** `registerWorkspaceRoot` - the `cadre://` provider refuses anything outside a root. */
+  registerRoot(machineId: string, root: string): Promise<string | undefined>;
+  openFile(machineId: string, path: string): Promise<void>;
+}
+
+/**
+ * The folder a path is in, in either spelling.
+ *
+ * Both separators are cut on, rather than the machine's own: the path came from that machine's
+ * `browseDir`, so it is already in that machine's spelling, and asking which one it was would only
+ * be a way to get it wrong. A drive root keeps its trailing slash (`C:\a.ts` -> `C:\`), because
+ * `C:` alone is "the current directory on C:" and not a folder.
+ */
+export function parentDirectory(path: string): string {
+  const cut = Math.max(path.lastIndexOf("/"), path.lastIndexOf("\\"));
+  if (cut < 0) return path;
+  if (cut === 0) return path.slice(0, 1);
+  const parent = path.slice(0, cut);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}\\` : parent;
+}
+
+/**
+ * Register the folder, **then** open the file. Never the other way round.
+ *
+ * `CadreFileSystemProvider` answers `NoPermissions` for anything outside a registered root, and the
+ * picker can walk anywhere on the machine - so a file chosen outside the project opens as an error
+ * page unless its folder is registered first. The registration is not a grant: the daemon's own
+ * sandbox is what decides, and it is unmoved by anything this client says (`services.ts`).
+ *
+ * A registration that did not happen stops the open. `registerWorkspaceRoot` answers `undefined`
+ * rather than throwing when it registered nothing - an unknown machine, a path that normalizes
+ * away - and going on regardless would reach the user as `NoPermissions`, which reads as the
+ * daemon refusing a file it was in fact never asked for.
+ */
+export async function openPickedFile(machineId: string, path: string, deps: PreviewOpen): Promise<void> {
+  const folder = parentDirectory(path);
+  const registered = await deps.registerRoot(machineId, folder);
+  if (!registered) throw new Error(`Could not read ${folder} on this machine.`);
+  await deps.openFile(machineId, path);
+}
+
+/** The real pair, imported lazily so a jsdom test of this component never loads the workbench. */
+const workbenchOpen: PreviewOpen = {
+  async registerRoot(machineId, root) {
+    const { registerWorkspaceRoot } = await import("../workbench/services.js");
+    return registerWorkspaceRoot(machineId, root);
+  },
+  async openFile(machineId, path) {
+    const { openFileEditor } = await import("../workbench/services.js");
+    await openFileEditor(machineId, path);
+  },
+};
+
+export function PreviewEmpty({ open = workbenchOpen }: { open?: PreviewOpen }) {
+  const session = useSessionState((state) =>
+    state.activeSessionId === undefined ? undefined : state.sessions.get(state.activeSessionId),
+  );
+  /**
+   * The machine being browsed, **captured when the picker opens** rather than read when a row is
+   * clicked. The rows on screen were listed from one machine, and the active chat can change while
+   * the picker is up - a session ending, another taking focus - so reading it late would register
+   * and open one machine's path against a different machine, where that path is either missing or,
+   * worse, a different file of the same name.
+   */
+  const [picking, setPicking] = useState<{ machineId: string; cwd?: string } | undefined>();
+  const [error, setError] = useState<string | undefined>();
+
+  /*
+   * The picker browses *a machine*, and with no chat open there is no machine to browse - so the
+   * button says why it cannot be pressed instead of opening a picker aimed at nothing. This is the
+   * cold-start state, not an exotic one: the previewer can be opened before any chat is.
+   */
+  const machineId = session?.machineId;
+
+  async function choose(machine: string, path: string): Promise<void> {
+    setPicking(undefined);
+    setError(undefined);
+    try {
+      await openPickedFile(machine, path, open);
+    } catch (failure) {
+      setError(failure instanceof Error ? failure.message : String(failure));
+    }
+  }
+
+  return (
+    <div
+      data-cadre-preview-empty
+      className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center"
+    >
+      <p className="text-sm text-foreground">No file open</p>
+      <p className="max-w-[36ch] text-xs text-muted-foreground">
+        Files you open from a chat appear here.
+      </p>
+      <Button
+        variant="outline"
+        size="sm"
+        disabled={machineId === undefined}
+        onClick={() =>
+          setPicking(machineId === undefined ? undefined : { machineId, ...(session?.cwd ? { cwd: session.cwd } : {}) })
+        }
+      >
+        Choose a file...
+      </Button>
+      {machineId === undefined ? (
+        <p className="text-[10px] text-muted-foreground">Open a chat first, so there is a machine to browse.</p>
+      ) : null}
+      {error ? (
+        <p role="alert" className="max-w-[36ch] text-[10px] text-destructive">
+          {error}
+        </p>
+      ) : null}
+      {picking ? (
+        <PathPicker
+          machineId={picking.machineId}
+          select="file"
+          {...(picking.cwd ? { initialPath: picking.cwd } : {})}
+          onSelect={(path) => void choose(picking.machineId, path)}
+          onCancel={() => setPicking(undefined)}
+        />
+      ) : null}
+    </div>
+  );
+}

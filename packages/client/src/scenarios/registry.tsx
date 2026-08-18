@@ -1228,6 +1228,7 @@ function WorkbenchBoot({
   markdownSideBySide = false,
   markdownScrollLine,
   pressSplitEditor = false,
+  chooseFile = false,
 }: {
   machineId: string;
   openPath?: string;
@@ -1245,6 +1246,8 @@ function WorkbenchBoot({
   markdownScrollLine?: number;
   /** Press VS Code's Split Editor button once everything else has settled. */
   pressSplitEditor?: boolean;
+  /** With `pressSplitEditor`, press the previewer's own **Choose a file...** and open the picker. */
+  chooseFile?: boolean;
 }) {
   const [ready, setReady] = useState(false);
   /** The loading marker below, so each wait can say on it what it is still waiting for. */
@@ -1427,26 +1430,50 @@ function WorkbenchBoot({
         );
         // Thrown rather than skipped with `?.`, so a selector that stops matching - relabelled
         // action, changed markup, wrong editor active - leaves a console error and an unfinished
-        // boot instead of quietly shooting a window with no banner in it.
+        // boot instead of quietly shooting a window with nothing in it.
         //
         // It does **not** fail the run: `markReady` in `main.tsx` gates on the loading wrapper and
         // the workbench parts, not on this effect, so the page is marked ready either way and the
         // rejection is unhandled. That is the harness's contract for every boot step here, not
         // something this one changes. The gate for the behaviour is the e2e test
-        // ("Split Editor says why instead of flashing a third column"), which asserts the banner
-        // and does fail without it; this scenario is the picture.
+        // ("Split Editor opens a file previewer"), which asserts the column and does fail without
+        // it; this scenario is the picture.
         if (!button) throw new Error("pressSplitEditor: no Split Editor action in the editor title bar");
         button.click();
-        // The refusal is synchronous; the banner it renders is React's next commit. Waited on
-        // rather than assumed, for the same reason.
-        for (let attempts = 0; attempts < 200 && !document.querySelector("[data-workbench-problem]"); attempts += 1) {
+        // The press opens an editor, which is several awaits away - and buddy mode then has to
+        // arrange the column it lands in. Waited on rather than assumed, for the same reason.
+        for (
+          let attempts = 0;
+          attempts < 200 && !document.querySelector("[data-cadre-preview-empty]");
+          attempts += 1
+        ) {
           await sleep(25);
         }
-        if (!document.querySelector("[data-workbench-problem]")) {
-          throw new Error("pressSplitEditor: Split Editor was pressed and nothing was reported");
+        if (!document.querySelector("[data-cadre-preview-empty]")) {
+          throw new Error("pressSplitEditor: Split Editor was pressed and no previewer opened");
         }
+        const { buddyLayoutSettled } = await import("../workbench/buddyLayout.workbench.js");
+        await buddyLayoutSettled();
         await nextFrame();
         await nextFrame();
+        if (chooseFile) {
+          // Our own markup this time, so a role query rather than a `data-` hook: the button is
+          // what a user presses, and its label is part of what the screenshot is evidence for.
+          const choose = [...document.querySelectorAll<HTMLButtonElement>("[data-cadre-preview-empty] button")]
+            .find((candidate) => candidate.textContent?.startsWith("Choose a file"));
+          if (!choose) throw new Error("chooseFile: the previewer offered no Choose a file... button");
+          choose.click();
+          // The picker lists a directory over the transport before it has rows to show, so
+          // "the dialog is mounted" is not "the dialog is worth photographing".
+          const listed = (): boolean =>
+            [...document.querySelectorAll('[role="dialog"] button')].some((row) =>
+              row.textContent?.startsWith("["),
+            );
+          for (let attempts = 0; attempts < 200 && !listed(); attempts += 1) await sleep(25);
+          if (!listed()) throw new Error("chooseFile: the picker listed nothing to choose from");
+          await nextFrame();
+          await nextFrame();
+        }
       }
       // A handle for the workbench gates in e2e/workbench.spec.ts. Scenario-page
       // only, exactly like `window.__cadreScenario`: the behaviours it exposes
@@ -1754,6 +1781,8 @@ function workbenchScenario(
     markdownScrollLine?: number;
     /** Press VS Code's own Split Editor button after settling, and shoot what it answers. */
     pressSplitEditor?: boolean;
+    /** With `pressSplitEditor`, go on to press **Choose a file...** and shoot the picker. */
+    chooseFile?: boolean;
     secondRoot?: boolean;
     /**
      * Seed and open a second session, so "what does this mode do with two of them"
@@ -1780,7 +1809,8 @@ function workbenchScenario(
     activeProjectKey?: string;
   },
 ): ReactElement {
-  const { store, controller } = createScenarioContext(options);
+  const { store, controller, mock } = createScenarioContext(options);
+  if (options.chooseFile) answerBrowse(mock);
   workspacePinned = false;
   seedMachines(store, [MACHINES[0]]);
   // The project is what the workspace roots come from now, so every workbench
@@ -1921,6 +1951,7 @@ function workbenchScenario(
             markdownSideBySide={options.markdownSideBySide}
             markdownScrollLine={options.markdownScrollLine}
             pressSplitEditor={options.pressSplitEditor}
+            chooseFile={options.chooseFile}
           />
           <Suspense fallback={<div data-scenario-loading className="h-screen bg-background text-foreground" />}>
             <App />
@@ -2620,6 +2651,64 @@ function focusRingScenario(theme: Theme, mode: "light" | "dark"): ReactElement {
   return renderComponent(store, controller, <FocusRingBoard />);
 }
 
+
+/**
+ * Answer the two filesystem commands the picker sends, over the workbench fixture's own paths.
+ *
+ * `installMemoryFileSystem` is the seam for *reading a file*, and it is a different seam entirely:
+ * the picker browses through the controller and the transport, so a workbench scenario that opens
+ * one would otherwise photograph a dialog stuck on its first listing. The tree is small and
+ * Windows-shaped because `EDITOR_CWD` is - `machine-studio` is a Windows machine, and a picker
+ * showing `/home/u` over it would be a picture of the wrong path rules.
+ */
+function answerBrowse(mock: MockSessionTransport): void {
+  const cwd = EDITOR_CWD;
+  const tree: Record<string, { parent: string | null; entries: { name: string; path: string; isDir: boolean }[] }> = {
+    "C:/": { parent: null, entries: [{ name: "work", path: "C:/work", isDir: true }] },
+    "C:/work": { parent: "C:/", entries: [{ name: "cadre", path: cwd, isDir: true }] },
+    [cwd]: {
+      parent: "C:/work",
+      entries: [
+        { name: "docs", path: `${cwd}/docs`, isDir: true },
+        { name: "packages", path: `${cwd}/packages`, isDir: true },
+        { name: "DESIGN.md", path: `${cwd}/DESIGN.md`, isDir: false },
+        { name: "README.md", path: `${cwd}/README.md`, isDir: false },
+        { name: "package.json", path: `${cwd}/package.json`, isDir: false },
+      ],
+    },
+    [`${cwd}/docs`]: {
+      parent: cwd,
+      entries: [{ name: "BUDGETS.md", path: EDITOR_MARKDOWN_PATH, isDir: false }],
+    },
+  };
+  const send = mock.send.bind(mock);
+  (mock as unknown as { send: (command: Record<string, unknown>) => void }).send = (command) => {
+    send(command as never);
+    queueMicrotask(() => {
+      if (command.type === "fs.roots") {
+        mock.emit({
+          type: "fs.roots.result",
+          requestId: command.requestId,
+          machineId: command.machineId,
+          home: cwd,
+          roots: [{ name: "C:", path: "C:/" }],
+          separator: String.fromCharCode(92),
+        } as never);
+      } else if (command.type === "fs.listDir") {
+        const node = tree[String(command.path)];
+        mock.emit({
+          type: "fs.listDir.result",
+          requestId: command.requestId,
+          machineId: command.machineId,
+          path: command.path,
+          parent: node?.parent ?? null,
+          entries: node?.entries ?? [],
+          ...(node ? {} : { error: `ENOENT no such directory: ${String(command.path)}` }),
+        } as never);
+      }
+    });
+  };
+}
 
 /** The daemon-backed picker over a fake FS, opened on `initialPath`. */
 function pathPickerScenario(initialPath: string): ReactElement {
@@ -4641,20 +4730,51 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
-    id: "buddy-split-editor-refused",
-    title: "Buddy - Split Editor answers instead of flashing",
+    id: "buddy-preview-empty",
+    title: "Buddy - Split Editor opens the file previewer",
     description:
-      "VS Code's own Split Editor Right pressed while buddy mode is enforcing. The button belongs "
-      + "to the view-common override and carries a `when` we cannot flip, so unlike Open Preview to "
-      + "the Side it stays on screen - what changes is that pressing it now says why a third column "
-      + "cannot exist, where before it added one and had it taken away a frame later.",
+      "VS Code's own Split Editor pressed with nothing but a chat open. The button belongs to the "
+      + "view-common override and carries a `when` we cannot flip, so it stays on screen - what "
+      + "changes is what it does: it used to add a third column and have it taken away a frame "
+      + "later, then to refuse, and now it opens the previewer. The empty state is an editor and "
+      + "not an empty group, which is what lets I2 make the column for it (`previewColumn.ts`).",
     render() {
       return workbenchScenario({
         themeMode: "light",
         layoutMode: "buddy",
-        openFile: true,
-        secondSession: true,
         pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-preview-empty-dark",
+    title: "Buddy - the file previewer (dark)",
+    description:
+      "The same empty previewer under the dark tokens, where the muted copy and the group border "
+      + "between the two columns both have to stay readable.",
+    render() {
+      return workbenchScenario({
+        themeMode: "dark",
+        layoutMode: "buddy",
+        pressSplitEditor: true,
+      });
+    },
+  },
+  {
+    id: "buddy-preview-picker",
+    title: "Buddy - choosing a file for the previewer",
+    description:
+      "**Choose a file...** pressed in the empty previewer. There is no file tree in this app, so "
+      + "this picker is the only way to open a file from the GUI - it browses the *active chat's* "
+      + "machine, starting in that chat's working directory, and what it selects is registered as "
+      + "a workspace root before it is opened (the `cadre://` provider refuses anything outside "
+      + "one).",
+    render() {
+      return workbenchScenario({
+        themeMode: "light",
+        layoutMode: "buddy",
+        pressSplitEditor: true,
+        chooseFile: true,
       });
     },
   },
