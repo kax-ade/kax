@@ -1,3 +1,4 @@
+import { emptyCredentialStore } from "../../store/credentials.js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, waitFor } from "@testing-library/react";
 import { MarkdownContent } from "./Markdown.js";
@@ -16,6 +17,7 @@ function stubPlatform(openExternal: (url: string) => void | Promise<void>): Plat
     kind: "web",
     hasLocalDaemon: false,
     localDaemon: null,
+  credentials: emptyCredentialStore,
     getAppVersion: async () => "0.0.0",
     themeReader: () => null,
     exportTheme: async () => {},

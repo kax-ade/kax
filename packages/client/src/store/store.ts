@@ -32,6 +32,7 @@ import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
+import type { CredentialStore, ResolvedCredentials } from "./credentials.js";
 
 export type { ConnectionState } from "./context.js";
 
@@ -621,6 +622,18 @@ function loadSettings(): PersistedSettings {
   }
 }
 
+/**
+ * The accounts `localStorage` holds, with every legacy shape already upgraded.
+ *
+ * Exported for the local {@link CredentialStore}, which is the web target's real store and the
+ * desktop target's fallback. Goes through `loadSettings` rather than reading the key directly so the
+ * `relayUser` / `relayAccounts` upgrades apply here too - a browser tab that has not been opened
+ * since those renames must not read as signed out.
+ */
+export function readPersistedServers(): JoinedServer[] {
+  return loadSettings().servers;
+}
+
 function saveSettings(s: PersistedSettings): void {
   if (typeof localStorage === "undefined") return;
   try {
@@ -630,6 +643,50 @@ function saveSettings(s: PersistedSettings): void {
   }
 }
 
+/**
+ * Whether `~/.cadre` holds this launch's credentials, so `localStorage` must not.
+ *
+ * Module-level rather than store state because {@link saveSettings} is a free function and this is a
+ * property of the *target*, not of a session: it is decided once at boot by `resolveCredentials` and
+ * does not change while the app runs. `false` until told otherwise, which is what keeps a browser tab
+ * and a failed machine-store read on the path that shipped before this existed.
+ */
+let credentialsAreExternal = false;
+
+/**
+ * Record where credentials live, and hand back the servers to start from.
+ *
+ * Called once, from `main.tsx`, before the store exists — see `createSessionStore`'s own note on why
+ * the read cannot happen inside it.
+ */
+export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] {
+  credentialsAreExternal = resolved.external;
+  if (resolved.problem) {
+    // Not thrown: the fallback already kept the app usable, and a launch that works with a warning is
+    // better than one that refuses to start. Worth seeing, though - it means the machine store is
+    // unreachable and this window is running on the older, plaintext copy.
+    console.warn(`[cadre] the machine credential store could not be used (${resolved.problem}) -- falling back to localStorage`);
+  }
+  return resolved.servers;
+}
+
+/**
+ * Write the settings blob now.
+ *
+ * Called once after a successful migration, because {@link adoptCredentials} only sets a flag: without
+ * this, `servers: []` reached `localStorage` only when some *later* action happened to save, so a
+ * launch that migrated and then closed left the whole secret-bearing blob behind - the one thing the
+ * migration exists to remove. Raised by an independent review.
+ */
+export function persistSettingsNow(store: StoreApi<SessionState>): void {
+  saveSettings(currentSettings(() => store.getState()));
+}
+
+/** Test seam: forget what {@link adoptCredentials} recorded. */
+export function resetCredentialLocationForTests(): void {
+  credentialsAreExternal = false;
+}
+
 function currentSettings(get: () => SessionState): PersistedSettings {
   const s = get();
   return {
@@ -637,7 +694,14 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     userId: s.userId,
     name: s.name,
     lastContextId: s.lastContextId,
-    servers: s.servers,
+    /*
+     * Empty when the machine holds them. Writing a second copy into `localStorage` would recreate the
+     * two-stores-that-disagree problem the move exists to fix, and would leave the secrets in the
+     * webview profile they were moved out of. Only `servers` is affected: every other key here is a UI
+     * preference the CLI has no opinion about, and moving those into a file the CLI parses would be a
+     * different mistake.
+     */
+    servers: credentialsAreExternal ? [] : s.servers,
     pinnedWorkspaces: s.pinnedWorkspaces,
     themeId: s.themeId,
     themeMode: s.themeMode,
@@ -782,8 +846,50 @@ function reproject(
   set({ contexts, ...projectActive(contexts, active) });
 }
 
-export function createSessionStore(): StoreApi<SessionState> {
+/**
+ * @param options.servers The accounts this launch starts with, from `adoptCredentials`. Omitted, the
+ *   `localStorage` copy is used, which is what every test and the web target want.
+ * @param options.credentials Where account writes go. Omitted, they are persisted by `saveSettings`
+ *   exactly as before.
+ *
+ * # Why the servers arrive as an argument
+ *
+ * Reading `~/.cadre` needs `await invoke(...)` and this function is synchronous, called at module
+ * scope by `main.tsx`. The alternative - construct empty and hydrate - was rejected: it renders a
+ * signed-out shell on every launch, and `bootConnect` reads `servers` to decide which context to
+ * restore, so it would race the hydration and land on the wrong one.
+ */
+export function createSessionStore(options: {
+  servers?: JoinedServer[];
+  credentials?: CredentialStore;
+} = {}): StoreApi<SessionState> {
   const initial = loadSettings();
+  if (options.servers) initial.servers = options.servers;
+  const credentials = options.credentials;
+  /**
+   * Fire-and-forget, and deliberately so. The store's actions are synchronous - they are called from
+   * React event handlers - while the machine store is a subprocess away. Awaiting would make every
+   * caller async for a write whose failure they cannot act on; the in-memory state is already correct
+   * and the next launch re-reads the machine store, so a failed write surfaces as an account that did
+   * not persist rather than as a broken click.
+   */
+  let pending: Promise<unknown> = Promise.resolve();
+  const writeThrough = (operation: string, run: () => Promise<unknown>): void => {
+    if (!credentials?.external) return;
+    /*
+     * Chained, not merely fired.
+     *
+     * Two writes started independently can land in either order, and the pair that matters is a
+     * sign-in followed by a sign-out: if the logout finishes first, the delayed upsert lands last and
+     * the machine ends up signed *in* to an account this client has already dropped. Serialising makes
+     * the last write the last intent. Raised by an independent review.
+     */
+    pending = pending
+      .then(run)
+      .catch((error: unknown) => {
+        console.error(`[cadre] ${operation} could not be written to the machine credential store`, error);
+      });
+  };
   const localContext = emptyContext("local", "local");
   const contexts = new Map<ContextId, RelayContext>([["local", localContext]]);
   const active: ActiveScope = { contextId: "local" };
@@ -946,6 +1052,11 @@ export function createSessionStore(): StoreApi<SessionState> {
         };
       });
       saveSettings(currentSettings(get));
+      // The merged row, not the incoming one: it carries the stored `serverId` that pins point at.
+      const stored = get().servers.find((existing) => (
+        existing.relayUrl === server.relayUrl && existing.userId === server.userId
+      ));
+      if (stored) writeThrough("an account", () => credentials!.upsert(stored));
     },
     setRelayOnly: (serverId, relayOnly) => {
       const current = get();
@@ -956,16 +1067,31 @@ export function createSessionStore(): StoreApi<SessionState> {
         )),
       });
       saveSettings(currentSettings(get));
+      const updated = get().servers.find((server) => server.serverId === serverId);
+      if (updated) writeThrough("a relay-only preference", () => credentials!.upsert(updated));
       get().patchContext(serverId, (ctx) => {
         if (ctx.identity) ctx.identity = { ...ctx.identity, relayOnly };
       });
     },
     removeServer: (serverId) => {
+      /*
+       * Signing out, not deleting - issue #203 SF decision 5.
+       *
+       * The row leaves *this client's* list and its pins go with it, because the user asked to stop
+       * seeing that server. On the machine the record stays and is flagged: the device key and the
+       * `usk` are decryption keys that archive grants are sealed to (#180), so discarding them would
+       * forfeit that account's archives with no error until somebody opened a transcript. The relay
+       * side of it - revoking the refresh token - is what the CLI does on the way through.
+       */
+      const leaving = get().servers.find((server) => server.serverId === serverId);
       set((s) => ({
         servers: s.servers.filter((server) => server.serverId !== serverId),
         pinnedWorkspaces: s.pinnedWorkspaces.filter((pin) => pin.serverId !== serverId),
       }));
       saveSettings(currentSettings(get));
+      if (leaving) {
+        writeThrough("a sign-out", () => credentials!.signOut(leaving.relayUrl, leaving.userId));
+      }
     },
     ensureContextForServer: (server) => {
       const current = get();

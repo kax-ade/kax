@@ -212,7 +212,8 @@ $ cadre daemon logs --lines 20
 **Fix:** bring the relay back, then `cadre daemon restart`. If the relay moved, drop the stale
 binding — `cadre bindings` prints its id in the first column, and that id is the filename under
 `bindings/` in the CADRE config directory (`~/.cadre`, or `$CADRE_CONFIG_DIR`) — then `cadre login`
-against the new one and restart the daemon. (`cadre logout` is not implemented; see
+against the new one and restart the daemon. (`cadre logout` signs an *account* out and deliberately
+keeps the binding, so it is not the command for this; see
 [install](./install.md#6b-enrol-this-machine).)
 
 ### A machine was enrolled by mistake, and now it is in the roster forever

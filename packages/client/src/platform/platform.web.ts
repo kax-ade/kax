@@ -1,4 +1,6 @@
 import { BUILD_VERSION } from "./buildVersion.js";
+import { createLocalCredentialStore } from "../store/credentials.js";
+import { readPersistedServers } from "../store/store.js";
 import type { Platform } from "./types.js";
 
 export const webPlatform: Platform = {
@@ -6,6 +8,11 @@ export const webPlatform: Platform = {
   hasLocalDaemon: false,
   // No local process to manage from a browser tab.
   localDaemon: null,
+  // `localStorage`, because a tab has no `~/.cadre` and no Rust in the page. Not a preference - the
+  // only option this target has, which is why it is also the weaker one: `localStorage` is
+  // XSS-reachable. Narrowing that means not persisting a permanent secret key in the page at all,
+  // which is a different change from this one.
+  credentials: createLocalCredentialStore(readPersistedServers),
   // There is no Tauri runtime to ask, so the version comes from the bundle it was built into.
   async getAppVersion() {
     return BUILD_VERSION;

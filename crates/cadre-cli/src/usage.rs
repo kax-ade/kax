@@ -25,12 +25,18 @@
 //!
 //! `bindings` was in that group and is no longer: it is implemented (#266).
 //!
-//! `logout` is not merely unported but declined — it cannot be made correct for a machine holding a
-//! pre-multi-binding `relay.json`, where it would silently remove nothing. `users` and `share` are
-//! Phase 3R surface that never reached this CLI. All three are recorded in `docs/install.md` and
-//! `README.md` with the operations that do work; when one is implemented, its line comes back and
-//! `every_verb_the_block_advertises_is_one_this_binary_accepts` stops being the thing that would
-//! have caught it.
+//! `logout` **was** declined rather than merely unported — it could not "be made correct for a
+//! machine holding a pre-multi-binding `relay.json`, where it would silently remove nothing" — and
+//! its line is back, because that objection was about a different verb. The one it described
+//! *removed bindings*, and a machine with a legacy `relay.json` and no `bindings/` directory had
+//! none to remove. Issue #203 §F's sign-out keeps the binding by design, so it never reads
+//! `bindings/` and there is nothing for a legacy file to make it silently wrong about. See
+//! [`crate::verbs::logout_verb`].
+//!
+//! `users` and `share` are Phase 3R surface that never reached this CLI. Both are recorded in
+//! `docs/install.md` and `README.md` with the operations that do work; when one is implemented, its
+//! line comes back and `every_verb_the_block_advertises_is_one_this_binary_accepts` stops being the
+//! thing that would have caught it.
 //!
 //! **One entry is not from `cli.ts` at all**: `cadre daemon mirror`, which this binary added after
 //! `packages/cli` was deleted.
@@ -63,7 +69,15 @@ pub const USAGE: &str = r#"usage:
     enrol this machine into the workspace the auth key was minted for, and join that workspace
     yourself. Sign in with the line above first: redeeming the key is what makes you a member,
     and it is single-use. --machine-only skips the membership half, for a headless machine.
+  cadre logout [relay-url] [--user <userId>]
+    sign one account out: revoke its refresh token and stop acting as it. Keeps the device
+    keypair (archive grants are sealed to it), this machine's relay binding, and every running
+    session. Name a relay to pick which account on a machine holding several.
   cadre bindings
+  cadre accounts list [--json] [--all]
+  cadre accounts upsert
+    the credential store the desktop app reads. `upsert` takes one account as JSON on stdin,
+    never as an argument: a command line is readable by every process on the machine.
   cadre invite [--workspace <id|name>] [--role admin|member|viewer] [--uses <n>] [--ttl <30m|2h|7d>] [--name <label>] [--url <relay-url>] [--json]
     mint an enrollment key for a teammate's machine and print the `cadre login` line they run.
     Defaults to single-use and one hour, and the relay refuses any lifetime over 30d: the key
@@ -98,6 +112,7 @@ mod tests {
             "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon mirror ",
             "cadre daemon enable ",
             "cadre login <relay-url> [", "cadre login <relay-url> --key ", "cadre bindings",
+            "cadre logout [relay-url] [", "cadre accounts list ", "cadre accounts upsert",
             "cadre invite [", "cadre invite list ", "cadre invite revoke ",
             "cadre workspaces [", "cadre workspaces create ",
             "cadre ps ", "cadre attach ", "cadre spawn ", "cadre run claude ",
