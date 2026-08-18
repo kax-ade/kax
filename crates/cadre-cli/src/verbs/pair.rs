@@ -385,6 +385,17 @@ pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogi
                 }
                 None => (config.public_key.clone(), config.secret_key.clone()),
             };
+            // # The fields this verb does not own ride through untouched
+            //
+            // `usk`, the recovery keys and `device_id` are written by the desktop app's enrolment,
+            // never by this verb — it has no way to learn them. Defaulting them here would erase
+            // the GUI's E2E material on the next `cadre login`, and for exactly `secret_key`'s
+            // reason: `usk` is a *decryption* key, so losing it forfeits what was sealed to it with
+            // no error until somebody opens a transcript. So the held record is the base and only
+            // the fields this flow actually establishes are written over it.
+            //
+            // `signed_out` is the one inherited field deliberately overridden: signing in is what
+            // reverses a sign-out, so it must not be inherited as `true`.
             let account = cadred::paths::Account {
                 account_id,
                 relay_url: config.relay_url.clone(),
@@ -392,6 +403,8 @@ pub async fn run_device_login(options: &DeviceLoginOptions) -> Result<DeviceLogi
                 public_key,
                 secret_key,
                 display_name: config.display_name.clone(),
+                signed_out: false,
+                ..existing.unwrap_or_default()
             };
             // Appended, not replaced: signing in to a second account leaves the first on disk.
             // That is the whole point of the change, so a failure here is fatal to the login rather

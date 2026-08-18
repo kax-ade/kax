@@ -401,9 +401,24 @@ pub fn read_bindings(config_dir: &Path) -> Vec<Binding> {
 /// The multi-account counterpart of [`UserConfig`], which held exactly one of these and so could
 /// not say *which* identity a command was acting as once a machine had two. Fields are
 /// `UserConfig`'s five in their existing order with `account_id` in front, the way [`Binding`]
-/// leads with `binding_id`; nothing else is added, because any further field would be a guess
-/// about what the later slices of issue #203 need.
-#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+/// leads with `binding_id`.
+///
+/// # The fields after `display_name`
+///
+/// The original six were frozen on the grounds that "any further field would be a guess about
+/// what the later slices of issue #203 need". They are no longer a guess: the desktop app is
+/// moving its credentials off webview `localStorage` onto this store, and these are the members
+/// of its `JoinedServer` (`packages/client/src/store/context.ts:120-143`) that a record has to
+/// carry for the GUI and the CLI to be signed in to the *same* account rather than to two.
+///
+/// Every one is `#[serde(default)]`, so an `accounts/<id>.json` written by the code that had six
+/// fields still deserialises. That is the compatibility bar for this change: a machine that
+/// signed in before the upgrade must not read as signed out after it.
+/// `Default` exists for the `..Default::default()` tail at construction sites, so that adding a
+/// field here does not turn every literal into a positional constructor call -- transposing
+/// `public_key` and `secret_key` in one would be catastrophic and silent, and named fields are what
+/// prevent it. A defaulted `Account` is not a usable identity: its keys are empty strings.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct Account {
     pub account_id: String,
@@ -414,6 +429,41 @@ pub struct Account {
     /// why [`migrate_user_config`] copies rather than moves and sign-out must not discard it.
     pub secret_key: String,
     pub display_name: String,
+    /// The device this keypair is enrolled as, as the relay named it.
+    #[serde(default)]
+    pub device_id: Option<String>,
+    /// The user secret key: the E2E key material, not the transport credential. Also a decryption
+    /// key, so [`sign_out_account`] keeps it for the same reason it keeps `secret_key`.
+    #[serde(default)]
+    pub usk: Option<String>,
+    #[serde(default)]
+    pub recovery_public_key: Option<String>,
+    #[serde(default)]
+    pub recovery_secret_key: Option<String>,
+    /// Cleared by [`sign_out_account`], because that is the one credential sign-out revokes
+    /// (#203 SF decision 5). A revoked token on disk is a liability with no remaining use.
+    #[serde(default)]
+    pub refresh_token: Option<String>,
+    /// The client's ICE policy preference for this account. Not a credential; it lives here so
+    /// that the GUI has no second store to keep in step with this one.
+    #[serde(default)]
+    pub relay_only: bool,
+    /// Signed out per #203 SF: no longer an identity, but still the home of a decryption key.
+    ///
+    /// A flag rather than an unlink, and both halves matter. Deleting the file would discard a key
+    /// archive grants are sealed to (#180), *and* it would empty `accounts/` on a single-account
+    /// machine, which is the one condition under which [`migrate_user_config`] re-migrates a
+    /// `user.json` nothing ever deletes -- resurrecting the identity that was just signed out.
+    #[serde(default)]
+    pub signed_out: bool,
+}
+
+impl Account {
+    /// Whether this record is usable as an identity. See [`Account::signed_out`].
+    #[must_use]
+    pub fn is_signed_in(&self) -> bool {
+        !self.signed_out
+    }
 }
 
 /// `sha256("{relayUrl}|{userId}")[..12]`, lower-case hex.
@@ -565,6 +615,67 @@ pub fn write_active_account_id(config_dir: &Path, account_id: &str) -> std::io::
     Ok(path)
 }
 
+/// Drop the active pointer, leaving no account selected.
+///
+/// A missing file is success: the post-condition is "no pointer", and `NotFound` already satisfies
+/// it. Anything else propagates, because a pointer that survives a sign-out would name a signed-out
+/// account on the next command.
+///
+/// # Errors
+///
+/// Propagates a removal failure other than `NotFound`.
+pub fn clear_active_account_id(config_dir: &Path) -> std::io::Result<()> {
+    match std::fs::remove_file(active_account_path(config_dir)) {
+        Ok(()) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Sign one account out: #203 SF decision 5, on disk.
+///
+/// Sets [`Account::signed_out`], clears [`Account::refresh_token`], and **keeps everything else** --
+/// the device keypair, the `usk`, the recovery keys, the binding and all daemon-local state. The
+/// revocation half (`POST /auth/logout`) belongs to the caller, because this module does no I/O
+/// beyond the state dir; what it guarantees is that the local record stops being an identity
+/// without ceasing to be a key.
+///
+/// Identified by `(relay_url, user_id)` rather than by an account id: that pair is what both the
+/// CLI and the desktop app hold, and [`account_id_for`] is the one place allowed to turn it into a
+/// file name.
+///
+/// # Order of writes
+///
+/// The record first, the pointer second. A crash between them leaves a signed-out account still
+/// named as active, which [`resolve_account`] refuses with
+/// [`AccountRefusal::ActiveAccountSignedOut`] -- recoverable, and honest about what it found. The
+/// reverse order would leave a *revoked* account resolving as a live identity, which is the failure
+/// worth avoiding.
+///
+/// # Errors
+///
+/// [`std::io::ErrorKind::NotFound`] when no account matches, so a caller can tell "signed out" from
+/// "there was nothing to sign out of" instead of reporting success either way. Otherwise propagates
+/// the write failure.
+pub fn sign_out_account(config_dir: &Path, relay_url: &str, user_id: &str) -> std::io::Result<Account> {
+    let found = read_accounts(config_dir)
+        .into_iter()
+        .find(|a| same_relay_url(&a.relay_url, relay_url) && a.user_id == user_id);
+    let Some(mut account) = found else {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("no account for {user_id} on {relay_url} on this machine"),
+        ));
+    };
+    account.signed_out = true;
+    account.refresh_token = None;
+    write_private_json(&account_path(config_dir, &account.account_id), &account)?;
+    if read_active_account_id(config_dir).as_deref() == Some(account.account_id.as_str()) {
+        clear_active_account_id(config_dir)?;
+    }
+    Ok(account)
+}
+
 /// Bring a pre-multi-account `user.json` into `accounts/`, once.
 ///
 /// Returns the migrated account when it did the work, `None` when there was nothing to do --
@@ -580,7 +691,10 @@ pub fn write_active_account_id(config_dir: &Path, account_id: &str) -> std::io::
 /// migration reversible by deleting a directory.
 ///
 /// **It is skipped entirely once `accounts/` is populated.** Otherwise a stale `user.json` would
-/// resurrect an account the user had signed out of, on every command.
+/// resurrect an account the user had signed out of, on every command. "Populated" counts
+/// signed-out records deliberately -- see [`Account::signed_out`]: sign-out keeps the file, so this
+/// guard keeps holding for a machine whose only account has been signed out, which is precisely the
+/// case that would otherwise resurrect it. That is why sign-out is a flag and not an unlink.
 ///
 /// **It is idempotent.** Re-running it writes the same bytes to the same path, so an interrupted
 /// migration is repaired by the next command rather than needing a repair tool.
@@ -596,6 +710,7 @@ pub fn migrate_user_config(config_dir: &Path) -> Option<Account> {
         public_key: user.public_key,
         secret_key: user.secret_key,
         display_name: user.display_name,
+        ..Default::default()
     };
     if let Err(err) = append_account(config_dir, &account) {
         // Returned anyway, and that is the point: [`resolve_account`] uses this value when
@@ -634,6 +749,14 @@ pub enum AccountRefusal {
     /// The active account's file is present but unreadable. Distinct from `Gone` deliberately: a
     /// corrupt file must not be answered by acting as somebody else.
     ActiveAccountUnreadable { account_id: String },
+    /// The active pointer names an account that has been signed out.
+    ///
+    /// Reachable only when a sign-out was interrupted between writing the record and clearing the
+    /// pointer (see [`sign_out_account`]), or when the files were edited by hand. It exists as its
+    /// own variant for the same reason `Unreadable` does: a signed-out account must not be reported
+    /// as corrupt, and must not be silently replaced by whichever other identity happens to be
+    /// readable.
+    ActiveAccountSignedOut { account_id: String },
 }
 
 impl std::fmt::Display for AccountRefusal {
@@ -649,6 +772,10 @@ impl std::fmt::Display for AccountRefusal {
             Self::ActiveAccountUnreadable { account_id } => write!(
                 f,
                 "error: the active account {account_id} is on disk but could not be read\n  it may be corrupt or half-written\n  sign in again to replace it:  cadre login <relay-url>"
+            ),
+            Self::ActiveAccountSignedOut { account_id } => write!(
+                f,
+                "error: the active account {account_id} has been signed out\n  its keys are kept so its archives stay readable\n  sign in again:  cadre login <relay-url>"
             ),
             Self::ActiveAccountGone { account_id, account_ids } => write!(
                 f,
@@ -694,7 +821,12 @@ impl std::fmt::Display for AccountRefusal {
 /// [`AccountRefusal`], which `Display`s as the message the operator should see.
 pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> Result<Account, AccountRefusal> {
     let legacy = migrate_user_config(config_dir);
-    let accounts = read_accounts(config_dir);
+    // Signed-out records are on disk to hold their decryption keys, not to be acted as
+    // ([`Account::signed_out`]), so every branch below sees only signed-in ones. `on_disk` is kept
+    // alongside because "signed out" and "corrupt" are different answers and the active-pointer
+    // branch has to tell them apart.
+    let on_disk = read_accounts(config_dir);
+    let accounts: Vec<Account> = on_disk.iter().filter(|a| a.is_signed_in()).cloned().collect();
     if accounts.is_empty() {
         // `legacy` is `Some` when a `user.json` was found but could not be persisted into
         // `accounts/`. Using it keeps a working machine working; `NotSignedIn` is for a machine
@@ -719,6 +851,12 @@ pub fn resolve_account(config_dir: &Path, relay_url_override: Option<&str>) -> R
     match read_active_account_id(config_dir) {
         Some(active) => match accounts.iter().find(|a| a.account_id == active) {
             Some(account) => Ok(account.clone()),
+            // Signed out, not missing and not corrupt. Checked before the `exists()` arm below,
+            // which would otherwise read a deliberate sign-out as a half-written file -- the exact
+            // conflation that arm's own comment forbids.
+            None if on_disk.iter().any(|a| a.account_id == active && a.signed_out) => {
+                Err(AccountRefusal::ActiveAccountSignedOut { account_id: active })
+            }
             // A file *is* there for the active account, it just did not parse -- `read_accounts`
             // logs and skips it. Falling back to whatever else is readable would run as an identity
             // the user did not choose, so this refuses even when one other account remains.
@@ -966,6 +1104,7 @@ mod tests {
             public_key: format!("pk-{user}"),
             secret_key: format!("sk-{user}"),
             display_name: format!("name-{user}"),
+            ..Default::default()
         }
     }
 
@@ -1355,5 +1494,145 @@ mod tests {
         std::fs::write(dir.join("relay.json"), r#"{"relayUrl":"http://r","machineId":"m","publicKey":"p","secretKey":"s"}"#)
             .expect("write");
         assert!(read_bindings(&dir).is_empty());
+    }
+
+    /// The compatibility bar for extending [`Account`]: a machine that signed in before the upgrade
+    /// must not read as signed out after it. The six-field JSON below is exactly what the previous
+    /// version wrote.
+    #[test]
+    fn an_account_written_before_the_desktop_fields_existed_still_loads() {
+        let dir = temp_dir("account-six-field-compat");
+        std::fs::create_dir_all(accounts_dir(&dir)).expect("accounts dir");
+        std::fs::write(
+            account_path(&dir, "abc123abc123"),
+            r#"{"accountId":"abc123abc123","relayUrl":"https://r","userId":"u","publicKey":"pk","secretKey":"sk","displayName":"Dee"}"#,
+        )
+        .expect("write");
+
+        let loaded = read_accounts(&dir);
+        assert_eq!(loaded.len(), 1, "a six-field account must still parse");
+        assert_eq!(loaded[0].secret_key, "sk");
+        assert_eq!(loaded[0].usk, None);
+        assert!(!loaded[0].signed_out, "absent signedOut means signed in, not signed out");
+        assert!(loaded[0].is_signed_in());
+        // And it must still resolve as an identity, which is the property a user would notice.
+        assert_eq!(resolve_account(&dir, None).expect("resolves").user_id, "u");
+    }
+
+    /// #203 SF decision 5: sign-out revokes the token and keeps everything else. The keys are the
+    /// point -- archive grants are sealed to them.
+    #[test]
+    fn signing_out_keeps_every_key_and_clears_only_the_refresh_token() {
+        let dir = temp_dir("sign-out-keeps-keys");
+        let mut held = account("aaa", "https://r", "u");
+        held.usk = Some("usk-value".to_string());
+        held.recovery_secret_key = Some("rsk-value".to_string());
+        held.recovery_public_key = Some("rpk-value".to_string());
+        held.device_id = Some("dev-1".to_string());
+        held.refresh_token = Some("refresh-value".to_string());
+        append_account(&dir, &held).expect("append");
+
+        let out = sign_out_account(&dir, "https://r", "u").expect("sign out");
+        assert!(out.signed_out);
+        assert_eq!(out.refresh_token, None, "the one credential sign-out revokes");
+        assert_eq!(out.secret_key, held.secret_key, "the device key is a decryption key");
+        assert_eq!(out.usk, held.usk, "the usk is a decryption key too");
+        assert_eq!(out.recovery_secret_key, held.recovery_secret_key);
+        assert_eq!(out.device_id, held.device_id);
+
+        // Durable, not merely returned.
+        let reread = read_accounts(&dir);
+        assert_eq!(reread.len(), 1, "sign-out keeps the file");
+        assert!(reread[0].signed_out);
+        assert_eq!(reread[0].usk.as_deref(), Some("usk-value"));
+    }
+
+    /// The gap that made sign-out unsafe to add: nothing deletes `user.json`, and
+    /// `migrate_user_config` re-migrates whenever `accounts/` is empty. Keeping the signed-out
+    /// record is what holds that door shut.
+    #[test]
+    fn signing_out_the_only_account_does_not_resurrect_user_json() {
+        let dir = temp_dir("sign-out-no-resurrection");
+        let legacy = UserConfig {
+            relay_url: "https://r".to_string(),
+            user_id: "u".to_string(),
+            public_key: "pk".to_string(),
+            secret_key: "sk".to_string(),
+            display_name: "Dee".to_string(),
+        };
+        write_user_config(&dir, &legacy).expect("user.json");
+        // Migrate it the way a first command would, then sign that account out.
+        assert!(migrate_user_config(&dir).is_some(), "the legacy identity migrates once");
+        sign_out_account(&dir, "https://r", "u").expect("sign out");
+
+        assert!(user_config_path(&dir).exists(), "user.json is still on disk, by design");
+        assert!(
+            migrate_user_config(&dir).is_none(),
+            "a signed-out record keeps accounts/ populated, so the legacy identity must not come back"
+        );
+        assert_eq!(
+            resolve_account(&dir, None),
+            Err(AccountRefusal::NotSignedIn),
+            "signing out of the only account leaves the machine signed out"
+        );
+    }
+
+    #[test]
+    fn a_signed_out_account_is_not_resolved_as_an_identity() {
+        let dir = temp_dir("sign-out-not-resolved");
+        append_account(&dir, &account("aaa", "https://r", "gone")).expect("append");
+        append_account(&dir, &account("bbb", "https://r2", "stays")).expect("append");
+        sign_out_account(&dir, "https://r", "gone").expect("sign out");
+
+        // Only one signed-in account remains, so it resolves with no pointer and no ambiguity --
+        // the signed-out one must not count towards `AmbiguousRelay` either.
+        assert_eq!(resolve_account(&dir, None).expect("resolves").user_id, "stays");
+        // Naming the signed-out account's relay is not a way back in.
+        assert_eq!(resolve_account(&dir, Some("https://r")).expect("resolves").user_id, "stays");
+        assert_eq!(read_accounts(&dir).len(), 2, "both files stay on disk");
+    }
+
+    #[test]
+    fn signing_out_the_active_account_clears_the_pointer() {
+        let dir = temp_dir("sign-out-clears-pointer");
+        append_account(&dir, &account("aaa", "https://r", "u")).expect("append");
+        write_active_account_id(&dir, "aaa").expect("pointer");
+
+        sign_out_account(&dir, "https://r", "u").expect("sign out");
+        assert_eq!(read_active_account_id(&dir), None, "a pointer must not name a signed-out account");
+    }
+
+    /// The interrupted-sign-out case: the record was written, the pointer was not cleared. It must
+    /// not be reported as corruption, and must not be answered by acting as somebody else.
+    #[test]
+    fn a_pointer_naming_a_signed_out_account_refuses_distinctly() {
+        let dir = temp_dir("sign-out-dangling-pointer");
+        append_account(&dir, &account("aaa", "https://r", "u")).expect("append");
+        append_account(&dir, &account("bbb", "https://r2", "other")).expect("append");
+        sign_out_account(&dir, "https://r", "u").expect("sign out");
+        // Recreate the crash window: the pointer is back, still naming the signed-out account.
+        write_active_account_id(&dir, "aaa").expect("pointer");
+
+        assert_eq!(
+            resolve_account(&dir, None),
+            Err(AccountRefusal::ActiveAccountSignedOut { account_id: "aaa".to_string() }),
+            "signed out is its own answer, not ActiveAccountUnreadable and not the other account"
+        );
+    }
+
+    #[test]
+    fn signing_out_an_account_this_machine_does_not_hold_is_not_a_success() {
+        let dir = temp_dir("sign-out-unknown");
+        append_account(&dir, &account("aaa", "https://r", "u")).expect("append");
+
+        let err = sign_out_account(&dir, "https://r", "somebody-else").expect_err("must refuse");
+        assert_eq!(err.kind(), std::io::ErrorKind::NotFound);
+        assert!(!read_accounts(&dir)[0].signed_out, "the account it does hold is untouched");
+    }
+
+    #[test]
+    fn clearing_an_absent_active_pointer_is_success() {
+        let dir = temp_dir("clear-absent-pointer");
+        clear_active_account_id(&dir).expect("an absent pointer already satisfies the post-condition");
     }
 }
