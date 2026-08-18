@@ -44,7 +44,7 @@ jobs:
   # Ubuntu, so the artifact matches the runners that consume it. Measured cold: 2m40s.
   daemon-binary:
     name: cadre binary (for the GUI suites)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     env:
       # The same profile shaping the `crates` job explains: nothing here reads a backtrace symbol,
@@ -80,7 +80,7 @@ jobs:
 
   node:
     name: node (build, typecheck, test)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
     # `pnpm test` drives the real daemon, so it needs the binary — but not a Rust toolchain, and not
     # the two and a half minutes of compiling one.
@@ -289,7 +289,7 @@ jobs:
   # workflow already runs on every PR; this one is not the place to start making exceptions.
   go-db:
     name: go (database-backed)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
 
     # Throwaway Postgres and Redis on a disposable runner, the same images and the same health
@@ -518,7 +518,7 @@ jobs:
   # place to look when it goes red. A red tick here names the wire; a red `node` does not.
   relay-wire:
     name: relay wire conformance (ts client vs go relay)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
@@ -720,7 +720,7 @@ jobs:
   # were the client to start consulting its own OS again, this job goes red.
   e2e:
     name: client e2e (playwright)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 45
     # Three of these specs drive the real daemon; the binary comes from one job rather than from here.
     needs: daemon-binary
@@ -737,6 +737,15 @@ jobs:
         with:
           node-version: '22'
           cache: pnpm
+
+      # `pnpm -r build` builds `services/api` with `go build`, so this job needs a Go
+      # toolchain. It never declared one because `ubuntu-latest` ships Go preinstalled;
+      # the organisation's self-hosted runners do not, and the job failed with
+      # `sh: 1: go: not found`. Pinned to match the other jobs that already set it up.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/api/go.mod
+          cache-dependency-path: services/api/go.sum
 
       # `shell-terminal`, `terminal-entry` and `spawn-mode` start the real `cadre`
       # binary, and it arrives already compiled — see `daemon-binary` and the
