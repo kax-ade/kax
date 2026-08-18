@@ -864,6 +864,33 @@ impl RelayForwarder {
                     // client set (`internal/relay/server.go`: "senderUserId is relay-verified and
                     // always overwritten").
                     let sender = frame.sender_user_id.clone();
+                    // **Awaited, so every relay command for this machine is strictly serialised** —
+                    // the next frame is not even decoded until this one has been answered. That is
+                    // deliberate for ordering (a `session.input` after an `attach` must not overtake
+                    // it), but it also silently *bounds concurrency to one* for everything downstream,
+                    // and adapters have had latent concurrency defects that only this made
+                    // unreachable (issue #223, `pty::MAX_QUEUED_SENDS`). Two consequences worth
+                    // knowing before changing the shape of this arm:
+                    //
+                    // - Spawning instead of awaiting removes the ordering guarantee **and** turns on
+                    //   every per-session concurrency path that has never run in production.
+                    // - Wrapping this in a timeout or a cancellation token starts *dropping*
+                    //   in-flight command futures routinely, which nothing here does today. Anything
+                    //   holding state across an await inside `dispatch_frame` has to be RAII-released
+                    //   rather than released by a trailing statement, because a cancelled future runs
+                    //   none of them.
+                    //
+                    // "Nothing does" is checked rather than assumed, because there is one thing that
+                    // *looks* like it should: `RelayForwarder::stop` does not cancel this task. It
+                    // closes the relay client, which ends `events`, which ends this loop **between**
+                    // frames — a command already inside `dispatch_frame` runs to completion. The only
+                    // thing that drops one mid-await is the runtime going away at process exit, which
+                    // nothing downstream has to survive. A deadline or a per-command token would make
+                    // cancellation the ordinary path instead of the shutdown path.
+                    //
+                    // Neither is forbidden; both are a bigger change than they look, so they get a
+                    // note rather than an assertion — there is nothing here to assert, which is
+                    // exactly the problem this comment exists to fix.
                     self.dispatch_frame(&frame, sender.as_deref()).await;
                 }
                 RelayEvent::Signal(signal) => {
