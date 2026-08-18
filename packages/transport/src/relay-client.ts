@@ -305,7 +305,27 @@ export class RelayTransportClient implements SessionTransport {
   private keyFor(command: ClientCommandMsg): string | undefined {
     const { scope, sessionId } = this.scopeOf(command);
     if (scope === "machine") return this.machineKey;
-    return this.sessionKeys.get(sessionId ?? "");
+    const sessionKey = this.sessionKeys.get(sessionId ?? "");
+    if (sessionKey !== undefined) return sessionKey;
+    /**
+     * **`session.attach` falls back to the machine key, and only it.**
+     *
+     * The attach is the request that would *cause* the grant it needs, so a client that holds no
+     * session key cannot wait for one: it discards its own attach, the machine never sees it, and
+     * nothing is ever sent that would produce the key. The drop is unrecoverable even if a key
+     * lands later, because `refetchOnce` re-fetches grants without resending what it discarded.
+     * Two ways in: a session the machine no longer has (no grant can ever exist), and a plain
+     * room-join race (the grant was published before this client joined its room).
+     *
+     * A **fallback**, not a replacement - the session key is preferred whenever it is held, so the
+     * ordinary path is unchanged and a daemon that only tries the session key keeps working. And
+     * **encryption scope only**: the frame below still carries `scope: "session"` and its
+     * `sessionId`, so it routes to the session room and the relay's authorization is untouched.
+     * The daemon opens it with the machine key and then refuses anything that is not an attach
+     * (`forwarder.rs`, `MachineKeyNotAttach`), which is what keeps the widening to this one
+     * command. Kept in step with `relay_transport.rs`'s `MACHINE_KEY_FALLBACK_COMMAND`.
+     */
+    return command.type === "session.attach" ? this.machineKey : undefined;
   }
 
   /** False means nothing went out — see {@link sendBinary}, whose result this is. */

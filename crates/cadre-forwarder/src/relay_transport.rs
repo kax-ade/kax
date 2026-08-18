@@ -120,6 +120,29 @@ use crate::rest::RelayRest;
 /// only the first is machine-scoped. See [`scope_of`] for what the second one costs.
 const MACHINE_SCOPE_COMMANDS: [&str; 3] = ["client.hello", "session.list", "session.spawn"];
 
+/// The one session-scoped command that may be sealed under the **machine** key when its session key
+/// is missing, and the deadlock that makes it necessary.
+///
+/// `session.attach` is the request that would *cause* the grant it needs. A client that does not yet
+/// hold the session key discards its own attach, the machine therefore never sees it, and nothing is
+/// ever sent that would produce the key — so waiting cannot help, and the drop is unrecoverable even
+/// if a key does arrive later, because a re-fetch does not resend what was discarded. That is the
+/// defect `live_relay.rs`'s `a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker`
+/// records, and it is reachable two ways: a session the machine no longer has (no grant can ever
+/// exist), and a plain room-join race (the grant was published before this client joined its room,
+/// so the relay dropped it with nothing to retry it).
+///
+/// **A fallback, not a replacement.** The session key is still preferred whenever it is held, so the
+/// ordinary path is byte-for-byte what it was and a daemon that only tries the session key keeps
+/// working. Only the case that currently deadlocks changes, which cannot be a regression.
+///
+/// **Encryption scope only.** The frame stays session-*scoped* and keeps its `sessionId`, so it
+/// still routes to the session room and the relay's authorization is untouched — the relay holds
+/// neither key and learns nothing either way, the payload being a session id it already knows as the
+/// room name, plus `from_seq`. What widens is which clients could open it: holders of that session's
+/// key, plus holders of the machine's.
+const MACHINE_KEY_FALLBACK_COMMAND: &str = "session.attach";
+
 /// How many session-scoped frames may wait on one room join before the gate stops holding them.
 ///
 /// The window is one relay ack round trip, so this is a ceiling on a burst rather than a queue
@@ -683,7 +706,18 @@ impl RelayTransportClient {
     fn emit_frame_now(&self, value: &Value) -> bool {
         let Some(client) = self.client() else { return false };
         let (scope, session_id) = Self::scope_of(value);
-        let Some(key) = self.key_for(scope, session_id.as_deref()) else {
+        // The session key when it is held; the machine key for an attach that would otherwise be
+        // discarded forever. See [`MACHINE_KEY_FALLBACK_COMMAND`] - this is the only place the
+        // fallback applies, and it changes nothing about how the frame is routed.
+        let resolved = self.key_for(scope, session_id.as_deref()).or_else(|| {
+            let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
+            if scope == FrameScope::Session && kind == MACHINE_KEY_FALLBACK_COMMAND {
+                self.key_for(FrameScope::Machine, None)
+            } else {
+                None
+            }
+        });
+        let Some(key) = resolved else {
             // **Said out loud, and issue #177 is why.** The `true` below is pre-§7.13 behaviour and
             // is kept — a key still in flight is a race, not a refusal, and a caller with a text
             // fallback would only send the fallback into the same missing key. What is *not* kept is
