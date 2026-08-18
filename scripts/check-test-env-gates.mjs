@@ -116,6 +116,18 @@ const REGISTRY = {
     kind: "input",
     why: "Windows' per-user install root, the default `packaged.spec.ts` resolves the app under.",
   },
+  USERPROFILE: {
+    kind: "input",
+    why:
+      "The home directory holding the authenticated `claude` config, read by `pty-live-sync.spec.ts` " +
+      "so its real CLI can start. Tried before `HOME` because that suite runs on Windows too. Not a " +
+      "gate: the suite's gate is the daemon's advertised adapters, asked over the wire, and absent " +
+      "both variables it **throws** rather than skipping.",
+  },
+  HOME: {
+    kind: "input",
+    why: "The POSIX spelling of the above, and what `pty-live-sync.spec.ts` falls back to.",
+  },
   CADRE_OFFICIAL_RELAY_URL: {
     kind: "input",
     why:
