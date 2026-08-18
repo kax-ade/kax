@@ -18,10 +18,11 @@ pub fn normalize_app_server_notification(method: &str, params: &Value) -> Vec<No
             EventKind::Status,
             json!({ "phase": method, "detail": params }),
         )],
-        "turn/failed" => {
-            let error = params.get("error").unwrap_or(params);
-            vec![NormalizedEvent::new(EventKind::Error, json!({ "message": message_of(error) }))]
-        }
+        // A turn failure arrives as `error`, below. There is no `turn/failed`: the branch that
+        // used to be here was written against codex-cli 0.133 and the notification does not exist
+        // at `contract::RECORDED_AGAINST` — `generate-json-schema` emits no mention of the name
+        // anywhere. It read `error.message` off the params, which is exactly what `error_text`
+        // reads and less than it reads, so nothing it could have shown is lost.
         "error" => {
             vec![NormalizedEvent::new(EventKind::Error, json!({ "message": error_text(params) }))]
         }
@@ -124,13 +125,6 @@ fn error_text(params: &Value) -> String {
     text
 }
 
-fn message_of(value: &Value) -> String {
-    match value.get("message").and_then(Value::as_str) {
-        Some(message) => message.to_string(),
-        None => value.to_string(),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -179,16 +173,6 @@ mod tests {
             &json!({ "item": { "type": "commandExecution", "id": "c1" } }),
         );
         assert_eq!(unknown[0].data["isError"], json!(false));
-    }
-
-    #[test]
-    fn a_turn_failure_is_an_error_carrying_the_vendors_own_message() {
-        let events = normalize_app_server_notification(
-            "turn/failed",
-            &json!({ "error": { "message": "rate limited" } }),
-        );
-        assert_eq!(events[0].kind, EventKind::Error);
-        assert_eq!(events[0].data["message"], json!("rate limited"));
     }
 
     /// One real `ErrorNotification` at the recorded build: the text lives in `error.message`, and
@@ -275,5 +259,14 @@ mod tests {
     #[test]
     fn an_unknown_method_produces_nothing() {
         assert!(normalize_app_server_notification("some/new/method", &json!({})).is_empty());
+        // Including the one this normalizer used to handle. `turn/failed` was 0.133's name for a
+        // failed turn and is not in the 0.147 schema at all, so it is now unknown like any other
+        // name the vendor never sends — and re-adding the branch would be caught by
+        // `every_namespaced_method_the_driver_mentions_is_in_the_contract`, not by this line.
+        assert!(normalize_app_server_notification(
+            "turn/failed",
+            &json!({ "error": { "message": "rate limited" } })
+        )
+        .is_empty());
     }
 }
