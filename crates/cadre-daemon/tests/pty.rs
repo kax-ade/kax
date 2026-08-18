@@ -22,6 +22,7 @@ use std::sync::Arc;
 
 use common::archive::PtyAdapter;
 use common::{ctx, quiet_ctx, spawn_args, Sink};
+use cadre_daemon::pty::CURSOR_REQUEST_TTL_MS;
 use cadre_daemon::testing::{seq_ids, ManualTimers};
 use cadre_daemon::{
     AdapterRegistry, ConnectionChannel, Deps, PtyChannel, PtyTuning, ReplyContext, SessionManager,
@@ -676,6 +677,109 @@ async fn does_not_hand_the_keyboard_to_a_reader_whose_terminal_merely_answered_t
     h.manager.handle(input("x"), &bob).await;
     assert_eq!(h.errors("b"), Vec::<String>::new());
     assert_eq!(h.adapter.pty().written(), format!("{ESC}[Ix"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn does_not_hand_the_keyboard_to_a_reader_whose_terminal_answered_a_cursor_query() {
+    // Issue #295, end to end. `claude` asks where the cursor is while drawing its TUI, xterm.js
+    // answers on the viewer's behalf, and that answer used to take the 70-second lease from somebody
+    // who had opened the terminal to *read* it.
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+
+    h.adapter.pty().emit(&format!("drawing{ESC}[6n"));
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+
+    // Delivered — the program asked, and a viewer that swallowed the answer would be a broken
+    // terminal rather than a careful one.
+    assert_eq!(h.adapter.pty().written(), format!("{ESC}[1;1R"));
+    assert_eq!(h.out.turns().len(), 0, "answering the program took the keyboard");
+    // ...so the next person to actually type is not refused.
+    h.manager.handle(input("x"), &bob).await;
+    assert_eq!(h.errors("b"), Vec::<String>::new());
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn still_claims_the_turn_for_a_modified_f3_press_nobody_asked_for() {
+    // **The counterweight to the whole change, and the reason it is context rather than shape.**
+    // `CSI 1;2R` is xterm's modified F3 as well as a cursor at row 1 column 2; admitting the shape
+    // would have swallowed that key for everybody. With no query outstanding it is a keystroke, and
+    // a keystroke claims the turn.
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+
+    h.adapter.pty().emit("a TUI that never asks where the cursor is");
+    h.manager.handle(input(&format!("{ESC}[1;2R")), &alice).await;
+
+    assert_eq!(h.out.turns().len(), 1, "modified F3 was swallowed instead of claiming the turn");
+    h.manager.handle(input("x"), &bob).await;
+    assert!(h.errors("b").join("").contains("ALICE holds the turn"), "{:?}", h.errors("b"));
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn admits_exactly_one_answer_per_query_and_the_second_claims_the_turn() {
+    // One question, one answer. A second, unrequested one is ordinary input again — which is the
+    // point rather than a shortcoming: with nothing outstanding, `CSI 1;2R` is far likelier to be
+    // the key it also spells.
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    h.adapter.pty().emit(&format!("{ESC}[6n"));
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+    assert_eq!(h.out.turns().len(), 0);
+
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+
+    assert_eq!(h.out.turns().len(), 1, "a second unrequested answer stayed lease-free");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn lets_an_unanswered_query_lapse_so_it_cannot_license_a_keypress_later() {
+    // A query the emulator never answers must not disarm modified F3 for the life of the session.
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+
+    h.adapter.pty().emit(&format!("{ESC}[6n"));
+    // The deadline that was armed is the licence's, stated rather than inferred from the timer
+    // firing — `fire` fires everything, so without this the assertion below would pass for a timer
+    // this test knows nothing about.
+    assert!(
+        h.timers.delays().contains(&std::time::Duration::from_millis(CURSOR_REQUEST_TTL_MS)),
+        "{:?}",
+        h.timers.delays()
+    );
+    h.timers.fire();
+
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+
+    assert_eq!(h.out.turns().len(), 1, "an expired query still licensed an answer");
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
+async fn does_not_let_an_observer_spend_the_query_a_reader_is_about_to_answer() {
+    // The ordering inside `pty_input`: an observer is refused either way, but if their forged answer
+    // spent the outstanding query first, the reader whose terminal answers a moment later would find
+    // nothing left and take the lease — #295 again, reachable by anybody with read access.
+    let h = harness(true).await;
+    grant_observer(&h).await;
+    let obs = h.ctx_for("o", "obs");
+    let reader = h.ctx_for("r", "reader");
+
+    h.adapter.pty().emit(&format!("{ESC}[6n"));
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &obs).await;
+    assert!(h.errors("o").join("").contains("observer role is read-only"));
+
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &reader).await;
+
+    assert_eq!(h.out.turns().len(), 0, "the observer's refused answer spent the query anyway");
+    assert_eq!(h.adapter.pty().written(), format!("{ESC}[1;1R"));
     h.manager.stop_all().await;
 }
 

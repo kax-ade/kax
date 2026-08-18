@@ -23,8 +23,9 @@ pub mod ring;
 
 pub use bridge::{
     BacklogProbe, BinarySender, EventSender, PtyBridge, PtyBridgeOptions, PtySubscriber,
-    DEFAULT_PTY_COALESCE_MS, DEFAULT_PTY_HIGH_WATER_BYTES, DEFAULT_PTY_IDLE_DEBOUNCE_MS,
-    DEFAULT_PTY_MAX_PAUSE_MS, DEFAULT_PTY_SUBSCRIBER_LIMIT_BYTES, MAX_PENDING_BATCH_BYTES,
+    CURSOR_REQUEST_TTL_MS, DEFAULT_PTY_COALESCE_MS, DEFAULT_PTY_HIGH_WATER_BYTES,
+    DEFAULT_PTY_IDLE_DEBOUNCE_MS, DEFAULT_PTY_MAX_PAUSE_MS, DEFAULT_PTY_SUBSCRIBER_LIMIT_BYTES,
+    MAX_PENDING_BATCH_BYTES,
 };
 pub use ring::{
     PtyRing, PtyRingOptions, PtySnapshotBytes, DEFAULT_PTY_RING_BYTES, DEFAULT_SHELL_RING_AGE_MS,
@@ -479,12 +480,59 @@ mod tests {
         // A bare `CSI c` is the device-attributes *request*, which a program sends downstream.
         assert!(!report("\u{1b}[c"));
         assert!(!report("\u{1b}[0c"));
-        // Cursor Position Report is deliberately absent: xterm encodes modified F3 as `CSI 1;2 R`,
-        // so admitting it would let one keypress bypass the turn lease.
+        // Cursor Position Report is not a report *by shape*: xterm encodes modified F3 as
+        // `CSI 1;2 R`, so this function — which sees only the bytes — must refuse it. Whether one is
+        // an answer is `classify_pty_input`'s question and the bridge's decision.
         assert!(!report("\u{1b}[1;2R"));
         assert!(!report("\u{1b}[24;80R"));
         // `CSI n` with no parameter is the request, not a reply.
         assert!(!report("\u{1b}[n"));
+    }
+
+    #[test]
+    fn counts_the_cursor_reports_a_chunk_claims_to_carry() {
+        use PtyInputKind::{Answers, Keystrokes};
+        // The measured chunk: an answer nothing in its bytes distinguishes from modified F3.
+        assert_eq!(classify_pty_input(b"\x1b[1;1R"), Answers { cursor_reports: 1 });
+        assert_eq!(classify_pty_input(b"\x1b[1;2R"), Answers { cursor_reports: 1 });
+        // Mixed with the reports that need no question, and several of them.
+        assert_eq!(classify_pty_input(b"\x1b[1;1R\x1b[I"), Answers { cursor_reports: 1 });
+        assert_eq!(classify_pty_input(b"\x1b[1;1R\x1b[2;2R"), Answers { cursor_reports: 2 });
+        // A chunk with no CPR is unconditionally an answer — the old boolean, unchanged.
+        assert_eq!(classify_pty_input(b"\x1b[I\x1b[O"), Answers { cursor_reports: 0 });
+        // The whole-chunk rule comes first: one keystroke byte and none of this applies, however
+        // many questions are outstanding.
+        assert_eq!(classify_pty_input(b"\x1b[1;1R\r"), Keystrokes);
+        assert_eq!(classify_pty_input(b"x\x1b[1;1R"), Keystrokes);
+        assert_eq!(classify_pty_input(b""), Keystrokes);
+        // A `?` marker is DECXCPR's reply, which this grammar does not admit at all.
+        assert_eq!(classify_pty_input(b"\x1b[?1;1;0R"), Keystrokes);
+        // `CSI R` with no parameter is not a position.
+        assert_eq!(classify_pty_input(b"\x1b[R"), Keystrokes);
+    }
+
+    #[test]
+    fn counts_the_cursor_queries_an_output_chunk_carries() {
+        assert_eq!(count_cursor_requests(b"\x1b[6n"), 1);
+        assert_eq!(count_cursor_requests(b"drawing\x1b[6n and more\x1b[6n"), 2);
+        assert_eq!(count_cursor_requests(b"nothing here"), 0);
+        // The two near misses. `CSI ? 6 n` is DECXCPR — a *different* query, whose reply carries a
+        // marker this module refuses — and `CSI 16 n` is a printer-status request.
+        assert_eq!(count_cursor_requests(b"\x1b[?6n"), 0);
+        assert_eq!(count_cursor_requests(b"\x1b[16n"), 0);
+    }
+
+    #[test]
+    fn carries_only_a_partial_query_across_a_split_read() {
+        // A PTY read can end mid-query; these are the three prefixes worth carrying.
+        assert_eq!(partial_cursor_request(b"redraw\x1b"), b"\x1b");
+        assert_eq!(partial_cursor_request(b"redraw\x1b["), b"\x1b[");
+        assert_eq!(partial_cursor_request(b"redraw\x1b[6"), b"\x1b[6");
+        // A *completed* query is never carried — its tail `[6n` is not a prefix of `ESC[6n`, which
+        // is what keeps one query from being counted twice.
+        assert_eq!(partial_cursor_request(b"\x1b[6n"), b"");
+        assert_eq!(partial_cursor_request(b"plain output"), b"");
+        assert_eq!(partial_cursor_request(b""), b"");
     }
 
     #[test]
