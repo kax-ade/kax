@@ -106,6 +106,9 @@ pub enum Command {
     Restart(RestartArgs),
     /// Sign in as a human, or enrol this machine with a workspace auth key.
     Login(LoginArgs),
+    /// Sign one account out: revoke its refresh token and stop acting as it. Keeps the keypair,
+    /// this machine's binding and every running session — see issue #203 §F.
+    Logout(LogoutArgs),
     /// Retired: pairing codes were replaced by workspace auth keys.
     Pair(PairArgs),
     /// Mint, list or revoke a machine enrollment key.
@@ -132,6 +135,18 @@ pub struct LoginArgs {
     /// Enrol the machine without joining the workspace yourself — for a headless box.
     #[arg(long = "machine-only")]
     pub machine_only: bool,
+}
+
+/// `cadre logout [relay-url]`.
+///
+/// The optional relay url is the same override every other account-aware verb takes, resolved by
+/// `resolve_account`: it names *which* account to sign out on a machine holding several. Absent, the
+/// active account is used, and a machine holding several accounts on the named relay is refused
+/// rather than guessed.
+#[derive(Debug, Args)]
+pub struct LogoutArgs {
+    /// `[relay-url]`.
+    pub relay_url: Option<String>,
 }
 
 /// `cadre pair` — retired, and answered rather than deleted.
@@ -403,6 +418,7 @@ impl Command {
             | Self::Attach(_)
             | Self::Run(_)
             | Self::Login(_)
+            | Self::Logout(_)
             | Self::Pair(_)
             | Self::Invite(_)
             | Self::Workspaces(_)
@@ -459,6 +475,7 @@ pub async fn run(command: Command) -> u8 {
         Command::Stop(args) => run_stop(&args).await,
         Command::Restart(args) => run_restart(&args).await,
         Command::Login(args) => crate::verbs::login_verb::run_login(&args).await,
+        Command::Logout(args) => crate::verbs::logout_verb::run_logout(args.relay_url.as_deref()).await,
         Command::Pair(_) => crate::verbs::login_verb::run_pair(),
         Command::Invite(args) => crate::verbs::enroll_verb::run_invite(&args).await,
         Command::Workspaces(args) => crate::verbs::enroll_verb::run_workspaces(&args).await,
