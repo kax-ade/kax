@@ -1564,8 +1564,11 @@ pub(crate) fn discovered_summary(
         // the chronology a client wants to sort by.
         modified_at: Some(modified_at.clone().unwrap_or_else(|| now.clone())),
         // The transcript's creation time when the filesystem records one; failing that its mtime,
-        // which is at least an instant the session demonstrably existed and never later than
-        // `now`; only then the moment of discovery.
+        // which is at least an instant the session demonstrably existed; only then the moment of
+        // discovery. Not clamped to `now`: a file can carry a future timestamp if a clock is
+        // skewed or was set back, and preferring `now` there would reinstate the discovery instant
+        // for exactly the transcripts whose own dating is least trustworthy. `startedAt <=
+        // modifiedAt` still holds, which is the ordering a client can actually check.
         started_at: discovered_started_at
             .or(modified_at)
             .unwrap_or(now),

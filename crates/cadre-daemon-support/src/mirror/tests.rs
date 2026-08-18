@@ -530,18 +530,26 @@ async fn never_dates_a_mirror_later_than_its_own_last_write() {
         MirrorTuning::default(),
         Some(fixed_clock(base)),
     );
-    f.discovery.scan_once().await;
+    // The stat is supplied rather than taken from the file on purpose. `Metadata::created()`
+    // returns `Unsupported` on some filesystems, and a test that only checks the clamp when the
+    // host happens to report a birth time passes vacuously everywhere else — which is most of the
+    // ways CI differs from this machine.
+    let source = &f.discovery.opts.sources[0];
+    let info = StatInfo {
+        size: std::fs::metadata(&path).unwrap().len(),
+        modified_ms: long_ago,
+        created_ms: Some(base),
+    };
+    f.discovery.adopt(source, &path, &info, base).await;
 
     let registered = f.manager.registered.lock().unwrap();
     let mirror = &registered[0];
     assert_eq!(mirror.modified_at, iso_8601(long_ago));
-    if let Some(started) = &mirror.started_at {
-        assert!(
-            started.as_str() <= mirror.modified_at.as_str(),
-            "dated {started} but last written {}",
-            mirror.modified_at
-        );
-    }
+    assert_eq!(
+        mirror.started_at.as_deref(),
+        Some(iso_8601(long_ago).as_str()),
+        "a birth time later than the last write must be clamped to it"
+    );
 }
 
 #[tokio::test]
