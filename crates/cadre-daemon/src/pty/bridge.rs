@@ -302,9 +302,9 @@ struct BridgeState {
     /// Poll ticks accumulated in the current pause, in milliseconds. Reset on pause and on resume.
     paused_for_ms: u64,
     cancel_pressure_poll: Option<Cancel>,
-    /// Cursor-position queries this binding has sent downstream and not yet seen answered. See
-    /// [`PtyBridge::admit_cursor_reports`].
-    cursor_requests: u32,
+    /// Cursor-position queries **each connection** has been handed and not yet answered, in the
+    /// insertion order `subscribers` uses. See [`PtyBridge::admit_cursor_reports`].
+    cursor_requests: Vec<(String, u32)>,
     /// Zeroes [`Self::cursor_requests`] when the licence lapses, or `None` when none is outstanding.
     cancel_cursor_expiry: Option<Cancel>,
     /// The partial query the previous PTY read ended in, at most three bytes. See
@@ -401,7 +401,7 @@ impl PtyBridge {
                 paused: false,
                 paused_for_ms: 0,
                 cancel_pressure_poll: None,
-                cursor_requests: 0,
+                cursor_requests: Vec::new(),
                 cancel_cursor_expiry: None,
                 cursor_scan_tail: Vec::new(),
                 out: Vec::new(),
@@ -511,7 +511,7 @@ impl PtyBridge {
                 return;
             }
             self.flush(&mut state);
-            self.push_snapshot(&mut state, &subscriber);
+            self.push_snapshot(&mut state, connection_id, &subscriber);
             // The current activity state, immediately and per-connection: the signal is
             // edge-triggered, so a viewer that attached mid-burst would otherwise render "idle"
             // until the burst ended. Not folded into the snapshot — see `PtyActivity`.
@@ -530,6 +530,8 @@ impl PtyBridge {
         let out = {
             let mut state = self.state.lock().unwrap();
             state.subscribers.retain(|(id, _)| id != connection_id);
+            // A terminal that is gone answers nothing, so its unanswered questions go with it.
+            self.forget_cursor_requests(&mut state, connection_id);
             // One fewer place for pressure to hide: the departing connection may have been the only
             // one over the high-water mark, and nothing else would re-check until the next chunk.
             if state.paused {
@@ -546,10 +548,26 @@ impl PtyBridge {
     ///
     /// A caller that *does* need the pending batch in the answer asks for it — see
     /// [`Self::flush_pending`].
+    ///
+    /// **Credits nobody**, unlike [`Self::snapshot_for`]: this is the accessor a shell uses, and a
+    /// shell arbitrates no turn, so there is no lease for a replayed query to bypass. Handing this
+    /// screen to a *session* viewer wants the other one.
     pub fn snapshot(&self) -> DaemonEvent {
         let mut state = self.state.lock().unwrap();
         let screen = state.ring.snapshot();
-        self.license_replayed_queries(&mut state, &screen.bytes);
+        self.snapshot_msg(&screen)
+    }
+
+    /// [`Self::snapshot`], for a screen that is about to be handed to one connection.
+    ///
+    /// The difference is the licence: this screen may still contain the `ESC[6n` the child wrote, and
+    /// the emulator that renders it will answer. Two methods rather than a flag because the
+    /// distinction is *who the screen is for*, and a caller that has no connection to name genuinely
+    /// has nobody to credit.
+    pub fn snapshot_for(&self, connection_id: &str) -> DaemonEvent {
+        let mut state = self.state.lock().unwrap();
+        let screen = state.ring.snapshot();
+        self.license_replayed_queries(&mut state, connection_id, &screen.bytes);
         self.snapshot_msg(&screen)
     }
 
@@ -587,11 +605,9 @@ impl PtyBridge {
     /// redraw — so it is where base64's third costs most. Rides the *same* `requestId` as the deltas,
     /// because it is the head of the same stream: `seq` continues into the frames that follow.
     #[must_use]
+    /// Credits nobody, for [`Self::snapshot`]'s reason: it names no connection to credit.
     pub fn snapshot_frame(&self) -> (BinaryFrameHeader, Vec<u8>) {
-        let mut state = self.state.lock().unwrap();
-        let snapshot = state.ring.snapshot();
-        self.license_replayed_queries(&mut state, &snapshot.bytes);
-        drop(state);
+        let snapshot = self.state.lock().unwrap().ring.snapshot();
         let header = self.snapshot_header(snapshot.seq, snapshot.truncated);
         (header, snapshot.bytes)
     }
@@ -613,10 +629,9 @@ impl PtyBridge {
                 return;
             }
             self.flush(&mut state);
-            let subscribers: Vec<PtySubscriber> =
-                state.subscribers.iter().map(|(_, s)| s.clone()).collect();
-            for subscriber in &subscribers {
-                self.push_snapshot(&mut state, subscriber);
+            let subscribers: Vec<(String, PtySubscriber)> = state.subscribers.clone();
+            for (connection_id, subscriber) in &subscribers {
+                self.push_snapshot(&mut state, connection_id, subscriber);
             }
             std::mem::take(&mut state.out)
         };
@@ -631,7 +646,7 @@ impl PtyBridge {
         self.channel.write(data);
     }
 
-    /// "Did this binding ask for `count` cursor positions?" — and if so, spend them.
+    /// "Was **this connection** asked for `count` cursor positions?" — and if so, spend them.
     ///
     /// # Why this lives on the bridge
     ///
@@ -648,6 +663,22 @@ impl PtyBridge {
     /// module header). This records a fact about the byte stream and answers a question about it.
     /// The manager still decides: it asks, and it is the one that claims the turn or refuses.
     ///
+    /// # Per connection, and that is not bookkeeping neatness
+    ///
+    /// One query fanned out to three terminal views produces **three** answers, because each
+    /// emulator answers the copy it was handed. A single shared count would credit that query once
+    /// and let two of the three claim the turn — issue #295 surviving for everybody except whoever
+    /// opened the terminal first, which is the ordinary case in a tool built for several people
+    /// watching one session. So the ledger is keyed by connection and credited per *delivery*: the
+    /// live fan-out credits every subscriber the frame went to, and a snapshot credits the one
+    /// connection it was built for.
+    ///
+    /// It closes two other things at the same time. A connection that never subscribed to the byte
+    /// stream was never asked anything, so its cursor report is unsolicited by construction. And one
+    /// participant can no longer spend another's licence — an answer forged by a second writer buys
+    /// nothing that was not already theirs, which is what lets the role check and the turn claim stay
+    /// in one lock acquisition (see [`crate::SessionManager::pty_input`]).
+    ///
     /// # Exactly one answer per question
     ///
     /// A count, decremented. Two queries admit two answers; one query admits one, and a **second,
@@ -659,16 +690,20 @@ impl PtyBridge {
     /// chunk carrying three answers to two questions is input in its entirety, and spends nothing,
     /// so the question that *was* asked is still there for the answer that really answers it.
     #[must_use]
-    pub fn admit_cursor_reports(&self, count: u32) -> bool {
+    pub fn admit_cursor_reports(&self, connection_id: &str, count: u32) -> bool {
         if count == 0 {
             return true;
         }
         let mut state = self.state.lock().unwrap();
-        if state.cursor_requests < count {
+        let Some(slot) = state.cursor_requests.iter_mut().find(|(id, _)| id == connection_id) else {
+            return false;
+        };
+        if slot.1 < count {
             return false;
         }
-        state.cursor_requests -= count;
-        if state.cursor_requests == 0 {
+        slot.1 -= count;
+        state.cursor_requests.retain(|(_, outstanding)| *outstanding > 0);
+        if state.cursor_requests.is_empty() {
             cancel(&mut state.cancel_cursor_expiry);
         }
         true
@@ -709,7 +744,7 @@ impl PtyBridge {
             // A question a dead terminal asked licenses nothing: the child that would have read the
             // answer is gone, so an incoming CPR is a keystroke or it is nothing.
             cancel(&mut state.cancel_cursor_expiry);
-            state.cursor_requests = 0;
+            state.cursor_requests.clear();
             // A terminal that is gone is not working. Without this, a client that saw `idle: false`
             // would animate a spinner for a session that has ended and nothing would contradict it.
             if !state.idle {
@@ -776,35 +811,52 @@ impl PtyBridge {
         scan.extend_from_slice(chunk);
         let found = super::count_cursor_requests(&scan);
         state.cursor_scan_tail = super::partial_cursor_request(&scan).to_vec();
-        self.license(state, found);
+        if found == 0 {
+            return;
+        }
+        // Every subscriber this chunk is about to reach — and only those. A connection that is not
+        // watching the byte stream is not being asked anything, and one that attaches afterwards is
+        // asked by its *snapshot* instead ([`Self::license_replayed_queries`]), which is why the two
+        // paths cannot double-credit the same viewer: `attach` adds the subscriber after taking the
+        // screen.
+        let watching: Vec<String> = state.subscribers.iter().map(|(id, _)| id.clone()).collect();
+        for connection_id in watching {
+            self.license(state, &connection_id, found);
+        }
     }
 
     /// A snapshot **re-asks** every question its bytes still contain, so it licenses the answers.
     ///
-    /// The one place the correlation would otherwise have a hole, and it is the ordinary multi-viewer
-    /// case rather than an exotic one. A snapshot is "every retained byte since the last full-screen
-    /// clear", so a `ESC[6n` the child wrote after that boundary is *in* it — and the daemon then
-    /// hands that query to each joining viewer, whose emulator answers it exactly as it would a live
-    /// one. Counted only once on the way out, the first viewer's answer would spend the licence and
-    /// the second viewer's would take the turn lease: #295, surviving for everybody but the first
-    /// person to open the terminal.
-    ///
-    /// So the count is per *delivery*, not per query: N viewers replayed one query answer N times,
-    /// and that is N questions asked. Nothing here is over-generous for long, because an answer that
-    /// never comes lapses ([`CURSOR_REQUEST_TTL_MS`]).
-    fn license_replayed_queries(&self, state: &mut BridgeState, screen: &[u8]) {
-        self.license(state, super::count_cursor_requests(screen));
+    /// A snapshot is "every retained byte since the last full-screen clear", so an `ESC[6n` the child
+    /// wrote after that boundary is *in* it — and the daemon then hands that query to a joining
+    /// viewer, whose emulator answers it exactly as it would a live one. Without this the viewer's
+    /// answer would take the turn lease, which is #295 for everybody who opens the terminal after the
+    /// query went past.
+    fn license_replayed_queries(&self, state: &mut BridgeState, connection_id: &str, screen: &[u8]) {
+        self.license(state, connection_id, super::count_cursor_requests(screen));
     }
 
-    /// Add `found` licences and restart the clock, capped. Shared so the cap and the expiry cannot
-    /// come apart between the live path and the replayed one.
-    fn license(&self, state: &mut BridgeState, found: u32) {
+    /// Add `found` licences to one connection's ledger and restart the clock, capped. Shared so the
+    /// cap and the expiry cannot come apart between the live path and the replayed one.
+    fn license(&self, state: &mut BridgeState, connection_id: &str, found: u32) {
         if found == 0 {
             return;
         }
-        state.cursor_requests =
-            state.cursor_requests.saturating_add(found).min(MAX_OUTSTANDING_CURSOR_REQUESTS);
+        match state.cursor_requests.iter_mut().find(|(id, _)| id == connection_id) {
+            Some(slot) => slot.1 = slot.1.saturating_add(found).min(MAX_OUTSTANDING_CURSOR_REQUESTS),
+            None => state
+                .cursor_requests
+                .push((connection_id.to_string(), found.min(MAX_OUTSTANDING_CURSOR_REQUESTS))),
+        }
         self.arm_cursor_expiry(state);
+    }
+
+    /// Forget a connection's outstanding questions — it is not there to answer them any more.
+    fn forget_cursor_requests(&self, state: &mut BridgeState, connection_id: &str) {
+        state.cursor_requests.retain(|(id, _)| id != connection_id);
+        if state.cursor_requests.is_empty() {
+            cancel(&mut state.cancel_cursor_expiry);
+        }
     }
 
     /// Start the licence's clock over. See [`CURSOR_REQUEST_TTL_MS`].
@@ -824,7 +876,7 @@ impl PtyBridge {
             // through an outbox — the module header's rule is about deliveries, and this has none.
             let mut state = bridge.state.lock().unwrap();
             state.cancel_cursor_expiry = None;
-            state.cursor_requests = 0;
+            state.cursor_requests.clear();
         }));
     }
 
@@ -903,9 +955,14 @@ impl PtyBridge {
         self.apply_pressure(state);
     }
 
-    fn push_snapshot(&self, state: &mut BridgeState, subscriber: &PtySubscriber) {
+    fn push_snapshot(
+        &self,
+        state: &mut BridgeState,
+        connection_id: &str,
+        subscriber: &PtySubscriber,
+    ) {
         let snapshot = state.ring.snapshot();
-        self.license_replayed_queries(state, &snapshot.bytes);
+        self.license_replayed_queries(state, connection_id, &snapshot.bytes);
         match &subscriber.send_binary {
             None => {
                 let msg = self.snapshot_msg(&snapshot);
@@ -1128,6 +1185,8 @@ impl PtyBridge {
         buffered: u64,
     ) {
         state.subscribers.retain(|(id, _)| id != connection_id);
+        // Its subscription is over, so nothing further will be handed to it to answer.
+        self.forget_cursor_requests(state, connection_id);
         let message = format!(
             "terminal subscription dropped: this connection is {buffered} bytes behind. \
              Re-attach to resync from a fresh snapshot."

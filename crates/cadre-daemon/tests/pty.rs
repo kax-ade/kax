@@ -688,6 +688,7 @@ async fn does_not_hand_the_keyboard_to_a_reader_whose_terminal_answered_a_cursor
     let h = harness(true).await;
     let alice = h.ctx_for("a", "alice");
     let bob = h.ctx_for("b", "bob");
+    h.manager.handle(attach(false), &alice).await;
 
     h.adapter.pty().emit(&format!("drawing{ESC}[6n"));
     h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
@@ -711,6 +712,7 @@ async fn still_claims_the_turn_for_a_modified_f3_press_nobody_asked_for() {
     let h = harness(true).await;
     let alice = h.ctx_for("a", "alice");
     let bob = h.ctx_for("b", "bob");
+    h.manager.handle(attach(false), &alice).await;
 
     h.adapter.pty().emit("a TUI that never asks where the cursor is");
     h.manager.handle(input(&format!("{ESC}[1;2R")), &alice).await;
@@ -728,6 +730,7 @@ async fn admits_exactly_one_answer_per_query_and_the_second_claims_the_turn() {
     // the key it also spells.
     let h = harness(true).await;
     let alice = h.ctx_for("a", "alice");
+    h.manager.handle(attach(false), &alice).await;
 
     h.adapter.pty().emit(&format!("{ESC}[6n"));
     h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
@@ -740,10 +743,31 @@ async fn admits_exactly_one_answer_per_query_and_the_second_claims_the_turn() {
 }
 
 #[tokio::test]
+async fn lets_both_terminal_views_answer_the_one_query_they_were_both_handed() {
+    // The multi-viewer case, which is the ordinary one here: one `ESC[6n` fanned out to two
+    // terminals produces two answers, because each emulator answers the copy it was given. A single
+    // shared count would let the second one take the lease.
+    let h = harness(true).await;
+    let alice = h.ctx_for("a", "alice");
+    let bob = h.ctx_for("b", "bob");
+    h.manager.handle(attach(false), &alice).await;
+    h.manager.handle(attach(false), &bob).await;
+
+    h.adapter.pty().emit(&format!("{ESC}[6n"));
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &alice).await;
+    h.manager.handle(input(&format!("{ESC}[1;1R")), &bob).await;
+
+    assert_eq!(h.out.turns().len(), 0, "the second viewer's answer claimed the keyboard");
+    assert_eq!(h.errors("b"), Vec::<String>::new());
+    h.manager.stop_all().await;
+}
+
+#[tokio::test]
 async fn lets_an_unanswered_query_lapse_so_it_cannot_license_a_keypress_later() {
     // A query the emulator never answers must not disarm modified F3 for the life of the session.
     let h = harness(true).await;
     let alice = h.ctx_for("a", "alice");
+    h.manager.handle(attach(false), &alice).await;
 
     h.adapter.pty().emit(&format!("{ESC}[6n"));
     // The deadline that was armed is the licence's, stated rather than inferred from the timer
@@ -764,13 +788,17 @@ async fn lets_an_unanswered_query_lapse_so_it_cannot_license_a_keypress_later() 
 
 #[tokio::test]
 async fn does_not_let_an_observer_spend_the_query_a_reader_is_about_to_answer() {
-    // The ordering inside `pty_input`: an observer is refused either way, but if their forged answer
-    // spent the outstanding query first, the reader whose terminal answers a moment later would find
-    // nothing left and take the lease — #295 again, reachable by anybody with read access.
+    // An observer may watch the byte stream, so it is asked the same question everybody else is —
+    // and it is refused the write regardless. What it must not be able to do is spend *somebody
+    // else's* licence, which is why the ledger is per connection: a shared count would let a
+    // read-only participant put the reader's answer back on the lease path, and #295 would be
+    // reachable by anybody with read access.
     let h = harness(true).await;
     grant_observer(&h).await;
     let obs = h.ctx_for("o", "obs");
     let reader = h.ctx_for("r", "reader");
+    h.manager.handle(attach(false), &obs).await;
+    h.manager.handle(attach(false), &reader).await;
 
     h.adapter.pty().emit(&format!("{ESC}[6n"));
     h.manager.handle(input(&format!("{ESC}[1;1R")), &obs).await;
@@ -778,7 +806,7 @@ async fn does_not_let_an_observer_spend_the_query_a_reader_is_about_to_answer() 
 
     h.manager.handle(input(&format!("{ESC}[1;1R")), &reader).await;
 
-    assert_eq!(h.out.turns().len(), 0, "the observer's refused answer spent the query anyway");
+    assert_eq!(h.out.turns().len(), 0, "the observer's refused answer spent the reader's query");
     assert_eq!(h.adapter.pty().written(), format!("{ESC}[1;1R"));
     h.manager.stop_all().await;
 }

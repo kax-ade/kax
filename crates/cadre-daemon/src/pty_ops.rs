@@ -54,12 +54,12 @@ impl SessionManager {
     /// something asked for it — [`PtyBridge::admit_cursor_reports`] spends one query per answer, and
     /// an answer with no question behind it claims the turn like the keystroke it might be.
     ///
-    /// **The role check runs before the query is spent, and the order is load-bearing.** An observer
-    /// is refused either way, but if their forged answer were allowed to spend the outstanding query
-    /// first, the reader whose terminal answers a moment later would find nothing left and take the
-    /// lease — the defect, reachable by anybody with read access. Two lock acquisitions rather than
-    /// one, because the bridge's lock and the state lock are never held together (see
-    /// [`crate::pty::bridge`]).
+    /// **The query is spent before the role is read, and that is safe only because the ledger is per
+    /// connection.** An observer who forges an answer spends a licence that was minted for their own
+    /// terminal and is refused the write regardless; nobody else's answer is affected, so the role
+    /// check and the turn claim stay in the one lock acquisition they were always in. A *shared*
+    /// count would have made this ordering a defect — a read-only participant could spend the query
+    /// a genuine reader was about to answer, and that reader would then take the lease.
     ///
     /// [`PtyBridge::admit_cursor_reports`]: crate::pty::PtyBridge::admit_cursor_reports
     pub(crate) fn pty_input(&self, command: &PtyInput, ctx: &ReplyContext) {
@@ -77,40 +77,37 @@ impl SessionManager {
             });
             return;
         };
-        let who = identity_of(ctx, None);
-        let observer = self.inner.with_state(|state| {
+        // Before the state lock, never under it: the bridge's lock and the manager's are never held
+        // together (see [`crate::pty::bridge`]).
+        let answered = match classify_pty_input(&bytes) {
+            PtyInputKind::Keystrokes => false,
+            PtyInputKind::Answers { cursor_reports } => {
+                bridge.admit_cursor_reports(&ctx.connection_id, cursor_reports)
+            }
+        };
+        let refused = self.inner.with_state(|state| {
+            let who = identity_of(ctx, None);
             if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
                 state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
                 return true;
             }
-            false
-        });
-        if observer {
-            return;
-        }
-        // Neither lock is held here. `admit_cursor_reports` takes the bridge's.
-        let answered = match classify_pty_input(&bytes) {
-            PtyInputKind::Keystrokes => false,
-            PtyInputKind::Answers { cursor_reports } => bridge.admit_cursor_reports(cursor_reports),
-        };
-        if !answered {
+            if answered {
+                return false;
+            }
             // The same identity the role check above used. `pty.input` carries no `userId` to
             // assert, so this is the connection's own either way — passed rather than re-derived so
             // the two can never diverge (issue #148's C7).
-            let refused = self.inner.with_state(|state| {
-                match state.claim_turn(&command.session_id, ctx, who) {
-                    None => false,
-                    Some(message) => {
-                        state.reply_error(ctx, &command.session_id, &message, None);
-                        true
-                    }
+            match state.claim_turn(&command.session_id, ctx, who) {
+                None => false,
+                Some(message) => {
+                    state.reply_error(ctx, &command.session_id, &message, None);
+                    true
                 }
-            });
-            if refused {
-                return;
             }
+        });
+        if !refused {
+            bridge.write(&bytes);
         }
-        bridge.write(&bytes);
     }
 
     /// Fit the terminal to the pane of whoever is driving it (§7.3, as amended by `pty.resize`).
@@ -147,7 +144,10 @@ impl SessionManager {
         });
         // Outside the lock, exactly as every other delivery is: `reply` is a connection's own
         // channel and over the relay it re-enters the manager.
-        let refuse = || (ctx.reply)(bridge.snapshot());
+        // `snapshot_for`, not `snapshot`: this screen goes to one connection, and if the child's
+        // `ESC[6n` is still in it that connection's emulator will answer — which must not then read
+        // as typing (#295).
+        let refuse = || (ctx.reply)(bridge.snapshot_for(&ctx.connection_id));
         if !allowed {
             refuse();
             return;

@@ -891,37 +891,73 @@ fn carries_truncated_in_the_header_and_omits_it_when_the_screen_is_exact() {
     tiny.channel.emit("and the newest write on top of it");
     assert_eq!(tiny.bridge.snapshot_frame().0.truncated, Some(true));
 }
-
-// ------------------------------------------ the outstanding cursor query (#295)
+// ------------------------------------------ the outstanding cursor query (#295)
 //
 // The correlation this bridge exists to make possible: `CSI 1;2R` is a cursor report *and* modified
-// F3, so the only thing that tells them apart is whether the child asked. The question is visible
-// here, on the output side, and nowhere else in the process.
+// F3, so the only thing that tells them apart is whether the child asked *this viewer*. The question
+// is visible here, on the output side, and nowhere else in the process.
 
 #[test]
 fn admits_one_cursor_report_per_query_the_child_actually_asked() {
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     // Nothing asked yet: an answer is a keystroke as far as this bridge is concerned.
-    assert!(!h.bridge.admit_cursor_reports(1));
+    assert!(!h.bridge.admit_cursor_reports("v", 1));
 
     h.channel.emit(&format!("{ESC}[6n"));
 
-    assert!(h.bridge.admit_cursor_reports(1), "the child asked and the answer was refused");
+    assert!(h.bridge.admit_cursor_reports("v", 1), "the child asked and the answer was refused");
     // **Exactly one.** The second answer has no question behind it, so it is input again — which is
     // what makes a genuine modified-F3 press still claim the turn.
-    assert!(!h.bridge.admit_cursor_reports(1));
+    assert!(!h.bridge.admit_cursor_reports("v", 1));
+}
+
+#[test]
+fn credits_every_viewer_the_query_was_fanned_out_to() {
+    // One query, two terminal views, **two** answers: each emulator answers the copy it was handed.
+    // A single shared count would credit that query once and let the second viewer's answer take the
+    // turn lease — #295 surviving for everybody but whoever opened the terminal first, which in a
+    // tool built for several people watching one session is the ordinary case.
+    let h = harness(Opts::default());
+    let a = Sink::new();
+    let b = Sink::new();
+    h.bridge.attach("a", a.subscriber(false, false));
+    h.bridge.attach("b", b.subscriber(false, false));
+
+    h.channel.emit(&format!("{ESC}[6n"));
+
+    assert!(h.bridge.admit_cursor_reports("a", 1));
+    assert!(h.bridge.admit_cursor_reports("b", 1), "the second viewer would have taken the lease");
+    assert!(!h.bridge.admit_cursor_reports("a", 1));
+}
+
+#[test]
+fn a_connection_that_never_subscribed_was_never_asked_anything() {
+    // The query goes to the byte stream, so a connection that is not reading it cannot have been
+    // asked — and its cursor report is unsolicited by construction rather than by policy.
+    let h = harness(Opts::default());
+    let watcher = Sink::new();
+    h.bridge.attach("watching", watcher.subscriber(false, false));
+
+    h.channel.emit(&format!("{ESC}[6n"));
+
+    assert!(!h.bridge.admit_cursor_reports("never-attached", 1));
+    assert!(h.bridge.admit_cursor_reports("watching", 1));
 }
 
 #[test]
 fn admits_two_answers_only_when_two_questions_were_asked() {
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     h.channel.emit(&format!("drawing{ESC}[6n more{ESC}[6n"));
 
     // All or nothing per chunk, and a chunk claiming more answers than there are questions spends
     // nothing — so the questions are still there for the answers that really answer them.
-    assert!(!h.bridge.admit_cursor_reports(3));
-    assert!(h.bridge.admit_cursor_reports(2));
-    assert!(!h.bridge.admit_cursor_reports(1));
+    assert!(!h.bridge.admit_cursor_reports("v", 3));
+    assert!(h.bridge.admit_cursor_reports("v", 2));
+    assert!(!h.bridge.admit_cursor_reports("v", 1));
 }
 
 #[test]
@@ -929,20 +965,24 @@ fn sees_a_query_split_across_two_pty_reads() {
     // A read ends wherever the OS pipe filled. Missing the query would put the defect back
     // intermittently, which is worse than putting it back at all.
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     h.channel.emit(&format!("redraw{ESC}["));
     h.channel.emit("6n");
 
-    assert!(h.bridge.admit_cursor_reports(1));
+    assert!(h.bridge.admit_cursor_reports("v", 1));
 }
 
 #[test]
 fn does_not_take_a_neighbouring_query_for_a_cursor_one() {
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     // DECXCPR (`CSI ? 6 n`) is a different question whose reply carries a `?` this daemon refuses
     // outright, and `CSI 16 n` asks about the printer. Neither licenses a cursor report.
     h.channel.emit(&format!("{ESC}[?6n{ESC}[16n"));
 
-    assert!(!h.bridge.admit_cursor_reports(1));
+    assert!(!h.bridge.admit_cursor_reports("v", 1));
 }
 
 #[test]
@@ -950,27 +990,33 @@ fn lets_an_unanswered_query_lapse_rather_than_licensing_a_keypress_forever() {
     // The bound that matters: an emulator that never answers must not disarm modified F3 for the
     // life of the session.
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     h.channel.emit(&format!("{ESC}[6n"));
 
     h.clock.advance(CURSOR_REQUEST_TTL_MS - 1);
-    assert!(h.bridge.admit_cursor_reports(1), "the licence lapsed a millisecond early");
+    assert!(h.bridge.admit_cursor_reports("v", 1), "the licence lapsed a millisecond early");
 
     h.channel.emit(&format!("{ESC}[6n"));
     h.clock.advance(CURSOR_REQUEST_TTL_MS);
-    assert!(!h.bridge.admit_cursor_reports(1), "an expired query still licensed an answer");
+    assert!(!h.bridge.admit_cursor_reports("v", 1), "an expired query still licensed an answer");
 }
 
 #[test]
 fn a_later_query_starts_the_clock_over_for_everything_outstanding() {
-    // One timer for the whole count, re-armed by each new question. Stated as a test because it is
+    // One timer for the whole ledger, re-armed by each new question. Stated as a test because it is
     // the visible consequence of that choice: a TUI that keeps asking keeps its licences alive.
+    // Harmless where it shows — a program asking repeatedly makes an incoming CPR *more* likely to be
+    // its answer, and a TUI polling that fast has a fresh question outstanding anyway.
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     h.channel.emit(&format!("{ESC}[6n"));
     h.clock.advance(CURSOR_REQUEST_TTL_MS - 1);
     h.channel.emit(&format!("{ESC}[6n"));
     h.clock.advance(CURSOR_REQUEST_TTL_MS - 1);
 
-    assert!(h.bridge.admit_cursor_reports(2));
+    assert!(h.bridge.admit_cursor_reports("v", 2));
 }
 
 #[test]
@@ -978,22 +1024,22 @@ fn caps_what_a_chatty_child_can_mint() {
     // The count is the child's to grow, so it needs a ceiling that does not depend on its manners.
     // Saturating can only restore the pre-#295 behaviour — an answer with no credit claims the turn.
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     let asks = MAX_OUTSTANDING_CURSOR_REQUESTS as usize + 10;
     h.channel.emit(&format!("{ESC}[6n").repeat(asks));
 
-    assert!(!h.bridge.admit_cursor_reports(MAX_OUTSTANDING_CURSOR_REQUESTS + 1));
-    assert!(h.bridge.admit_cursor_reports(MAX_OUTSTANDING_CURSOR_REQUESTS));
+    assert!(!h.bridge.admit_cursor_reports("v", MAX_OUTSTANDING_CURSOR_REQUESTS + 1));
+    assert!(h.bridge.admit_cursor_reports("v", MAX_OUTSTANDING_CURSOR_REQUESTS));
 }
 
 #[test]
 fn a_snapshot_re_asks_the_question_it_still_carries_so_each_joiner_may_answer() {
-    // The hole this closes is the ordinary multi-viewer case: a snapshot is every retained byte
-    // since the last screen clear, so the query is *in* it and each joining emulator answers a copy
-    // of it. Counted once on the way out, the second viewer's answer would take the turn lease.
+    // The other half of "per delivery": a snapshot is every retained byte since the last screen
+    // clear, so the query is *in* it and each joining emulator answers a copy. Nobody was watching
+    // when the child asked, so the live path credited nobody at all.
     let h = harness(Opts::default());
     h.channel.emit(&format!("{ESC}[2Jdrawing{ESC}[6n"));
-    // The live one, spent by whoever was already watching.
-    assert!(h.bridge.admit_cursor_reports(1));
 
     let a = Sink::new();
     let b = Sink::new();
@@ -1004,8 +1050,9 @@ fn a_snapshot_re_asks_the_question_it_still_carries_so_each_joiner_may_answer() 
     // for a reason that has nothing to do with the replay.
     let screen = a.snapshots().pop().expect("a screen");
     assert!(from_b64(&screen.data_b64).contains(&format!("{ESC}[6n")));
-    assert!(h.bridge.admit_cursor_reports(2), "one of the two joiners would have taken the lease");
-    assert!(!h.bridge.admit_cursor_reports(1), "a third answer had no question behind it");
+    assert!(h.bridge.admit_cursor_reports("a", 1));
+    assert!(h.bridge.admit_cursor_reports("b", 1), "the second joiner would have taken the lease");
+    assert!(!h.bridge.admit_cursor_reports("a", 1), "a second answer had no question behind it");
 }
 
 #[test]
@@ -1013,12 +1060,41 @@ fn a_binary_snapshot_licenses_the_same_query_a_text_one_does() {
     // The encoding a viewer negotiated must not decide whether its terminal may answer.
     let h = harness(Opts::default());
     h.channel.emit(&format!("{ESC}[2Jdrawing{ESC}[6n"));
-    assert!(h.bridge.admit_cursor_reports(1));
 
     let sink = Sink::new();
     h.bridge.attach("bin", sink.subscriber(true, false));
 
-    assert!(h.bridge.admit_cursor_reports(1));
+    assert!(h.bridge.admit_cursor_reports("bin", 1));
+}
+
+#[test]
+fn a_resize_broadcast_re_asks_it_too() {
+    // Everybody is handed a fresh screen after a resize, and each of those screens re-asks whatever
+    // it still carries.
+    let h = harness(Opts::default());
+    let a = Sink::new();
+    h.bridge.attach("a", a.subscriber(false, false));
+    h.channel.emit(&format!("{ESC}[2Jdrawing{ESC}[6n"));
+    assert!(h.bridge.admit_cursor_reports("a", 1)); // the live copy
+
+    assert!(h.bridge.resize(120, 40));
+    h.bridge.broadcast_snapshot();
+
+    assert!(h.bridge.admit_cursor_reports("a", 1), "the re-broadcast screen re-asked and was refused");
+}
+
+#[test]
+fn a_departed_viewer_takes_its_questions_with_it() {
+    // Nothing further will be handed to it to answer, so leaving its ledger behind would only leave
+    // a licence lying around for a reconnecting connection of the same id to spend.
+    let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
+    h.channel.emit(&format!("{ESC}[6n"));
+
+    h.bridge.detach("v");
+
+    assert!(!h.bridge.admit_cursor_reports("v", 1));
 }
 
 #[test]
@@ -1026,10 +1102,12 @@ fn a_disposed_terminal_licenses_nothing() {
     // The child that would have read the answer is gone, so an incoming CPR is a keystroke or it is
     // nothing at all.
     let h = harness(Opts::default());
+    let sink = Sink::new();
+    h.bridge.attach("v", sink.subscriber(false, false));
     h.channel.emit(&format!("{ESC}[6n"));
     h.bridge.dispose();
 
-    assert!(!h.bridge.admit_cursor_reports(1));
+    assert!(!h.bridge.admit_cursor_reports("v", 1));
 }
 
 // ------------------------------------------------------------------- teardown
