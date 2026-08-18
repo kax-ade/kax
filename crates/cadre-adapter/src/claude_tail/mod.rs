@@ -13,7 +13,7 @@ use cadre_protocol::generated::{EventKind, Vendor};
 use serde_json::json;
 
 use crate::mirror::tail::{FileTailer, FileTailerOptions};
-use crate::mirror::{first_line, MirrorLocation, TranscriptNormalizeOptions};
+use crate::mirror::{MirrorLocation, TranscriptNormalizeOptions};
 use crate::queue::{self, Events};
 use crate::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
@@ -22,30 +22,65 @@ use crate::types::{
 
 /// Derive mirror metadata from a Claude transcript file path.
 ///
-/// `session_id` is the filename stem (which is also the `--resume` id); `cwd` is read from the
-/// first JSON line. `None` means "this is not a Claude transcript, or not one that can be
-/// identified yet" — a file whose first line has not been written is the ordinary case a discovery
-/// loop retries, not an error.
+/// `session_id` is the filename stem (which is also the `--resume` id); `cwd` is read from the first
+/// record that carries one. `None` means "this is not a Claude transcript, or not one that can be
+/// identified yet" — a file whose opening records have not been written is the ordinary case a
+/// discovery loop retries, not an error.
+///
+/// # It reads the first few records, not the first one, and that is a fix
+///
+/// This asked the **first line** for a `cwd`. Claude Code 2.1.168 opens a transcript with a
+/// `queue-operation` record, which carries a `sessionId` and no `cwd`, so `locate` answered `None`
+/// and discovery never adopted the session — silently, because "not locatable yet" is a state it
+/// retries rather than reports. Measured against a real machine: `cadre ps` listed **one** of its
+/// sessions and **nine** after this change — the one it did list was the only transcript whose first
+/// record happened to be a `user`.
+///
+/// The scan is bounded by [`HEAD_BUDGET`] bytes — one bound, not two — so a file whose `cwd` lies
+/// beyond it is treated as not-yet-locatable, which is the answer this gave before for every such
+/// file. It takes the first `cwd` any record carries; a well-formed transcript is one session's, so
+/// that is that session's directory, and the invariant is relied on rather than enforced.
 pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     let session_id = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
-    let first = first_line(path).await?;
-    let record = serde_json::from_str::<serde_json::Value>(&first).ok()?;
-    // Claude Code 2.1.x writes Task-tool subagent transcripts to
-    // `<session>/subagents/agent-*.jsonl`, every record flagged (see `thread::ClaudeThread`).
-    // They carry a `cwd`, so the check below would adopt them — and they are not sessions:
-    // `claude --resume` never offers one, and the id derived from the filename stem
-    // ("agent-…") is not one it accepts, so a take-over of one could not succeed.
-    if record.get("isSidechain") == Some(&serde_json::json!(true)) {
-        return None;
+    for line in crate::mirror::head_lines(path, HEAD_BUDGET).await {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        let Some(found) =
+            record.get("cwd").and_then(serde_json::Value::as_str).filter(|c| !c.is_empty())
+        else {
+            continue;
+        };
+        // Claude Code 2.1.x writes Task-tool subagent transcripts to
+        // `<session>/subagents/agent-*.jsonl`, every record flagged (see `thread::ClaudeThread`).
+        // They carry a `cwd`, so the check below would adopt them — and they are not sessions:
+        // `claude --resume` never offers one, and the id derived from the filename stem
+        // ("agent-…") is not one it accepts, so a take-over of one could not succeed.
+        //
+        // Decided on the record that supplies the `cwd`, which is the record identifying the file. A
+        // subagent transcript flags *every* record, so its cwd-bearing record is flagged and this still
+        // refuses it — while a main transcript is not refused by some unrelated later record that
+        // happens to carry the flag. (Narrowed from "any record scanned" by an independent review.)
+        if record.get("isSidechain") == Some(&serde_json::json!(true)) {
+            return None;
+        }
+        return Some(MirrorLocation {
+            vendor: Vendor::Claude,
+            session_id: session_id.clone(),
+            resume_id: session_id,
+            cwd: found.to_owned(),
+        });
     }
-    let cwd = record.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
-    Some(MirrorLocation {
-        vendor: Vendor::Claude,
-        session_id: session_id.clone(),
-        resume_id: session_id,
-        cwd,
-    })
+    None
 }
+
+/// How much of a transcript `locate_claude` reads looking for a `cwd`.
+///
+/// A **byte** budget, not a record count. The preamble hiding the `cwd` is one record, but that record
+/// is a `queue-operation` carrying the user's whole first prompt — so a long prompt can push the next
+/// record past a small ceiling, and the locator would then never reach the `cwd` and fail forever on a
+/// file that never changes. 256 KiB covers a prompt far larger than anyone types, and is read once per
+/// candidate at discovery time. (Raised by an independent review, which also pointed out that a record
+/// *count* reintroduces this very bug the moment a vendor adds one more header record.)
+const HEAD_BUDGET: usize = 256 * 1024;
 
 /// Ceiling on the records held for one branch decision.
 ///
@@ -494,6 +529,94 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("weird.jsonl");
         std::fs::write(&path, "null\n").unwrap();
+        assert!(locate_claude(&path).await.is_none());
+    }
+
+    /// **The shape Claude Code actually writes**, measured on 2.1.168: the first record is a
+    /// `queue-operation`, which carries a `sessionId` and no `cwd`. Reading only the first line
+    /// therefore located nothing, and the session was silently never mirrored — on a machine with
+    /// eight transcripts inside the freshness window, exactly one was adopted, and it was the one
+    /// whose first record happened to be a `user`.
+    #[tokio::test]
+    async fn a_transcript_that_opens_with_a_queue_operation_is_still_located() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deadbeef-1111.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"deadbeef-1111\",\"content\":\"hi\"}
+             {\"parentUuid\":null,\"type\":\"user\",\"cwd\":\"/home/liu/cadre-mm\",\"message\":{\"role\":\"user\"}}
+",
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.expect("a queue-operation preamble is not a refusal");
+        assert_eq!(found.session_id, "deadbeef-1111");
+        assert_eq!(found.cwd, "/home/liu/cadre-mm");
+    }
+
+    /// **A first prompt bigger than the old ceiling.** The `queue-operation` that hides the `cwd`
+    /// carries the user's whole prompt, so a long one pushes the next record past a small read budget —
+    /// and a locator that stopped there would fail forever on a file that never changes again. This is
+    /// the case a *record* cap could not express. (Raised by an independent review.)
+    #[tokio::test]
+    async fn a_first_record_larger_than_the_old_read_ceiling_is_still_crossed() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("bigprompt-1.jsonl");
+        let huge = "x".repeat(80 * 1024);
+        std::fs::write(
+            &path,
+            format!(
+                "{{\"type\":\"queue-operation\",\"content\":\"{huge}\"}}\n\
+                 {{\"type\":\"user\",\"cwd\":\"/repo\"}}\n"
+            ),
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.expect("an 80 KiB opening record is not a refusal");
+        assert_eq!(found.cwd, "/repo");
+        assert_eq!(found.session_id, "bigprompt-1");
+    }
+
+    /// A main transcript is identified by the record that carries its `cwd`. A later record flagged as
+    /// a sidechain must not retract that: the guard exists to refuse *subagent files*, whose every
+    /// record is flagged, not to let one inlined record disown a session. (Narrowing raised by an
+    /// independent review; before it, this returned `None`.)
+    #[tokio::test]
+    async fn a_main_transcript_is_not_disowned_by_a_later_sidechain_record() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("main-1.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"user\",\"cwd\":\"/repo\"}\n\
+             {\"isSidechain\":true,\"type\":\"user\",\"cwd\":\"/elsewhere\"}\n",
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.expect("the cwd record decides");
+        assert_eq!(found.cwd, "/repo");
+    }
+
+    /// A line still being written is not a location. `head_lines` keeps only what ended on a newline,
+    /// so a half-written record cannot truncate a `cwd` into a shorter path that still parses.
+    #[tokio::test]
+    async fn a_partial_final_line_is_not_read() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("partial-1.jsonl");
+        // No trailing newline: the writer is mid-record.
+        std::fs::write(&path, "{\"type\":\"user\",\"cwd\":\"/repo\"}").unwrap();
+        assert!(locate_claude(&path).await.is_none(), "not locatable yet, and it will be");
+    }
+
+    /// The sidechain guard must survive the scan: a subagent transcript flags **every** record, so a
+    /// scan that only checked the first would still have to refuse this one.
+    #[tokio::test]
+    async fn a_subagent_transcript_is_refused_even_when_the_flag_is_not_on_the_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-a1d1f8561a527f516.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}
+             {\"isSidechain\":true,\"cwd\":\"/repo\",\"type\":\"user\"}
+",
+        )
+        .unwrap();
         assert!(locate_claude(&path).await.is_none());
     }
 
