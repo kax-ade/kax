@@ -67,11 +67,20 @@
 //! is an exhaustive match for the same reason `spec` is: a sixth operation must not be able to
 //! reach the agent without somebody deciding whether it starts or stops the work.
 //!
-//! **This is a mapping, not a wiring.** Nothing here holds a [`cadre_protocol::lifecycle::Lifecycle`]
-//! or emits a `state_update`; a driver or the daemon owns the instance, and which of them does it
-//! for each of the five drivers is deliberately not decided here — see the note on the transcript
-//! watchdog in [`crate::pty::DEFAULT_TRANSCRIPT_SILENCE_MS`] for the one case where the sequencing
-//! is load-bearing rather than a preference.
+//! **This is a mapping, not a wiring, and the wiring is not here.** Nothing in this crate holds a
+//! [`cadre_protocol::lifecycle::Lifecycle`] or emits a `state_update`. **The daemon owns the
+//! instance** — one per session on `cadre_daemon::session::Session`, fed at `State::on_emitted` for
+//! events and at three call sites for operations — and that is settled rather than open. The
+//! deciding reason is this crate's own shape: an adapter is per *binding*, so a T1 rebind replaces
+//! it, and a driver-owned machine would be one per binding rather than the one per session the
+//! reducer requires. Two more follow: half the reducer's inputs are daemon-authored and never reach
+//! an adapter at all (`approval_resolved`, `binding_changed`, the withdrawal sweeps, and the
+//! `user_message` an `sdk` send writes), and only the daemon holds the replayed-history guard the
+//! reducer's header demands.
+//!
+//! What that costs this crate is one thing, stated where it is felt: the `pty` transcript watchdog
+//! cannot consult a `Lifecycle`, so it re-derives the predicate from its own state. See
+//! [`crate::pty::DEFAULT_TRANSCRIPT_SILENCE_MS`].
 //!
 //! # Not here, deliberately
 //!

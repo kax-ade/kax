@@ -105,7 +105,8 @@
 //! there, because a transcript file has no "and then it finished" record. This is the same rule
 //! the daemon already applies with its `alive` guard before touching the permission ledger, and
 //! it cannot be enforced from inside a pure reducer — an event carries no mark saying whether it
-//! is happening or being re-read.
+//! is happening or being re-read. In production that guard is `State::on_emitted`'s `alive` test,
+//! which is what keeps a mirror from being fed at all.
 //!
 //! **Do not keep one per turn.** There is one per session, which is why nothing here takes a turn
 //! id.
@@ -173,34 +174,31 @@
 //!
 //! `DEFAULT_TRANSCRIPT_SILENCE_MS` is **kept**, and it is kept *deliberately* rather than by
 //! omission — the analysis below is the decision, and the same one is recorded at the constant
-//! itself so a reader arriving from either direction finds it. Its five distinguishable failure
-//! modes, and which this machine actually subsumes:
+//! itself so a reader arriving from either direction finds it.
 //!
-//! | | failure mode | subsumed? |
+//! **This machine subsumes none of its five failure modes**, and an earlier draft of this table
+//! claimed two and a half. The correction is not a re-reading; it is a consequence of where the
+//! instance ended up. That draft assumed a *driver-owned* `Lifecycle`, so the `pty` watchdog could
+//! consult one. The instance lives on `cadre_daemon::session::Session` instead — an adapter is per
+//! *binding* and a T1 rebind replaces it, half the inputs are daemon-authored and reach no adapter,
+//! and only the daemon holds the replayed-history guard above — and a driver cannot reach into the
+//! daemon. So:
+//!
+//! | | failure mode | subsumed by this machine? |
 //! |---|---|---|
 //! | 1 | the transcript is never written at all, so the chat view stays empty beside a healthy terminal | **no** — detecting an absence needs a clock, and a state machine has none |
-//! | 2 | it fires only while *no line has ever been read*, so a transcript that stops mid-session is never reported | **yes** — [`Lifecycle::observations`] is a counter, not a latch, so the question can be asked on every turn |
-//! | 3 | it fires *once* per session (`warned_silent`), so a recovered-then-silent channel is not reported again | **yes**, same reason |
-//! | 4 | it is armed by a send, so a human-driven turn is never checked | **mostly** — `Start` is produced by output as well as by a send, and PTY *bytes* are not an input at all, so the false positive that forced send-arming (a user scrolling `/config`) cannot arise |
+//! | 2 | it fires only while *no line has ever been read*, so a transcript that stops mid-session is never reported | **no** — fixed in the driver, with a local counter of normalized events |
+//! | 3 | it fires *once* per session (`warned_silent`), so a recovered-then-silent channel is not reported again | **no** — fixed in the driver, by clearing the flag on the retraction |
+//! | 4 | it is armed by a send, so a human-driven turn is never checked | **no** — the arming is kept as it is; a send is the only evidence that is not also produced by somebody scrolling a TUI |
 //! | 5 | it reports a `status` aside rather than a state | **no, and it should not** — "the structure channel looks dead" is a claim about a file and `state_update` is a claim about the work; collapsing them is the `SessionClass` mistake again |
 //!
-//! So the timer stays, and the three ad-hoc flags it needed (`saw_line`, `warned_silent`,
-//! `silence_armed`) are what this replaces: the predicate becomes "still `running`, and
-//! [`Lifecycle::observations`] has not moved since the arming". That predicate is also strictly
-//! *better* than the raw-line one — a transcript being written with records CADRE cannot normalize
-//! leaves the chat view just as empty, and the old check calls that healthy because bytes arrived.
-//!
-//! **The swap is not made in this change.** The blunt reason is that nothing constructs a
-//! [`Lifecycle`] in production yet — no driver holds one — so there is no instance for the timer
-//! to consult. The finer one, weighted correctly after an independent review said the first
-//! version leaned on it too hard: most of the false-positive protection comes from
-//! [`Lifecycle::observations`] rather than from `requires_action`, since an approval wait is
-//! normally preceded by the transcript line for the user turn and that alone disarms the check.
-//! `requires_action` covers the residue — a block beginning with no intervening observation, where
-//! knowing CADRE asked a question is the only thing separating "waiting for a human" from "the
-//! transcript is dead" — and reaching it needs the `pty` approval gate to feed the machine. That
-//! is the same driver-wiring change that puts `state_update` on the wire, so the timer moves with
-//! it rather than before it.
+//! What this machine did contribute is the **shape** of the fix, which was worth having: the
+//! argument for [`Lifecycle::observations`] being a counter rather than a latch is the argument the
+//! driver's own check now runs on, and "a question CADRE asked is not a dead transcript" is
+//! `requires_action` re-derived from the driver's outstanding-approval set. Neither needs a
+//! reducer; both needed somebody to write the predicate down. The timer, the send-arming and the
+//! wording are unchanged, and `cadre_adapter::pty::DEFAULT_TRANSCRIPT_SILENCE_MS` carries the
+//! reasons.
 
 use std::collections::BTreeSet;
 
@@ -219,6 +217,15 @@ use crate::generated::{
 ///
 /// **Only operations the agent accepted.** A refused `send` never happened, and feeding one would
 /// arm a watchdog for a turn that was never submitted.
+///
+/// **The rule binds this input and cannot bind the observed one**, which is worth knowing before
+/// reading a session that looks wrong. In `sdk` mode the daemon writes the `user_message` into the
+/// numbered stream *before* it calls `send`, so the observation has already produced a `Start` by
+/// the time a refusal is known — and the refusal is answered to the sender alone, with no event on
+/// the session stream, so nothing settles it. The session reads `running` until the next settle.
+/// That is the direction of error this module argues for throughout (visibly wrong beats
+/// invisibly wrong), and closing it properly means moving the log entry after the acceptance,
+/// which is a §7.2 R2 question about optimistic rendering rather than one about this reducer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation<'a> {
     /// A turn reached the agent. The one input that is evidence *without* output, which is what
@@ -345,6 +352,13 @@ mod use_state {
     /// A settle for work that had already settled — a `turn/completed` after an `interrupt`, a
     /// process exiting from idle. The reason is dropped with the edge, which is a stated loss:
     /// `status { phase: exited }` still says how it ended.
+    ///
+    /// **It makes settle order user-visible, and one caller already depends on which order it
+    /// chose.** A T0 rebind carrying `interrupt: true` settles twice in a row — the interrupt, then
+    /// the `binding_changed` — so a client sees `cancelled` and never `_rebound`. The daemon feeds
+    /// it in that order on purpose (`cadre_daemon::rebind`): the interrupt is when the work
+    /// actually stopped, which is earlier and truer than "the model change finished", and it
+    /// survives a `set_model` that then fails.
     pub const IDLE_SETTLE: Transition = row(S::Idle, T::Settle, S::Idle);
     pub const IDLE_IGNORE: Transition = row(S::Idle, T::Ignore, S::Idle);
 

@@ -677,10 +677,12 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // session is busy - the spinner is the first.
         //
         // A state belongs on the session surface, not in the scrollback - and to be precise about
-        // what exists today rather than what is planned: **no surface consumes it yet**, because
-        // nothing emits it yet either. No driver holds a `Lifecycle`. This case is here so the
-        // `never` below stays a build fence and so a first-class event does not degrade to
-        // `unknown` the moment one does. See `crates/cadre-protocol/src/lifecycle.rs`.
+        // what exists today rather than what is planned: the daemon **does** emit these now (one
+        // `Lifecycle` per session, on `cadre_daemon::session::Session`, published into the numbered
+        // stream), and **no surface consumes them yet**. So this case is not a placeholder for an
+        // event that does not exist; it is the deliberate decision that the scrollback is not that
+        // surface, and it keeps the `never` below a build fence so a first-class event cannot
+        // degrade to `unknown`. See `crates/cadre-protocol/src/lifecycle.rs`.
         break;
       }
 

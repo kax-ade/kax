@@ -43,6 +43,7 @@ use cadre_protocol::generated::{
     RebindTarget, RebindTier, SessionLifecycleChange, SessionMode, SessionState, SessionSummary,
     Vendor,
 };
+use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::Value;
 
 use crate::adapter::{AgentAdapter, AgentSession};
@@ -467,6 +468,20 @@ impl SessionManager {
         // stopped.
         if plan.interrupted_turn {
             plan.agent.interrupt().await;
+            // §4.2's explicit interrupt, and the only client-requested one CADRE has — there is no
+            // `session.interrupt` command, so a T0 rebind carrying `interrupt: true` is the whole
+            // path.
+            //
+            // **This is what a client sees, and `_rebound` is not.** The interrupt settles the
+            // session with `_cancelled`; the `binding_changed` below is then a settle from `idle`,
+            // whose cell drops its reason (see `use_state::IDLE_SETTLE`). That is the right way
+            // round: the interrupt is when the work actually stopped, which is earlier and truer
+            // than "the model change finished", and it survives a `set_model` that then fails —
+            // waiting for `binding_changed` would leave a session reading `running` after its turn
+            // had been cancelled.
+            self.inner.with_state(|state| {
+                state.note_operation(session_id, LifecycleOperation::Interrupt);
+            });
         }
         let model = plan.next.model.clone().unwrap_or_default();
         if let Err(err) = plan.agent.set_model(&model).await {
