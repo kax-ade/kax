@@ -2053,6 +2053,13 @@ impl cadre_transport::session_transport::SessionTransport for Recording {
         self.inner.session_events_require_attach()
     }
 
+    /// Delegated for the same reason: a decorator that answered this differently from its inner
+    /// transport would tell a caller a session scope was ready when the thing that has to seal the
+    /// frame says otherwise.
+    fn session_scope_ready(&self, session_id: &str) -> bool {
+        self.inner.session_scope_ready(session_id)
+    }
+
     fn can_receive_binary(&self) -> Option<bool> {
         self.inner.can_receive_binary()
     }
