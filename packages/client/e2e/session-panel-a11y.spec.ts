@@ -135,11 +135,29 @@ test.describe("an expensive action clicked twice", () => {
     await expect(page.getByRole("button", { name: /Stopping that process/ })).toBeDisabled();
   });
 
-  test("both take-over buttons are guarded together, because they send the same command", async ({ page }) => {
+  test("both take-over buttons are guarded together for a viewer who may take over", async ({ page }) => {
     await gotoScenario(page, "occupied-session");
-    // The view bar's "Take over" and the transcript's "Take over (stops that process)" are two
-    // controls for one command and are on screen at the same time. Guarding them separately would
-    // guard neither.
+    /*
+      The view bar's "Take over" and the transcript's "Take over (stops that process)" are two
+      controls for one command and are on screen at the same time. Guarding them separately would
+      guard neither.
+
+      **"For a viewer who may take over" is load-bearing, and it used to be an accident** (issue
+      #251). This asserted the pairing unconditionally, and the issue reasonably read that as the
+      test having *decided* an observer gets both controls. It had not: `git blame` puts the whole
+      block in `f764b71`, an accessibility commit about focus and double-clicks that mentions no
+      role at all, and `occupied-session` seeds no presence - so the pane's `collaborator` default
+      applied and the observer case was never on screen here. Nobody decided it; the scenario
+      decided it by omission.
+
+      An observer is now offered neither control, because the daemon refuses their
+      `session.takeover` (`crates/cadre-daemon/src/ops.rs`, `refuse_observer` at the top of
+      `takeover`). That is exactly the shape this test cannot notice on its own: "one command was
+      sent" is satisfied by a pane that sends none, and the first `click()` would fail with a
+      timeout naming a missing button rather than a role. So the premise is asserted instead of
+      assumed - it lives in another file and can change without this one being touched.
+    */
+    await expect(page.getByRole("note", { name: "takeover unavailable" })).toHaveCount(0);
     await page.getByRole("button", { name: "Take over", exact: true }).click();
     await page.getByRole("button", { name: /Stopping that process/ }).click({ force: true });
     expect(await countSent(page, "session.takeover")).toBe(1);
