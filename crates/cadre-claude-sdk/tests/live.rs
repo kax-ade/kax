@@ -57,7 +57,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use cadre_claude_sdk::{
-    ClaudeError, ClaudeOptions, Event, PermissionKey, PermissionResult, Session,
+    ClaudeError, ClaudeOptions, Event, PermissionKey, PermissionResult, Session, CAPABILITIES,
+    CAPABILITIES_MEASURED_AGAINST,
 };
 
 /// The executable under test, or `None` when the harness has not been told where it is.
@@ -98,6 +99,177 @@ macro_rules! require_binary {
             ),
         }
     };
+}
+
+mod common;
+use common::{version_in, version_tuple};
+
+/// The comparator both this file and `tests/contract.rs` decide "older build" with, so it is worth a
+/// test of its own that runs unconditionally rather than only in a live run.
+#[test]
+fn the_version_comparator_is_strict_and_orders_numerically() {
+    assert_eq!(version_tuple("2.1.234"), Some((2, 1, 234)));
+    assert_eq!(version_tuple("2.1.218"), Some((2, 1, 218)));
+    // Numeric, not lexicographic: the whole reason for parsing rather than comparing strings.
+    assert!(version_tuple("2.1.234") > version_tuple("2.1.99"));
+    assert!(version_tuple("2.2.0") > version_tuple("2.1.999"));
+    assert!(version_tuple("3.0.0") > version_tuple("2.999.999"));
+    // Everything else is unparseable rather than approximated — including padding, because the
+    // inputs are a compile-time constant and a JSON string field, neither of which has any.
+    for bad in ["2.1", "2.1.234.1", "2.1.x", "v2.1.234", "2.1.234-beta", "", "latest", " 2.1.218 "] {
+        assert_eq!(version_tuple(bad), None, "{bad:?} must not be approximated into a version");
+    }
+
+    // And the version *inside* a version string, which is the form both constants take.
+    assert_eq!(version_in("claude 2.1.218 (Claude Code)"), Some((2, 1, 218)));
+    assert_eq!(version_in("claude 2.1.234 (Claude Code)"), Some((2, 1, 234)));
+    assert_eq!(version_in("claude (Claude Code)"), None);
+}
+
+/// Compare the `capabilities` array of a live `system/init` against [`CAPABILITIES`].
+///
+/// Asymmetric, and deliberately so — see the record's own docs. A **missing** recorded capability
+/// fails; an **extra** advertised one prints a GitHub `::warning`, so the weekly job names a new
+/// vendor capability while still going green.
+///
+/// # The one outcome this must never produce
+///
+/// A vacuous pass. Three shapes of it were available and all three are refused:
+///
+/// - **No `capabilities` array at all** is its own failure, asserted *before* any per-capability
+///   reasoning. Reading "the field is gone" as "nothing to check" would make the vendor deleting
+///   the field — the loudest drift imaginable — the quietest possible result. It has to be checked
+///   separately rather than left to fall out of the per-entry loop, because on a build older than
+///   every entry in the record the loop excuses all of them and an absent field would sail through.
+/// - **A `capabilities` array whose elements are not strings** is the same failure wearing a
+///   different hat: `filter_map(as_str)` would silently produce an empty set from
+///   `[{"name": "…"}]`, i.e. read a vendor *restructuring* as a vendor *removal of everything*, and
+///   then excuse it on an old build. Counted rather than filtered.
+/// - **An unreadable `claude_code_version`** requires every recorded capability rather than
+///   excusing the run. The version exists only to excuse a capability the running build predates;
+///   with no version there is nothing to excuse anything *with*, so the allowance is withheld. A
+///   correct build fails this only if the vendor stopped stating its own version, which is itself
+///   worth a red run.
+fn check_capabilities(extra: &serde_json::Map<String, serde_json::Value>) {
+    let stated = extra.get("claude_code_version").and_then(|v| v.as_str());
+    let build = stated.and_then(version_tuple);
+    eprintln!(
+        "capabilities: build={} (parsed {:?}), record measured against {}",
+        stated.unwrap_or("<absent>"),
+        build,
+        CAPABILITIES_MEASURED_AGAINST
+    );
+
+    let items = extra.get("capabilities").and_then(|v| v.as_array()).unwrap_or_else(|| {
+        panic!(
+            "`system/init` no longer carries a `capabilities` array (it carries {:?}). That field \
+             is the only place the CLI states what it can do — the `initialize` control response \
+             has none — so without it `wire::CAPABILITIES` cannot be checked against anything. \
+             Find where the CLI states its capabilities now.",
+            extra.get("capabilities")
+        )
+    });
+    let advertised: Vec<String> =
+        items.iter().filter_map(|v| v.as_str()).map(str::to_string).collect();
+    assert_eq!(
+        advertised.len(),
+        items.len(),
+        "`system/init`'s `capabilities` array holds entries that are not strings: {items:?}. \
+         Filtering them out would read a restructuring of the field as the removal of every \
+         capability in it, which on an older build is then excused into a green run."
+    );
+    eprintln!("advertised: {advertised:?}");
+
+    let mut missing = Vec::new();
+    for spec in CAPABILITIES {
+        if advertised.iter().any(|a| a == spec.name) {
+            continue;
+        }
+        // Required unless the running build is provably older than the build the capability was
+        // first seen on. `None` on either side withholds the allowance rather than granting it.
+        let excused = match (build, version_tuple(spec.observed_on)) {
+            (Some(running), Some(first_seen)) => running < first_seen,
+            _ => false,
+        };
+        if excused {
+            eprintln!(
+                "  - {} absent, excused: this build ({}) predates the {} it was first observed on",
+                spec.name,
+                stated.unwrap_or("<absent>"),
+                spec.observed_on
+            );
+        } else {
+            missing.push(spec.name);
+        }
+    }
+
+    for name in &advertised {
+        if CAPABILITIES.iter().any(|spec| spec.name == *name) {
+            continue;
+        }
+        // GitHub's workflow-command syntax, so the annotation shows on the run summary. Printed
+        // rather than asserted: an addition is the harmless direction, and a check that reddens on
+        // every vendor release is a check somebody switches off. Being *named* on a green run is
+        // what stops it going unnoticed the way #255 did.
+        println!(
+            "::warning title=New Claude capability::`{name}` is advertised by this build but is \
+             not in `wire::CAPABILITIES` (measured against {CAPABILITIES_MEASURED_AGAINST}). \
+             Record what it gates and whether CADRE relies on it."
+        );
+        eprintln!("  + {name} advertised but unrecorded (warned, not failed)");
+    }
+
+    assert!(
+        missing.is_empty(),
+        "capabilities `wire::CAPABILITIES` records are no longer advertised by this build \
+         ({}): {missing:?}. Advertised: {advertised:?}. Each entry names the build it was first \
+         observed on, so this is not an old-CLI artefact — the vendor has withdrawn them, and \
+         anything CADRE planned on them needs revisiting before the record is edited.",
+        stated.unwrap_or("<version absent>")
+    );
+}
+
+/* ------------------------------------------------------------------ *
+ * The anti-vacuity guards, falsified without a binary
+ * ------------------------------------------------------------------ */
+
+/// The three paths [`check_capabilities`] must not pass quietly, exercised on synthetic frames.
+///
+/// These are here, not `#[ignore]`d, and need no `claude` — deliberately. The guards exist to stop a
+/// *green* live run from meaning nothing, so leaving their only exercise inside the live test would
+/// have made them the one thing in the file that nobody ever demonstrates working. `1.0.0` is the
+/// build in each case: older than every entry in the record, which is the interleaving where the
+/// per-entry loop excuses everything and a missing field would otherwise sail through.
+mod anti_vacuity {
+    use super::check_capabilities;
+    use serde_json::json;
+
+    fn extra(value: serde_json::Value) -> serde_json::Map<String, serde_json::Value> {
+        value.as_object().expect("object").clone()
+    }
+
+    #[test]
+    #[should_panic(expected = "no longer carries a `capabilities` array")]
+    fn a_frame_with_no_capabilities_fails_even_on_a_build_older_than_every_entry() {
+        check_capabilities(&extra(json!({ "claude_code_version": "1.0.0" })));
+    }
+
+    #[test]
+    #[should_panic(expected = "entries that are not strings")]
+    fn capabilities_that_are_not_strings_fail_rather_than_reading_as_a_wholesale_removal() {
+        check_capabilities(&extra(json!({
+            "claude_code_version": "1.0.0",
+            "capabilities": [{ "name": "interrupt_receipt_v1" }],
+        })));
+    }
+
+    #[test]
+    #[should_panic(expected = "are no longer advertised by this build")]
+    fn an_unreadable_version_requires_every_capability_rather_than_excusing_them() {
+        // No `claude_code_version` at all, so nothing can be excused as "older build" — and the
+        // empty array means everything in the record is missing.
+        check_capabilities(&extra(json!({ "capabilities": [] })));
+    }
 }
 
 fn options(executable: PathBuf) -> ClaudeOptions {
@@ -208,6 +380,15 @@ async fn live_handshake_and_control_surface() {
 /// crate through `SystemMessage::extra`, so asserting on the raw map is asserting on the same bytes
 /// the pump reads.
 ///
+/// # It also carries the capability check (#255)
+///
+/// [`check_capabilities`] rides on this test because `system/init` is the **only** frame that states
+/// the advertised set — measured, the `initialize` control response has no `capabilities` key — and
+/// because the same frame states `claude_code_version`, which is what lets a missing capability be
+/// told apart from an old CLI. It is asymmetric: a recorded capability this build no longer
+/// advertises fails, an unrecorded one it does advertise prints a `::warning` and the run stays
+/// green. That is deliberate; the record's own docs argue the direction.
+///
 /// Every wait is bounded, including spawn and close. The other tests here are run by a human who can
 /// see a hang; this one is run weekly by a job whose only alternative to a bound is to sit until its
 /// own limit cancels it — and a cancelled job publishes neither its log nor its report.
@@ -255,6 +436,12 @@ async fn live_init_frame_states_the_resolved_permission_mode() {
                 let mode = mode.as_str().unwrap_or_else(|| {
                     panic!("`system/init` states permissionMode as {mode}, not as a string")
                 });
+                // The same frame, one field over, and this is the only frame that carries it: the
+                // `initialize` control response has no `capabilities` key, so a capability check
+                // cannot live in the turn-free `live_handshake_and_control_surface` (#255). Run
+                // after the mode assertion because that is the test's declared subject; a
+                // capability that moved should not be reported as a missing `permissionMode`.
+                check_capabilities(&system.extra);
                 break mode.to_string();
             }
             // Neither is a failure of this test's subject, and both are worth seeing in the log of

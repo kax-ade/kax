@@ -8,8 +8,14 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use cadre_claude_sdk::{ClaudeOptions, Direction, Provenance, CONTRACT, RECORDED_AGAINST};
+use cadre_claude_sdk::{
+    ClaudeOptions, Direction, Provenance, CAPABILITIES, CAPABILITIES_MEASURED_AGAINST, CONTRACT,
+    RECORDED_AGAINST,
+};
 use serde_json::Value;
+
+mod common;
+use common::{version_in, version_tuple};
 
 /// Every distinct `type` (and `type/subtype`) present in the recorded corpus, **per direction**.
 ///
@@ -153,6 +159,174 @@ fn the_contract_covers_both_directions() {
         "RECORDED_AGAINST must name the build the recordings came from; a stale value here makes \
          an old measurement look current"
     );
+}
+
+/* ------------------------------------------------------------------ *
+ * The capability record (#255)
+ * ------------------------------------------------------------------ */
+
+/// Every capability name any `system/init` frame in the recorded corpus advertises.
+fn recorded_capabilities() -> BTreeSet<String> {
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/recorded");
+    let mut names = BTreeSet::new();
+    for entry in std::fs::read_dir(&dir).expect("recorded fixtures dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().is_none_or(|e| e != "jsonl") {
+            continue;
+        }
+        for raw in std::fs::read_to_string(&path).expect("read fixture").lines() {
+            // Inbound only: `capabilities` is something the CLI states about itself.
+            if raw.trim().is_empty() || !raw.starts_with("<< ") {
+                continue;
+            }
+            let value: Value = serde_json::from_str(&raw[3..]).expect("fixture line is JSON");
+            if value.get("type").and_then(Value::as_str) != Some("system") {
+                continue;
+            }
+            let Some(advertised) = value.get("capabilities").and_then(Value::as_array) else {
+                continue;
+            };
+            names.extend(advertised.iter().filter_map(Value::as_str).map(str::to_string));
+        }
+    }
+    names
+}
+
+/// Sanity: the corpus advertises *something*, so the two checks below are not both vacuous.
+///
+/// Worth its own assertion because both of them are set comparisons, and a helper that silently
+/// returned nothing — a renamed field, a moved fixture directory — would make both pass while
+/// checking no capability at all. That is precisely the failure mode #255 was: a green suite
+/// standing in for a measurement nobody made.
+#[test]
+fn the_recorded_corpus_advertises_capabilities_at_all() {
+    let observed = recorded_capabilities();
+    assert!(
+        !observed.is_empty(),
+        "no `system` frame in the recorded corpus carries a `capabilities` array, so the checks \
+         that compare the record against it verify nothing"
+    );
+}
+
+/// Nothing the corpus advertises may be absent from the record.
+///
+/// This is the fence against the exact hole #255 fell through: `system/init` was recorded, its
+/// `capabilities` field was recorded, and the field's *contents* were pinned by nothing at all —
+/// so a name the crate had never heard of could sit in five fixtures unremarked.
+#[test]
+fn every_capability_in_the_recorded_corpus_is_recorded() {
+    let recorded: BTreeSet<&str> = CAPABILITIES.iter().map(|c| c.name).collect();
+    let unrecorded: Vec<String> =
+        recorded_capabilities().into_iter().filter(|name| !recorded.contains(name.as_str())).collect();
+    assert!(
+        unrecorded.is_empty(),
+        "the recorded fixtures advertise capabilities `wire::CAPABILITIES` does not list: \
+         {unrecorded:?}. Add each one with what it gates and whether CADRE relies on it — an \
+         unlisted capability is one nothing notices the vendor withdrawing."
+    );
+}
+
+/// The other direction, restricted to what the corpus can actually speak to: an entry first seen on
+/// a build **no newer than** the one the fixtures came from must be in those fixtures.
+///
+/// Restricted deliberately, and the restriction is the interesting half. A flat "every entry must
+/// appear in the corpus" would be wrong: `interrupt_cancel_queued_v1` was first advertised on
+/// 2.1.233 and the corpus is frozen at 2.1.218, so a correct record would fail such a check and
+/// the only ways to make it pass are to delete a true entry or to re-record five files for a field
+/// that is not what they were recorded for. Keying on `observed_on` excuses exactly the entries the
+/// corpus predates, and no others.
+///
+/// Compared **numerically**, and the two obvious shortcuts are both wrong.
+/// `RECORDED_AGAINST.contains(observed_on)` would ask whether the two version strings *spell* the
+/// same thing: it misses an entry first seen on 2.1.217, which a 2.1.218 corpus is perfectly able to
+/// speak to, and it falsely matches 2.1.21 inside "claude 2.1.218 (Claude Code)". And "skip the
+/// comparison if either side will not parse" would make the whole test vacuous the moment a version
+/// string was reworded, so both parses are asserted instead.
+#[test]
+fn a_capability_first_seen_by_the_recorded_build_appears_in_the_corpus() {
+    let recorded_build = version_in(RECORDED_AGAINST).unwrap_or_else(|| {
+        panic!("RECORDED_AGAINST must contain a bare x.y.z version; got {RECORDED_AGAINST:?}")
+    });
+    let observed = recorded_capabilities();
+    let mut examined = 0usize;
+    let mut missing = Vec::new();
+    for spec in CAPABILITIES {
+        let first_seen = version_tuple(spec.observed_on).unwrap_or_else(|| {
+            panic!("{}'s observed_on must be a bare x.y.z; got {:?}", spec.name, spec.observed_on)
+        });
+        if first_seen > recorded_build {
+            continue;
+        }
+        examined += 1;
+        if !observed.contains(spec.name) {
+            missing.push(spec.name);
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "these capabilities claim to have been observed on a build no newer than \
+         {RECORDED_AGAINST}, which is the build the fixtures came from, yet no fixture advertises \
+         them: {missing:?}. Either the `observed_on` is wrong or the claim is."
+    );
+    // Without this the test is one `observed_on` bump away from silently examining nothing, which is
+    // the same failure as #255 in miniature: a green check that stopped checking.
+    assert!(
+        examined > 0,
+        "no capability claims to have been observed on {RECORDED_AGAINST} or earlier, so this test \
+         compared nothing at all. The corpus advertises {observed:?}, and every entry in the record \
+         now claims to postdate it — which cannot be true of a capability the fixtures show."
+    );
+}
+
+/// The record is dated, says what each capability gates, and keeps its date separate from the
+/// corpus's.
+///
+/// The last clause is not pedantry. #255's fourth acceptance item asked for `wire.rs`'s
+/// "measurement" to be bumped to the current version, and doing that to [`RECORDED_AGAINST`] would
+/// have made five frozen 2.1.218 files claim to be a measurement of 2.1.234 — losing the very
+/// property that made the drift diagnosable. Two constants, two dates, and this test is what stops
+/// them being collapsed back into one.
+#[test]
+fn the_capability_record_is_dated_and_says_what_each_capability_gates() {
+    assert!(
+        !CAPABILITIES.is_empty(),
+        "the capability record is empty; a `system/init` that advertises capabilities means \
+         something here should name them"
+    );
+    assert!(
+        CAPABILITIES_MEASURED_AGAINST.contains("claude") && CAPABILITIES_MEASURED_AGAINST.contains('.'),
+        "CAPABILITIES_MEASURED_AGAINST must name the build the list was measured against, not \
+         {CAPABILITIES_MEASURED_AGAINST:?}"
+    );
+    assert_ne!(
+        CAPABILITIES_MEASURED_AGAINST, RECORDED_AGAINST,
+        "the capability measurement and the fixture corpus have been collapsed onto one version \
+         string. They are separate claims: bumping the corpus's version without re-recording is \
+         how frozen fixtures come to look like a fresh measurement."
+    );
+    let mut seen = BTreeSet::new();
+    for spec in CAPABILITIES {
+        assert!(!spec.name.trim().is_empty(), "a capability entry has no name");
+        assert!(seen.insert(spec.name), "{} is listed twice", spec.name);
+        assert!(
+            spec.note.len() > 40,
+            "{} needs a note saying what it gates and whether CADRE relies on it; got {:?}",
+            spec.name,
+            spec.note
+        );
+        // A bare `x.y.z`, because `tests/live.rs` compares it numerically against the
+        // `claude_code_version` the CLI states. A prose version ("2.1.x-ish") would make that
+        // comparator return `None`, which it treats as "require everything" — safe, but it would
+        // quietly retire the older-build allowance this field exists to provide.
+        let parts: Vec<&str> = spec.observed_on.split('.').collect();
+        assert!(
+            parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())),
+            "{}'s observed_on must be a bare x.y.z so the live check can compare it numerically; \
+             got {:?}",
+            spec.name,
+            spec.observed_on
+        );
+    }
 }
 
 /// The argv is part of the contract, and the part most likely to fail silently: an unknown flag
