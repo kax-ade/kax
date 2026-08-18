@@ -119,6 +119,17 @@ export function advertisesMode(
  * exactly why the gate lives here instead of in a `#[cfg]` or a deletion commit. `modeRefusal`
  * says "gated for Preview" for that reason; see {@link modeRefusal}.
  *
+ * **What turns back on when the `pty` row returns**, so that whoever restores it knows what to run
+ * and does not have to discover it from a failure:
+ *
+ * - the 39 client unit tests behind `PTY_GATED` (`packages/client/src/test-support/pty-gate.ts`),
+ *   automatically — that flag is derived from {@link TERMINAL_CAPABLE_VENDORS}, so no test is edited;
+ * - `packages/client/e2e/pty-live-sync.spec.ts` — the live-PTY GUI suite (issue #211), which is *not*
+ *   automatic: it needs a `claude` on the machine and spends real API calls, so it has its own config
+ *   and is run by hand with `pnpm --filter @cadre/client test:pty-live`. It reads the gate off the
+ *   daemon's own advertisement rather than off this table, and throws with both edits named when the
+ *   daemon advertises no `claude/pty`.
+ *
  * `gemini` runs in `acp` and nothing else (D11). There is no `sdk` row for it because `sdk` names
  * *the vendor's own Agent SDK driven as a subprocess*, which CADRE does not do for Gemini — the
  * ACP client adapter speaks JSON-RPC to `gemini --acp` instead.

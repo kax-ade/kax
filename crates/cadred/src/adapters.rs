@@ -54,6 +54,20 @@
 //! heuristic and an approval hook that fails *open*, and shipping an unsupported approval gate is
 //! worse than shipping no terminal.
 //!
+//! ## What starts working again when that line returns
+//!
+//! Nothing here needs changing for it, but two suites are waiting on it and neither announces
+//! itself, so they are named here — at the line somebody will actually edit:
+//!
+//! - `crates/cadre-daemon/tests/live_terminal.rs`, which builds its **own** registry and so already
+//!   runs today (`--ignored`, with a real `claude`). It is the daemon half.
+//! - `packages/client/e2e/pty-live-sync.spec.ts` — the client half, issue #211. It drives the
+//!   shipping `cadre` binary out of process, so this registration is the *only* thing standing
+//!   between it and a real `claude`: it asks the daemon for `daemon.info` and refuses to run when the
+//!   answer carries no `claude/pty` pair, naming this line and the `VENDOR_MODES` row in the throw.
+//!   Run it with `pnpm --filter @cadre/client test:pty-live`; half of it spends real API calls, which
+//!   is why it is not in CI.
+//!
 //! (The historical note this replaces: `host.ts` wrapped `new ClaudePtyAdapter()` in a `try`/`catch`
 //! around `loadNodePty()` because `node-pty` is a native addon that may lack a prebuild. That
 //! probe was already unnecessary here — `portable-pty` is compiled into this binary, so its
