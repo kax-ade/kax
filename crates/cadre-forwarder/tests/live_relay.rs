@@ -2546,48 +2546,33 @@ fn command_types(host: &Arc<TestHost>) -> Vec<String> {
 /// The fixture lists `s-1` on `m-1` while the host here holds **no** sessions, which is that stale
 /// row exactly. The host answers the attach with a session-scoped error, the way `reply_error` does.
 ///
-/// # It does not, and this test records why
+/// # It does now, and this is what it took
 ///
-/// **Ignored because it fails, and it is the bug rather than a flake.** Run it with
-/// `cargo test -p cadre-forwarder --test live_relay -- --ignored a_refusal_about` and the client's own
-/// log says the whole thing:
+/// It used to fail, and the client's own log said the whole thing:
 ///
 /// ```text
 /// [cadre:relay] dropped a session.attach command for machine=m-1 session=s-1: this client
 /// holds no session key yet.
 /// ```
 ///
-/// The client discards its own attach for want of a session key, and the machine publishes a session
-/// key only for a session it *has*. So the attach never arrives, the machine never gets to say
-/// "unknown session", and nothing is ever sent that would produce the grant the client is waiting
-/// for. The client does receive `presence`, because room membership is the relay's business and the
-/// join succeeded — which is why this looks like a working attach from the outside.
+/// The client discarded its own attach for want of a session key, and the machine publishes a
+/// session key only for a session it *has*. So the attach never arrived, the machine never got to
+/// say "unknown session", and nothing was ever sent that would produce the grant the client was
+/// waiting for. `emit_frame_now` calls a missing key "a race, not a refusal", and for every other
+/// command it is right; `session.attach` is the exception twice over, being the request that would
+/// *cause* the grant, and the drop was unrecoverable even once a key arrived because `refetch_once`
+/// re-fetches grants without resending what it discarded.
 ///
-/// `emit_frame_now` calls a missing key "a race, not a refusal", and for every other command it is
-/// right. `session.attach` is the exception twice over. It is the request that would *cause* the
-/// grant, so waiting cannot produce one — and the drop is **unrecoverable even if a key did arrive**,
-/// because `refetch_once` re-fetches grants without resending what it discarded. A later key repairs
-/// the next command, never this one. (The second half raised by an independent review, which is the
-/// stronger statement: the deadlock does not depend on no grant ever existing.)
+/// The fix is option 1 of the two this comment used to weigh: `session.attach` falls back to the
+/// **machine** key when no session key is held (`relay_transport.rs`'s
+/// `MACHINE_KEY_FALLBACK_COMMAND`). A fallback rather than a replacement, so every frame that can
+/// still be sealed under the session key is, and encryption scope only - the frame keeps its
+/// session scope and `sessionId`, so it routes to the session room and the relay's authorization is
+/// untouched.
 ///
 /// What this fixture does **not** establish: `host.echo` supplies one synthetic event with no
 /// `request_id` to a single listening client, so it says nothing about whether a real daemon's
-/// *targeted* reply survives the forwarder path. It does not need to — the attach never arrives — but
-/// a fix for this should not read it as covering that. (Raised by the same review.) Two ways out, and choosing between them is a design decision rather than a
-/// bug fix:
-///
-///  1. seal `session.attach` under the **machine** key. Its payload is a session id the relay already
-///     knows — it is the room name — plus `from_seq`, and the relay holds neither key, so it learns
-///     nothing either way; what widens is which *clients* could open it, from holders of that
-///     session's key to holders of the machine's. It also has to change the encryption scope only:
-///     the frame must still be routed to the session room, or relay authorization changes with it.
-///     (Refined by an independent review.)
-///  2. have the client refuse after a bounded wait for the key, so the deadlock becomes a reported
-///     failure instead of silence. Narrower, and leaves the attach undeliverable.
-///
-/// Until then `cadre attach` on such a session exits **0** having joined nothing, which #270's commit
-/// records from the far end.
-#[ignore = "records a defect: session.attach needs a session key that only a live session produces"]
+/// *targeted* reply survives the forwarder path. (Raised by an independent review of the original.)
 #[tokio::test]
 async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
     use cadre_forwarder::relay_transport::{

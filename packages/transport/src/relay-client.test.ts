@@ -322,6 +322,52 @@ describe("RelayTransportClient", () => {
     expect(events[0]).toEqual(event);
   });
 
+  /**
+   * **The attach for a session this client holds no key for still goes out, sealed under the
+   * machine key.**
+   *
+   * Without this it is discarded, and the discard is a deadlock rather than a delay: the attach is
+   * the request that would *cause* the grant it needs, so the machine never learns anyone asked,
+   * and `refetchOnce` cannot repair it because it re-fetches grants without resending what it
+   * dropped. `cadre attach` on such a session exited 0 having joined nothing.
+   *
+   * `s-9` has no grant, which is both the "session the machine no longer has" case and the
+   * room-join race in one fixture.
+   */
+  it("seals an attach under the machine key when it holds no session key", async () => {
+    await client.connect();
+    client.send({ type: "session.attach", sessionId: "s-9", fromSeq: 0 });
+
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const frame = uplink.frames[0] as { scope: string; sessionId: string; nonce: string; ciphertext: string };
+    // Encryption scope only: still session-scoped and still naming the session, so the relay routes
+    // and authorizes it exactly as before. Only the key differs.
+    expect(frame.scope).toBe("session");
+    expect(frame.sessionId).toBe("s-9");
+    expect(JSON.parse(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, machineKey)!).type)
+      .toBe("session.attach");
+  });
+
+  /** The session key is still preferred, so the ordinary path is byte-for-byte what it was. */
+  it("still uses the session key for an attach when it holds one", async () => {
+    await client.connect();
+    client.send({ type: "session.attach", sessionId: "s-1", fromSeq: 0 });
+
+    await vi.waitFor(() => expect(uplink.frames).toHaveLength(1));
+    const frame = uplink.frames[0] as { nonce: string; ciphertext: string };
+    expect(secretboxOpen({ nonce: frame.nonce, ciphertext: frame.ciphertext }, sessionKey)).not.toBeNull();
+  });
+
+  /** And nothing else falls back: a command that is not an attach is still held for its own key. */
+  it("does not fall back to the machine key for any other session command", async () => {
+    await client.connect();
+    client.send({ type: "session.input", sessionId: "s-9", text: "hi", userId: "u-1", clientMsgId: "u-1-0" });
+
+    // Nothing went out, and the client asked for grants instead - the pre-existing behaviour.
+    await vi.waitFor(() => expect(keysFetches).toBeGreaterThan(1));
+    expect(uplink.frames).toHaveLength(0);
+  });
+
   it("re-fetches grants once when a frame arrives for an unknown session key", async () => {
     await client.connect();
     const lateKey = generateSymmetricKey();
