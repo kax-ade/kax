@@ -646,7 +646,42 @@ mod tests {
         // transport server's uuid, so `local_owner_role_resolver` answers `owner`. This is the
         // sentence "a local test connection is an owner by construction", as an assertion.
         let local = ask(&shells, "9f1c8f3e-0d2b-4a44-9a1e-2c0a5f6b7c8d", "u-collab", true);
-        assert!(local.allowed(), "a loopback collaborator was refused: {:?}", local.refusals());
+        // Whatever the machine, the one refusal that must never appear is the *locality* one: that
+        // is this half of the claim, and it is what a role-or-locality regression would produce.
+        assert!(
+            !local.refusals().iter().any(|refusal| refusal.contains("local-only")),
+            "a loopback caller was refused for locality: {:?}",
+            local.refusals()
+        );
+        // `allowed()` only when the daemon is not elevated. An elevated `cadred` refuses every
+        // terminal outright - a shell would inherit the elevation - and that is a fact about the
+        // machine rather than about the rule measured here, so demanding `allowed()` fails on an
+        // administrator's shell for a reason the test is not about. CI runs elevated, which is how
+        // this shipped red. `tests/compose.rs` already draws the same distinction the same way.
+        let elevated = cadre_adapter::pty::is_elevated(
+            cadre_adapter::path_search::Platform::host(),
+            &std::env::vars().collect(),
+            &cadre_adapter::pty::shell::can_list_dir,
+        );
+        if elevated {
+            // Both halves, because `all` over an empty list is vacuously true: an elevated daemon
+            // that *allowed* the terminal would otherwise slip through the branch meant to tolerate
+            // it. `compose.rs` panics on the same mismatch for the same reason.
+            assert!(
+                !local.allowed(),
+                "an elevated daemon must refuse a terminal, not open one"
+            );
+            assert!(
+                local
+                    .refusals()
+                    .iter()
+                    .all(|refusal| refusal.to_lowercase().contains("elevat")),
+                "an elevated daemon must refuse for that reason and no other: {:?}",
+                local.refusals()
+            );
+        } else {
+            assert!(local.allowed(), "a loopback collaborator was refused: {:?}", local.refusals());
+        }
 
         // The caller issue #212 proposed building a relay for, in its production shape. It is
         // refused — for **locality**, which is a different message from the one the deleted test
