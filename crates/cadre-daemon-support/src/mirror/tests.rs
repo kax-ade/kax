@@ -512,6 +512,47 @@ async fn ends_a_mirror_whose_transcript_was_last_written_before_the_idle_window(
 }
 
 #[tokio::test]
+async fn never_dates_a_mirror_later_than_its_own_last_write() {
+    // A transcript written now and then back-dated is what a *copy* or a restore looks like: the
+    // file was created moments ago and its mtime is older. `startedAt` must not come out after
+    // `modifiedAt` — a session last written before it began is the same impossible record this
+    // whole change is about, just inverted.
+    let base = (now_ms() / 1000) * 1000;
+    let long_ago = base - 20 * 60 * 60 * 1000;
+
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "copied-1", "/x");
+    set_mtime(&path, long_ago);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    // The stat is supplied rather than taken from the file on purpose. `Metadata::created()`
+    // returns `Unsupported` on some filesystems, and a test that only checks the clamp when the
+    // host happens to report a birth time passes vacuously everywhere else — which is most of the
+    // ways CI differs from this machine.
+    let source = &f.discovery.opts.sources[0];
+    let info = StatInfo {
+        size: std::fs::metadata(&path).unwrap().len(),
+        modified_ms: long_ago,
+        created_ms: Some(base),
+    };
+    f.discovery.adopt(source, &path, &info, base).await;
+
+    let registered = f.manager.registered.lock().unwrap();
+    let mirror = &registered[0];
+    assert_eq!(mirror.modified_at, iso_8601(long_ago));
+    assert_eq!(
+        mirror.started_at.as_deref(),
+        Some(iso_8601(long_ago).as_str()),
+        "a birth time later than the last write must be clamped to it"
+    );
+}
+
+#[tokio::test]
 async fn keeps_a_mirror_running_once_it_has_grown_however_stale_its_mtime_reads() {
     // The mtime is only a stand-in for "when was this last worked on", and a weaker one than
     // watching the file grow. Once growth has been seen the stale-mtime rule must not fire, or a
@@ -1000,9 +1041,10 @@ async fn adopting_one_path_twice_concurrently_registers_it_once() {
     let source = &f.discovery.opts.sources[0];
     let size = std::fs::metadata(&path).unwrap().len();
     let now = 1000;
+    let info = StatInfo { size, modified_ms: now, created_ms: None };
     tokio::join!(
-        f.discovery.adopt(source, &path, size, now, now),
-        f.discovery.adopt(source, &path, size, now, now),
+        f.discovery.adopt(source, &path, &info, now),
+        f.discovery.adopt(source, &path, &info, now),
     );
     assert_eq!(f.manager.registered_ids(), vec!["raced-1".to_string()]);
     assert_eq!(f.discovery.tracked_len(), 1);
