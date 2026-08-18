@@ -891,7 +891,8 @@ fn carries_truncated_in_the_header_and_omits_it_when_the_screen_is_exact() {
     tiny.channel.emit("and the newest write on top of it");
     assert_eq!(tiny.bridge.snapshot_frame().0.truncated, Some(true));
 }
-// ------------------------------------------ the outstanding cursor query (#295)
+
+// ------------------------------------------ the outstanding cursor query (#295)
 //
 // The correlation this bridge exists to make possible: `CSI 1;2R` is a cursor report *and* modified
 // F3, so the only thing that tells them apart is whether the child asked *this viewer*. The question
