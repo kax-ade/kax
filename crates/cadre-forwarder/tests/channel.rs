@@ -896,6 +896,9 @@ struct FakePeer {
     events: tokio::sync::mpsc::UnboundedSender<PeerEvent>,
     accepted: Mutex<Vec<(String, DescriptionKind)>>,
     candidates: Mutex<Vec<String>>,
+    /// Raised to make `send` answer `NotOpen` — a data channel that has gone while the path still
+    /// believes it is open, which is what a raced close looks like from underneath.
+    gone: AtomicBool,
 }
 
 impl std::fmt::Debug for FakePeer {
@@ -935,6 +938,11 @@ impl RtcDataPeer for FakePeer {
         None
     }
     async fn send(&self, data: &str) -> Result<(), PeerError> {
+        // Exactly what `WebRtcRsPeer::send` does when the channel has been taken out from under it:
+        // `self.channel.lock().await.clone().ok_or(PeerError::NotOpen)?`.
+        if self.gone.load(Ordering::SeqCst) {
+            return Err(PeerError::NotOpen);
+        }
         self.sent.lock().expect("sent mutex").push(data.to_owned());
         Ok(())
     }
@@ -963,6 +971,7 @@ impl PeerFactory for FakeFactory {
             events: tx,
             accepted: Mutex::new(Vec::new()),
             candidates: Mutex::new(Vec::new()),
+            gone: AtomicBool::new(false),
         });
         self.made.lock().expect("made mutex").push(Arc::clone(&peer));
         (peer, rx)
@@ -1084,5 +1093,82 @@ async fn an_offer_is_answered_and_the_resulting_channel_carries_the_next_reply()
         h.host.connection_ids().last().map(String::as_str),
         Some("relay:m-signal:u-a"),
         "a channel command is attributed to the user the channel was bound to"
+    );
+}
+
+/// **Issue #247.** A send that raced the channel closing reaches the socket.io floor.
+///
+/// This is the race `WebRtcChannel`'s own doc comment used to describe as unclosable from this
+/// crate, and it is shaped the way it actually happens rather than the way it is easiest to stage:
+/// the `ChannelClose` event has not been drained yet, so the path's own `is_open()` still says `true`
+/// and both of `WebRtcChannel::send`'s openness checks pass — and the backend answers `NotOpen`,
+/// because the data channel underneath is already gone.
+///
+/// Before the fix, `WebRtcDataPath::send` discarded that refusal, so the frame was parked on a
+/// pre-open queue a single-use path never drains again *and* the uplink reported success. The frame
+/// reached neither path, and the floor DESIGN.md keeps for exactly this (Phase 4: socket.io frame
+/// forwarding is the reliability floor, WebRTC only a preference) was never asked.
+///
+/// The real path, the real `WebRtcChannel`, the real queue and the real fallback; only the SCTP
+/// association is a double.
+#[tokio::test]
+async fn a_send_that_races_the_channel_closing_falls_back_to_the_relay_floor() {
+    let factory = Arc::new(FakeFactory::default());
+    let peers = Arc::clone(&factory);
+    let h = harness("m-raced", vec![], |options| {
+        options.peer_factory = Some(factory as Arc<dyn PeerFactory>);
+    })
+    .await;
+    let recorded = h.relay.wait_for("the hello snapshot", |r| r.hello().is_some()).await;
+    let key = machine_key(&recorded, &h.rest.owner.secret_key);
+
+    h.relay.push(
+        "signal",
+        serde_json::to_value(SignalMessage {
+            r#type: SignalMessage::TYPE.to_owned(),
+            machine_id: "m-raced".to_owned(),
+            peer_id: "p-1".to_owned(),
+            relay_only: None,
+            sender_user_id: Some("u-a".to_owned()),
+            target_user_id: None,
+            body: SignalBody::SignalOffer(SignalOffer {
+                kind: SignalOffer::KIND.to_owned(),
+                sdp: "v=0 offer".to_owned(),
+            }),
+        })
+        .expect("a signal serializes"),
+    );
+    wait_until("the peer to be built", || !peers.made.lock().expect("made mutex").is_empty()).await;
+    let peer = peers.made.lock().expect("made mutex")[0].clone();
+    peer.events.send(PeerEvent::ChannelOpen).expect("the path is listening");
+
+    // A frame that really rides the channel first, so the assertion below cannot pass merely because
+    // the openness mirror had not come up yet — a different bug with the same symptom.
+    ask(&h, "m-raced", &key, "u-a", "s-live");
+    wait_until("the live reply on the data channel", || {
+        !peer.sent.lock().expect("sent mutex").is_empty()
+    })
+    .await;
+    let floor_before = h.relay.recorded().frames().len();
+
+    // The channel dies. Nothing fires `ChannelClose`, so the path still believes it is open — this is
+    // the window itself, not a tidy already-closed case.
+    peer.gone.store(true, Ordering::SeqCst);
+    ask(&h, "m-raced", &key, "u-a", "s-raced");
+
+    let recorded = h
+        .relay
+        .wait_for("the raced frame on the floor", |r| r.frames().len() > floor_before)
+        .await;
+    let frame = recorded.frames().last().cloned().expect("a floored frame");
+    assert_eq!(
+        marker_of(&open_frame(&frame, &key)),
+        "s-raced",
+        "the frame the channel lost is the one the relay carried"
+    );
+    assert_eq!(
+        peer.sent.lock().expect("sent mutex").len(),
+        1,
+        "and the backend never took it — only the pre-race frame is there"
     );
 }

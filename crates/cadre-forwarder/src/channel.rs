@@ -28,6 +28,11 @@
 //!
 //! and one **pump task per user** does the awaiting.
 //!
+//! Note what that `catch` in the TypeScript needs in order to mean anything: a `send` that *throws*.
+//! The port's first version of `WebRtcDataPath::send` returned `()`, which left this module's
+//! fallback unreachable for the very case the TypeScript wrote it for — issue #247, fixed by giving
+//! the path a `Result` ([`cadre_webrtc::data_path::SendError`]).
+//!
 //! # Why every targeted frame goes through the queue, not only the ones that ride the channel
 //!
 //! The obvious design — queue when the channel is open, send straight to the floor when it is not —
@@ -95,7 +100,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use cadre_protocol::generated::RelayFrame;
-use cadre_webrtc::data_path::WebRtcDataPath;
+use cadre_webrtc::data_path::{SendError, WebRtcDataPath};
+use cadre_webrtc::types::PeerError;
 use tokio::sync::mpsc;
 
 /// How many frames one user's outbound queue holds before overflow.
@@ -125,8 +131,21 @@ pub const WEBRTC_RS_MESSAGE_CEILING: usize = 65_536;
 /// and into that refusal. Sizing against 65535 keeps the two guards agreeing.
 pub const DEFAULT_CHANNEL_MESSAGE_LIMIT: usize = WEBRTC_RS_MESSAGE_CEILING - 1;
 
-/// Why a channel did not carry a frame. Every variant means **not delivered**, so the caller falls
-/// back to the socket floor; none of them means "maybe".
+/// Why a channel did not carry a frame. Every variant means the caller must put the frame on the
+/// socket floor.
+///
+/// # What an error claims, precisely
+///
+/// **Not confirmed delivered**, which is weaker than "nothing arrived" and deliberately so — the
+/// same distinction #219 had to draw for `PtyChannel::write`. Two of the three variants are decided
+/// *before* anything is handed to a backend, so for those the stronger claim does hold:
+/// [`Self::TooLarge`] is a measurement and [`Self::Closed`] is read off the path's own state. Only
+/// [`Self::Backend`] can come back from a write that already began, and a fallback for one of those
+/// may therefore deliver the frame twice.
+///
+/// That is the right trade and not a new hazard: the floor is at-least-once anyway (a relay socket's
+/// send queue survives a reconnect), so every consumer of a `relay.frame` is already written for a
+/// repeat, while a frame dropped on the assumption that it *probably* arrived is unrecoverable.
 #[derive(Debug, thiserror::Error)]
 pub enum ChannelError {
     /// The channel was not open at the moment of the send.
@@ -179,10 +198,11 @@ pub trait PeerChannel: Send + Sync + std::fmt::Debug {
     ///
     /// # Errors
     ///
-    /// [`ChannelError`]. An error means the frame was **not** delivered and the caller will put it
-    /// on the socket floor, so an implementation that cannot tell must report the failure rather
-    /// than swallow it — `data-path.ts` drops `peer.send` failures silently and that is the defect
-    /// this signature exists to prevent.
+    /// [`ChannelError`] — see there for exactly how much an error claims. An error means the frame
+    /// is **not confirmed delivered** and the caller will put it on the socket floor, so an
+    /// implementation that cannot tell must report the failure rather than swallow it:
+    /// `data-path.ts` drops `peer.send` failures silently and that is the defect this signature
+    /// exists to prevent.
     async fn send(&self, wire: &str) -> Result<(), ChannelError>;
 
     /// Tear the channel down. Idempotent.
@@ -345,9 +365,12 @@ async fn pump(
             }
         };
         if let Err(err) = channel.send(&wire).await {
-            // **The explicit fallback.** `data-path.ts` writes `peer.send(data)` with the error
-            // dropped, so an oversize refusal or a raced close loses the frame with nothing said.
-            // Here the frame goes to the relay and the refusal is logged with its reason.
+            // **The explicit fallback, and the point at which DESIGN.md's reliability floor
+            // engages.** `data-path.ts` writes `peer.send(data)` with the error dropped, so an
+            // oversize refusal or a raced close loses the frame with nothing said. Here the frame
+            // goes to the relay and the refusal is logged with its reason. Issue #247 was that half
+            // of this branch was unreachable — `WebRtcDataPath::send` returned `()`, so a frame the
+            // channel lost still read as sent and the floor was never asked.
             log(&format!(
                 "[cadred:webrtc] data channel refused a {} byte frame for {user_id} ({err}); \
                  falling back to the relay socket for this frame",
@@ -362,23 +385,27 @@ async fn pump(
 ///
 /// # Two things this wrapper must do that the path cannot
 ///
-/// 1. **Report a refusal.** `WebRtcDataPath::send` returns `()` — it drops the peer's error, as
-///    `data-path.ts` does. So the two refusals that matter are detected *before* the handoff: the
-///    size check below reproduces `WebRtcRsPeer::send`'s own `>= max` guard one byte lower (see
-///    [`DEFAULT_CHANNEL_MESSAGE_LIMIT`]), and the openness check turns a send into a closed path —
-///    which the path would silently park in its dead pre-open queue — into [`ChannelError::Closed`].
+/// 1. **Refuse an oversize frame early.** The size check below reproduces `WebRtcRsPeer::send`'s own
+///    `>= max` guard one byte lower (see [`DEFAULT_CHANNEL_MESSAGE_LIMIT`]), so a frame that would
+///    kill the association never reaches it.
 /// 2. **Mirror openness synchronously.** [`mirror_openness`] feeds the `AtomicBool` from the
-///    path's own state stream.
+///    path's own state stream, because `WebRtcDataPath::is_open` is `async` and the send path that
+///    reads it may not await.
 ///
-/// # The residual race, stated rather than hidden
+/// # The close-race, and how it is now closed (issue #247)
 ///
 /// Between `path.is_open().await` returning `true` and `path.send(..)` taking the same lock, the
-/// channel can close. The path then pushes the frame onto its pre-open queue, and because a path is
-/// single-use that queue never drains: the frame is lost, and this wrapper reports success. The
-/// window is one lock acquisition wide and it is **not closable from this crate** — the fix is for
-/// `WebRtcDataPath::send` to return a `Result` (it already knows: it holds `state.open` and the
-/// peer's error), at which point this wrapper propagates it and the pump's existing fallback
-/// carries the frame. Recorded in the port's defect list rather than papered over.
+/// channel can close. This used to be unfixable from here: `WebRtcDataPath::send` returned `()`, so
+/// the path parked the frame on its pre-open queue — which, a path being single-use, never drains
+/// again — and this wrapper reported success. The frame was lost and the socket floor never engaged,
+/// which is the whole point of having a floor.
+///
+/// `WebRtcDataPath::send` now returns `Result<(), cadre_webrtc::data_path::SendError>` and
+/// distinguishes "not open **yet**" from "not open **any more**", so the raced frame comes back as
+/// [`ChannelError::Closed`] and [`pump`]'s existing fallback carries it over the relay. The two
+/// openness checks below are kept even so: they are cheaper than a lock plus a backend round trip on
+/// a path everything is already known to be wrong with, and the mirror is the only one of the three
+/// readable without awaiting.
 pub struct WebRtcChannel {
     path: Arc<WebRtcDataPath>,
     open: Arc<AtomicBool>,
@@ -432,8 +459,18 @@ impl PeerChannel for WebRtcChannel {
         if !self.path.is_open().await {
             return Err(ChannelError::Closed);
         }
-        self.path.send(wire).await;
-        Ok(())
+        self.path.send(wire).await.map_err(|err| match err {
+            // The raced close, and the reason this method is not `Ok(())` any more. `NotOpen` from
+            // the peer is the same event seen one layer down, so it answers the same way: the frame
+            // is retryable on another path, which is what the floor is.
+            SendError::Closed | SendError::Peer(PeerError::NotOpen) => ChannelError::Closed,
+            // Unreachable from here: a path only queues while it has never opened, and the checks
+            // above have established that it has. Reported as a backend refusal rather than
+            // relabelled `Closed`, because `Closed` says "the other path will do" and a full
+            // pre-open queue on an open path would say "this state machine is wrong".
+            SendError::QueueFull => ChannelError::Backend(err.to_string()),
+            SendError::Peer(PeerError::Backend(text)) => ChannelError::Backend(text),
+        })
     }
 
     async fn close(&self) {

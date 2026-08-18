@@ -92,6 +92,23 @@ pub(crate) enum PtyOp {
     Dispose { session_id: String },
 }
 
+/// The durable work a finished session still owes, handed **out** of the state lock.
+///
+/// Issue #248. [`State::finish_session`] runs inside `with_state`, where nothing may await, and the
+/// `live_session` row it has to clear is a database delete. The three ways out of that were: spawn
+/// the clear (which is #149's C10 one layer along — an unawaited clear can lose to process exit),
+/// reshape the pump, or hand the work back to the pump, which is already an `async` task and only
+/// *called* `finish_session` from a synchronous closure. This is the third: the state decides, the
+/// pump awaits. `Option::None` from `finish_session` means "nothing ended", which is not the same as
+/// "nothing to clear" — an eviction and a rebind both leave the row to their successor.
+#[must_use]
+pub(crate) struct Finished {
+    /// The vendor id this binding learned *after* its row was written, when it learned one. Passed to
+    /// `retire_pty` as its second key; see that method's divergence note for why the row can be under
+    /// two names at once.
+    pub late_native_id: Option<String>,
+}
+
 /// Builds the tailer for a deferred mirror. `start_offset` resumes an evicted tailer exactly, so a
 /// re-attach does not re-emit lines the client already saw.
 pub type MirrorFactory = Arc<
@@ -970,7 +987,25 @@ impl State {
                 }
             }
             let Some(inner) = me.upgrade() else { return };
-            inner.with_state(|state| state.finish_session(&session_id, epoch, status));
+            let finished = inner.with_state(|state| state.finish_session(&session_id, epoch, status));
+            // **Issue #248: the durable half of the teardown, on the one path that had none.** A CLI
+            // that exits on its own — `/exit`, or a crash — reaches `finish_session` and nothing
+            // else, so before this the `live_session` row outlived the process it described until an
+            // explicit `stop` or a daemon shutdown, which for a session nobody stops is forever. The
+            // TypeScript's `void this.retirePty(..)` was here and unawaited; the port dropped it
+            // entirely.
+            //
+            // Awaited rather than spawned, which is the point: this task is already `async`, so the
+            // clear needs no detaching and cannot lose a race with process exit. And it is awaited
+            // **before** `pump_finished`, so `stop`'s `await_pump` implies the row is already gone —
+            // which is what makes `stop`'s own `retire_pty` a no-op rather than a second deleter, and
+            // what stops the clear ever reaching past its own binding into the row a replacement has
+            // just written. Measured, not assumed: replacing this with a `tokio::spawn` whose clear
+            // lands late reds all three of `durability.rs`'s self-exit tests, including the
+            // successor's (`an_awakening_after_a_self_exit_keeps_the_row_of_the_binding_that_replaced_it`).
+            if let Some(finished) = finished {
+                inner.retire_pty(&session_id, finished.late_native_id.as_deref()).await;
+            }
             inner.pump_finished(&session_id, epoch);
         });
     }
@@ -1065,11 +1100,27 @@ impl State {
     /// eviction; this reads the registration, which does not. Fenced by
     /// `materialising_past_the_cap_evicts_the_least_recently_attached_unwatched_mirror`, which
     /// asserts both that nothing is emitted and that the summary stays on the roster.
-    pub fn finish_session(&mut self, session_id: &str, epoch: u64, status: SessionStatus) {
+    ///
+    /// # Why it returns something (issue #248)
+    ///
+    /// `Some` means a registration was really retired, and the caller owes the durable half: clearing
+    /// the `live_session` row, which is `async` and therefore cannot happen here. `None` means
+    /// nothing ended — a rebind or an eviction — and there is deliberately nothing to clear, because
+    /// in both cases the row belongs to the binding that is replacing this one. See [`Finished`].
+    pub fn finish_session(
+        &mut self,
+        session_id: &str,
+        epoch: u64,
+        status: SessionStatus,
+    ) -> Option<Finished> {
         // The conversation is not ending, it is changing how it runs. See [`State::rebinding`] for
         // why this cannot be folded into the epoch match below the way eviction is.
+        //
+        // **`None` here also keeps the durable row where it belongs**: a rebind's replacement writes
+        // its own row, and `record_live_pty` clears the one it superseded. Retiring the terminal from
+        // this side would delete the row the incoming binding is about to be identified by.
         if self.rebinding.contains(session_id) {
-            return;
+            return None;
         }
         let known = self
             .closing
@@ -1077,13 +1128,32 @@ impl State {
             .map(|s| s.epoch)
             .or_else(|| self.sessions.get(session_id).map(|s| s.epoch));
         if known != Some(epoch) {
-            return;
+            return None;
         }
         // The CLI exited on its own — a human typing `/exit`, or a crash. Nothing else would retire
         // its terminal: `stop` is what disposes bridges, and a client that never calls it would be
         // left with a bridge holding subscribers for a process that is gone, and a spinner animating
         // a dead session because the `idle` edge never came.
         self.dispose_pty(session_id);
+        // Read here, **while the `Session` still exists**, for the same reason `stop` reads it before
+        // stopping the agent: a vendor whose native id arrives late (Codex) learns it only from the
+        // live agent, and the row was written before it was known. Looked for in `closing` as well as
+        // `sessions`, because a `stop` has already moved it there by the time this runs. The
+        // conversation row is updated with it too, so a `stop` arriving afterwards sees the same name
+        // rather than re-deriving a different one.
+        let late_native_id = {
+            let late = self
+                .sessions
+                .get(session_id)
+                .or_else(|| self.closing.get(session_id))
+                .and_then(Session::vendor_session_id);
+            self.conversation_of.get_mut(session_id).and_then(|live| {
+                if live.native_session_id.is_none() {
+                    live.native_session_id = late;
+                }
+                live.native_session_id.clone()
+            })
+        };
         // Every question this agent was still holding. The CLI died mid-prompt, or somebody stopped
         // the session; either way nothing can answer them now, and a client left showing an
         // actionable Allow / Deny would be offering a decision that cannot land.
@@ -1102,6 +1172,7 @@ impl State {
             self.emit_lifecycle(session_id, change, None);
         }
         self.closing.remove(session_id);
+        Some(Finished { late_native_id })
     }
 
     // ------------------------------------------------------------- approvals
