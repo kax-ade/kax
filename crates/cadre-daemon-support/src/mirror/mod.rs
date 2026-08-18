@@ -225,6 +225,11 @@ pub struct DeferredMirror<Tail> {
     pub binding_id: Option<String>,
     /// The transcript file's mtime, as an ISO-8601 instant.
     pub modified_at: String,
+    /// When the session really began, as an ISO-8601 instant, where the filesystem records the
+    /// transcript's creation time. `None` leaves the manager to fall back — the daemon's own
+    /// notion of "now" is the only other candidate, and it is the moment of *discovery*, which
+    /// for anything a human started earlier is simply wrong.
+    pub started_at: Option<String>,
 }
 
 /// The six methods `MirrorDiscovery` calls on `SessionManager`, and nothing else.
@@ -309,6 +314,9 @@ struct Tracked {
     /// the daemon was down, and "when was this session last worked on" is a question only the
     /// file can answer.
     modified_ms: i64,
+    /// The transcript's creation time as of adoption, where the filesystem records one. Never
+    /// re-read: a file is created once, so the answer cannot improve.
+    created_ms: Option<i64>,
     /// True once *this daemon* has seen the file grow. Until then `last_activity_ms` is only the
     /// moment of adoption and says nothing about the session, which is why [`Self::modified_ms`]
     /// is consulted instead; after it, growth is the better signal and the mtime is not consulted
@@ -658,18 +666,15 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         if now - info.modified_ms > freshness_ms {
             return; // stale
         }
-        self.adopt(source, path, info.size, info.modified_ms, now)
-            .await;
+        self.adopt(source, path, &info, now).await;
     }
 
-    async fn adopt(
-        &self,
-        source: &MirrorSource<Tail>,
-        path: &Path,
-        size: u64,
-        modified_ms: i64,
-        now: i64,
-    ) {
+    async fn adopt(&self, source: &MirrorSource<Tail>, path: &Path, info: &StatInfo, now: i64) {
+        let StatInfo {
+            size,
+            modified_ms,
+            created_ms,
+        } = *info;
         let Some(loc) = source.locate.locate(path).await else {
             self.state
                 .lock()
@@ -699,6 +704,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                     last_size: size,
                     last_activity_ms: now,
                     modified_ms,
+                    created_ms,
                     seen_growth: false,
                     status: MirrorStatus::Running,
                     listed: false,
@@ -742,13 +748,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
     }
 
     fn list(&self, source: &MirrorSource<Tail>, path: &Path, loc: &MirrorLocation) {
-        let modified_ms = {
+        let (modified_ms, created_ms) = {
             let mut state = self.state.lock().expect("mirror state");
             let Some(entry) = state.tracked.get_mut(path) else {
                 return;
             };
             entry.listed = true;
-            entry.modified_ms
+            (entry.modified_ms, entry.created_ms)
         };
 
         // Deferred: the tailer is built on the first `session.attach`, never at discovery. This
@@ -780,6 +786,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             resume_id: Some(loc.resume_id.clone()),
             binding_id: self.opts.binding_id.clone(),
             modified_at: iso_8601(modified_ms),
+            started_at: created_ms.map(iso_8601),
         });
     }
 
@@ -988,9 +995,17 @@ impl Drop for ScanGuard<'_> {
     }
 }
 
+#[derive(Clone, Copy)]
 struct StatInfo {
     size: u64,
     modified_ms: i64,
+    /// When the transcript was created, where the filesystem will say — which for a file one
+    /// vendor process opens once and appends to is when the *session* began.
+    ///
+    /// `Option` because not every platform and filesystem records it: Windows always does, ext4
+    /// and btrfs do, and older kernels or exotic mounts return `Unsupported`. Nothing may depend
+    /// on it being present.
+    created_ms: Option<i64>,
 }
 
 async fn safe_stat(path: &Path) -> Option<StatInfo> {
@@ -999,6 +1014,7 @@ async fn safe_stat(path: &Path) -> Option<StatInfo> {
     Some(StatInfo {
         size: meta.len(),
         modified_ms: system_time_ms(modified),
+        created_ms: meta.created().ok().map(system_time_ms),
     })
 }
 

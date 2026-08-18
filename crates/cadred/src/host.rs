@@ -623,6 +623,7 @@ mod tests {
             None,
             Some("b-1".to_owned()),
             None,
+            None,
         );
         manager.register_deferred_mirror(
             "s-unbound",
@@ -632,6 +633,7 @@ mod tests {
             factory,
             None,
             // What every local-socket spawn used to record.
+            None,
             None,
             None,
         );

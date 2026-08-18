@@ -1000,9 +1000,10 @@ async fn adopting_one_path_twice_concurrently_registers_it_once() {
     let source = &f.discovery.opts.sources[0];
     let size = std::fs::metadata(&path).unwrap().len();
     let now = 1000;
+    let info = StatInfo { size, modified_ms: now, created_ms: None };
     tokio::join!(
-        f.discovery.adopt(source, &path, size, now, now),
-        f.discovery.adopt(source, &path, size, now, now),
+        f.discovery.adopt(source, &path, &info, now),
+        f.discovery.adopt(source, &path, &info, now),
     );
     assert_eq!(f.manager.registered_ids(), vec!["raced-1".to_string()]);
     assert_eq!(f.discovery.tracked_len(), 1);

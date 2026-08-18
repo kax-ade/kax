@@ -1547,7 +1547,8 @@ pub(crate) fn discovered_summary(
     vendor: Vendor,
     cwd: &str,
     modified_at: Option<String>,
-    started_at: String,
+    discovered_started_at: Option<String>,
+    now: String,
 ) -> SessionSummary {
     SessionSummary {
         session_id: session_id.to_string(),
@@ -1555,10 +1556,19 @@ pub(crate) fn discovered_summary(
         vendor,
         cwd: cwd.to_string(),
         status: SessionStatus::Running,
-        // `startedAt` is when *this daemon* first saw the transcript, not when the human started it,
-        // so it is the worst of the two candidates; the file's mtime is the real answer.
-        modified_at: Some(modified_at.unwrap_or_else(|| started_at.clone())),
-        started_at,
+        // Both timestamps prefer what the *file* says over what this daemon happened to notice.
+        // `now` is the moment of discovery, so for anything a human started before the daemon
+        // came up it is simply wrong -- and wrong in a way that shows: a mirror whose `startedAt`
+        // is its adoption instant reports having been modified *before* it started, which is
+        // impossible, and a restart stamps every mirror with the same restart instant instead of
+        // the chronology a client wants to sort by.
+        modified_at: Some(modified_at.clone().unwrap_or_else(|| now.clone())),
+        // The transcript's creation time when the filesystem records one; failing that its mtime,
+        // which is at least an instant the session demonstrably existed and never later than
+        // `now`; only then the moment of discovery.
+        started_at: discovered_started_at
+            .or(modified_at)
+            .unwrap_or(now),
         last_seq: -1,
         // Placeholders: both axes are overwritten by the derivation on every emit. `occupied` rather
         // than `dead` because if one ever *did* escape underived, the cautious value is the one that
