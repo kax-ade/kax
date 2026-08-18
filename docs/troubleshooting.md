@@ -215,6 +215,59 @@ binding — `cadre bindings` prints its id in the first column, and that id is t
 against the new one and restart the daemon. (`cadre logout` is not implemented; see
 [install](./install.md#6b-enrol-this-machine).)
 
+### A machine was enrolled by mistake, and now it is in the roster forever
+
+CADRE has no supported un-enrol operation. No CLI verb, no relay route, and nothing the desktop
+app can reach removes a machine row once an auth key has minted one, so it stays in the roster as
+an `offline` line — for its owner and for the other members of its workspace, who reach it through
+the machine layer's workspace fall-through rather than through an explicit share (so withdrawing a
+share does not hide it either):
+
+```
+$ cadre ps
+win-desktop     cmsxn6jue0007o41aetza1vay  online   caps=claude,codex
+liu-nas         cmsxn7zmq0008tdpjib8i8f2o  online   caps=claude
+revoke-probe-1  cmsy7gbxp000aca80yopyhgz2  offline
+```
+
+The relay serves nine `/machines` paths and none of them deletes one; `DELETE
+/machines/{id}/shares/{userId}` withdraws a *share*, which is a different thing. Deleting the
+workspace is not a way round it either — `DELETE /workspaces/{id}` **refuses** while the workspace
+still has machines, and the schema would only orphan them if it did not (`Machine.workspaceId` is
+`ON DELETE SET NULL`). Easy to hit: a typo in `--name`, a test enrolment, a box that has been
+decommissioned.
+
+**What you can do**, and it is worth doing:
+
+```sh
+cadre invite list                    # the keys in this workspace, by id
+cadre invite revoke <keyId>          # nothing more can be enrolled with that key
+```
+
+— and on the machine itself, delete its `bindings/<bindingId>.json` under the CADRE config
+directory (`~/.cadre`, or `$CADRE_CONFIG_DIR`) and restart the daemon, so it stops dialling the
+relay. `cadre bindings` prints the id.
+
+`invite list` shows keys, not which machine each one enrolled, so the first line is "revoke the key
+you handed out" rather than a lookup. And revoking it does **not** un-enrol what it already
+enrolled: enrolment exchanges the key for a binding with its own keypair, and the daemon
+authenticates with that from then on — which is exactly why the machine keeps working, and why
+deleting the binding is the part that stops it.
+
+**What that does not do** is remove the row. The entry stays, listed `offline`, with no
+capabilities — `cadre ps` suppresses those for an offline machine deliberately, because a
+last-known list would read as current. It costs a line in the roster and up to one extra
+session-list request per dead machine when `cadre attach` resolves a session id: the lookup tries
+online machines first and stops at the first that owns it, so only a lookup that finds nothing
+walks them all.
+
+Whether a machine *should* be removable is a design question rather than a missing switch: who
+may do it, and what becomes of its sessions, key grants and archives.
+
+There is no cleanup today, only isolation: `cadre workspaces create` and re-enrolling the machines
+you want gives you a workspace whose roster is what you meant, while the old one keeps its stale
+rows and cannot be deleted while they exist.
+
 ### The sign-in page 404s
 
 `cadre login <relay-url>` opens `<relay>/device`. Two ways that page is missing, both
