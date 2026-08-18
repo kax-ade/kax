@@ -2,7 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import { createSessionStore } from "../store/store.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import type { JoinedServer } from "../store/context.js";
 import { AppProvider } from "../react/context.js";
 import { SharePanel } from "./SharePanel.js";
 import type { Controller } from "../store/controller.js";
@@ -11,13 +11,14 @@ const kp = generateSigningKeyPair();
 
 function storeWithUser() {
   const store = createSessionStore();
-  const account: PersistedRelayAccount = {
+  const server: JoinedServer = {
+    serverId: "http://relay.test#u-1",
     relayUrl: "http://relay.test", userId: "u-1",
     publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Owner",
   };
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
+  store.getState().setActiveScope({ contextId: server.serverId });
   return store;
 }
 

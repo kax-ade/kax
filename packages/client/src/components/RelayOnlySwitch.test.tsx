@@ -3,7 +3,7 @@
  *
  * **The defect under test is that the control did nothing.** `relayOnly` reaches WebRTC once, when a
  * transport is constructed, and becomes `iceTransportPolicy: "relay"` on the peer connections that
- * transport builds. The old switch wrote the setting and called `ensureContextForAccount` - which
+ * transport builds. The old switch wrote the setting and called `ensureContextForServer` - which
  * returns early for an existing context - so on a live P2P session the peer connection kept its old
  * policy and host candidates kept flowing, with nothing on screen admitting it.
  *
@@ -15,11 +15,12 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
-import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
+import { selectActiveServer, type JoinedServer } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { RelayOnlySwitch, relayOnlyStatus } from "./RelayOnlySwitch.js";
 
-const ACCOUNT: PersistedRelayAccount = {
+const SERVER: JoinedServer = {
+  serverId: "http://relay.test#u-1",
   relayUrl: "http://relay.test",
   userId: "u-1",
   publicKey: "pk",
@@ -31,10 +32,10 @@ function controllerWith(reconnect: () => Promise<void>): Controller {
   return { reconnect } as unknown as Controller;
 }
 
-function activate(store: ReturnType<typeof createSessionStore>, account: PersistedRelayAccount = ACCOUNT) {
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+function activate(store: ReturnType<typeof createSessionStore>, server: JoinedServer = SERVER) {
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
+  store.getState().setActiveScope({ contextId: server.serverId });
 }
 
 function renderSwitch(store: ReturnType<typeof createSessionStore>, reconnect = vi.fn(async () => {})) {
@@ -49,7 +50,7 @@ function renderSwitch(store: ReturnType<typeof createSessionStore>, reconnect = 
 const toggle = () => screen.getByLabelText("relay-only (hide IP from peers)");
 const statusText = () => screen.getByLabelText("relay-only status").textContent ?? "";
 const relayOnly = (store: ReturnType<typeof createSessionStore>) =>
-  selectActiveRelayAccount(store.getState())?.relayOnly;
+  selectActiveServer(store.getState())?.relayOnly;
 
 describe("relayOnlyStatus", () => {
   it("reports the live transport, not the setting, whenever the two disagree", () => {
@@ -165,7 +166,7 @@ describe("RelayOnlySwitch", () => {
    */
   it("applies a switch-off immediately without a reconnect, and says the connection is still relay-only", () => {
     const store = createSessionStore();
-    activate(store, { ...ACCOUNT, relayOnly: true });
+    activate(store, { ...SERVER, relayOnly: true });
     store.getState().setConnection("connected");
     store.getState().setTransportMode({ mode: "relay", relayOnly: true });
     const reconnect = renderSwitch(store);
@@ -195,7 +196,7 @@ describe("RelayOnlySwitch", () => {
    */
   it("lets the user apply a setting the live connection never picked up", () => {
     const store = createSessionStore();
-    activate(store, { ...ACCOUNT, relayOnly: true });
+    activate(store, { ...SERVER, relayOnly: true });
     store.getState().setConnection("connected");
     store.getState().setTransportMode({ mode: "p2p" });
     const reconnect = renderSwitch(store);
@@ -228,17 +229,17 @@ describe("RelayOnlySwitch", () => {
   });
 
   /**
-   * The setting has two homes and both are read: the persisted account is what the next transport is
-   * built from, and the context identity is what `ensureContextForAccount` seeded once and would
+   * The setting has two homes and both are read: the persisted server is what the next transport is
+   * built from, and the context identity is what `ensureContextForServer` seeded once and would
    * otherwise keep forever. They disagreeing is how this state got confusing in the first place.
    */
-  it("keeps the persisted account and the context identity in step", () => {
+  it("keeps the persisted server and the context identity in step", () => {
     const store = createSessionStore();
     activate(store);
     renderSwitch(store);
 
     fireEvent.click(toggle());
     expect(relayOnly(store)).toBe(true);
-    expect(store.getState().contexts.get(ACCOUNT.relayUrl)?.identity?.relayOnly).toBe(true);
+    expect(store.getState().contexts.get(SERVER.serverId)?.identity?.relayOnly).toBe(true);
   });
 });

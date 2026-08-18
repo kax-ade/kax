@@ -220,7 +220,7 @@ async function bootAgainstRealDaemon(page: Page, options: { occupied: boolean })
     name: "Boot User",
     themeId: "quiet-editorial",
     themeMode: "dark",
-    relayAccounts: [],
+    servers: [],
     pinnedWorkspaces: [],
   };
   await page.addInitScript(

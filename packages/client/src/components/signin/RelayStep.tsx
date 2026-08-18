@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { parseServerInvite } from "../../relay/invite.js";
 import { probeRelay, type RelayProbe } from "../../relay/version.js";
 import { BUILD_VERSION } from "../../platform/buildVersion.js";
 import { OFFICIAL_RELAY_URL, hasOfficialRelay } from "../../platform/officialRelay.js";
@@ -7,7 +8,15 @@ import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
 
 /**
- * Step one of sign-in: which relay.
+ * Step one of joining a server: which one.
+ *
+ * "Server" is the user's word for a relay you have joined, so this screen offers the public one or
+ * an invite link, and everything below it still speaks of relays - that is the wire address, and
+ * `probeRelay` is what decides whether the thing at the other end is one.
+ *
+ * An invite link names the server and nothing else (there is no server-level invite in the
+ * protocol - see relay/invite.ts), so it is reduced to an origin here and then probed exactly as a
+ * typed address is.
  *
  * The probe is not a connectivity check. It is the step immediately before a password is
  * typed, so the origin it blesses is the origin that receives the password — see relay/version.ts
@@ -46,12 +55,22 @@ export function RelayStep({
     setChecking(true);
     setProblem("");
     try {
-      const result = await probeRelay(target, { fetchImpl, clientVersion: BUILD_VERSION });
+      // The invite link is unwrapped before the probe, not after: `probeRelay` refuses a query or a
+      // fragment outright (a base url with either is not a base url), so `cadre://join?relay=...`
+      // would be rejected as malformed rather than followed to the server it names.
+      const invite = parseServerInvite(target);
+      if ("problem" in invite) {
+        setProblem(invite.problem);
+        return;
+      }
+      const result = await probeRelay(invite.relayUrl, { fetchImpl, clientVersion: BUILD_VERSION });
       if (result.kind === "ok") {
         onResolved(result.url);
         return;
       }
-      setProblem(explain(result, target));
+      // The parsed origin, not the raw box: an invite link's `host` is `join`, and naming that in
+      // a failure sentence would point the reader at a host that does not exist.
+      setProblem(explain(result, invite.relayUrl));
     } finally {
       setChecking(false);
     }
@@ -66,19 +85,19 @@ export function RelayStep({
       }}
     >
       <fieldset className="grid gap-3">
-        <legend className="sr-only">Which relay</legend>
+        <legend className="sr-only">Which server</legend>
         {official ? (
           <label className="flex items-start gap-3 rounded-md border border-border p-3 text-sm">
             <input
               type="radio"
               name="relay-choice"
-              aria-label="use the official relay"
+              aria-label="join the public server"
               className="mt-1"
               checked={choice === "official"}
               onChange={() => setChoice("official")}
             />
             <span>
-              <span className="font-medium">Use the official relay</span>
+              <span className="font-medium">Join the public server</span>
               <span className="mt-0.5 block break-all font-mono text-xs text-muted-foreground">
                 {officialUrl}
               </span>
@@ -90,17 +109,17 @@ export function RelayStep({
           <input
             type="radio"
             name="relay-choice"
-            aria-label="enter a relay url"
+            aria-label="enter an invite link or address"
             className="mt-1"
             checked={choice === "custom"}
             onChange={() => setChoice("custom")}
           />
           <span className="grid flex-1 gap-2">
-            <span className="font-medium">Enter a URL</span>
+            <span className="font-medium">Paste an invite link or address</span>
             <Input
               id="signin-relay-url"
-              aria-label="relay url"
-              placeholder="https://relay.example.com"
+              aria-label="invite link or address"
+              placeholder="cadre://join?relay=... or relay.example.com"
               value={url}
               onFocus={() => setChoice("custom")}
               onChange={(event) => setUrl(event.target.value)}

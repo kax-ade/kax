@@ -597,7 +597,7 @@ test("the packaged window boots against a daemon and opens a session", async () 
     name: "Packaged User",
     themeId: "quiet-editorial",
     themeMode: "dark",
-    relayAccounts: [],
+    servers: [],
     pinnedWorkspaces: [],
   };
   // Written into the window's own storage and then reloaded, because there is no fresh profile to
@@ -640,11 +640,19 @@ test("the packaged window boots against a daemon and opens a session", async () 
  * impossible to sign into - and every gate in the repo missed it, because the one scenario that
  * renders `LoginPanel` passes `openBrowser={() => {}}`.
  *
- * So this drives the **real sign-in panel** in the installed window rather than invoking the new
- * command directly: the rail's sign-in button, a relay URL typed into the real field, the real
- * submit. Everything between the button and the OS is production code - `LoginPanel`'s default
- * opener, `tauriPlatform.openExternal`, the IPC, `browser.rs`. Invoking the command on its own would
- * stay green if the panel went back to `window.open` tomorrow, which is exactly how this bug lived.
+ * So this drives the **real join flow** in the installed window rather than invoking the new
+ * command directly: the rail's server corner, its `Join a server...` item, a relay URL typed into
+ * the real field, the real submit. Everything between the button and the OS is production code -
+ * `LoginPanel`'s default opener, `tauriPlatform.openExternal`, the IPC, `browser.rs`. Invoking the
+ * command on its own would stay green if the panel went back to `window.open` tomorrow, which is
+ * exactly how this bug lived.
+ *
+ * Only reachable against an installed build (`playwright.packaged.config.ts`; the default config
+ * ignores this file), so the locators below are retargeted with the rest of the suite but not
+ * re-measured here. They are not the whole story: the device flow this asserts was removed from the
+ * desktop when password sign-in landed, so the `PKGDCODE` half below has nothing to match and the
+ * test needs rewriting against the flow that replaced it - the same issue that owns the flow's
+ * return as a QR / mobile approval, noted in `scenarios.spec.ts`.
  *
  * *This test opens a real browser window on the machine that runs it*, at a `127.0.0.1` page that
  * says so. That is unavoidable: anything less is not evidence that the hop works.
@@ -691,14 +699,16 @@ test("the sign-in panel hands its verification URL to a real browser", async () 
     await page.goto("http://tauri.localhost/index.html");
     await expect(
       page.getByRole("region", { name: "chats" }),
-      "the workbench never started, so there was no rail to sign in from",
+      "the workbench never started, so there was no rail to join a server from",
     ).toBeVisible({ timeout: 60_000 });
 
-    await page.getByRole("button", { name: "sign in" }).click();
-    const dialog = page.getByRole("dialog", { name: "sign in" });
+    // By attribute: Radix's menu is modal, so the trigger goes `aria-hidden` once it is open.
+    await page.locator('button[aria-label="servers"]').click();
+    await page.getByRole("menuitem", { name: "join a server" }).click();
+    const dialog = page.getByRole("dialog", { name: "Join a server" });
     await expect(dialog).toBeVisible();
-    await dialog.getByLabel("relay url").fill(relayUrl);
-    await dialog.getByRole("button", { name: "Sign in" }).click();
+    await dialog.getByLabel("invite link or address").fill(relayUrl);
+    await dialog.getByRole("button", { name: "Continue" }).click();
 
     // The device code arrived, so the panel is on the screen whose whole job is the browser hop.
     await expect(dialog.getByText("PKGDCODE")).toBeVisible({ timeout: 30_000 });

@@ -1,17 +1,17 @@
 import { useState } from "react";
 import { useSessionState } from "../react/context.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import type { JoinedServer } from "../store/context.js";
 import { Button } from "./ui/button.js";
 import { SignInDialog } from "./SignInDialog.js";
 
 /**
- * The gate over the editor when the active relay context has no usable account.
+ * The gate over the editor when the active relay context has no usable membership.
  *
  * # Why this still exists
  *
  * The sign-in redesign moves the entry point to the rail's `+`, and the first draft of it
  * deleted this overlay outright on the argument that you cannot select a relay you are not
- * signed in to. That argument is wrong, and a review caught it: an account can be *persisted*
+ * signed in to. That argument is wrong, and a review caught it: a membership can be *persisted*
  * and no longer valid. Tokens expire, a device gets revoked, an account is removed on the relay,
  * settings are restored onto a new machine. In every one of those the app boots straight into a
  * relay context whose credentials do not work.
@@ -23,13 +23,13 @@ import { SignInDialog } from "./SignInDialog.js";
  * two implementations.
  */
 export function RelayAuthRequired({ relayUrl }: { relayUrl?: string }) {
-  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
-  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
+  const addServer = useSessionState((s) => s.addServer);
+  const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
   const [open, setOpen] = useState(false);
 
-  function signedIn(account: PersistedRelayAccount): void {
-    addRelayAccount(account);
-    ensureContextForAccount(account);
+  function signedIn(server: JoinedServer): void {
+    addServer(server);
+    ensureContextForServer(server);
     setOpen(false);
   }
 
@@ -54,9 +54,9 @@ export function RelayAuthRequired({ relayUrl }: { relayUrl?: string }) {
           initialRelayUrl={relayUrl}
           onClose={() => setOpen(false)}
           onSignedIn={signedIn}
-          onPersist={(account) => {
-            addRelayAccount(account);
-            ensureContextForAccount(account);
+          onPersist={(server) => {
+            addServer(server);
+            ensureContextForServer(server);
           }}
         />
       ) : null}

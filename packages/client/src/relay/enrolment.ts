@@ -31,7 +31,7 @@ import {
   postRecoveryWrap as realPostRecoveryWrap,
   provisionRecovery as realProvisionRecovery,
 } from "./recovery.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import { deriveServerId, type JoinedServer } from "../store/context.js";
 
 interface DeviceInfoResponse {
   deviceId: string;
@@ -57,7 +57,7 @@ export interface EnrolmentInput {
   displayName: string;
   keys: { publicKey: string; secretKey: string };
   refreshToken?: string;
-  /** Key material this client already holds for the account, if it is signing in again. */
+  /** Key material this client already holds for the server, if it is signing in again. */
   existing?: { usk?: string; recoverySecretKey?: string };
 }
 
@@ -68,9 +68,9 @@ export interface EnrolmentInput {
  * down once, a code to type in, or nothing at all.
  */
 export type Enrolment =
-  | { kind: "complete"; account: PersistedRelayAccount }
-  | { kind: "show-recovery-code"; account: PersistedRelayAccount; recoveryCode: string }
-  | { kind: "needs-recovery-code"; account: PersistedRelayAccount; token: string; status: RecoveryStatusResponse };
+  | { kind: "complete"; server: JoinedServer }
+  | { kind: "show-recovery-code"; server: JoinedServer; recoveryCode: string }
+  | { kind: "needs-recovery-code"; server: JoinedServer; token: string; status: RecoveryStatusResponse };
 
 async function readError(response: Response, fallback: string): Promise<string> {
   const body = (await response.json().catch(() => ({}))) as { error?: string };
@@ -108,37 +108,37 @@ export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
  * fleet consistent as machines are added. Moved verbatim from `LoginPanel.fulfilMissingWraps`.
  */
 export async function fulfilMissingWraps(
-  account: PersistedRelayAccount,
+  server: JoinedServer,
   token: string,
   status: RecoveryStatusResponse,
   deps: EnrolmentDeps,
   includeCurrentDevice: boolean,
   fetchImpl: typeof fetch = fetch,
 ): Promise<void> {
-  if (!account.usk || !account.recoverySecretKey || !status.recoveryPublicKey) return;
+  if (!server.usk || !server.recoverySecretKey || !status.recoveryPublicKey) return;
 
   const missing = status.devicesMissingWrap.filter(
-    (deviceId) => includeCurrentDevice || deviceId !== account.deviceId,
+    (deviceId) => includeCurrentDevice || deviceId !== server.deviceId,
   );
   if (missing.length === 0) return;
 
-  const devices = await deps.fetchDevices(account.relayUrl, token, fetchImpl);
+  const devices = await deps.fetchDevices(server.relayUrl, token, fetchImpl);
   // Revoked devices are filtered out *before* the lookup, so a revoked id falls into the throw
   // below rather than being sealed a wrap it must never receive.
   const live = new Map(devices.filter((device) => device.revokedAt == null).map((device) => [device.deviceId, device]));
-  const identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey };
+  const identity = { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey };
 
   for (const deviceId of missing) {
     const device = live.get(deviceId);
     if (!device) throw new Error(`device ${deviceId} missing from recovery device list`);
     const wrap = deps.sealUskForDevice(
-      account.usk,
-      account.recoverySecretKey,
+      server.usk,
+      server.recoverySecretKey,
       device.deviceId,
       device.publicKey,
       status.recoveryPublicKey,
     );
-    await deps.postRecoveryWrap(account.relayUrl, identity, wrap, fetchImpl);
+    await deps.postRecoveryWrap(server.relayUrl, identity, wrap, fetchImpl);
   }
 }
 
@@ -150,7 +150,11 @@ export async function enrolDevice(
   const device = await deps.registerDevice(input.relayUrl, input.token, input.keys.publicKey, fetchImpl);
   if (!device.deviceId) throw new Error("device registration did not return a device id");
 
-  const account: PersistedRelayAccount = {
+  const server: JoinedServer = {
+    // Derived from relay + user, so enrolling this device again produces the *same* membership rather
+    // than a second row for one identity - `addServer` dedupes on that pair too, and both
+    // have to agree or a re-enrolment would orphan that server's pins.
+    serverId: deriveServerId({ relayUrl: input.relayUrl, userId: input.userId }),
     relayUrl: input.relayUrl,
     userId: input.userId,
     publicKey: input.keys.publicKey,
@@ -162,16 +166,16 @@ export async function enrolDevice(
     recoverySecretKey: input.existing?.recoverySecretKey,
   };
 
-  const identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey };
+  const identity = { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey };
   const status = await deps.getRecoveryStatus(input.relayUrl, identity, fetchImpl);
 
   if (!status.provisioned) {
-    // First sign-in for this account anywhere. Mint the material and hand back the code, which
+    // First join of this server anywhere. Mint the material and hand back the code, which
     // exists in memory exactly once and is never retrievable again.
     const material = await deps.buildProvisioning({
-      deviceId: account.deviceId ?? "",
-      devicePublicKey: account.publicKey,
-      deviceSecretKey: account.secretKey,
+      deviceId: server.deviceId ?? "",
+      devicePublicKey: server.publicKey,
+      deviceSecretKey: server.secretKey,
     });
     await deps.provisionRecovery(
       input.relayUrl,
@@ -186,8 +190,8 @@ export async function enrolDevice(
     return {
       kind: "show-recovery-code",
       recoveryCode: material.recoveryCode,
-      account: {
-        ...account,
+      server: {
+        ...server,
         usk: material.usk,
         recoverySecretKey: material.recoverySecretKey,
         recoveryPublicKey: material.recoveryPublicKey,
@@ -195,9 +199,9 @@ export async function enrolDevice(
     };
   }
 
-  const withPublicKey: PersistedRelayAccount = status.recoveryPublicKey
-    ? { ...account, recoveryPublicKey: status.recoveryPublicKey }
-    : account;
+  const withPublicKey: JoinedServer = status.recoveryPublicKey
+    ? { ...server, recoveryPublicKey: status.recoveryPublicKey }
+    : server;
 
   if (withPublicKey.usk && withPublicKey.recoverySecretKey) {
     /*
@@ -205,7 +209,7 @@ export async function enrolDevice(
      *
      * `LoginPanel` passed `false` here, excluding the current device. That was invisible while
      * the branch was unreachable -- nothing supplied `existing`, so an already-provisioned
-     * account always fell through to the recovery-code prompt below. Supplying it made this
+     * membership always fell through to the recovery-code prompt below. Supplying it made this
      * path live and made the exclusion matter.
      *
      * Every enrolment mints a *fresh* keypair, so the "current device" on this path is one the
@@ -216,12 +220,12 @@ export async function enrolDevice(
      * `buildProvisioning`, which is the branch above.
      */
     await fulfilMissingWraps(withPublicKey, input.token, status, deps, true, fetchImpl);
-    return { kind: "complete", account: withPublicKey };
+    return { kind: "complete", server: withPublicKey };
   }
 
   // Provisioned, but this machine holds nothing. It must not mint new material -- that would
   // orphan every other device's wrap -- so the user's code is the only way through.
-  return { kind: "needs-recovery-code", account: withPublicKey, token: input.token, status };
+  return { kind: "needs-recovery-code", server: withPublicKey, token: input.token, status };
 }
 
 /**
@@ -231,27 +235,27 @@ export async function enrolDevice(
  * error to throw about.
  */
 export async function recoverWithCode(
-  account: PersistedRelayAccount,
+  server: JoinedServer,
   token: string,
   code: string,
   status: RecoveryStatusResponse | undefined,
   deps: EnrolmentDeps = defaultDeps(),
   fetchImpl: typeof fetch = fetch,
-): Promise<PersistedRelayAccount | null> {
-  const identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey };
-  const wrap = await getRecoveryCodeWrap(account.relayUrl, identity, fetchImpl);
+): Promise<JoinedServer | null> {
+  const identity = { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey };
+  const wrap = await getRecoveryCodeWrap(server.relayUrl, identity, fetchImpl);
   if (wrap === null) throw new Error("recovery is not provisioned");
 
   const usk = await recoverUskFromCode({ recoveryCodeWrap: wrap.recoveryCodeWrap }, code);
   if (usk === null) return null;
 
-  const unlocked: PersistedRelayAccount = {
-    ...account,
+  const unlocked: JoinedServer = {
+    ...server,
     usk,
     recoverySecretKey: usk,
     recoveryPublicKey: wrap.recoveryPublicKey,
   };
-  const recoveryStatus = status ?? (await deps.getRecoveryStatus(account.relayUrl, identity, fetchImpl));
+  const recoveryStatus = status ?? (await deps.getRecoveryStatus(server.relayUrl, identity, fetchImpl));
   await fulfilMissingWraps(unlocked, token, recoveryStatus, deps, true, fetchImpl);
   return unlocked;
 }

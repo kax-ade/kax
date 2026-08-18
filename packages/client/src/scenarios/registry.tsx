@@ -11,7 +11,8 @@ import {
 } from "@cadre/crypto";
 import type { ArchiveContentsResponse, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
-import type { ConnectionState, LayoutMode, RelayUser, SessionState } from "../store/store.js";
+import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
+import type { JoinedServer } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { PlatformProvider } from "../platform/context.js";
 import {
@@ -32,6 +33,7 @@ import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
 import { RelayControls } from "../components/RelayControls.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
+import { SignInDialog } from "../components/SignInDialog.js";
 import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
 import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
@@ -279,7 +281,13 @@ interface ScenarioOptions {
   layoutMode?: LayoutMode;
 }
 
-const RELAY_USER: RelayUser = {
+/*
+ * Servers, not relay users: each one carries the `serverId` that keys its context (#194). The ids
+ * are spelled out rather than derived so a scenario reads as data - they are what `deriveServerId`
+ * produces for the relay and user beside them.
+ */
+const RELAY_USER: JoinedServer = {
+  serverId: "http://relay.test#gui-scenario",
   relayUrl: "http://relay.test",
   userId: "gui-scenario",
   publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
@@ -288,12 +296,44 @@ const RELAY_USER: RelayUser = {
   relayOnly: true,
 };
 
-const SIDE_RELAY_USER: RelayUser = {
+const SIDE_RELAY_USER: JoinedServer = {
+  serverId: "http://side-relay.test#gui-side-scenario",
   relayUrl: "http://side-relay.test",
   userId: "gui-side-scenario",
   publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
   secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
   displayName: "Side Scenario User",
+  relayOnly: true,
+};
+
+/**
+ * A *second* identity on `relay.test`, the case the old relay-keyed store could not represent at
+ * all: same server, different person, its own context and its own pins. Its display name is long on
+ * purpose - the switcher row that carries it is what tells two same-host rows apart, and truncation
+ * is easier to break than to notice.
+ */
+const SAME_RELAY_SECOND_USER: JoinedServer = {
+  serverId: "http://relay.test#gui-scenario-second",
+  relayUrl: "http://relay.test",
+  userId: "gui-scenario-second",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Wilhelmina Featherstonehaugh",
+  relayOnly: true,
+};
+
+/**
+ * A third membership, on a server of its own, whose host is long on purpose: the host is now the
+ * *primary* line of a switcher row, so it has to truncate rather than push the menu off the screen
+ * edge - and the corner's tooltip carries it too. Nothing in a unit test can see that go wrong.
+ */
+const REGIONAL_RELAY_USER: JoinedServer = {
+  serverId: "https://relay.eu-west-1.internal.featherstonehaugh.example#gui-scenario-third",
+  relayUrl: "https://relay.eu-west-1.internal.featherstonehaugh.example",
+  userId: "gui-scenario-third",
+  publicKey: "G7af/fGQIF/psdf3c1g5cCs1SE4C34M0BRRdm3hD8i4=",
+  secretKey: "pRHfIGzbQgD//cScUO6v1LQnbO089qrZIQJtgwNrnxkbtp/98ZAgX+mx1/dzWDlwKzVITgLfgzQFFF2beEPyLg==",
+  displayName: "Bartholomew Fitzwilliam-Harrington",
   relayOnly: true,
 };
 
@@ -349,7 +389,7 @@ const LOCAL_WORKTREE: WorktreeInfo = {
 };
 
 /**
- * Local mode with no relay account: one daemon, one synthesized machine, one project.
+ * Local mode with no relay server: one daemon, one synthesized machine, one project.
  *
  * The machine row is {@link LOCAL_MACHINE} **unadorned**, and that is the interesting half: it is
  * the client-side literal `connectLocal` seeds, so it claims no path style until the daemon's
@@ -376,10 +416,13 @@ function seedLocalMode(store: StoreApi<SessionState>): void {
   }));
 }
 
-function activateRelayAccount(store: StoreApi<SessionState>, account: RelayUser = RELAY_USER): void {
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
+function activateServer(
+  store: StoreApi<SessionState>,
+  server: JoinedServer = RELAY_USER,
+): void {
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
+  store.getState().setActiveScope({ contextId: server.serverId });
   // Mirror production: connectRelayFanout marks the now-active relay context connected.
   store.getState().setConnection("connected");
 }
@@ -2079,8 +2122,8 @@ function seedSidebar(store: StoreApi<SessionState>): void {
  * checkouts are one project - and only then can the chat list group its sessions by host.
  */
 function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
-  // After the account, not before: everything below has to land in the relay context this scopes to.
-  activateRelayAccount(store);
+  // After the server, not before: everything below has to land in the relay context this scopes to.
+  activateServer(store);
   seedMachines(store, [MACHINES[0], MACHINES[1]]);
   store.getState().setOrgTree({
     workspaces: [
@@ -2114,8 +2157,8 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
         }],
       },
     ],
-  }, RELAY_USER.relayUrl);
-  store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: "workspace-core" });
+  }, RELAY_USER.serverId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
 
   const daemonProject = (projectId: string, machineId: string, path: string): ProjectInfo => ({
     ...SIDEBAR_PROJECT,
@@ -2224,14 +2267,14 @@ const shareFetch: typeof fetch = async (input, init) => {
 };
 
 interface ArchivedScenarioFixture {
-  account: RelayUser & { usk: string; recoverySecretKey: string; recoveryPublicKey: string };
+  server: JoinedServer & { usk: string; recoverySecretKey: string; recoveryPublicKey: string };
   chunkBytes: Uint8Array;
   contents: ArchiveContentsResponse;
   sessionId: string;
 }
 
 function archivedScenarioFixture(): ArchivedScenarioFixture {
-  const account = {
+  const server = {
     ...RELAY_USER,
     usk: RELAY_USER.secretKey,
     recoverySecretKey: RELAY_USER.secretKey,
@@ -2247,14 +2290,14 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
   const sealedChunk = secretboxSeal(b64(deltaBytes), sessionKey);
   const chunkBytes = b64decode(sealedChunk.ciphertext);
   const sender = generateSigningKeyPair();
-  const recipientCurve = convertPublicKey(account.recoveryPublicKey);
+  const recipientCurve = convertPublicKey(server.recoveryPublicKey);
   if (recipientCurve === null) throw new Error("invalid scenario recovery public key");
   const sealedKey = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
   const getUrl = "https://minio.test/archive/session-archived/0.bin";
   const now = Date.parse("2026-06-26T00:00:00.000Z");
 
   return {
-    account,
+    server,
     chunkBytes,
     sessionId,
     contents: {
@@ -2262,7 +2305,7 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
         id: "archive-session-archived",
         sessionId,
         workspaceId: "workspace-core",
-        ownerUserId: account.userId,
+        ownerUserId: server.userId,
         vendor: "claude",
         status: "complete",
         currentKeyId: 0,
@@ -2270,7 +2313,7 @@ function archivedScenarioFixture(): ArchivedScenarioFixture {
         totalBytes: deltaBytes.byteLength,
         createdAt: now,
         updatedAt: now,
-        ownerRecoveryPublicKey: account.recoveryPublicKey,
+        ownerRecoveryPublicKey: server.recoveryPublicKey,
         orgRecoveryPublicKey: null,
       },
       chunks: [{ index: 0, keyId: 0, nonce: sealedChunk.nonce, size: deltaBytes.byteLength, getUrl }],
@@ -2667,9 +2710,9 @@ function pathPickerScenario(initialPath: string): ReactElement {
  */
 function unknownStatesScenario(mode: "light" | "dark"): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: mode });
-  activateRelayAccount(store);
+  activateServer(store);
   seedMachines(store, MACHINES);
-  // *After* `activateRelayAccount`, which marks the relay context connected the way
+  // *After* `activateServer`, which marks the relay context connected the way
   // `connectRelayFanout` does. The chat list's state below is the one where nothing has arrived yet.
   store.getState().setConnection("disconnected");
   const failingShares: typeof fetch = async (input, init) => {
@@ -2705,18 +2748,99 @@ function unknownStatesScenario(mode: "light" | "dark"): ReactElement {
   );
 }
 
-/** An archive whose keys are not this account's - the failure that used to print a reason token. */
+/** An archive whose keys are not this server's - the failure that used to print a reason token. */
 function unreadableArchiveScenario(mode: "light" | "dark"): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: mode });
   const fixture = archivedScenarioFixture();
-  activateRelayAccount(store, fixture.account);
-  store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+  activateServer(store, fixture.server);
+  store.getState().patchContext(fixture.server.serverId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = "scenario-token";
   });
   // A 403 from the relay: `relayFailure` has already built a sentence with the relay's own detail
   // and the advice for that status, and the view now shows it rather than the word "unknown".
   const refusing: typeof fetch = async () => jsonResponse({ error: "not a participant in this session" }, 403);
   return renderComponent(store, controller, <ArchivedSessionView sessionId={fixture.sessionId} fetchImpl={refusing} />);
+}
+
+/**
+ * The rail's corner as a server switcher, open (#194).
+ *
+ * Three memberships, **two of them on `relay.test`** - a server can hold more than one of your
+ * identities, which is the shape the relay-keyed store could not represent at all. What the shot is
+ * evidence of is that the two same-host rows are tellable apart (the host is the primary line and it
+ * repeats, so the identity under it is what distinguishes them), that the checked row is the server
+ * the rail is scoped to, that `Join a server...` is offered even though three are joined already,
+ * and that a long display name and a long host truncate instead of escaping the menu or the 60px
+ * rail.
+ *
+ * `switchContext` is replaced rather than mocked away: clicking a row in the e2e has to land on that
+ * membership's own pinned workspace, and the real one would dial a relay that does not exist.
+ */
+function serverSwitcherScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  const seats: Array<{ server: JoinedServer; workspaceId: string; name: string }> = [
+    { server: RELAY_USER, workspaceId: "workspace-acme", name: "Acme" },
+    { server: SAME_RELAY_SECOND_USER, workspaceId: "workspace-review", name: "Review Board" },
+    { server: REGIONAL_RELAY_USER, workspaceId: "workspace-platform", name: "Platform Guild" },
+  ];
+  for (const { server, workspaceId, name } of seats) {
+    // Each membership gets its own org tree and its own pin, keyed by `serverId`: two identities on
+    // one relay sharing either is precisely the collision this change removes.
+    activateServer(store, server);
+    store.getState().setOrgTree({
+      workspaces: [{ workspaceId, name, role: "owner", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }],
+    }, server.serverId);
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId });
+  }
+  // Back to the first server, which `activateServer` left as the third: the corner names
+  // *this* one, and the other two are what the menu has to offer.
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-acme" });
+  store.getState().setConnection("connected", undefined, RELAY_USER.serverId);
+  const scenarioController: Controller = {
+    ...controller,
+    async switchContext(scope) {
+      store.getState().setActiveScope(scope);
+      store.getState().setConnection("connected", undefined, scope.contextId);
+    },
+  };
+  return <AutoOpenMenu label="servers">{renderApp(store, scenarioController)}</AutoOpenMenu>;
+}
+
+/**
+ * The same corner with **nothing joined**, which is where every new install starts and the state
+ * this whole round began from: the corner used to be hidden until you had a server, so the one way
+ * onto one was reachable only by someone who had already found it.
+ *
+ * What the shot has to show is that the corner is there (`@`, not an initial), that it says so
+ * rather than opening onto a bare empty menu, and that `Join a server...` is offered - present and
+ * enabled, not a disabled row explaining what you cannot do.
+ */
+function noServersScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ connection: "connected", themeMode: mode });
+  seedLocalMode(store);
+  return <AutoOpenMenu label="servers">{renderApp(store, controller)}</AutoOpenMenu>;
+}
+
+/**
+ * Step one of joining, as the dialog the corner opens rather than as the step in isolation
+ * (`signin-relay-step` covers that): the title the user reads is "Join a server", and the two ways
+ * in are the public server or a pasted invite link.
+ *
+ * `officialRelayUrl` is passed because this build has none - see the note on the prop. Without it
+ * the public-server option, which is the one nearly every real user takes, is missing from the shot.
+ */
+function joinServerScenario(mode: "light" | "dark"): ReactElement {
+  const { store, controller } = createScenarioContext({ themeMode: mode });
+  return renderComponent(
+    store,
+    controller,
+    <SignInDialog
+      officialRelayUrl="https://relay.cadre.dev"
+      onClose={() => {}}
+      onSignedIn={() => {}}
+    />,
+  );
 }
 
 /**
@@ -2729,8 +2853,8 @@ function unreadableArchiveScenario(mode: "light" | "dark"): ReactElement {
 function oversizeArchiveScenario(mode: "light" | "dark"): ReactElement {
   const { store, controller } = createScenarioContext({ themeMode: mode });
   const fixture = archivedScenarioFixture();
-  activateRelayAccount(store, fixture.account);
-  store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+  activateServer(store, fixture.server);
+  store.getState().patchContext(fixture.server.serverId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = "scenario-token";
   });
   const oversize: typeof fetch = async (input) => {
@@ -2853,7 +2977,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedOrgSpannedProject(store);
-      // After the seeding, which activates the relay account and marks it connected.
+      // After the seeding, which activates the relay server and marks it connected.
       store.getState().setConnection("disconnected");
       store.getState().setTransportMode(undefined);
       // The roster stays, but nothing in it is reachable: no connection means no machine can be
@@ -2865,9 +2989,9 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * The relay context that outlived its account.
+     * The relay context that outlived its server.
      *
-     * `removeRelayAccount` drops the account and its pinned workspaces but leaves the context in
+     * `removeServer` drops the server and its pinned workspaces but leaves the context in
      * place, and `ConnectionBar` sits outside `AppShell`'s login gate - so this is a state a user
      * can be looking at. The endpoint is still that relay, which is why the bar names it, but the
      * connection cannot come up until someone signs in again: without the `signed out` marker the
@@ -2875,7 +2999,7 @@ export const SCENARIOS: Scenario[] = [
      */
     id: "relay-signed-out",
     title: "Relay Workspace - signed out",
-    description: "A relay context whose account was signed out from under it: the endpoint, and why it will not connect.",
+    description: "A relay context whose server was signed out from under it: the endpoint, and why it will not connect.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedOrgSpannedProject(store);
@@ -2883,8 +3007,8 @@ export const SCENARIOS: Scenario[] = [
       store.getState().setTransportMode(undefined);
       seedMachines(store, [MACHINES[0]!, MACHINES[1]!].map((m) => ({ ...m, online: false })));
       // Last, and deliberately not followed by a context switch: signing out is exactly what leaves
-      // the active relay context with no account behind it.
-      store.getState().removeRelayAccount(RELAY_USER.relayUrl);
+      // the active relay context with no server behind it.
+      store.getState().removeServer(RELAY_USER.serverId);
       return renderApp(store, controller);
     },
   },
@@ -2915,7 +3039,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Connected app shell with P2P transport privacy indicator.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected" });
-      activateRelayAccount(store);
+      activateServer(store);
       store.getState().setTransportMode({ mode: "p2p", relayOnly: true });
       return renderApp(store, controller);
     },
@@ -3507,8 +3631,8 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       const fixture = archivedScenarioFixture();
-      activateRelayAccount(store, fixture.account);
-      store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+      activateServer(store, fixture.server);
+      store.getState().patchContext(fixture.server.serverId, (ctx) => {
         if (ctx.identity) ctx.identity.accessToken = "scenario-token";
       });
       const archiveFetch: typeof fetch = async (input) => {
@@ -3538,8 +3662,8 @@ export const SCENARIOS: Scenario[] = [
       const fixture = archivedScenarioFixture();
       const studioKey = generateSigningKeyPair();
       const laptopKey = generateSigningKeyPair();
-      activateRelayAccount(store, fixture.account);
-      store.getState().patchContext(fixture.account.relayUrl, (ctx) => {
+      activateServer(store, fixture.server);
+      store.getState().patchContext(fixture.server.serverId, (ctx) => {
         if (ctx.identity) ctx.identity.accessToken = "scenario-token";
       });
       const forkFetch: typeof fetch = async (input, init) => {
@@ -3715,7 +3839,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Relay machine picker open with online status and capability chips.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      activateRelayAccount(store);
+      activateServer(store);
       seedMachines(store, MACHINES);
       return renderComponent(
         store,
@@ -3727,22 +3851,22 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   /*
-    The same popover with no *active* relay account - the state that used to render a
+    The same popover with no *active* relay server - the state that used to render a
     relay-URL / invite-code / display-name join form POSTing to `/enroll/user`, a route the relay
     does not serve, so it could only ever answer `enroll failed (404)` (#40). Two scenarios because
     the state has two causes needing different advice, and the wrong one would be a fresh lie:
     `relay-controls-no-workspace` is the reachable one in the shipping app - `ConnectionBar` mounts
-    `RelayControls` whenever any account exists, so a signed-in user viewing the local context
-    lands here and must be told to switch workspaces, not to sign in.
+    `RelayControls` whenever any server is joined, so a user on one who is viewing the local context
+    lands here and must be told to switch workspaces, not to join a server they are already on.
   */
   {
     id: "relay-controls-no-workspace",
     title: "Relay Controls — no relay workspace",
-    description: "Popover for a signed-in user whose active workspace is local: points at the sidebar, no join form.",
+    description: "Popover for a user on a server whose active workspace is local: points at the sidebar, no join form.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      // Account persisted but never made active: the active context stays "local".
-      store.getState().addRelayAccount(RELAY_USER);
+      // Server persisted but never made active: the active context stays "local".
+      store.getState().addServer(RELAY_USER);
       return renderComponent(
         store,
         controller,
@@ -3754,8 +3878,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "relay-controls-signed-out",
-    title: "Relay Controls — signed out",
-    description: "Popover with no relay account at all: names the rail sign-in, no join form.",
+    title: "Relay Controls — no server joined",
+    description: "Popover with no server joined at all: names the rail's corner, no join form.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       return renderComponent(
@@ -3946,7 +4070,7 @@ export const SCENARIOS: Scenario[] = [
       // Local context first: this is the machine the GUI runs on. The relay context below then
       // carries a session on a *different* machine, which is exactly the production shape.
       seedMachines(store, [MACHINES[0]]);
-      activateRelayAccount(store);
+      activateServer(store);
       seedMachines(store, MACHINES);
       const session = occupiedSession("session-occupied-remote", {
         machineId: "machine-laptop",
@@ -3983,7 +4107,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Owner-side machine share panel with current shares and users.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      activateRelayAccount(store);
+      activateServer(store);
       seedMachines(store, MACHINES);
       return renderComponent(
         store,
@@ -4038,7 +4162,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Settings modal open on Connection with relay-only toggle and transport.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
-      activateRelayAccount(store);
+      activateServer(store);
       store.getState().setTransportMode({ mode: "relay", relayOnly: true });
       return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
     },
@@ -4054,7 +4178,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Relay-only off on a live P2P connection: the status line states that peers can see the address.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
-      activateRelayAccount(store, { ...RELAY_USER, relayOnly: false });
+      activateServer(store, { ...RELAY_USER, relayOnly: false });
       store.getState().setTransportMode({ mode: "p2p" });
       return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
     },
@@ -4071,7 +4195,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Turning relay-only on during a live P2P connection asks before replacing it, and says what is lost.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
-      activateRelayAccount(store, { ...RELAY_USER, relayOnly: false });
+      activateServer(store, { ...RELAY_USER, relayOnly: false });
       store.getState().setTransportMode({ mode: "p2p" });
       store.getState().setShells([
         { terminalId: "t-1", cwd: "C:/work/cadre", cols: 120, rows: 36, shell: "pwsh", createdAt: "2026-08-06T10:00:00Z", controlling: true },
@@ -4098,7 +4222,7 @@ export const SCENARIOS: Scenario[] = [
     description: "Relay-only is on but the live transport is P2P: the mismatch is stated in warn, with a reconnect beside it.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
-      activateRelayAccount(store, { ...RELAY_USER, relayOnly: true });
+      activateServer(store, { ...RELAY_USER, relayOnly: true });
       store.getState().setTransportMode({ mode: "p2p" });
       return renderComponent(store, controller, <SettingsModal open initialSection="connection" onClose={() => {}} />);
     },
@@ -4252,13 +4376,19 @@ export const SCENARIOS: Scenario[] = [
     },
   },
   {
+    /**
+     * Two servers joined and connected, one on screen. The second one's workspace ("Side") is
+     * seeded on purpose and must **not** appear in the rail: the rail lists the active server's
+     * roster, and another server's workspaces are not places you can go from here. The corner
+     * below is where that server is, and switching to it is what swaps the stack.
+     */
     id: "workspace-rail",
     title: "Workspace Rail",
-    description: "Rail with pinned workspaces grouped by relay account.",
+    description: "The active server's workspaces, with a second server's deliberately absent.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachines(store, [MACHINES[0], MACHINES[1]]);
-      activateRelayAccount(store, RELAY_USER);
+      activateServer(store, RELAY_USER);
       store.getState().setOrgTree({
         workspaces: [{
           workspaceId: "workspace-acme",
@@ -4280,8 +4410,8 @@ export const SCENARIOS: Scenario[] = [
             }],
           }],
         }],
-      }, RELAY_USER.relayUrl);
-      activateRelayAccount(store, SIDE_RELAY_USER);
+      }, RELAY_USER.serverId);
+      activateServer(store, SIDE_RELAY_USER);
       store.getState().setOrgTree({
         workspaces: [{
           workspaceId: "workspace-side",
@@ -4303,10 +4433,10 @@ export const SCENARIOS: Scenario[] = [
             }],
           }],
         }],
-      }, SIDE_RELAY_USER.relayUrl);
-      store.getState().pinWorkspace({ relayUrl: RELAY_USER.relayUrl, workspaceId: "workspace-acme" });
-      store.getState().pinWorkspace({ relayUrl: SIDE_RELAY_USER.relayUrl, workspaceId: "workspace-side" });
-      store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: "workspace-acme" });
+      }, SIDE_RELAY_USER.serverId);
+      store.getState().pinWorkspace({ serverId: RELAY_USER.serverId, workspaceId: "workspace-acme" });
+      store.getState().pinWorkspace({ serverId: SIDE_RELAY_USER.serverId, workspaceId: "workspace-side" });
+      store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-acme" });
       const scenarioController: Controller = {
         ...controller,
         async switchContext(scope) {
@@ -4319,18 +4449,21 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
-     * More pins than the rail is tall. The interesting part of the rail's layout is what happens
-     * here: the pin column scrolls, and `+` has to stay out of it - anchored under the viewport's
-     * last visible pin and above the account/settings footer - or "always last in the stack"
-     * becomes "somewhere in the middle of a scroll region", which is what it used to be.
+     * More workspaces than the rail is tall. The interesting part of the rail's layout is what
+     * happens here: the workspace column scrolls, and `+` has to stay out of it - anchored under the
+     * viewport's last visible workspace and above the server/settings footer - or "always last in
+     * the stack" becomes "somewhere in the middle of a scroll region", which is what it used to be.
+     *
+     * Twenty on *one* server, which is the only way the rail can overflow now that it lists one
+     * server at a time: what used to fill it was every server's pins at once.
      */
     id: "workspace-rail-overflow",
     title: "Workspace Rail (overflowing)",
-    description: "Twenty pinned workspaces, so the pin column scrolls under a fixed `+` and footer.",
+    description: "Twenty workspaces on one server, so the column scrolls under a fixed `+` and footer.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedMachines(store, [MACHINES[0]]);
-      activateRelayAccount(store, RELAY_USER);
+      activateServer(store, RELAY_USER);
       const workspaces = Array.from({ length: 20 }, (_, index) => ({
         workspaceId: `workspace-many-${index}`,
         name: `Team ${index + 1}`,
@@ -4338,12 +4471,59 @@ export const SCENARIOS: Scenario[] = [
         createdAt: "2026-06-25T00:00:00.000Z",
         projects: [],
       }));
-      store.getState().setOrgTree({ workspaces }, RELAY_USER.relayUrl);
-      for (const workspace of workspaces) {
-        store.getState().pinWorkspace({ relayUrl: RELAY_USER.relayUrl, workspaceId: workspace.workspaceId });
-      }
-      store.getState().setActiveScope({ contextId: RELAY_USER.relayUrl, workspaceId: workspaces[0].workspaceId });
+      // No pins: the roster is what the rail lists, and pinning all twenty would only obscure that
+      // by making the shot pass either way.
+      store.getState().setOrgTree({ workspaces }, RELAY_USER.serverId);
+      store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: workspaces[0].workspaceId });
       return renderApp(store, controller);
+    },
+  },
+  {
+    id: "server-switcher",
+    title: "Server Switcher",
+    description: "The rail's corner open on three servers, two of them on the same relay.",
+    render() {
+      return serverSwitcherScenario("light");
+    },
+  },
+  {
+    id: "server-switcher-dark",
+    title: "Server Switcher (dark)",
+    description: "The same switcher under the dark theme, where a menu's own surface tokens show.",
+    render() {
+      return serverSwitcherScenario("dark");
+    },
+  },
+  {
+    id: "no-servers-corner",
+    title: "Server corner - nothing joined",
+    description: "A first run's corner, open: no servers yet, and the way onto one offered anyway.",
+    render() {
+      return noServersScenario("light");
+    },
+  },
+  {
+    id: "no-servers-corner-dark",
+    title: "Server corner - nothing joined (dark)",
+    description: "The same empty corner under the dark theme.",
+    render() {
+      return noServersScenario("dark");
+    },
+  },
+  {
+    id: "join-server-dialog",
+    title: "Join a Server",
+    description: "The dialog the corner opens: the public server, or an invite link pasted in.",
+    render() {
+      return joinServerScenario("light");
+    },
+  },
+  {
+    id: "join-server-dialog-dark",
+    title: "Join a Server (dark)",
+    description: "The same join dialog under the dark theme.",
+    render() {
+      return joinServerScenario("dark");
     },
   },
   // --- sign-in and workspaces ---------------------------------------------------------------
@@ -4365,7 +4545,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "workspace-dialog-empty",
     title: "Workspace Dialog - first run",
-    description: "Signed out: the left pane offers a relay and the right explains why it is waiting.",
+    description: "No server joined: one line saying where workspaces live, and the way to one.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       return renderComponent(store, controller, <WorkspaceDialog onClose={() => {}} />);
@@ -4374,7 +4554,7 @@ export const SCENARIOS: Scenario[] = [
   {
     id: "workspace-dialog",
     title: "Workspace Dialog",
-    description: "Two relays with their workspaces, pins as row toggles, create/join on the right.",
+    description: "Create or join a workspace on the active server, which the header names.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       seedWorkspaceDialog(store);
@@ -4631,8 +4811,8 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     id: "local-boot",
-    title: "Local Boot (no relay account)",
-    description: "First run with no relay account: one local daemon, one synthesized machine, no login gate.",
+    title: "Local Boot (no relay server)",
+    description: "First run with no relay server: one local daemon, one synthesized machine, no login gate.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -4670,8 +4850,8 @@ export const SCENARIOS: Scenario[] = [
     id: "local-sign-in-modal",
     title: "Local Workspace Dialog",
     description:
-      "The rail's single relay entry point - `+` with no account signed in, which opens the "
-      + "workspace dialog with \"Add a relay...\" as the only thing to press.",
+      "`+` pressed with no server joined: the workspace dialog says where workspaces live and "
+      + "offers \"Join a server\", which is the only thing on it to press.",
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
@@ -5043,18 +5223,33 @@ export const SCENARIOS: Scenario[] = [
 
 export const SCENARIO_IDS = SCENARIOS.map((scenario) => scenario.id);
 
-/** Two relays, one with a pin and neither connected, for the workspace dialog. */
+/**
+ * One joined server, active, for the workspace dialog.
+ *
+ * It used to seed three across two relays, because the dialog listed them in a left pane and the
+ * same-relay pair was the case a relay-keyed list collapsed into one row. That pane is gone: the
+ * dialog acts on the server you are already on and only *names* it, so what a scenario has to set up
+ * is an active context - a second membership here would be invisible and would only suggest the
+ * dialog still chooses between them.
+ *
+ * A second one is joined all the same, and left inactive on purpose: the header must name
+ * `relay.test`, never `other.test`, and a fixture with one server cannot tell those apart.
+ */
 function seedWorkspaceDialog(store: StoreApi<SessionState>): void {
   const state = store.getState();
-  state.addRelayAccount({
+  const active: JoinedServer = {
+    serverId: "https://relay.test#u-1",
     relayUrl: "https://relay.test",
     userId: "u-1",
     publicKey: "pub-1",
     secretKey: "sec-1",
     displayName: "Ada Lovelace",
     deviceId: "d1",
-  });
-  state.addRelayAccount({
+  };
+  state.addServer(active);
+  state.ensureContextForServer(active);
+  state.addServer({
+    serverId: "https://other.test#u-2",
     relayUrl: "https://other.test",
     userId: "u-2",
     publicKey: "pub-2",
@@ -5062,5 +5257,6 @@ function seedWorkspaceDialog(store: StoreApi<SessionState>): void {
     displayName: "Second relay",
     deviceId: "d2",
   });
-  state.pinWorkspace({ relayUrl: "https://relay.test", workspaceId: "ws-alpha" });
+  state.pinWorkspace({ serverId: active.serverId, workspaceId: "ws-alpha" });
+  state.setActiveScope({ contextId: active.serverId });
 }

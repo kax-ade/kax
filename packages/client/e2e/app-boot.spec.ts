@@ -233,7 +233,7 @@ async function bootAgainstStubDaemon(page: Page): Promise<void> {
     name: "Boot User",
     themeId: "quiet-editorial",
     themeMode: "dark",
-    relayAccounts: [],
+    servers: [],
     pinnedWorkspaces: [],
   };
   await page.addInitScript(

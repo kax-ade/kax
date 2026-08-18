@@ -1,13 +1,13 @@
 import { useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
-import { selectActiveRelayAccount } from "../store/context.js";
+import { selectActiveServer } from "../store/context.js";
 import { RelayOnlySwitch } from "./RelayOnlySwitch.js";
 import { SharePanel } from "./SharePanel.js";
 import { Button } from "./ui/button.js";
 import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
 
 /**
- * Relay-only switch, machine roster and per-machine sharing for the **active** relay account.
+ * Relay-only switch, machine roster and per-machine sharing for the **active** server.
  * `fetchImpl` is a test seam, threaded to `SharePanel`.
  *
  * Not a sign-in surface. It used to fall back to a relay-URL / invite-code / display-name join
@@ -19,20 +19,19 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
  * provisioning a second implementation would have to duplicate or silently skip.
  */
 export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
-  const account = useSessionState(selectActiveRelayAccount);
+  const server = useSessionState(selectActiveServer);
   const machines = useSessionState((s) => s.machines);
-  // `ConnectionBar` mounts this whenever *any* account exists, while everything below acts on the
-  // *active* one, so "no active account" splits in two: signed in but looking at a workspace this
-  // account does not cover, or not signed in at all. They need different advice - telling a
-  // signed-in user to sign in is the same species of lie as the form that 404ed.
+  // `ConnectionBar` mounts this whenever *any* server is joined, while everything below acts on the
+  // *active* one, so "no active server" splits in two: on a server but looking at a workspace it
+  // does not cover, or on no server at all. They need different advice - telling someone already on
+  // a server to join one is the same species of lie as the form that 404ed.
   //
   // Three states reach the first message, which is why it says "pick or add" rather than naming a
-  // workspace that may not exist: the active context is local; it is a relay whose account was
-  // signed out from under it (`removeRelayAccount` drops the account and its pins but leaves the
-  // context, and `AppShell`'s login gate covers only the editor pane, so this popover stays
-  // reachable); or an account is persisted with no workspace pinned yet, where the rail offers `+`
-  // and nothing to pick.
-  const hasAnyRelayAccount = useSessionState((s) => s.relayAccounts.length > 0);
+  // workspace that may not exist: the active context is local; it is a relay whose server was left
+  // from under it (`removeServer` drops the membership and its pins but leaves the context, and
+  // `AppShell`'s login gate covers only the editor pane, so this popover stays reachable); or a
+  // server is joined with no workspace pinned yet, where the rail offers `+` and nothing to pick.
+  const hasAnyServer = useSessionState((s) => s.servers.length > 0);
   const controller = useController();
   const [sharingMachineId, setSharingMachineId] = useState<string>();
 
@@ -42,7 +41,7 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
         <Button type="button" variant="outline" size="sm">Relay</Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
-        {account ? (
+        {server ? (
           <>
             <RelayOnlySwitch id="relay-controls-relay-only" />
             <Button
@@ -93,12 +92,12 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
         ) : (
           <div className="flex flex-col gap-1 text-xs">
             <p className="font-medium">
-              {hasAnyRelayAccount ? "No relay account for this workspace" : "Not signed in to a relay"}
+              {hasAnyServer ? "No server for this workspace" : "Not on a server"}
             </p>
             <p className="text-muted-foreground">
-              {hasAnyRelayAccount
-                ? "Machines, sharing and relay-only mode belong to a relay workspace. Pick or add one in the sidebar."
-                : "Sign in from the foot of the sidebar to connect this desktop to a relay."}
+              {hasAnyServer
+                ? "Machines, sharing and relay-only mode belong to a server workspace. Pick or add one in the sidebar."
+                : "Join a server from the corner of the rail to connect this desktop to one."}
             </p>
           </div>
         )}

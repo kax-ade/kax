@@ -81,7 +81,7 @@ export function RecoveryConfigPanel({
         const threshold = clampThreshold(guardianThreshold, selectedGuardians.length, 2);
         const body = await buildGuardianShares(userId, uskB64, selectedGuardians, threshold);
         await provisionGuardianShares(relayUrl, token, body, fetchImpl);
-        // Guardian shares live on the account, so without this the workspace kept its
+        // Guardian shares live on the relay account, so without this the workspace kept its
         // previous recoveryMode: new archives would still be wrapped to a stale org
         // key (or to nothing) while this panel reported guardians as saved.
         //
