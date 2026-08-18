@@ -597,6 +597,80 @@ async fn a_frame_for_an_unknown_session_provokes_exactly_one_re_fetch() {
     until("the second frame", || harness.events.lock().expect("events mutex").len() == 1).await;
 }
 
+/// **new.** A key this client *holds* that does not open the frame is a rotation it did not receive,
+/// and it used to be indistinguishable from nothing arriving at all: the branch above re-fetches
+/// grants for a key it never had, while a key that no longer works returned in silence — no log, no
+/// re-fetch, deaf for the life of the connection.
+///
+/// Chased down from a real relay. `cadre attach` to a session whose machine had restarted printed
+/// nothing on either stream for 25 seconds. The machine mints a new session key when it restarts and
+/// publishes a new grant; a client that had already fetched the old one sealed its attach with it
+/// (so the send looked fine), and every frame that came back was discarded here.
+#[tokio::test]
+async fn a_frame_under_a_rotated_key_is_reported_and_provokes_a_re_fetch() {
+    let harness = connected(|_| {}).await;
+    let rotated = generate_symmetric_key();
+    // The grant the machine published after rotating, which this client has not fetched yet.
+    let grant = harness.grant(FrameScope::Session, &rotated, Some("s-1"));
+    harness.rest.grant(&grant);
+
+    let event = a_session_event("s-1", "assistant_text");
+    // Sealed under the *new* key while this client still holds the old one.
+    harness.deliver(FrameScope::Session, Some("s-1"), &rotated, &event);
+
+    until("the one-shot re-fetch", || harness.rest.key_fetches() == 2).await;
+    settle().await;
+    assert!(
+        harness.events.lock().expect("events mutex").is_empty(),
+        "the frame itself is lost — grants can be re-fetched, a frame cannot be re-requested"
+    );
+    let logged = harness.logged();
+    assert!(logged.contains("could not open a session frame"), "{logged}");
+    assert!(logged.contains("session=s-1"), "it must name the scope it went deaf on: {logged}");
+
+    // The key that arrived with the re-fetch makes the next frame readable, which is the whole point
+    // of re-fetching at all.
+    harness.deliver(FrameScope::Session, Some("s-1"), &rotated, &event);
+    until("the second frame", || harness.events.lock().expect("events mutex").len() == 1).await;
+}
+
+/// Once per scope, not once per frame: a machine sending a stream under a key this client cannot open
+/// would otherwise produce a log that grows with the session's traffic.
+#[tokio::test]
+async fn an_unopenable_scope_is_reported_once_however_many_frames_arrive() {
+    let harness = connected(|_| {}).await;
+    let rotated = generate_symmetric_key();
+    let event = a_session_event("s-1", "assistant_text");
+
+    for _ in 0..4 {
+        harness.deliver(FrameScope::Session, Some("s-1"), &rotated, &event);
+    }
+    until("the re-fetch", || harness.rest.key_fetches() == 2).await;
+    settle().await;
+
+    let logged = harness.logged();
+    assert_eq!(
+        logged.matches("could not open a session frame").count(),
+        1,
+        "one line for the scope, not one per frame: {logged}"
+    );
+    // **Exactly one extra fetch, asserted after the first has settled.** `refetch_once` only
+    // coalesces fetches that overlap, so a per-frame call would start a fresh one as soon as this one
+    // finished; `>= 2` could not tell the two apart. The fetch here returns no grant for `s-1`, so
+    // nothing retires the report, and four more unopenable frames must add nothing. (Sharpened by an
+    // independent review.)
+    for _ in 0..4 {
+        harness.deliver(FrameScope::Session, Some("s-1"), &rotated, &event);
+    }
+    settle().await;
+    assert_eq!(harness.rest.key_fetches(), 2, "one attempt per scope, not one per frame");
+    assert_eq!(
+        harness.logged().matches("could not open a session frame").count(),
+        1,
+        "and still one line"
+    );
+}
+
 /// "accepts live key.grant events".
 #[tokio::test]
 async fn a_pushed_key_grant_makes_its_session_readable() {
