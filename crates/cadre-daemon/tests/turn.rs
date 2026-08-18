@@ -240,6 +240,7 @@ async fn occupied(deferred: bool) -> Harness {
             None,
             None,
             None,
+            None,
         );
     } else {
         use cadre_daemon::AgentAdapter;

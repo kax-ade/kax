@@ -97,6 +97,7 @@ impl MirrorManager<Tail> for ManagerMirrors {
             mirror.resume_id,
             mirror.binding_id,
             Some(mirror.modified_at),
+            mirror.started_at,
         );
     }
 

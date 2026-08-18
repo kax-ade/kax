@@ -471,7 +471,7 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let summary = discovered_summary(session_id, machine_id, vendor, cwd, None, now);
+            let summary = discovered_summary(session_id, machine_id, vendor, cwd, None, None, now);
             state.register(session_id, summary, started, binding_id, None);
         });
     }
@@ -489,6 +489,7 @@ impl SessionManager {
         resume_id: Option<String>,
         binding_id: Option<String>,
         modified_at: Option<String>,
+        started_at: Option<String>,
     ) {
         let now = (self.inner.deps.now)();
         self.inner.with_state(|state| {
@@ -500,7 +501,8 @@ impl SessionManager {
                 state.mirror_resume_ids.insert(session_id.to_string(), resume_id.clone());
             }
             state.origins.insert(session_id.to_string(), Origin::Discovered);
-            let summary = discovered_summary(session_id, machine_id, vendor, cwd, modified_at, now);
+            let summary =
+                discovered_summary(session_id, machine_id, vendor, cwd, modified_at, started_at, now);
             state.summaries.insert(session_id.to_string(), summary);
             if let Some(binding_id) = binding_id {
                 state.session_bindings.insert(session_id.to_string(), binding_id);
