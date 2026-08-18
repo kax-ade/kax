@@ -13,7 +13,7 @@ use cadre_protocol::generated::{EventKind, Vendor};
 use serde_json::json;
 
 use crate::mirror::tail::{FileTailer, FileTailerOptions};
-use crate::mirror::{first_line, MirrorLocation, TranscriptNormalizeOptions};
+use crate::mirror::{MirrorLocation, TranscriptNormalizeOptions};
 use crate::queue::{self, Events};
 use crate::types::{
     AdapterCapabilities, AdapterError, AgentAdapter, AgentSession, ApprovalDecider, ApprovalScope,
@@ -22,23 +22,48 @@ use crate::types::{
 
 /// Derive mirror metadata from a Claude transcript file path.
 ///
-/// `session_id` is the filename stem (which is also the `--resume` id); `cwd` is read from the
-/// first JSON line. `None` means "this is not a Claude transcript, or not one that can be
-/// identified yet" — a file whose first line has not been written is the ordinary case a discovery
-/// loop retries, not an error.
+/// `session_id` is the filename stem (which is also the `--resume` id); `cwd` is read from the first
+/// record that carries one. `None` means "this is not a Claude transcript, or not one that can be
+/// identified yet" — a file whose opening records have not been written is the ordinary case a
+/// discovery loop retries, not an error.
+///
+/// # It reads the first few records, not the first one, and that is a fix
+///
+/// This asked the **first line** for a `cwd`. Claude Code 2.1.168 opens a transcript with a
+/// `queue-operation` record, which carries a `sessionId` and no `cwd`, so `locate` answered `None`
+/// and discovery never adopted the session — silently, because "not locatable yet" is a state it
+/// retries rather than reports. Measured on a machine with eight transcripts inside the freshness
+/// window: exactly one was mirrored, and it was the one whose first record happened to be a `user`.
+///
+/// The scan is bounded by [`HEAD_RECORDS`] within one bounded read, so it costs parsing and no extra
+/// I/O. A file that has a `cwd` further in than that is treated as not-yet-locatable, which is the
+/// same answer this gave before for every such file.
 pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
     let session_id = path.file_name()?.to_string_lossy().trim_end_matches(".jsonl").to_string();
-    let first = first_line(path).await?;
-    let record = serde_json::from_str::<serde_json::Value>(&first).ok()?;
-    // Claude Code 2.1.x writes Task-tool subagent transcripts to
-    // `<session>/subagents/agent-*.jsonl`, every record flagged (see `thread::ClaudeThread`).
-    // They carry a `cwd`, so the check below would adopt them — and they are not sessions:
-    // `claude --resume` never offers one, and the id derived from the filename stem
-    // ("agent-…") is not one it accepts, so a take-over of one could not succeed.
-    if record.get("isSidechain") == Some(&serde_json::json!(true)) {
-        return None;
+    let mut cwd = None;
+    for line in crate::mirror::head_lines(path, HEAD_RECORDS).await {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
+        // Claude Code 2.1.x writes Task-tool subagent transcripts to
+        // `<session>/subagents/agent-*.jsonl`, every record flagged (see `thread::ClaudeThread`).
+        // They carry a `cwd`, so the check below would adopt them — and they are not sessions:
+        // `claude --resume` never offers one, and the id derived from the filename stem
+        // ("agent-…") is not one it accepts, so a take-over of one could not succeed.
+        //
+        // Checked on **every** record scanned, not just the first: the flag is on all of them, and a
+        // scan that only looked at the opening `queue-operation` would adopt the subagent transcript
+        // whose `cwd` arrives on the next line.
+        if record.get("isSidechain") == Some(&serde_json::json!(true)) {
+            return None;
+        }
+        if cwd.is_none() {
+            cwd = record
+                .get("cwd")
+                .and_then(serde_json::Value::as_str)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned);
+        }
     }
-    let cwd = record.get("cwd")?.as_str().filter(|c| !c.is_empty())?.to_string();
+    let cwd = cwd?;
     Some(MirrorLocation {
         vendor: Vendor::Claude,
         session_id: session_id.clone(),
@@ -46,6 +71,14 @@ pub async fn locate_claude(path: &std::path::Path) -> Option<MirrorLocation> {
         cwd,
     })
 }
+
+/// How many opening records `locate_claude` will read looking for a `cwd`.
+///
+/// Small on purpose: the preamble that hides the `cwd` is one or two records, and every record past
+/// the one that answers is parsing nobody asked for. Generous enough that a vendor adding another
+/// header record does not silently switch mirroring off again — which is what this constant exists to
+/// stop happening twice.
+const HEAD_RECORDS: usize = 16;
 
 /// Ceiling on the records held for one branch decision.
 ///
@@ -494,6 +527,43 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("weird.jsonl");
         std::fs::write(&path, "null\n").unwrap();
+        assert!(locate_claude(&path).await.is_none());
+    }
+
+    /// **The shape Claude Code actually writes**, measured on 2.1.168: the first record is a
+    /// `queue-operation`, which carries a `sessionId` and no `cwd`. Reading only the first line
+    /// therefore located nothing, and the session was silently never mirrored — on a machine with
+    /// eight transcripts inside the freshness window, exactly one was adopted, and it was the one
+    /// whose first record happened to be a `user`.
+    #[tokio::test]
+    async fn a_transcript_that_opens_with_a_queue_operation_is_still_located() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("deadbeef-1111.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"queue-operation\",\"operation\":\"enqueue\",\"sessionId\":\"deadbeef-1111\",\"content\":\"hi\"}
+             {\"parentUuid\":null,\"type\":\"user\",\"cwd\":\"/home/liu/cadre-mm\",\"message\":{\"role\":\"user\"}}
+",
+        )
+        .unwrap();
+        let found = locate_claude(&path).await.expect("a queue-operation preamble is not a refusal");
+        assert_eq!(found.session_id, "deadbeef-1111");
+        assert_eq!(found.cwd, "/home/liu/cadre-mm");
+    }
+
+    /// The sidechain guard must survive the scan: a subagent transcript flags **every** record, so a
+    /// scan that only checked the first would still have to refuse this one.
+    #[tokio::test]
+    async fn a_subagent_transcript_is_refused_even_when_the_flag_is_not_on_the_first_line() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("agent-a1d1f8561a527f516.jsonl");
+        std::fs::write(
+            &path,
+            "{\"type\":\"queue-operation\",\"operation\":\"enqueue\"}
+             {\"isSidechain\":true,\"cwd\":\"/repo\",\"type\":\"user\"}
+",
+        )
+        .unwrap();
         assert!(locate_claude(&path).await.is_none());
     }
 

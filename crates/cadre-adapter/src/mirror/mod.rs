@@ -35,6 +35,31 @@ pub struct MirrorLocation {
 /// memory to answer "what `cwd` is this": both vendors put the metadata record first, so the answer
 /// is always in the first few hundred bytes, and a file whose first line is longer than 64 KiB is
 /// not one either locator can read anyway.
+/// The first `max` non-empty lines of a file, from one bounded read.
+///
+/// [`first_line`]'s neighbour, and the same 64 KiB ceiling for the same reason: a locator must not
+/// read a transcript that a live agent is appending to. `max` bounds the *parsing*, which is the only
+/// cost this adds over `first_line`.
+///
+/// Exists because "the first line" turned out not to be where a Claude transcript keeps its `cwd`:
+/// the file opens with a `queue-operation` record that has none. See `locate_claude`.
+pub async fn head_lines(path: &std::path::Path, max: usize) -> Vec<String> {
+    use tokio::io::AsyncReadExt as _;
+    let Ok(mut file) = tokio::fs::File::open(path).await else { return Vec::new() };
+    let mut buf = vec![0u8; 64 * 1024];
+    let Ok(read) = file.read(&mut buf).await else { return Vec::new() };
+    if read == 0 {
+        return Vec::new();
+    }
+    String::from_utf8_lossy(&buf[..read])
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .take(max)
+        .map(str::to_owned)
+        .collect()
+}
+
 pub async fn first_line(path: &std::path::Path) -> Option<String> {
     use tokio::io::AsyncReadExt as _;
     let mut file = tokio::fs::File::open(path).await.ok()?;
