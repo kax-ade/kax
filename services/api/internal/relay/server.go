@@ -102,10 +102,11 @@ type Server struct {
 	revocations atomic.Pointer[RevocationWatcher]
 	// limiter is the per-client request bound Handler wraps the mux in. See ExemptPaths.
 	limiter *ratelimit.Middleware
-	// undeliveredTargeted counts the payloads addressed at one named recipient that found nobody in
-	// that recipient's room on this node. See fanoutTargeted for why only the targeted path is
-	// counted and why a cluster makes the same count unremarkable.
-	undeliveredTargeted atomic.Uint64
+	// targetedWithNoRecipient counts the payloads addressed at one named recipient that found no
+	// connection in that recipient's room on this node. Named for what it measures rather than for a
+	// drop: see fanoutTargeted for why only the targeted path is counted, and for the two things this
+	// number is deliberately not (a delivery receipt, and a fault on a clustered deployment).
+	targetedWithNoRecipient atomic.Uint64
 
 	// The org plane's inbound half. orgBus is nil when no carrier is configured, orgResync is the
 	// bounded queue behind DeliverOrg's re-derivations, and the counters are what `/health`
@@ -247,8 +248,22 @@ func (s *Server) fanout(payload []byte, rooms ...string) {
 // nodes hold none of the recipients), and so is `uplink:<id>` (an offline machine is an ordinary
 // state, not a lost delivery).
 //
+// # What the count is not
+//
+// It is **membership, not a delivery receipt**. Hub.emit reports how many connections held the room,
+// and a connection that is in the room but already tearing down swallows the payload in Conn.send --
+// so a peer that vanished a microsecond ago counts as reached. Closing that gap would mean threading
+// a per-connection "was it queued" answer back through the fan-out, and it would still not mean
+// delivered, because the write can fail afterwards. Membership is the fact this counter can state
+// exactly, and it is the fact issue #216 was about: whether anybody had joined the room the payload
+// was addressed to.
+//
+// And on a clustered deployment it is not a fault at all -- the recipient is expected to be on
+// another node -- which is why noteUndeliveredTargeted logs at debug there.
+//
 // `kind` names the payload in the log line, because "a targeted frame was lost" and "a key grant was
-// lost" want different responses.
+// lost" want different responses: a frame or a signal is gone, whereas a key grant was stored before
+// it was pushed and is still readable over `GET /machines/{id}/keys`.
 func (s *Server) fanoutTargeted(payload []byte, room, kind string) {
 	delivered := s.hub.emit(payload, room)
 	s.cluster.publish(payload, []string{room})
@@ -263,23 +278,29 @@ func (s *Server) fanoutTargeted(payload []byte, room, kind string) {
 // -- one peer addressing a recipient that is not here will usually do it many times -- and a line
 // per occurrence is how an incident becomes a disk-full incident.
 //
-// A warning on a single-node relay, where "not here" is the whole truth and the payload really was
-// lost. Debug when a cluster is attached, where it is not: fanoutTargeted has already published the
-// same payload to every other node, and the node holding the recipient is expected to be a different
-// one. Hence the counter is named for having found no recipient *here* rather than for a drop.
+// A warning on a single-node relay, where "not here" is the whole truth, and debug when a cluster is
+// attached, where it is not: fanoutTargeted has already published the same payload to every other
+// node, and the node holding the recipient is expected to be a different one.
+//
+// The warning names **both** causes rather than asserting the interesting one. A recipient who is
+// simply not connected is ordinary -- a machine may seal a key grant for somebody who is offline,
+// and a signal may race a tab closing -- so the line says what was not delivered and to which room,
+// and leaves the diagnosis to whoever knows whether that recipient should have been there. `payload`
+// is what makes it actionable: a `key.grant` has a stored fallback the grantee can still read, a
+// `frame` or a `signal` has none.
 func (s *Server) noteUndeliveredTargeted(room, kind string) {
-	total := s.undeliveredTargeted.Add(1)
+	total := s.targetedWithNoRecipient.Add(1)
 	if total%64 != 1 {
 		return
 	}
 	if s.cluster != nil {
-		s.log.Debug("relay: a targeted payload reached nobody on this node; another node may hold "+
-			"the recipient",
+		s.log.Debug("relay: a targeted payload found no recipient on this node; another node may "+
+			"hold it",
 			"room", room, "payload", kind, "count", total)
 		return
 	}
-	s.log.Warn("relay: a targeted payload reached nobody, so its recipient was never told; nothing "+
-		"retries it",
+	s.log.Warn("relay: a targeted payload found no recipient, so nothing was delivered and nothing "+
+		"retries it; either that recipient is not connected or it had not joined its room yet",
 		"room", room, "payload", kind, "count", total)
 }
 
@@ -538,6 +559,14 @@ type userState struct {
 // path. No separate attach budget is imposed, deliberately: cutting attach short would turn a hang
 // into a `registry.machine.online` nobody ever receives, which is the failure this ordering exists
 // to remove.
+//
+// Two consequences of that state are worth naming rather than discovering. The handshake deadline can
+// no longer fire -- `settled` was claimed before this ran, which is what stops a 4408 landing on an
+// admitted connection -- so nothing server-side bounds it; the bound is the client's own connect
+// deadline. And this connection is now in its rooms while it waits, so a flood addressed at it can
+// fill its outbound queue and abort it before `ready` is written. That is the ordinary
+// slow-consumer policy (Conn.send) reached in an unusual place, and its outcome is the same: the
+// socket goes away and the client redials.
 //
 // # The second return is the arrival announcement, for the caller to run after `ready`
 //
@@ -973,15 +1002,26 @@ func (s *Server) logStoreError(err error, what string, conn *Conn) {
 // # It writes `ready` itself, and that is load-bearing
 //
 // It runs *before* `ready` now (issue #216 moved the join ahead of the response), so the encoded
-// response is passed in and written here, ahead of `revoked` and the close. The wire shape is
-// therefore unchanged: the client receives `ready`, then `revoked`, then the close -- a connection
-// that was admitted and immediately revoked, which is an accurate account of what happened and one
-// every client already handles, since a bump one millisecond later produces the same three messages.
+// response is passed in and written here, ahead of `revoked` and the close. On **this** path the
+// wire shape is therefore unchanged: the client receives `ready`, then `revoked`, then the close --
+// a connection that was admitted and immediately revoked, which is an accurate account of what
+// happened and one every client already handles, since a bump one millisecond later produces the
+// same three messages. Every existing revocation test passes unmodified because of it.
 //
-// Sending `revoked` with **no** `ready` in front of it would be a new shape, and a silently
-// dangerous one: `CloseRevoked` is 1000, indistinguishable from an ordinary hang-up, and
-// `cadre-relay-client`'s handshake loop classifies a close with no terminal event by its code alone
-// -- so a refused token would read as a blip and the daemon would reconnect against it forever.
+// It is written here rather than left to the caller because a `revoked` with **no** `ready` in front
+// of it is a shape whose danger is invisible: `CloseRevoked` is 1000, indistinguishable from an
+// ordinary hang-up, so a client that classifies a close by its code alone reads a refused token as a
+// blip and reconnects against it forever.
+//
+// What this does *not* do is make that shape impossible, and the difference is worth being exact
+// about. Between the join above and this check, a concurrent revocation sweep or the writer-lease
+// fence can win `claimTerminal` first, or close the connection while attach is still running -- and
+// then the terminal event goes out with no `ready` before it, because there is no longer a moment at
+// which this goroutine could have written one. That is a genuinely new interleaving, it is why doc §3
+// says a client must process what it reads before `ready`, and it is what
+// `cadre-relay-client`'s handshake loop was taught to classify by the event rather than by the close
+// code. Reordered to make it impossible, the fix would have to hold `ready` until after attach *and*
+// write it before the join, which is a contradiction.
 func (s *Server) dropIfRevoked(conn *Conn, room string, ready []byte) bool {
 	watcher := s.revocations.Load()
 	if watcher == nil {

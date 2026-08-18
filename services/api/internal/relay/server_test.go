@@ -155,8 +155,8 @@ func (h *harness) tokenAt(t *testing.T, kind tokens.Kind, id string, aze int64) 
 // Two channels are the right default -- see above -- but they discard exactly one fact: the order
 // `ready` and an unsolicited push arrived in. Issue #216's decision is an ordering claim about that
 // pair, so a client that has already sorted them cannot state it. `dialInterleaved` keeps every
-// envelope in `messages`, in arrival order, and `split` restores the routing once the ordering has
-// been asserted -- so a test can name the sequence and then go on using the ordinary helpers.
+// envelope in `messages`, in arrival order, so a test can name the sequence the relay wrote. It is
+// a one-way choice made at dial time; see dialInterleaved for why there is no way back.
 type client struct {
 	t      *testing.T
 	socket *websocket.Conn
@@ -167,8 +167,8 @@ type client struct {
 	// `fenced`.
 	events chan Envelope
 	closed chan websocket.StatusCode
-	// interleaved routes *everything* to `messages`, in arrival order. Read by the pump goroutine
-	// and written by split, hence atomic.
+	// interleaved routes *everything* to `messages`, in arrival order. Set once before the pump
+	// starts and never afterwards; atomic because the pump goroutine reads it.
 	interleaved atomic.Bool
 }
 
@@ -186,7 +186,8 @@ func (h *harness) dial(t *testing.T) *client {
 }
 
 // dialInterleaved is dial with every envelope kept in one ordered stream, so a test can assert what
-// the relay wrote *first*. Call split once the ordering assertions are done.
+// the relay wrote *first*. The choice is made here and cannot be undone on a live connection -- see
+// the note below the constructor.
 func (h *harness) dialInterleaved(t *testing.T) *client {
 	t.Helper()
 	return h.dialWith(t, true)
@@ -1125,7 +1126,9 @@ func TestAPeerThatStopsReadingDoesNotStallTheSender(t *testing.T) {
 // deterministic falsifier: it holds attach open inside a store read and asserts that `ready` has not
 // been written yet, which fails on any relay that admits before it attaches, with no sleep and no
 // dependence on how fast a map insert is. And one asserts the instrumentation: a targeted payload
-// that reaches nobody is counted, a broadcast into an empty room is not.
+// that reaches nobody is counted, a broadcast into an empty room is not -- both halves falsified by
+// routing the broadcast through fanoutTargeted (the count went to 1) and the targeted paths back
+// through fanout (it stayed at 0).
 //
 // The falsifier is separate for a measured reason. A *pure* revert of the reordering does **not**
 // fail the delivery case -- 20 runs of it stayed green -- because the client round trip that carries
@@ -1211,9 +1214,16 @@ func TestAFrameTargetedAtAUserThatHasJustBecomeReadyIsDelivered(t *testing.T) {
 	}
 }
 
-// `ready` is not written until attach has returned. **This is the falsifier**: revert the reorder in
-// Server.serve and it fails every time, because the gate below holds attach open indefinitely rather
-// than relying on one goroutine being slower than another.
+// `ready` is not written until attach has returned. **This is the falsifier**: reverting the reorder
+// in Server.serve fails it -- measured, on the case alone and on the whole package.
+//
+// What makes it the falsifier rather than a second race is where the margin is. The gate holds attach
+// open for as long as the test likes, so under the old ordering the `ready` it must not see was
+// already encoded, queued and written before the gate was even entered; the window below only has to
+// be long enough for bytes that are *already on the wire* to be read, which is microseconds against
+// 300 ms. It is not a proof -- a writer goroutine starved for the whole window would let it pass --
+// but it is a thousandfold margin, where the delivery case's margin is a map insert against a network
+// round trip, i.e. negative. That is the difference between this and issue #109's flake.
 func TestReadyIsNotWrittenUntilAttachHasReturned(t *testing.T) {
 	t.Parallel()
 	var gate *gatedDisplayName
@@ -1256,7 +1266,7 @@ func TestATargetedPayloadThatReachesNobodyIsCountedAndABroadcastIsNot(t *testing
 	// counted: instrumenting it would report every unobserved session as a fault.
 	machine.sendJSON("frame", "", sessionFrame("nobody-is-watching"))
 	machine.uplinkBarrier("drain-broadcast")
-	if got := h.relay.undeliveredTargeted.Load(); got != 0 {
+	if got := h.relay.targetedWithNoRecipient.Load(); got != 0 {
 		t.Fatalf("a broadcast into an empty room was counted as undelivered: count = %d, want 0", got)
 	}
 
@@ -1265,7 +1275,7 @@ func TestATargetedPayloadThatReachesNobodyIsCountedAndABroadcastIsNot(t *testing
 	targeted["targetUserId"] = testStranger
 	machine.sendJSON("frame", "", targeted)
 	machine.uplinkBarrier("drain-frame")
-	if got := h.relay.undeliveredTargeted.Load(); got != 1 {
+	if got := h.relay.targetedWithNoRecipient.Load(); got != 1 {
 		t.Fatalf("a targeted frame that reached nobody: count = %d, want 1", got)
 	}
 
@@ -1274,7 +1284,7 @@ func TestATargetedPayloadThatReachesNobodyIsCountedAndABroadcastIsNot(t *testing
 		"body": map[string]any{"kind": "answer", "sdp": "v=0"},
 	})
 	machine.uplinkBarrier("drain-signal")
-	if got := h.relay.undeliveredTargeted.Load(); got != 2 {
+	if got := h.relay.targetedWithNoRecipient.Load(); got != 2 {
 		t.Fatalf("a targeted signal that reached nobody: count = %d, want 2", got)
 	}
 }
