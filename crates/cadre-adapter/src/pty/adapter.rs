@@ -256,7 +256,69 @@ pub const DEFAULT_READER_END_GRACE_MS: u64 = 1_000;
 /// each one retained as a string, each one still to be typed a fifth of a second later — and the
 /// terminal would keep producing turns long after the person stopped. Sixteen is far past any
 /// human's backlog and small enough that a runaway client is told within a couple of seconds.
+///
+/// # Two facts keep this bound out of reach today, and neither is a guarantee
+///
+/// Recorded here because a refactor that removed either of them would make this constant load-bearing
+/// for the first time, and nothing in the diff that did it would look related (issue #223):
+///
+/// - **Relay commands are serialised per machine.** `RelayForwarder::serve` *awaits*
+///   `dispatch_frame`, so a second `session.input` is not even decoded until the first has been
+///   answered. Sixteen concurrent sends is impossible over the relay by construction, not by design.
+/// - **Local commands are detached, never cancelled.** `DaemonHost::handle` spawns
+///   `manager.handle(..)` and drops the `JoinHandle`, so those *can* run concurrently — a local client
+///   can genuinely reach this bound — but nothing ever aborts one, so no `send` future is dropped
+///   part-way through.
+///
+/// The second fact is why the accounting behind this number was wrong for a long time without ever
+/// being wrong *in production*: see [`QueuedSend`].
 pub const MAX_QUEUED_SENDS: usize = 16;
+
+/// One admitted in-flight `send`, released by `Drop`.
+///
+/// # The defect this replaces: issue #223
+///
+/// `send` used to bracket its body with `queued.fetch_add(1)` … `queued.fetch_sub(1)` and no guard.
+/// Every early return between them was accounted for, because each one went through the same trailing
+/// statement — but a **dropped future** does not reach any statement at all. Cancel a `send` between
+/// those two lines and the decrement never runs, so the slot is leaked for the lifetime of the
+/// session. Sixteen such cancellations and every later `session.input` is refused with "16 messages
+/// are already waiting" against a queue that is empty, permanently, per session, and reported as
+/// congestion rather than as the accounting bug it is.
+///
+/// **It was not reachable when it was found**, for the two reasons recorded on [`MAX_QUEUED_SENDS`],
+/// and it is fixed anyway: both of those reasons are incidental, neither was asserted anywhere, and
+/// any of a timeout around `send`, a cancellation token on the serve loop, or concurrency added to
+/// the inbound path turns it on. A counter that can only drift upward is worth a guard whether or not
+/// something currently drifts it — which is also why `Drop for PtySession` asserts that it came back
+/// to zero.
+///
+/// # Admission is one atomic operation, not a load and then an add
+///
+/// The old pair also read the counter and incremented it in two steps, so two sends arriving together
+/// could both see 15 and both be admitted. That is a smaller bug than the leak — one extra message
+/// past a bound that is itself a round number — but `fetch_update` fixes it for free, and a check that
+/// can be raced is not a bound.
+#[derive(Debug)]
+struct QueuedSend(Arc<AtomicU64>);
+
+impl QueuedSend {
+    /// A slot, or `None` when [`MAX_QUEUED_SENDS`] are already in flight.
+    fn admit(queued: &Arc<AtomicU64>) -> Option<Self> {
+        queued
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |in_flight| {
+                (in_flight < MAX_QUEUED_SENDS as u64).then_some(in_flight + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(queued)))
+    }
+}
+
+impl Drop for QueuedSend {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Test seams and tuning. Production takes every default.
 #[derive(Clone, Debug)]
@@ -907,6 +969,30 @@ impl PtySession {
     }
 }
 
+/// **The detector for issue #223, and the only place the leak is observable.**
+///
+/// `queued` can only be read *meaningfully* at a moment when no send can be in flight, and there is
+/// exactly one such moment: this one. Every `send` future borrows `&self` through the `SessionHandle`
+/// that owns an `Arc<PtySession>`, so no future can outlive the last `Arc` — by the time this runs,
+/// every slot that was ever admitted has been released or leaked, and nothing else will change the
+/// number.
+///
+/// A `debug_assert!` rather than a log, because a counter that drifts upward has no self-correcting
+/// path: the leak is silent until the sixteenth one, and by then it presents as congestion on an
+/// empty queue with nothing to connect it to whatever introduced it. Failing the test run that
+/// introduces it is the only cheap way to hear about it. Release builds pay nothing.
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        debug_assert_eq!(
+            self.queued.load(Ordering::SeqCst),
+            0,
+            "a PTY session ended with in-flight sends still counted, which is a leaked queue slot: \
+             every `send` holds a `QueuedSend` and no future can outlive this object, so a non-zero \
+             count here means one was admitted and never released"
+        );
+    }
+}
+
 /// The public session object. A newtype over the `Arc` so the background tasks above can hold the
 /// same state without the trait needing `Arc<Self>` receivers.
 #[derive(Debug)]
@@ -938,18 +1024,21 @@ impl AgentSession for SessionHandle {
     /// messages a send is *refused* rather than parked — refused loudly, which is the whole subject
     /// of the defect this split fixed.
     ///
+    /// The slot is held by a [`QueuedSend`] rather than released by a matching statement, because
+    /// this future can be **dropped** at any await in it and a dropped future runs no statements
+    /// (issue #223).
+    ///
     /// No echo of our own: §7.2 R2 forbids optimistic rendering in `pty` mode, because the PTY
     /// echoes the keystrokes to every terminal view and the CLI later writes the user turn to the
     /// transcript. The daemon enforces that; this method only types.
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         let session = &self.0;
-        if session.queued.load(Ordering::SeqCst) as usize >= MAX_QUEUED_SENDS {
+        let Some(_slot) = QueuedSend::admit(&session.queued) else {
             return Err(AdapterError::BadRequest(format!(
                 "{MAX_QUEUED_SENDS} messages are already waiting to be typed into this terminal; \
                  wait for them to be sent"
             )));
-        }
-        session.queued.fetch_add(1, Ordering::SeqCst);
+        };
         let _order = session.writes.lock().await;
         let result = async {
             // `stopped` covers both ways a PTY stops taking writes: `stop()`, and the CLI exiting
@@ -1017,7 +1106,8 @@ impl AgentSession for SessionHandle {
             Ok(())
         }
         .await;
-        session.queued.fetch_sub(1, Ordering::SeqCst);
+        // No `fetch_sub` here: `_slot` releases it on the way out of this scope, which is the only
+        // exit a *dropped* future takes as well. See [`QueuedSend`].
         result
     }
 
@@ -1606,6 +1696,73 @@ mod tests {
             "the exit explains this end, and a warning on every healthy session is how a reader \
              learns to ignore the one that matters"
         );
+    }
+
+    /// **Issue #223.** A `send` future dropped part-way through returns its queue slot.
+    ///
+    /// The cancellation is made deterministic by taking the lock `send` waits on, which parks the
+    /// future at the one await that every `send` reaches and none can skip. Without the RAII guard
+    /// the trailing `fetch_sub` is simply never reached — a dropped future runs no statements — and
+    /// the slot is leaked for the life of the session. Sixteen of these and every later
+    /// `session.input` is refused with "16 messages are already waiting" against an empty queue.
+    ///
+    /// The counter is read directly rather than by sending sixteen times and watching the seventeenth
+    /// fail: the leak is one increment, and a test that needed sixteen of them to see it would
+    /// describe the *symptom* a user reports instead of the defect.
+    #[tokio::test]
+    async fn a_send_dropped_before_it_finishes_returns_its_queue_slot() {
+        let (channel, _budget, typed) = RefusingChannel::open();
+        let (session, _events, _on_reader_end) = session_over(channel);
+        assert_eq!(session.0.queued.load(Ordering::SeqCst), 0);
+
+        // Held for the whole cancellation, so the future below cannot get past the lock and is
+        // certain to be dropped mid-flight rather than after finishing.
+        let order = session.0.writes.lock().await;
+        let mut cancelled = Box::pin(session.send("never typed"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut cancelled).await.is_err(),
+            "the write lock is held, so this send must still be in flight"
+        );
+        assert_eq!(
+            session.0.queued.load(Ordering::SeqCst),
+            1,
+            "an in-flight send occupies a slot; that is what makes the leak possible"
+        );
+
+        drop(cancelled);
+        assert_eq!(
+            session.0.queued.load(Ordering::SeqCst),
+            0,
+            "a cancelled send must return its slot — a counter that only rises refuses every later \
+             message with a full queue while the queue is empty"
+        );
+        drop(order);
+
+        // And the session still works, which is the consequence the count stands for.
+        session.send("typed").await.expect("a session with its slots back must still accept");
+        assert_eq!(
+            String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
+            "typed\r",
+            "the cancelled message was never written, and the next one was"
+        );
+    }
+
+    /// …and admission is one atomic step, so a bound that says sixteen means sixteen.
+    #[tokio::test]
+    async fn the_queue_admits_exactly_its_bound_and_then_refuses() {
+        let (channel, _budget, _typed) = RefusingChannel::open();
+        let (session, _events, _on_reader_end) = session_over(channel);
+        let queued = Arc::clone(&session.0.queued);
+        let admitted: Vec<_> =
+            (0..MAX_QUEUED_SENDS).map(|_| QueuedSend::admit(&queued).expect("under the bound")).collect();
+        assert_eq!(queued.load(Ordering::SeqCst), MAX_QUEUED_SENDS as u64);
+        assert!(QueuedSend::admit(&queued).is_none(), "the bound is a bound");
+        // Refused *by the same accounting* the public path uses, so the message a caller sees is the
+        // queue-full one rather than a write failure.
+        let refused = session.send("seventeenth").await.expect_err("a full queue refuses");
+        assert!(refused.to_string().contains("already waiting"), "{refused}");
+        drop(admitted);
+        assert_eq!(queued.load(Ordering::SeqCst), 0, "releasing every slot empties the queue");
     }
 
     /// **Issue #222.** A code CADRE invented is marked as such in the one event a client reads to

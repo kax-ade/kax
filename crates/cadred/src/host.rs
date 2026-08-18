@@ -364,6 +364,22 @@ impl SessionHost for DaemonHost {
         };
         let manager = self.manager.clone();
         let daemon_ctx = daemon_context(ctx, self.default_binding_id.as_deref());
+        // **Detached: the `JoinHandle` is dropped, so no code path aborts this task.** The module
+        // header already records the interleaving this buys and that the relay path does not share it.
+        // What it does not record is the consequence one layer down, which nothing asserts anywhere
+        // (issue #223): because no command future is ever *cancelled*, adapter code that releases
+        // state after an await has never had to survive being dropped part-way through. Keeping the
+        // handle in order to abort on disconnect or on a deadline would change that, and every such
+        // release would have to be RAII by then.
+        //
+        // "No code path", not "never": a runtime shutdown at process exit drops whatever is still
+        // running here. That is not the case any of this has to survive — the daemon is going away
+        // with it — but the two are worth telling apart, because only one of them is a cancellation a
+        // future can be resumed after.
+        //
+        // The other half of the pair is `cadre_adapter::pty::MAX_QUEUED_SENDS`: a per-session bound
+        // is reachable from here, by a local client with several `session.input`s in flight, and only
+        // from here.
         tokio::spawn(async move {
             manager.handle(command, &daemon_ctx).await;
         });
