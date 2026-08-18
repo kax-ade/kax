@@ -139,7 +139,9 @@ func newHarness(t *testing.T, name string, configureWrites bool) *recoveryHarnes
 // token mints a bearer token for a principal of the given kind.
 func (h *recoveryHarness) token(t *testing.T, kind tokens.Kind, id string) string {
 	t.Helper()
-	token, err := h.issuer.IssueAccessToken(tokens.Principal{Kind: kind, ID: id})
+	token, err := h.issuer.IssueAccessToken(tokens.Principal{
+		Kind: kind, ID: id, KeyThumbprint: machineKeyThumbprint(t, kind),
+	})
 	if err != nil {
 		t.Fatalf("mint a token: %v", err)
 	}
