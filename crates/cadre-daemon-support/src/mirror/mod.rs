@@ -26,8 +26,12 @@
 //!    [`DEFAULT_MAX_LISTED_MIRRORS`], evicting the least-recently-active listed mirror. A
 //!    candidate that is itself the least recently active stays tracked-but-unlisted rather than
 //!    displacing something newer.
-//! 6. **`check_idle`** — a mirror with no growth for `idleMs` flips to `ended`. Deliberately does
-//!    **not** stop its tailer, so a file that grows again flips back seamlessly.
+//! 6. **`check_idle`** — a mirror flips to `ended` once nobody is working on it, which is true
+//!    either when this daemon has seen no growth for `idleMs` or when the transcript's own mtime
+//!    is already that old. The second is what a *restart* needs: `lastActivityMs` starts counting
+//!    at adoption, so without it every transcript a fresh daemon adopts looks active for a full
+//!    idle window. Deliberately does **not** stop the tailer, so a file that grows again flips
+//!    back seamlessly.
 //!
 //! # What the briefing said, and what is actually true
 //!
@@ -500,7 +504,18 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         {
             let mut state = self.state.lock().expect("mirror state");
             for entry in state.tracked.values_mut() {
-                if entry.status == MirrorStatus::Running && now - entry.last_activity_ms > idle_ms {
+                if entry.status != MirrorStatus::Running {
+                    continue;
+                }
+                // Two ways to be idle, and the second is the one a restart needs.
+                // `last_activity_ms` is when *this daemon* last saw the file grow, so it only
+                // starts counting at adoption: every transcript a fresh daemon adopts looks
+                // active for a full idle window, however long it had actually been sitting
+                // there. `modified_ms` is the file's own mtime, which answers "when was this
+                // last worked on" without waiting to find out.
+                let unseen = now - entry.last_activity_ms > idle_ms;
+                let untouched = now - entry.modified_ms > idle_ms;
+                if unseen || untouched {
                     entry.status = MirrorStatus::Ended;
                     ended.push((entry.seq, entry.session_id.clone()));
                 }

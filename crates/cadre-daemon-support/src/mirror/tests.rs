@@ -485,6 +485,33 @@ async fn flips_a_mirror_to_ended_after_the_idle_window_with_no_growth() {
 }
 
 #[tokio::test]
+async fn ends_a_mirror_whose_transcript_was_last_written_before_the_idle_window() {
+    let base = (now_ms() / 1000) * 1000;
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "stale-1", "/x");
+    // Inside the 24 h freshness window, so it is still worth mirroring, but untouched for far
+    // longer than the idle window. This is what *every* transcript looks like to a daemon that
+    // has just started, which is why it was worth fixing: a restart reported a whole roster of
+    // long-finished sessions as `running` until the idle window elapsed from the restart.
+    set_mtime(&path, base - 20 * 60 * 60 * 1000);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+    f.discovery.check_idle();
+
+    assert!(
+        f.manager.calls().contains(&"ended:stale-1".to_string()),
+        "a transcript nobody had touched for 20 h was left running: {:?}",
+        f.manager.calls()
+    );
+}
+
+#[tokio::test]
 async fn does_not_mirror_a_transcript_whose_stem_is_a_claimed_app_managed_id() {
     let root = TempDir::new("cadre-disc");
     write_transcript(&root, "owned-1", "/x");
