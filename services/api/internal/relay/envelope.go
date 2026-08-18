@@ -41,6 +41,12 @@ const (
 	// CloseUnauthorized is the single handshake refusal verdict. It says nothing about which
 	// rule refused the token.
 	CloseUnauthorized = 4401
+	// CloseProofFailed is a machine handshake whose token was accepted and whose proof of
+	// possession was not (issue #153). **Not in §3's table**, and the divergence is the point:
+	// pop.go has the argument, and the short form is that "mint a fresh token" and "you do not
+	// hold this machine's key" are opposite instructions to a client, so folding the second into
+	// 4401 would leave a daemon retrying an error no retry can fix.
+	CloseProofFailed = 4403
 	// CloseHandshakeTimeout is no `hello` within HandshakeTimeout.
 	CloseHandshakeTimeout = 4408
 
@@ -181,6 +187,19 @@ func event(name string, payload any) []byte {
 		return nil
 	}
 	return mustEncode(Envelope{Type: name, Data: data})
+}
+
+// correlatedEvent is event with the client's own correlation id echoed back.
+//
+// Only the handshake needs it: `ready` and `challenge` are both answers to the `hello`, so both
+// carry whatever id it did (or none, if it carried none). Everything else the relay pushes is
+// unsolicited and correctly has no id.
+func correlatedEvent(name string, id *string, payload any) []byte {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	return mustEncode(Envelope{Type: name, ID: id, Data: data})
 }
 
 // ack builds the correlated reply to a `room` request (§5).
