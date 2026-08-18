@@ -1775,6 +1775,13 @@ impl TokenSource for MintedOnce {
         *self.cached.token.lock().expect("token mutex poisoned") = token.clone();
         Ok(token)
     }
+
+    /// The possession proof (#153), delegated to the same `RelayRest` that mints the token — which
+    /// is where the machine key already lives. A machine uplink is challenged on every connection,
+    /// so this runs as often as `token` does.
+    async fn prove_possession(&self, nonce: &str) -> Result<cadre_relay_client::Proof, String> {
+        self.rest.prove_possession(nonce).map_err(|err| err.to_string())
+    }
 }
 
 #[cfg(test)]

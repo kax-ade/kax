@@ -475,21 +475,98 @@ func TestAcceptsAudienceAsList(t *testing.T) {
 	}
 }
 
-// TestAcceptsMachineToken pins that machine tokens verify. The kind separation is enforced by
-// the middleware, not by refusing to verify -- the uplink needs its credential checked.
-func TestAcceptsMachineToken(t *testing.T) {
-	key, jwks, _ := testKey(t)
+// testJKT stands in for the thumbprint of a machine's enrolment key. Its *shape* is irrelevant
+// to this verifier -- nothing here decodes it, because the only thing that can check it is the
+// relay's nonce challenge -- so a readable string says so more clearly than a real one would.
+const testJKT = "jkt-of-the-machine-enrolment-key"
+
+// machineClaims is validClaims turned into a well-formed machine token: the uplink audience,
+// kind=machine, and #153's `cnf.jkt`.
+func machineClaims() map[string]any {
 	claims := validClaims()
 	claims["kind"] = "machine"
 	claims["sub"] = testMachSub
 	claims["aud"] = testMachAud
+	claims["cnf"] = map[string]any{"jkt": testJKT}
+	return claims
+}
+
+// TestAcceptsMachineToken pins that machine tokens verify. The kind separation is enforced by
+// the middleware, not by refusing to verify -- the uplink needs its credential checked.
+func TestAcceptsMachineToken(t *testing.T) {
+	key, jwks, _ := testKey(t)
 	principal, err := newTestVerifier(t, nil).Verify(context.Background(),
-		signToken(t, key, validHeader(jwks), claims))
+		signToken(t, key, validHeader(jwks), machineClaims()))
 	if err != nil {
 		t.Fatalf("rejected a well-formed machine token: %v", err)
 	}
 	if principal.Kind != tokens.KindMachine || principal.ID != testMachSub {
 		t.Errorf("principal %+v", principal)
+	}
+	// The thumbprint is surfaced, not merely tolerated: the relay compares it against the key a
+	// peer signs a nonce with, so a verifier that checked `cnf` and dropped it would leave
+	// nothing to compare against and the challenge would have to trust the peer's own key.
+	if principal.KeyThumbprint != testJKT {
+		t.Errorf("KeyThumbprint %q, want %q", principal.KeyThumbprint, testJKT)
+	}
+}
+
+/*
+#153's proof-of-possession binding, as a pair.
+
+A machine token *must* carry `cnf.jkt` and a user token *must not*. Both halves are refusals and
+both were watched to fail before checkConfirmation existed:
+
+  - Without the machine half, a token minted before #153 -- or one an attacker stripped the claim
+    from, were `cnf` merely optional -- is the replayable bearer credential the whole issue is
+    about, and the relay would have no thumbprint to challenge against.
+  - Without the user half, a `cnf` could be attached to a user token and read by an auditor as a
+    binding, while nothing in the system ever challenges a user connection for a signature.
+*/
+func TestMachineTokenWithoutCnfIsRefused(t *testing.T) {
+	key, jwks, _ := testKey(t)
+	verifier := newTestVerifier(t, nil)
+
+	for _, testCase := range []struct {
+		name string
+		cnf  any
+		// present distinguishes "no cnf member at all" from "a cnf member holding this".
+		present bool
+	}{
+		{name: "absent"},
+		{name: "empty object", cnf: map[string]any{}, present: true},
+		{name: "empty jkt", cnf: map[string]any{"jkt": ""}, present: true},
+		{name: "jkt is a number", cnf: map[string]any{"jkt": 7}, present: true},
+		{name: "jkt is null", cnf: map[string]any{"jkt": nil}, present: true},
+		{name: "cnf is a string", cnf: testJKT, present: true},
+		{name: "wrong-case JKT", cnf: map[string]any{"JKT": testJKT}, present: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			claims := machineClaims()
+			if testCase.present {
+				claims["cnf"] = testCase.cnf
+			} else {
+				delete(claims, "cnf")
+			}
+			_, err := verifier.Verify(context.Background(),
+				signToken(t, key, validHeader(jwks), claims))
+			if err == nil {
+				t.Fatal("accepted a machine token with no usable cnf.jkt; it would replay from any host")
+			}
+			if !isRejection(err) {
+				t.Errorf("a missing binding is a rejection, not an outage: %v", err)
+			}
+		})
+	}
+}
+
+func TestUserTokenCarryingCnfIsRefused(t *testing.T) {
+	key, jwks, _ := testKey(t)
+	claims := validClaims()
+	claims["cnf"] = map[string]any{"jkt": testJKT}
+	if _, err := newTestVerifier(t, nil).Verify(context.Background(),
+		signToken(t, key, validHeader(jwks), claims)); err == nil {
+		t.Fatal("accepted a user token carrying a cnf nothing verifies")
 	}
 }
 

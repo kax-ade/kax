@@ -744,6 +744,15 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 		return admission{}, false
 	}
 
+	// The possession proof, before anything this connection could be seen through (issue #153).
+	// pop.go carries the placement argument in full; the one line worth having here is that a
+	// peer which cannot prove possession is not the machine, so it must never reach the principal
+	// room, `dropIfRevoked` or `attach` -- and that this runs while the handshake deadline is
+	// still armed, so it needs no timeout of its own.
+	if principal.Kind == tokens.KindMachine && !s.proveMachineKey(ctx, conn, principal, envelope.ID) {
+		return admission{}, false
+	}
+
 	// A machine principal has no registry visibility of its own: it hears about itself through
 	// `uplink:<id>`, and nothing addresses a `ws:` or `share:` room at it.
 	var visibility Visibility

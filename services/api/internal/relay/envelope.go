@@ -41,6 +41,12 @@ const (
 	// CloseUnauthorized is the single handshake refusal verdict. It says nothing about which
 	// rule refused the token.
 	CloseUnauthorized = 4401
+	// CloseProofFailed is a machine handshake whose token was accepted and whose proof of
+	// possession was not (issue #153). **Not in §3's table**, and the divergence is the point:
+	// pop.go has the argument, and the short form is that "mint a fresh token" and "you do not
+	// hold this machine's key" are opposite instructions to a client, so folding the second into
+	// 4401 would leave a daemon retrying an error no retry can fix.
+	CloseProofFailed = 4403
 	// CloseHandshakeTimeout is no `hello` within HandshakeTimeout.
 	CloseHandshakeTimeout = 4408
 
@@ -57,6 +63,17 @@ const (
 	// `revoked` event, which is written first and drained before the close, and its token is
 	// refused now anyway. Recorded in the protocol findings note.
 	CloseRevoked = 1000
+
+	// CloseInternalError is RFC 6455's 1011: this relay could not carry out the request because
+	// something on *its* side failed.
+	//
+	// One use today -- an entropy failure while posing §3.1's challenge -- and it is here rather
+	// than reusing CloseProofFailed for a reason worth stating, because the two look alike from the
+	// server's side and are opposite from the client's. 4403 says "you do not hold the key", which
+	// every client in this repo treats as terminal; this says "try again", which is the truth about
+	// a relay that momentarily could not read random bytes. A server fault dressed as a client
+	// misconfiguration would take a fleet offline until each daemon was restarted by hand.
+	CloseInternalError = 1011
 )
 
 // Envelope is one text message: `{"type":…, "id"?:…, "data"?:…}` (§2).
@@ -181,6 +198,19 @@ func event(name string, payload any) []byte {
 		return nil
 	}
 	return mustEncode(Envelope{Type: name, Data: data})
+}
+
+// correlatedEvent is event with the client's own correlation id echoed back.
+//
+// Only the handshake needs it: `ready` and `challenge` are both answers to the `hello`, so both
+// carry whatever id it did (or none, if it carried none). Everything else the relay pushes is
+// unsolicited and correctly has no id.
+func correlatedEvent(name string, id *string, payload any) []byte {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return nil
+	}
+	return mustEncode(Envelope{Type: name, ID: id, Data: data})
 }
 
 // ack builds the correlated reply to a `room` request (§5).

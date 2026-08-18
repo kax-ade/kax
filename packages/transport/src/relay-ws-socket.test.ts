@@ -342,6 +342,36 @@ describe("createRelayWsSocket", () => {
       });
     }
 
+    /**
+     * §3.1 (issue #153): a `4403` is the one refusal identified by its close *code*, and it is
+     * terminal. Without this the client redials a machine token it can never prove possession of,
+     * forever — which is the trap the code exists to avoid, arrived at from the other side.
+     */
+    it("stops redialling a 4403, which no fresh token can fix", async () => {
+      const socket = await connected();
+      const reasons: string[] = [];
+      socket.on("disconnect", ((reason: string) => reasons.push(reason)) as never);
+
+      relay.connections.at(-1)!.close(4403, "proof of possession failed");
+
+      await vi.waitFor(() => expect(reasons).toEqual(["io server disconnect"]), { timeout: 5_000 });
+      await new Promise((resolve) => setTimeout(resolve, 300));
+      expect(tokens).toHaveLength(1); // no redial
+    });
+
+    /**
+     * The companion, and the reason the relay spends a 1011 rather than reusing 4403 for its own
+     * entropy failure: a *relay* fault must stay retryable, or one bad node takes every daemon
+     * offline until somebody restarts them by hand.
+     */
+    it("still redials a 1011, which is the relay's fault and not this client's", async () => {
+      const socket = await connected();
+
+      relay.connections.at(-1)!.close(1011, "cannot pose a challenge");
+
+      await vi.waitFor(() => expect(tokens).toHaveLength(2), { timeout: 5_000 });
+    });
+
     it("still redials a close that no terminal event preceded", async () => {
       const socket = await connected();
       const reasons: string[] = [];

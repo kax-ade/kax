@@ -149,6 +149,42 @@ func TestThumbprintUsesTheCanonicalRequiredMembers(t *testing.T) {
 	}
 }
 
+// KeyThumbprint names a *machine's* key the way `kid` names this service's own: one definition
+// of "the name of an Ed25519 key", applied to a key that lives in a database column rather than
+// in a JWKS. The assertion is that it is the same computation - a bespoke `sha256(rawKey)` would
+// pass a round-trip test and be incompatible with every JOSE tool.
+func TestKeyThumbprintIsTheRFC7638ThumbprintOfTheStoredKey(t *testing.T) {
+	// A machine's key as `public."Machine"."publicKey"` stores it: base64 with padding.
+	public, _, err := ed25519.GenerateKey(strings.NewReader(strings.Repeat("machine key seed", 8)))
+	if err != nil {
+		t.Fatalf("GenerateKey: %v", err)
+	}
+	stored := MachineKeyEncoding.EncodeToString(public)
+
+	got, err := KeyThumbprint(stored)
+	if err != nil {
+		t.Fatalf("KeyThumbprint: %v", err)
+	}
+	canonical := `{"crv":"Ed25519","kty":"OKP","x":"` + base64.RawURLEncoding.EncodeToString(public) + `"}`
+	sum := sha256.Sum256([]byte(canonical))
+	if want := base64.RawURLEncoding.EncodeToString(sum[:]); got != want {
+		t.Errorf("thumbprint %q, want the RFC 7638 thumbprint %q of %s", got, want, canonical)
+	}
+
+	// Every one of these panics `ed25519.Verify` if it reaches it, which is why the length check
+	// is in the decoder and not left to the caller. The empty string is the one that matters
+	// most: it is what an absent database column reads as.
+	for _, bad := range []string{
+		"", "not base64!!", base64.RawURLEncoding.EncodeToString(public),
+		MachineKeyEncoding.EncodeToString(public[:16]),
+		MachineKeyEncoding.EncodeToString(append(append([]byte{}, public...), 0)),
+	} {
+		if _, err := KeyThumbprint(bad); err == nil {
+			t.Errorf("thumbprinted %q, which is not a stored ed25519 public key", bad)
+		}
+	}
+}
+
 func TestNewSignerRejectsAWrongLengthSeed(t *testing.T) {
 	// 64 bytes is the expanded Ed25519 private key - the plausible mistake, not a random one.
 	for _, length := range []int{0, 16, 31, 33, 64} {
@@ -176,9 +212,15 @@ func TestIssuerMintsWhatTheRelayExpects(t *testing.T) {
 		name      string
 		principal Principal
 		wantAud   string
+		wantJKT   string
 	}{
-		{"user", Principal{Kind: KindUser, ID: "u-1"}, "cadre-relay"},
-		{"machine", Principal{Kind: KindMachine, ID: "m-1"}, "cadre-relay-uplink"},
+		{"user", Principal{Kind: KindUser, ID: "u-1"}, "cadre-relay", ""},
+		{
+			"machine",
+			Principal{Kind: KindMachine, ID: "m-1", KeyThumbprint: "jkt-of-the-machine-key"},
+			"cadre-relay-uplink",
+			"jkt-of-the-machine-key",
+		},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {
 			token, err := issuer.IssueAccessToken(testCase.principal)
@@ -206,6 +248,14 @@ func TestIssuerMintsWhatTheRelayExpects(t *testing.T) {
 			}
 			if claims.Aze != nil {
 				t.Errorf("aze %v: absent unless the principal carries one, which is every token today", *claims.Aze)
+			}
+			// The kind-keyed cnf rule of #153, asserted from both sides in one table: a machine
+			// token carries the binding and a user token carries no `cnf` member at all.
+			switch {
+			case testCase.wantJKT == "" && claims.Cnf != nil:
+				t.Errorf("cnf %+v on a user token: nothing verifies one", claims.Cnf)
+			case testCase.wantJKT != "" && (claims.Cnf == nil || claims.Cnf.JKT != testCase.wantJKT):
+				t.Errorf("cnf %+v, want jkt %q", claims.Cnf, testCase.wantJKT)
 			}
 			if !verifyTokenSignature(t, token, signer.JWKS().Keys[0].X) {
 				t.Error("signature does not verify against the published key")
@@ -238,6 +288,23 @@ func TestIssuerMintsWhatTheRelayExpects(t *testing.T) {
 	t.Run("refuses an empty subject", func(t *testing.T) {
 		if _, err := issuer.IssueAccessToken(Principal{Kind: KindUser}); err == nil {
 			t.Error("minted a token that verifies as nobody")
+		}
+	})
+
+	// The cnf pair of #153, refused at the mint rather than left for the relay. A machine token
+	// with no binding is the replayable bearer credential the claim exists to abolish, and a
+	// user token with one is a binding nothing checks.
+	t.Run("refuses a machine principal with no key thumbprint", func(t *testing.T) {
+		if _, err := issuer.IssueAccessToken(Principal{Kind: KindMachine, ID: "m-1"}); err == nil {
+			t.Error("minted an unbound machine token; a stolen one would replay from any host")
+		}
+	})
+
+	t.Run("refuses a user principal carrying a key thumbprint", func(t *testing.T) {
+		if _, err := issuer.IssueAccessToken(
+			Principal{Kind: KindUser, ID: "u-1", KeyThumbprint: "jkt"},
+		); err == nil {
+			t.Error("minted a user token with a cnf nothing verifies")
 		}
 	})
 

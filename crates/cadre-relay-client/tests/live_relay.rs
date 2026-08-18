@@ -38,8 +38,9 @@ use std::time::Duration;
 use base64::Engine as _;
 use cadre_protocol::generated::{FrameScope, RelayFrame};
 use cadre_relay_client::{
-    decode_envelope, encode_envelope, event, CloseCause, ConnectError, Envelope, PrincipalKind,
-    RelayClient, RelayClientOptions, RelayEvent, RelayEvents, StaticToken,
+    decode_envelope, encode_envelope, event, possession_transcript, CloseCause, ConnectError,
+    Envelope, PrincipalKind, Proof, RelayClient, RelayClientOptions, RelayEvent, RelayEvents,
+    StaticToken, TokenSource,
 };
 use ed25519_dalek::{Signer as _, SigningKey};
 use futures::{SinkExt as _, StreamExt as _};
@@ -97,6 +98,59 @@ fn jwks(key: &SigningKey) -> (String, String) {
     (kid, document)
 }
 
+/// The machine's **enrolment** key: the one a machine token is bound to through `cnf.jkt`, and the
+/// one this crate must sign the relay's challenge with (issue #153).
+///
+/// Distinct from the token-signing key above and fixed for the same reason: a failure reproduces.
+/// In production this is `public."Machine"."publicKey"` and the daemon's own secret; here the test
+/// plays both the identity service that mints the binding and the daemon that proves it, which is
+/// what makes a disagreement between the two languages' transcripts visible as a 4403.
+fn machine_key() -> SigningKey {
+    let seed: [u8; 32] = Sha256::digest(b"cadre-relay-client live fence machine key").into();
+    SigningKey::from_bytes(&seed)
+}
+
+/// Standard, **padded** base64 - the alphabet `@cadre/crypto` writes and the relay's proof reads.
+/// Distinct from [`b64`], which is the base64url a JWS uses; sending one where the other is
+/// expected is a key that does not match its own thumbprint.
+fn b64_std(raw: &[u8]) -> String {
+    base64::engine::general_purpose::STANDARD.encode(raw)
+}
+
+/// `cnf.jkt`: the RFC 7638 thumbprint of the machine's enrolment key.
+fn machine_jkt() -> String {
+    let x = b64(machine_key().verifying_key().as_bytes());
+    b64(&Sha256::digest(format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#).as_bytes()))
+}
+
+/// A [`TokenSource`] for a machine: a fixed token, plus the possession proof the relay demands
+/// before it admits the uplink.
+///
+/// This is the daemon's half of #153 in miniature. `cadre-forwarder`'s real implementation signs
+/// with the key it authenticated to `POST /auth/verify` with; this signs with the key the token
+/// above was bound to, which is the same relationship.
+#[derive(Clone, Debug)]
+struct MachineCredential {
+    token: String,
+    machine_id: String,
+}
+
+#[async_trait::async_trait]
+impl TokenSource for MachineCredential {
+    async fn token(&self) -> Result<String, String> {
+        Ok(self.token.clone())
+    }
+
+    async fn prove_possession(&self, nonce: &str) -> Result<Proof, String> {
+        // The machine id comes from this struct, never from the relay: see the trait's docs.
+        let transcript = possession_transcript(&self.machine_id, nonce);
+        Ok(Proof {
+            public_key: b64_std(machine_key().verifying_key().as_bytes()),
+            signature: b64_std(&machine_key().sign(&transcript).to_bytes()),
+        })
+    }
+}
+
 /// One EdDSA access token, in the shape `internal/tokens` mints and `internal/auth` verifies.
 ///
 /// **This is itself a cross-language check.** The Go relay's verifier is hand-rolled (see
@@ -105,6 +159,12 @@ fn jwks(key: &SigningKey) -> (String, String) {
 /// padding, the signing input, or the claim set shows up as a 4401 here.
 fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
     let audience = if kind == "machine" { MACHINE_AUDIENCE } else { USER_AUDIENCE };
+    // A machine token carries the binding; a user token must not (#153).
+    let confirmation = if kind == "machine" {
+        format!(r#","cnf":{{"jkt":"{}"}}"#, machine_jkt())
+    } else {
+        String::new()
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .expect("the clock is after 1970")
@@ -112,7 +172,7 @@ fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
     let header = b64(format!(r#"{{"alg":"EdDSA","typ":"JWT","kid":"{kid}"}}"#).as_bytes());
     let claims = b64(
         format!(
-            r#"{{"iss":"{ISSUER}","sub":"{subject}","aud":"{audience}","kind":"{kind}","iat":{now},"exp":{}}}"#,
+            r#"{{"iss":"{ISSUER}","sub":"{subject}","aud":"{audience}","kind":"{kind}","iat":{now},"exp":{}{confirmation}}}"#,
             now + 3600
         )
         .as_bytes(),
@@ -327,14 +387,30 @@ impl Harness {
         self.spawn().await;
     }
 
+    /// Connect as a machine: the bound token, and a source that can answer the challenge (#153).
+    async fn connect_machine(&self, id: &str) -> Result<(RelayClient, RelayEvents), ConnectError> {
+        self.connect_with(MachineCredential {
+            token: self.machine_token(id),
+            machine_id: id.to_owned(),
+        })
+        .await
+    }
+
     async fn connect(&self, token: String) -> Result<(RelayClient, RelayEvents), ConnectError> {
+        self.connect_with(StaticToken(token)).await
+    }
+
+    async fn connect_with<T: TokenSource>(
+        &self,
+        tokens: T,
+    ) -> Result<(RelayClient, RelayEvents), ConnectError> {
         let mut options = RelayClientOptions::new(self.url());
         // Fast enough that a test does not sit through the production schedule, and still a real
         // backoff rather than a spin.
         options.reconnect.base = Duration::from_millis(50);
         options.reconnect.max = Duration::from_millis(200);
         options.ack_timeout = Duration::from_secs(5);
-        RelayClient::connect(options, StaticToken(token))
+        RelayClient::connect(options, tokens)
             .await
             .map(|(client, _principal, events)| (client, events))
     }
@@ -419,6 +495,53 @@ async fn a_refused_token_is_reported_as_unauthorized() {
     let refused = token(&impostor, &harness.kid, "user", OWNER);
     let outcome = harness.connect(refused).await;
     assert_eq!(outcome.err(), Some(ConnectError::Refused(CloseCause::Unauthorized)));
+}
+
+/// #153, end to end and against the real relay binary: a machine token is not enough on its own.
+///
+/// The credential here is *genuine* — minted by this harness, correctly signed, correctly
+/// audienced, bound to the real machine key — and the connection is still refused, because the
+/// proof is signed with a different key. That is the whole of what the issue closes: holding the
+/// token no longer means being the machine.
+///
+/// It is reported as [`CloseCause::ProofFailed`] and not `Unauthorized`, which is what stops a
+/// daemon with a wrong key file redialling forever: `ProofFailed` is terminal and no
+/// `retry_unauthorized` escape applies to it.
+#[tokio::test]
+async fn a_machine_token_without_the_key_is_refused_for_the_proof() {
+    let binary = relay_or_skip!("a_machine_token_without_the_key_is_refused_for_the_proof");
+    let harness = Harness::start(binary, "noproof").await;
+
+    /// A machine credential whose proof is signed by somebody else's key.
+    #[derive(Debug)]
+    struct Stolen(String);
+
+    #[async_trait::async_trait]
+    impl TokenSource for Stolen {
+        async fn token(&self) -> Result<String, String> {
+            Ok(self.0.clone())
+        }
+        async fn prove_possession(&self, nonce: &str) -> Result<Proof, String> {
+            let thief = SigningKey::from_bytes(&[11u8; 32]);
+            Ok(Proof {
+                public_key: b64_std(thief.verifying_key().as_bytes()),
+                signature: b64_std(&thief.sign(&possession_transcript(MACHINE, nonce)).to_bytes()),
+            })
+        }
+    }
+
+    let outcome = harness.connect_with(Stolen(harness.machine_token(MACHINE))).await;
+    assert_eq!(outcome.err(), Some(ConnectError::Refused(CloseCause::ProofFailed)));
+
+    // And a source that cannot answer at all -- every relay client built before #153 -- is
+    // reported as the misconfiguration it is rather than as a silent hang. `ProofUnavailable`, not
+    // `TokenUnavailable`: the authenticator is not down, this process has no key, and the two want
+    // opposite retry behaviour.
+    let outcome = harness.connect(harness.machine_token(MACHINE)).await;
+    assert!(
+        matches!(outcome.err(), Some(ConnectError::Refused(CloseCause::ProofUnavailable(_)))),
+        "a token source with no machine key must say so"
+    );
 }
 
 /// §3: the correlation id on `hello` is echoed on `ready`. Driven raw, because the client picks
@@ -614,7 +737,7 @@ async fn a_machine_principal_is_answered_false_for_a_room_request() {
     let harness = Harness::start(binary, "machineroom").await;
 
     let (machine, _events) =
-        harness.connect(harness.machine_token(MACHINE)).await.expect("uplink");
+        harness.connect_machine(MACHINE).await.expect("uplink");
     assert!(!machine.join_machine(MACHINE).await.expect("the relay answered"));
     machine.close().await;
 }
@@ -632,7 +755,7 @@ async fn a_client_frame_reaches_the_uplink_with_a_relay_stamped_sender() {
     let harness = Harness::start(binary, "forward").await;
 
     let (uplink, mut uplink_events) =
-        harness.connect(harness.machine_token(MACHINE)).await.expect("uplink");
+        harness.connect_machine(MACHINE).await.expect("uplink");
     let (owner, _owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
     assert!(owner.join_machine(MACHINE).await.expect("ack"));
 
@@ -663,7 +786,7 @@ async fn a_frame_for_an_unheld_room_is_dropped() {
     let harness = Harness::start(binary, "unheld").await;
 
     let (uplink, mut uplink_events) =
-        harness.connect(harness.machine_token(MACHINE)).await.expect("uplink");
+        harness.connect_machine(MACHINE).await.expect("uplink");
     let (owner, _owner_events) = harness.connect(harness.user_token(OWNER)).await.expect("owner");
 
     // No `machine.join` yet: this frame must go nowhere.
@@ -708,7 +831,7 @@ async fn room_membership_survives_a_relay_restart() {
     assert!(owner.join_session(SESSION).await.expect("ack"), "joined on relay A");
 
     let (uplink, mut uplink_events) =
-        harness.connect(harness.machine_token(MACHINE)).await.expect("uplink");
+        harness.connect_machine(MACHINE).await.expect("uplink");
 
     harness.restart().await;
 
@@ -928,7 +1051,7 @@ async fn record_the_wire_transcript() {
     // A machine uplink on a second connection, so the recording contains a relay-forwarded
     // `frame` and the `registry` events an uplink coming online produces.
     let (uplink, _uplink_events) =
-        harness.connect(harness.machine_token(MACHINE)).await.expect("uplink");
+        harness.connect_machine(MACHINE).await.expect("uplink");
     uplink.send_frame(&machine_frame(Some(SESSION), "cmVjb3JkZWQ")).expect("queued");
 
     let _ = tokio::time::timeout(Duration::from_secs(3), async {

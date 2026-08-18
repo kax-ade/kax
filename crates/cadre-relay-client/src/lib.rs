@@ -113,6 +113,6 @@ pub use envelope::{
     MAX_SOCKET_MESSAGE_BYTES, PATH, SOCKET_IO_ENVELOPE_BYTES,
 };
 pub use messages::{
-    machine_join, session_join, session_leave, Ack, Hello, Principal, PrincipalKind, Ready,
-    RevokedEvent,
+    machine_join, possession_transcript, session_join, session_leave, Ack, Challenge, Hello,
+    Principal, PrincipalKind, Proof, Ready, RevokedEvent,
 };

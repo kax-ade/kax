@@ -154,6 +154,8 @@ Symmetric HS256 would require sharing a signing secret between services — ever
 
 **Proof-of-possession is out of scope, and recorded as a pre-existing weakness (§15, finding 8).** A stolen machine bearer token is replayable from another host until it expires. This is true of the relay today with a 3600s TTL; dropping to 300s improves it 12×, and the F1 fence limits the damage a duplicate uplink can do. Binding the token to the machine key (`cnf`, plus a fresh nonce signature at socket open) is the real fix and is deferred to a follow-up rather than smuggled into this migration.
 
+> **Since landed (issue #153).** The follow-up shipped: machine tokens carry `cnf.jkt` bound to `public."Machine"."publicKey"`, and the relay challenges an uplink for a nonce signature before admitting it. This paragraph is left as written because it records what *this* migration decided; `docs/relay-ws-protocol.md` §3.1 and `services/api/internal/relay/pop.go` are the current statement. The one part still true is the last sentence's premise about REST: `cnf` binds the credential, and only the socket handshake challenges.
+
 ### 4.2 Resolved authorization claims, not membership claims
 
 **Revised after review (§15, finding 3).** An earlier draft embedded raw membership maps (`ws`, `proj`, `shr`, `own`) and expected the relay to evaluate the lattice. That does not work: to authorize a join to machine `M` for a user who is neither its owner nor an explicit sharee but *is* a member of `M`'s workspace, the relay must know `M → workspaceId`. Once machine identity lives in `cadre-api`, the relay does not have that mapping, and would have to either deny ordinary workspace members or apply an unrelated workspace role to `M` — a cross-tenant hazard.
@@ -614,7 +616,7 @@ An independent adversarial review (Codex `gpt-5.6-sol`, 2026-08-14) returned 17 
 | 5 | Critical | Archive settings can stay stale forever | **Confirmed.** Versioned, outbox-published, fail-closed, readiness barrier — §5. |
 | 6 | High | Machine lifecycle split from operations depending on it | **Confirmed.** The epoch covers ownership transfer, moves, deletion, suspension — §4.3; tombstone-then-reap — §10.1.1. |
 | 7 | High | Partial-claim fallback has no safe cache semantics | **Confirmed.** Exact-`asnap` hit required, fail closed, off-hot-path hydration — §4.2. |
-| 8 | High | Machine JWTs discard proof-of-possession | **Confirmed as real, rejected as in-scope.** Pre-existing (true today at 3600s); the TTL drop improves it 12× and the fence bounds the damage. `cnf` binding deferred — §4.1. |
+| 8 | High | Machine JWTs discard proof-of-possession | **Confirmed as real, rejected as in-scope.** Pre-existing (true today at 3600s); the TTL drop improves it 12× and the fence bounds the damage. `cnf` binding deferred — §4.1. **Closed since, by issue #153**: `cnf.jkt` plus a nonce challenge at socket open. |
 | 9 | High | JWKS rotation and algorithm transition underspecified | **Confirmed.** Required `kid`, refresh-once, pinned `iss`/`aud`/`alg`/`use`, overlap window, separate bounded verifier paths — §4.1. |
 | 10 | High | Liveness permits stale writers and false state | **Confirmed.** Epoch-guarded writes, multi-miss expiry, durable offline record — §5. |
 | 11 | High | Presigned S3 operations escape the writer fence | **Half confirmed, half rejected.** `objectKey` is server-generated (`routes.ts:431`), so no confused deputy. But keys carry no fence epoch, so a fenced writer can overwrite — **a live bug**, now §6.1. |
