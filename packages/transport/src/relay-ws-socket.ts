@@ -167,6 +167,25 @@ export interface RelayWsSocketOptions {
   relayUrl: string;
   /** Runs once per connection attempt, so a reconnect never re-presents an expired token. */
   getToken: () => Promise<string>;
+  /**
+   * Answers §3.1's proof-of-possession challenge, for a **machine** principal only.
+   *
+   * A `kind:"machine"` token carries `cnf.jkt`, the thumbprint of the machine's enrolment key, and
+   * the relay makes the connecting peer sign a fresh nonce with that key before it will admit the
+   * connection (issue #153). A user principal is never challenged, which is why this is optional
+   * and why every first-party caller of this socket omits it: a browser and the desktop app connect
+   * as people, and there is no machine key in a page.
+   *
+   * It is here rather than absent because this socket is a *client of the protocol*, and a client
+   * that cannot complete a machine handshake does not implement §3. Omitting it and receiving a
+   * challenge is a configuration error, not a protocol one, so the attempt fails with a message
+   * saying exactly that instead of waiting out the connect timeout.
+   *
+   * The returned key must be base64 in the **standard, padded** alphabet — the spelling the machine
+   * was enrolled with — and the signature must cover the transcript
+   * `"cadre-relay-pop:v1:" + machineId + ":" + nonce`, where `machineId` is the caller's own.
+   */
+  signPossessionChallenge?: (nonce: string) => Promise<{ publicKey: string; signature: string }>;
   /** Defaults to `globalThis.WebSocket`. */
   webSocketFactory?: RelayWebSocketFactory;
   /** Structured telemetry sink. Default: `console.error`. */
@@ -472,13 +491,17 @@ class RelayWsSocket implements RelaySocket {
     socket.onclose = (event) => this.onSocketClosed(generation, event.code, event.reason);
   }
 
-  private onMessage(_generation: number, raw: string): void {
+  private onMessage(generation: number, raw: string): void {
     const envelope = decodeEnvelope(raw);
     // Ignored, never fatal: §2 drops a malformed message and leaves the connection alone.
     if (envelope === null) return;
 
     if (envelope.type === "ready") {
       this.onReady();
+      return;
+    }
+    if (envelope.type === "challenge") {
+      void this.answerChallenge(generation, envelope);
       return;
     }
     if (envelope.type === "ack") {
@@ -498,6 +521,56 @@ class RelayWsSocket implements RelaySocket {
     }
     if (LOCAL_EVENTS.has(envelope.type)) return; // a relay must not forge our lifecycle events
     this.emitLocal(envelope.type, envelope.data);
+  }
+
+  /**
+   * Sign the relay's nonce and send the `proof` (§3.1).
+   *
+   * The relay reads exactly one message after a challenge and closes `4403` on anything else, so
+   * this is written straight to the socket rather than queued — the queue is drained on `ready`,
+   * which is precisely what this is a precondition of.
+   *
+   * A missing signer, a signer that throws, and a challenge carrying no nonce are one outcome: the
+   * attempt is abandoned with a reason. Waiting instead would report a connect timeout about a
+   * relay that answered instantly, which sends whoever reads the log to the network.
+   */
+  private async answerChallenge(generation: number, envelope: Envelope): Promise<void> {
+    const nonce = (envelope.data as { nonce?: unknown } | undefined)?.nonce;
+    const sign = this.options.signPossessionChallenge;
+    const fail = (why: string): void => {
+      if (generation !== this.generation) return;
+      const socket = this.ws;
+      if (socket) this.closeSocket(socket);
+      this.onSocketClosed(generation, 1006, why);
+    };
+    if (typeof nonce !== "string" || nonce === "") {
+      fail("the relay's possession challenge carried no nonce");
+      return;
+    }
+    if (sign === undefined) {
+      fail(
+        "the relay asked this connection to prove possession of a machine key, and no " +
+          "signPossessionChallenge was configured - this socket is authenticating as a machine " +
+          "with no key to answer with",
+      );
+      return;
+    }
+    let proof: { publicKey: string; signature: string };
+    try {
+      proof = await sign(nonce);
+    } catch (err) {
+      fail(`signing the possession challenge failed: ${err instanceof Error ? err.message : String(err)}`);
+      return;
+    }
+    if (generation !== this.generation) return; // the attempt was abandoned while signing
+    const socket = this.ws;
+    if (!socket) return;
+    try {
+      socket.send(encodeEnvelope({ type: "proof", id: envelope.id ?? "h", data: proof }));
+    } catch (err) {
+      this.closeSocket(socket);
+      this.onSocketClosed(generation, 1006, `proof failed: ${String(err)}`);
+    }
   }
 
   private onReady(): void {
