@@ -15,39 +15,39 @@ const PORT = Number(process.env.CADRE_E2E_PORT ?? 3100);
 const ORIGIN = `http://localhost:${PORT}`;
 
 /**
- * **One quarter of the cores, because a worker here is a Monaco editor rather than a unit test.**
+ * **Playwright's own default, with a ceiling of eight.**
  *
- * Playwright's default is half the cores, and with `fullyParallel` below that default is what
- * decides whether this suite is fast or merely broken. Measured on a 32-core machine:
+ * A worker here is a Chromium running Monaco, not a unit test, and past a certain absolute number
+ * of them the machine stops keeping up with the suite's fixed time budgets. Measured on a 32-core
+ * developer machine:
  *
  * | workers | wall clock | result |
  * |---|---|---|
- * | file-parallel (the old default) | 178s | 258 passed |
- * | 16 (Playwright's default here) | 73s | **4 failed** |
- * | 8 (this) | 83s | 258 passed |
+ * | file-parallel (before `fullyParallel`) | 178s | 258 passed |
+ * | 16 (Playwright's default at 32 cores) | 73s | **4 failed** |
+ * | 8 (the ceiling) | 82s | 258 passed |
  *
  * The four were `scenarios.spec.ts`'s fence-colouring case and three `workbench.spec.ts` markdown
- * cases, and none of them failed on their logic: one waited 25s for a fence to tokenize, two gave
- * a locator 5s to find an element, and the third slept a flat 1000ms and asserted the preview had
- * stopped scrolling. Every one is a fixed time budget missed because sixteen Monaco instances were
- * dividing the machine between them. They are not order-dependent, so `test.describe.serial` would
- * have been the wrong instrument — it would have serialised cases that race nothing, and left the
- * starvation to reappear wherever the next tight timeout happened to be.
+ * cases, and none failed on its logic: one waited 25s for a fence to tokenize, two gave a locator
+ * 5s, the fourth slept a flat second and asserted the preview had stopped scrolling. Fixed budgets,
+ * missed. They are not order-dependent, so `test.describe.serial` would have been the wrong
+ * instrument — it serialises cases that race nothing and leaves the starvation to resurface at the
+ * next tight timeout.
  *
- * Trading 10s against those four is the deal on offer, and the suite is still 2.1x faster than it
- * was. The floor of 1 keeps a small CI runner from over-subscribing itself; on such a runner this
- * lands at or below Playwright's default, so sharding across runners stays the lever there, not
- * this number.
+ * **A ceiling rather than a ratio, and that correction was expensive enough to record.** This first
+ * shipped as `cores / 4`, reasoning that each worker wants four cores. The CI runner then read six
+ * cores, took *one* worker, and ran the suite in **14 minutes against `main`'s 5.9** — the change
+ * sold as a speed-up was a 2.4x regression everywhere it actually mattered, because the same
+ * arithmetic that trims 16 to 8 on a large machine trims 3 to 1 on a small one. Three workers on
+ * six cores is demonstrably fine; sixteen on thirty-two is not. So the quantity to bound is the
+ * absolute number of browsers, and below the ceiling Playwright's own default is left alone.
  *
- * **`availableParallelism`, not `cpus().length`.** The two agree on a developer's machine and
- * disagree on exactly the host this needs to be right about: `cpus()` reports the machine's
- * processors, while the self-hosted runners are containers that may be pinned to a couple of them.
- * A two-core container on a 32-core host would read 32, take 8 workers, and reproduce the
- * starvation this constant exists to prevent — on the runner rather than here, where nobody is
- * watching it happen. `CADRE_E2E_WORKERS` overrides both when even that is wrong.
+ * `availableParallelism`, not `cpus().length`: the runners are containers that may be pinned to a
+ * few processors of a much larger host, and `cpus()` reports the host's. `CADRE_E2E_WORKERS`
+ * overrides the lot.
  */
 const WORKERS = Number(process.env.CADRE_E2E_WORKERS) ||
-  Math.max(1, Math.floor((os.availableParallelism?.() ?? 4) / 4));
+  Math.max(1, Math.min(8, Math.ceil((os.availableParallelism?.() ?? 4) / 2)));
 
 export default defineConfig({
   testDir: "e2e",
