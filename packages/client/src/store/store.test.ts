@@ -600,7 +600,12 @@ describe("multi-relay settings", () => {
    * key has to go, or every later boot re-reads a name this version does not write.
    */
   it("retires an empty relayAccounts list", () => {
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    // The *instance*, not `Storage.prototype`: `vitest.setup.ts` substitutes a plain object literal
+    // for `localStorage` (jsdom needs `--localstorage-file` to provide a real one), so it does not
+    // inherit from `Storage` at all and a prototype spy records nothing. That silently broke all
+    // three of these - two failed, and the one asserting *no* write passed vacuously. Spying on the
+    // object works either way, because `spyOn` installs an own property over an inherited method.
+    const setItem = vi.spyOn(localStorage, "setItem");
     localStorage.setItem("cadre.settings", JSON.stringify({ relayAccounts: [], pinnedWorkspaces: [] }));
     setItem.mockClear();
 
@@ -722,7 +727,12 @@ describe("multi-relay settings", () => {
    * being re-derived on every launch, and the only observable it has is that storage is not touched.
    */
   it("leaves an already-migrated blob untouched", () => {
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    // The *instance*, not `Storage.prototype`: `vitest.setup.ts` substitutes a plain object literal
+    // for `localStorage` (jsdom needs `--localstorage-file` to provide a real one), so it does not
+    // inherit from `Storage` at all and a prototype spy records nothing. That silently broke all
+    // three of these - two failed, and the one asserting *no* write passed vacuously. Spying on the
+    // object works either way, because `spyOn` installs an own property over an inherited method.
+    const setItem = vi.spyOn(localStorage, "setItem");
     const settings = {
       servers: [
         { serverId: "acct-opaque", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
@@ -748,7 +758,12 @@ describe("multi-relay settings", () => {
   // And the other side of the guard: a blob that *did* need upgrading is written back, so the derived
   // ids outlive this launch rather than being re-derived on the next one.
   it("writes back a blob it upgraded", () => {
-    const setItem = vi.spyOn(Storage.prototype, "setItem");
+    // The *instance*, not `Storage.prototype`: `vitest.setup.ts` substitutes a plain object literal
+    // for `localStorage` (jsdom needs `--localstorage-file` to provide a real one), so it does not
+    // inherit from `Storage` at all and a prototype spy records nothing. That silently broke all
+    // three of these - two failed, and the one asserting *no* write passed vacuously. Spying on the
+    // object works either way, because `spyOn` installs an own property over an inherited method.
+    const setItem = vi.spyOn(localStorage, "setItem");
     localStorage.setItem("cadre.settings", JSON.stringify({
       servers: [
         { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
