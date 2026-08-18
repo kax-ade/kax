@@ -1014,6 +1014,50 @@ describe("controls an observer's role forbids", () => {
   });
 
   /**
+   * **The confirmation must not outlive the role that opened it**, and nothing else here can reach
+   * this state: every other test in this block is an observer *before* the first render, so
+   * `takingLease` is never true and the `!isObserver` clause on that guard is inert to them. An
+   * independent review pass caught exactly that - the clause could be deleted with the whole suite
+   * still green - which is the shape of a test that names a behaviour without pinning it.
+   *
+   * The state is reachable: a collaborator opens "Take the keyboard from Bea", reads the sentence,
+   * and an owner demotes them while it is on screen. `Take it` would otherwise still send
+   * `session.takeover { force: true }`.
+   *
+   * Focus is asserted too, because unmounting a dialog under a reader is how the a11y defect this
+   * strip was built to fix comes back: the strip's cleanup restores to `fallbackFocus`, the keyboard
+   * row, since the button it came from has itself been replaced by the role sentence.
+   */
+  it("closes the take-the-keyboard confirmation if the reader is demoted while it is open", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    asRole(store, "collaborator");
+    const controller = noop();
+    panel(store, controller);
+    act(() => {
+      store.getState().applyEvent({
+        type: "turn", sessionId: "s-1", holder: { userId: "user-bea", name: "Bea" },
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      });
+    });
+    // Focused before the click, as the confirmation's own focus tests do: `fireEvent.click` does not
+    // move focus, where a real click focuses the control first - and this strip records *where focus
+    // came from* on mount to decide where to hand it back.
+    const opener = screen.getByText("Take the keyboard from Bea");
+    act(() => { opener.focus(); });
+    fireEvent.click(opener);
+    expect(screen.getByRole("alertdialog")).toBeDefined();
+
+    act(() => { asRole(store, "observer"); });
+
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(screen.queryByText("Take it")).toBeNull();
+    expect(controller.takeover).not.toHaveBeenCalled();
+    // Not stranded on `<body>`: the row is where the answer to "who holds the keyboard" now is.
+    expect(document.activeElement).toBe(screen.getByLabelText("keyboard"));
+  });
+
+  /**
    * **A demotion must not strand a live lease.** `turn.release` is gated on *holding* the lease and
    * not on a role (`manager.rs`'s `TurnRelease` arm), so a collaborator who was holding the keyboard
    * when they were made an observer can still hand it back - and has to be able to, or the session
