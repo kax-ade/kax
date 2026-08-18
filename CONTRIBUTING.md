@@ -53,6 +53,27 @@ Two rules, both learned the hard way:
   that looks like Postgres refusing connections. If it happens anyway, the ports
   are still in `TIME_WAIT` from the last run; wait a couple of minutes.
 
+One TypeScript suite is opt-in the same way, and for the same reason: it needs a
+**Go relay**, not a database. `packages/transport/src/relay-ws-socket.go.test.ts` drives
+the client the desktop app and the browser ship against a real `cadre-relay`, and it is
+gated so that `pnpm test` still passes with no Go toolchain:
+
+```sh
+GO_RELAY_CONFORMANCE=1 pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
+
+# or reuse a relay you already built, skipping the ~20s `go build`
+GO_RELAY_CONFORMANCE=1 CADRE_GO_RELAY_BIN=/path/to/cadre-relay \
+  pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
+```
+
+CI runs it in the `relay wire conformance (ts client vs go relay)` job, which is new: for
+months nothing set that variable, so all eleven tests skipped everywhere while the job stayed
+green (#245). `pnpm check:env-gates` is what stops that recurring — it fails if a test file is
+gated on an environment variable no workflow sets, or on one that
+[`scripts/check-test-env-gates.mjs`](./scripts/check-test-env-gates.mjs) does not declare. If
+you add a gated suite, declare it there; if the gate means "runs nowhere unless set", wire a
+workflow up too.
+
 `pnpm test` runs the packages one at a time on purpose. Run unbounded, pnpm
 starts every suite at once and each spawns a Vitest worker thread per
 core; on Node 26 that reliably crashes Node's own ESM/CJS module loader

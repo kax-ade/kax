@@ -155,6 +155,14 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      # Every environment variable a test file reads is declared, and every declared *gate* is set by
+      # some workflow. Two suites had already been found by hand-audit to be gated on a variable
+      # nothing set - `GO_RELAY_CONFORMANCE` (#245) and, before it, `CADRE_LIVE_P4` (#150) - each
+      # skipping silently and reporting green. An audit is not a mechanism; this is. Here rather than
+      # in its own job because it reads files and runs in under a second.
+      - name: Env gates in test files are declared
+        run: pnpm check:env-gates
+
       # `pnpm test` is `pnpm -r --workspace-concurrency=1 test`, and the
       # concurrency bound is load-bearing rather than cosmetic.
       #
@@ -468,6 +476,94 @@ jobs:
           name: go-db-log
           path: ${{ runner.temp }}/go-db.log
           retention-days: 7
+
+  # The **TypeScript client against a real Go relay** — a claim no other job in this workflow makes.
+  #
+  # `packages/transport/src/relay-ws-socket.go.test.ts` is that claim, and until this job it had
+  # never run anywhere. It is gated on `GO_RELAY_CONFORMANCE=1`, and a grep over every `*.yml`,
+  # `*.yaml`, `*.json` and `*.md` in the repository found that variable nowhere but inside the file
+  # itself: no workflow set it, no script set it, no doc mentioned it. Eleven tests, skipped locally
+  # and skipped in CI, for the whole of the socket.io retirement they were written to authorise.
+  # Issue #245. Measured before wiring it up: all eleven pass in 9 seconds, so nothing here is a fix
+  # to the suite — it simply never ran.
+  #
+  # ## What it covers that the neighbouring jobs do not
+  #
+  # Three things drive a relay wire in this workflow and they are three different claims:
+  #
+  #   - `go-db` runs `services/api`'s own suites: the **server** against itself.
+  #   - `crates` builds this same relay and points the Rust `live_relay` suites at it (see its
+  #     `CADRE_GO_RELAY_BIN` step): the **Rust** client against the Go relay.
+  #   - this job: the **TypeScript** client against the Go relay. That is the one the desktop app
+  #     and the browser ship — `packages/transport` is the client half of the wire in a page where
+  #     no Rust exists — and #109/#216 have shown relay wire behaviour has live, unobvious ordering
+  #     properties, which is the class a conformance suite exists to pin.
+  #
+  # `packages/protocol/go` looks like a fourth and is not: it drives the *server* against the emitted
+  # JSON Schema, so it says nothing about a client's framing, correlation or reconnect.
+  #
+  # ## Its own job rather than a step in `node`
+  #
+  # `node` already has Go 1.26 and a built workspace, so a step there would have been two lines. It
+  # is also the fast-feedback job, and the same reasoning that moved `-race` and the database-backed
+  # suites out of it applies to a step that shells out to `go build`: one command, one question, one
+  # place to look when it goes red. A red tick here names the wire; a red `node` does not.
+  relay-wire:
+    name: relay wire conformance (ts client vs go relay)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      # Same pin and same cache key as every other Go step here, so two jobs cannot answer the
+      # same question on different toolchains.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # `@cadre/protocol` only, not `pnpm build`. The suite imports
+      # `MAX_RELAY_SOCKET_MESSAGE_BYTES` from it, and a workspace link resolves to `dist` — but it
+      # drives `./relay-ws-socket.js` from source under vitest, so nothing else here needs building.
+      - name: Build the schema package
+        run: pnpm --filter @cadre/protocol build
+
+      # Built here rather than left to the suite's `beforeAll`, which shells out to `go build` when
+      # `CADRE_GO_RELAY_BIN` is unset: a Go compile error is then legible as a compile error, in its
+      # own step, instead of as an opaque `beforeAll` timeout with eleven cascading failures.
+      - name: Build the Go relay
+        working-directory: services/api
+        run: go build -o "$RUNNER_TEMP/cadre-relay" ./cmd/cadre-relay
+
+      # Two reporters: `default` for a human reading the log, `json` for the guard below. The guard
+      # is not optional decoration - `describe.skipIf` turns an unsatisfied gate into a **pass**, so
+      # a step that checked only the exit code would report green for the exact gap this job closes.
+      # `assert-vitest-ran.mjs` records the measurement that makes this specific: vitest's own
+      # top-level counters report a fully skipped file as `numPassedTests: 11, success: true`, and
+      # only the per-case statuses say `skipped`.
+      #
+      # The floor is 11, the count measured when this was first run. A twelfth case must not fail the
+      # step; a suite that shrinks to nothing must.
+      - name: Test
+        timeout-minutes: 10
+        env:
+          GO_RELAY_CONFORMANCE: '1'
+          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
+        run: |
+          set -euo pipefail
+          pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/relay-wire.json"
+          node scripts/assert-vitest-ran.mjs "$RUNNER_TEMP/relay-wire.json" 11
 
   rust:
     name: rust (tauri shell)
