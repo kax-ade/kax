@@ -85,7 +85,16 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
     let machine_id = match resolve_session_machine(http.as_ref(), &relay_url, &token, session_id)
         .await
     {
-        Ok(Some(machine_id)) => machine_id,
+        // **An offline machine is a refusal, not a destination.** The session is still in the
+        // relay's registry when its daemon goes away, so the lookup succeeds and the dial that
+        // follows reaches a room nobody is listening in: measured against a real relay with the far
+        // machine stopped, `cadre attach` wrote nothing to either stream and exited **0**, which a
+        // script cannot tell from having joined.
+        Ok(Some(machine)) if !machine.online => {
+            eprintln!("{}", offline_refusal(session_id, &machine.name, &machine.machine_id));
+            return 1;
+        }
+        Ok(Some(machine)) => machine.machine_id,
         Ok(None) => {
             eprintln!("session {session_id} not found on any accessible machine");
             // A second line, and the first one left byte-identical: the sentence above is what a
@@ -137,9 +146,35 @@ pub async fn run_attach(args: &AttachArgs) -> u8 {
     }
 }
 
+/// What `cadre attach` says about a session whose machine is not connected.
+///
+/// Two lines, like the not-found refusal above and for the same reason: the first names the fact,
+/// the second says what to do about it. It names the machine rather than only its id, because the
+/// reader is about to go and start a daemon on it.
+fn offline_refusal(session_id: &str, name: &str, machine_id: &str) -> String {
+    format!(
+        "error: session {session_id} is on machine {name} ({machine_id}), which is offline\n\
+         hint: its daemon is not connected to the relay, so nothing there can answer. Start it on \
+         that machine (`cadre daemon start`), then retry — `cadre ps` shows when it is back."
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The refusal for a session whose machine is not connected. Two lines like the not-found one:
+    /// the fact, then what to do. It names the machine because the reader is about to go and start a
+    /// daemon on it, and it carries the `error: ` prefix that the not-found line deliberately lacks —
+    /// this sentence is not one anybody greps scrollback for.
+    #[test]
+    fn an_offline_machine_is_named_along_with_the_way_out() {
+        let message = offline_refusal("s-1", "liu-nas", "m-2");
+        assert!(message.starts_with("error: session s-1 is on machine liu-nas (m-2), which is offline"), "{message}");
+        assert!(message.contains("cadre daemon start"), "it names the fix: {message}");
+        assert!(message.contains("cadre ps"), "and how to see it took: {message}");
+        assert_eq!(message.lines().count(), 2, "two lines, like the not-found refusal: {message}");
+    }
 
     /// `cli.test.ts`: "parses attach with options and errors without a session id" — the usage
     /// line, byte for byte, because it is the message the other CLI prints for the same input.
