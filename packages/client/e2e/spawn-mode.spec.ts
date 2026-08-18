@@ -409,9 +409,13 @@ test("codex is offered no terminal, and still spawns as a chat session", async (
   /**
    * And it really spawns - the fallback is a working chat session, not a refusal.
    *
-   * This is the assertion that keeps the vendor fallback honest. This daemon's `daemon.info.result`
-   * is dropped on the wire, so `adapters` never arrives and the client is on its client-side
-   * constant - the pre-advertisement path, still live for every older daemon.
+   * This is the assertion that keeps the vendor fallback honest: the client dropped the terminal it
+   * had been asked for, and what it sent instead has to be a spawn the daemon accepts.
+   *
+   * This paragraph used to say `daemon.info.result` was dropped on the wire here and that the client
+   * was therefore on its client-side constant. It is not: this test advertises, deliberately, so the
+   * radio starts enabled - `bootAgainstRealDaemon` drops the reply only when `advertise` is omitted,
+   * which is the *first* test in this file. Test 1 is the pre-advertisement path.
    */
   await page.getByRole("button", { name: /^Spawn$/ }).click();
   const summary = await spawnedSummary();
