@@ -49,7 +49,9 @@ pub use approval_hook::{
     APPROVAL_URL_ENV, APPROVE_HOOK_FLAG, DEFAULT_APPROVAL_DEADLINE_MS, DEFAULT_APPROVAL_MATCHER,
     DEFAULT_HOOK_TIMEOUT_S, DEFAULT_SHIM_DEADLINE_MS, MIN_DEADLINE_MARGIN_MS,
 };
-pub use process::{spawn_pty, PtyExit, PtyHandle, PtyProcess, SpawnPtyOptions};
+pub use process::{
+    spawn_pty, PtyExit, PtyHandle, PtyProcess, ReaderEnd, ReaderEndSink, SpawnPtyOptions,
+};
 pub use session_approvals::{describe_decider, SessionApprovals, MAX_DECIDER_CHARS};
 pub use shell::{
     default_shell_for, is_elevated, kill_process_tree, shell_child_env, spawn_shell, ShellHandle,
