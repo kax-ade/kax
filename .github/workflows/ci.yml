@@ -155,6 +155,22 @@ jobs:
       - name: Typecheck
         run: pnpm typecheck
 
+      # Every environment variable a test file reads is declared, and every declared *gate* is
+      # **assigned its enabling value** by some workflow. Two suites had already been found by
+      # hand-audit to be gated on a variable nothing set - `GO_RELAY_CONFORMANCE` (#245) and, before
+      # it, `CADRE_LIVE_P4` (#150) - each skipping silently and reporting green. An audit is not a
+      # mechanism; this is. Here rather than in its own job because it reads files and runs in under
+      # a second.
+      #
+      # Its scope is three globs and is deliberately narrower than "the repo": TypeScript test files
+      # under `packages/`, Rust *integration* tests under `crates/*/tests/`, and `*_test.go` under
+      # `services/`. Rust unit tests inside a crate's `src/`, test-support helpers, and env reads a
+      # lexical scanner cannot see (aliases, computed keys, a decision imported from elsewhere) are
+      # **not** covered, and the script's header says so at length rather than implying otherwise.
+      # A check that licenses a belief it cannot support would be this same bug one level up.
+      - name: Env gates in test files are declared
+        run: pnpm check:env-gates
+
       # `pnpm test` is `pnpm -r --workspace-concurrency=1 test`, and the
       # concurrency bound is load-bearing rather than cosmetic.
       #
@@ -469,6 +485,105 @@ jobs:
           path: ${{ runner.temp }}/go-db.log
           retention-days: 7
 
+  # The **TypeScript client against a real Go relay** — a claim no other job in this workflow makes.
+  #
+  # `packages/transport/src/relay-ws-socket.go.test.ts` is that claim, and until this job it had
+  # never run anywhere. It is gated on `GO_RELAY_CONFORMANCE=1`, and a grep over every `*.yml`,
+  # `*.yaml`, `*.json` and `*.md` in the repository found that variable nowhere but inside the file
+  # itself: no workflow set it, no script set it, no doc mentioned it. Eleven tests, skipped locally
+  # and skipped in CI, for the whole of the socket.io retirement they were written to authorise.
+  # Issue #245. Measured before wiring it up: all eleven pass in 9 seconds, so nothing here is a fix
+  # to the suite — it simply never ran.
+  #
+  # ## What it covers that the neighbouring jobs do not
+  #
+  # Three things drive a relay wire in this workflow and they are three different claims:
+  #
+  #   - `go-db` runs `services/api`'s own suites: the **server** against itself.
+  #   - `crates` builds this same relay and points the Rust `live_relay` suites at it (see its
+  #     `CADRE_GO_RELAY_BIN` step): the **Rust** client against the Go relay.
+  #   - this job: the **TypeScript** client against the Go relay. That is the one the desktop app
+  #     and the browser ship — `packages/transport` is the client half of the wire in a page where
+  #     no Rust exists — and #109/#216 have shown relay wire behaviour has live, unobvious ordering
+  #     properties, which is the class a conformance suite exists to pin.
+  #
+  # `packages/protocol/go` looks like a fourth and is not: it drives the *server* against the emitted
+  # JSON Schema, so it says nothing about a client's framing, correlation or reconnect.
+  #
+  # ## Its own job rather than a step in `node`
+  #
+  # `node` already has Go 1.26 and a built workspace, so a step there would have been two lines. It
+  # is also the fast-feedback job, and the same reasoning that moved `-race` and the database-backed
+  # suites out of it applies to a step that shells out to `go build`: one command, one question, one
+  # place to look when it goes red. A red tick here names the wire; a red `node` does not.
+  relay-wire:
+    name: relay wire conformance (ts client vs go relay)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22'
+          cache: pnpm
+
+      # Same pin and same cache key as every other Go step here, so two jobs cannot answer the
+      # same question on different toolchains.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: '**/go.sum'
+
+      - name: Install
+        run: pnpm install --frozen-lockfile
+
+      # `@cadre/protocol` only, not `pnpm build`. The suite imports
+      # `MAX_RELAY_SOCKET_MESSAGE_BYTES` from it, and a workspace link resolves to `dist` — but it
+      # drives `./relay-ws-socket.js` from source under vitest, so nothing else here needs building.
+      - name: Build the schema package
+        run: pnpm --filter @cadre/protocol build
+
+      # Built here rather than left to the suite's `beforeAll`, which shells out to `go build` when
+      # `CADRE_GO_RELAY_BIN` is unset: a Go compile error is then legible as a compile error, in its
+      # own step, instead of as an opaque `beforeAll` timeout with eleven cascading failures.
+      - name: Build the Go relay
+        working-directory: services/api
+        run: go build -o "$RUNNER_TEMP/cadre-relay" ./cmd/cadre-relay
+
+      # Two reporters: `default` for a human reading the log, `json` for the guard below. The guard
+      # is not optional decoration - `describe.skipIf` turns an unsatisfied gate into a **pass**, so
+      # a step that checked only the exit code would report green for the exact gap this job closes.
+      # `assert-vitest-ran.mjs` records the measurement that makes this specific: vitest's own
+      # top-level counters report a fully skipped file as `numPassedTests: 11, success: true`, and
+      # only the per-case statuses say `skipped`.
+      #
+      # The floor is 11, the count measured when this was first run. A twelfth case must not fail the
+      # step; a suite that shrinks to nothing must.
+      #
+      # `--require` on top of the floor, because a floor proves cardinality and not preservation:
+      # once a twelfth case exists, deleting one of the original eleven leaves eleven and the floor
+      # is still met. The four named here are the wire properties with no other coverage anywhere -
+      # relay-stamped sender identity on a forwarded frame, reconnect-and-rejoin, recovery from the
+      # server's 1009 close, and a refused token closing rather than answering. Deliberately not the
+      # whole list: this is a fence against silent erosion, not a second copy of the suite.
+      - name: Test
+        timeout-minutes: 10
+        env:
+          GO_RELAY_CONFORMANCE: '1'
+          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
+        run: |
+          set -euo pipefail
+          pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts \
+            --reporter=default --reporter=json --outputFile="$RUNNER_TEMP/relay-wire.json"
+          node scripts/assert-vitest-ran.mjs "$RUNNER_TEMP/relay-wire.json" 11 \
+            --require "forwards a user's frame to the machine's uplink" \
+            --require "redials the Go relay after the transport dies" \
+            --require "recovers from the relay's 1009" \
+            --require "is closed, not answered, when its token is refused"
+
   rust:
     name: rust (tauri shell)
     runs-on: windows-latest
@@ -607,7 +722,7 @@ jobs:
     name: client e2e (playwright)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Two of these specs drive the real daemon; the binary comes from one job rather than from here.
+    # Three of these specs drive the real daemon; the binary comes from one job rather than from here.
     needs: daemon-binary
     env:
       # Pin where Playwright unpacks Chromium so the cache path is one literal
@@ -623,9 +738,9 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      # `shell-terminal` and `terminal-entry` start the real `cadre` binary, and
-      # it arrives already compiled — see `daemon-binary` and the same pair of
-      # steps in `node`.
+      # `shell-terminal`, `terminal-entry` and `spawn-mode` start the real `cadre`
+      # binary, and it arrives already compiled — see `daemon-binary` and the
+      # same pair of steps in `node`.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cadre-binary-linux
@@ -645,8 +760,8 @@ jobs:
       #
       # The full build is required, not just the workspace dependencies: the
       # scenarios server is vite in dev mode, but `app-boot`, `csp`,
-      # `shell-terminal` and `terminal-entry` serve `packages/client/dist`
-      # through `e2e/_dist-server.ts`.
+      # `shell-terminal`, `terminal-entry` and `spawn-mode` serve
+      # `packages/client/dist` through `e2e/_dist-server.ts`.
       - name: Build
         run: pnpm build
 
@@ -671,6 +786,13 @@ jobs:
       - name: Install Chromium
         run: pnpm --filter @cadre/client exec playwright install --with-deps chromium
 
+      # `test:e2e` is a bare `playwright test`, which runs **every** spec in
+      # `packages/client/e2e/` bar the two `testIgnore` names. It used to
+      # enumerate its files, and this job was green for three specs it never
+      # ran — see the note on `testIgnore` in `playwright.config.ts` and issue
+      # #227. Nothing here lists specs, deliberately: a list in a workflow is a
+      # second place to forget, and forgetting is silent.
+      #
       # `reuseExistingServer` is off under CI (playwright.config.ts), so
       # Playwright starts its own vite on port 3100 and the worktree port
       # collision that makes this unreliable locally cannot happen here.
@@ -685,7 +807,9 @@ jobs:
       # with the log, then the job (45m) cancels with neither. Measured healthy
       # duration on a runner is 18m45s — this suite is genuinely ~8x slower here
       # than on a developer machine, `workbench.spec.ts` alone taking 8.3m — so
-      # none of the three is a performance bound.
+      # none of the three is a performance bound. #227 added three specs to the
+      # run that cost 40s locally between them, i.e. a few minutes here against
+      # the 16m of headroom that 18m45s leaves under `globalTimeout`.
       - name: Test
         timeout-minutes: 40
         env:

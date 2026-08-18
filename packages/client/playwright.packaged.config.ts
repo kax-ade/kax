@@ -19,7 +19,10 @@ import { defineConfig } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "e2e",
-  testMatch: /packaged\.spec\.ts/,
+  // Anchored to the basename: unanchored, this also claims `unpackaged.spec.ts` or
+  // `re-packaged.spec.ts`, which the base config would be excluding at the same time - so a spec
+  // could end up in neither run. Same fix as that config's `testIgnore`.
+  testMatch: /[\\/]packaged\.spec\.ts$/,
   outputDir: "test-results",
   // One window, one app process. The spec is serial within itself and there is nothing to gain from
   // launching several copies of an installed desktop application at once.
