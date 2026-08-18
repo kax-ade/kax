@@ -986,6 +986,42 @@ fn caps_what_a_chatty_child_can_mint() {
 }
 
 #[test]
+fn a_snapshot_re_asks_the_question_it_still_carries_so_each_joiner_may_answer() {
+    // The hole this closes is the ordinary multi-viewer case: a snapshot is every retained byte
+    // since the last screen clear, so the query is *in* it and each joining emulator answers a copy
+    // of it. Counted once on the way out, the second viewer's answer would take the turn lease.
+    let h = harness(Opts::default());
+    h.channel.emit(&format!("{ESC}[2Jdrawing{ESC}[6n"));
+    // The live one, spent by whoever was already watching.
+    assert!(h.bridge.admit_cursor_reports(1));
+
+    let a = Sink::new();
+    let b = Sink::new();
+    h.bridge.attach("a", a.subscriber(false, false));
+    h.bridge.attach("b", b.subscriber(false, false));
+
+    // The query really is in the screen both of them were handed — otherwise this test would pass
+    // for a reason that has nothing to do with the replay.
+    let screen = a.snapshots().pop().expect("a screen");
+    assert!(from_b64(&screen.data_b64).contains(&format!("{ESC}[6n")));
+    assert!(h.bridge.admit_cursor_reports(2), "one of the two joiners would have taken the lease");
+    assert!(!h.bridge.admit_cursor_reports(1), "a third answer had no question behind it");
+}
+
+#[test]
+fn a_binary_snapshot_licenses_the_same_query_a_text_one_does() {
+    // The encoding a viewer negotiated must not decide whether its terminal may answer.
+    let h = harness(Opts::default());
+    h.channel.emit(&format!("{ESC}[2Jdrawing{ESC}[6n"));
+    assert!(h.bridge.admit_cursor_reports(1));
+
+    let sink = Sink::new();
+    h.bridge.attach("bin", sink.subscriber(true, false));
+
+    assert!(h.bridge.admit_cursor_reports(1));
+}
+
+#[test]
 fn a_disposed_terminal_licenses_nothing() {
     // The child that would have read the answer is gone, so an incoming CPR is a keystroke or it is
     // nothing at all.

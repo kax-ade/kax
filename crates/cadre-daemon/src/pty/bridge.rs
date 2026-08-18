@@ -548,7 +548,9 @@ impl PtyBridge {
     /// [`Self::flush_pending`].
     pub fn snapshot(&self) -> DaemonEvent {
         let mut state = self.state.lock().unwrap();
-        self.snapshot_msg(&mut state.ring)
+        let screen = state.ring.snapshot();
+        self.license_replayed_queries(&mut state, &screen.bytes);
+        self.snapshot_msg(&screen)
     }
 
     /// Send whatever the coalescing window is holding, now.
@@ -586,7 +588,10 @@ impl PtyBridge {
     /// because it is the head of the same stream: `seq` continues into the frames that follow.
     #[must_use]
     pub fn snapshot_frame(&self) -> (BinaryFrameHeader, Vec<u8>) {
-        let snapshot = self.state.lock().unwrap().ring.snapshot();
+        let mut state = self.state.lock().unwrap();
+        let snapshot = state.ring.snapshot();
+        self.license_replayed_queries(&mut state, &snapshot.bytes);
+        drop(state);
         let header = self.snapshot_header(snapshot.seq, snapshot.truncated);
         (header, snapshot.bytes)
     }
@@ -771,6 +776,29 @@ impl PtyBridge {
         scan.extend_from_slice(chunk);
         let found = super::count_cursor_requests(&scan);
         state.cursor_scan_tail = super::partial_cursor_request(&scan).to_vec();
+        self.license(state, found);
+    }
+
+    /// A snapshot **re-asks** every question its bytes still contain, so it licenses the answers.
+    ///
+    /// The one place the correlation would otherwise have a hole, and it is the ordinary multi-viewer
+    /// case rather than an exotic one. A snapshot is "every retained byte since the last full-screen
+    /// clear", so a `ESC[6n` the child wrote after that boundary is *in* it — and the daemon then
+    /// hands that query to each joining viewer, whose emulator answers it exactly as it would a live
+    /// one. Counted only once on the way out, the first viewer's answer would spend the licence and
+    /// the second viewer's would take the turn lease: #295, surviving for everybody but the first
+    /// person to open the terminal.
+    ///
+    /// So the count is per *delivery*, not per query: N viewers replayed one query answer N times,
+    /// and that is N questions asked. Nothing here is over-generous for long, because an answer that
+    /// never comes lapses ([`CURSOR_REQUEST_TTL_MS`]).
+    fn license_replayed_queries(&self, state: &mut BridgeState, screen: &[u8]) {
+        self.license(state, super::count_cursor_requests(screen));
+    }
+
+    /// Add `found` licences and restart the clock, capped. Shared so the cap and the expiry cannot
+    /// come apart between the live path and the replayed one.
+    fn license(&self, state: &mut BridgeState, found: u32) {
         if found == 0 {
             return;
         }
@@ -876,13 +904,14 @@ impl PtyBridge {
     }
 
     fn push_snapshot(&self, state: &mut BridgeState, subscriber: &PtySubscriber) {
+        let snapshot = state.ring.snapshot();
+        self.license_replayed_queries(state, &snapshot.bytes);
         match &subscriber.send_binary {
             None => {
-                let msg = self.snapshot_msg(&mut state.ring);
+                let msg = self.snapshot_msg(&snapshot);
                 state.out.push(Delivery::Text(Arc::clone(&subscriber.send), Box::new(msg)));
             }
             Some(send_binary) => {
-                let snapshot = state.ring.snapshot();
                 let header = self.snapshot_header(snapshot.seq, snapshot.truncated);
                 state.out.push(Delivery::Binary(
                     Arc::clone(send_binary),
@@ -918,8 +947,7 @@ impl PtyBridge {
         }
     }
 
-    fn snapshot_msg(&self, ring: &mut PtyRing) -> DaemonEvent {
-        let snapshot = ring.snapshot();
+    fn snapshot_msg(&self, snapshot: &super::PtySnapshotBytes) -> DaemonEvent {
         match &self.target {
             PtyTarget::Agent { session_id } => DaemonEvent::PtySnapshot(PtySnapshot {
                 r#type: PtySnapshot::TYPE.to_string(),
