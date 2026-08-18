@@ -17,6 +17,9 @@ on:
 #
 # So every push to `main` now runs to completion. "Watch the run you merged" is the guardrail the
 # whole merge-early policy rests on, and it cannot hold if the run is cancelled before it reports.
+  # Present so the Windows jobs below, which are gated on it, can be run on demand.
+  workflow_dispatch:
+
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -587,6 +590,13 @@ jobs:
   rust:
     name: rust (tauri shell)
     runs-on: windows-latest
+    # Windows runs on GitHub's runners at twice the Linux rate, and this is a private
+    # repository; the rest of the suite is on the organisation's self-hosted Linux pool.
+    # Gated rather than deleted: CADRE ships a Windows desktop app and the daemon runs
+    # there, so this is the only coverage of the platform most users are on. Run this
+    # workflow by hand before a release, and after touching anything platform-specific
+    # -- `path_search`, `SpawnVia`, the PTY adapter or the Tauri shell.
+    if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 30
     defaults:
       run:
@@ -653,6 +663,13 @@ jobs:
   crates:
     name: rust (daemon crates)
     runs-on: windows-latest
+    # Windows runs on GitHub's runners at twice the Linux rate, and this is a private
+    # repository; the rest of the suite is on the organisation's self-hosted Linux pool.
+    # Gated rather than deleted: CADRE ships a Windows desktop app and the daemon runs
+    # there, so this is the only coverage of the platform most users are on. Run this
+    # workflow by hand before a release, and after touching anything platform-specific
+    # -- `path_search`, `SpawnVia`, the PTY adapter or the Tauri shell.
+    if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 45
     defaults:
       run:

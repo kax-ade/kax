@@ -62,23 +62,16 @@ name: Vendor drift
 # entire product.
 
 on:
-  # Weekly rather than nightly. The vendor ships several times a week, but the response to drift is
-  # a human re-measuring and re-recording fixtures - there is nothing a second daily run would
-  # shorten. Monday morning UTC, offset off the hour because GitHub queues on-the-hour crons
-  # heavily. NOTE: GitHub disables scheduled workflows in a repository with no activity for 60 days;
-  # if this ever stops running by itself, that is why, and the Actions tab says so.
-  schedule:
-    - cron: '17 7 * * 1'
-  # For re-running it after a fix, and for the first run of any edit to it.
+  # Manual only. This is a `windows-latest` job on a private repository, where Windows
+  # bills at twice the Linux rate, and the whole Linux suite has moved to the
+  # organisation's self-hosted runners.
+  #
+  # What that costs, stated plainly: nothing now notices a vendor moving until somebody
+  # runs this. The checks are credential-free and take under a second of vendor time, so
+  # run it whenever `claude` or `codex` updates, and before trusting a frozen fixture.
+  # Restoring the weekly cron is a two-line edit.
   workflow_dispatch:
-  # A push that touches this file runs it, on any branch. That is not a convenience: a scheduled
-  # workflow with a mistyped job, a bad filter or an unreachable test is a false green in a new
-  # place, and the only way to know it runs is to have watched it run. Editing it proves it.
-  push:
-    paths: ['.github/workflows/vendor-drift.yml']
 
-# Serialised without cancelling: two runs would install two vendor CLIs into the same cache, and a
-# cancelled drift check reports nothing at all.
 concurrency:
   group: vendor-drift
   cancel-in-progress: false
