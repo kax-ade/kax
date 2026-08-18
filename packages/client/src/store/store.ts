@@ -156,6 +156,17 @@ export interface ShellPanelState {
   controlling: boolean;
 }
 
+/**
+ * Returned by a {@link SessionState.patchContext} callback that changed nothing, so the publish can
+ * be skipped.
+ *
+ * **A symbol rather than `false`, so the signal cannot be given by accident.** A concise arrow body
+ * returns the value of its expression, and assigning a boolean is ordinary
+ * (`(ctx) => ctx.relayOnly = false`); under a `boolean` contract that write would type-check and
+ * then be silently discarded. Nothing produces this symbol implicitly.
+ */
+export const UNCHANGED: unique symbol = Symbol("patchContext.unchanged");
+
 export interface SessionState {
   daemonUrl: string;
   userId: string;
@@ -345,7 +356,18 @@ export interface SessionState {
   pinWorkspace(pin: PinnedWorkspace): void;
   unpinWorkspace(pin: PinnedWorkspace): void;
   upsertContext(ctx: RelayContext): void;
-  patchContext(contextId: ContextId, mutate: (ctx: RelayContext) => void): void;
+  /**
+   * Mutate one context and publish the result.
+   *
+   * `mutate` may return {@link UNCHANGED} to mean **"I changed nothing"**, which skips the publish
+   * entirely. That is not an optimization detail the callers can ignore: a store publish notifies
+   * every subscriber synchronously, and one of them refreshes every open tab's label, so a no-op
+   * write on a hot path (a re-delivered replay event) costs as much as a real one.
+   *
+   * Only return it if the callback really left the draft alone. It runs before the return value is
+   * seen, so a mutation followed by {@link UNCHANGED} is a change that gets discarded.
+   */
+  patchContext(contextId: ContextId, mutate: (ctx: RelayContext) => void | typeof UNCHANGED): void;
   removeContext(contextId: ContextId): void;
   setActiveScope(scope: ActiveScope): void;
   setMachines(machines: MachineRow[], contextId?: ContextId): void;
@@ -876,7 +898,11 @@ export function createSessionStore(): StoreApi<SessionState> {
           return Reflect.deleteProperty(target, key);
         },
       });
-      mutate(view as unknown as RelayContext);
+      // `UNCHANGED` means the callback found nothing to do, so the draft is dropped rather than
+      // published. A publish is never free - it notifies every subscriber synchronously - and the
+      // events that reach here most often are the ones with nothing to say: every resume re-asks
+      // for the last event it already holds, on purpose.
+      if (mutate(view as unknown as RelayContext) === UNCHANGED) return;
       const contexts = new Map(current.contexts);
       contexts.set(contextId, draft as unknown as RelayContext);
       reproject(set, contexts, current.active);
@@ -1107,7 +1133,9 @@ export function createSessionStore(): StoreApi<SessionState> {
             const next = insertBySeq(current, event);
             // Already held, so this is a re-delivered replay - a reconnect re-attaches from the last
             // seq held, inclusive - and its provenance was settled the first time it arrived.
-            if (next === current) return;
+            // `UNCHANGED`, not a bare `return`: nothing was written, so there is nothing to publish,
+            // and publishing anyway is what made a replay cost a notification cascade per frame.
+            if (next === current) return UNCHANGED;
             ctx.transcripts.set(event.sessionId, next);
             if (witness && epoch(event.ts) > epoch(watermark)) ctx.liveEventAt.set(event.sessionId, event.ts);
           });

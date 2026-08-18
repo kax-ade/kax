@@ -96,6 +96,51 @@ describe("session store", () => {
     expect(held[0]?.event.kind).toBe("assistant_text");
   });
 
+  /**
+   * **A re-delivered event must not publish a store state.**
+   *
+   * `patchContext` used to `reproject` unconditionally, so an event the transcript already held -
+   * which every resume produces deliberately, since `Session.buffered(fromSeq)` is inclusive, and
+   * which a `fromSeq: 0` attach produced by the thousand - still allocated a new `contexts` Map and
+   * notified every subscriber. Those subscribers are not cheap: one of them refreshes every open
+   * tab's label, and it runs synchronously inside the socket's message handler. N duplicate frames
+   * meant N notification cascades and a window that stopped repainting until they drained.
+   *
+   * The state object's identity is the assertion that matters. Zustand publishes a fresh one per
+   * `set`, so an unchanged identity is proof no `set` happened - not merely that nothing looked
+   * different afterwards.
+   */
+  it("does not publish a store update for a transcript event it already holds", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary });
+    store.getState().applyEvent(ev(0, "hello"));
+
+    const before = store.getState();
+    let notifies = 0;
+    const unsubscribe = store.subscribe(() => notifies++);
+    store.getState().applyEvent(ev(0, "hello"));
+    unsubscribe();
+
+    expect(notifies).toBe(0);
+    expect(store.getState()).toBe(before);
+    expect(store.getState().transcripts.get("s-1")).toHaveLength(1);
+  });
+
+  /** The other half: the guard must not swallow a real event. */
+  it("still publishes for a transcript event it has not seen", () => {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "session.lifecycle", sessionId: "s-1", change: "created", summary });
+    store.getState().applyEvent(ev(0, "hello"));
+
+    let notifies = 0;
+    const unsubscribe = store.subscribe(() => notifies++);
+    store.getState().applyEvent(ev(1, "still going"));
+    unsubscribe();
+
+    expect(notifies).toBe(1);
+    expect(store.getState().transcripts.get("s-1")).toHaveLength(2);
+  });
+
   it("populates sessions from session.list.result", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "session.list.result", sessions: [summary] });
