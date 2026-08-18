@@ -5,24 +5,37 @@
 //! must be shown the same thing whichever ran; without this they got the complaint and no list of
 //! what they could have typed instead.
 //!
-//! Copied byte for byte from `USAGE` in `packages/cli/src/cli.ts:116-161`, em dashes and all, and
-//! verified by running `cadre workspaces bogus` through both CLIs and comparing stderr: 3331 bytes
-//! each, `cmp`-identical. That check is a **manual** one. Nothing in the test suite compares this
-//! text to the TypeScript, and deliberately so — reading `cli.ts` from a test (`include_str!`)
-//! would tie this crate's ability to compile to a file a later PR deletes. Re-run the comparison by
-//! hand if either side is edited while both still ship. Lines that document a verb are indented
-//! four spaces under it, which is why this reads as prose in places.
+//! **Descended** from `USAGE` in `packages/cli/src/cli.ts:116-161`, em dashes and all. It was once
+//! byte-identical — 3331 bytes, `cmp`-identical stderr from `cadre workspaces bogus` through both
+//! CLIs — and it is deliberately no longer: `cli.ts` is deleted, and this block has since gained a
+//! verb it never had (`daemon mirror`) and lost three it should not have kept (see below). The
+//! manual comparison that rule asked for has nothing left to compare against; do not re-derive it.
+//! Lines that document a verb are indented four spaces under it, which is why this reads as prose in
+//! places. (Both corrections raised by an independent review.)
 //!
-//! Two entries name verbs this CLI does not implement yet (`bindings`, `logout`, `users`, `share`).
-//! They stay: the block is a copy of what the TypeScript prints, and editing it to match the port's
-//! progress is exactly the divergence this exists to prevent.
+//! **Entries naming verbs this binary does not have are removed, and that reverses an earlier
+//! decision here.** This block used to keep `logout`, `users` and `share` on the grounds that it was
+//! a copy of what the TypeScript printed, and that editing it to match the port's progress was the
+//! divergence the copy existed to prevent. That rule was about *two* CLIs answering one machine, and
+//! the note below already recorded that there is only one now — so the parity it protected no longer
+//! exists, while the cost stayed: this text is printed at the exact moment somebody has mistyped
+//! something and is reading for what they could have typed instead, and three of its lines sent them
+//! to `error: unrecognized subcommand`. The note's own argument inverts cleanly — a verb missing from
+//! the block is a verb nobody can find, and a verb listed in it is a verb somebody will try.
+//!
+//! `bindings` was in that group and is no longer: it is implemented (#266).
+//!
+//! `logout` is not merely unported but declined — it cannot be made correct for a machine holding a
+//! pre-multi-binding `relay.json`, where it would silently remove nothing. `users` and `share` are
+//! Phase 3R surface that never reached this CLI. All three are recorded in `docs/install.md` and
+//! `README.md` with the operations that do work; when one is implemented, its line comes back and
+//! `every_verb_the_block_advertises_is_one_this_binary_accepts` stops being the thing that would
+//! have caught it.
 //!
 //! **One entry is not from `cli.ts` at all**: `cadre daemon mirror`, which this binary added after
-//! `packages/cli` was deleted. The byte-for-byte rule above was a rule about two CLIs answering one
-//! machine; there is only one now, and a verb missing from the usage block is a verb nobody can find
-//! — which is the whole reason the mirror switch grew a surface.
+//! `packages/cli` was deleted.
 
-/// `USAGE` from `cli.ts`, joined with `\n` as `.join("\n")` does there.
+/// The usage block, joined with `\n` as `cli.ts`'s `.join("\n")` did.
 pub const USAGE: &str = r#"usage:
   cadre --version
   cadre up [--port <n>] [--no-mirror] [--state-dir <path>]
@@ -51,7 +64,6 @@ pub const USAGE: &str = r#"usage:
     yourself. Sign in with the line above first: redeeming the key is what makes you a member,
     and it is single-use. --machine-only skips the membership half, for a headless machine.
   cadre bindings
-  cadre logout --relay <relay-url> [--workspace <workspace-id>]
   cadre invite [--workspace <id|name>] [--role admin|member|viewer] [--uses <n>] [--ttl <30m|2h|7d>] [--name <label>] [--url <relay-url>] [--json]
     mint an enrollment key for a teammate's machine and print the `cadre login` line they run.
     Defaults to single-use and one hour, and the relay refuses any lifetime over 30d: the key
@@ -61,8 +73,6 @@ pub const USAGE: &str = r#"usage:
     what to run when a key leaks. Revocation is immediate and applies to keys already handed out.
   cadre workspaces [--url <relay-url>] [--json]
   cadre workspaces create <name> [--url <relay-url>]
-  cadre users
-  cadre share <machineId> <userId> [--role collaborator|observer]
   cadre ps [--url <relay-url>]
   cadre attach <sessionId> [--url <relay-url>] [--permissions allow|deny|prompt] [--relay-only] [--name <display-name>]
   cadre spawn --vendor claude|codex [--adapter <id>] [--cwd <path>] [--model <id>] [--endpoint <url>] [--url <ws-url>] [--machine <machineId>] [--relay-only] [--permissions allow|deny|prompt] [--name <display-name>] [--lock]
@@ -88,11 +98,84 @@ mod tests {
             "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon mirror ",
             "cadre daemon enable ",
             "cadre login <relay-url> [", "cadre login <relay-url> --key ", "cadre bindings",
-            "cadre logout ", "cadre invite [", "cadre invite list ", "cadre invite revoke ",
-            "cadre workspaces [", "cadre workspaces create ", "cadre users", "cadre share ",
+            "cadre invite [", "cadre invite list ", "cadre invite revoke ",
+            "cadre workspaces [", "cadre workspaces create ",
             "cadre ps ", "cadre attach ", "cadre spawn ", "cadre run claude ",
         ] {
             assert!(USAGE.contains(verb), "the usage block lost `{verb}`");
         }
+    }
+
+    /// **The guard that was pointing the wrong way.** The list above pins what the block *says*, so
+    /// it held `cadre users`, `cadre share` and `cadre logout` in place for as long as they were
+    /// written down — the text and its test agreed with each other and with nothing else. This asks
+    /// the binary instead: every verb the block advertises has to be one `clap` will accept, which is
+    /// the property a reader is relying on when they copy a line out of it.
+    ///
+    /// Read off `Command` rather than a second hand-maintained list, because a hand-maintained list
+    /// is what this is replacing.
+    #[test]
+    fn every_verb_the_block_advertises_is_one_this_binary_accepts() {
+        use clap::CommandFactory;
+
+        let root = crate::cli::Cli::command();
+
+        // **Two spaces exactly**, which is how the block indents a verb; documentation under one is
+        // indented four. Trimming first would make a prose line that happens to open with "cadre "
+        // indistinguishable from a command. (Raised by an independent review.)
+        let lines: Vec<&str> =
+            USAGE.lines().filter_map(|line| line.strip_prefix("  cadre ")).collect();
+
+        let mut paths: Vec<String> = Vec::new();
+        for line in lines {
+            // `cadre --version` is a flag on the root, not a subcommand.
+            if line.starts_with('-') {
+                continue;
+            }
+            // **The whole path, not just its first word.** Checking only the root would accept
+            // `cadre daemon bogus`, which is the same defect one level down. (Raised by an
+            // independent review.)
+            let mut command = &root;
+            let mut walked: Vec<String> = Vec::new();
+            for token in line.split_whitespace() {
+                // A placeholder or a flag ends the verb: everything after it is an argument.
+                if token.starts_with('<') || token.starts_with('[') || token.starts_with('-') {
+                    break;
+                }
+                match command.get_subcommands().find(|sub| sub.get_name() == token) {
+                    Some(found) => {
+                        walked.push(token.to_string());
+                        command = found;
+                    }
+                    // Not a subcommand. Legitimate when this command takes a positional — `cadre run
+                    // claude` names a vendor, not a verb — and a defect when it does not.
+                    None => {
+                        assert!(
+                            command.get_positionals().next().is_some(),
+                            "the usage block advertises `cadre {}`, and `{token}` is neither a \
+                             subcommand of `{}` nor a value it takes. This binary answers it with \
+                             `error: unrecognized subcommand`: implement it, or take the line out. \
+                             Known here: {:?}",
+                            line,
+                            command.get_name(),
+                            command.get_subcommands().map(clap::Command::get_name).collect::<Vec<_>>()
+                        );
+                        break;
+                    }
+                }
+            }
+            if !walked.is_empty() {
+                paths.push(walked.join(" "));
+            }
+        }
+
+        // **Distinct paths**, so a parser that stopped recognising whole families cannot satisfy the
+        // floor by repeating one root. (Raised by an independent review.)
+        paths.sort();
+        paths.dedup();
+        assert!(
+            paths.len() >= 10,
+            "the block should still advertise verbs, and this parser found {paths:?}"
+        );
     }
 }
