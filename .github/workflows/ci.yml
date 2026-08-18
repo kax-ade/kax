@@ -738,6 +738,15 @@ jobs:
           node-version: '22'
           cache: pnpm
 
+      # `pnpm -r build` builds `services/api` with `go build`, so this job needs a Go
+      # toolchain. It never declared one because `ubuntu-latest` ships Go preinstalled;
+      # the organisation's self-hosted runners do not, and the job failed with
+      # `sh: 1: go: not found`. Pinned to match the other jobs that already set it up.
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version-file: services/api/go.mod
+          cache-dependency-path: services/api/go.sum
+
       # `shell-terminal`, `terminal-entry` and `spawn-mode` start the real `cadre`
       # binary, and it arrives already compiled — see `daemon-binary` and the
       # same pair of steps in `node`.
