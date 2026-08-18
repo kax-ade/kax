@@ -38,8 +38,16 @@ const ORIGIN = `http://localhost:${PORT}`;
  * was. The floor of 1 keeps a small CI runner from over-subscribing itself; on such a runner this
  * lands at or below Playwright's default, so sharding across runners stays the lever there, not
  * this number.
+ *
+ * **`availableParallelism`, not `cpus().length`.** The two agree on a developer's machine and
+ * disagree on exactly the host this needs to be right about: `cpus()` reports the machine's
+ * processors, while the self-hosted runners are containers that may be pinned to a couple of them.
+ * A two-core container on a 32-core host would read 32, take 8 workers, and reproduce the
+ * starvation this constant exists to prevent — on the runner rather than here, where nobody is
+ * watching it happen. `CADRE_E2E_WORKERS` overrides both when even that is wrong.
  */
-const WORKERS = Math.max(1, Math.floor((os.cpus().length || 4) / 4));
+const WORKERS = Number(process.env.CADRE_E2E_WORKERS) ||
+  Math.max(1, Math.floor((os.availableParallelism?.() ?? 4) / 4));
 
 export default defineConfig({
   testDir: "e2e",
