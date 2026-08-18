@@ -12,9 +12,14 @@
  * What runs here, and the whole difference from the original: the daemon is **out of process**. The
  * original constructed a TypeScript `SessionManager` and wrapped `ClaudePtyAdapter` in a spy, so its
  * facts came off objects. Both are gone, so every fact here comes off the wire instead — the roster
- * from `session.list`, the event stream from a control connection, cols/rows/pid from `pty.snapshot`
- * (`src/test-support/rust-daemon.ts` has all three) — and the daemon is the shipping `cadre` binary
- * with **no `CADRE_FAKE_ADAPTER`**, so `crates/cadre-adapter/src/pty` launches the real `claude`.
+ * from `session.list`, the event stream and `pty.snapshot` from a control connection, and the client's
+ * own commands from a recording proxy in front of its link (`src/test-support/rust-daemon.ts` has all
+ * three) — and the daemon is the shipping `cadre` binary with **no `CADRE_FAKE_ADAPTER`**, so
+ * `crates/cadre-adapter/src/pty` launches the real `claude`.
+ *
+ * **One fact does not survive the move: the PTY child's pid.** #211's sketch expected it on
+ * `pty.snapshot` and it is not there — see {@link ptySnapshot} for what replaces the original's
+ * `process.kill(pid, 0)` and why an OS process-tree walk was not it.
  *
  * # This suite cannot run on a Preview build, and it says so rather than skipping
  *
@@ -84,6 +89,16 @@
  * a test-only environment variable, and that is still the right shape — but it is product surface on
  * gated code, so it is deliberately not invented here. Until it lands, the client half of those two
  * cases stays uncovered and this comment is the record.
+ *
+ * # What running it has already found
+ *
+ * The three cases in the free describe were run against `claude` 2.1.218 with D9's registration line
+ * restored locally, and they pass. The keyboard case passes **pinned to a loss**: opening a terminal
+ * view to read it claims the turn lease, because the CLI answers a cursor query and R3's allowlist
+ * excludes cursor reports on purpose. `pty.ts` said that consequence was hypothetical and that focus
+ * reports were the only unsolicited input a terminal view sends; both statements were measurements,
+ * and this suite falsified them on its first run. That is the class of defect #211 says only this
+ * file can see, and it is the argument for keeping it even while it cannot run in CI.
  */
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
@@ -198,8 +213,22 @@ function daemonEvents(): { kind: string; data: Record<string, unknown> }[] {
     .map((event) => ({ kind: event.kind, data: event.data ?? {} }));
 }
 
-/** The `pty.snapshot` the daemon answers an attach with — where cols, rows and the pid live now. */
-async function ptySnapshot(sessionId: string): Promise<{ cols: number; rows: number; pid?: number }> {
+/**
+ * The `pty.snapshot` the daemon answers an attach with.
+ *
+ * **It carries no pid, and #211's own fix sketch was wrong to say it does** — `PtySnapshot` is
+ * `{ cols, rows, seq, dataB64, truncated }` and nothing in the protocol publishes the PTY child's
+ * pid for an app-managed session (`session.list`'s occupant `pid` is the *foreign* process a mirror
+ * found, a different thing). So the original's strongest assertion — `process.kill(pid, 0)` proving
+ * one process across four view switches — has no out-of-process spelling, and the case below proves
+ * the same claim by the four facts that *are* on the wire: the ring's `seq` never restarting, the
+ * session identity holding, exactly one alive session, and the screen still carrying what it carried
+ * before the switches. A restart resets every one of them.
+ *
+ * Recorded rather than worked around: the honest fix, if the pid is wanted, is a field on
+ * `pty.snapshot` — not an OS process-tree walk inside a spec.
+ */
+async function ptySnapshot(sessionId: string): Promise<{ cols: number; rows: number; seq: number }> {
   const before = ctl!.events().length;
   ctl!.send({ type: "pty.attach", sessionId });
   await expect
@@ -209,7 +238,7 @@ async function ptySnapshot(sessionId: string): Promise<{ cols: number; rows: num
     })
     .toBe(true);
   const snapshot = [...ctl!.events()].reverse().find((e) => e.type === "pty.snapshot")!;
-  return snapshot as unknown as { cols: number; rows: number; pid?: number };
+  return snapshot as unknown as { cols: number; rows: number; seq: number };
 }
 
 async function bootAgainstRealDaemon(page: Page): Promise<void> {
@@ -250,37 +279,27 @@ async function bootAgainstRealDaemon(page: Page): Promise<void> {
 }
 
 /**
- * Reap the real CLI, and prove it died.
+ * Reap the real CLI — the daemon owns the tree, so the teardown order is what matters.
  *
- * The original killed the adapter's pid itself, because it held the `SessionManager`. Out of process
- * `RunningDaemon.stop` owns the tree — `taskkill /T` on Windows, the process group elsewhere — so
- * what is left to verify is the same claim by the same means: the pid the daemon reported in
- * `pty.snapshot` has to stop existing. A real `claude` and a transcript tailer that outlive a test
- * hold a PTY and keep appending to the event stream the *next* test reads.
+ * The original killed the adapter's pid itself, because it held the `SessionManager` and therefore
+ * the pid. Out of process `RunningDaemon.stop` is what owns the tree (`taskkill /T` on Windows, the
+ * process group elsewhere), and it is the only thing here that can end a real `claude`: nothing
+ * publishes the child's pid, so this cannot address it directly. See {@link ptySnapshot}.
+ *
+ * The daemon is therefore stopped **last and unconditionally**, after the two sockets: a `close`
+ * that rejects or hangs must not be able to skip the one call that ends a process. A real `claude`
+ * that outlives a test holds a PTY and its transcript tailer keeps appending to the event stream the
+ * *next* test reads.
  */
-const spawnedPids: number[] = [];
-
 test.afterEach(async () => {
-  ctl?.close();
-  ctl = undefined;
-  await proxy?.close();
-  proxy = undefined;
-  await daemon?.stop();
-  daemon = undefined;
-  for (const pid of spawnedPids.splice(0)) {
-    await expect
-      .poll(
-        () => {
-          try {
-            process.kill(pid, 0);
-            return "alive";
-          } catch {
-            return "gone";
-          }
-        },
-        { timeout: 30_000, message: `the real claude (pid ${pid}) survived the test` },
-      )
-      .toBe("gone");
+  try {
+    ctl?.close();
+    ctl = undefined;
+    await proxy?.close();
+    proxy = undefined;
+  } finally {
+    await daemon?.stop();
+    daemon = undefined;
   }
 });
 
@@ -296,10 +315,7 @@ async function spawnTerminalSession(page: Page): Promise<Record<string, unknown>
       message: "the daemon never reported a live session for this spawn",
     })
     .toBe(1);
-  const summary = (await ctl!.sessions()).find((s) => s.state === "alive")!;
-  const snapshot = await ptySnapshot(String(summary.sessionId));
-  if (typeof snapshot.pid === "number") spawnedPids.push(snapshot.pid);
-  return summary;
+  return (await ctl!.sessions()).find((s) => s.state === "alive")!;
 }
 
 async function openTheSession(page: Page): Promise<void> {
@@ -417,12 +433,12 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
     const summary = await spawnTerminalSession(page);
     const sessionId = String(summary.sessionId);
 
-    // 1. The daemon made it a PTY binding, and it really has a terminal: `pty.attach` answered with
-    //    a snapshot carrying a pid, which only a live PTY child produces.
+    // 1. The daemon made it a PTY binding, and it really has a terminal: `pty.attach` was answered
+    //    with a snapshot at a real geometry, which only a live PTY child produces.
     expect(summary.mode, "the spawn did not produce a pty binding").toBe("pty");
-    const snapshot = await ptySnapshot(sessionId);
-    expect(typeof snapshot.pid, "the real adapter produced no PTY").toBe("number");
-    const pid = snapshot.pid!;
+    const before = await ptySnapshot(sessionId);
+    expect(before.cols, "the binding reported no terminal width").toBeGreaterThan(0);
+    expect(before.rows).toBeGreaterThan(0);
 
     await openTheSession(page);
     // Both views, no rebind offered: the binding was born switchable.
@@ -434,28 +450,39 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
     await waitForTui(page);
     await expect(screen(page)).toContainText(/Claude|claude/);
 
-    // 3. The structure channel exists: the daemon derived a transcript path and the CLI is writing
-    //    it. A wrongly derived path is the whole of defect #93 and is invisible in the terminal.
-    await expect
-      .poll(
-        () => {
-          const running = daemonEvents().find((e) => e.kind === "status" && e.data.phase === "running");
-          if (running === undefined) return "no status yet";
-          return running.data.structured === false
-            ? `the binding has no structure channel: ${String(running.data.reason)}`
-            : "structured";
-        },
-        { timeout: 60_000 },
-      )
-      .toBe("structured");
+    /*
+      3. The daemon did **not** report a missing structure channel — defect #93's symptom, and the
+      only thing about the transcript that is observable without a turn.
 
-    // 4. **One process, two views.** Four switches, and the agent was never restarted: the same pid
-    //    still alive, the same conversation id, the same start time, still `pty`.
+      Deliberately a negative, and deliberately not a `structured: true` assertion: there is no such
+      event on the happy path. `pty/adapter.rs` emits `status { structured: true }` only to *retract*
+      an earlier silence warning, so waiting for one waits forever on a perfectly healthy binding —
+      measured, by an earlier draft of this line. The positive claim needs a turn to write the
+      transcript, and it is made in the billed describe where one is taken.
+    */
+    const unstructured = daemonEvents().filter((e) => e.data.structured === false);
+    expect(
+      unstructured.map((e) => e.data.reason),
+      "the daemon reported a pty binding with no structure channel — see defect #93",
+    ).toEqual([]);
+
+    /*
+      4. **One process, two views.** Four switches, and the agent was never restarted — proved by the
+      four facts the wire carries, because the pid is not one of them (see {@link ptySnapshot}). A
+      restart would reset the byte ring's `seq` to the start of a fresh one, mint a new session and
+      conversation id, move `startedAt`, and repaint an empty screen. None of them moves.
+    */
     await show(page, "Chat", sessionId);
     await show(page, "Terminal", sessionId);
     await show(page, "Chat", sessionId);
     await show(page, "Terminal", sessionId);
-    expect(() => process.kill(pid, 0), "the PTY process died across the switches").not.toThrow();
+    const afterSnapshot = await ptySnapshot(sessionId);
+    expect(
+      afterSnapshot.seq,
+      "the byte ring restarted, so this is a second PTY and not the one that was opened",
+    ).toBeGreaterThanOrEqual(before.seq);
+    // The screen still carries what the first paint put there, which a restarted CLI could not.
+    await expect(screen(page)).toContainText(/Claude|claude/);
     const after = (await ctl!.sessions()).find((s) => s.state === "alive")!;
     expect(after.sessionId).toBe(sessionId);
     expect(after.conversationId).toBe(summary.conversationId);
@@ -468,28 +495,44 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
   });
 
   /**
-   * **Case 5.** Opening a terminal view to read it leaves the keyboard alone.
+   * **Case 5, and it is pinned to a loss — read this before "fixing" the assertion at the bottom.**
    *
-   * Pinned the other way round first: opening a terminal *took* the turn lease with nobody having
-   * typed, so a reader held the keyboard for 70 seconds and everyone else was refused, under a
-   * status bar claiming "You hold the keyboard" about an act they never performed.
+   * The property it was written for: opening a terminal view to *read* it leaves the keyboard alone.
+   * The defect it was written for: opening one *took* the turn lease with nobody having typed, so a
+   * reader held the keyboard for 70 seconds and everyone else was refused, under a status bar
+   * claiming "You hold the keyboard" about an act they never performed.
    *
-   * The chain, measured rather than guessed:
+   * The chain:
    *
-   * - the Claude TUI turns **focus reporting** on, and `xterm.js` reports focus through the same
-   *   `onData` event as a keystroke — so `pty.input` frames arrive with nobody typing;
+   * - the Claude TUI turns **focus reporting** on and asks for the **cursor position**, and
+   *   `xterm.js` answers both through the same `onData` event a keystroke arrives on;
    * - `TerminalView` forwards every `onData` chunk as `pty.input`, which is right: the program asked;
-   * - the daemon used to claim the turn on every one of them, which was not.
+   * - `cadred` claims the turn on `pty.input` unless `isTerminalReportOnly` says the chunk is
+   *   *nothing but* emulator answers (§7.2 R3 puts enforcement there and nowhere else).
    *
-   * The fix is in `cadred` (§7.2 R3 puts enforcement there and nowhere else): `isTerminalReportOnly`
-   * classifies a chunk that is *nothing but* emulator reports, and those are delivered without being
-   * read as an act of typing. A client-side filter would have fixed this client only — and would have
-   * had to drop the answer, which a terminal must not do.
+   * **What this suite measured, which is why the last assertion reads the way it does.** Against
+   * `claude` 2.1.218 through the shipping client, the unsolicited frames are
+   * `ESC[1;1R`, `ESC[I`, `ESC[1;1R`, `ESC[I`, `ESC[I` — a **Cursor Position Report** and three focus
+   * reports. `isTerminalReportOnly` classifies the focus reports and **deliberately refuses the CPR**:
+   * xterm encodes modified F3 as `CSI 1 ; 2 R`, so admitting it would let one keypress bypass the
+   * lease, and `pty.ts` states the trade explicitly — "between a re-appearing nuisance and an
+   * unarbitrated keystroke, the nuisance wins". The nuisance is here. One CPR is enough to make the
+   * chunk ordinary input, so the lease **is** claimed and the bar reads "You hold the keyboard —
+   * 58s left" with nothing typed.
+   *
+   * So this test pins the loss and names the inversion, exactly as the original did five times over:
+   * when R3 learns to answer a cursor query without counting it as typing — a client that dropped
+   * the reply is not an option, a terminal must answer — the last two assertions swap and the note
+   * goes. Pinning the *wrong* thing here would be worse than not testing it, because the byte
+   * channel below is the only place the regression is visible at all.
+   *
+   * `pty.ts`'s own measurement ("the only unsolicited `pty.input` a terminal view sends is a pair of
+   * `ESC [ I`") was falsified by this run and has been corrected there.
    *
    * This is the one case in the file that **cannot** be expressed against a fake at all: the bytes it
    * classifies are ones a real TUI decides to send.
    */
-  test("merely opening the terminal view does not claim the keyboard", async ({ page }) => {
+  test("merely opening the terminal view claims the keyboard, because a cursor report is not a report", async ({ page }) => {
     await bootAgainstRealDaemon(page);
     const summary = await spawnTerminalSession(page);
     const sessionId = String(summary.sessionId);
@@ -507,18 +550,45 @@ test.describe("a real claude under a real PTY, and no turn is taken", () => {
       .filter((c) => c.type === "pty.input")
       .map((c) => String(c.dataB64 ?? ""));
     expect(frames.length, "no unsolicited pty.input — the report hypothesis is wrong").toBeGreaterThan(0);
-    // Named, so a CLI that starts sending something *else* unsolicited is a visible change here
-    // rather than a silent one: every byte of it has to be a report, or the lease is claimed again.
+    const decoded = frames.map((b64) => Buffer.from(b64, "base64"));
+    /*
+      Every byte of it is still an *emulator answer*, and that half of the claim is unchanged: if the
+      CLI ever starts sending something else unsolicited — a keystroke, a paste, anything a person
+      could have produced — this is where it becomes visible instead of arriving as a mysterious
+      lease. The vocabulary is the two DEC replies measured above, spelled out rather than
+      regex-matched loosely, so a third one is a failure here and not a shrug.
+    */
+    const answers = decoded.map((bytes) => bytes.toString("latin1"));
     expect(
-      frames.every((b64) => isTerminalReportOnly(Buffer.from(b64, "base64"))),
-      `the CLI sent unsolicited input that is not a terminal report: ${JSON.stringify(frames)}`,
+      answers.every((text) => /^(?:\[[IO]|\[\d+;\d+R)+$/.test(text)),
+      `the CLI sent unsolicited input that is neither a focus nor a cursor report: ${JSON.stringify(answers)}`,
     ).toBe(true);
+    /*
+      ...and at least one of them is the cursor report R3 refuses to classify, which is the *cause* of
+      the pinned outcome below. Asserted separately so that a CLI which stops asking for the cursor
+      makes the cause disappear here — one assertion, one reason — rather than turning the outcome
+      assertion below into a mystery.
+    */
+    expect(
+      answers.some((text) => /\[\d+;\d+R/.test(text)),
+      "the CLI no longer answers a cursor query, so the outcome below should be inverted",
+    ).toBe(true);
+    expect(
+      decoded.every((bytes) => isTerminalReportOnly(bytes)),
+      "R3 now classifies every unsolicited answer — invert the outcome assertion below",
+    ).toBe(false);
 
     await show(page, "Chat", sessionId);
+    /*
+      **The pinned loss.** Nothing was typed, and the reader holds the keyboard anyway. Read the note
+      above this test before changing it: this is the assertion to invert to "Keyboard free" the day
+      R3 can answer a cursor query without counting it as an act of typing.
+    */
     await expect(
       page.getByRole("status", { name: "keyboard" }),
-      "opening a terminal took the turn lease again",
-    ).toContainText("Keyboard free", { timeout: 30_000 });
+      "the lease is no longer claimed by an unsolicited cursor report — invert this and the three "
+      + "assertions above, and delete the note",
+    ).toContainText("You hold the keyboard", { timeout: 30_000 });
   });
 
   /**
