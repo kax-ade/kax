@@ -85,6 +85,13 @@ func (h *Hub) leaveLocked(conn *Conn, room string) {
 	// An empty room is deleted rather than kept: room names are attacker-influenced (a
 	// `session.join` names an id), so a map that only ever grows is a slow leak keyed by
 	// strings a peer chose.
+	//
+	// The cost is that "this room is empty" and "this room was never joined" are the same state
+	// here, which issue #216 named as what makes a lost targeted delivery invisible. Kept anyway,
+	// because the alternative trades one silent drop for an unbounded map keyed by peer-chosen
+	// strings. The distinction is instead made *exactly*, at emit time: emit reports how many
+	// connections it reached, and Server.fanoutTargeted counts a targeted payload that reached
+	// nobody. A count at the point of delivery answers the question this map cannot.
 	if len(members) == 0 {
 		delete(h.rooms, room)
 	}
@@ -148,9 +155,18 @@ func (h *Hub) in(conn *Conn, room string) bool {
 // The union is taken with a set, because a machine-scoped frame addressed to both
 // `machine:<id>` and a targeted user room would otherwise arrive twice on a connection that
 // holds both.
-func (h *Hub) emit(payload []byte, rooms ...string) {
+//
+// # The return value: how many connections this reached
+//
+// Nearly every caller ignores it, and that is correct -- a registry broadcast into a room nobody
+// is watching is the ordinary state of a relay, not an event. It exists for the one caller that
+// needs the opposite reading: Server.fanoutTargeted, where a payload addressed at *one* named
+// recipient reaching zero of them is a lost delivery (issue #216). leaveLocked deletes an empty
+// room, so the hub cannot distinguish "empty" from "never joined" after the fact; this count makes
+// the distinction at the only moment it is exact.
+func (h *Hub) emit(payload []byte, rooms ...string) int {
 	if payload == nil || len(rooms) == 0 {
-		return
+		return 0
 	}
 	h.mu.Lock()
 	targets := make(map[*Conn]struct{})
@@ -164,6 +180,7 @@ func (h *Hub) emit(payload []byte, rooms ...string) {
 	for conn := range targets {
 		conn.send(payload)
 	}
+	return len(targets)
 }
 
 // membersIn snapshots the connections holding a room.
