@@ -2,6 +2,7 @@
 
 mod argv;
 mod browser;
+mod credentials;
 mod exec;
 mod paths;
 mod reveal;
@@ -11,14 +12,19 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
-/// The whole boundary between the webview and the host is these four commands. Deliberately
-/// small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
-///
-/// A compromised page can call these freely — `app.security.csp` restricts what the window may
-/// *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
-/// anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
-/// directory, and `open_external_url` refuses any scheme but http and https — none of them trusts
-/// its caller.
+// The whole boundary between the webview and the host is these seven commands. Deliberately
+// small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
+//
+// The three `cadre_credentials_*` commands are the app's credential store, added when the relay
+// secrets moved out of webview `localStorage` and into `~/.cadre`. They do not widen `cadre_exec`:
+// they build their own argv, so the allowlist's refusal of `login` still holds for anything the page
+// asks for directly. See `credentials.rs`.
+//
+// A compromised page can call these freely — `app.security.csp` restricts what the window may
+// *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
+// anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
+// directory, and `open_external_url` refuses any scheme but http and https — none of them trusts
+// its caller.
 
 /// What the app says when it has no `cadre` to run, in the shape `daemonStatusFromError`
 /// (`packages/client/src/daemon/status.ts`) parses out of a rejection — so it renders as the panel's
@@ -101,6 +107,41 @@ fn cadre_exec(
     exec::run_engine(Path::new(native), &checked, &[], timeout)
 }
 
+/// The `cadre` binary these commands run, or the same refusal `cadre_exec` gives.
+fn native_cli(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    let resolved = resolve_paths(app)?;
+    resolved
+        .native_cli
+        .as_deref()
+        .map(PathBuf::from)
+        .ok_or_else(|| cli_missing(resolved.is_dev))
+}
+
+/// Every account this machine is signed in to, as the JSON `cadre accounts list --json` printed.
+#[tauri::command]
+fn cadre_credentials_list(app: tauri::AppHandle) -> Result<String, String> {
+    credentials::list(&native_cli(&app)?)
+}
+
+/// Create or update one account. `account_json` goes to the CLI on **stdin**, never on its command
+/// line: it carries a secret key, a usk and a recovery key, and a command line is readable by every
+/// process on the machine.
+#[tauri::command]
+fn cadre_credentials_upsert(app: tauri::AppHandle, account_json: String) -> Result<String, String> {
+    credentials::upsert(&native_cli(&app)?, account_json)
+}
+
+/// Sign one named account out — issue #203 §F. Keeps the keypair, so the account's archives stay
+/// readable; keeps this machine's binding, which is a machine enrolment rather than a human's.
+#[tauri::command]
+fn cadre_credentials_sign_out(
+    app: tauri::AppHandle,
+    relay_url: String,
+    user_id: String,
+) -> Result<String, String> {
+    credentials::sign_out(&native_cli(&app)?, &relay_url, &user_id)
+}
+
 #[tauri::command]
 fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let state_dir = PathBuf::from(resolve_paths(&app)?.state_dir);
@@ -124,6 +165,9 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             cadre_paths,
             cadre_exec,
+            cadre_credentials_list,
+            cadre_credentials_upsert,
+            cadre_credentials_sign_out,
             reveal_path,
             open_external_url
         ])

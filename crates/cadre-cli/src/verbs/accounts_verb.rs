@@ -53,18 +53,12 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
                 eprintln!("error: the account could not be read from stdin ({err})");
                 return 1;
             }
-            let account: cadred::paths::Account = match serde_json::from_str(body.trim()) {
+            let account = match account_from_payload(body.trim()) {
                 Ok(account) => account,
-                Err(err) => {
-                    eprintln!("error: stdin did not hold an account ({err})");
+                Err(message) => {
+                    eprintln!("{message}");
                     return 1;
                 }
-            };
-            let Some(account) = normalise_upsert(account) else {
-                eprintln!(
-                    "error: an account needs a relayUrl, a userId, a publicKey and a secretKey"
-                );
-                return 1;
             };
             if let Err(err) = cadred::paths::append_account(&config_dir, &account) {
                 eprintln!("error: the account could not be written ({err})");
@@ -86,21 +80,44 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
     }
 }
 
-/// Fill in `accountId` and reject a payload missing anything that makes an account an account.
+/// Parse an account off stdin, deriving `accountId` rather than requiring or trusting one.
 ///
-/// The id is **derived here, never trusted from the caller**: it is a file name, and
-/// [`cadred::paths::account_id_for`] is the one place allowed to mint one. A caller that sent its own
-/// could write outside the identity it claims, or collide with another account's file.
-fn normalise_upsert(mut account: cadred::paths::Account) -> Option<cadred::paths::Account> {
-    if account.relay_url.is_empty()
-        || account.user_id.is_empty()
-        || account.public_key.is_empty()
-        || account.secret_key.is_empty()
+/// # Why this goes through `Value` instead of deserialising straight into `Account`
+///
+/// `Account::account_id` is **not** `#[serde(default)]`, on purpose: a stored `accounts/<id>.json`
+/// that had lost its id would otherwise load with an empty one and be written back to the wrong file
+/// name. So a caller cannot be asked to omit the field and cannot be allowed to supply it either —
+/// it is a *file name*, and [`cadred::paths::account_id_for`] is the one place allowed to mint one, or
+/// a payload could name a file belonging to another identity.
+///
+/// Injecting the derived id into the object and deserialising then satisfies both halves without a
+/// second copy of the schema in this module, which would be one more thing to keep in step with the
+/// struct.
+fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
+    let mut value: serde_json::Value = serde_json::from_str(body)
+        .map_err(|err| format!("error: stdin did not hold an account ({err})"))?;
+    let object = value
+        .as_object_mut()
+        .ok_or_else(|| "error: an account is a JSON object".to_string())?;
+    let text = |object: &serde_json::Map<String, serde_json::Value>, key: &str| {
+        object.get(key).and_then(serde_json::Value::as_str).unwrap_or_default().to_string()
+    };
+    let (relay_url, user_id) = (text(object, "relayUrl"), text(object, "userId"));
+    if relay_url.is_empty()
+        || user_id.is_empty()
+        || text(object, "publicKey").is_empty()
+        || text(object, "secretKey").is_empty()
     {
-        return None;
+        return Err(
+            "error: an account needs a relayUrl, a userId, a publicKey and a secretKey".to_string()
+        );
     }
-    account.account_id = cadred::paths::account_id_for(&account.relay_url, &account.user_id);
-    Some(account)
+    object.insert(
+        "accountId".to_string(),
+        serde_json::Value::String(cadred::paths::account_id_for(&relay_url, &user_id)),
+    );
+    serde_json::from_value(value)
+        .map_err(|err| format!("error: stdin did not hold an account ({err})"))
 }
 
 /// The human-readable listing. Separated from the reading so the format is assertable without a home
@@ -141,13 +158,30 @@ mod tests {
         }
     }
 
+    /// The payload the GUI actually sends: no `accountId`, because it is not the GUI's to choose.
+    ///
+    /// Every test here goes through the **JSON boundary** rather than constructing an `Account` in
+    /// Rust. That distinction is not stylistic: the first version of this module deserialised straight
+    /// into `Account`, whose `account_id` is not defaulted, so a real `accounts upsert` failed with
+    /// `missing field accountId` while unit tests that built the struct directly all passed.
+    fn payload(extra: &str) -> String {
+        format!(
+            r#"{{"relayUrl":"https://relay.test","userId":"dee","publicKey":"pk","secretKey":"sk","displayName":"Dee"{extra}}}"#
+        )
+    }
+
     #[test]
-    fn an_upsert_derives_the_account_id_and_ignores_one_the_caller_sent() {
-        let mut sent = account("dee");
-        sent.account_id = "../../evil".to_string();
-        let normalised = normalise_upsert(sent).expect("valid");
+    fn a_payload_without_an_account_id_is_what_upsert_expects() {
+        let parsed = account_from_payload(&payload("")).expect("the GUI sends no accountId");
+        assert_eq!(parsed.account_id, cadred::paths::account_id_for("https://relay.test", "dee"));
+        assert_eq!(parsed.user_id, "dee");
+    }
+
+    #[test]
+    fn an_account_id_the_caller_sent_is_overwritten_not_honoured() {
+        let parsed = account_from_payload(&payload(r#","accountId":"../../evil""#)).expect("valid");
         assert_eq!(
-            normalised.account_id,
+            parsed.account_id,
             cadred::paths::account_id_for("https://relay.test", "dee"),
             "the id is a file name, so it is minted here rather than taken from the caller"
         );
@@ -155,30 +189,30 @@ mod tests {
 
     #[test]
     fn an_upsert_missing_anything_load_bearing_is_refused() {
-        for mutate in [
-            (|a: &mut Account| a.relay_url.clear()) as fn(&mut Account),
-            |a: &mut Account| a.user_id.clear(),
-            |a: &mut Account| a.public_key.clear(),
-            |a: &mut Account| a.secret_key.clear(),
-        ] {
-            let mut sent = account("dee");
-            mutate(&mut sent);
-            assert!(normalise_upsert(sent).is_none());
+        for key in ["relayUrl", "userId", "publicKey", "secretKey"] {
+            let body = payload("").replace(&format!(r#""{key}":"#), r#""ignored":"#);
+            let err = account_from_payload(&body).expect_err("must refuse");
+            assert!(err.contains("an account needs"), "{key}: {err}");
         }
     }
 
     #[test]
     fn an_upsert_keeps_the_fields_the_gui_owns() {
-        let mut sent = account("dee");
-        sent.usk = Some("usk-value".to_string());
-        sent.recovery_secret_key = Some("rsk".to_string());
-        sent.device_id = Some("dev-1".to_string());
-        sent.relay_only = true;
-        let normalised = normalise_upsert(sent).expect("valid");
-        assert_eq!(normalised.usk.as_deref(), Some("usk-value"));
-        assert_eq!(normalised.recovery_secret_key.as_deref(), Some("rsk"));
-        assert_eq!(normalised.device_id.as_deref(), Some("dev-1"));
-        assert!(normalised.relay_only);
+        let parsed = account_from_payload(&payload(
+            r#","usk":"usk-value","recoverySecretKey":"rsk","deviceId":"dev-1","relayOnly":true"#,
+        ))
+        .expect("valid");
+        assert_eq!(parsed.usk.as_deref(), Some("usk-value"));
+        assert_eq!(parsed.recovery_secret_key.as_deref(), Some("rsk"));
+        assert_eq!(parsed.device_id.as_deref(), Some("dev-1"));
+        assert!(parsed.relay_only);
+    }
+
+    #[test]
+    fn a_payload_that_is_not_an_object_is_refused() {
+        assert!(account_from_payload("[]").is_err());
+        assert!(account_from_payload("\"nope\"").is_err());
+        assert!(account_from_payload("not json").is_err());
     }
 
     #[test]
