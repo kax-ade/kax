@@ -634,6 +634,72 @@ describe("sessionTitle", () => {
   it("falls back to a neutral placeholder, never the path", () => {
     expect(sessionTitle(session("s-1"), new Map())).toBe(UNTITLED_SESSION);
   });
+
+  /**
+   * **Walked once per transcript, not once per caller.**
+   *
+   * The expensive shape is a session with no name and no user message - a mirror whose lines are all
+   * tool and assistant output - because the loop then runs to the end instead of stopping at the
+   * first question. The sidebar asks for a title per row per render and the tab labels ask per open
+   * tab per refresh, so without a cache that is O(events) multiplied by both.
+   *
+   * Counted through the array's own iterator rather than inferred from a timing, so the assertion is
+   * about work done and not about how fast this machine is.
+   */
+  function countingTranscript(id: string, events: SessionEventMsg[]) {
+    let walks = 0;
+    const iterate = events[Symbol.iterator].bind(events);
+    Object.defineProperty(events, Symbol.iterator, {
+      value: () => {
+        walks += 1;
+        return iterate();
+      },
+      configurable: true,
+    });
+    return { transcripts: new Map([[id, events]]), walks: () => walks };
+  }
+
+  it("walks a transcript once however many callers ask", () => {
+    const [id, events] = transcript("s-1", [
+      { kind: "assistant_text", data: { text: "no question here" }, ts: "2026-06-15T09:00:00.000Z" },
+      { kind: "tool_call", data: { name: "Bash" }, ts: "2026-06-15T09:01:00.000Z" },
+    ]);
+    const { transcripts, walks } = countingTranscript(id, events);
+
+    for (let i = 0; i < 5; i += 1) {
+      expect(sessionTitle(session("s-1"), transcripts)).toBe(UNTITLED_SESSION);
+    }
+
+    expect(walks()).toBe(1);
+  });
+
+  it("re-derives when the transcript array changes, which is how a title appears", () => {
+    const [id, first] = transcript("s-1", [
+      { kind: "assistant_text", data: { text: "thinking" }, ts: "2026-06-15T09:00:00.000Z" },
+    ]);
+    const transcripts = new Map<string, SessionEventMsg[]>([[id, first]]);
+    expect(sessionTitle(session("s-1"), transcripts)).toBe(UNTITLED_SESSION);
+
+    // A new array, the way `insertBySeq` produces one.
+    const [, second] = transcript("s-1", [
+      { kind: "assistant_text", data: { text: "thinking" }, ts: "2026-06-15T09:00:00.000Z" },
+      { kind: "user_message", data: { text: "fix the parser" }, ts: "2026-06-15T09:01:00.000Z" },
+    ]);
+    transcripts.set(id, second);
+
+    expect(sessionTitle(session("s-1"), transcripts)).toBe("fix the parser");
+  });
+
+  it("re-derives when a rename clears the name, rather than reusing the cached title", () => {
+    const [id, events] = transcript("s-1", [
+      { kind: "user_message", data: { text: "from the transcript" }, ts: "2026-06-15T09:01:00.000Z" },
+    ]);
+    const transcripts = new Map([[id, events]]);
+
+    expect(sessionTitle(session("s-1", { name: "Explicit name" }), transcripts)).toBe("Explicit name");
+    expect(sessionTitle(session("s-1"), transcripts)).toBe("from the transcript");
+    expect(sessionTitle(session("s-1", { name: "Explicit name" }), transcripts)).toBe("Explicit name");
+  });
 });
 
 describe("relativeTime", () => {
