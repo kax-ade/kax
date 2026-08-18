@@ -63,7 +63,7 @@ describe("ServerMenu", () => {
     expect(screen.getByText("a.example")).toBeDefined();
     expect(screen.getByText("b.example")).toBeDefined();
 
-    await user.click(screen.getByRole("menuitem", { name: "leave server b.example" }));
+    await user.click(screen.getByRole("menuitem", { name: "sign out of b.example" }));
 
     // Keyed by the membership both times: `disconnectContext` takes a context id, and a context is
     // a membership - passing the relay url would tear down whichever context got there first.
@@ -201,7 +201,7 @@ describe("ServerMenu", () => {
 
     expect(screen.getByText("No servers yet")).toBeDefined();
     expect(screen.queryAllByRole("menuitemradio")).toHaveLength(0);
-    expect(screen.queryByRole("menuitem", { name: /leave server/ })).toBeNull();
+    expect(screen.queryByRole("menuitem", { name: /sign out of/ })).toBeNull();
     expect(screen.getByRole("menuitem", { name: "join a server" })).toBeDefined();
   });
 
