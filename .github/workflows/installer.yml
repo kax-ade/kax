@@ -34,19 +34,14 @@ name: Installer
 # `packages/client/package.json` is included, because that is where `build:sidecar`, `test:packaged`
 # and the Tauri CLI version live.
 on:
-  push:
-    branches: [main]
-    tags: ['v*']
-  pull_request:
-    paths:
-      - 'packages/client/src-tauri/**'
-      - 'packages/client/package.json'
-      - 'packages/client/vite.config.ts'
-      - 'packages/client/scripts/installer-size.mjs'
-      - 'packages/client/e2e/packaged.spec.ts'
-      - 'packages/client/playwright.packaged.config.ts'
-      - 'packages/client/scripts/pack-sidecar.mjs'
-      - '.github/workflows/installer.yml'
+  # Automatic runs are disabled. After the Linux suite moved to the organisation's
+  # self-hosted runners this became one of the last `windows-latest` jobs, and Windows
+  # bills at 2x the Linux rate on a private repository - for a job that rebuilds the
+  # whole workspace and the native CLI on every touch of the Tauri shell.
+  #
+  # The capability is kept, not deleted: run it from the Actions tab before cutting a
+  # release, or whenever `packages/client/src-tauri/**` changes in a way you want proven.
+  # Restore the `push`/`pull_request` triggers below to make it automatic again.
   workflow_dispatch:
 
 concurrency:

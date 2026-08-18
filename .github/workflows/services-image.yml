@@ -78,7 +78,7 @@ permissions:
 jobs:
   services:
     name: service images (build, boot, health)
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
 
     # Throwaway Postgres and Redis, so the built images are exercised against the dependencies
