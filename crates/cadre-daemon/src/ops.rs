@@ -1459,6 +1459,11 @@ impl SessionManager {
         // The bridge goes with the row. `finish_session` already disposed it if the pump ended on
         // its own; this covers the paths with no pump — a never-materialised mirror, and a session
         // whose agent had already exited.
+        //
+        // **Usually a no-op since issue #248, and still required.** Where there was a pump, it has
+        // retired the terminal itself (before signalling `pump_finished`, which `await_pump` above
+        // waited on), so `pty_sessions` is already empty here and `retire_pty` returns immediately.
+        // The two paths with no pump are why this stays: nothing else would ever clear their row.
         self.inner.dispose_pty_bridge(session_id);
         self.retire_pty(session_id, native_id.as_deref()).await;
         // Also after the agent is gone, so the final pass copies whatever it flushed on the way out
