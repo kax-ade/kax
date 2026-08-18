@@ -432,7 +432,14 @@ fn classifies_a_modified_file(
 ///   dangerous direction, since `state` is what callers use to decide a workspace is safe to act
 ///   on;
 /// * `changedFiles > 0` with nothing non-clean in `fileStatuses` — harmless by comparison, and
-///   checked anyway because it means one of the two is reading the wrong thing.
+///   checked anyway because it means one of the two is reading the wrong thing. A provider that
+///   can count a class of change it cannot enumerate would trip this; that is intended, since a
+///   count with no list behind it is the same defect pointing the other way.
+///
+/// A pure consistency check would pass a provider that saw *nothing* — two silences agree — so it
+/// starts by requiring that the edit the fixture just made was noticed at all. [`case::MODIFIED_FILE`]
+/// asserts the stronger version of that, on the same fixture; this case repeats the weak form so
+/// that it cannot go green by seeing nothing when read on its own.
 fn summary_agrees_with_files(
     provider: Box<dyn VcsProvider>,
     project_path: PathBuf,
@@ -453,6 +460,13 @@ fn summary_agrees_with_files(
             .iter()
             .filter(|file| file.status != FileEntryStatus::Clean)
             .collect();
+
+        if changed.is_empty() && status.changed_files == 0 {
+            return Err(format!(
+                "neither status nor fileStatuses noticed the edit to {FIXTURE_FILE}: \
+                 status {status:?}, files {files:?}"
+            ));
+        }
 
         if !changed.is_empty() && status.state == WorktreeState::Clean {
             return Err(format!(

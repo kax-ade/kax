@@ -20,9 +20,15 @@
 //!    ignored files opened in numbered changelists, so a workspace with everything staged in a
 //!    numbered CL reported `state: "clean", changedFiles: 0` while `fileStatuses`, which uses
 //!    plain `p4 opened`, saw them. Both now read the same rows — see [`LocalChanges`].
-//! 2. **`ahead` counts every shelved change on the server.** `p4 -ztag changes -s shelved` is
-//!    unfiltered: no `-c <client>`, no `-u <user>`. On a shared depot `ahead` becomes "how many
-//!    shelves exist in the company", which is not a per-worktree number by any reading.
+//! 2. **`ahead` counts every shelved change on the server, and adds files to changelists.**
+//!    `p4 -ztag changes -s shelved` is unfiltered: no `-c <client>`, no `-u <user>`. On a shared
+//!    depot `ahead` becomes "how many shelves exist in the company", which is not a per-worktree
+//!    number by any reading. The addition is also unit-mismatched — `opened` counts *files* and
+//!    `changes -s shelved` counts *changelists*, so three files in one pending CL contribute
+//!    three while a shelf of thirty contributes one, and a shelved CL whose files are still open
+//!    contributes to both operands. Which unit `ahead` should be in is the decision a depot is
+//!    needed to make: "changelists to submit" and "files to send" are both defensible and they
+//!    are different numbers.
 //! 3. **`behind` counts prose when `p4 sync -n` has nothing to say.**
 //!    [`ztag_or_line_count`] falls back to counting non-blank lines when the ztag parse yields
 //!    no records, and an up-to-date `p4 sync -n` prints `File(s) up-to-date.` — one non-blank
@@ -45,6 +51,17 @@
 //!    the mainline, the ordinary case, names a client that does not exist.
 //! 7. **`removeWorktree` reverts `//...`**, which is every file open in that client across the
 //!    whole depot, not merely the ones under the worktree being removed.
+//! 8. **`fileStatuses` never reports `conflicted`.** `status` takes `WorktreeState::Conflict` from
+//!    `p4 -ztag resolve -n`, but [`LocalChanges::entries`] classifies from `action` alone, and no
+//!    `p4` action spells "unresolved" — so a conflicted workspace answers `state: "conflict"`
+//!    beside a file list that says `modified`. That is the same *shape* as the defect this module
+//!    just fixed, and it is left because the fix cannot be verified from here: the two lists would
+//!    have to be joined on a path, and the only recorded `p4 -ztag resolve -n` transcript
+//!    (`tests/perforce_scripted.rs`) carries `depotFile` while `p4 opened` carries `clientFile`,
+//!    so whether a join key even exists is exactly the kind of guess the rest of this list
+//!    refuses. It is also the *safe* direction — `state` overstates rather than understates, so
+//!    no caller is invited to destroy work — which is why it is defect 8 and not a blocker on the
+//!    fix to 1 and 4. Found by review of that fix; it predates it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -173,9 +190,25 @@ impl PerforceProvider {
 /// act on, and a false `clean` invites an operation that assumes nothing would be lost.
 ///
 /// So the fix is structural rather than arithmetical, and it is the same fix `UNMERGED` is in
-/// `git_provider`: **one set of rows, read by both**. `changed_files` is exactly the number of
-/// entries `file_statuses` would return, and `state` is `dirty` exactly when that list is
-/// non-empty, so the two cannot drift apart without this type changing.
+/// `git_provider`: **one query pair, read by both**. `changed_files` is exactly the number of
+/// entries `file_statuses` would return from the same rows, and `state` is `dirty` exactly when
+/// that list is non-empty.
+///
+/// What that does *not* buy is a shared snapshot. `status` and `file_statuses` are separate trait
+/// methods, so each builds its own `LocalChanges` from its own pair of `p4` calls at its own
+/// moment — as the git provider runs `git status` twice for the same reason. Two things follow,
+/// neither of them the defect above and neither fixable at this layer:
+///
+/// * a workspace edited *between* the two calls answers about two different moments, which is
+///   what "the workspace changed" means and not a contradiction;
+/// * the two calls inside one `local_changes` are not atomic either, so a `p4 edit` landing
+///   between `opened` and `status` can hide a file from both (reconcile ignores what is open).
+///   There is no single `p4` command that reports both sets, so the window cannot be closed here.
+///
+/// `rows_or_empty`'s treatment of a non-zero exit as "no rows" also survives: a `p4`
+/// that fails transiently degrades *towards* clean. That is inherited rather than introduced —
+/// `file_statuses` has always read `p4 status` through it — and it degrades both methods
+/// identically, so they agree about the wrong answer rather than disagreeing.
 ///
 /// # What `state` claims, and what it costs
 ///
