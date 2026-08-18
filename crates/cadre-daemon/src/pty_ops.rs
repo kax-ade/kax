@@ -10,7 +10,7 @@
 use cadre_protocol::generated::{PtyAttach, PtyInput, PtyResize, Role};
 
 use crate::manager::{ReplyContext, SessionManager};
-use crate::pty::is_terminal_report_only;
+use crate::pty::{classify_pty_input, PtyInputKind};
 use crate::state::identity_of;
 
 impl SessionManager {
@@ -42,11 +42,26 @@ impl SessionManager {
     ///
     /// **A terminal answering the program is not a person typing**, and the difference is made here
     /// rather than in a client. A terminal view opened to *read* still answers what the TUI asks it;
-    /// measured against a real `claude` 2.1.218 in the shipping client, opening one sends two
-    /// `ESC [ I` focus reports and nothing else — and every gate below then fired on them, so the
-    /// reader took the 70-second lease without touching a key. This path still delivers every byte;
-    /// what it declines to infer is intent. The role check is *not* skipped: an observer is
-    /// read-only whatever the bytes are.
+    /// measured against a real `claude` 2.1.218 in the shipping client, opening one sends
+    /// `ESC[1;1R`, `ESC[I`, `ESC[1;1R`, `ESC[I`, `ESC[I` and nothing else — and every gate below
+    /// then fired on them, so the reader took the 70-second lease without touching a key. This path
+    /// still delivers every byte; what it declines to infer is intent. The role check is *not*
+    /// skipped: an observer is read-only whatever the bytes are.
+    ///
+    /// **One of those answers cannot be judged by its bytes**, which is issue #295: `CSI 1;1R` is a
+    /// Cursor Position Report *and* `CSI 1;2R` is modified F3, so shape alone either takes the lease
+    /// from every reader or swallows that key for everybody. So a report is a report only if
+    /// something asked for it — [`PtyBridge::admit_cursor_reports`] spends one query per answer, and
+    /// an answer with no question behind it claims the turn like the keystroke it might be.
+    ///
+    /// **The role check runs before the query is spent, and the order is load-bearing.** An observer
+    /// is refused either way, but if their forged answer were allowed to spend the outstanding query
+    /// first, the reader whose terminal answers a moment later would find nothing left and take the
+    /// lease — the defect, reachable by anybody with read access. Two lock acquisitions rather than
+    /// one, because the bridge's lock and the state lock are never held together (see
+    /// [`crate::pty::bridge`]).
+    ///
+    /// [`PtyBridge::admit_cursor_reports`]: crate::pty::PtyBridge::admit_cursor_reports
     pub(crate) fn pty_input(&self, command: &PtyInput, ctx: &ReplyContext) {
         let Some(bridge) = self.inner.pty_bridge(&command.session_id) else {
             self.no_terminal(&command.session_id, ctx);
@@ -62,30 +77,40 @@ impl SessionManager {
             });
             return;
         };
-        let report = is_terminal_report_only(&bytes);
-        let refused = self.inner.with_state(|state| {
-            let who = identity_of(ctx, None);
+        let who = identity_of(ctx, None);
+        let observer = self.inner.with_state(|state| {
             if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
                 state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
                 return true;
             }
-            if report {
-                return false;
-            }
+            false
+        });
+        if observer {
+            return;
+        }
+        // Neither lock is held here. `admit_cursor_reports` takes the bridge's.
+        let answered = match classify_pty_input(&bytes) {
+            PtyInputKind::Keystrokes => false,
+            PtyInputKind::Answers { cursor_reports } => bridge.admit_cursor_reports(cursor_reports),
+        };
+        if !answered {
             // The same identity the role check above used. `pty.input` carries no `userId` to
             // assert, so this is the connection's own either way — passed rather than re-derived so
             // the two can never diverge (issue #148's C7).
-            match state.claim_turn(&command.session_id, ctx, who) {
-                None => false,
-                Some(message) => {
-                    state.reply_error(ctx, &command.session_id, &message, None);
-                    true
+            let refused = self.inner.with_state(|state| {
+                match state.claim_turn(&command.session_id, ctx, who) {
+                    None => false,
+                    Some(message) => {
+                        state.reply_error(ctx, &command.session_id, &message, None);
+                        true
+                    }
                 }
+            });
+            if refused {
+                return;
             }
-        });
-        if !refused {
-            bridge.write(&bytes);
         }
+        bridge.write(&bytes);
     }
 
     /// Fit the terminal to the pane of whoever is driving it (§7.3, as amended by `pty.resize`).

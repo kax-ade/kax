@@ -155,6 +155,80 @@ impl From<String> for PtyTarget {
 /// however many reports it concatenates.
 const MAX_REPORT_BYTES: usize = 256;
 
+/// The query a program sends **downstream** to ask where the cursor is — `CSI 6 n`, DSR-CPR.
+///
+/// The one byte sequence in this module that travels the *other* way: everything else here reads
+/// `pty.input`, and this is read out of `pty.output`. It is what makes a Cursor Position Report
+/// classifiable at all — see [`classify_pty_input`].
+pub const CURSOR_POSITION_REQUEST: &[u8] = b"\x1b[6n";
+
+/// How many cursor-position queries this **output** chunk carries.
+///
+/// Substring counting rather than a parse, because that is all the question needs: `CSI 6 n` has no
+/// parameters and no variants, so a match is exact. The two near misses that must *not* count are
+/// both excluded by requiring the four bytes contiguous — `CSI ? 6 n` (DECXCPR, whose reply carries
+/// a `?` this module does not admit at all) has a marker byte in the way, and `CSI 16 n` has a digit
+/// where the `[` would have to be.
+///
+/// Non-overlapping and saturating: this runs on every byte a TUI produces, and the count it feeds is
+/// capped anyway.
+#[must_use]
+pub fn count_cursor_requests(bytes: &[u8]) -> u32 {
+    let mut count = 0u32;
+    let mut i = 0;
+    while i + CURSOR_POSITION_REQUEST.len() <= bytes.len() {
+        if &bytes[i..i + CURSOR_POSITION_REQUEST.len()] == CURSOR_POSITION_REQUEST {
+            count = count.saturating_add(1);
+            i += CURSOR_POSITION_REQUEST.len();
+        } else {
+            i += 1;
+        }
+    }
+    count
+}
+
+/// The bytes at the end of `scan` that could still **grow into** a query, and nothing else.
+///
+/// A PTY read splits wherever the OS pipe happened to fill, so `CSI 6 n` can arrive as `ESC [` and
+/// then `6 n`. A caller that scanned each read on its own would miss that query, and the answer to
+/// it would then claim the turn lease — the defect, back intermittently, which is the worst kind.
+/// So the caller carries this suffix into the next scan.
+///
+/// Deliberately *only* a proper prefix of the query, never "the last three bytes": a completed match
+/// ends in `[6n`, which is not a prefix of `ESC[6n`, so nothing already counted is ever carried
+/// forward and no query can be counted twice. At most three bytes, so it is not a second unbounded
+/// buffer.
+#[must_use]
+pub(crate) fn partial_cursor_request(scan: &[u8]) -> &[u8] {
+    for len in (1..CURSOR_POSITION_REQUEST.len()).rev() {
+        if scan.len() >= len && scan[scan.len() - len..] == CURSOR_POSITION_REQUEST[..len] {
+            return &scan[scan.len() - len..];
+        }
+    }
+    &[]
+}
+
+/// What a `pty.input` chunk is, as far as its **bytes** can say.
+///
+/// The third state the old boolean could not express is the whole of issue #295: a Cursor Position
+/// Report is an emulator answer *and* a keystroke, and which one it is depends on something outside
+/// the chunk. So the shape classification stops at "this chunk is nothing but answers, `n` of which
+/// need a question to have been asked", and the correlation happens where the question was seen —
+/// [`bridge::PtyBridge::admit_cursor_reports`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PtyInputKind {
+    /// A person typed. Everything that is not wholly emulator answers, including a chunk with one
+    /// stray byte appended to a genuine report.
+    Keystrokes,
+    /// Nothing but emulator answers.
+    Answers {
+        /// How many of them were Cursor Position Reports — the one shape a keyboard can also
+        /// produce, so the one that is an answer only if something asked. `0` means the chunk is
+        /// unconditionally an answer, which is exactly [`is_terminal_report_only`].
+        cursor_reports: u32,
+    },
+}
+
 /// Is this chunk **nothing but** terminal reports — i.e. did the emulator write it, rather than a
 /// person (§7.2 R3)?
 ///
@@ -180,10 +254,12 @@ const MAX_REPORT_BYTES: usize = 256;
 /// nobody made. That is a nuisance available only to a collaborator, who can take the turn
 /// legitimately anyway.
 ///
-/// **Cursor Position Report (`CSI <row>;<col> R`) is deliberately absent**, and its absence is the
-/// one interesting decision here. It is the single report a keyboard *can* also produce: xterm
-/// encodes modified F3 as `CSI 1;2 R`, and nothing in the bytes distinguishes that keystroke from a
-/// cursor at row 1, column 2. Admitting it would let one keypress bypass the turn lease.
+/// **Cursor Position Report (`CSI <row>;<col> R`) is deliberately absent *here***, and it is the one
+/// report whose classification needs more than its shape. It is the single report a keyboard can
+/// also produce: xterm encodes modified F3 as `CSI 1;2 R`, and nothing in the bytes distinguishes
+/// that keystroke from a cursor at row 1, column 2. So this function — which answers from the bytes
+/// alone — must refuse it, and does. [`classify_pty_input`] is the function with somewhere to put
+/// the third answer.
 ///
 /// Empty is **not** a report: an empty write is not an answer to anything, and treating it as one
 /// would hand every client a free "does this session exist" probe that skips the lease.
@@ -196,22 +272,76 @@ const MAX_REPORT_BYTES: usize = 256;
 /// there is no backtracking to reproduce.
 #[must_use]
 pub fn is_terminal_report_only(bytes: &[u8]) -> bool {
+    matches!(classify_pty_input(bytes), PtyInputKind::Answers { cursor_reports: 0 })
+}
+
+/// [`is_terminal_report_only`], with the Cursor Position Report counted instead of refused.
+///
+/// # Why a CPR cannot be decided here, and what decides it
+///
+/// `CSI 1 ; 2 R` is **both** a cursor at row 1 column 2 and xterm's encoding of modified F3, and no
+/// amount of looking at those bytes will separate them. The two ways to resolve that by shape alone
+/// are both wrong in a stated direction, which is why neither is taken:
+///
+/// - **Refuse it** (what this module did until #295): the `claude` CADRE ships against asks for the
+///   cursor while drawing its TUI, xterm.js answers on the viewer's behalf through the same
+///   `onData` a keystroke arrives on, and *opening a terminal view to read it* therefore took the
+///   70-second turn lease with nobody having typed.
+/// - **Admit it**: fixes that, and silently swallows a genuine modified-F3 press for everyone,
+///   because a keypress classified as an emulator answer never claims the turn it should have.
+///
+/// So the third state: a report is a report **only if something asked for it**. The question is
+/// visible on the *output* side of the same binding ([`CURSOR_POSITION_REQUEST`]), so
+/// [`bridge::PtyBridge`] counts the queries it carries downstream and admits exactly that many
+/// answers back — see [`bridge::PtyBridge::admit_cursor_reports`] for the bound and the expiry. This
+/// function only counts; it takes no view on whether the count is licensed.
+///
+/// **The ambiguity does not disappear, it moves.** With a query outstanding, a modified-F3 press
+/// that arrives before the emulator's answer is spent against that query and does not claim the
+/// turn. That is the residue of the trade, and it is strictly smaller than either alternative: it
+/// needs a TUI to have asked for the cursor within the expiry window, where "admit it" swallowed
+/// modified F3 unconditionally and forever.
+///
+/// **The whole-chunk rule is unchanged and still the security property.** A CPR with a `\r` after it
+/// is [`PtyInputKind::Keystrokes`] before any of this is consulted, so nothing rides in behind an
+/// answer however many queries are outstanding.
+#[must_use]
+pub fn classify_pty_input(bytes: &[u8]) -> PtyInputKind {
     if bytes.is_empty() || bytes.len() > MAX_REPORT_BYTES {
-        return false;
+        return PtyInputKind::Keystrokes;
     }
     let mut rest = bytes;
+    let mut cursor_reports = 0u32;
     while !rest.is_empty() {
-        let Some(consumed) = match_report(rest) else { return false };
-        rest = &rest[consumed..];
+        let Some(matched) = match_report(rest) else { return PtyInputKind::Keystrokes };
+        if matched.cursor_position {
+            cursor_reports += 1;
+        }
+        rest = &rest[matched.len..];
     }
-    true
+    PtyInputKind::Answers { cursor_reports }
+}
+
+/// One report at the head of a chunk: how long it was, and whether it was the ambiguous one.
+#[derive(Clone, Copy)]
+struct Matched {
+    len: usize,
+    /// A Cursor Position Report — an answer only if something asked. See [`classify_pty_input`].
+    cursor_position: bool,
+}
+
+impl Matched {
+    /// A report whose shape is answer-only, so nothing outside the chunk is needed to judge it.
+    const fn unambiguous(len: usize) -> Option<Self> {
+        Some(Self { len, cursor_position: false })
+    }
 }
 
 /// One report at the head of `bytes`, and how long it was.
-fn match_report(bytes: &[u8]) -> Option<usize> {
+fn match_report(bytes: &[u8]) -> Option<Matched> {
     match bytes {
         // `ESC [ I` / `ESC [ O` — focus in/out (DECSET 1004). The whole reason this exists.
-        [0x1b, b'[', b'I' | b'O', ..] => Some(3),
+        [0x1b, b'[', b'I' | b'O', ..] => Matched::unambiguous(3),
         [0x1b, b'[', ..] => match_csi_report(bytes),
         // `DCS [01] $ r … ST` — DECRPSS, the reply to DECRQSS. The payload is restricted to the
         // characters the settings it can report are spelled with, so it cannot smuggle text.
@@ -224,7 +354,8 @@ fn match_report(bytes: &[u8]) -> Option<usize> {
                     break;
                 }
             }
-            (bytes.get(i) == Some(&0x1b) && bytes.get(i + 1) == Some(&b'\\')).then_some(i + 2)
+            (bytes.get(i) == Some(&0x1b) && bytes.get(i + 1) == Some(&b'\\'))
+                .then(|| Matched { len: i + 2, cursor_position: false })
         }
         // `OSC <n> ; rgb:… ST` — the colour report for an `OSC 10/11/…` query.
         [0x1b, b']', ..] => {
@@ -251,8 +382,8 @@ fn match_report(bytes: &[u8]) -> Option<usize> {
             }
             i += body;
             match bytes.get(i) {
-                Some(0x07) => Some(i + 1),
-                Some(0x1b) if bytes.get(i + 1) == Some(&b'\\') => Some(i + 2),
+                Some(0x07) => Matched::unambiguous(i + 1),
+                Some(0x1b) if bytes.get(i + 1) == Some(&b'\\') => Matched::unambiguous(i + 2),
                 _ => None,
             }
         }
@@ -260,12 +391,12 @@ fn match_report(bytes: &[u8]) -> Option<usize> {
     }
 }
 
-/// The four CSI-shaped replies, told apart by their final byte.
+/// The five CSI-shaped replies, told apart by their final byte.
 ///
 /// Each arm carries the marker rule the TypeScript's alternation encodes positionally, and the rules
 /// differ: a bare `CSI c` is the *request* for device attributes (a program sends it downstream), so
 /// the reply **requires** a `?` or `>` marker, while `CSI <n> t` is a size report and admits none.
-fn match_csi_report(bytes: &[u8]) -> Option<usize> {
+fn match_csi_report(bytes: &[u8]) -> Option<Matched> {
     let mut i = 2;
     let marker = match bytes.get(i) {
         Some(b'?') => {
@@ -283,15 +414,24 @@ fn match_csi_report(bytes: &[u8]) -> Option<usize> {
     i += params;
     match bytes.get(i) {
         // Primary/Secondary Device Attributes replies. Params may be empty; the marker may not.
-        Some(b'c') => marker.is_some().then_some(i + 1),
+        Some(b'c') => marker.is_some().then(|| Matched { len: i + 1, cursor_position: false }),
         // Device Status Report replies (`CSI 0 n`), private or not.
-        Some(b'n') => (marker != Some(b'>') && first_param_is_digit).then_some(i + 1),
+        Some(b'n') => (marker != Some(b'>') && first_param_is_digit)
+            .then(|| Matched { len: i + 1, cursor_position: false }),
         // DECRPM, the reply to a DECRQM mode query.
-        Some(b'$') if bytes.get(i + 1) == Some(&b'y') => {
-            (marker != Some(b'>') && first_param_is_digit).then_some(i + 2)
-        }
+        Some(b'$') if bytes.get(i + 1) == Some(&b'y') => (marker != Some(b'>')
+            && first_param_is_digit)
+            .then(|| Matched { len: i + 2, cursor_position: false }),
         // The window/cell/text-area size reports an emulator sends for `CSI 14/16/18 t`.
-        Some(b't') => (marker.is_none() && first_param_is_digit).then_some(i + 1),
+        Some(b't') => (marker.is_none() && first_param_is_digit)
+            .then(|| Matched { len: i + 1, cursor_position: false }),
+        // **The Cursor Position Report, matched and flagged rather than admitted.** No marker: the
+        // `?`-prefixed form is DECXCPR's reply, which nothing in this grammar admits and which no
+        // key produces either — narrowing that is a separate decision from this one, and #295 was
+        // measured on the unmarked form. Counted here so [`classify_pty_input`] can say how many
+        // questions this chunk claims to answer; whether it may is decided elsewhere.
+        Some(b'R') => (marker.is_none() && first_param_is_digit)
+            .then(|| Matched { len: i + 1, cursor_position: true }),
         _ => None,
     }
 }

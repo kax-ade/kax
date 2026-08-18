@@ -126,6 +126,35 @@ pub const DEFAULT_PTY_SUBSCRIBER_LIMIT_BYTES: u64 = 8 * 1024 * 1024;
 /// ceiling on how long one bad link can stop the agent.
 pub const DEFAULT_PTY_MAX_PAUSE_MS: u64 = 5_000;
 
+/// How long a cursor-position query licenses one answer.
+///
+/// 5 s, and the number is the same one [`DEFAULT_PTY_MAX_PAUSE_MS`] is: a viewer 5 s behind on this
+/// channel is already unusable to the person watching it, and this window is a bound on exactly that
+/// round trip — query out through the fan-out (coalesced by at most
+/// [`DEFAULT_PTY_COALESCE_MS`]), across the wire, through xterm.js's automatic reply, and back as
+/// `pty.input`. Locally that is sub-millisecond and over the relay it is tens to hundreds; 5 s is
+/// orders of magnitude of headroom on a link that is still worth answering on.
+///
+/// **What the bound is protecting against is the other direction.** A query the emulator never
+/// answers — no terminal view attached, a client that dropped the reply — must not sit there
+/// licensing a lease-free keypress an hour later, because the keypress it would license is modified
+/// F3. Unbounded, one unanswered query would silently disarm that key for the life of the session.
+/// So the licence expires, and a modified-F3 press is only ever swallowed if it lands within 5 s of
+/// a TUI asking where the cursor is.
+pub const CURSOR_REQUEST_TTL_MS: u64 = 5_000;
+
+/// The most unanswered cursor queries one binding tracks at a time.
+///
+/// The child process decides how often it asks, so the count needs a ceiling that does not depend on
+/// its manners: `ESC[6n` is four bytes, and a TUI that wrote nothing else would otherwise mint
+/// hundreds of thousands of licences per second of output. 32 is far above the handful a real TUI
+/// has outstanding at once (`claude` asks twice while drawing its first screen) and small enough to
+/// be uninteresting.
+///
+/// **Saturating here can only restore the old behaviour, never widen it**: an answer that finds no
+/// credit claims the turn, which is what every answer did before #295.
+const MAX_OUTSTANDING_CURSOR_REQUESTS: u32 = 32;
+
 /// Ceiling on a pending batch, so the window is not the only thing bounding it.
 ///
 /// The window bounds the batch while timers run on time. Under a runtime whose workers are all busy
@@ -273,6 +302,14 @@ struct BridgeState {
     /// Poll ticks accumulated in the current pause, in milliseconds. Reset on pause and on resume.
     paused_for_ms: u64,
     cancel_pressure_poll: Option<Cancel>,
+    /// Cursor-position queries this binding has sent downstream and not yet seen answered. See
+    /// [`PtyBridge::admit_cursor_reports`].
+    cursor_requests: u32,
+    /// Zeroes [`Self::cursor_requests`] when the licence lapses, or `None` when none is outstanding.
+    cancel_cursor_expiry: Option<Cancel>,
+    /// The partial query the previous PTY read ended in, at most three bytes. See
+    /// [`super::partial_cursor_request`].
+    cursor_scan_tail: Vec<u8>,
     out: Vec<Delivery>,
 }
 
@@ -364,6 +401,9 @@ impl PtyBridge {
                 paused: false,
                 paused_for_ms: 0,
                 cancel_pressure_poll: None,
+                cursor_requests: 0,
+                cancel_cursor_expiry: None,
+                cursor_scan_tail: Vec::new(),
                 out: Vec::new(),
             }),
             subscription: Mutex::new(None),
@@ -586,6 +626,49 @@ impl PtyBridge {
         self.channel.write(data);
     }
 
+    /// "Did this binding ask for `count` cursor positions?" — and if so, spend them.
+    ///
+    /// # Why this lives on the bridge
+    ///
+    /// The query travels **out** (`ESC[6n` in the PTY's output, on the reader thread) and the answer
+    /// comes **back** (`pty.input`, on a command task). Those are different directions through
+    /// different code, and this type is the one object that sits on both: [`Self::on_data`] reads
+    /// every byte the child writes and [`Self::write`] carries every byte a client sends. Put in
+    /// [`crate::SessionManager`] the state would have to be fed by a channel that exists only to
+    /// copy output the bridge already has; put in the client it would be unenforceable, since §7.2
+    /// R3 is a daemon rule precisely because a client's word about its own keystrokes is worth
+    /// nothing.
+    ///
+    /// It is **not** a layering violation of "the bridge does not decide who may write" (see the
+    /// module header). This records a fact about the byte stream and answers a question about it.
+    /// The manager still decides: it asks, and it is the one that claims the turn or refuses.
+    ///
+    /// # Exactly one answer per question
+    ///
+    /// A count, decremented. Two queries admit two answers; one query admits one, and a **second,
+    /// unrequested answer finds nothing left and is ordinary input** — it claims the turn like any
+    /// keystroke, which is the point rather than a shortcoming: with no question outstanding, `CSI
+    /// 1;2R` is far likelier to be the modified F3 it also spells.
+    ///
+    /// **All or nothing per chunk**, on the same principle as the whole-chunk classification: a
+    /// chunk carrying three answers to two questions is input in its entirety, and spends nothing,
+    /// so the question that *was* asked is still there for the answer that really answers it.
+    #[must_use]
+    pub fn admit_cursor_reports(&self, count: u32) -> bool {
+        if count == 0 {
+            return true;
+        }
+        let mut state = self.state.lock().unwrap();
+        if state.cursor_requests < count {
+            return false;
+        }
+        state.cursor_requests -= count;
+        if state.cursor_requests == 0 {
+            cancel(&mut state.cancel_cursor_expiry);
+        }
+        true
+    }
+
     /// Change the terminal's size, if this one has a size to change.
     ///
     /// Answers whether it did, rather than assuming: a channel is free not to offer `resize` (a fake,
@@ -618,6 +701,10 @@ impl PtyBridge {
             cancel(&mut state.close_window);
             cancel(&mut state.cancel_idle);
             cancel(&mut state.cancel_pressure_poll);
+            // A question a dead terminal asked licenses nothing: the child that would have read the
+            // answer is gone, so an incoming CPR is a keystroke or it is nothing.
+            cancel(&mut state.cancel_cursor_expiry);
+            state.cursor_requests = 0;
             // A terminal that is gone is not working. Without this, a client that saw `idle: false`
             // would animate a spinner for a session that has ended and nothing would contradict it.
             if !state.idle {
@@ -652,6 +739,7 @@ impl PtyBridge {
             if chunk.is_empty() {
                 return;
             }
+            self.note_cursor_requests(&mut state, chunk);
             self.mark_busy(&mut state);
             if state.close_window.is_none() {
                 // Nothing is in flight: send now and open the window behind it. This is what keeps
@@ -669,6 +757,47 @@ impl PtyBridge {
             std::mem::take(&mut state.out)
         };
         self.deliver(out);
+    }
+
+    /// Count the cursor-position queries this output chunk carries, so the answers can be told from
+    /// keystrokes when they come back. See [`Self::admit_cursor_reports`].
+    ///
+    /// Runs on every chunk the child writes, which is why it is a four-byte substring count and not
+    /// a parse. The carried tail is what makes it whole-stream rather than per-read: a PTY read
+    /// splits wherever the OS pipe filled, and a query cut in half by one would otherwise go unseen
+    /// and its answer would claim the lease — the defect back, intermittently.
+    fn note_cursor_requests(&self, state: &mut BridgeState, chunk: &[u8]) {
+        let mut scan = std::mem::take(&mut state.cursor_scan_tail);
+        scan.extend_from_slice(chunk);
+        let found = super::count_cursor_requests(&scan);
+        state.cursor_scan_tail = super::partial_cursor_request(&scan).to_vec();
+        if found == 0 {
+            return;
+        }
+        state.cursor_requests =
+            state.cursor_requests.saturating_add(found).min(MAX_OUTSTANDING_CURSOR_REQUESTS);
+        self.arm_cursor_expiry(state);
+    }
+
+    /// Start the licence's clock over. See [`CURSOR_REQUEST_TTL_MS`].
+    ///
+    /// One timer for the whole count rather than one per query, re-armed by each new query: an
+    /// answer is fungible against any outstanding question, so per-query deadlines would buy
+    /// precision the correlation cannot use — and would put an allocation per query on the reader
+    /// thread. The visible consequence is that a TUI which keeps asking keeps its unanswered
+    /// licences alive, which is the right way round: a program repeatedly asking where the cursor is
+    /// makes an incoming CPR *more* likely to be its answer, not less.
+    fn arm_cursor_expiry(&self, state: &mut BridgeState) {
+        cancel(&mut state.cancel_cursor_expiry);
+        let me: Weak<Self> = self.weak();
+        state.cancel_cursor_expiry = Some(self.schedule(CURSOR_REQUEST_TTL_MS, move || {
+            let Some(bridge) = me.upgrade() else { return };
+            // Nothing is delivered here, so the lock is held to the end of the callback rather than
+            // through an outbox — the module header's rule is about deliveries, and this has none.
+            let mut state = bridge.state.lock().unwrap();
+            state.cancel_cursor_expiry = None;
+            state.cursor_requests = 0;
+        }));
     }
 
     fn open_window(&self, state: &mut BridgeState) {
