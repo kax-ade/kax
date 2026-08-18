@@ -317,6 +317,11 @@ struct Inner {
     /// Which scopes have already had a missing key reported, so a client that can open no grant at
     /// all logs once per scope rather than once per command. Cleared per scope by `accept_grant`.
     reported_misses: Mutex<std::collections::HashSet<String>>,
+    /// Scopes whose frames could not be **opened** with the key this client holds — a rotation it did
+    /// not receive, as distinct from a key it never had. Separate from `reported_misses` because
+    /// `first_miss_for` clears its mark whenever a key is present, which is exactly the state this
+    /// condition is in, so sharing the set would report every frame instead of the first.
+    reported_unopenable: Mutex<std::collections::HashSet<String>>,
     /// One reassembler for the whole transport, because a chunk group id is only unique within the
     /// sender that minted it and there is exactly one sender on the far side of this socket.
     reassembler: Mutex<BinaryChunkReassembler>,
@@ -404,6 +409,7 @@ impl RelayTransportClient {
                 close_announced: AtomicBool::new(false),
                 refetching: AtomicBool::new(false),
                 reported_misses: Mutex::new(std::collections::HashSet::new()),
+                reported_unopenable: Mutex::new(std::collections::HashSet::new()),
                 reassembler: Mutex::new(
                     BinaryChunkReassembler::new(&ChunkReassemblerLimits::default())
                         .with_drop_reporter(move |reason| {
@@ -896,7 +902,48 @@ impl RelayTransportClient {
             return;
         };
         let sealed = Sealed { nonce: frame.nonce.clone(), ciphertext: frame.ciphertext.clone() };
-        let Some(plain) = secretbox_open(&sealed, &key) else { return };
+        let Some(plain) = secretbox_open(&sealed, &key) else {
+            // **A key that does not open the frame is a rotated key, not a missing one**, and the two
+            // were treated as though only one existed: the branch above re-fetches grants, while a key
+            // that no longer works returned in silence — no log, no re-fetch, deaf for the life of the
+            // connection. A machine that restarts mints a new session key and publishes a new grant,
+            // so a client that had fetched the pre-restart one sealed its command with it (the send
+            // looked fine) and discarded everything that came back. Measured against a real relay:
+            // `cadre attach` to a session whose machine had restarted printed nothing at all, on
+            // either stream, for 25 seconds.
+            //
+            // The re-fetch is for the *next* frame — grants can be fetched again, a frame cannot be
+            // re-requested — so this one is still lost. What changes is that the loss is visible and
+            // that the connection recovers instead of staying deaf.
+            //
+            // Once per scope, like the missing-key report, and cleared by `accept_grant` so a key that
+            // arrives and later stops working is reported again.
+            // **The re-fetch is inside the guard, not beside it.** `refetch_once` only coalesces
+            // fetches that overlap: once one finishes it clears its flag, so a scope sending a stream
+            // this client cannot open would start a fresh REST fetch per frame, bounded only by fetch
+            // latency. One attempt per scope, retired by `accept_grant` when a *different* key
+            // arrives, is the bound that actually holds. (Raised by an independent review.)
+            if self.first_unopenable_for(frame.scope, frame.session_id.as_deref()) {
+                // Rotation is the likeliest cause and deliberately not stated as the only one:
+                // secretbox authentication fails identically for a corrupted or truncated frame, and
+                // for a chunk group whose members were sealed under two keys. Naming one cause as
+                // *the* cause is how a reader stops looking. (Also raised by that review.)
+                self.log(&format!(
+                    "[cadre:relay] could not open a {scope} frame from machine={machine}{session}: \
+                     the key this client holds does not open it. A key rotated since the grant was \
+                     fetched is the likeliest cause; a corrupted or truncated frame looks the same. \
+                     Re-fetching grants once for this scope; this frame is lost.",
+                    scope = describe_scope(frame.scope),
+                    machine = self.inner.machine_id,
+                    session = frame
+                        .session_id
+                        .as_deref()
+                        .map_or_else(String::new, |id| format!(" session={id}")),
+                ));
+                self.refetch_once();
+            }
+            return;
+        };
         // A failed decode is a **silent drop**, never an error and never a close: the frame
         // boundary's whole contract (`packages/protocol/src/envelope.ts` is a `safeParse`, and
         // `decodeDaemonFrame` turns a failure into `null`). A newer daemon's event type therefore
@@ -995,17 +1042,31 @@ impl RelayTransportClient {
         };
         match grant.scope {
             FrameScope::Machine => {
-                *self.inner.machine_key.lock().expect("machine key mutex poisoned") = Some(key);
+                let mut held = self.inner.machine_key.lock().expect("machine key mutex poisoned");
+                // Only a *different* key retires the report. A refresh that hands back the same stale
+                // key has not fixed anything, and clearing on it would let the next unopenable frame
+                // log and re-fetch again — the storm the guard above exists to stop, reintroduced from
+                // the other end. (Raised by an independent review.)
+                let changed = held.as_deref() != Some(key.as_str());
+                *held = Some(key);
+                drop(held);
                 self.clear_reported_miss(FrameScope::Machine, None);
+                if changed {
+                    self.clear_reported_unopenable(FrameScope::Machine, None);
+                }
             }
             FrameScope::Session => {
                 if let Some(session_id) = grant.session_id.clone() {
                     self.clear_reported_miss(FrameScope::Session, Some(&session_id));
-                    self.inner
-                        .session_keys
-                        .lock()
-                        .expect("session key mutex poisoned")
-                        .insert(session_id, key);
+                    let mut keys =
+                        self.inner.session_keys.lock().expect("session key mutex poisoned");
+                    // As above: same key, same problem, so the report stands.
+                    let changed = keys.get(&session_id).map(String::as_str) != Some(key.as_str());
+                    keys.insert(session_id.clone(), key);
+                    drop(keys);
+                    if changed {
+                        self.clear_reported_unopenable(FrameScope::Session, Some(&session_id));
+                    }
                 }
             }
         }
@@ -1069,6 +1130,25 @@ impl RelayTransportClient {
 
     /// Forget that this scope's missing key was reported, so a key that arrives and is later lost
     /// (a rotation this client did not receive) is reported again rather than suppressed forever.
+    /// Whether this is the first unopenable frame reported for the scope.
+    fn first_unopenable_for(&self, scope: FrameScope, session_id: Option<&str>) -> bool {
+        self.inner
+            .reported_unopenable
+            .lock()
+            .expect("reported unopenable mutex poisoned")
+            .insert(Self::miss_key(scope, session_id))
+    }
+
+    /// Forget that a scope's frames were unopenable, so a key that arrives and later stops working is
+    /// reported again rather than suppressed for the life of the connection.
+    fn clear_reported_unopenable(&self, scope: FrameScope, session_id: Option<&str>) {
+        self.inner
+            .reported_unopenable
+            .lock()
+            .expect("reported unopenable mutex poisoned")
+            .remove(&Self::miss_key(scope, session_id));
+    }
+
     fn clear_reported_miss(&self, scope: FrameScope, session_id: Option<&str>) {
         self.inner
             .reported_misses
