@@ -1,6 +1,7 @@
 package server
 
 import (
+	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/json"
 	"net/http"
@@ -21,6 +22,39 @@ func testHandler(t *testing.T) (http.Handler, *tokens.Signer) {
 		t.Fatalf("NewSignerFromSeed: %v", err)
 	}
 	return New(Config{Signer: signer}), signer
+}
+
+// testMachineKey is the stand-in for `public."Machine"."publicKey"`: a real Ed25519 public key,
+// spelled in MachineKeyEncoding -- the padded standard base64 that column is written in and that
+// tokens.KeyThumbprint decodes. Deterministic from a seed so a token minted here is the same
+// string on every run.
+func testMachineKey() string {
+	seed := sha256.Sum256([]byte("cadre-api server test machine key"))
+	public, _ := ed25519.NewKeyFromSeed(seed[:]).Public().(ed25519.PublicKey)
+	return tokens.MachineKeyEncoding.EncodeToString(public)
+}
+
+// machineKeyThumbprint is #153's `cnf.jkt` for a machine principal and "" for a user, matching
+// tokens.confirmationFor's kind-keyed rule: a machine token must carry the thumbprint of its
+// enrolment key and a user token must carry none.
+//
+// It exists as one package-level helper, and is computed with the product's own
+// tokens.KeyThumbprint over a genuine key, for two reasons. Three harnesses in this package mint
+// machine tokens, and a rule spelled out at three call sites is a rule two of them will forget
+// the next time it changes -- that is precisely how the six tests these serve reached `main` red.
+// And a hard-coded `jkt` string would satisfy the mint while binding to no key at all: the
+// relay's `pop` handshake wants the thumbprint of the key the daemon signs its proof with, so a
+// made-up one is a token that mints here and cannot open a socket there.
+func machineKeyThumbprint(t *testing.T, kind tokens.Kind) string {
+	t.Helper()
+	if kind != tokens.KindMachine {
+		return ""
+	}
+	jkt, err := tokens.KeyThumbprint(testMachineKey())
+	if err != nil {
+		t.Fatalf("cannot thumbprint the test machine key: %v", err)
+	}
+	return jkt
 }
 
 func get(t *testing.T, handler http.Handler, path string) *httptest.ResponseRecorder {
