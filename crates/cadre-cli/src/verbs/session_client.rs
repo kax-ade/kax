@@ -121,13 +121,17 @@ pub enum RunSessionError {
     Transport(ClientError),
     /// The spawn produced no session. Already a sentence addressed to the user.
     Spawn(String),
+    /// The attach could not be made. Separate from [`Self::Spawn`] because a caller can tell the
+    /// variants apart even where `Display` cannot, and filing an attach's failure under `Spawn` puts
+    /// a wrong answer in front of whoever matches on it next. (Raised by an independent review.)
+    Attach(String),
 }
 
 impl std::fmt::Display for RunSessionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Transport(err) => write!(f, "{err}"),
-            Self::Spawn(message) => write!(f, "{message}"),
+            Self::Spawn(message) | Self::Attach(message) => write!(f, "{message}"),
         }
     }
 }
@@ -136,7 +140,7 @@ impl std::error::Error for RunSessionError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Transport(err) => Some(err),
-            Self::Spawn(_) => None,
+            Self::Spawn(_) | Self::Attach(_) => None,
         }
     }
 }
@@ -609,7 +613,7 @@ async fn drive(
             let deadline = tokio::time::Instant::now() + ATTACH_KEY_DEADLINE;
             while !client.session_scope_ready(session_id) {
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(RunSessionError::Spawn(format!(
+                    return Err(RunSessionError::Attach(format!(
                         "session {session_id} is in the relay's registry, but no key for it \
                          arrived in {}s — which is what a session whose machine has stopped \
                          serving it looks like. Nothing could be sent, so nothing was. `cadre \
@@ -836,9 +840,10 @@ mod tests {
         /// The relay's answer to [`SessionTransport::session_events_require_attach`]. Default
         /// `false`, which is the loopback daemon and every pre-#181 test.
         room_scoped: bool,
-        /// Whether a session scope has no key and never will. Default `false` — ready — so every test
-        /// that predates the attach wait is unaffected.
-        no_session_key: bool,
+        /// Whether a session scope has no key **yet**. Default `false` — ready — so every test that
+        /// predates the attach wait is unaffected. A `Mutex` rather than a plain `bool` so a test can
+        /// let the key arrive mid-run, which is the case the poll exists for.
+        no_session_key: Mutex<bool>,
     }
 
     impl FakeTransport {
@@ -851,7 +856,12 @@ mod tests {
         /// A relay holding no key for the session — what a session its machine has stopped serving
         /// looks like: the grant was never published and never will be.
         fn relay_without_the_session_key() -> Self {
-            Self { room_scoped: true, no_session_key: true, ..Self::default() }
+            Self { room_scoped: true, no_session_key: Mutex::new(true), ..Self::default() }
+        }
+
+        /// The grant arriving, as `accept_grant` would deliver it.
+        fn grant_the_session_key(&self) {
+            *self.no_session_key.lock().expect("session key flag") = false;
         }
 
         fn sent(&self) -> Vec<Value> {
@@ -929,7 +939,7 @@ mod tests {
         }
 
         fn session_scope_ready(&self, _session_id: &str) -> bool {
-            !self.no_session_key
+            !*self.no_session_key.lock().expect("session key flag")
         }
     }
 
@@ -2134,7 +2144,7 @@ mod tests {
 
         let err = harness.await_error().await;
         assert!(
-            matches!(&err, RunSessionError::Spawn(message)
+            matches!(&err, RunSessionError::Attach(message)
                 if message.contains("no key for it arrived")
                     && message.contains("cadre ps")),
             "it must name what happened and where to look: {err}"
@@ -2159,9 +2169,44 @@ mod tests {
             client.find("session.attach").map(|c| c["sessionId"].clone()),
             Some(json!("s-live"))
         );
+        // Under one poll interval, which is what "did not wait" means here: the loop sleeps in 20ms
+        // steps, so anything below that proves it never slept once. Not zero — `flush` yields, and
+        // paused time advances a little for that on its own. (Bound suggested by an independent
+        // review; zero was too strict for the harness rather than for the code.)
         assert!(
-            tokio::time::Instant::now() - before < ATTACH_KEY_DEADLINE,
-            "a ready scope must not be waited on"
+            tokio::time::Instant::now() - before < Duration::from_millis(20),
+            "a ready scope must not be waited on: {:?} passed",
+            tokio::time::Instant::now() - before
+        );
+        harness.end().await;
+    }
+
+    /// The path the poll is actually for: not ready, then ready, and the attach goes out once it is.
+    /// Without this the loop could be replaced by a single check and both other tests would pass.
+    /// (Raised by an independent review.)
+    #[tokio::test(start_paused = true)]
+    async fn an_attach_waits_for_a_key_that_arrives_and_then_sends() {
+        let client = Arc::new(FakeTransport::relay_without_the_session_key());
+        let mut harness = start(
+            Arc::clone(&client),
+            RunSessionStart::Attach { session_id: "s-soon".to_string() },
+            PermissionPolicy::Allow,
+            false,
+        );
+        flush().await;
+        assert_eq!(client.find("session.attach"), None, "nothing sent while unready");
+
+        client.grant_the_session_key();
+        flush().await;
+        // Paused time advances only as the poll sleeps, so this is the loop noticing.
+        tokio::time::advance(Duration::from_millis(40)).await;
+        flush().await;
+
+        assert_eq!(
+            client.find("session.attach").map(|c| c["sessionId"].clone()),
+            Some(json!("s-soon")),
+            "the attach must go out once the key is there: {:?}",
+            client.types()
         );
         harness.end().await;
     }

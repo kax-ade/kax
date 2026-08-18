@@ -899,6 +899,21 @@ impl SessionTransport for MultiMachineTransport {
         members.is_empty() || members.iter().any(|client| client.session_events_require_attach())
     }
 
+    /// Asked of the **member the command would be routed to**, not of the pool.
+    ///
+    /// The trait's default is `true`, and inheriting it here would have been a hole rather than a
+    /// simplification: an attach through the pool would send immediately even when the member that
+    /// has to seal it holds no key for that session, which is the silent drop the caller is asking
+    /// this question to avoid. A session with no owner yet answers `false` — there is no member to
+    /// carry it, so it is not ready by any reading. (Raised by an independent review.)
+    fn session_scope_ready(&self, session_id: &str) -> bool {
+        let machine_id =
+            self.state.lock().expect("pool mutex poisoned").session_machine.get(session_id).cloned();
+        machine_id
+            .and_then(|machine_id| self.member(&machine_id))
+            .is_some_and(|client| client.session_scope_ready(session_id))
+    }
+
     fn send_binary(&self, header: &BinaryFrameHeader, payload: &[u8]) -> bool {
         self.binary_target(header).is_some_and(|client| client.send_binary(header, payload))
     }
