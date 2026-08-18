@@ -220,21 +220,27 @@ async fn a_send_the_agent_accepted_starts_the_session() {
     h.manager.stop_all().await;
 }
 
-/// **Recorded, not fixed.** A refused `send` leaves the session `running` in `sdk` mode, and the
-/// operation feed cannot prevent it: `ops.rs` writes the `user_message` into the numbered stream
-/// *before* `agent.send()` is called, so the observation has already started the machine by the
-/// time the refusal is known. The refusal itself is answered to the sender alone and puts no event
-/// on the session stream, so nothing settles it.
+/// **A refused `send` used to leave the session `running` for ever, and only the sender knew.**
 ///
-/// The direction of the error is the one `lifecycle.rs` argues for throughout: a session wrongly
-/// `running` is visibly wrong to the person watching it and is corrected by the next settle, where
-/// a session wrongly `idle` looks correct and is corrected by nothing. Closing it properly means
-/// moving the log entry after the acceptance, which is a §7.2 R2 question and not this change's.
+/// `ops.rs` writes the `user_message` into the numbered stream *before* `agent.send()` is called,
+/// so the observation has already started the machine by the time a refusal is known — and the
+/// operation feed cannot help, because it only reports what the agent accepted. The refusal was
+/// answered to the sender alone, out of band, so nothing on the session stream settled it. Every
+/// other viewer saw a user turn and a spinner that never stopped, and so did anyone replaying the
+/// ring or reading the archive, where an out-of-band reply does not exist at all.
 ///
-/// This test exists so that a later edit which reorders those two lines is *told* it has changed
-/// something, rather than discovering it as a session stuck on a spinner.
+/// **The claim is numbered, so the correction has to be** — the same rule `unrecord_decision`
+/// follows. The refusal now enters the session's own stream as an `error`, which is what the
+/// lifecycle already reads as a settle, so the session goes `idle` with `_error` and says why.
+/// Nothing optimistic is invented: the event is emitted *after* the failure is known and states
+/// only that failure.
+///
+/// The sender is told twice on purpose — once addressed to their `clientMsgId`, which is what hands
+/// the draft back (#187), and once in the log, which is what every other viewer and the archive
+/// need. Two statements, not one repeated: the first is about their command, the second about the
+/// session.
 #[tokio::test]
-async fn a_refused_send_still_reads_as_running_because_the_log_entry_precedes_acceptance() {
+async fn a_refused_send_settles_the_session_it_started_and_says_so_in_the_log() {
     let h = Harness::build(HarnessOptions {
         send_error: Some("the agent is not taking messages".to_string()),
         ..HarnessOptions::default()
@@ -246,14 +252,86 @@ async fn a_refused_send_still_reads_as_running_because_the_log_entry_precedes_ac
     h.manager.handle(input("do the thing"), &ctx("c-1", Some(("u-1", "Ann")), &asker)).await;
     h.settle().await;
 
+    // The sender's own answer, correlated to the draft it refused.
     assert!(asker.error_text().contains("did not accept your message"), "{}", asker.error_text());
+
+    // The `user_message` started it, and the refusal settled it.
+    assert_eq!(
+        states(&h.out).iter().map(|s| (s.1.clone(), s.2.clone())).collect::<Vec<_>>(),
+        vec![
+            ("running".to_string(), None),
+            ("idle".to_string(), Some("_error".to_string())),
+        ],
+        "the `user_message` starts it and the refusal must settle it"
+    );
+
+    // On the numbered stream, where the `user_message` it corrects is — not out of band, or a
+    // replaying client and the archive would hold the turn and never the reason it went nowhere.
+    let logged: Vec<SessionEvent> =
+        h.out.session_events(EventKind::Error).into_iter().filter(|e| e.seq >= 0).collect();
+    assert_eq!(logged.len(), 1, "exactly one logged refusal: {logged:?}");
+    assert!(
+        logged[0].event.data.as_ref().unwrap()["message"]
+            .as_str()
+            .unwrap()
+            .contains("the agent is not taking messages"),
+        "the log must carry the adapter's own reason: {:?}",
+        logged[0].event.data
+    );
+    assert!(
+        logged[0].seq > seq_of(&h.out, EventKind::UserMessage),
+        "the refusal follows the turn it refused"
+    );
+    h.manager.stop_all().await;
+}
+
+/// **A refusal must not settle a turn it did not start**, and the case that proves it is a session
+/// already blocked on a permission.
+///
+/// The `sdk` lease is advisory, so a second person can send while somebody else's turn is live.
+/// `Lifecycle` is one machine per *session* with no per-turn identity, so a numbered `error`
+/// settles whatever it finds — and "the running turn's next event will correct it" is false here:
+/// a session in `requires_action` emits nothing at all until a human answers, and a settle empties
+/// the pending set, so the block would vanish with it. The result would be a session reading
+/// `idle` while a person is being waited on, and nothing left to say so.
+///
+/// Raised by an independent review of the first version of this fix, which guarded only on "was a
+/// `user_message` logged".
+#[tokio::test]
+async fn a_refused_send_does_not_settle_a_turn_it_did_not_start() {
+    let h = Harness::build(HarnessOptions {
+        send_error: Some("the agent is not taking messages".to_string()),
+        ..HarnessOptions::default()
+    });
+    h.spawn(&quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    let queue = h.adapter.last_session().expect("one session").queue();
+    // Somebody else's turn, blocked on a question only a human can answer.
+    queue.push(NormalizedEvent::new(
+        EventKind::PermissionRequest,
+        json!({ "requestId": "r-1", "tool": "Bash" }),
+    ));
+    h.settle().await;
+    h.out.clear();
+
+    let asker = Sink::new();
+    h.manager.handle(input("me too"), &ctx("c-1", Some(("u-1", "Ann")), &asker)).await;
+    h.settle().await;
+
+    // The sender is still told, because their message really was refused.
+    assert!(asker.error_text().contains("did not accept your message"), "{}", asker.error_text());
+    // ...and nothing was said about the session, which is still waiting on a person.
+    assert_eq!(states(&h.out), Vec::new(), "a refusal settled a turn it had nothing to do with");
+    let numbered: Vec<SessionEvent> =
+        h.out.session_events(EventKind::Error).into_iter().filter(|e| e.seq >= 0).collect();
+    assert!(numbered.is_empty(), "the log must stay quiet about somebody else's turn: {numbered:?}");
+    // The proof it is still blocked: answering the question is what resumes it.
+    h.manager.handle(allow("r-1"), &quiet_ctx("c-1", Some(("u-1", "Ann")))).await;
+    h.settle().await;
     assert_eq!(
         states(&h.out).iter().map(|s| s.1.clone()).collect::<Vec<_>>(),
         vec!["running".to_string()],
-        "the `user_message` that precedes the send is what started it"
+        "the block survived the refusal, so the answer unblocks it"
     );
-    // …and the operation feed did not add a second one on top of the observation.
-    assert_eq!(states(&h.out).len(), 1);
     h.manager.stop_all().await;
 }
 

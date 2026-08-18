@@ -124,14 +124,20 @@
 //! would strand the next block rather than its own. v2 says the same from the client's side: on
 //! cancellation, answer every outstanding permission request with the `cancelled` outcome.
 //!
-//! **Answered, withdrawn, expired, rebound.** An answer (`approval_resolved`, or the
+//! **Answered, withdrawn, expired, rebound, cancelled.** An answer (`approval_resolved`, or the
 //! `respond_permission` operation) retires the id. A withdrawal retires it too, but its `cause`
 //! decides whether the session merely unblocks or settles: `expired` unblocks — the gate has
-//! already told the CLI no and the turn continues — while `session_ended` and `rebound` settle,
-//! since the process holding the question is gone. Both spellings matter, because a `pty` gate
-//! withdraws on its way down with `session_ended` even when the daemon's reason was a rebind
-//! (documented on `PermissionWithdrawalCause`), so the settle must not depend on getting
-//! `rebound`.
+//! already told the CLI no and the turn continues — while `session_ended`, `rebound` and
+//! `cancelled` settle, because the work the question belonged to has stopped. The first two
+//! spellings both matter, because a `pty` gate withdraws on its way down with `session_ended` even
+//! when the daemon's reason was a rebind (documented on `PermissionWithdrawalCause`), so the settle
+//! must not depend on getting `rebound`. `cancelled` is the odd one: the process is still there and
+//! only the *turn* stopped, and it carries the same `cancelled` reason as the `Interrupt` operation
+//! so the two can arrive in either order without producing two edges.
+//!
+//! **A cause this build cannot read unblocks rather than settling.** The enum is open, so a newer
+//! peer may name something this build has never heard of; retiring a question is recoverable and
+//! declaring a session over is not.
 //!
 //! **Interrupt, cancellation, process exit.** `Interrupt` settles with v2's `cancelled`, which is
 //! v2's own instruction for a successful cancel. An interrupt while `idle` is a no-op — "there is
@@ -221,11 +227,16 @@ use crate::generated::{
 /// **The rule binds this input and cannot bind the observed one**, which is worth knowing before
 /// reading a session that looks wrong. In `sdk` mode the daemon writes the `user_message` into the
 /// numbered stream *before* it calls `send`, so the observation has already produced a `Start` by
-/// the time a refusal is known — and the refusal is answered to the sender alone, with no event on
-/// the session stream, so nothing settles it. The session reads `running` until the next settle.
-/// That is the direction of error this module argues for throughout (visibly wrong beats
-/// invisibly wrong), and closing it properly means moving the log entry after the acceptance,
-/// which is a §7.2 R2 question about optimistic rendering rather than one about this reducer.
+/// the time a refusal is known, and no operation can undo it: only an accepted one is fed here.
+///
+/// What closes it is on the *observed* side, where the problem is. The daemon puts the refusal on
+/// the session's own stream as an `error`, which this reducer already settles, so the session goes
+/// `idle` with `_error` rather than reading `running` until something else happens to settle it.
+/// That is not the optimistic rendering §7.2 R2 forbids — it is emitted after the failure and
+/// states only the failure — and it is the same rule the withdrawal path follows: a claim made in
+/// the numbered stream is corrected in the numbered stream. The `Start` the `user_message`
+/// produced is still a transition that was made on incomplete information; the settle is what
+/// stops it being permanent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation<'a> {
     /// A turn reached the agent. The one input that is evidence *without* output, which is what
@@ -571,6 +582,15 @@ impl Lifecycle {
                     }
                     Some(PermissionWithdrawalCause::Rebound) => {
                         (Trigger::Settle, Some(StopReason::Rebound))
+                    }
+                    // The turn was interrupted. The process is still there — this is the one
+                    // settling cause that does not mean the agent went away — but the work the
+                    // question belonged to has stopped, so no answer can reach anything. The
+                    // reason is deliberately the same `cancelled` the `Interrupt` operation
+                    // carries: the two describe one moment, and agreeing means whichever arrives
+                    // second is a no-op instead of a second edge saying the same thing.
+                    Some(PermissionWithdrawalCause::Cancelled) => {
+                        (Trigger::Settle, Some(StopReason::Cancelled))
                     }
                     // `expired` — the gate answered no on everyone's behalf. The tool call is
                     // refused and the turn carries on, so this retires the question and nothing
@@ -947,6 +967,19 @@ mod tests {
             Some(StateUpdateData {
                 state: SessionActivityState::Idle,
                 stop_reason: Some(StopReason::Rebound),
+            })
+        );
+
+        // An interrupted turn. The process is alive — unlike `session_ended` and `rebound` — but
+        // the work the question belonged to has stopped, so it settles with the same reason the
+        // `Interrupt` operation carries. That agreement is what lets the two arrive in either
+        // order without producing two edges.
+        let cancelled = at(&SessionActivityState::RequiresAction).apply_withdrawal("cancelled");
+        assert_eq!(
+            cancelled,
+            Some(StateUpdateData {
+                state: SessionActivityState::Idle,
+                stop_reason: Some(StopReason::Cancelled),
             })
         );
 

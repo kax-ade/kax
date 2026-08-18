@@ -481,6 +481,29 @@ impl SessionManager {
             // had been cancelled.
             self.inner.with_state(|state| {
                 state.note_operation(session_id, LifecycleOperation::Interrupt);
+                // Every question the interrupted turn was still holding. A T1 sweeps these as a
+                // side effect of replacing the process; a T0 leaves the process running and stops
+                // only the *turn*, so without this the ledger kept the id and every attached
+                // client went on offering an actionable Allow / Deny for a call the agent had
+                // already abandoned.
+                //
+                // `cancelled` rather than `session_ended` or `rebound`: the CLI is alive and the
+                // conversation continues. It is the one settling cause that does not claim the
+                // agent went away, and a withdrawal is a permanent record — an archive that said
+                // the session ended here would be false for ever.
+                //
+                // **After the settle, matching `stop`.** The order is the claim
+                // (`stopping_a_session_settles_it_before_its_questions_are_withdrawn`): a client
+                // learns the work stopped, and then that the questions it was holding went with
+                // it. It costs nothing either way — a settle empties the machine's pending set, so
+                // these withdrawals move nothing, and had they come first their own `cancelled`
+                // would have settled it and left the `Interrupt` to find the machine already idle.
+                // One edge either way, because the two carry the same reason.
+                state.withdraw_pending(
+                    session_id,
+                    &PermissionWithdrawalCause::Cancelled,
+                    "the turn holding this call was interrupted",
+                );
             });
         }
         let model = plan.next.model.clone().unwrap_or_default();
@@ -565,7 +588,7 @@ impl SessionManager {
             // finds nothing and adds nothing.
             state.withdraw_pending(
                 session_id,
-                PermissionWithdrawalCause::Rebound,
+                &PermissionWithdrawalCause::Rebound,
                 "the conversation was rebound, so the process holding this call was replaced",
             );
             state

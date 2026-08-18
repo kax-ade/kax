@@ -796,6 +796,105 @@ async fn blocks_a_rebind_while_someone_holds_the_turn_and_proceeds_when_told_to_
     h.manager.stop_all().await;
 }
 
+/// **An interrupted turn used to leave its questions on screen forever.**
+///
+/// A T1 rebind sweeps them, because the process holding them is replaced. A T0 leaves the process
+/// running and only stops the *turn* — so nothing swept, the daemon's ledger kept the id, and every
+/// attached client went on rendering an actionable Allow / Deny for a call that had been cancelled.
+/// Clicking it reached an agent that had abandoned the turn.
+///
+/// `cancelled` rather than `session_ended`: the CLI is alive and the conversation continues, and
+/// saying the session ended would be a false statement in the archive as well as on screen.
+#[tokio::test]
+async fn withdraws_every_open_permission_request_when_a_turn_is_interrupted() {
+    let h = spawn_with(
+        FakeAdapterOptions {
+            scripted: vec![NormalizedEvent::new(
+                EventKind::PermissionRequest,
+                json!({ "requestId": "r-1", "tool": "Bash" }),
+            )],
+            ..adapter_options()
+        },
+        args_with(|_| {}),
+    )
+    .await;
+    // Let the scripted request reach the ledger before the interrupt arrives.
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    h.manager
+        .handle(
+            ClientCommand::TurnAcquire(TurnAcquire {
+                r#type: TurnAcquire::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+            }),
+            &h.ctx,
+        )
+        .await;
+
+    h.manager
+        .handle(
+            rebind(
+                RebindTarget { model: Some("opus".to_string()), ..target() },
+                RebindTier::T0,
+                true,
+            ),
+            &h.ctx,
+        )
+        .await;
+
+    assert_eq!(h.adapter.sessions()[0].interrupts(), 1);
+    let withdrawn = h.out.session_events(EventKind::PermissionWithdrawn);
+    assert_eq!(
+        withdrawn.iter().map(|e| e.event.data.clone().unwrap()).collect::<Vec<_>>(),
+        vec![json!({
+            "requestId": "r-1",
+            "cause": "cancelled",
+            "reason": "the turn holding this call was interrupted",
+        })]
+    );
+
+    // ...and the ledger went with it, so a click that arrives now is refused rather than recorded
+    // against a turn nobody is running.
+    let replies = Sink::new();
+    h.manager
+        .handle(
+            ClientCommand::PermissionDecision(PermissionDecision {
+                r#type: PermissionDecision::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                request_id: "r-1".to_string(),
+                user_id: "u".to_string(),
+                decision: PermissionDecisionDecision::Allow,
+                scope: PermissionDecisionScope::Once,
+            }),
+            &ctx("conn", Some(("u", "U")), &replies),
+        )
+        .await;
+    assert!(
+        replies.error_text().contains("no permission request r-1 is awaiting a decision"),
+        "{}",
+        replies.error_text()
+    );
+    assert_eq!(h.out.session_events(EventKind::ApprovalResolved).len(), 0);
+
+    // One settle, not two. The withdrawal and the interrupt describe the same moment and carry the
+    // same reason, so whichever the machine sees second moves nothing.
+    let settled: Vec<_> = h
+        .out
+        .session_events(EventKind::StateUpdate)
+        .into_iter()
+        .filter(|e| e.event.data.as_ref().is_some_and(|d| d["state"] == json!("idle")))
+        .collect();
+    assert_eq!(
+        settled.iter().map(|e| e.event.data.clone().unwrap()).collect::<Vec<Value>>(),
+        vec![json!({ "state": "idle", "stopReason": "cancelled" })]
+    );
+    // And it lands **before** the withdrawals it causes, as `stop`'s does: a client learns the
+    // work stopped, and then that the questions it was holding went with it.
+    assert!(settled[0].seq < withdrawn[0].seq, "{} !< {}", settled[0].seq, withdrawn[0].seq);
+    h.manager.stop_all().await;
+}
+
 #[tokio::test]
 async fn interrupts_the_turn_in_flight_on_a_t0_which_leaves_the_process_running() {
     // T1 gets this free — stopping the agent interrupts on its way out. Without it here,

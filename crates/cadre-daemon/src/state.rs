@@ -1236,7 +1236,7 @@ impl State {
         // actionable Allow / Deny would be offering a decision that cannot land.
         self.withdraw_pending(
             session_id,
-            PermissionWithdrawalCause::SessionEnded,
+            &PermissionWithdrawalCause::SessionEnded,
             "the session ended before anyone answered",
         );
         if let Some(summary) = self.summaries.get_mut(session_id) {
@@ -1289,8 +1289,9 @@ impl State {
     /// The general form of a defect first found in one place: a `pty` gate's deadline denied a tool
     /// call and told nobody, leaving the ledger populated, an escalation possibly in flight, and
     /// every attached client rendering an **actionable** Allow / Deny for a decision that could no
-    /// longer land. Expiry is only the first of four ways that happens — a CLI can die mid-prompt, a
-    /// session can be stopped, a conversation can be rebound — and all four end here.
+    /// longer land. Expiry is only the first of five ways that happens — a CLI can die mid-prompt, a
+    /// session can be stopped, a conversation can be rebound, a turn can be interrupted — and all
+    /// five end here.
     ///
     /// **Idempotent against the adapter, on purpose.** An adapter with its own gate withdraws its
     /// requests individually as it refuses them, with a reason only it knows, and the tap in
@@ -1299,7 +1300,7 @@ impl State {
     pub fn withdraw_pending(
         &mut self,
         session_id: &str,
-        cause: PermissionWithdrawalCause,
+        cause: &PermissionWithdrawalCause,
         reason: &str,
     ) {
         let open = self.pending_requests.get(session_id).cloned().unwrap_or_default();
@@ -1307,7 +1308,7 @@ impl State {
             self.retire_pending_request(session_id, &request_id);
             let data = permission_withdrawn_json(&PermissionWithdrawnData {
                 request_id: request_id.clone(),
-                cause,
+                cause: cause.clone(),
                 reason: reason.to_string(),
             });
             self.emit_in_stream(session_id, EventKind::PermissionWithdrawn, data);
