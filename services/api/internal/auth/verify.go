@@ -258,6 +258,10 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 	if err := v.checkTimes(claims); err != nil {
 		return Principal{}, err
 	}
+	confirmation, err := checkConfirmation(kind, claims["cnf"])
+	if err != nil {
+		return Principal{}, err
+	}
 
 	aze := parseEpoch(claims["aze"])
 	floor, err := v.floor.FloorFor(ctx, kind, subject)
@@ -279,7 +283,50 @@ func (v *Verifier) Verify(ctx context.Context, token string) (Principal, error) 
 		}
 	}
 
-	return Principal{Kind: kind, ID: subject, Aze: aze}, nil
+	return Principal{Kind: kind, ID: subject, Aze: aze, KeyThumbprint: confirmation}, nil
+}
+
+// checkConfirmation is §4.1's proof-of-possession binding, read as a *pair* like the audience
+// rule above: a machine token must carry `cnf.jkt` and a user token must not.
+//
+// # Both halves are refusals, and the second one is the interesting one
+//
+// A machine token with no `cnf` is the pre-#153 bearer credential -- replayable from any host for
+// the whole TTL -- and refusing it here is the whole of the backward-compatibility decision (see
+// internal/relay/pop.go, which states it and its cost). A *user* token carrying `cnf` is refused
+// for the opposite reason: nothing in this system challenges a user connection for a signature, so
+// admitting the claim would put a binding on the token that reads as enforced and is not. Neither
+// can be minted -- tokens.confirmationFor refuses both -- and this refuses them again, because a
+// verifier that trusts the issuer to have got it right is a verifier with one rule missing.
+//
+// The thumbprint is **not** compared to anything here. It cannot be: possession is proven by a
+// signature over a fresh nonce, which needs a live peer to challenge. What this returns is the
+// thumbprint the challenge must be checked against, and internal/relay is the only caller that
+// does so today.
+func checkConfirmation(kind tokens.Kind, raw json.RawMessage) (string, error) {
+	members := map[string]json.RawMessage(nil)
+	if len(raw) > 0 {
+		decoded, err := jsonObject(raw)
+		if err != nil {
+			return "", reject("cnf is not a JSON object: %v", err)
+		}
+		members = decoded
+	}
+	// Exact-name and string-typed, through the same helper every other claim goes through: a
+	// `cnf` whose `jkt` is a number is a token with no usable binding, not a token bound to
+	// something numeric.
+	jkt, _ := stringMember(members, "jkt")
+
+	if kind != tokens.KindMachine {
+		if len(raw) > 0 {
+			return "", reject("a %q token carries cnf, which nothing here verifies", kind)
+		}
+		return "", nil
+	}
+	if jkt == "" {
+		return "", reject("a machine token must carry cnf.jkt binding it to the machine's key")
+	}
+	return jkt, nil
 }
 
 // checkAudience is §4.1's kind-keyed rule, stated as a pair.
@@ -338,8 +385,9 @@ func decodeAudience(raw json.RawMessage) ([]string, error) {
 func (v *Verifier) checkTimes(claims map[string]json.RawMessage) error {
 	if len(claims["exp"]) == 0 {
 		// Required here, optional at the relay. Every token this service mints carries one, so
-		// a token without it is not one of ours -- and until proof-of-possession lands (§4.1)
-		// the TTL is the only bound on a stolen bearer token there is.
+		// a token without it is not one of ours -- and for a *user* token the TTL is still the
+		// only bound on a stolen credential there is. A machine token gained a second bound with
+		// issue #153; see checkConfirmation.
 		//
 		// [REDUNDANT] as a *rule*: jsonInteger below already fails on an absent claim, so
 		// deleting this branch changes no test. It stays as the *message* -- "exp is absent"

@@ -25,6 +25,10 @@
 //     membership alone would let one credential satisfy every audience check at once.
 //   - `aze`, when a floor exists, is compared against it inclusively; once a floor exists a
 //     token with *no* `aze` fails, or omitting the claim would be a way around revocation.
+//   - `cnf` is **kind-keyed too**, and this one has no counterpart in the reference: RFC 7800's
+//     confirmation claim is required on a machine token and refused on a user one (issue #153,
+//     §4.1's proof-of-possession). See checkConfirmation, and internal/relay/pop.go for the
+//     nonce challenge that turns the claim into a check.
 //
 // The one rule this package adds is the one §4.1 asks for by name: `kind: "machine"` is
 // refused at the middleware, so a product route rejects an uplink credential **by default**
@@ -38,8 +42,9 @@
 //
 //  1. **`exp` is required.** jose enforces `exp` when present and does not require it, so a
 //     token with no expiry verifies at the relay. Every token this service mints carries one
-//     (tokens.IssueAccessToken), so a token without it is not one of ours, and the bearer TTL
-//     is the only bound there is until proof-of-possession lands (§4.1).
+//     (tokens.IssueAccessToken), so a token without it is not one of ours. For a user token the
+//     TTL remains the only bound on a stolen credential; for a machine token `cnf` plus the
+//     relay's nonce challenge is now the stronger one (issue #153).
 //  2. **`sub` must be non-empty.** The relay checks `typeof payload.sub === "string"`, which
 //     admits `""` -- a token that verifies as nobody. tokens.IssueAccessToken refuses to mint
 //     one; this refuses to accept one.
@@ -84,6 +89,15 @@ type Principal struct {
 	// spaces overlap, which is why Kind travels with it everywhere.
 	ID  string
 	Aze *int64
+	// KeyThumbprint is the `cnf.jkt` the token was bound to: the RFC 7638 thumbprint of the
+	// machine's enrolment key. Non-empty for every machine principal and empty for every user
+	// one, because Verify refuses the two other combinations.
+	//
+	// It travels on the principal rather than being re-derived, because the only thing that can
+	// check it is a *challenge* -- the relay's socket handshake makes the peer sign a fresh nonce
+	// with the key this names (internal/relay/pop.go). A caller that has this string and does not
+	// challenge has learned nothing; that is the honest state of every REST route today.
+	KeyThumbprint string
 }
 
 // IsUser reports whether this principal may reach a product route. Written as a method so the
