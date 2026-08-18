@@ -86,6 +86,126 @@ pub const RECORDED_AGAINST: &str = "claude 2.1.218 (Claude Code)";
 /// "someone notices in an incident" into "a red run names the build that did it".
 pub const UNSUPPORTED_SUBTYPE_MARKER: &str = "Unsupported control request subtype";
 
+/// The build [`CAPABILITIES`] was measured against — **not** the build the fixtures came from.
+///
+/// The two are separate constants because they are separate claims, and #255 is what happens when
+/// one is used for both. [`RECORDED_AGAINST`] says "these five `.jsonl` files came out of this
+/// binary"; bumping it without re-recording would make five frozen 2.1.218 files look like a
+/// measurement of a build they never saw. This one says "the capability list below is what this
+/// binary advertises", which can be re-measured without touching a fixture — so it moves on its
+/// own schedule and carries its own date.
+///
+/// Measured 2026-08-18, Windows 11 x64, **credential-free**: `npm i @anthropic-ai/claude-code`
+/// into a scratch directory, every `ANTHROPIC_*` / `CLAUDE_CODE_*` variable unset,
+/// `CLAUDE_CONFIG_DIR` pointed at an empty directory, then one `--input-format stream-json` child
+/// driven far enough to emit `system/init` and read `capabilities` off it. `system/init` arrives
+/// when the turn *starts*, before the API answers, which is why an account-less machine can see it
+/// at all — the same property `.github/workflows/vendor-drift.yml` runs on. The advertised array
+/// is also readable straight out of the binary (`grep -a` finds the array literal the CLI builds
+/// it from), which is how a name absent from the vendor's published `sdk.d.ts` gets confirmed.
+pub const CAPABILITIES_MEASURED_AGAINST: &str = "claude 2.1.234 (Claude Code)";
+
+/// Whether CADRE's behaviour depends on what a capability gates.
+///
+/// The distinction is the whole value of the record. #255's first instinct was to assert only the
+/// capabilities CADRE *depends on*, which is a sound rule and, here, **vacuous**: that set is
+/// currently empty, so such an assertion asserts nothing at all. Recording the reliance explicitly
+/// is what makes that emptiness visible rather than something the next reader has to re-derive by
+/// grepping for each name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Reliance {
+    /// Something in this crate or its callers reads, sends, or branches on what this capability
+    /// gates. Losing it changes CADRE's behaviour, so a build without it is a problem to fix and
+    /// not merely a fact to note.
+    DependedOn,
+    /// Advertised, understood, and deliberately unused. Recorded so that the next reader does not
+    /// investigate it a second time, and so that a *removal* is still noticed — a capability we do
+    /// not use today can still be the one a feature was going to be built on.
+    KnownUnused,
+}
+
+/// One capability the CLI advertises in `system/init`.
+#[derive(Debug, Clone, Copy)]
+pub struct CapabilitySpec {
+    /// The exact string in the `capabilities` array.
+    pub name: &'static str,
+    pub reliance: Reliance,
+    /// The **oldest** build this was seen advertised on, as a bare `x.y.z`.
+    ///
+    /// Load-bearing rather than trivia: it is the only thing that lets a live check tell "the
+    /// vendor removed it" from "you are running an older CLI". Without it, running the check
+    /// against any build older than the newest measurement reports every later addition as a
+    /// removal, and a check that cries wolf on a correct configuration gets switched off.
+    pub observed_on: &'static str,
+    /// What it gates, and what CADRE does about it.
+    pub note: &'static str,
+}
+
+/// Every capability the CLI advertises, what it gates, and whether CADRE relies on it.
+///
+/// # Why this exists at all
+///
+/// `system/init` carries a `capabilities` array and **nothing pinned it**, so a vendor addition
+/// went unnoticed until the weekly drift job printed a third name (#255). A frame-level record was
+/// not enough: the frame `system/init` was recorded, its `capabilities` field was recorded, and the
+/// *contents* of that field still drifted silently.
+///
+/// # The direction it guards, which is not symmetric
+///
+/// **Removals fail; additions are recorded and annotated.** An addition is almost always harmless
+/// — the vendor's own `sdk.d.ts` documents `capabilities` as an open set whose unknown values are
+/// to be ignored — and a test that reddens on every vendor release is a test somebody deletes. A
+/// removal is the dangerous direction: it silently withdraws something a future feature was
+/// planned on, and it is invisible to every offline test because a frozen fixture still has it.
+///
+/// So `tests/contract.rs` pins this list against the fixtures offline, and `tests/live.rs` fails
+/// only on a *missing* entry — while still printing a GitHub `::warning` for anything advertised
+/// that is not listed here, so the weekly run names a new capability without going red.
+pub const CAPABILITIES: &[CapabilitySpec] = &[
+    CapabilitySpec {
+        name: "interrupt_receipt_v1",
+        reliance: Reliance::KnownUnused,
+        observed_on: "2.1.218",
+        note: "`control_request/interrupt` answers with `{\"still_queued\": [<command_uuid>, …]}` \
+               instead of a bare acknowledgement. Parsed into `InterruptReceipt`, and **no caller \
+               reads it**: `cadre-adapter`'s Claude driver does `let _ = session.interrupt()`. It \
+               would also be structurally empty for CADRE, since only uuid-stamped commands can \
+               be listed and CADRE stamps none. An older build answering with no body is handled \
+               as an empty receipt rather than as a failure, so losing this is degradation and not \
+               breakage.",
+    },
+    CapabilitySpec {
+        name: "interrupt_cancel_queued_v1",
+        reliance: Reliance::KnownUnused,
+        observed_on: "2.1.233",
+        note: "`control_request/interrupt` honours `cancel_queued: true`, cancelling \
+               queued/pending-dispatch commands alongside the abort and listing them under \
+               `cancelled`. The vendor's own doc string names the use case as a remote UI's Stop \
+               button wanting one round-trip — which is exactly CADRE's Stop — but CADRE sends a \
+               bare `{\"subtype\": \"interrupt\"}`, so nothing changes today. The genuinely new \
+               name in the 2.1.233 drift report (#255), and the reason that report was real even \
+               though the issue mis-named which capability was new.",
+    },
+    CapabilitySpec {
+        name: "msg_lifecycle_v1",
+        reliance: Reliance::KnownUnused,
+        observed_on: "2.1.218",
+        note: "Top-level `command_lifecycle` frames tracking one queued user message through \
+               `queued → started → completed | cancelled`, keyed on the `uuid` the client put on \
+               its own `user` frame and echoed back as `command_uuid`. **CADRE observes none of \
+               it**: `UserInput` is `{message, parent_tool_use_id}` with no `uuid`, and measured, \
+               uuid-less input produces zero lifecycle frames. One that did arrive is harmless — \
+               `Inbound::from_value` has no arm for it, so it becomes `Message::Other` rather \
+               than `Unmodelled` (no `WireDrift`) and the normalizer maps it to no events. \
+               Unrelated to `cadre_protocol::lifecycle` (#239), which is a per-*session* state \
+               machine where this is per-*message*. Not new — present since 2.1.218 and in all \
+               five recorded fixtures, contrary to #255's original claim. The one use worth \
+               having is a feature rather than a fix: with uuids stamped, `cancelled` would let a \
+               viewer be told the line they typed was swept by somebody else's interrupt and \
+               never ran, which is silent today.",
+    },
+];
+
 /// How a frame in [`CONTRACT`] is known.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Provenance {
@@ -146,7 +266,9 @@ pub const CONTRACT: &[FrameSpec] = &[
         provenance: Provenance::Recorded,
         note: "Answered with `{\"still_queued\": []}` on this build (capability \
                `interrupt_receipt_v1`). Also fires a `control_cancel_request` for any permission \
-               request still in flight.",
+               request still in flight. Sent bare: `cancel_queued` is deliberately not sent, even \
+               though newer builds advertise `interrupt_cancel_queued_v1` for it — see \
+               `CAPABILITIES`.",
     },
     FrameSpec {
         name: "control_request/set_model",
@@ -208,8 +330,12 @@ pub const CONTRACT: &[FrameSpec] = &[
         name: "system/init",
         direction: Direction::FromCli,
         provenance: Provenance::Recorded,
-        note: "Session id, cwd, tool list, `permissionMode` as the CLI actually resolved it, and \
-               a `capabilities` array (`interrupt_receipt_v1`, `msg_lifecycle_v1` on this build).",
+        note: "Session id, cwd, tool list, `permissionMode` as the CLI actually resolved it, \
+               `claude_code_version`, and a `capabilities` array — enumerated, dated and \
+               explained in `CAPABILITIES` rather than named here, because a parenthesis in a \
+               frame note is what drifted silently in #255. It is also the *only* place the array \
+               appears: the `initialize` control response does not carry one, which is why a live \
+               capability check has to ride on this frame.",
     },
     FrameSpec {
         name: "system/*",
