@@ -70,6 +70,7 @@ async fn git_provider_passes_the_conformance_suite() {
         case::WORKTREE_LIFECYCLE,
         case::CLEAN_THEN_DIRTY,
         case::MODIFIED_FILE,
+        case::SUMMARY_AGREES_WITH_FILES,
     ] {
         assert_eq!(
             report.outcome(name),

@@ -116,6 +116,7 @@ pub mod case {
     pub const WORKTREE_LIFECYCLE: &str = "adds, lists, and removes a worktree";
     pub const CLEAN_THEN_DIRTY: &str = "reports clean then dirty status";
     pub const MODIFIED_FILE: &str = "classifies a modified file";
+    pub const SUMMARY_AGREES_WITH_FILES: &str = "status does not contradict fileStatuses";
 }
 
 /// Run the whole suite against a provider.
@@ -159,6 +160,10 @@ pub async fn run_provider_conformance(
             reports_clean_then_dirty as CaseBody,
         ),
         (case::MODIFIED_FILE, classifies_a_modified_file as CaseBody),
+        (
+            case::SUMMARY_AGREES_WITH_FILES,
+            summary_agrees_with_files as CaseBody,
+        ),
     ] {
         cases.push(CaseResult {
             name,
@@ -405,6 +410,70 @@ fn classifies_a_modified_file(
                 "{FIXTURE_FILE} is missing from fileStatuses: {files:?}"
             )),
         }
+    })
+}
+
+/// The two answers a provider gives about one workspace have to say the same thing.
+///
+/// Not in the TypeScript suite, and the reason it is here is that its absence hid a bug for the
+/// entire life of the Perforce provider: `status` asked `p4` a narrower question than
+/// `fileStatuses` did, so a workspace with an unopened local edit reported
+/// `{ state: "clean", changedFiles: 0 }` while `fileStatuses` reported that very file as modified
+/// (issue #244, and defect 1 in `perforce_provider`'s docs before it). Nothing surfaced the
+/// disagreement, because nothing asked the two questions together.
+///
+/// The check is deliberately the *contradiction*, not equality of counts. A provider is free to
+/// count differently from its own file list — git's `changedFiles` happens to equal
+/// `fileStatuses().len()`, but a provider that reported staged and unstaged copies of one path
+/// would not, and that is not a defect. What is a defect is either half claiming there is nothing
+/// to lose while the other half names something:
+///
+/// * a non-clean file in `fileStatuses` with `state: "clean"` or `changedFiles: 0` — the
+///   dangerous direction, since `state` is what callers use to decide a workspace is safe to act
+///   on;
+/// * `changedFiles > 0` with nothing non-clean in `fileStatuses` — harmless by comparison, and
+///   checked anyway because it means one of the two is reading the wrong thing.
+fn summary_agrees_with_files(
+    provider: Box<dyn VcsProvider>,
+    project_path: PathBuf,
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>> {
+    Box::pin(async move {
+        write_fixture_file(&project_path).await?;
+
+        let status = provider
+            .status(&project_path, None, None)
+            .await
+            .map_err(|error| format!("status failed: {error}"))?;
+        let files = provider
+            .file_statuses(&project_path, None)
+            .await
+            .map_err(|error| format!("fileStatuses failed: {error}"))?;
+
+        let changed: Vec<_> = files
+            .iter()
+            .filter(|file| file.status != FileEntryStatus::Clean)
+            .collect();
+
+        if !changed.is_empty() && status.state == WorktreeState::Clean {
+            return Err(format!(
+                "status says clean while fileStatuses reports {} changed file(s): {changed:?}",
+                changed.len()
+            ));
+        }
+        if !changed.is_empty() && status.changed_files <= 0 {
+            return Err(format!(
+                "status reports {} changed files while fileStatuses reports {}: {changed:?}",
+                status.changed_files,
+                changed.len()
+            ));
+        }
+        if changed.is_empty() && status.changed_files > 0 {
+            return Err(format!(
+                "status reports {} changed files while fileStatuses reports none: {files:?}",
+                status.changed_files
+            ));
+        }
+        Ok(())
     })
 }
 

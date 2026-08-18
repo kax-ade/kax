@@ -24,10 +24,23 @@
 //! machine's `p4` reaches no server. A fake that instead reported the edited file as open would
 //! have made the suite green and proved nothing, which is the temptation being resisted here.
 //!
-//! The outcome, asserted below: three cases pass, one is skipped for want of worktree
-//! isolation, and **one fails** — `status` reports a workspace with unopened local edits as
-//! clean while `fileStatuses` reports the same edit as modified. That is defect 4 in
-//! `src/perforce_provider.rs`, and this is the test that would have found it.
+//! The outcome, asserted below: every case passes bar the worktree lifecycle, which is skipped
+//! for want of worktree isolation.
+//!
+//! # This file used to assert a failure, and that is the point of it
+//!
+//! Until issue #244 was fixed, `reports clean then dirty status` **failed** here: `status` counted
+//! only `p4 opened`, so the unopened edit the fake models left the workspace reported as clean
+//! while `fileStatuses` reported the same file as modified — defect 4 in
+//! `src/perforce_provider.rs`. `status` now reads the same rows `fileStatuses` does
+//! (`PerforceProvider::local_changes`), so the case passes, and the assertion that used to demand
+//! a recorded failure is gone.
+//!
+//! The fake needed no change to catch it: `opened_rows` returns only what `p4 edit` opened —
+//! nothing, since the conformance suite opens nothing — and `reconcile` diffs the disk against the
+//! last submit, which is exactly "edited on disk, not opened". Reverting
+//! `local_changes` out of `status` puts both `reports clean then dirty status` and
+//! `status does not contradict fileStatuses` back to `Failed` against this same fake.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -207,15 +220,21 @@ async fn perforce_conformance_records_which_cases_the_provider_actually_passes()
         "{report:?}"
     );
 
-    // The finding. `status` counts only `p4 opened`, so a file edited on disk without `p4 edit`
-    // leaves the workspace reported as clean — while the very next case shows the same file as
-    // modified. If this ever starts passing, defect 4 in `src/perforce_provider.rs` has been
-    // fixed and this assertion is what should be deleted to say so.
-    match report.outcome(case::CLEAN_THEN_DIRTY) {
-        Some(Outcome::Failed(why)) => assert!(
-            why.contains("not dirty"),
-            "expected the unopened-edit failure, got: {why}"
-        ),
-        other => panic!("expected a recorded failure for unopened local edits, got {other:?}"),
-    }
+    // Issue #244, formerly a recorded failure here. The fake edits a tracked file on disk without
+    // opening it, so it appears in `p4 status` and not in `p4 opened`; `status` reads both now, so
+    // the workspace it reports is the one `fileStatuses` describes.
+    assert_eq!(
+        report.outcome(case::CLEAN_THEN_DIRTY),
+        Some(&Outcome::Passed),
+        "an unopened local edit must not report clean: {report:?}"
+    );
+    assert_eq!(
+        report.outcome(case::SUMMARY_AGREES_WITH_FILES),
+        Some(&Outcome::Passed),
+        "{report:?}"
+    );
+
+    // Nothing left failing, said once more the way the git suite says it — so that a case turning
+    // red is a failure of the provider rather than a mismatch with a list of names above.
+    report.assert_no_failures();
 }
