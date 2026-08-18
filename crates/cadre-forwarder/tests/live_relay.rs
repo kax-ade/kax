@@ -2310,6 +2310,28 @@ async fn one_client_drives_two_machines_through_the_real_relay() {
         vendor: Vendor::Claude,
     });
     pool.send(&spawn_on_b);
+    // **Read off the hand-off, which `send` completed before it returned.** Waiting for B to receive
+    // it and *then* checking A establishes no ordering between two sockets: under a broadcast, B can
+    // arrive first and A a moment later, after the check has already passed. `session.spawn` is
+    // machine-scoped, so a broadcast really does reach the wrong host — the receive-side check below
+    // is not useless, it is merely racy.
+    //
+    // This was meant to land with #267 and did not: the script that applied that review aborted
+    // between edits, so the helper it added sat unused and the PR described an assertion the diff did
+    // not contain. Caught by the resulting dead-code warning.
+    assert_eq!(
+        handed_to(&handed, MM_B, "session.spawn"),
+        1,
+        "the spawn must be handed to machine B: {:?}",
+        handed_types(&handed)
+    );
+    assert_eq!(
+        handed_to(&handed, MM_A, "session.spawn"),
+        0,
+        "and never to machine A: {:?}",
+        handed_types(&handed)
+    );
+
     let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
     loop {
         let on_b = host_b
@@ -2504,4 +2526,207 @@ fn command_types(host: &Arc<TestHost>) -> Vec<String> {
                 .unwrap_or_default()
         })
         .collect()
+}
+
+
+/// **Can a machine's refusal about a session it does not have reach the client that asked?**
+///
+/// The far end of a silence measured over the real relay: `cadre attach` on a session id the relay's
+/// registry still lists, but whose machine no longer has it, wrote nothing to either stream and
+/// exited 0. The daemon's half is pinned in `cadre-daemon`'s `lifecycle` suite — it replies `unknown
+/// session <id>` to the asker and broadcasts nothing — so what is left is this leg.
+///
+/// The fixture lists `s-1` on `m-1` while the host here holds **no** sessions, which is that stale
+/// row exactly. The host answers the attach with a session-scoped error, the way `reply_error` does.
+///
+/// # It does not, and this test records why
+///
+/// **Ignored because it fails, and it is the bug rather than a flake.** Run it with
+/// `cargo test -p cadre-forwarder --test live_relay -- --ignored a_refusal_about` and the client's own
+/// log says the whole thing:
+///
+/// ```text
+/// [cadre:relay] dropped a session.attach command for machine=m-1 session=s-1: this client
+/// holds no session key yet.
+/// ```
+///
+/// The client discards its own attach for want of a session key, and the machine publishes a session
+/// key only for a session it *has*. So the attach never arrives, the machine never gets to say
+/// "unknown session", and nothing is ever sent that would produce the grant the client is waiting
+/// for. The client does receive `presence`, because room membership is the relay's business and the
+/// join succeeded — which is why this looks like a working attach from the outside.
+///
+/// `emit_frame_now` calls a missing key "a race, not a refusal", and for every other command it is
+/// right. `session.attach` is the exception twice over. It is the request that would *cause* the
+/// grant, so waiting cannot produce one — and the drop is **unrecoverable even if a key did arrive**,
+/// because `refetch_once` re-fetches grants without resending what it discarded. A later key repairs
+/// the next command, never this one. (The second half raised by an independent review, which is the
+/// stronger statement: the deadlock does not depend on no grant ever existing.)
+///
+/// What this fixture does **not** establish: `host.echo` supplies one synthetic event with no
+/// `request_id` to a single listening client, so it says nothing about whether a real daemon's
+/// *targeted* reply survives the forwarder path. It does not need to — the attach never arrives — but
+/// a fix for this should not read it as covering that. (Raised by the same review.) Two ways out, and choosing between them is a design decision rather than a
+/// bug fix:
+///
+///  1. seal `session.attach` under the **machine** key. Its payload is a session id the relay already
+///     knows — it is the room name — plus `from_seq`, and the relay holds neither key, so it learns
+///     nothing either way; what widens is which *clients* could open it, from holders of that
+///     session's key to holders of the machine's. It also has to change the encryption scope only:
+///     the frame must still be routed to the session room, or relay authorization changes with it.
+///     (Refined by an independent review.)
+///  2. have the client refuse after a bounded wait for the key, so the deadlock becomes a reported
+///     failure instead of silence. Narrower, and leaves the attach undeliverable.
+///
+/// Until then `cadre attach` on such a session exits **0** having joined nothing, which #270's commit
+/// records from the far end.
+#[ignore = "records a defect: session.attach needs a session key that only a live session produces"]
+#[tokio::test]
+async fn a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker() {
+    use cadre_forwarder::relay_transport::{
+        RelayIdentity, RelayTransportClient, RelayTransportClientOptions,
+    };
+    use cadre_protocol::generated::{
+        ClientCommand, ClientHello, DaemonEvent, EventKind, SessionAttach, SessionEvent,
+        SessionEventEvent,
+    };
+    use cadre_transport::session_transport::SessionTransport as _;
+
+    let binary = relay_or_skip!("a_refusal_about_a_session_the_machine_lacks_still_reaches_the_asker");
+    let relay = Relay::start(&binary, "live-unknown").await;
+
+    let owner = generate_signing_key_pair();
+    let machine = generate_signing_key_pair();
+
+    // No sessions: the registry row for `s-1` is stale, which is the case under test.
+    let host = TestHost::new(vec![]);
+    *host.echo.lock().expect("echo") = Some(DaemonEvent::SessionEvent(SessionEvent {
+        r#type: SessionEvent::TYPE.to_owned(),
+        session_id: SESSION.to_owned(),
+        seq: -1,
+        ts: "T".to_owned(),
+        event: SessionEventEvent {
+            kind: EventKind::Error,
+            data: Some(serde_json::json!({ "message": format!("unknown session {SESSION}") })),
+        },
+        request_id: None,
+    }));
+    let fence_dir = common::TempDir::new_public("live-unknown-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut forwarder_options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-unknown",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::clone(&host) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    forwarder_options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-unknown".to_owned()),
+    });
+    forwarder_options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(forwarder_options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    let mut options = RelayTransportClientOptions::new(
+        relay.http_url(),
+        MACHINE,
+        RelayIdentity {
+            user_id: OWNER.to_owned(),
+            public_key: owner.public_key.clone(),
+            secret_key: owner.secret_key.clone(),
+        },
+        Arc::new(ClientRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            origin: relay.http_url(),
+        }) as Arc<dyn HttpTransport>,
+    );
+    options.pinned_machine_public_key = Some(machine.public_key.clone());
+    options.log = Some(Arc::new(|line: &str| eprintln!("client: {line}")));
+    let client = RelayTransportClient::new(options);
+    let seen: Arc<Mutex<Vec<DaemonEvent>>> = Arc::new(Mutex::new(Vec::new()));
+    let heard = Arc::clone(&seen);
+    let _subscription = client.on_event(Arc::new(move |event| {
+        heard.lock().expect("events mutex").push(event.clone());
+    }));
+    client.connect().await.expect("the transport connects to the real relay");
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+    while !client.has_machine_key() {
+        assert!(tokio::time::Instant::now() < deadline, "the machine key grant never arrived");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    client.send(&ClientCommand::ClientHello(ClientHello {
+        name: "cli".to_owned(),
+        protocol_version: None,
+        token: None,
+        r#type: ClientHello::TYPE.to_owned(),
+        user_id: OWNER.to_owned(),
+    }));
+    client.send(&ClientCommand::SessionAttach(SessionAttach {
+        from_seq: 0,
+        session_id: SESSION.to_owned(),
+        r#type: SessionAttach::TYPE.to_owned(),
+    }));
+
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let refusal = seen.lock().expect("events mutex").iter().any(|event| match event {
+            DaemonEvent::SessionEvent(session_event) => {
+                session_event.event.kind == EventKind::Error
+                    && session_event
+                        .event
+                        .data
+                        .as_ref()
+                        .and_then(|data| data.get("message"))
+                        .and_then(|message| message.as_str())
+                        .is_some_and(|message| message.contains("unknown session"))
+            }
+            _ => false,
+        });
+        if refusal {
+            break;
+        }
+        if tokio::time::Instant::now() >= deadline {
+            // **Cleaned up before the assertion, not after it.** Every other case in this file tears
+            // down on its way out, which is fine for one that passes; this one is expected to fail
+            // when it is run, and a panic here would skip `revoke_writer_lease` and leave a
+            // process-global lease registered for `MACHINE` — which the other cases share. (Raised
+            // by an independent review.)
+            let saw = seen
+                .lock()
+                .expect("events mutex")
+                .iter()
+                .map(|event| serde_json::to_value(event)
+                    .ok()
+                    .and_then(|v| v.get("type").and_then(|k| k.as_str()).map(str::to_owned))
+                    .unwrap_or_default())
+                .collect::<Vec<_>>();
+            forwarder.stop().await;
+            client.close().await;
+            cadre_archive::revoke_writer_lease(MACHINE);
+            panic!("the machine's refusal never reached the asker; it saw {saw:?}");
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    forwarder.stop().await;
+    client.close().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
 }
