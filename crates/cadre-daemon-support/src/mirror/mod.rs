@@ -786,7 +786,13 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
             resume_id: Some(loc.resume_id.clone()),
             binding_id: self.opts.binding_id.clone(),
             modified_at: iso_8601(modified_ms),
-            started_at: created_ms.map(iso_8601),
+            // Clamped to the mtime, because a creation time can legitimately be *later*: copying
+            // or restoring a transcript stamps the new file with today's birth time while
+            // preserving the old mtime, and Windows does this on every copy. Unclamped that would
+            // reintroduce the impossible ordering it is here to remove, only inverted — a session
+            // last written before it began. Whichever is earlier is a time the session provably
+            // existed, which is the claim `startedAt` should make.
+            started_at: created_ms.map(|created| iso_8601(created.min(modified_ms))),
         });
     }
 

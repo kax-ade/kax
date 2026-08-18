@@ -512,6 +512,39 @@ async fn ends_a_mirror_whose_transcript_was_last_written_before_the_idle_window(
 }
 
 #[tokio::test]
+async fn never_dates_a_mirror_later_than_its_own_last_write() {
+    // A transcript written now and then back-dated is what a *copy* or a restore looks like: the
+    // file was created moments ago and its mtime is older. `startedAt` must not come out after
+    // `modifiedAt` — a session last written before it began is the same impossible record this
+    // whole change is about, just inverted.
+    let base = (now_ms() / 1000) * 1000;
+    let long_ago = base - 20 * 60 * 60 * 1000;
+
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "copied-1", "/x");
+    set_mtime(&path, long_ago);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+
+    let registered = f.manager.registered.lock().unwrap();
+    let mirror = &registered[0];
+    assert_eq!(mirror.modified_at, iso_8601(long_ago));
+    if let Some(started) = &mirror.started_at {
+        assert!(
+            started.as_str() <= mirror.modified_at.as_str(),
+            "dated {started} but last written {}",
+            mirror.modified_at
+        );
+    }
+}
+
+#[tokio::test]
 async fn keeps_a_mirror_running_once_it_has_grown_however_stale_its_mtime_reads() {
     // The mtime is only a stand-in for "when was this last worked on", and a weaker one than
     // watching the file grow. Once growth has been seen the stale-mtime rule must not fire, or a
