@@ -209,17 +209,22 @@ type header struct {
 	Kid string `json:"kid,omitempty"`
 }
 
-// Claims is the access-token claim set: identity, lifetime, and the lifecycle epoch. This is
-// the final set, not an interim one.
+// Claims is the access-token claim set: who the holder is, how long for, which lifecycle
+// epoch, and - on a machine token - which key it is bound to. This is the final set, not an
+// interim one.
 //
 // It carries *no* authorization claims, and none are coming. §4.2's resolved `mach`/`ws`
 // claims and their 4 KiB budget were withdrawn on 2026-08-18 (#154). Authorization is a
 // lookup: today relay.EffectiveRole against Postgres, and by design an authorization snapshot
 // in Redis - §4.2's `>4 KiB` fallback promoted to the only path. Either way it is read at the
 // point of use, never signed in here. Do not add a role field on the strength of an older
-// reading of §4.2; that section is marked withdrawn. (A `cnf` proof-of-possession claim, if
-// #153 lands one, is a different thing entirely - it binds *this* token to a key rather than
-// saying what its holder may do, and nothing above argues against it.)
+// reading of §4.2; that section is marked withdrawn.
+//
+// `Cnf` below is not a counter-example, and the distinction is the whole point: it says which
+// key may *use* this token, not what its holder may *do* with it. Binding a credential to a
+// key and granting authority through a claim are different mechanisms with different failure
+// modes - a stale `cnf` cannot over-grant, a stale role can - which is why #153 landed the one
+// while #154 withdrew the other.
 //
 // What that leaves is a token that says who you are and nothing about what you may do. Today,
 // with authorization a direct read, a role change lands at the very next request instead of
