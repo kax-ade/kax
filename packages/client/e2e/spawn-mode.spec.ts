@@ -96,18 +96,29 @@ async function spawnedSummary(): Promise<Record<string, unknown>> {
 }
 
 /**
- * `daemon.info.result`, with the two fields that decide *which* refusal the client draws.
+ * `daemon.info.result`, with the three fields that decide *which* refusal the client draws.
  *
  * `capabilities` defaults to both vendors - a machine that can launch everything it has an adapter
  * for - because that is what makes a missing `claude/pty` pair a PTY-layer fault. The tests that
  * are about a **missing CLI** override it, since the daemon drops the vendor from `capabilities` and
  * its `(vendor, mode)` pairs in the same probe pass: the same advertisement, a different cause.
+ *
+ * **`unavailable` is stated - as `[]` - rather than left to the daemon, and leaving it out is the
+ * defect this default exists to end.** The rewrite is `{ ...message, ...advertised }`, so every
+ * field this function does not name survives from the real daemon, and `unavailable` is the most
+ * machine-dependent field on the message: it carries the resolver's refusal for every vendor whose
+ * CLI is not installed on the runner. `vendorAvailability` reads it *first*, ahead of
+ * `capabilities` - so on a machine with no Claude Code the client saw `capabilities: ["claude",
+ * "codex"]` and an `unavailable` entry naming `claude`, resolved `cli-missing`, and disabled the
+ * Terminal radio a test was about to click. That is CI, where the runner has no vendor CLI at all,
+ * and it is exactly the "a fact about the machine it runs on" this rewrite exists to remove: the
+ * header above promises a total advertisement, and two fields out of three is not one.
  */
 function daemonInfoAdvertising(
   adapters: MachineCapability[],
   extra: Partial<Pick<DaemonInfoResultMsg, "capabilities" | "unavailable">> = {},
 ): Partial<DaemonInfoResultMsg> {
-  return { adapters, capabilities: ["claude", "codex"], ...extra };
+  return { adapters, capabilities: ["claude", "codex"], unavailable: [], ...extra };
 }
 
 interface BootOptions {
@@ -118,6 +129,18 @@ interface BootOptions {
    * older-daemon path, where the client has no `adapters` to read and uses its vendor constant.
    */
   advertise?: Partial<DaemonInfoResultMsg>;
+  /**
+   * Start the daemon on a machine that **cannot resolve `claude`** — the runner CI uses, where no
+   * vendor CLI is installed and the daemon reports the vendor in `unavailable`.
+   *
+   * `CADRE_CLAUDE_PATH` pointed at a path inside this boot's own scratch directory, which was
+   * created empty moments earlier: an explicit override is fatal rather than skipped, and a
+   * freshly-made unique directory is the only way to be *certain* nothing answers. A fixed name
+   * under `tmpdir()` would be a shared path, and one stray executable at it would turn this guard
+   * off silently on the machine that has it — which is precisely the "green for the wrong reason"
+   * this option exists to prevent. Codex caught that in review.
+   */
+  claudeUnresolvable?: boolean;
 }
 
 async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Promise<void> {
@@ -133,6 +156,7 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
 
   daemon = await startDaemon({
     fake: options.fake ?? { scripted: [{ kind: "assistant_text", data: { text: SDK_LINE } }], keepOpen: true },
+    ...(options.claudeUnresolvable === true ? { env: { CADRE_CLAUDE_PATH: join(root, "no-such-claude") } } : {}),
   });
   // The project the switcher offers, registered the way a user registers one. `vcs.kind` comes back
   // `none` for a plain directory, which is the no-isolation project this spec wants: `SpawnFlow`
@@ -351,6 +375,21 @@ test("spawning with Terminal + chat produces a pty session whose pane offers bot
 test("codex is offered no terminal, and still spawns as a chat session", async ({ page }) => {
   await bootAgainstRealDaemon(page, {
     fake: { vendor: "codex", scripted: [{ kind: "assistant_text", data: { text: CODEX_LINE } }], keepOpen: true },
+    /*
+      **This daemon cannot resolve `claude`, deliberately - it is the machine CI runs on.**
+
+      The fake stands in for `codex` here, so the *real* Claude driver is registered and probed, and
+      a runner with no Claude Code installed puts a `claude` entry in `unavailable`. That entry used
+      to survive the rewrite below and outrank its `capabilities`, which disabled the Terminal radio
+      this test clicks and hung it for the full timeout - green on any developer machine with the CLI
+      installed, red on every runner without it.
+
+      So the condition is made unconditional rather than left to whatever is on `PATH`: with it, the
+      advertisement's `unavailable: []` is the only thing keeping this test green, and dropping that
+      field again fails here as loudly as it failed in CI. Nothing in this test launches Claude - the
+      spawn is a codex one - so the unresolvable path costs it nothing else.
+    */
+    claudeUnresolvable: true,
     // Claude's terminal is advertised so the radio starts enabled and the *switch* to codex is what
     // disables it, which is the behaviour under test. Without it D9 disables the radio for both vendors
     // and this test would pass without ever exercising the vendor reconciliation.
@@ -378,9 +417,13 @@ test("codex is offered no terminal, and still spawns as a chat session", async (
   /**
    * And it really spawns - the fallback is a working chat session, not a refusal.
    *
-   * This is the assertion that keeps the vendor fallback honest. This daemon's `daemon.info.result`
-   * is dropped on the wire, so `adapters` never arrives and the client is on its client-side
-   * constant - the pre-advertisement path, still live for every older daemon.
+   * This is the assertion that keeps the vendor fallback honest: the client dropped the terminal it
+   * had been asked for, and what it sent instead has to be a spawn the daemon accepts.
+   *
+   * This paragraph used to say `daemon.info.result` was dropped on the wire here and that the client
+   * was therefore on its client-side constant. It is not: this test advertises, deliberately, so the
+   * radio starts enabled - `bootAgainstRealDaemon` drops the reply only when `advertise` is omitted,
+   * which is the *first* test in this file. Test 1 is the pre-advertisement path.
    */
   await page.getByRole("button", { name: /^Spawn$/ }).click();
   const summary = await spawnedSummary();
