@@ -1599,6 +1599,19 @@ impl SessionTransport for RelayTransportClient {
         true
     }
 
+    /// A session key, unwrapped from a grant the machine published for that session.
+    ///
+    /// Read rather than minted: this client cannot create one, and a machine publishes a grant only
+    /// for a session it serves. `false` for a session that has ended is therefore permanent, which is
+    /// the whole reason a caller is asking.
+    fn session_scope_ready(&self, session_id: &str) -> bool {
+        self.inner
+            .session_keys
+            .lock()
+            .expect("session key mutex poisoned")
+            .contains_key(session_id)
+    }
+
     fn close(&self) -> BoxFuture<'_, ()> {
         Box::pin(async move {
             // **Before anything is torn down**, and before the disconnect above stops being news: a

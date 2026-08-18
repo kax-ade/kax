@@ -126,6 +126,27 @@ pub trait SessionTransport: Send + Sync {
         false
     }
 
+    /// Whether a session-scoped command for `session_id` can be carried **yet**.
+    ///
+    /// `true` — the default — is the loopback daemon, where a command is a message on a socket and
+    /// there is nothing to be ready for.
+    ///
+    /// The relay answers it with "do I hold a key for that session", and the difference is not a
+    /// nicety: a session-scoped frame sealed under no key is *dropped by the sender*, and for
+    /// `session.attach` that drop is terminal. The machine publishes a session's key grant only for a
+    /// session it is serving, and the attach is the request that would make it serve one — so a
+    /// session that has already ended has no grant, will never get one, and every attach to it is
+    /// discarded before it reaches the wire. `refetch` cannot repair it either, because it re-fetches
+    /// grants without resending what was discarded.
+    ///
+    /// So a caller has to be able to wait for this, and to give up. Asking the transport rather than
+    /// inferring it from [`Self::session_events_require_attach`] for the reason that method gives
+    /// about `transport_info`: these are different questions and they agree only by accident.
+    fn session_scope_ready(&self, session_id: &str) -> bool {
+        let _ = session_id;
+        true
+    }
+
     /// Whether an inbound binary frame can arrive *right now*, for a transport whose shape does
     /// not settle the question. `None` means "read it off the shape".
     ///
