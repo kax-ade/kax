@@ -252,6 +252,74 @@ fn build(
 /// `dead`, not read-only: discovery registers a *conversation*, and what may be done with it
 /// follows from whether anything can be seen running it — which nothing here can.
 #[tokio::test]
+async fn an_unreadable_root_retires_nothing() {
+    // The dangerous half of the retirement rule. A root this process cannot enumerate yields no
+    // paths, and treating that as "every mirror under it is gone" would let one permission error or an
+    // unmounted home wipe the roster. Simulated by removing the root itself, which is what an
+    // unmounted or renamed home looks like to `read_dir`. (Raised by an independent review.)
+    let root = TempDir::new("cadre-disc");
+    write_transcript(&root, "survivor-1", "/home/me/proj");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered.lock().unwrap().len(), 1, "adopted first");
+
+    std::fs::remove_dir_all(root.path()).expect("take the whole root away");
+    f.discovery.scan_once().await;
+
+    let calls = f.manager.calls.lock().unwrap().clone();
+    assert!(
+        !calls.iter().any(|call| call.starts_with("dropped:")),
+        "an unreadable root must retire nothing: {calls:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_mirror_whose_transcript_is_deleted_is_retired() {
+    // Measured on a real machine: a mirrored session whose transcript was deleted stayed in
+    // `cadre ps` across every later sweep. `drop_mirror` existed and only `make_room` called it, so
+    // nothing retired a session whose file had gone — the roster grew and never shrank.
+    let root = TempDir::new("cadre-disc");
+    let doomed = write_transcript(&root, "gone-1", "/home/me/proj");
+    write_transcript(&root, "stays-1", "/home/me/other");
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        None,
+    );
+    f.discovery.scan_once().await;
+    assert_eq!(f.manager.registered.lock().unwrap().len(), 2, "both adopted first");
+
+    std::fs::remove_file(&doomed).expect("delete the transcript");
+    f.discovery.scan_once().await;
+
+    let calls = f.manager.calls.lock().unwrap().clone();
+    assert!(
+        calls.iter().any(|call| call == "dropped:gone-1"),
+        "the session whose file is gone must be retired: {calls:?}"
+    );
+    assert!(
+        !calls.iter().any(|call| call == "dropped:stays-1"),
+        "and only that one: {calls:?}"
+    );
+
+    // Retired for good: a later sweep must not keep re-dropping it, which would emit `ended` on
+    // every sweep for the rest of the daemon's life.
+    f.discovery.scan_once().await;
+    let after = f.manager.calls.lock().unwrap().clone();
+    assert_eq!(
+        after.iter().filter(|call| *call == "dropped:gone-1").count(),
+        1,
+        "dropped once, not once per sweep: {after:?}"
+    );
+}
+
+#[tokio::test]
 async fn adopts_a_fresh_transcript_with_no_binding() {
     let root = TempDir::new("cadre-disc");
     write_transcript(&root, "abc-1", "/home/me/proj");

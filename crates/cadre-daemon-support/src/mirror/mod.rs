@@ -393,6 +393,8 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         };
         let now = (self.now_ms)();
         let mut seen = HashSet::new();
+        // Whether every root enumerated cleanly. Retirement below depends on it: see `find_jsonl`.
+        let mut complete = true;
         for source in &self.opts.sources {
             for root in &source.roots {
                 // Collected per root rather than visited inline: `visit` awaits (stat, locate,
@@ -400,7 +402,7 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
                 // files a concurrently-written directory yields. The TypeScript collects for the
                 // same reason, whether or not it knows it.
                 let mut paths = Vec::new();
-                walk::find_jsonl(root, |path| paths.push(path)).await;
+                complete &= walk::find_jsonl(root, |path| paths.push(path)).await;
                 for path in paths {
                     seen.insert(path.clone());
                     self.visit(source, &path, now).await;
@@ -416,13 +418,57 @@ impl<Tail: Send + 'static> MirrorDiscovery<Tail> {
         // report.
         let freshness_ms =
             i64::try_from(self.opts.tuning.freshness.as_millis()).unwrap_or(i64::MAX);
-        self.state
-            .lock()
-            .expect("mirror state")
-            .rejected
-            .retain(|path, &mut (mtime, _)| {
+        // **A mirror whose file is gone is retired here, and only here.** `drop_mirror` existed with
+        // exactly one caller — `make_room`, evicting on the listed cap — so a session whose transcript
+        // had been deleted stayed in the roster across every later sweep: measured on a real machine,
+        // where `cadre ps` kept listing a session whose file had been removed a quarter of an hour and
+        // many sweeps earlier. The roster grew and never shrank, and every ghost was a session an
+        // attach could not do anything with.
+        //
+        // The same reason the refusal memo is pruned only here: a full sweep is authoritative about
+        // what exists, and `scan_paths` visits a subset by definition — pruning there would retire
+        // every mirror outside the watcher's report.
+        //
+        // A claimed path is exempt. That is CADRE's own session, live or taken over, and its presence
+        // in the roster is not a claim about a file: deleting a transcript out from under a running
+        // agent must not remove the session from the roster while the process is still there.
+        let vanished: Vec<String> = {
+            let mut state = self.state.lock().expect("mirror state");
+            state.rejected.retain(|path, &mut (mtime, _)| {
                 seen.contains(path) && now - mtime <= freshness_ms
             });
+            // **Nothing is retired on an incomplete sweep.** A root this process could not enumerate
+            // yields no paths, and treating that as "every mirror under it is gone" would let one
+            // permission error or an unmounted home wipe the roster. The refusal memo above is
+            // different: forgetting a refusal only costs a re-parse. (Raised by an independent review.)
+            if !complete {
+                Vec::new()
+            } else {
+                let gone: Vec<PathBuf> = state
+                    .tracked
+                    .keys()
+                    .filter(|path| !seen.contains(*path) && !state.claimed_paths.contains(*path))
+                    .cloned()
+                    .collect();
+                let mut retired = Vec::new();
+                for path in gone {
+                    let Some(tracked) = state.tracked.remove(&path) else { continue };
+                    // Only if no surviving path still stands for that session. A session id is a
+                    // filename stem, so two roots *could* hold the same one, and dropping the manager's
+                    // entry while a live path still tracks it would leave the survivor unrepairable.
+                    // (Also raised by that review.)
+                    if state.tracked.values().any(|other| other.session_id == tracked.session_id) {
+                        continue;
+                    }
+                    retired.push(tracked.session_id);
+                }
+                retired
+            }
+        };
+        // Awaited with the lock released, like every other `drop_mirror` on this path.
+        for session_id in vanished {
+            self.opts.manager.drop_mirror(&session_id).await;
+        }
     }
 
     /// Handle exactly the paths a watcher reported, with no `readdir` sweep. A full sweep costs
