@@ -107,12 +107,137 @@ pub struct SpawnPtyOptions {
     pub env: Option<std::collections::BTreeMap<String, String>>,
     /// Overrides `TERM` for the child. `xterm-256color` is what every vendor TUI expects.
     pub term: Option<String>,
+    /// Told **once**, the moment this terminal's byte stream ends. See [`ReaderEndSink`].
+    ///
+    /// `None` is legal and means nobody is listening, which is what a caller with no session behind
+    /// the terminal wants — but a caller that *does* have one and passes `None` is choosing the
+    /// state issue #222 is about, so the absence is worth a moment's thought rather than a default.
+    pub on_reader_end: Option<ReaderEndSink>,
+}
+
+/// Why a PTY's byte stream ended.
+///
+/// **Not a health verdict, and the `Error` variant especially is not.** On Linux a `read` of a
+/// master whose slave has closed reports `EIO` rather than `Ok(0)`, so the *ordinary* end of a
+/// terminal arrives here as an error on one platform and as EOF on another. What separates the
+/// ordinary end from issue #187's is not this value: it is whether the child has been reaped, which
+/// only the reaper knows. See [`ReaderEndSink`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ReaderEnd {
+    /// `read` returned 0.
+    Eof,
+    /// `read` failed, with this error.
+    Error(String),
+}
+
+impl ReaderEnd {
+    /// The clause a report puts inside its sentence.
+    #[must_use]
+    pub fn describe(&self) -> String {
+        match self {
+            Self::Eof => "end of stream".to_string(),
+            Self::Error(error) => format!("the read failed: {error}"),
+        }
+    }
+}
+
+/// Told once, from the reader thread, when the terminal's byte stream ends.
+///
+/// # Why this exists at all: issue #222
+///
+/// The read loop used to end on `Ok(0) | Err(_) => return`. A bare `return` is a **latching, silent**
+/// exit: no output can ever arrive on that terminal again, so CADRE is blind to everything the child
+/// does from then on — yet nothing was told, so the session went on reporting `running` while every
+/// message typed into it disappeared as far as anybody could tell. That is #187's shape exactly —
+/// "the user keeps typing into something that looks healthy, and nothing anywhere says otherwise".
+///
+/// **This is the output half only, and the distinction matters when reading the refusals it causes.**
+/// The reader reads the master; a write goes the other way, through the master to the child's slave.
+/// So a dead reader does not prove the child has stopped *receiving* input — it may well act on
+/// everything typed after this. What it does prove is that nothing will ever come back: no echo, no
+/// reply, no transcript-adjacent byte. Refusing input from that point is a choice rather than a
+/// mechanical consequence, and it is the right one, because §7.2 R2 forbids an optimistic echo — a
+/// message CADRE cannot show the result of is worse than one it declined to send. (Corrected after an
+/// independent review pointed out the earlier wording claimed the child had stopped reading.)
+///
+/// # Called from the reader thread, synchronously, and that is the point
+///
+/// Not a channel send the caller polls for: the one thing a caller most needs to do here is refuse
+/// further writes, and doing it on the reader's own thread means it is true as early as it can be —
+/// before the read loop has even returned. It is *not* a barrier against a `send` already past its
+/// own check: nothing makes check-and-write atomic, so a send admitted a moment earlier can still
+/// complete. Narrowing that window is all a flag can do; #219's write refusal is what covers the
+/// rest.
+///
+/// A callback that wants to await something should set its flag here and hand the reason to a task.
+/// It must not block: this thread is on its way out, but a callback that parks keeps the OS thread
+/// alive for as long as it parks.
+///
+/// # It says nothing about *why*, deliberately
+///
+/// See [`ReaderEnd`]: a terminal ending because its child exited and a terminal whose reader died
+/// under a live child arrive here identically. The discriminator is [`PtyHandle::exit_watch`] —
+/// which is also why this is a report to the layer that owns the session rather than a `status`
+/// event emitted from here, since only that layer can wait for the exit that would explain it.
+#[derive(Clone)]
+pub struct ReaderEndSink(Arc<dyn Fn(ReaderEnd) + Send + Sync>);
+
+impl ReaderEndSink {
+    #[must_use]
+    pub fn new(report: impl Fn(ReaderEnd) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(report))
+    }
+
+    pub fn report(&self, end: ReaderEnd) {
+        (self.0)(end);
+    }
+}
+
+impl std::fmt::Debug for ReaderEndSink {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ReaderEndSink")
+    }
 }
 
 /// The exit of a PTY child.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+///
+/// # `synthetic` — issue #222's second silent exit
+///
+/// The reaper used to report `child.wait().map_or(1, …)`: a `waitpid` that *itself* failed became an
+/// exit code of 1, indistinguishable from a child that really exited 1. So did a reaper thread that
+/// vanished without publishing. Both are CADRE inventing a number, and a number CADRE invented must
+/// not be readable as the process's own — a `1` is how a CLI reports a crash, and the difference
+/// between "your agent crashed" and "we lost track of your agent" is the difference between looking
+/// at the transcript and looking at the machine.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PtyExit {
     pub exit_code: u32,
+    /// `None` when [`Self::exit_code`] is the child's own. `Some(reason)` when it is CADRE's stand-in
+    /// because the real one could not be obtained.
+    pub synthetic: Option<String>,
+}
+
+impl PtyExit {
+    /// The child's own status.
+    #[must_use]
+    pub fn child(exit_code: u32) -> Self {
+        Self { exit_code, synthetic: None }
+    }
+
+    /// A stand-in, because the child's own status could not be obtained.
+    ///
+    /// Non-zero on purpose: an unknown end is not a clean one, and a caller that only looks at the
+    /// code must not read this as success.
+    #[must_use]
+    pub fn unknown(reason: impl Into<String>) -> Self {
+        Self { exit_code: 1, synthetic: Some(reason.into()) }
+    }
+
+    /// True when [`Self::exit_code`] is CADRE's invention rather than the child's.
+    #[must_use]
+    pub fn is_synthetic(&self) -> bool {
+        self.synthetic.is_some()
+    }
 }
 
 /// The live PTY: a [`PtyChannel`] plus the lifecycle hooks the adapter needs.
@@ -134,13 +259,18 @@ impl PtyHandle {
     pub async fn wait(&self) -> PtyExit {
         let mut rx = self.exit.clone();
         loop {
-            if let Some(exit) = *rx.borrow() {
+            if let Some(exit) = rx.borrow().clone() {
                 return exit;
             }
             if rx.changed().await.is_err() {
                 // The reaper thread went away without publishing. Report a non-zero status rather
-                // than pretending the child succeeded: an unknown end is not a clean one.
-                return PtyExit { exit_code: 1 };
+                // than pretending the child succeeded: an unknown end is not a clean one — and mark
+                // it as CADRE's, because a caller told "exit 1" and nothing else cannot tell this
+                // apart from a CLI that crashed. See [`PtyExit::synthetic`].
+                return PtyExit::unknown(
+                    "the thread waiting on this child ended without publishing an exit status, so \
+                     this code is CADRE's stand-in and not the process's",
+                );
             }
         }
     }
@@ -302,6 +432,10 @@ pub fn batch_shim_refusal(file: &str, platform: Platform) -> Option<String> {
 
 /// Launch a program under a PTY.
 ///
+/// Two background threads come with it, and both now answer for themselves (issue #222): the reader
+/// tells [`SpawnPtyOptions::on_reader_end`] when the byte stream ends, and the reaper marks an exit
+/// code it had to invent as [`PtyExit::synthetic`].
+///
 /// # Errors
 ///
 /// A PTY that could not be allocated, a program that could not be started, or a
@@ -375,6 +509,7 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
     // blocking `Read` with no async form on either platform — `spawn_blocking` would occupy a
     // runtime worker for the whole life of the terminal, which is the one thing that pool must not
     // be used for.
+    let on_reader_end = options.on_reader_end.clone();
     std::thread::Builder::new()
         .name(format!("cadre-pty-read-{pid}"))
         .spawn(move || {
@@ -382,7 +517,13 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
             let mut reader = reader;
             let mut buf = [0u8; 8192];
             let mut answered_startup_dsr = !ANSWER_STARTUP_DSR;
-            loop {
+            // **Reported rather than returned from, and issue #222 is why.** Every path out of this
+            // loop is permanent: the master will not become readable again, so from here the
+            // terminal produces nothing and anything written into it is written for nobody. The
+            // report is the only thing that can turn that into a state the session agrees with;
+            // without it `stopped` stayed false and `ps` went on saying `running`. See
+            // [`ReaderEndSink`].
+            let end = loop {
                 {
                     // The pause. Holding here is what stops the master being read, which fills the
                     // pipe, which blocks the child's next write — real backpressure, not a courtesy.
@@ -396,7 +537,8 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                     }
                 }
                 match reader.read(&mut buf) {
-                    Ok(0) | Err(_) => return,
+                    Ok(0) => break ReaderEnd::Eof,
+                    Err(error) => break ReaderEnd::Error(error.to_string()),
                     Ok(n) => {
                         // The start-up handshake, before anything else looks at the bytes: until
                         // it is answered the child has not run, so there is nothing else to do
@@ -425,6 +567,9 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
                         }
                     }
                 }
+            };
+            if let Some(sink) = on_reader_end {
+                sink.report(end);
             }
         })
         .map_err(|e| std::io::Error::other(e.to_string()))?;
@@ -434,9 +579,33 @@ pub fn spawn_pty(options: &SpawnPtyOptions) -> Result<PtyHandle, std::io::Error>
     std::thread::Builder::new()
         .name(format!("cadre-pty-wait-{pid}"))
         .spawn(move || {
-            let status = child.wait().map_or(1, |s| s.exit_code());
-            reaped.store(true, Ordering::SeqCst);
-            let _ = exit_tx.send(Some(PtyExit { exit_code: status }));
+            // **Not `map_or(1, …)`, and issue #222 is why.** A `waitpid` that failed used to become
+            // an exit code of 1, which is exactly what a crashing CLI reports — so the one case
+            // where CADRE has *lost track of the process* was indistinguishable from the ordinary
+            // one where it knows precisely what happened.
+            //
+            // **`exited` is set only when the child really was reaped.** It used to be set either
+            // way, which is the wrong direction on the one path that matters: `exited` is what makes
+            // [`PtyHandle::kill`] a no-op, so marking a child reaped because the *wait* failed would
+            // retire the only handle anybody has on a process that may well still be running. A
+            // failed wait does not consume a status — an interrupted one is retryable — so the honest
+            // state is "this thread has given up asking", not "there is nothing left to reap". An
+            // exit is still published, because [`PtyHandle::wait`]'s callers must not hang on a
+            // reaper that has stopped waiting; it is marked as CADRE's. (Raised by an independent
+            // review.)
+            match child.wait() {
+                Ok(status) => {
+                    reaped.store(true, Ordering::SeqCst);
+                    let _ = exit_tx.send(Some(PtyExit::child(status.exit_code())));
+                }
+                Err(error) => {
+                    let _ = exit_tx.send(Some(PtyExit::unknown(format!(
+                        "waiting on this terminal's child failed ({error}), so this exit code is \
+                         CADRE's stand-in and not the process's; the process may still be running, \
+                         and a kill is still attempted against it"
+                    ))));
+                }
+            }
         })
         .map_err(|e| std::io::Error::other(e.to_string()))?;
 
@@ -488,6 +657,7 @@ mod tests {
             rows: 24,
             env: None,
             term: None,
+            on_reader_end: None,
         }
     }
 
@@ -533,6 +703,7 @@ mod tests {
             rows: 24,
             env: None,
             term: None,
+            on_reader_end: None,
         }
     }
 
@@ -601,6 +772,62 @@ mod tests {
         let _ = tokio::time::timeout(std::time::Duration::from_secs(30), handle.wait()).await;
         handle.kill();
         handle.kill();
+    }
+
+    /// **Issue #222.** The read loop's exit is reported, not returned from.
+    ///
+    /// Two things are deliberately *not* asserted here, and both are platform facts rather than
+    /// properties of this code:
+    ///
+    /// - **Which reason.** The same ordinary end is `Ok(0)` on one platform and `EIO` on another (see
+    ///   [`ReaderEnd`]), so pinning one would test the host. What must hold everywhere is that
+    ///   somebody is told *at all* — before this the loop's only exit was a bare `return`.
+    /// - **That a child exiting is enough to end the read.** It is on Unix, where the last slave
+    ///   descriptor closing makes the master unreadable; it is not on Windows, where the read ends
+    ///   when the *pseudoconsole* does. So the master is dropped here as well, which ends the loop on
+    ///   both — and is what daemon shutdown does to every terminal it still owns.
+    #[tokio::test]
+    async fn the_reader_reports_the_end_of_the_byte_stream_instead_of_returning_in_silence() {
+        let told: Arc<Mutex<Vec<ReaderEnd>>> = Arc::new(Mutex::new(Vec::new()));
+        let sink = Arc::clone(&told);
+        let mut options = echo();
+        options.on_reader_end = Some(ReaderEndSink::new(move |end| {
+            sink.lock().expect("told").push(end);
+        }));
+        let handle = spawn_pty(&options).expect("a PTY and a shell");
+        let exit = tokio::time::timeout(std::time::Duration::from_secs(30), handle.wait())
+            .await
+            .expect("the child must exit");
+        // A real exit, so the code is the child's and nothing is standing in for it.
+        assert_eq!(exit.synthetic, None, "a reaped child's status is its own");
+        drop(handle);
+        for _ in 0..250 {
+            if !told.lock().expect("told").is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let told = told.lock().expect("told").clone();
+        assert_eq!(told.len(), 1, "the end is reported exactly once, got {told:?}");
+        // Whichever it was, it has to *say* something a reader can put in a sentence.
+        assert!(!told[0].describe().is_empty());
+    }
+
+    /// **Issue #222.** A code CADRE invented must not read as the child's own.
+    ///
+    /// `waitpid` cannot be made to fail from a test — which is exactly why the old
+    /// `child.wait().map_or(1, …)` survived so long — so what is asserted here is the property that
+    /// made it a defect: a real exit 1 and a stand-in 1 are different values. With `PtyExit` back to
+    /// a bare code these two are `==`, and no test anywhere can tell them apart.
+    #[test]
+    fn a_status_cadre_had_to_invent_is_not_equal_to_the_same_code_from_a_child() {
+        let crashed = PtyExit::child(1);
+        let lost = PtyExit::unknown("waiting on this terminal's child failed (EINVAL)");
+        assert_eq!(crashed.exit_code, lost.exit_code, "the codes are the same; that is the trap");
+        assert_ne!(crashed, lost);
+        assert!(!crashed.is_synthetic());
+        assert!(lost.is_synthetic());
+        assert!(lost.synthetic.as_deref().unwrap_or_default().contains("EINVAL"));
     }
 
     #[tokio::test]

@@ -372,6 +372,14 @@ pub fn spawn_shell(options: &SpawnShellOptions) -> Result<ShellHandle, std::io::
         rows: options.rows,
         env: Some(child_env),
         term: None,
+        // `None`, and the asymmetry with `ClaudePtyAdapter` is stated rather than left to look like
+        // an omission. A shell has none of the three things issue #222's report is wired into: no
+        // normalized event stream to emit a `status` on, no `stopped` flag, and no `send` to refuse —
+        // its only channel *is* the bytes, and a panel that stops producing them is the report. What
+        // it does share is the underlying hazard (a reader that dies under a live shell leaves a
+        // panel that looks attached and is not), so the day a shell grows a status channel this is
+        // the line to revisit.
+        on_reader_end: None,
     })?;
     let pid = pty.channel().pid();
     Ok(ShellHandle { pty, shell, pid, closed: std::sync::atomic::AtomicBool::new(false) })

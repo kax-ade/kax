@@ -50,7 +50,9 @@ use super::approval_hook::{
     approval_hook_settings, ApprovalHookSettings, DEFAULT_APPROVAL_DEADLINE_MS,
     DEFAULT_HOOK_TIMEOUT_S, DEFAULT_SHIM_DEADLINE_MS, MIN_DEADLINE_MARGIN_MS,
 };
-use super::process::{spawn_pty, PtyHandle, SpawnPtyOptions};
+use super::process::{
+    spawn_pty, PtyExit, PtyHandle, ReaderEnd, ReaderEndSink, SpawnPtyOptions,
+};
 use super::session_approvals::SessionApprovals;
 use crate::availability::AdapterAvailability;
 use crate::claude::executable::resolve_claude_executable;
@@ -225,6 +227,28 @@ pub const DEFAULT_SUBMIT_DELAY_MS: u64 = 150;
 /// `saw_line` keeps covering both cases by refusing to fire once any line has been read.
 pub const DEFAULT_TRANSCRIPT_SILENCE_MS: u64 = 10_000;
 
+/// How long a dead reader is given to be explained by the child exiting, before it is reported as a
+/// terminal that died under a live process.
+///
+/// # Why there is a wait here at all
+///
+/// The **ordinary** end of a `pty` session arrives as both of these at once: the child exits, so the
+/// slave closes, so the read of the master ends — and the reaper returns from `waitpid` at the same
+/// moment. Which of the two threads notices first is not ordered by anything, and on Linux the read
+/// end usually lands first. So a report emitted the instant the reader ends would fire on **every**
+/// healthy session, nondeterministically, ahead of the `exited` event that already explains it. A
+/// warning that appears on every normal exit is not a diagnostic; it is noise that teaches a reader
+/// to ignore the one time it mattered.
+///
+/// What makes the two cases distinguishable is therefore elapsed time and nothing else: the reaper
+/// is a sibling thread woken by the same process exit, so if the child really went, its status is
+/// here in microseconds. A second is three orders of magnitude of headroom, and it is paid only on a
+/// path where the terminal is *already* dead — nobody is waiting on it.
+///
+/// **Never assert this number.** Assert the two outcomes: a session whose child exited says nothing
+/// extra, and a session whose reader died under a live child says so.
+pub const DEFAULT_READER_END_GRACE_MS: u64 = 1_000;
+
 /// How many messages may be waiting to be typed into one terminal before a send is refused.
 ///
 /// Splitting the write made `send()` take time, and anything that takes time can be queued behind
@@ -232,7 +256,69 @@ pub const DEFAULT_TRANSCRIPT_SILENCE_MS: u64 = 10_000;
 /// each one retained as a string, each one still to be typed a fifth of a second later — and the
 /// terminal would keep producing turns long after the person stopped. Sixteen is far past any
 /// human's backlog and small enough that a runaway client is told within a couple of seconds.
+///
+/// # Two facts keep this bound out of reach today, and neither is a guarantee
+///
+/// Recorded here because a refactor that removed either of them would make this constant load-bearing
+/// for the first time, and nothing in the diff that did it would look related (issue #223):
+///
+/// - **Relay commands are serialised per machine.** `RelayForwarder::serve` *awaits*
+///   `dispatch_frame`, so a second `session.input` is not even decoded until the first has been
+///   answered. Sixteen concurrent sends is impossible over the relay by construction, not by design.
+/// - **Local commands are detached, never cancelled.** `DaemonHost::handle` spawns
+///   `manager.handle(..)` and drops the `JoinHandle`, so those *can* run concurrently — a local client
+///   can genuinely reach this bound — but nothing ever aborts one, so no `send` future is dropped
+///   part-way through.
+///
+/// The second fact is why the accounting behind this number was wrong for a long time without ever
+/// being wrong *in production*: see [`QueuedSend`].
 pub const MAX_QUEUED_SENDS: usize = 16;
+
+/// One admitted in-flight `send`, released by `Drop`.
+///
+/// # The defect this replaces: issue #223
+///
+/// `send` used to bracket its body with `queued.fetch_add(1)` … `queued.fetch_sub(1)` and no guard.
+/// Every early return between them was accounted for, because each one went through the same trailing
+/// statement — but a **dropped future** does not reach any statement at all. Cancel a `send` between
+/// those two lines and the decrement never runs, so the slot is leaked for the lifetime of the
+/// session. Sixteen such cancellations and every later `session.input` is refused with "16 messages
+/// are already waiting" against a queue that is empty, permanently, per session, and reported as
+/// congestion rather than as the accounting bug it is.
+///
+/// **It was not reachable when it was found**, for the two reasons recorded on [`MAX_QUEUED_SENDS`],
+/// and it is fixed anyway: both of those reasons are incidental, neither was asserted anywhere, and
+/// any of a timeout around `send`, a cancellation token on the serve loop, or concurrency added to
+/// the inbound path turns it on. A counter that can only drift upward is worth a guard whether or not
+/// something currently drifts it — which is also why `Drop for PtySession` asserts that it came back
+/// to zero.
+///
+/// # Admission is one atomic operation, not a load and then an add
+///
+/// The old pair also read the counter and incremented it in two steps, so two sends arriving together
+/// could both see 15 and both be admitted. That is a smaller bug than the leak — one extra message
+/// past a bound that is itself a round number — but `fetch_update` fixes it for free, and a check that
+/// can be raced is not a bound.
+#[derive(Debug)]
+struct QueuedSend(Arc<AtomicU64>);
+
+impl QueuedSend {
+    /// A slot, or `None` when [`MAX_QUEUED_SENDS`] are already in flight.
+    fn admit(queued: &Arc<AtomicU64>) -> Option<Self> {
+        queued
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |in_flight| {
+                (in_flight < MAX_QUEUED_SENDS as u64).then_some(in_flight + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(queued)))
+    }
+}
+
+impl Drop for QueuedSend {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
 
 /// Test seams and tuning. Production takes every default.
 #[derive(Clone, Debug)]
@@ -246,6 +332,9 @@ pub struct ClaudePtyDeps {
     /// pinned to a build whose paste window moved needs a way to say so without a release here.
     pub submit_delay_ms: u64,
     pub transcript_silence_ms: u64,
+    /// See [`DEFAULT_READER_END_GRACE_MS`]. Injectable so a test can reach the report without
+    /// waiting out a second of a grace period whose *value* it must not assert.
+    pub reader_end_grace_ms: u64,
     /// How long CADRE waits for a human before refusing.
     pub approval_deadline_ms: u64,
     /// How long the shim waits for the gate. Must exceed `approval_deadline_ms`.
@@ -263,6 +352,7 @@ impl Default for ClaudePtyDeps {
             executable: None,
             submit_delay_ms: DEFAULT_SUBMIT_DELAY_MS,
             transcript_silence_ms: DEFAULT_TRANSCRIPT_SILENCE_MS,
+            reader_end_grace_ms: DEFAULT_READER_END_GRACE_MS,
             approval_deadline_ms: DEFAULT_APPROVAL_DEADLINE_MS,
             shim_deadline_ms: DEFAULT_SHIM_DEADLINE_MS,
             hook_timeout_seconds: DEFAULT_HOOK_TIMEOUT_S,
@@ -418,6 +508,14 @@ impl AgentAdapter for ClaudePtyAdapter {
             env.extend(registered.env.clone());
         }
 
+        // Built **before** the spawn, because the reader thread starts inside it and can end before
+        // `spawn_pty` has even returned — a program that exits immediately does exactly that. So the
+        // three things the report touches (`stopped`, the queue the async half drains, and the sink
+        // the session emits on) all exist first, and none of them is reachable through the session
+        // object that does not exist yet. See [`reader_end_sink`].
+        let (sink, events) = queue::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        let (reader_end_tx, reader_end_rx) = tokio::sync::mpsc::unbounded_channel();
         let handle = match spawn_pty(&SpawnPtyOptions {
             file: executable,
             args: claude_pty_argv(&opts, gated.as_ref().map(|(_, settings, _)| settings)),
@@ -426,6 +524,7 @@ impl AgentAdapter for ClaudePtyAdapter {
             rows: opts.rows.unwrap_or(DEFAULT_PTY_ROWS),
             env: Some(env),
             term: None,
+            on_reader_end: Some(reader_end_sink(Arc::clone(&stopped), reader_end_tx)),
         }) {
             Ok(handle) => handle,
             Err(err) => {
@@ -440,7 +539,6 @@ impl AgentAdapter for ClaudePtyAdapter {
             }
         };
 
-        let (sink, events) = queue::channel();
         let approvals = gated.as_ref().map(|(a, _, _)| Arc::clone(a));
         if let Some(approvals) = &approvals {
             // Before anything can produce a question: a `PreToolUse` hook that fires while this is
@@ -462,7 +560,8 @@ impl AgentAdapter for ClaudePtyAdapter {
             sink: sink.clone(),
             submit_delay: Duration::from_millis(self.deps.submit_delay_ms),
             transcript_silence: Duration::from_millis(self.deps.transcript_silence_ms),
-            stopped: Arc::new(AtomicBool::new(false)),
+            reader_end_grace: Duration::from_millis(self.deps.reader_end_grace_ms),
+            stopped,
             queued: Arc::new(AtomicU64::new(0)),
             writes: tokio::sync::Mutex::new(()),
             saw_line: Arc::new(AtomicBool::new(false)),
@@ -474,9 +573,155 @@ impl AgentAdapter for ClaudePtyAdapter {
             byte_sub: Mutex::new(None),
         });
 
-        session.start_channels(&opts);
+        session.start_channels(&opts, reader_end_rx);
         Ok((Box::new(SessionHandle(session)), events))
     }
+}
+
+/// The two halves of issue #222's reader-end report, wired together.
+///
+/// **Synchronous half: `stopped`.** Set on the reader's own thread, so it is true as early as it can
+/// be — before the read loop has even returned. This is the part that turns #222 from logging into a
+/// fix: from here `send` refuses instead of typing into a terminal whose output CADRE can no longer
+/// see, which is precisely the "permanently input-deaf session that `ps` reports as running" #187
+/// described.
+///
+/// **Early is not atomic**, and the claim is bounded accordingly: a `send` that already passed its own
+/// `stopped` check can still write, because nothing makes check-and-write one operation. Every send
+/// that *reaches* the check from here is refused, the second check after the submit delay catches one
+/// that was mid-message, and #219's write refusal covers the remainder. (Raised by an independent
+/// review, which was right that the first wording claimed a barrier.)
+///
+/// It is `stopped` rather than a new third flag on purpose, and it costs one thing worth naming: the
+/// transcript poll loop is `while !stopped`, so it ends too. That is the right trade even though a
+/// dead reader does not stop the CLI from *writing* its transcript — the session takes no more input
+/// and CADRE can see nothing it does, so continuing to normalize a file for it would keep a chat view
+/// growing under a terminal that is gone, which is the same disagreement between state and reality
+/// pointing the other way.
+///
+/// **Asynchronous half: the queue.** Deciding whether this end is news needs a wait (see
+/// [`DEFAULT_READER_END_GRACE_MS`]) and emits an event, neither of which belongs on a thread that is
+/// exiting. So the reason is handed to [`report_reader_end`] through an unbounded queue, which
+/// `send` cannot block on.
+///
+/// # What this deliberately does **not** do: end the session, or take it off the roster
+///
+/// #222 asked whether a dead reader should also flip the session's summary off `running`. It should
+/// not, and the reason is that `running` is *true*: the child has not exited, and the daemon's only
+/// path off the roster (`cadre-daemon`'s `finish_session`) is the agent's event stream ending, which
+/// is the child's exit reported by the exit watcher below. Driving it from here would mean closing
+/// the sink — declaring the conversation over — for a process that is still working, still writing
+/// its transcript, and still the daemon's to kill.
+///
+/// What was wrong in #187 was never that `ps` said `running`. It was that **nothing else said
+/// anything**: input was accepted into a void and no event named the state. Both of those are fixed
+/// here, and the roster stays honest by leaving the process's own liveness to the process.
+///
+/// The pairing is worth stating out loud because it is not automatic in the other direction either:
+/// `finish_session` returns early while a rebind is in flight and on an epoch mismatch, so `stopped`
+/// and a `running` roster row can coexist by design. "Set `stopped`" was never a claim about the
+/// roster, and reading it as one is how a later change would come to expect a transition nothing
+/// emits.
+fn reader_end_sink(
+    stopped: Arc<AtomicBool>,
+    reasons: tokio::sync::mpsc::UnboundedSender<ReaderEnd>,
+) -> ReaderEndSink {
+    ReaderEndSink::new(move |end| {
+        stopped.store(true, Ordering::SeqCst);
+        // Dropped in silence when nobody is draining: the async half returns once the child's exit
+        // has been published, because the `exited` event says everything there is to say from then
+        // on. A failed send here means exactly that, and is not a second thing to report.
+        let _ = reasons.send(end);
+    })
+}
+
+/// The `exited` status for one end of a terminal.
+///
+/// **`exitCode` alone is not the whole truth, and issue #222 is why.** `PtyExit::synthetic` is set
+/// when the code is CADRE's stand-in rather than the child's — a `waitpid` that failed, or a reaper
+/// that vanished — and a `1` from either is byte-identical to the `1` a crashing CLI reports. So the
+/// stand-in is marked, and the reason it is a stand-in travels with it.
+///
+/// Additive: `phase` and `exitCode` keep their existing shape, because
+/// `cadre-cli`'s wrapper matches `phase == "exited"` to end its terminal and reads `exitCode` for
+/// its own status. A session CADRE lost track of still *ended* as far as that wrapper is concerned.
+fn exited_status(exit: &PtyExit) -> serde_json::Value {
+    let mut data = json!({ "phase": "exited", "exitCode": exit.exit_code });
+    if let Some(reason) = &exit.synthetic {
+        data["exitCodeSynthetic"] = json!(true);
+        data["reason"] = json!(reason);
+    }
+    data
+}
+
+/// Does this exit account for a reader that has ended?
+///
+/// Only a status that is genuinely the child's does. A [`PtyExit::synthetic`] one is CADRE's stand-in
+/// for a status it could not obtain, and its own reason says the process may still be running — using
+/// it to explain away a dead reader would be one failure excusing another, and the two together are
+/// the worst state issue #222 exists to name. `None` is "no exit has been published", which explains
+/// nothing either. (Raised by an independent review.)
+fn exit_explains_reader_end(exit: Option<&PtyExit>) -> bool {
+    exit.is_some_and(|exit| !exit.is_synthetic())
+}
+
+/// Say that this terminal's byte stream ended — but only if the child exiting is not the explanation.
+///
+/// Split out of the task that calls it so the decision is testable at both of its outcomes without
+/// a real `claude`: the whole content of this function is *which* of them happens.
+///
+/// # A **real** exit explains this end; a synthetic one does not
+///
+/// `handle.wait()` resolving is not on its own evidence that the child went — [`PtyExit::synthetic`]
+/// is CADRE's stand-in for a status it could not obtain, and its own reason says "the process may
+/// still be running". Suppressing the report on one of those would use a failure to explain a
+/// failure, and the two together (a terminal gone deaf *and* a child that could not be reaped) is the
+/// worst state this whole change exists to name. So only a status that is genuinely the child's
+/// counts. (Raised by an independent review.)
+///
+/// # What the wording may claim is bounded by what a timeout proves
+///
+/// A grace period that elapsed proves that **no exit was observed in it**, not that the process is
+/// alive: the reaper thread or this task could simply have been starved. So the reason says what was
+/// seen — the stream ended, and no exit followed within the window — and leaves the inference to a
+/// reader who can go and look at the pid. Same rule as
+/// [`DEFAULT_TRANSCRIPT_SILENCE_MS`]'s wording, and for the same reason. (Raised by an independent
+/// review.)
+async fn report_reader_end(
+    sink: &EventSink,
+    handle: &PtyHandle,
+    grace: Duration,
+    pid: u32,
+    end: &ReaderEnd,
+) {
+    if exit_explains_reader_end(tokio::time::timeout(grace, handle.wait()).await.ok().as_ref()) {
+        // The child exited, which is what closed the slave, which is what ended the read. The
+        // `exited` event carries this end already and is the authoritative statement about it.
+        return;
+    }
+    // Re-read without waiting, immediately before speaking. The window between the timeout firing
+    // and this emit is a scheduler hop, and an exit landing inside it would make this aside both
+    // wrong and *late* — the caller emits `exited` next, so the two would be adjacent and would
+    // disagree. Not a lock, and it does not need to be: the caller's ordering is what guarantees this
+    // aside precedes `exited`, and this only stops it being raised about an end already explained.
+    if exit_explains_reader_end(handle.exit_watch().borrow().as_ref()) {
+        return;
+    }
+    let window = grace.as_millis();
+    sink.emit(
+        EventKind::Status,
+        json!({
+            "phase": "running",
+            "terminal": false,
+            "reason": format!(
+                "this terminal's output stream ended ({}) and pid {pid} reported no exit in the \
+                 {window}ms since; nothing more can be read from this terminal, and a message sent \
+                 to this session from here is refused rather than typed into something whose \
+                 effect nobody can see — stop it and rebind",
+                end.describe()
+            ),
+        }),
+    );
 }
 
 /// One binding: a PTY to display, and (usually) a transcript to normalize.
@@ -516,6 +761,7 @@ struct PtySession {
     sink: EventSink,
     submit_delay: Duration,
     transcript_silence: Duration,
+    reader_end_grace: Duration,
     stopped: Arc<AtomicBool>,
     queued: Arc<AtomicU64>,
     /// Serializes `send()`, so two messages cannot interleave across the gap before the CR.
@@ -530,14 +776,44 @@ struct PtySession {
 }
 
 impl PtySession {
-    fn start_channels(self: &Arc<Self>, opts: &SpawnOptions) {
-        // The exit watcher. Ends the session exactly as an SDK query completing does — said as a
-        // *status* rather than an error even for a non-zero code, because a human typing `/exit` in
-        // the TUI is the ordinary way a PTY binding ends and the exit code is what tells the two
-        // cases apart.
+    fn start_channels(
+        self: &Arc<Self>,
+        opts: &SpawnOptions,
+        mut reader_ends: tokio::sync::mpsc::UnboundedReceiver<ReaderEnd>,
+    ) {
+        // The lifecycle watcher: the reader-end aside (issue #222), then the exit.
+        //
+        // **One task rather than two, and the ordering is the reason.** Both of these emit on the
+        // same stream and the exit *closes* it, so two tasks would race — a reader-end aside whose
+        // grace expired just as the child went could land after `exited` (out of order) or after
+        // `close` (swallowed), nondeterministically. Sequencing them here makes "`exited` is the last
+        // event" hold by construction, which is what the close below already claims. It costs no
+        // latency: `report_reader_end` returns the instant the exit arrives, so the ordinary path
+        // spends nothing here. (Raised by an independent review.)
+        //
+        // The `select!` is what keeps a *missing* reader end from delaying the exit forever: the
+        // reader thread owns the sender and a reader parked in `pause` never drops it, so `recv()`
+        // alone is not a lifetime.
         let session = Arc::clone(self);
         let handle = Arc::clone(&self.handle);
+        let grace = self.reader_end_grace;
+        let pid = self.channel.pid();
         tokio::spawn(async move {
+            // `stopped` is already set by the time anything arrives here — that happens on the
+            // reader's own thread, see [`reader_end_sink`] — so this only decides whether the end is
+            // news and says so.
+            let reader_end = tokio::select! {
+                end = reader_ends.recv() => end,
+                _ = handle.wait() => None,
+            };
+            if let Some(end) = reader_end {
+                report_reader_end(&session.sink, &handle, grace, pid, &end).await;
+            }
+
+            // The exit. Ends the session exactly as an SDK query completing does — said as a
+            // *status* rather than an error even for a non-zero code, because a human typing `/exit`
+            // in the TUI is the ordinary way a PTY binding ends and the exit code is what tells the
+            // two cases apart.
             let exit = handle.wait().await;
             // `stopped` is set here too, and that is what makes the split write safe. A message
             // being typed when the CLI exits has its CR still to come; without this the Return
@@ -545,9 +821,7 @@ impl PtySession {
             // the same nothing, and the silence check would be armed for a session that had already
             // ended.
             session.disarm().await;
-            session
-                .sink
-                .emit(EventKind::Status, json!({ "phase": "exited", "exitCode": exit.exit_code }));
+            session.sink.emit(EventKind::Status, exited_status(&exit));
             // **After the last event, and this is the line that lets a `pty` session be stopped at
             // all.** The daemon's `stop` waits for the agent's event pump to finish, and the pump
             // finishes when this stream ends — but the session object holds a sink (and the approval
@@ -695,6 +969,30 @@ impl PtySession {
     }
 }
 
+/// **The detector for issue #223, and the only place the leak is observable.**
+///
+/// `queued` can only be read *meaningfully* at a moment when no send can be in flight, and there is
+/// exactly one such moment: this one. Every `send` future borrows `&self` through the `SessionHandle`
+/// that owns an `Arc<PtySession>`, so no future can outlive the last `Arc` — by the time this runs,
+/// every slot that was ever admitted has been released or leaked, and nothing else will change the
+/// number.
+///
+/// A `debug_assert!` rather than a log, because a counter that drifts upward has no self-correcting
+/// path: the leak is silent until the sixteenth one, and by then it presents as congestion on an
+/// empty queue with nothing to connect it to whatever introduced it. Failing the test run that
+/// introduces it is the only cheap way to hear about it. Release builds pay nothing.
+impl Drop for PtySession {
+    fn drop(&mut self) {
+        debug_assert_eq!(
+            self.queued.load(Ordering::SeqCst),
+            0,
+            "a PTY session ended with in-flight sends still counted, which is a leaked queue slot: \
+             every `send` holds a `QueuedSend` and no future can outlive this object, so a non-zero \
+             count here means one was admitted and never released"
+        );
+    }
+}
+
 /// The public session object. A newtype over the `Arc` so the background tasks above can hold the
 /// same state without the trait needing `Arc<Self>` receivers.
 #[derive(Debug)]
@@ -726,18 +1024,21 @@ impl AgentSession for SessionHandle {
     /// messages a send is *refused* rather than parked — refused loudly, which is the whole subject
     /// of the defect this split fixed.
     ///
+    /// The slot is held by a [`QueuedSend`] rather than released by a matching statement, because
+    /// this future can be **dropped** at any await in it and a dropped future runs no statements
+    /// (issue #223).
+    ///
     /// No echo of our own: §7.2 R2 forbids optimistic rendering in `pty` mode, because the PTY
     /// echoes the keystrokes to every terminal view and the CLI later writes the user turn to the
     /// transcript. The daemon enforces that; this method only types.
     async fn send(&self, text: &str) -> Result<(), AdapterError> {
         let session = &self.0;
-        if session.queued.load(Ordering::SeqCst) as usize >= MAX_QUEUED_SENDS {
+        let Some(_slot) = QueuedSend::admit(&session.queued) else {
             return Err(AdapterError::BadRequest(format!(
                 "{MAX_QUEUED_SENDS} messages are already waiting to be typed into this terminal; \
                  wait for them to be sent"
             )));
-        }
-        session.queued.fetch_add(1, Ordering::SeqCst);
+        };
         let _order = session.writes.lock().await;
         let result = async {
             // `stopped` covers both ways a PTY stops taking writes: `stop()`, and the CLI exiting
@@ -805,7 +1106,8 @@ impl AgentSession for SessionHandle {
             Ok(())
         }
         .await;
-        session.queued.fetch_sub(1, Ordering::SeqCst);
+        // No `fetch_sub` here: `_slot` releases it on the way out of this scope, which is the only
+        // exit a *dropped* future takes as well. See [`QueuedSend`].
         result
     }
 
@@ -853,11 +1155,17 @@ impl AgentSession for SessionHandle {
         // Not short-circuited on `stopped`, which the CLI exiting on its own also sets: a caller
         // that stops an already-exited session still expects the stream closed and the tailer
         // stopped. The *kill* is idempotent in the PTY layer, so there is nothing to guard here.
-        let gone = self.0.stopped.load(Ordering::SeqCst);
+        //
+        // **And the kill is no longer guarded on `stopped` either, which issue #222 made a
+        // correctness matter rather than a tidy-up.** This used to skip `kill()` when `stopped` was
+        // already set, on the reasoning that only an exit sets it — and once the reader's death sets
+        // it too, that reasoning inverts: the one session that most needs killing, a live child
+        // behind a dead terminal, would have been the one `stop` left running. `PtyHandle::kill`
+        // already asks the only question worth asking (`exited`, the child's own state) and is
+        // documented as a no-op past it, so the guard here was never doing anything but shadowing
+        // that check with a worse one. (Found by an independent review.)
         self.0.disarm().await;
-        if !gone {
-            self.0.handle.kill();
-        }
+        self.0.handle.kill();
         Ok(())
     }
 
@@ -1102,23 +1410,27 @@ mod tests {
     /// builds one from a child that has already exited, because `start_channels` is deliberately not
     /// called: with no exit watcher running, `stopped` stays `false`, which is exactly the state
     /// issue #187 was reported in (the daemon believed the terminal was alive).
-    fn session_over(channel: Arc<dyn PtyChannel>) -> (SessionHandle, Events) {
-        let (file, args) = if cfg!(windows) {
-            ("cmd.exe".to_string(), vec!["/c".to_string(), "exit".to_string()])
-        } else {
-            ("/bin/sh".to_string(), vec!["-c".to_string(), "exit 0".to_string()])
-        };
-        let handle = spawn_pty(&SpawnPtyOptions {
-            file,
-            args,
-            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
-            cols: DEFAULT_PTY_COLS,
-            rows: DEFAULT_PTY_ROWS,
-            env: None,
-            term: None,
-        })
-        .expect("a PTY and a shell");
+    ///
+    /// The third return is the **production** reader-end sink over this session's own `stopped`, so a
+    /// test can do what the reader thread does without a terminal that has to be made to die. It is
+    /// built by [`reader_end_sink`] rather than by the test, because a test that set `stopped`
+    /// itself would assert nothing about the wiring.
+    fn session_over(channel: Arc<dyn PtyChannel>) -> (SessionHandle, Events, ReaderEndSink) {
+        session_over_handle(channel, pty_that(false))
+    }
+
+    /// The same, over a caller-supplied terminal — for the one test whose child has to still be
+    /// running when `stop` reaches it.
+    fn session_over_handle(
+        channel: Arc<dyn PtyChannel>,
+        handle: PtyHandle,
+    ) -> (SessionHandle, Events, ReaderEndSink) {
         let (sink, events) = queue::channel();
+        let stopped = Arc::new(AtomicBool::new(false));
+        // The receiver is dropped: nothing here runs the async half, and the sink is documented to
+        // treat a queue nobody drains as a non-event.
+        let (reasons, _) = tokio::sync::mpsc::unbounded_channel();
+        let on_reader_end = reader_end_sink(Arc::clone(&stopped), reasons);
         let session = Arc::new(PtySession {
             channel,
             handle: Arc::new(handle),
@@ -1130,7 +1442,8 @@ mod tests {
             // Zero, so the test does not wait out a submit gap it is not measuring.
             submit_delay: Duration::ZERO,
             transcript_silence: Duration::from_millis(DEFAULT_TRANSCRIPT_SILENCE_MS),
-            stopped: Arc::new(AtomicBool::new(false)),
+            reader_end_grace: Duration::from_millis(DEFAULT_READER_END_GRACE_MS),
+            stopped,
             queued: Arc::new(AtomicU64::new(0)),
             writes: tokio::sync::Mutex::new(()),
             saw_line: Arc::new(AtomicBool::new(false)),
@@ -1143,7 +1456,7 @@ mod tests {
             silence_armed: Arc::new(AtomicBool::new(false)),
             byte_sub: Mutex::new(None),
         });
-        (SessionHandle(session), events)
+        (SessionHandle(session), events, on_reader_end)
     }
 
     /// **Issue #187.** A terminal that does not accept the bytes must not be reported as having
@@ -1159,7 +1472,7 @@ mod tests {
     #[tokio::test]
     async fn a_terminal_that_refuses_the_write_refuses_the_message_rather_than_reporting_success() {
         let (channel, budget, typed) = RefusingChannel::open();
-        let (session, _events) = session_over(channel);
+        let (session, _events, _on_reader_end) = session_over(channel);
 
         // The control: while the channel accepts, the message is typed and submitted.
         session.send("hello").await.expect("a channel that accepts must deliver");
@@ -1195,7 +1508,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_submit_is_reported_as_unconfirmed_rather_than_as_nothing_typed() {
         let (channel, budget, typed) = RefusingChannel::open();
-        let (session, _events) = session_over(channel);
+        let (session, _events, _on_reader_end) = session_over(channel);
         // Exactly one write, so the text lands and the CR does not.
         budget.store(1, Ordering::SeqCst);
         let refused = session
@@ -1220,9 +1533,252 @@ mod tests {
     #[tokio::test]
     async fn an_interrupt_the_terminal_refuses_is_reported() {
         let (channel, budget, _typed) = RefusingChannel::open();
-        let (session, _events) = session_over(channel);
+        let (session, _events, _on_reader_end) = session_over(channel);
         session.interrupt().await.expect("an accepting terminal takes the interrupt");
         budget.store(0, Ordering::SeqCst);
         session.interrupt().await.expect_err("a refused interrupt must not be reported as done");
+    }
+
+    /// **Issue #222.** A terminal whose reader has died takes no more messages.
+    ///
+    /// The channel here *accepts* every write, which is the whole point: this is not #219's refusal
+    /// coming back. The master is perfectly willing; there is simply nobody left reading the other
+    /// end, so a message typed into it is a message the person who sent it will never see again.
+    /// Before this, `stopped` stayed false through a reader's death, `send` answered `Ok(())`, and
+    /// `ps` reported the session `running` — #187's exact shape.
+    #[tokio::test]
+    async fn a_dead_reader_refuses_the_next_send_rather_than_typing_into_a_terminal_nobody_reads() {
+        let (channel, _budget, typed) = RefusingChannel::open();
+        let (session, _events, on_reader_end) = session_over(channel);
+        session.send("while it was alive").await.expect("a live terminal takes a message");
+
+        // Exactly what the reader thread does on its way out.
+        on_reader_end.report(ReaderEnd::Eof);
+
+        let refused = session
+            .send("after the reader died")
+            .await
+            .expect_err("a terminal nobody is reading must refuse, not accept in silence");
+        assert!(
+            refused.to_string().contains("has ended"),
+            "the refusal must say the session is over rather than blame the write: {refused}"
+        );
+        assert_eq!(
+            String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
+            "while it was alive\r",
+            "nothing may be typed into a terminal whose reader has ended, even though the channel \
+             would have accepted it"
+        );
+    }
+
+    /// A child that exits and a `sleep` that does not, for the two outcomes of the reader-end report.
+    fn pty_that(lives: bool) -> PtyHandle {
+        let (file, args) = match (cfg!(windows), lives) {
+            (true, true) => ("cmd.exe".to_string(), Vec::new()),
+            (true, false) => {
+                ("cmd.exe".to_string(), vec!["/c".to_string(), "exit".to_string()])
+            }
+            (false, true) => ("/bin/sh".to_string(), vec!["-i".to_string()]),
+            (false, false) => {
+                ("/bin/sh".to_string(), vec!["-c".to_string(), "exit 0".to_string()])
+            }
+        };
+        spawn_pty(&SpawnPtyOptions {
+            file,
+            args,
+            cwd: std::env::temp_dir().to_string_lossy().into_owned(),
+            cols: DEFAULT_PTY_COLS,
+            rows: DEFAULT_PTY_ROWS,
+            env: None,
+            term: None,
+            on_reader_end: None,
+        })
+        .expect("a PTY and a shell")
+    }
+
+    /// **Issue #222.** The reader ending under a *live* child is the state that used to be silent, and
+    /// it is now a sentence naming the pid and what it means for the person typing.
+    #[tokio::test]
+    async fn a_reader_that_ends_under_a_live_child_is_reported_with_its_reason() {
+        let handle = pty_that(true);
+        let (sink, mut events) = queue::channel();
+        // A grace period short enough for a test, whose *value* is deliberately not what is asserted.
+        report_reader_end(
+            &sink,
+            &handle,
+            Duration::from_millis(50),
+            4242,
+            &ReaderEnd::Error("Input/output error (os error 5)".to_string()),
+        )
+        .await;
+        handle.kill();
+        let event = events.try_recv().expect("a reader that died under a live child must be said");
+        assert_eq!(event.kind, EventKind::Status);
+        assert_eq!(event.data["terminal"], json!(false));
+        let reason = event.data["reason"].as_str().unwrap_or_default().to_string();
+        assert!(reason.contains("os error 5"), "the reason must carry the read's own error: {reason}");
+        assert!(reason.contains("4242"), "and the pid it is about: {reason}");
+        assert!(reason.contains("refused"), "and what it means for a sender: {reason}");
+        // What a timeout proves is that no exit was *observed*, not that the process is alive, and the
+        // wording is held to that. (Raised by an independent review.)
+        assert!(
+            reason.contains("reported no exit"),
+            "the reason must state the observation rather than infer liveness from it: {reason}"
+        );
+        assert!(events.try_recv().is_none(), "one report, not a stream of them");
+    }
+
+    /// **Issue #222, found by review.** Only a status that is genuinely the child's explains a reader
+    /// that ended.
+    ///
+    /// `handle.wait()` resolving is not evidence the child went: `PtyExit::unknown` is CADRE's
+    /// stand-in for a status it could not obtain, and its own reason says the process may still be
+    /// running. Suppressing the report on one of those would use a failure to explain a failure — and
+    /// a terminal gone deaf *plus* a child that could not be reaped is the worst state this change
+    /// exists to name, so it is the one that must not be swallowed.
+    ///
+    /// The predicate is asserted rather than the whole path, for the reason `process.rs` records
+    /// beside the same limit: a `waitpid` failure cannot be provoked from a test, so there is no way
+    /// to hand `report_reader_end` a synthetic exit through a real handle.
+    #[test]
+    fn a_status_cadre_invented_does_not_explain_a_dead_reader_away() {
+        assert!(
+            exit_explains_reader_end(Some(&PtyExit::child(0))),
+            "a child that really exited is what ends a read"
+        );
+        assert!(exit_explains_reader_end(Some(&PtyExit::child(1))), "including a crash");
+        assert!(
+            !exit_explains_reader_end(Some(&PtyExit::unknown("waiting on the child failed"))),
+            "a code CADRE invented explains nothing; the two failures together are the point"
+        );
+        assert!(!exit_explains_reader_end(None), "no exit at all explains nothing either");
+    }
+
+    /// **Issue #222, found by review.** A session whose reader died is still killable.
+    ///
+    /// `stop()` used to skip the kill whenever `stopped` was set, which was safe only while an exit
+    /// was the one thing that set it. Once a dead reader sets it too, that guard would leave the one
+    /// session that most needs killing — a live child behind a deaf terminal — running, and `stop`
+    /// would report success for it.
+    #[tokio::test]
+    async fn a_session_whose_reader_died_is_still_killed_by_stop() {
+        let (channel, _budget, _typed) = RefusingChannel::open();
+        let (session, _events, on_reader_end) = session_over_handle(channel, pty_that(true));
+        on_reader_end.report(ReaderEnd::Eof);
+        assert!(session.0.stopped.load(Ordering::SeqCst), "the reader's death set `stopped`");
+
+        session.stop().await.expect("stop must not refuse");
+        // The child was alive when `stop` ran, so this resolving at all is the assertion: without the
+        // kill it never does.
+        tokio::time::timeout(Duration::from_secs(30), session.0.handle.wait())
+            .await
+            .expect("a stopped session's child must actually be killed");
+    }
+
+    /// …and the ordinary end says nothing extra, which is what keeps the report above worth reading.
+    ///
+    /// A child exiting is what closes the slave, which is what ends the read — so on a healthy
+    /// session both threads fire at once, in an order nothing guarantees. A report emitted
+    /// unconditionally would appear on *every* exit, ahead of the `exited` event that already
+    /// explains it. See [`DEFAULT_READER_END_GRACE_MS`].
+    #[tokio::test]
+    async fn a_reader_that_ended_because_the_child_exited_adds_nothing_to_the_exit() {
+        let handle = pty_that(false);
+        let exit = tokio::time::timeout(Duration::from_secs(30), handle.wait())
+            .await
+            .expect("the child must exit");
+        assert!(!exit.is_synthetic(), "a reaped child's code is its own");
+        let (sink, mut events) = queue::channel();
+        report_reader_end(&sink, &handle, Duration::from_secs(5), handle.channel().pid(), &ReaderEnd::Eof)
+            .await;
+        assert!(
+            events.try_recv().is_none(),
+            "the exit explains this end, and a warning on every healthy session is how a reader \
+             learns to ignore the one that matters"
+        );
+    }
+
+    /// **Issue #223.** A `send` future dropped part-way through returns its queue slot.
+    ///
+    /// The cancellation is made deterministic by taking the lock `send` waits on, which parks the
+    /// future at the one await that every `send` reaches and none can skip. Without the RAII guard
+    /// the trailing `fetch_sub` is simply never reached — a dropped future runs no statements — and
+    /// the slot is leaked for the life of the session. Sixteen of these and every later
+    /// `session.input` is refused with "16 messages are already waiting" against an empty queue.
+    ///
+    /// The counter is read directly rather than by sending sixteen times and watching the seventeenth
+    /// fail: the leak is one increment, and a test that needed sixteen of them to see it would
+    /// describe the *symptom* a user reports instead of the defect.
+    #[tokio::test]
+    async fn a_send_dropped_before_it_finishes_returns_its_queue_slot() {
+        let (channel, _budget, typed) = RefusingChannel::open();
+        let (session, _events, _on_reader_end) = session_over(channel);
+        assert_eq!(session.0.queued.load(Ordering::SeqCst), 0);
+
+        // Held for the whole cancellation, so the future below cannot get past the lock and is
+        // certain to be dropped mid-flight rather than after finishing.
+        let order = session.0.writes.lock().await;
+        let mut cancelled = Box::pin(session.send("never typed"));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(50), &mut cancelled).await.is_err(),
+            "the write lock is held, so this send must still be in flight"
+        );
+        assert_eq!(
+            session.0.queued.load(Ordering::SeqCst),
+            1,
+            "an in-flight send occupies a slot; that is what makes the leak possible"
+        );
+
+        drop(cancelled);
+        assert_eq!(
+            session.0.queued.load(Ordering::SeqCst),
+            0,
+            "a cancelled send must return its slot — a counter that only rises refuses every later \
+             message with a full queue while the queue is empty"
+        );
+        drop(order);
+
+        // And the session still works, which is the consequence the count stands for.
+        session.send("typed").await.expect("a session with its slots back must still accept");
+        assert_eq!(
+            String::from_utf8_lossy(&typed.lock().expect("typed").clone()),
+            "typed\r",
+            "the cancelled message was never written, and the next one was"
+        );
+    }
+
+    /// …and admission is one atomic step, so a bound that says sixteen means sixteen.
+    #[tokio::test]
+    async fn the_queue_admits_exactly_its_bound_and_then_refuses() {
+        let (channel, _budget, _typed) = RefusingChannel::open();
+        let (session, _events, _on_reader_end) = session_over(channel);
+        let queued = Arc::clone(&session.0.queued);
+        let admitted: Vec<_> =
+            (0..MAX_QUEUED_SENDS).map(|_| QueuedSend::admit(&queued).expect("under the bound")).collect();
+        assert_eq!(queued.load(Ordering::SeqCst), MAX_QUEUED_SENDS as u64);
+        assert!(QueuedSend::admit(&queued).is_none(), "the bound is a bound");
+        // Refused *by the same accounting* the public path uses, so the message a caller sees is the
+        // queue-full one rather than a write failure.
+        let refused = session.send("seventeenth").await.expect_err("a full queue refuses");
+        assert!(refused.to_string().contains("already waiting"), "{refused}");
+        drop(admitted);
+        assert_eq!(queued.load(Ordering::SeqCst), 0, "releasing every slot empties the queue");
+    }
+
+    /// **Issue #222.** A code CADRE invented is marked as such in the one event a client reads to
+    /// find out how a session ended.
+    #[test]
+    fn an_exit_status_cadre_had_to_invent_says_so_where_a_client_will_see_it() {
+        let real = exited_status(&PtyExit::child(1));
+        assert_eq!(real, json!({ "phase": "exited", "exitCode": 1 }));
+        assert!(real.get("exitCodeSynthetic").is_none(), "a real exit claims nothing extra");
+
+        let lost = exited_status(&PtyExit::unknown("waiting on this terminal's child failed (EINTR)"));
+        // The shape `cadre-cli`'s wrapper matches on is unchanged: a session CADRE lost track of has
+        // still ended, and the wrapper must still end with it.
+        assert_eq!(lost["phase"], json!("exited"));
+        assert_eq!(lost["exitCode"], json!(1));
+        assert_eq!(lost["exitCodeSynthetic"], json!(true));
+        assert!(lost["reason"].as_str().unwrap_or_default().contains("EINTR"), "{lost}");
     }
 }
