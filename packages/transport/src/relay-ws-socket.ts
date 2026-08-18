@@ -119,6 +119,15 @@ export const MAX_PENDING_ACKS = 256;
 export const RELAY_WS_CLOSE = {
   PROTOCOL: 4400,
   UNAUTHORIZED: 4401,
+  /**
+   * §3.1: the token was accepted and the proof of possession was not.
+   *
+   * The one refusal a close *code* identifies on its own, and — unlike `UNAUTHORIZED` — it is
+   * **terminal here**. A 4401 may be an expired credential, so redialling with a freshly minted
+   * token is the right move; a 4403 says this process does not hold the key its own token names,
+   * and a fresh token is bound to the same key. Retrying it is the loop §11 warns about.
+   */
+  PROOF_FAILED: 4403,
   HANDSHAKE_TIMEOUT: 4408,
   /** Emitted by the WebSocket layer when a message exceeded the 1 MiB ceiling of §6. */
   TOO_LARGE: 1009,
@@ -530,21 +539,26 @@ class RelayWsSocket implements RelaySocket {
    * this is written straight to the socket rather than queued — the queue is drained on `ready`,
    * which is precisely what this is a precondition of.
    *
-   * A missing signer, a signer that throws, and a challenge carrying no nonce are one outcome: the
-   * attempt is abandoned with a reason. Waiting instead would report a connect timeout about a
-   * relay that answered instantly, which sends whoever reads the log to the network.
+   * A missing signer and a signer that throws are one outcome, and it is **terminal**: neither is
+   * a relay this client could reach on a later attempt, they are this process being unable to
+   * prove what it claims to be, and redialling produces the identical failure at 30-second
+   * intervals with nothing in the log but a connect error. Marked terminal here rather than left
+   * to `onSocketClosed`, because there is no close code to classify — the socket was never
+   * refused, this client gave up on it. A challenge with no nonce is *not* terminal: that is a
+   * relay speaking something this client does not understand, which a redial may find fixed.
    */
   private async answerChallenge(generation: number, envelope: Envelope): Promise<void> {
     const nonce = (envelope.data as { nonce?: unknown } | undefined)?.nonce;
     const sign = this.options.signPossessionChallenge;
-    const fail = (why: string): void => {
+    const fail = (why: string, terminal: boolean): void => {
       if (generation !== this.generation) return;
+      if (terminal) this.terminal = true;
       const socket = this.ws;
       if (socket) this.closeSocket(socket);
       this.onSocketClosed(generation, 1006, why);
     };
     if (typeof nonce !== "string" || nonce === "") {
-      fail("the relay's possession challenge carried no nonce");
+      fail("the relay's possession challenge carried no nonce", false);
       return;
     }
     if (sign === undefined) {
@@ -552,6 +566,7 @@ class RelayWsSocket implements RelaySocket {
         "the relay asked this connection to prove possession of a machine key, and no " +
           "signPossessionChallenge was configured - this socket is authenticating as a machine " +
           "with no key to answer with",
+        true,
       );
       return;
     }
@@ -559,7 +574,7 @@ class RelayWsSocket implements RelaySocket {
     try {
       proof = await sign(nonce);
     } catch (err) {
-      fail(`signing the possession challenge failed: ${err instanceof Error ? err.message : String(err)}`);
+      fail(`signing the possession challenge failed: ${err instanceof Error ? err.message : String(err)}`, true);
       return;
     }
     if (generation !== this.generation) return; // the attempt was abandoned while signing
@@ -638,6 +653,16 @@ class RelayWsSocket implements RelaySocket {
       this.log(`[cadre:relay-ws] the relay refused this connection as a protocol violation (4400${reason ? `: ${reason}` : ""}).`);
     } else if (code === RELAY_WS_CLOSE.UNAUTHORIZED) {
       this.log(`[cadre:relay-ws] the relay refused this connection's token (4401). Retrying with a freshly minted one.`);
+    } else if (code === RELAY_WS_CLOSE.PROOF_FAILED) {
+      // Terminal by the *code*, which is the one place this client classifies a close that way.
+      // §4.3's evictions are recognised by their event because their close is 1000; this one has a
+      // code of its own precisely so it need not be, and a fresh token cannot help it.
+      this.terminal = true;
+      this.log(
+        `[cadre:relay-ws] the relay accepted this connection's token and refused its proof of ` +
+        `possession (4403${reason ? `: ${reason}` : ""}). Not retrying: this process is not signing ` +
+        `with the key its own machine token is bound to.`,
+      );
     }
 
     if (this.terminal) {

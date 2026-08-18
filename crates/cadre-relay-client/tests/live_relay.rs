@@ -98,12 +98,6 @@ fn jwks(key: &SigningKey) -> (String, String) {
     (kid, document)
 }
 
-/// One EdDSA access token, in the shape `internal/tokens` mints and `internal/auth` verifies.
-///
-/// **This is itself a cross-language check.** The Go relay's verifier is hand-rolled (see
-/// `internal/auth`'s package doc on why), and every token it sees in its own test suite was
-/// minted by its own signer. These are minted by a Rust one, so a disagreement about base64url
-/// padding, the signing input, or the claim set shows up as a 4401 here.
 /// The machine's **enrolment** key: the one a machine token is bound to through `cnf.jkt`, and the
 /// one this crate must sign the relay's challenge with (issue #153).
 ///
@@ -157,6 +151,12 @@ impl TokenSource for MachineCredential {
     }
 }
 
+/// One EdDSA access token, in the shape `internal/tokens` mints and `internal/auth` verifies.
+///
+/// **This is itself a cross-language check.** The Go relay's verifier is hand-rolled (see
+/// `internal/auth`'s package doc on why), and every token it sees in its own test suite was
+/// minted by its own signer. These are minted by a Rust one, so a disagreement about base64url
+/// padding, the signing input, or the claim set shows up as a 4401 here.
 fn token(key: &SigningKey, kid: &str, kind: &str, subject: &str) -> String {
     let audience = if kind == "machine" { MACHINE_AUDIENCE } else { USER_AUDIENCE };
     // A machine token carries the binding; a user token must not (#153).
@@ -534,10 +534,12 @@ async fn a_machine_token_without_the_key_is_refused_for_the_proof() {
     assert_eq!(outcome.err(), Some(ConnectError::Refused(CloseCause::ProofFailed)));
 
     // And a source that cannot answer at all -- every relay client built before #153 -- is
-    // reported as the misconfiguration it is rather than as a silent hang.
+    // reported as the misconfiguration it is rather than as a silent hang. `ProofUnavailable`, not
+    // `TokenUnavailable`: the authenticator is not down, this process has no key, and the two want
+    // opposite retry behaviour.
     let outcome = harness.connect(harness.machine_token(MACHINE)).await;
     assert!(
-        matches!(outcome.err(), Some(ConnectError::Refused(CloseCause::TokenUnavailable(_)))),
+        matches!(outcome.err(), Some(ConnectError::Refused(CloseCause::ProofUnavailable(_)))),
         "a token source with no machine key must say so"
     );
 }

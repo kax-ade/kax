@@ -137,9 +137,10 @@ pub trait TokenSource: Send + Sync + 'static {
     ///
     /// A user principal is never challenged, so most implementations never need this — but a
     /// source that *is* asked and has no key must fail loudly rather than send something. The
-    /// error ends the handshake as [`CloseCause::TokenUnavailable`], which is retryable: a
-    /// misconfigured daemon then backs off instead of hammering the relay, and says why in the
-    /// message.
+    /// error ends the handshake as [`CloseCause::ProofUnavailable`], which is **terminal**: unlike
+    /// a token that could not be minted, this is not an outage at some other service. It is this
+    /// process being unable to prove what it claims to be, and every later attempt reaches the same
+    /// missing key.
     ///
     /// # Errors
     ///
@@ -265,6 +266,15 @@ pub enum CloseCause {
     /// is fixed by redialling, and unlike [`Self::Unauthorized`] no `retry_unauthorized` escape
     /// applies, because minting a *fresh* token would produce a token bound to the same key.
     ProofFailed,
+    /// The [`TokenSource`] could not produce a possession proof at all: no machine key, or a key it
+    /// cannot sign with. Carries the reason.
+    ///
+    /// **Terminal, and deliberately not [`Self::TokenUnavailable`].** They look alike and are
+    /// opposite: a token that cannot be minted is an *authenticator* that is unreachable, which the
+    /// next attempt may find up, whereas this is local configuration and the next attempt reaches
+    /// the same missing key. Folding it into the retryable case would give a daemon wired up wrong
+    /// an endless 30-second backoff whose only symptom is that nothing ever connects.
+    ProofUnavailable(String),
     /// Close `4408`, or no `ready` within [`RelayClientOptions::handshake_timeout`].
     HandshakeTimeout,
     /// Close `1009`: a message exceeded [`MAX_SOCKET_MESSAGE_BYTES`]. Emitted by the WebSocket
@@ -305,6 +315,7 @@ impl CloseCause {
             Self::Requested
             | Self::Protocol(_)
             | Self::ProofFailed
+            | Self::ProofUnavailable(_)
             | Self::Revoked
             | Self::Fenced
             | Self::ProtocolMismatch
@@ -976,7 +987,7 @@ impl<T: TokenSource> Driver<T> {
                                     .tokens
                                     .prove_possession(&challenge.nonce)
                                     .await
-                                    .map_err(CloseCause::TokenUnavailable)?;
+                                    .map_err(CloseCause::ProofUnavailable)?;
                                 let answer = Envelope::correlated(
                                     event::PROOF,
                                     &id,
@@ -1425,6 +1436,12 @@ mod tests {
     fn close_codes_map_to_causes() {
         assert_eq!(classify(Some(4400), "expected hello", None), CloseCause::Protocol("expected hello".into()));
         assert_eq!(classify(Some(4401), "unauthorized", None), CloseCause::Unauthorized);
+        // #153: its own code, so a client can tell "mint a new token" from "you do not hold the
+        // key". Read from the close alone -- unlike the terminal events, which 1000 cannot carry.
+        assert_eq!(classify(Some(4403), "proof of possession failed", None), CloseCause::ProofFailed);
+        // 1011 is a *relay* fault posing the challenge, and stays retryable: a server failure
+        // reported as a client's permanent misconfiguration would take the fleet offline.
+        assert!(matches!(classify(Some(1011), "cannot pose a challenge", None), CloseCause::Transport(_)));
         assert_eq!(classify(Some(4408), "handshake timeout", None), CloseCause::HandshakeTimeout);
         assert_eq!(classify(Some(1009), "", None), CloseCause::TooLarge);
         assert_eq!(classify(Some(4426), "", None), CloseCause::ProtocolMismatch);
@@ -1444,6 +1461,16 @@ mod tests {
         assert!(!CloseCause::TooLarge.is_terminal(&default));
         assert!(!CloseCause::TokenUnavailable("x".into()).is_terminal(&default));
         assert!(CloseCause::Protocol("x".into()).is_terminal(&default));
+        // Both halves of #153 are terminal, and the second is the one that is easy to get wrong:
+        // "I could not produce a proof" is local configuration, not an authenticator outage, so it
+        // must not inherit TokenUnavailable's retry.
+        assert!(CloseCause::ProofFailed.is_terminal(&default));
+        assert!(CloseCause::ProofUnavailable("no machine key".into()).is_terminal(&default));
+        // And not even with the escape hatch that makes a 4401 worth redialling: a freshly minted
+        // token is bound to the same key that just failed.
+        let retrying = ReconnectPolicy { retry_unauthorized: true, ..default };
+        assert!(CloseCause::ProofFailed.is_terminal(&retrying));
+        assert!(!CloseCause::Unauthorized.is_terminal(&retrying));
         assert!(CloseCause::Revoked.is_terminal(&default));
         assert!(CloseCause::Fenced.is_terminal(&default));
         assert!(CloseCause::ProtocolMismatch.is_terminal(&default));

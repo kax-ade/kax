@@ -63,6 +63,17 @@ const (
 	// `revoked` event, which is written first and drained before the close, and its token is
 	// refused now anyway. Recorded in the protocol findings note.
 	CloseRevoked = 1000
+
+	// CloseInternalError is RFC 6455's 1011: this relay could not carry out the request because
+	// something on *its* side failed.
+	//
+	// One use today -- an entropy failure while posing §3.1's challenge -- and it is here rather
+	// than reusing CloseProofFailed for a reason worth stating, because the two look alike from the
+	// server's side and are opposite from the client's. 4403 says "you do not hold the key", which
+	// every client in this repo treats as terminal; this says "try again", which is the truth about
+	// a relay that momentarily could not read random bytes. A server fault dressed as a client
+	// misconfiguration would take a fleet offline until each daemon was restarted by hand.
+	CloseInternalError = 1011
 )
 
 // Envelope is one text message: `{"type":…, "id"?:…, "data"?:…}` (§2).

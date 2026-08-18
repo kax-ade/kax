@@ -126,6 +126,7 @@ On failure the relay **closes** — it does not reply:
 | `4403` | the token was accepted and the proof of possession was not (§3.1) |
 | `4408` | no `hello` within 10 s |
 | `1009` | a message exceeded the size ceiling (§6); emitted by the WebSocket layer |
+| `1011` | the relay itself failed while posing §3.1's challenge — **retry this one** |
 
 A token refusal says nothing beyond the code: `4401` is the only verdict, whether the signature was
 wrong, the audience was wrong, the epoch floor rejected it, or a machine token carried no `cnf`.
@@ -176,6 +177,9 @@ relay  → client  ready      …
   without the prefix a proof produced here would be a valid answer to that route.
 - The exchange happens inside the 10 s handshake budget; a peer that receives a challenge and says
   nothing is closed with `4408`, not `4403`.
+- A relay that cannot produce a nonce closes `1011`, not `4403`. The distinction is the whole point
+  of spending a code: `4403` is terminal at every client, and a relay's own failure reported as a
+  client's permanent misconfiguration would take a fleet offline until each daemon was restarted.
 
 **A failed proof is `4403`, deliberately not `4401`.** The three refusals a machine can meet call
 for three different responses — mint a fresh token (`4401`), fix the key this process is using
@@ -413,7 +417,9 @@ principal and will not heal, and a client that redials through it loops until it
 `4403` is the second signal, and the only refusal a *code* alone identifies: the token was fine and
 the possession proof was not (§3.1), which no redial fixes because a freshly minted token is bound
 to the same key it just failed to prove. Treat it as terminal and say so — a wrong key file
-otherwise presents as an endless backoff with nothing in any log.
+otherwise presents as an endless backoff with nothing in any log. The same applies to a client that
+is *asked* for a proof and has no key to answer with: that is local configuration, not an outage,
+and it must not inherit the retry a failed token mint gets.
 
 Every other close — including `1009`, `4400` and `4401` — is worth retrying, because a refused token
 may be re-mintable and the alternative is a client that gives up silently. **This applies to the

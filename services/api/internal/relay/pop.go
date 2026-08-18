@@ -181,13 +181,19 @@ func decodePopProof(data json.RawMessage) (popProof, bool) {
 func (s *Server) proveMachineKey(ctx context.Context, conn *Conn, principal auth.Principal, id *string) bool {
 	nonce := make([]byte, popNonceSize)
 	if _, err := rand.Read(nonce); err != nil {
-		// Refused rather than skipped. A relay that cannot read entropy cannot pose a challenge,
-		// and admitting the connection anyway would turn an entropy failure into a silent return
-		// to bearer semantics -- exactly the "accept it for a transition" behaviour this design
+		// Refused rather than skipped: a relay that cannot read entropy cannot pose a challenge, and
+		// admitting the connection anyway would turn an entropy failure into a silent return to
+		// bearer semantics -- exactly the "accept it for a transition" behaviour this design
 		// declined to build.
+		//
+		// **1011 and not 4403**, which is the distinction an independent review caught. 4403 is
+		// terminal at every client in this repo, and correctly so: it says the peer does not hold
+		// the key. This says *this relay* is broken, which the next attempt may find fixed -- and a
+		// server fault reported as a client's permanent misconfiguration takes the fleet offline
+		// until somebody restarts every daemon.
 		s.log.Error("relay: refusing a machine handshake because no nonce could be read",
 			"connection", conn.id, "error", err)
-		conn.closeWith(CloseProofFailed, "proof of possession failed")
+		conn.closeWith(CloseInternalError, "cannot pose a challenge")
 		return false
 	}
 	nonceB64 := tokens.MachineKeyEncoding.EncodeToString(nonce)
