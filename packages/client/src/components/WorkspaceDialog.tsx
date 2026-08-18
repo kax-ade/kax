@@ -1,7 +1,6 @@
 import { useState } from "react";
-import { Plus } from "lucide-react";
 import { useController, useSessionState } from "../react/context.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import { selectActiveServer, type JoinedServer } from "../store/context.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Input } from "./ui/input.js";
@@ -9,57 +8,51 @@ import { Label } from "./ui/label.js";
 import { SignInDialog } from "./SignInDialog.js";
 
 /**
- * The one door: relays and their workspaces on the left, create or join on the right.
+ * The rail's `+`: create a workspace on the server you are on, or join one with an invite code.
  *
- * Replaces `AddWorkspaceDialog`. Two changes of substance beyond the layout:
+ * It used to be two panes - every server and its workspaces on the left, create/join on the right -
+ * and the left pane is gone. Server selection is the corner's job now, and the rail above already
+ * lists the active server's workspaces, so the pane was a third place answering "which server am I
+ * on" and the only one of the three that could disagree with the other two.
  *
- * **Pinning moved into the left pane.** It used to be a third stacked section of checkboxes
- * with an apply button. As a toggle on the workspace row it stops being a separate errand: the
- * left pane answers "what do I already have" and the right answers "get me something new".
+ * The Pin toggles went with it. Pins are no longer what the rail lists (it lists what the server
+ * says you have); they are the fallback it falls back to while a server is not connected, which is
+ * bookkeeping rather than something to ask a user to curate.
  *
- * **This opens when signed out.** The rail's `+` renders with no accounts now, so the empty
- * state is a real screen rather than an impossible one — `+ Add a relay…` is the only thing to
- * press, and it leads to sign-in, which returns here with that relay selected. Signing in stops
- * being a goal in itself and becomes a step inside joining a workspace.
+ * With no server this is a dead end, so it says so in one line and offers the way out - the same
+ * join flow the corner opens, arrived at from the button someone pressed expecting a workspace.
  */
 export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
-  const controller = useController();
-  const relayAccounts = useSessionState((s) => s.relayAccounts);
+  const servers = useSessionState((s) => s.servers);
+  const active = useSessionState((s) => s.active);
   const contexts = useSessionState((s) => s.contexts);
-  const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
-  const pinWorkspace = useSessionState((s) => s.pinWorkspace);
-  const unpinWorkspace = useSessionState((s) => s.unpinWorkspace);
-  const addRelayAccount = useSessionState((s) => s.addRelayAccount);
-  const ensureContextForAccount = useSessionState((s) => s.ensureContextForAccount);
+  const addServer = useSessionState((s) => s.addServer);
+  const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
+  const controller = useController();
+  const [joiningServer, setJoiningServer] = useState(false);
 
-  const [selectedRelayUrl, setSelectedRelayUrl] = useState(relayAccounts[0]?.relayUrl ?? "");
-  const [signingIn, setSigningIn] = useState(false);
+  // The server behind the active *context*, by the same selector the corner and the connection bar
+  // use. Anything else here would create a workspace somewhere other than where the user is looking.
+  const target = selectActiveServer({ servers, active, contexts });
 
-  const selected = relayAccounts.find((account) => account.relayUrl === selectedRelayUrl);
-
-  function selectRelay(relayUrl: string): void {
-    setSelectedRelayUrl(relayUrl);
-    void controller.switchContext({ contextId: relayUrl });
+  function joinedServer(server: JoinedServer): void {
+    addServer(server);
+    ensureContextForServer(server);
+    setJoiningServer(false);
+    void controller.switchContext({ contextId: server.serverId });
   }
 
-  function signedIn(account: PersistedRelayAccount): void {
-    addRelayAccount(account);
-    ensureContextForAccount(account);
-    setSigningIn(false);
-    selectRelay(account.relayUrl);
-  }
-
-  if (signingIn) {
+  if (joiningServer) {
     return (
       <SignInDialog
-        onClose={() => setSigningIn(false)}
-        onSignedIn={signedIn}
+        onClose={() => setJoiningServer(false)}
+        onSignedIn={joinedServer}
         // Written down as soon as it exists, before the recovery code is acknowledged. See
-        // SignInDialog for why that ordering is the difference between a saved account and a
+        // SignInDialog for why that ordering is the difference between a joined server and a
         // locked-out one.
-        onPersist={(account) => {
-          addRelayAccount(account);
-          ensureContextForAccount(account);
+        onPersist={(server) => {
+          addServer(server);
+          ensureContextForServer(server);
         }}
       />
     );
@@ -67,147 +60,41 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[90vh] gap-0 overflow-hidden p-0 sm:max-w-3xl" aria-label="workspaces">
+      {/* No `aria-label`: Radix points `aria-labelledby` at the `DialogTitle`, which wins over one,
+          so the old `aria-label="workspaces"` here named nothing and merely disagreed with the
+          heading a screen reader actually announced. */}
+      <DialogContent className="max-h-[90vh] gap-0 overflow-hidden p-0 sm:max-w-md">
         <DialogHeader className="border-b border-border px-5 py-4">
-          <DialogTitle>Workspaces</DialogTitle>
+          <DialogTitle>Add a workspace</DialogTitle>
+          {target ? (
+            // Which server this lands on, said once, where the action is: the corner names it too,
+            // but the corner is not on screen while a modal is.
+            <p className="text-xs text-muted-foreground">on {hostOf(target.relayUrl)}</p>
+          ) : null}
         </DialogHeader>
 
-        <div className="grid max-h-[70vh] grid-cols-[minmax(0,18rem)_minmax(0,1fr)] divide-x divide-border">
-          <RelayList
-            accounts={relayAccounts}
-            selectedRelayUrl={selectedRelayUrl}
-            contexts={contexts}
-            pinnedWorkspaces={pinnedWorkspaces}
-            onSelectRelay={selectRelay}
-            onAddRelay={() => setSigningIn(true)}
-            onTogglePin={(relayUrl, workspaceId, pinned) => {
-              if (pinned) unpinWorkspace({ relayUrl, workspaceId });
-              else pinWorkspace({ relayUrl, workspaceId });
-            }}
-            onOpenWorkspace={(relayUrl, workspaceId) => {
-              // Both, not just the relay. Dropping the workspace id here switched the context
-              // and then left the user on whatever workspace happened to be active, which looks
-              // exactly like the click not working.
-              void controller.switchContext({ contextId: relayUrl, workspaceId });
-              onClose();
-            }}
-          />
-          <CreateJoinTabs account={selected} onDone={onClose} />
-        </div>
+        {target ? (
+          <CreateJoinTabs server={target} onDone={onClose} />
+        ) : (
+          <div className="grid justify-items-center gap-3 p-8 text-center">
+            <p className="max-w-xs text-sm text-muted-foreground">
+              Workspaces live on a server. Join one, and this is where you add workspaces to it.
+            </p>
+            <Button type="button" onClick={() => setJoiningServer(true)}>
+              Join a server
+            </Button>
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function RelayList({
-  accounts,
-  selectedRelayUrl,
-  contexts,
-  pinnedWorkspaces,
-  onSelectRelay,
-  onAddRelay,
-  onTogglePin,
-  onOpenWorkspace,
-}: {
-  accounts: PersistedRelayAccount[];
-  selectedRelayUrl: string;
-  contexts: Map<string, { org?: { workspaces: { workspaceId: string; name: string }[] } }>;
-  pinnedWorkspaces: { relayUrl: string; workspaceId: string }[];
-  onSelectRelay: (relayUrl: string) => void;
-  onAddRelay: () => void;
-  onTogglePin: (relayUrl: string, workspaceId: string, pinned: boolean) => void;
-  onOpenWorkspace: (relayUrl: string, workspaceId: string) => void;
-}) {
-  return (
-    <nav className="overflow-y-auto py-2" aria-label="relays and workspaces">
-      {/* No empty-state sentence here: the right pane already explains what a relay is for,
-          and saying it twice on one screen reads as two different instructions. */}
-
-      {accounts.map((account) => {
-        const org = contexts.get(account.relayUrl)?.org;
-        const pinnedHere = pinnedWorkspaces.filter((pin) => pin.relayUrl === account.relayUrl);
-        const pinnedIds = new Set(pinnedHere.map((pin) => pin.workspaceId));
-        // A relay whose context is not connected is not a relay with no workspaces. Falling
-        // back to the pins keeps a disconnected account looking like an account rather than an
-        // empty one, which is how the old dialog lost people.
-        //
-        // `connected` is its own value rather than inferred from the list being empty: the
-        // fallback makes the list non-empty for any relay that has a pin, so an emptiness
-        // check showed "Not connected" to exactly the relays that did not need it and hid it
-        // from the ones that did.
-        const connected = org !== undefined;
-        const workspaces =
-          org?.workspaces ??
-          pinnedHere.map((pin) => ({ workspaceId: pin.workspaceId, name: pin.workspaceId }));
-
-        return (
-          <section key={account.relayUrl} className="mb-1">
-            <button
-              type="button"
-              onClick={() => onSelectRelay(account.relayUrl)}
-              aria-current={account.relayUrl === selectedRelayUrl}
-              className={`flex w-full flex-col items-start gap-0.5 px-4 py-2 text-left ${
-                account.relayUrl === selectedRelayUrl ? "bg-muted" : "hover:bg-muted/50"
-              }`}
-            >
-              <span className="text-sm font-medium">{account.displayName || hostOf(account.relayUrl)}</span>
-              <span className="font-mono text-xs text-muted-foreground">{hostOf(account.relayUrl)}</span>
-            </button>
-
-            <ul className="mt-0.5">
-              {workspaces.map((workspace) => {
-                const pinned = pinnedIds.has(workspace.workspaceId);
-                return (
-                  <li key={workspace.workspaceId} className="flex items-center gap-1 pl-6 pr-2">
-                    <button
-                      type="button"
-                      className="flex-1 truncate py-1.5 text-left text-sm hover:underline"
-                      onClick={() => onOpenWorkspace(account.relayUrl, workspace.workspaceId)}
-                    >
-                      {workspace.name}
-                    </button>
-                    <button
-                      type="button"
-                      aria-label={`${pinned ? "unpin" : "pin"} ${workspace.name}`}
-                      aria-pressed={pinned}
-                      onClick={() => onTogglePin(account.relayUrl, workspace.workspaceId, pinned)}
-                      className={`rounded px-1.5 py-1 text-xs ${
-                        pinned ? "text-primary" : "text-muted-foreground hover:text-foreground"
-                      }`}
-                    >
-                      {pinned ? "Pinned" : "Pin"}
-                    </button>
-                  </li>
-                );
-              })}
-              {!connected ? (
-                <li className="px-6 py-1.5 text-xs text-muted-foreground">Not connected</li>
-              ) : null}
-              {connected && workspaces.length === 0 ? (
-                <li className="px-6 py-1.5 text-xs text-muted-foreground">No workspaces yet</li>
-              ) : null}
-            </ul>
-          </section>
-        );
-      })}
-
-      <button
-        type="button"
-        onClick={onAddRelay}
-        className="mt-1 flex w-full items-center gap-2 px-4 py-2 text-left text-sm text-muted-foreground hover:bg-muted/50 hover:text-foreground"
-      >
-        <Plus className="h-4 w-4" aria-hidden />
-        Add a relay...
-      </button>
-    </nav>
-  );
-}
-
 function CreateJoinTabs({
-  account,
+  server,
   onDone,
 }: {
-  account: PersistedRelayAccount | undefined;
+  server: JoinedServer;
   onDone: () => void;
 }) {
   const controller = useController();
@@ -218,19 +105,6 @@ function CreateJoinTabs({
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
-  if (!account) {
-    return (
-      <div className="flex items-center justify-center p-8">
-        <p className="max-w-xs text-center text-sm text-muted-foreground">
-          Add a relay on the left to create or join a workspace.
-        </p>
-      </div>
-    );
-  }
-
-  // Narrowed once, past the guard above, so the closures below cannot lose it.
-  const target = account;
-
   async function run(work: () => Promise<void>): Promise<void> {
     setBusy(true);
     setProblem("");
@@ -239,14 +113,14 @@ function CreateJoinTabs({
        * Switch first, and **await** it.
        *
        * `controller.createWorkspace` and `joinWorkspace` act on the *active* context, not on
-       * anything this dialog passes them. Selecting a relay in the left pane fires a switch and
-       * does not wait for it, and the initial selection does not fire one at all -- so pressing
-       * Create immediately after opening could create the workspace on whichever relay (or the
-       * local daemon) happened to be active, and then pin it under the relay on screen. The
-       * store makes a repeat switch cheap, so doing it unconditionally here is simpler than
-       * tracking whether the earlier one landed.
+       * anything this dialog passes them. The target *is* the active server now, so this is no
+       * longer about landing on the right one - it is about the context being dialled: `+` is
+       * reachable on a server whose connection is down (that is what the rail's pin fallback is
+       * for), and a create issued into a dead pool fails with a transport error rather than
+       * connecting. The store makes a repeat switch cheap, so doing it unconditionally here is
+       * simpler than tracking whether the earlier one landed.
        */
-      await controller.switchContext({ contextId: target.relayUrl });
+      await controller.switchContext({ contextId: server.serverId });
       await work();
       onDone();
     } catch (err) {
@@ -274,7 +148,10 @@ function CreateJoinTabs({
             event.preventDefault();
             void run(async () => {
               const workspace = await controller.createWorkspace(name.trim());
-              pinWorkspace({ relayUrl: target.relayUrl, workspaceId: workspace.workspaceId });
+              // Still pinned, though nothing shows a pin any more: this is what the rail lists
+              // while the server is not connected, so a workspace created and never pinned would
+              // vanish from the rail the moment the connection dropped.
+              pinWorkspace({ serverId: server.serverId, workspaceId: workspace.workspaceId });
             });
           }}
         >

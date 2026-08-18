@@ -18,7 +18,8 @@ function stubController() {
   return { controller: { switchContext } as unknown as Controller, switchContext };
 }
 
-const account = {
+const server = {
+  serverId: "https://relay.test#u-1",
   relayUrl: "https://relay.test",
   userId: "u-1",
   publicKey: "pk",
@@ -26,9 +27,9 @@ const account = {
   displayName: "Me",
 };
 
-function withAccount(store: StoreApi<SessionState>) {
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
+function withServer(store: StoreApi<SessionState>) {
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
 }
 
 describe("bootConnect", () => {
@@ -46,44 +47,73 @@ describe("bootConnect", () => {
     expect(switchContext).toHaveBeenCalledWith({ contextId: "local" });
   });
 
-  it("restores a relay lastContextId with a matching account and its pinned workspace", async () => {
+  it("restores a relay lastContextId with a matching server and its pinned workspace", async () => {
     const bootConnect = await loadBootConnect();
     const store = createSessionStore();
-    withAccount(store);
-    store.getState().pinWorkspace({ relayUrl: account.relayUrl, workspaceId: "w-1" });
-    store.getState().setActiveScope({ contextId: account.relayUrl });
+    withServer(store);
+    store.getState().pinWorkspace({ serverId: server.serverId, workspaceId: "w-1" });
+    store.getState().setActiveScope({ contextId: server.serverId });
     // A restart: a fresh store reads lastContextId back off localStorage.
     const restored = createSessionStore();
-    expect(restored.getState().lastContextId).toBe(account.relayUrl);
+    expect(restored.getState().lastContextId).toBe(server.serverId);
     const { controller, switchContext } = stubController();
 
     await bootConnect(restored, controller, { hasLocalDaemon: true });
 
-    expect(switchContext).toHaveBeenCalledWith({ contextId: account.relayUrl, workspaceId: "w-1" });
+    expect(switchContext).toHaveBeenCalledWith({ contextId: server.serverId, workspaceId: "w-1" });
   });
 
   it("restores a relay lastContextId with no pin as a bare scope", async () => {
     const bootConnect = await loadBootConnect();
     const store = createSessionStore();
-    withAccount(store);
-    store.getState().setActiveScope({ contextId: account.relayUrl });
+    withServer(store);
+    store.getState().setActiveScope({ contextId: server.serverId });
     const restored = createSessionStore();
     const { controller, switchContext } = stubController();
 
     await bootConnect(restored, controller, { hasLocalDaemon: true });
 
-    expect(switchContext).toHaveBeenCalledWith({ contextId: account.relayUrl });
+    expect(switchContext).toHaveBeenCalledWith({ contextId: server.serverId });
   });
 
-  it("falls back to local when the relay lastContextId has no persisted account", async () => {
+  /**
+   * The upgrade path, end to end: a `cadre.settings` blob written before #194 keys everything by
+   * relay url - the server has no `serverId`, the pin names a `relayUrl`, and `lastContextId` *is*
+   * a relay url. Boot has to land on the same server and the same workspace the user left, so the
+   * app they reopen is the app they closed. Migrating any one of the three in isolation would fail
+   * here: an unmigrated `lastContextId` resolves to no server and falls through to the local
+   * daemon, and an unmigrated pin drops the workspace from the restored scope.
+   */
+  it("restores a pre-#194 settings blob onto the server it used to name", async () => {
+    localStorage.setItem("cadre.settings", JSON.stringify({
+      servers: [{
+        relayUrl: server.relayUrl,
+        userId: server.userId,
+        publicKey: server.publicKey,
+        secretKey: server.secretKey,
+        displayName: server.displayName,
+      }],
+      pinnedWorkspaces: [{ relayUrl: server.relayUrl, workspaceId: "w-1" }],
+      lastContextId: server.relayUrl,
+    }));
     const bootConnect = await loadBootConnect();
     const store = createSessionStore();
-    withAccount(store);
-    store.getState().setActiveScope({ contextId: account.relayUrl });
-    store.getState().removeRelayAccount(account.relayUrl);
+    const { controller, switchContext } = stubController();
+
+    await bootConnect(store, controller, { hasLocalDaemon: true });
+
+    expect(switchContext).toHaveBeenCalledWith({ contextId: server.serverId, workspaceId: "w-1" });
+  });
+
+  it("falls back to local when the relay lastContextId has no persisted server", async () => {
+    const bootConnect = await loadBootConnect();
+    const store = createSessionStore();
+    withServer(store);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().removeServer(server.serverId);
     const restored = createSessionStore();
-    expect(restored.getState().lastContextId).toBe(account.relayUrl);
-    expect(restored.getState().relayAccounts).toEqual([]);
+    expect(restored.getState().lastContextId).toBe(server.serverId);
+    expect(restored.getState().servers).toEqual([]);
     const { controller, switchContext } = stubController();
 
     await bootConnect(restored, controller, { hasLocalDaemon: true });
@@ -91,18 +121,18 @@ describe("bootConnect", () => {
     expect(switchContext).toHaveBeenCalledWith({ contextId: "local" });
   });
 
-  it("connects the first relay account on a target with no local daemon", async () => {
+  it("connects the first relay server on a target with no local daemon", async () => {
     const bootConnect = await loadBootConnect();
     const store = createSessionStore();
-    withAccount(store);
+    withServer(store);
     const { controller, switchContext } = stubController();
 
     await bootConnect(store, controller, { hasLocalDaemon: false });
 
-    expect(switchContext).toHaveBeenCalledWith({ contextId: account.relayUrl });
+    expect(switchContext).toHaveBeenCalledWith({ contextId: server.serverId });
   });
 
-  it("does not connect anything on a target with no local daemon and no accounts", async () => {
+  it("does not connect anything on a target with no local daemon and no servers", async () => {
     const bootConnect = await loadBootConnect();
     const store = createSessionStore();
     const { controller, switchContext } = stubController();

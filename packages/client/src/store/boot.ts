@@ -1,5 +1,6 @@
 import type { StoreApi } from "zustand/vanilla";
 import type { Platform } from "../platform/types.js";
+import { selectScopeForServer } from "./context.js";
 import type { Controller } from "./controller.js";
 import type { SessionState } from "./store.js";
 
@@ -13,11 +14,12 @@ let started = false;
 /**
  * Restore the last context and connect it (§4.5). Deterministic resolution order:
  *
- * 1. a `lastContextId` naming a relay with a persisted account -> that scope, plus its pinned
- *    workspace if one exists (undefined is legal: the sidebar falls back to `org.workspaces[0]`);
+ * 1. a `lastContextId` naming a persisted server -> that scope, plus its pinned workspace if one
+ *    exists (undefined is legal: the sidebar falls back to `org.workspaces[0]`);
  * 2. otherwise, if the target has a local daemon -> the local context. An unresolvable
- *    `lastContextId` (a relay whose account was purged) is treated as absent and lands here;
- * 3. otherwise, the first relay account (the web path);
+ *    `lastContextId` (a server left since, or one stored as a relay url that no longer
+ *    resolves) is treated as absent and lands here;
+ * 3. otherwise, the first joined server (the web path);
  * 4. otherwise, connect nothing - the web target then shows the login overlay, and the desktop
  *    target has no daemon to dial.
  *
@@ -32,18 +34,17 @@ export async function bootConnect(
   if (started) return;
   started = true;
 
-  const { lastContextId, relayAccounts, pinnedWorkspaces } = store.getState();
+  const state = store.getState();
+  const { lastContextId, servers } = state;
 
-  const wantedRelay = lastContextId && lastContextId !== "local"
-    ? relayAccounts.find((account) => account.relayUrl === lastContextId)
+  // The same resolution the server switcher uses, deliberately: restoring a context and switching
+  // to one are the same act, and two copies of "which workspace does this server open on" would
+  // drift into a restore that lands somewhere the menu would never take you.
+  const wanted = lastContextId && lastContextId !== "local"
+    ? selectScopeForServer(state, lastContextId)
     : undefined;
-  if (wantedRelay) {
-    const workspaceId = pinnedWorkspaces.find((pin) => pin.relayUrl === wantedRelay.relayUrl)?.workspaceId;
-    await controller.switchContext(
-      workspaceId === undefined
-        ? { contextId: wantedRelay.relayUrl }
-        : { contextId: wantedRelay.relayUrl, workspaceId },
-    );
+  if (wanted) {
+    await controller.switchContext(wanted);
     return;
   }
 
@@ -52,8 +53,8 @@ export async function bootConnect(
     return;
   }
 
-  const fallback = relayAccounts[0];
+  const fallback = servers[0];
   if (fallback) {
-    await controller.switchContext({ contextId: fallback.relayUrl });
+    await controller.switchContext({ contextId: fallback.serverId });
   }
 }

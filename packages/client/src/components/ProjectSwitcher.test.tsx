@@ -18,6 +18,7 @@ function stubController(createOrgProject?: Controller["createOrgProject"]): Cont
 }
 
 const RELAY_URL = "wss://relay.test";
+const SERVER_ID = `${RELAY_URL}#u-1`;
 
 const cadreProject: ProjectInfo = {
   projectId: "p-1",
@@ -52,13 +53,17 @@ function seedRelayContext(
   org: OrgTree | undefined,
   workspaceId?: string,
 ) {
-  const account = { relayUrl: RELAY_URL, userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Me" };
-  const context = emptyContext("relay", RELAY_URL);
-  context.identity = { userId: account.userId, publicKey: account.publicKey, secretKey: account.secretKey, displayName: account.displayName };
+  const server = {
+    serverId: SERVER_ID, relayUrl: RELAY_URL, userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Me",
+  };
+  // Keyed by the server, with the relay as a field of the context - the shape `ensureContextForServer` builds.
+  const context = emptyContext("relay", SERVER_ID);
+  context.relayUrl = RELAY_URL;
+  context.identity = { userId: server.userId, publicKey: server.publicKey, secretKey: server.secretKey, displayName: server.displayName };
   context.org = org;
-  store.getState().addRelayAccount(account);
+  store.getState().addServer(server);
   store.getState().upsertContext(context);
-  store.getState().setActiveScope({ contextId: RELAY_URL, workspaceId });
+  store.getState().setActiveScope({ contextId: SERVER_ID, workspaceId });
 }
 
 function mount(store = createSessionStore(), controller = stubController()) {
@@ -321,7 +326,7 @@ describe("ProjectSwitcher add project", () => {
     act(() => {
       store.getState().setOrgTree(
         { workspaces: [{ workspaceId: "w-1", name: "Core", role: "viewer", createdAt: "2026-06-25T00:00:00.000Z", projects: [] }] },
-        RELAY_URL,
+        SERVER_ID,
       );
     });
 

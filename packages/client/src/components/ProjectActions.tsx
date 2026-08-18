@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Plus } from "lucide-react";
 import type { MachineInfo } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
-import { selectActiveRelayAccount } from "../store/context.js";
+import { selectActiveServer } from "../store/context.js";
 import { SpawnFlow } from "./SpawnFlow.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
@@ -116,11 +116,11 @@ export function ProjectActions({
   onShare: (machineId: string) => void;
 }) {
   const machines = useSessionState((s) => s.machines);
-  const activeAccount = useSessionState(selectActiveRelayAccount);
+  const activeServer = useSessionState(selectActiveServer);
 
   // §4.2.2: sharing is a relay operation on a machine the relay registry knows. In a local context
-  // there is no account and no registry, so the affordance is absent rather than failing on click.
-  const shareable = activeAccount
+  // there is no server and no registry, so the affordance is absent rather than failing on click.
+  const shareable = activeServer
     ? [...new Set(entry.checkouts.map((checkout) => checkout.project.machineId))].filter((machineId) =>
         machines.has(machineId),
       )

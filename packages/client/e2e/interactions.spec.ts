@@ -68,18 +68,18 @@ test("retrying the daemon connection calls controller.connect", async ({ page })
 // dismissible-modal-over-a-live-shell behaviour that button owned is this one's to keep.
 test("the rail's add button opens a dismissible workspace dialog without hiding the shell", async ({ page }) => {
   await gotoScenario(page, "local-boot");
-  await expect(page.getByRole("dialog", { name: "Workspaces" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Add a workspace" })).toHaveCount(0);
 
   await page.getByRole("button", { name: "add workspace" }).click();
 
-  const dialog = page.getByRole("dialog", { name: "Workspaces" });
+  const dialog = page.getByRole("dialog", { name: "Add a workspace" });
   await expect(dialog).toBeVisible();
-  // Signed out, so the one thing on offer is a relay -- the dialog leads somewhere rather than
-  // presenting an empty pair of panes.
-  await expect(dialog.getByRole("button", { name: /add a relay/i })).toBeVisible();
+  // On no server, so the one thing on offer is joining one -- the dialog leads somewhere rather
+  // than presenting an empty pair of panes.
+  await expect(dialog.getByRole("button", { name: /join a server/i })).toBeVisible();
 
   await page.keyboard.press("Escape");
-  await expect(page.getByRole("dialog", { name: "Workspaces" })).toHaveCount(0);
+  await expect(page.getByRole("dialog", { name: "Add a workspace" })).toHaveCount(0);
   // The shell is still behind the dismissed dialog, not blanked.
   await expect(page.getByLabel("chats", { exact: true })).toBeVisible();
 });

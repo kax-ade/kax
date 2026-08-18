@@ -18,7 +18,7 @@ import { RelayStep } from "../components/signin/RelayStep.js";
 import { ShowRecoveryCode, RecoverWithCode } from "../components/signin/RecoveryStep.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { AltchaChallenge } from "../altcha/solve.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import type { JoinedServer } from "../store/context.js";
 
 /** A `fetch` that answers the sign-in routes from a table of paths. */
 export function routedFetch(routes: Record<string, { status?: number; body?: unknown }>): typeof fetch {
@@ -74,7 +74,8 @@ export function altchaAt(state: "solving" | "ready" | "disabled" | "stale"): Alt
   };
 }
 
-const ACCOUNT: PersistedRelayAccount = {
+const SERVER: JoinedServer = {
+  serverId: "https://relay.test#u-scenario",
   relayUrl: "https://relay.test",
   userId: "u-scenario",
   publicKey: "pub",
@@ -157,7 +158,7 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
   "signin-recovery-code": <ShowRecoveryCode recoveryCode="ABCD-EFGH-JKLM-NPQR" onAcknowledged={() => {}} />,
   "signin-recover-device": (
     <RecoverWithCode
-      account={ACCOUNT}
+      server={SERVER}
       token="tok"
       onRecovered={() => {}}
       onSkipped={() => {}}
@@ -223,7 +224,7 @@ export const signInScenarioDescriptions: Record<string, string> = {
   "signin-register-stale-proof": "The challenge expired while the form was being filled in; retry is offered.",
   "signin-recovery-code": "The one-time code, before anything continues.",
   "signin-recover-device": "An existing account on a new machine: the code, or continue without recovery.",
-  "relay-auth-required": "A persisted account whose credentials stopped working - the state that needs a way back.",
+  "relay-auth-required": "A persisted server whose credentials stopped working - the state that needs a way back.",
 };
 
 /** Two relays, one connected with workspaces and one not, for the workspace dialog. */

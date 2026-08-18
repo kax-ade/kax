@@ -12,7 +12,7 @@ import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import type { JoinedServer } from "../store/context.js";
 import { ForkSessionDialog } from "./ForkSessionDialog.js";
 
 type FetchArgs = [input: RequestInfo | URL, init?: RequestInit];
@@ -21,28 +21,28 @@ function noop(): Controller {
   return {} as unknown as Controller;
 }
 
-function activateRelayAccount(account: PersistedRelayAccount, accessToken = "tok-1") {
+function activateRelayServer(server: JoinedServer, accessToken = "tok-1") {
   const store = createSessionStore();
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
-  store.getState().patchContext(account.relayUrl, (ctx) => {
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
+  store.getState().setActiveScope({ contextId: server.serverId });
+  store.getState().patchContext(server.serverId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = accessToken;
   });
   return store;
 }
 
-function ownerContents(sessionKey: string, account: PersistedRelayAccount): ArchiveContentsResponse {
+function ownerContents(sessionKey: string, server: JoinedServer): ArchiveContentsResponse {
   const sender = generateSigningKeyPair();
-  const recipientCurve = convertPublicKey(account.publicKey);
-  if (recipientCurve === null) throw new Error("bad account public key");
+  const recipientCurve = convertPublicKey(server.publicKey);
+  if (recipientCurve === null) throw new Error("bad server public key");
   const sealed = boxSeal(sessionKey, recipientCurve, convertSecretKey(sender.secretKey));
   return {
     archive: {
       id: "a-1",
       sessionId: "s-1",
       workspaceId: "w-1",
-      ownerUserId: account.userId,
+      ownerUserId: server.userId,
       vendor: "claude",
       status: "complete",
       currentKeyId: 0,
@@ -50,7 +50,7 @@ function ownerContents(sessionKey: string, account: PersistedRelayAccount): Arch
       totalBytes: 0,
       createdAt: 1,
       updatedAt: 2,
-      ownerRecoveryPublicKey: account.publicKey,
+      ownerRecoveryPublicKey: server.publicKey,
       orgRecoveryPublicKey: null,
     },
     chunks: [],
@@ -70,7 +70,8 @@ describe("ForkSessionDialog", () => {
     const userKey = generateSigningKeyPair();
     const targetKey = generateSigningKeyPair();
     const sessionKey = generateSymmetricKey();
-    const account: PersistedRelayAccount = {
+    const server: JoinedServer = {
+      serverId: "http://relay.test#u-me",
       relayUrl: "http://relay.test",
       userId: "u-me",
       publicKey: userKey.publicKey,
@@ -78,8 +79,8 @@ describe("ForkSessionDialog", () => {
       displayName: "Me",
       usk: userKey.secretKey,
     };
-    const store = activateRelayAccount(account);
-    const contents = ownerContents(sessionKey, account);
+    const store = activateRelayServer(server);
+    const contents = ownerContents(sessionKey, server);
     const onForked = vi.fn();
     const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async (input, init) => {
       const url = String(input);
@@ -147,7 +148,8 @@ describe("ForkSessionDialog", () => {
   it("renders an error when the fork endpoint fails", async () => {
     const userKey = generateSigningKeyPair();
     const targetKey = generateSigningKeyPair();
-    const account: PersistedRelayAccount = {
+    const server: JoinedServer = {
+      serverId: "http://relay.test#u-me",
       relayUrl: "http://relay.test",
       userId: "u-me",
       publicKey: userKey.publicKey,
@@ -155,8 +157,8 @@ describe("ForkSessionDialog", () => {
       displayName: "Me",
       usk: userKey.secretKey,
     };
-    const store = activateRelayAccount(account);
-    const contents = ownerContents(generateSymmetricKey(), account);
+    const store = activateRelayServer(server);
+    const contents = ownerContents(generateSymmetricKey(), server);
     const fetchMock = vi.fn<FetchArgs, Promise<Response>>(async (input) => {
       const url = String(input);
       if (url.endsWith("/archives/s-1/contents")) return new Response(JSON.stringify(contents), { status: 200 });

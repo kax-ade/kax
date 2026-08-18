@@ -4,7 +4,7 @@ import type { ArchiveContentsResponse } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import { createSessionStore } from "../store/store.js";
 import type { Controller } from "../store/controller.js";
-import type { PersistedRelayAccount } from "../store/context.js";
+import type { JoinedServer } from "../store/context.js";
 import { ArchivedSessionView, toSessionEventMsgs } from "./ArchivedSessionView.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { ArchiveReadError, readArchive } from "../crypto/archive-reader.js";
@@ -40,12 +40,12 @@ function noopController(): Controller {
   return {} as Controller;
 }
 
-function activateRelayAccount(account: PersistedRelayAccount, accessToken = "tok-1") {
+function activateRelayServer(server: JoinedServer, accessToken = "tok-1") {
   const store = createSessionStore();
-  store.getState().addRelayAccount(account);
-  store.getState().ensureContextForAccount(account);
-  store.getState().setActiveScope({ contextId: account.relayUrl });
-  store.getState().patchContext(account.relayUrl, (ctx) => {
+  store.getState().addServer(server);
+  store.getState().ensureContextForServer(server);
+  store.getState().setActiveScope({ contextId: server.serverId });
+  store.getState().patchContext(server.serverId, (ctx) => {
     if (ctx.identity) ctx.identity.accessToken = accessToken;
   });
   return store;
@@ -58,7 +58,8 @@ describe("ArchivedSessionView", () => {
   });
 
   it("loads archive contents, reads with local keys, and renders the transcript", async () => {
-    const account: PersistedRelayAccount = {
+    const server: JoinedServer = {
+      serverId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -67,7 +68,7 @@ describe("ArchivedSessionView", () => {
       usk: "USK",
       recoverySecretKey: "USK",
     };
-    const store = activateRelayAccount(account);
+    const store = activateRelayServer(server);
     vi.mocked(getArchiveContents).mockResolvedValue(contents);
     vi.mocked(readArchive).mockResolvedValue({
       rawJsonl: "",
@@ -93,14 +94,15 @@ describe("ArchivedSessionView", () => {
   /**
    * The archive is read **once**, however busy the rest of the app is.
    *
-   * Every store write publishes a new state object, and the account selector merges two sources into
+   * Every store write publishes a new state object, and the server selector merges two sources into
    * a fresh object per call - so with no equality check every unrelated transcript line invalidated
    * the load effect: back to "Loading archive...", another relay authentication, another
    * `GET /archives/:id/contents`, another chunk download, another decrypt. A session doing ~25
    * events a second kept the pane flickering indefinitely and never rendered a transcript.
    */
   it("does not re-download the archive when an unrelated session gets an event", async () => {
-    const account: PersistedRelayAccount = {
+    const server: JoinedServer = {
+      serverId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -108,7 +110,7 @@ describe("ArchivedSessionView", () => {
       displayName: "User",
       usk: "USK",
     };
-    const store = activateRelayAccount(account);
+    const store = activateRelayServer(server);
     vi.mocked(getArchiveContents).mockResolvedValue(contents);
     vi.mocked(readArchive).mockResolvedValue({
       rawJsonl: "",
@@ -143,7 +145,8 @@ describe("ArchivedSessionView", () => {
   });
 
   it("renders archive read errors", async () => {
-    const store = activateRelayAccount({
+    const store = activateRelayServer({
+      serverId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -166,7 +169,8 @@ describe("ArchivedSessionView", () => {
   });
 
   it("names the archive's size and the ceiling when it is too large to open", async () => {
-    const store = activateRelayAccount({
+    const store = activateRelayServer({
+      serverId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -198,7 +202,8 @@ describe("ArchivedSessionView", () => {
   });
 
   it("says the size is a floor when the accumulator, not the manifest, tripped the bound", async () => {
-    const store = activateRelayAccount({
+    const store = activateRelayServer({
+      serverId: "http://relay.test#u-1",
       relayUrl: "http://relay.test",
       userId: "u-1",
       publicKey: "pk",
@@ -227,12 +232,13 @@ describe("ArchivedSessionView", () => {
   });
 
   it("passes a relay failure's own explanation through instead of the word 'unknown'", async () => {
-    const store = activateRelayAccount({
-      relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk", secretKey: "device-secret", displayName: "User",
+    const store = activateRelayServer({
+      serverId: "http://relay.test#u-1", relayUrl: "http://relay.test", userId: "u-1", publicKey: "pk",
+      secretKey: "device-secret", displayName: "User",
     });
     // What `relayFailure` builds: status, the relay's detail, and the advice for that status.
     vi.mocked(getArchiveContents).mockRejectedValue(
-      new Error("getting archive contents failed (403): not a participant. Your account does not have permission for this"),
+      new Error("getting archive contents failed (403): not a participant. Your server does not have permission for this"),
     );
 
     render(

@@ -9,19 +9,19 @@ import { Button } from "./ui/button.js";
 import { ArchiveReadError, hasOrgUnwrap, orgSecretOpensArchive, readArchive } from "../crypto/archive-reader.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
-import { selectActiveRelayAccount, type PersistedRelayAccount } from "../store/context.js";
+import { selectActiveServer, type JoinedServer } from "../store/context.js";
 
 interface Props {
   sessionId: string;
   fetchImpl?: typeof fetch;
 }
 
-type ArchiveAccount = PersistedRelayAccount & {
+type ArchiveServer = JoinedServer & {
   accessToken?: string;
 };
 
 /** The failure the view distinguishes structurally; everything else carries only its message. */
-type ArchiveFailure = ArchiveReadError["reason"] | "no-relay-account";
+type ArchiveFailure = ArchiveReadError["reason"] | "no-server";
 
 type ViewState =
   | { status: "loading" }
@@ -38,10 +38,10 @@ type ViewState =
  * was replaced with a word that explains nothing.
  */
 const FAILURE_TEXT: Record<ArchiveFailure, string> = {
-  "no-relay-account": "This archive lives on a relay and you are not signed in to one. Sign in, then open it again.",
-  "no-key": "None of the keys this archive was sealed to are yours - it has not been shared with this account.",
+  "no-server": "This archive lives on a server you are not on. Join it from the corner of the rail, then open this again.",
+  "no-key": "None of the keys this archive was sealed to are yours - it has not been shared with you.",
   "no-unwrap-secret":
-    "This account holds no secret that can unwrap the archive's key. If your organisation configured recovery, the ceremony below can supply it.",
+    "You hold no secret that can unwrap the archive's key. If your organisation configured recovery, the ceremony below can supply it.",
   "decrypt-failed": "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
   "fetch-failed": "The archive's encrypted chunks could not be downloaded from the relay.",
   "too-large": "This archive is larger than this client will open in one page, so none of it has been rendered.",
@@ -87,10 +87,10 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   /**
    * `useShallow`, and it is the difference between reading an archive once and reading it forever.
    *
-   * `selectArchiveAccount` merges the persisted account with the context identity, so it **builds a
+   * `selectArchiveServer` merges the persisted server with the context identity, so it **builds a
    * new object on every call** - and zustand publishes a new state object for every write, including
    * every transcript line of every unrelated session. Without an equality check each of those is a
-   * fresh `account` reference, which invalidates `keyInputs`, which re-runs the load effect, whose
+   * fresh `server` reference, which invalidates `keyInputs`, which re-runs the load effect, whose
    * first statement is `setState({ status: "loading" })`: the pane reverted to "Loading archive...",
    * re-authenticated against the relay, re-fetched `/archives/:id/contents`, re-downloaded every chunk
    * and decrypted them again. At the ~25 events/second a live session produces, it never finished.
@@ -98,10 +98,10 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
    * The values are flat strings, so a shallow comparison is exact: the reference changes only when one
    * of the keys or the token actually does - which is precisely when the archive must be read again.
    */
-  const account = useSessionState(useShallow(selectArchiveAccount));
+  const server = useSessionState(useShallow(selectArchiveServer));
   const [state, setState] = useState<ViewState>({ status: "loading" });
   // Break-glass: an org-recovery archive is only readable with the reconstructed org
-  // secret, which no persisted account holds. The ceremony below supplies it.
+  // secret, which no persisted server holds. The ceremony below supplies it.
   const [orgSecretKeyB64, setOrgSecretKeyB64] = useState<string>();
   const [ceremonyOpen, setCeremonyOpen] = useState(false);
   // Kept so the ceremony can check its reconstruction against this archive's own org wrap
@@ -111,8 +111,8 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   const [contents, setContents] = useState<ArchiveContentsResponse>();
 
   const keyInputs = useMemo(
-    () => ({ ...loadLocalKeys(account), ...(orgSecretKeyB64 !== undefined ? { orgSecretKeyB64 } : {}) }),
-    [account, orgSecretKeyB64],
+    () => ({ ...loadLocalKeys(server), ...(orgSecretKeyB64 !== undefined ? { orgSecretKeyB64 } : {}) }),
+    [server, orgSecretKeyB64],
   );
 
   useEffect(() => {
@@ -120,14 +120,14 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
 
     async function load(): Promise<void> {
       setState({ status: "loading" });
-      if (!account) {
-        setState({ status: "error", reason: "no-relay-account", message: FAILURE_TEXT["no-relay-account"] });
+      if (!server) {
+        setState({ status: "error", reason: "no-server", message: FAILURE_TEXT["no-server"] });
         return;
       }
 
       try {
-        const token = account.accessToken ?? await relayAuthenticate(account.relayUrl, account.publicKey, account.secretKey, fetchImpl);
-        const archiveContents = await getArchiveContents(account.relayUrl, token, sessionId, fetchImpl);
+        const token = server.accessToken ?? await relayAuthenticate(server.relayUrl, server.publicKey, server.secretKey, fetchImpl);
+        const archiveContents = await getArchiveContents(server.relayUrl, token, sessionId, fetchImpl);
         if (!cancelled) setContents(archiveContents);
         const result = await readArchive(archiveContents, { ...keyInputs, fetchImpl });
         if (!cancelled) setState({ status: "ok", events: toSessionEventMsgs(sessionId, result.events) });
@@ -148,7 +148,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [account, fetchImpl, keyInputs, sessionId]);
+  }, [server, fetchImpl, keyInputs, sessionId]);
 
   if (state.status === "loading") {
     return <div data-scenario-loading className="p-3 text-sm text-muted-foreground">Loading archive...</div>;
@@ -184,9 +184,9 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   }
   // No controller behind an archive: `ReadOnlyTranscript` supplies the rejecting `onNew` the
   // adapter demands and renders no composer, so the transcript is genuinely read-only.
-  // The account whose keys opened the archive is also the reader, so their own turns in the
+  // The identity whose keys opened the archive is also the reader, so their own turns in the
   // replayed conversation still sit on their side of it.
-  return <ReadOnlyTranscript events={state.events} sessionId={sessionId} viewerUserId={account?.userId} />;
+  return <ReadOnlyTranscript events={state.events} sessionId={sessionId} viewerUserId={server?.userId} />;
 }
 
 export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[]): SessionEventMsg[] {
@@ -199,19 +199,19 @@ export function toSessionEventMsgs(sessionId: string, events: NormalizedEvent[])
   }));
 }
 
-function loadLocalKeys(account: ArchiveAccount | undefined): { uskB64?: string; deviceSecretKeyB64?: string } {
+function loadLocalKeys(server: ArchiveServer | undefined): { uskB64?: string; deviceSecretKeyB64?: string } {
   const out: { uskB64?: string; deviceSecretKeyB64?: string } = {};
-  const usk = account?.usk ?? account?.recoverySecretKey;
+  const usk = server?.usk ?? server?.recoverySecretKey;
   if (usk !== undefined) out.uskB64 = usk;
-  if (account?.secretKey !== undefined) out.deviceSecretKeyB64 = account.secretKey;
+  if (server?.secretKey !== undefined) out.deviceSecretKeyB64 = server.secretKey;
   return out;
 }
 
-function selectArchiveAccount(state: Parameters<typeof selectActiveRelayAccount>[0]): ArchiveAccount | undefined {
-  const account = selectActiveRelayAccount(state);
-  if (!account) return undefined;
+function selectArchiveServer(state: Parameters<typeof selectActiveServer>[0]): ArchiveServer | undefined {
+  const server = selectActiveServer(state);
+  if (!server) return undefined;
   const identity = state.contexts.get(state.active.contextId)?.identity;
-  const out: ArchiveAccount = { ...account };
+  const out: ArchiveServer = { ...server };
   if (identity?.accessToken !== undefined) out.accessToken = identity.accessToken;
   if (out.usk === undefined && identity?.usk !== undefined) out.usk = identity.usk;
   if (out.recoverySecretKey === undefined && identity?.recoverySecretKey !== undefined) out.recoverySecretKey = identity.recoverySecretKey;
