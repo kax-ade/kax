@@ -1,5 +1,11 @@
 import { describe, it, expect } from "vitest";
-import { EventKind, ApprovalResolvedData, PermissionWithdrawnData } from "./index.js";
+import {
+  EventKind,
+  ApprovalResolvedData,
+  PermissionWithdrawalCause,
+  PermissionWithdrawnData,
+} from "./index.js";
+import { openEnumMembers } from "./open-enum.js";
 
 describe("phase 3c approval schemas", () => {
   it("EventKind includes approval_resolved", () => {
@@ -28,14 +34,39 @@ describe("permission withdrawal schema", () => {
   });
 
   it("parses a withdrawal for each cause it models", () => {
-    for (const cause of ["expired", "session_ended", "rebound"]) {
+    for (const cause of ["expired", "session_ended", "rebound", "cancelled"]) {
       const data = { requestId: "r-1", cause, reason: "nobody answered" };
       expect(PermissionWithdrawnData.parse(data)).toEqual(data);
     }
   });
 
-  it("rejects a cause it does not model, rather than passing it through as text", () => {
-    expect(() => PermissionWithdrawnData.parse({ requestId: "r-1", cause: "vibes", reason: "x" })).toThrow();
+  it("models an interrupted turn, so a cancelled prompt has an honest cause to retire with", () => {
+    expect(openEnumMembers(PermissionWithdrawalCause)).toEqual([
+      "expired",
+      "session_ended",
+      "rebound",
+      "cancelled",
+    ]);
+  });
+
+  /**
+   * Open rather than closed, and the history is the argument: the enum was authored on 2026-08-12
+   * with "three values because three things retire a request", `openEnum` landed on 2026-08-17, and
+   * `cancelled` is the fourth. Its closedness was never a considered rejection of the mechanism —
+   * the mechanism did not exist yet — and a member list that has already grown once is exactly what
+   * {@link openEnum} is for.
+   *
+   * What a closed enum would cost is *this defect again*. A peer that rejects an unknown `cause`
+   * rejects the whole `permission_withdrawn`, so it goes on rendering an actionable Allow / Deny for
+   * a question nothing can answer — the unanswerable prompt the event exists to retire.
+   */
+  it("carries a cause a newer peer invented rather than rejecting the withdrawal it arrived on", () => {
+    const data = { requestId: "r-1", cause: "quota_exhausted", reason: "the plan ran out" };
+    expect(PermissionWithdrawnData.parse(data)).toEqual(data);
+  });
+
+  it("still refuses an empty cause, which is a peer saying nothing rather than something new", () => {
+    expect(() => PermissionWithdrawnData.parse({ requestId: "r-1", cause: "", reason: "x" })).toThrow();
   });
 
   /**

@@ -3365,10 +3365,12 @@
     },
     "PermissionWithdrawalCause": {
       "type": "string",
-      "enum": [
+      "minLength": 1,
+      "x-open-enum": [
         "expired",
         "session_ended",
-        "rebound"
+        "rebound",
+        "cancelled"
       ]
     },
     "PermissionWithdrawnData": {

@@ -523,19 +523,6 @@ pub const CONTRACT: &[MethodSpec] = &[
                dropped too, so the bug would be invisible.",
     },
     MethodSpec {
-        method: "turn/failed",
-        role: Role::ServerNotification,
-        provenance: Provenance::Inferred,
-        claims: &[Claim::reads(
-            At::Params,
-            "error.message",
-            Shape::Text,
-            "normalize.rs::normalize_app_server_notification",
-        )],
-        note: "`Inferred` and about to be contradicted: no such notification exists at the recorded \
-               build. See KNOWN_DIVERGENCES.",
-    },
-    MethodSpec {
         method: "error",
         role: Role::ServerNotification,
         provenance: Provenance::Recorded,
@@ -731,21 +718,22 @@ impl KnownDivergence {
 /// `error`, rule 1 went red for excusing a finding that no longer occurred, and the entry was
 /// deleted in that same commit.
 ///
-/// # The one that remains
+/// # The sixth, and why the list is now empty
 ///
-/// It lives in `normalize.rs`, which #221 did not touch, and it is not excused indefinitely.
-pub const KNOWN_DIVERGENCES: &[KnownDivergence] = &[
-    KnownDivergence {
-        method: "turn/failed",
-        code: FindingCode::MethodAbsent,
-        subject: "",
-        because: "`normalize.rs` handles a notification the recorded build does not emit — dead \
-                  code from the 0.133 pin named by \
-                  docs/superpowers/specs/2026-08-17-acp-alignment-and-adapter-strategy-design.md \
-                  §1. A turn failure arrives as `error` instead. Delete this entry when the branch \
-                  is removed or re-pointed.",
-    },
-];
+/// `normalize.rs` handled `turn/failed`, a 0.133 notification the recorded build does not emit and
+/// whose name `generate-json-schema` does not contain anywhere at 0.147. The branch read
+/// `error.message`, which is a strict subset of what the `error` branch reads, so deleting it
+/// costs no failure path: a turn failure arrives as `error`, and `error_text` shows the same
+/// sentence plus `additionalDetails` and the retry marker. Removing the branch and its
+/// `MethodSpec` made this entry excuse a finding that no longer occurs, rule 1 went red, and the
+/// entry was deleted in that same commit.
+///
+/// # Empty is the intended resting state
+///
+/// Not a list that must have something in it. An entry is a breaking finding CADRE has *chosen*
+/// to carry, so zero of them means the model and the recorded schema agree — and the two rules
+/// still apply the moment one is added.
+pub const KNOWN_DIVERGENCES: &[KnownDivergence] = &[];
 
 #[cfg(test)]
 mod tests {

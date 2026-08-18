@@ -21,7 +21,7 @@
 //!
 //! A request settled by anything other than a human is *withdrawn*, on the wire, as a
 //! `permission_withdrawn` event. Two things here produce one — the deadline and [`SessionApprovals::close`]
-//! — and the daemon adds the cases it owns (a session ending, a rebind).
+//! — and the daemon adds the cases it owns (a session ending, a rebind, an interrupted turn).
 //!
 //! Without it, "the CLI has been told no" was a fact known only inside this object. The daemon kept
 //! the id pending, an escalation could still be in flight, and every attached client kept rendering
@@ -45,18 +45,6 @@ use serde_json::json;
 use super::approval_gate::{ApprovalTarget, HookDecision, HookRequest};
 use crate::queue::EventSink;
 use crate::types::ApprovalDecider;
-
-/// Why a question stopped being answerable. The wire spellings are
-/// [`cadre_protocol::generated::PermissionWithdrawalCause`]'s; `rebound` belongs to the daemon and
-/// is never produced here.
-fn cause_wire_name(cause: cadre_protocol::generated::PermissionWithdrawalCause) -> &'static str {
-    use cadre_protocol::generated::PermissionWithdrawalCause as C;
-    match cause {
-        C::Expired => "expired",
-        C::SessionEnded => "session_ended",
-        C::Rebound => "rebound",
-    }
-}
 
 #[derive(Debug, Default)]
 struct Inner {
@@ -177,22 +165,29 @@ impl SessionApprovals {
             let _ = sender.send(HookDecision::deny(prefixed(reason)));
             self.withdraw(
                 &id,
-                cadre_protocol::generated::PermissionWithdrawalCause::SessionEnded,
+                &cadre_protocol::generated::PermissionWithdrawalCause::SessionEnded,
                 reason,
             );
         }
     }
 
+    /// Say a question stopped being answerable, in the cause's own wire spelling.
+    ///
+    /// `as_str` rather than a `match` this file owns. The cause is an open enum, so a hand-written
+    /// mapping would have to carry an `Unknown` arm that invents a spelling for a member it cannot
+    /// name — and the generated `as_str` already round-trips known and unknown alike. This gate
+    /// only ever produces `expired` and `session_ended`; `rebound` and `cancelled` belong to the
+    /// daemon, which knows the reason.
     fn withdraw(
         &self,
         request_id: &str,
-        cause: cadre_protocol::generated::PermissionWithdrawalCause,
+        cause: &cadre_protocol::generated::PermissionWithdrawalCause,
         reason: &str,
     ) {
         let Some(emit) = self.emit.get() else { return };
         emit.emit(
             EventKind::PermissionWithdrawn,
-            json!({ "requestId": request_id, "cause": cause_wire_name(cause), "reason": reason }),
+            json!({ "requestId": request_id, "cause": cause.as_str(), "reason": reason }),
         );
     }
 }
@@ -269,7 +264,7 @@ impl SessionApprovals {
         }
         self.withdraw(
             &request.request_id,
-            cadre_protocol::generated::PermissionWithdrawalCause::Expired,
+            &cadre_protocol::generated::PermissionWithdrawalCause::Expired,
             &format!("nobody answered within {seconds}s, so {} was refused", request.tool),
         );
         // Said out loud in the session's own log, because the alternative is a tool that failed for

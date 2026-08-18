@@ -12,8 +12,8 @@ use cadre_protocol::binding::{
 };
 use cadre_protocol::generated::{
     BindingSpec, EventKind, McpServerConfig, PermissionDecision, PermissionDecisionScope,
-    RebindTarget, Role, SessionInput, SessionLifecycleChange, SessionMode, SessionSpawn,
-    SessionState, SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
+    RebindTarget, Role, SessionActivityState, SessionInput, SessionLifecycleChange, SessionMode,
+    SessionSpawn, SessionState, SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
 };
 use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
@@ -750,7 +750,12 @@ impl SessionManager {
             enum Next {
                 Done,
                 Awaken,
-                Deliver(Arc<dyn crate::adapter::AgentSession>),
+                /// The agent to hand the text to, and whether a refusal is this session's news.
+                ///
+                /// `true` only when the daemon both logged a `user_message` for this send **and**
+                /// that log entry is what started the lifecycle — see the `Err` arm below, which
+                /// is the whole reason the flag is carried instead of recomputed.
+                Deliver(Arc<dyn crate::adapter::AgentSession>, bool),
             }
             // Read before the lock, because the bridge map is a different lock and the two are never
             // held together. See `crate::pty::bridge`'s header.
@@ -834,8 +839,20 @@ impl SessionManager {
                     if let Some(session) = state.sessions.get_mut(&session_id) {
                         session.expect_user_message(&who.user_id, &who.name, &command.text, &now);
                     }
-                    return Next::Deliver(agent);
+                    // No `user_message` was logged (R2, above), so a refusal has nothing on this
+                    // session's stream to correct and must stay addressed to the sender.
+                    return Next::Deliver(agent, false);
                 }
+                // **Read before the `user_message`, because the `user_message` is what changes
+                // it.** A refusal is only this session's news when *this* send is the turn the
+                // lifecycle is reporting; if the machine was already `running` or
+                // `requires_action`, another turn owns it, and settling on a refusal aimed at this
+                // one would end somebody else's work — with no guarantee of a correction, since a
+                // session blocked on a permission emits nothing until a human answers.
+                let started_the_turn = state
+                    .sessions
+                    .get(&session_id)
+                    .is_some_and(|s| *s.lifecycle.state() == SessionActivityState::Idle);
                 state.emit_session_event(
                     &session_id,
                     EventKind::UserMessage,
@@ -852,11 +869,11 @@ impl SessionManager {
                     state.arm_turn(&session_id, holder, &connection_id);
                     state.emit_turn(&session_id, None);
                 }
-                Next::Deliver(agent)
+                Next::Deliver(agent, started_the_turn)
             });
             match next {
                 Next::Done => {}
-                Next::Deliver(agent) => {
+                Next::Deliver(agent, started_the_turn) => {
                     // **Issue #187 is the `let _` this replaces.** One `Result` stands between a
                     // keystroke and the agent, and discarding it made every refusal an adapter can
                     // raise into a message that simply evaporates: the session stays `running`, the
@@ -866,10 +883,12 @@ impl SessionManager {
                     // this split fixed" -- and it was not loud anywhere, because it was thrown away
                     // here.
                     //
-                    // Answered to the sender rather than broadcast, and carrying the
-                    // `clientMsgId`, exactly as the observer and turn refusals above are: a
-                    // refusal that cannot be tied to a message is one the client cannot hand the
-                    // typed draft back for.
+                    // Answered to the sender carrying the `clientMsgId`, exactly as the observer
+                    // and turn refusals above are: a refusal that cannot be tied to a message is
+                    // one the client cannot hand the typed draft back for. **And, unlike those
+                    // two, also logged** — see the `Err` arm: those refuse before anything is
+                    // written, while this one refuses after a `user_message` is already in the
+                    // numbered stream.
                     match agent.send(&command.text).await {
                         // **The lifecycle's only input that is evidence without output**, and on a
                         // `pty` binding the only evidence a turn was submitted at all — the vendor
@@ -890,8 +909,69 @@ impl SessionManager {
                         Ok(()) => self.inner.with_state(|state| {
                             state.note_operation(&session_id, LifecycleOperation::Send);
                         }),
+                        // **The claim was numbered, so the correction has to be.** The
+                        // `user_message` above went into the session's own stream — broadcast,
+                        // replayed, archived — and the refusal used to be answered only to the
+                        // sender, out of band. Everyone else saw a user turn and a session stuck
+                        // on `running` for ever, and so did anyone replaying the ring or reading
+                        // the archive, where an out-of-band reply does not exist at all. This is
+                        // the rule `unrecord_decision` already follows: say so where the claim was
+                        // made.
+                        //
+                        // **Not an optimistic echo, so §7.2 R2 is untouched.** R2 forbids
+                        // rendering a turn *before* the fact, and in `pty` mode at that — a path
+                        // that returned above. This is emitted after the failure is known and
+                        // states only that failure, in the adapter's own words. The lifecycle
+                        // already reads an `error` as a settle, so the session goes `idle` with
+                        // `_error` and no new operation, event kind or reason is invented.
+                        //
+                        // The one thing not closed: the `user_message` stays in the log. Nothing
+                        // retracts a numbered event, and inventing a retraction to hide a message
+                        // the user really did type would be a worse record than one that says the
+                        // agent never took it.
+                        //
+                        // **Two statements, and the sender gets both.** The addressed reply
+                        // carries `clientMsgId` and is what hands the draft back (#187); the
+                        // logged one is what every other viewer and the archive need. `requestId`
+                        // cannot ride the numbered event — it is correlation metadata that
+                        // `SessionEvent` documents as never reaching a replay or the archive — so
+                        // one event cannot do both jobs.
+                        //
+                        // **`started_the_turn` is the whole correctness of this**, and it is two
+                        // conditions rather than one. Both were found by independent review.
+                        //
+                        // *A `user_message` was logged.* In `pty` mode R2 forbids that echo, so
+                        // there is no claim to correct — and logging one would be worse than
+                        // redundant: the refusal a `pty` adapter raises is its type-ahead cap,
+                        // which is recoverable and arrives *while the agent is working*, so the
+                        // settle would report `idle` under a CLI still producing output.
+                        // `pty.rs::a_refused_send_puts_nothing_in_the_log_of_a_terminal_session`
+                        // is the fence.
+                        //
+                        // *And it is what started the lifecycle.* The `sdk` lease is advisory, so
+                        // two people can send at once and this refusal may be aimed at the second
+                        // while the first's turn is live. `Lifecycle` is one machine per *session*
+                        // with no per-turn identity, so an `error` settles whatever it finds — and
+                        // "the next event will correct it" is false in the case that matters: a
+                        // session in `requires_action` emits nothing until a human answers, and a
+                        // settle empties the pending set, so the block would vanish with it and
+                        // nobody would see that a person is being waited on.
+                        // `activity.rs::a_refused_send_does_not_settle_a_turn_it_did_not_start`
+                        // is the fence.
                         Err(err) => {
                             self.inner.with_state(|state| {
+                                if started_the_turn {
+                                    state.emit_session_event(
+                                        &session_id,
+                                        EventKind::Error,
+                                        json!({
+                                            "message": format!(
+                                                "the message was not delivered to the agent, so \
+                                                 no turn started: {err}"
+                                            )
+                                        }),
+                                    );
+                                }
                                 state.reply_error(
                                     ctx,
                                     &session_id,

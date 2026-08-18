@@ -475,9 +475,9 @@ export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
 /**
  * Why a request can no longer be answered.
  *
- * Three values because three things retire a request without anyone deciding it, and a reader has
- * to be able to tell them apart: an unanswered question that was *refused* is not the same event as
- * one whose agent went away mid-question.
+ * One value per thing that retires a request without anyone deciding it, and a reader has to be
+ * able to tell them apart: an unanswered question that was *refused* is not the same event as one
+ * whose agent went away mid-question.
  *
  * - `expired` — a deadline answered for everyone. In `pty` mode the gate has already told the CLI
  *   **no** (`SessionApprovals`), so the tool call is refused, not merely forgotten.
@@ -485,6 +485,20 @@ export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
  *   tool call was going to do, nothing is waiting on the answer any more.
  * - `rebound` — the conversation was rebound (§4.1 T1), so the process holding the question was
  *   replaced. The conversation continues; this particular question does not.
+ * - `cancelled` — the turn the question belonged to was interrupted. The process is still alive and
+ *   the conversation continues, but the work this call was part of has stopped, so the answer has
+ *   nothing left to reach. ACP v2 says the same from the client's side: on cancellation, answer
+ *   every outstanding permission request with the `cancelled` outcome.
+ *
+ * **An {@link openEnum} rather than a `z.enum`, and the history is the argument.** This was authored
+ * closed on 2026-08-12, five days before `openEnum` existed, so its closedness was a default rather
+ * than a decision — and `cancelled` is the proof the list grows. What a closed enum costs is *this
+ * event's own defect*: a peer that rejects an unknown `cause` rejects the whole
+ * `permission_withdrawn` and goes on rendering an actionable Allow / Deny for a question nothing can
+ * answer. Every reader is already written for the tolerance — `crates/cadre-protocol/src/lifecycle`
+ * takes the conservative branch on a cause it cannot read, on the grounds that retiring a question
+ * is recoverable and declaring a session over is not — so opening it makes the parser agree with
+ * what the consumers already do.
  *
  * **`cause` is the withdrawer's honest account, not a classification of the daemon's intent, and the
  * difference shows up on exactly one path.** When a `pty` binding is rebound, its own gate withdraws
@@ -497,7 +511,12 @@ export type ApprovalResolvedData = z.infer<typeof ApprovalResolvedData>;
  * client that renders a per-cause message must not treat the absence of `rebound` as proof that no
  * rebind happened. `reason` is what to show a human; `cause` is for coarse branching.
  */
-export const PermissionWithdrawalCause = z.enum(["expired", "session_ended", "rebound"]);
+export const PermissionWithdrawalCause = openEnum([
+  "expired",
+  "session_ended",
+  "rebound",
+  "cancelled",
+]);
 export type PermissionWithdrawalCause = z.infer<typeof PermissionWithdrawalCause>;
 
 /**
