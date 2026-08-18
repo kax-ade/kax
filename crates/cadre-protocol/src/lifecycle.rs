@@ -124,14 +124,20 @@
 //! would strand the next block rather than its own. v2 says the same from the client's side: on
 //! cancellation, answer every outstanding permission request with the `cancelled` outcome.
 //!
-//! **Answered, withdrawn, expired, rebound.** An answer (`approval_resolved`, or the
+//! **Answered, withdrawn, expired, rebound, cancelled.** An answer (`approval_resolved`, or the
 //! `respond_permission` operation) retires the id. A withdrawal retires it too, but its `cause`
 //! decides whether the session merely unblocks or settles: `expired` unblocks — the gate has
-//! already told the CLI no and the turn continues — while `session_ended` and `rebound` settle,
-//! since the process holding the question is gone. Both spellings matter, because a `pty` gate
-//! withdraws on its way down with `session_ended` even when the daemon's reason was a rebind
-//! (documented on `PermissionWithdrawalCause`), so the settle must not depend on getting
-//! `rebound`.
+//! already told the CLI no and the turn continues — while `session_ended`, `rebound` and
+//! `cancelled` settle, because the work the question belonged to has stopped. The first two
+//! spellings both matter, because a `pty` gate withdraws on its way down with `session_ended` even
+//! when the daemon's reason was a rebind (documented on `PermissionWithdrawalCause`), so the settle
+//! must not depend on getting `rebound`. `cancelled` is the odd one: the process is still there and
+//! only the *turn* stopped, and it carries the same `cancelled` reason as the `Interrupt` operation
+//! so the two can arrive in either order without producing two edges.
+//!
+//! **A cause this build cannot read unblocks rather than settling.** The enum is open, so a newer
+//! peer may name something this build has never heard of; retiring a question is recoverable and
+//! declaring a session over is not.
 //!
 //! **Interrupt, cancellation, process exit.** `Interrupt` settles with v2's `cancelled`, which is
 //! v2's own instruction for a successful cancel. An interrupt while `idle` is a no-op — "there is
@@ -572,6 +578,15 @@ impl Lifecycle {
                     Some(PermissionWithdrawalCause::Rebound) => {
                         (Trigger::Settle, Some(StopReason::Rebound))
                     }
+                    // The turn was interrupted. The process is still there — this is the one
+                    // settling cause that does not mean the agent went away — but the work the
+                    // question belonged to has stopped, so no answer can reach anything. The
+                    // reason is deliberately the same `cancelled` the `Interrupt` operation
+                    // carries: the two describe one moment, and agreeing means whichever arrives
+                    // second is a no-op instead of a second edge saying the same thing.
+                    Some(PermissionWithdrawalCause::Cancelled) => {
+                        (Trigger::Settle, Some(StopReason::Cancelled))
+                    }
                     // `expired` — the gate answered no on everyone's behalf. The tool call is
                     // refused and the turn carries on, so this retires the question and nothing
                     // more. An unreadable or unknown cause takes the same conservative branch:
@@ -947,6 +962,19 @@ mod tests {
             Some(StateUpdateData {
                 state: SessionActivityState::Idle,
                 stop_reason: Some(StopReason::Rebound),
+            })
+        );
+
+        // An interrupted turn. The process is alive — unlike `session_ended` and `rebound` — but
+        // the work the question belonged to has stopped, so it settles with the same reason the
+        // `Interrupt` operation carries. That agreement is what lets the two arrive in either
+        // order without producing two edges.
+        let cancelled = at(&SessionActivityState::RequiresAction).apply_withdrawal("cancelled");
+        assert_eq!(
+            cancelled,
+            Some(StateUpdateData {
+                state: SessionActivityState::Idle,
+                stop_reason: Some(StopReason::Cancelled),
             })
         );
 
