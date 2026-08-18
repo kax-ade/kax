@@ -501,6 +501,47 @@ describe("relay state", () => {
   });
 });
 
+/**
+ * A `localStorage` the test owns outright, so that "was storage written?" is answerable.
+ *
+ * **Spying on the ambient one is not portable, and the two runtimes disagree.** Under Node 22 (CI)
+ * `globalThis.localStorage` is absent, so `vitest.setup.ts` leaves jsdom's own - a `Proxy`-wrapped
+ * `Storage` whose `defineProperty` trap treats a definition as a *stored key*, which is what a spy
+ * installs, so neither the instance nor `Storage.prototype` records the call. Under Node 26 (local)
+ * the global is a warning accessor that reads as `undefined`, so the setup file substitutes a plain
+ * object literal, which inherits from nothing and defeats a `Storage.prototype` spy instead.
+ *
+ * So each target works in exactly one runtime, and a test picking either passes locally and fails on
+ * CI or the reverse. That is how these three shipped red: two failed on CI, and the one asserting
+ * that storage is *not* touched passed everywhere for the wrong reason.
+ *
+ * Replacing the global sidesteps the question - `loadSettings`/`saveSettings` look `localStorage` up
+ * by name on every call, so they reach this object whatever the runtime would otherwise provide.
+ */
+function recordedStorage(seed: Record<string, string> = {}) {
+  const data: Record<string, string> = { ...seed };
+  const setItem = vi.fn((key: string, value: string) => { data[key] = value; });
+  const storage = {
+    setItem,
+    getItem: (key: string) => data[key] ?? null,
+    removeItem: (key: string) => { delete data[key]; },
+    clear: () => { for (const key of Object.keys(data)) delete data[key]; },
+    key: (index: number) => Object.keys(data)[index] ?? null,
+    get length() { return Object.keys(data).length; },
+  } as unknown as Storage;
+  // `defineProperty`, not assignment: under Node 26 the global is an accessor with no setter, and a
+  // plain write would be swallowed - leaving the test measuring the runtime's storage after all.
+  const original = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  Object.defineProperty(globalThis, "localStorage", { value: storage, configurable: true, writable: true });
+  return {
+    setItem,
+    restore: () => {
+      if (original) Object.defineProperty(globalThis, "localStorage", original);
+      else delete (globalThis as { localStorage?: unknown }).localStorage;
+    },
+  };
+}
+
 describe("multi-relay settings", () => {
   beforeEach(() => localStorage.clear());
   afterEach(() => localStorage.clear());
@@ -600,23 +641,20 @@ describe("multi-relay settings", () => {
    * key has to go, or every later boot re-reads a name this version does not write.
    */
   it("retires an empty relayAccounts list", () => {
-    // The *instance*, not `Storage.prototype`: `vitest.setup.ts` substitutes a plain object literal
-    // for `localStorage` (jsdom needs `--localstorage-file` to provide a real one), so it does not
-    // inherit from `Storage` at all and a prototype spy records nothing. That silently broke all
-    // three of these - two failed, and the one asserting *no* write passed vacuously. Spying on the
-    // object works either way, because `spyOn` installs an own property over an inherited method.
-    const setItem = vi.spyOn(localStorage, "setItem");
-    localStorage.setItem("cadre.settings", JSON.stringify({ relayAccounts: [], pinnedWorkspaces: [] }));
-    setItem.mockClear();
+    const { setItem, restore } = recordedStorage({
+      "cadre.settings": JSON.stringify({ relayAccounts: [], pinnedWorkspaces: [] }),
+    });
+    try {
+      const state = createSessionStore().getState();
 
-    const state = createSessionStore().getState();
-
-    expect(state.servers).toEqual([]);
-    expect(setItem).toHaveBeenCalledTimes(1);
-    const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
-    expect(persisted.relayAccounts).toBeUndefined();
-    expect(persisted.servers).toEqual([]);
-    setItem.mockRestore();
+      expect(state.servers).toEqual([]);
+      expect(setItem).toHaveBeenCalledTimes(1);
+      const persisted = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as Record<string, unknown>;
+      expect(persisted.relayAccounts).toBeUndefined();
+      expect(persisted.servers).toEqual([]);
+    } finally {
+      restore();
+    }
   });
 
   /**
@@ -727,12 +765,6 @@ describe("multi-relay settings", () => {
    * being re-derived on every launch, and the only observable it has is that storage is not touched.
    */
   it("leaves an already-migrated blob untouched", () => {
-    // The *instance*, not `Storage.prototype`: `vitest.setup.ts` substitutes a plain object literal
-    // for `localStorage` (jsdom needs `--localstorage-file` to provide a real one), so it does not
-    // inherit from `Storage` at all and a prototype spy records nothing. That silently broke all
-    // three of these - two failed, and the one asserting *no* write passed vacuously. Spying on the
-    // object works either way, because `spyOn` installs an own property over an inherited method.
-    const setItem = vi.spyOn(localStorage, "setItem");
     const settings = {
       servers: [
         { serverId: "acct-opaque", relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
@@ -740,44 +772,43 @@ describe("multi-relay settings", () => {
       pinnedWorkspaces: [{ serverId: "acct-opaque", workspaceId: "w-1" }],
       lastContextId: "acct-opaque",
     };
-    localStorage.setItem("cadre.settings", JSON.stringify(settings));
-    setItem.mockClear(); // the seeding write above is this test's, not the store's
+    // Seeded through the fixture rather than written, so the store's writes are the only ones counted.
+    const { setItem, restore } = recordedStorage({ "cadre.settings": JSON.stringify(settings) });
+    try {
+      const state = createSessionStore().getState();
 
-    const state = createSessionStore().getState();
-
-    // The stored id is preserved verbatim, not re-derived: it is opaque, and the backend will hand
-    // out ids that `deriveServerId` would never produce.
-    expect(state.servers).toEqual(settings.servers);
-    expect(state.pinnedWorkspaces).toEqual(settings.pinnedWorkspaces);
-    expect(state.lastContextId).toBe("acct-opaque");
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}")).toEqual(settings);
-    expect(setItem).not.toHaveBeenCalled();
-    setItem.mockRestore();
+      // The stored id is preserved verbatim, not re-derived: it is opaque, and the backend will hand
+      // out ids that `deriveServerId` would never produce.
+      expect(state.servers).toEqual(settings.servers);
+      expect(state.pinnedWorkspaces).toEqual(settings.pinnedWorkspaces);
+      expect(state.lastContextId).toBe("acct-opaque");
+      expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}")).toEqual(settings);
+      expect(setItem).not.toHaveBeenCalled();
+    } finally {
+      restore();
+    }
   });
 
   // And the other side of the guard: a blob that *did* need upgrading is written back, so the derived
   // ids outlive this launch rather than being re-derived on the next one.
   it("writes back a blob it upgraded", () => {
-    // The *instance*, not `Storage.prototype`: `vitest.setup.ts` substitutes a plain object literal
-    // for `localStorage` (jsdom needs `--localstorage-file` to provide a real one), so it does not
-    // inherit from `Storage` at all and a prototype spy records nothing. That silently broke all
-    // three of these - two failed, and the one asserting *no* write passed vacuously. Spying on the
-    // object works either way, because `spyOn` installs an own property over an inherited method.
-    const setItem = vi.spyOn(localStorage, "setItem");
-    localStorage.setItem("cadre.settings", JSON.stringify({
-      servers: [
-        { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
-      ],
-      pinnedWorkspaces: [],
-    }));
-    setItem.mockClear();
+    const { setItem, restore } = recordedStorage({
+      "cadre.settings": JSON.stringify({
+        servers: [
+          { relayUrl: "https://relay.test", userId: "u-1", publicKey: "pk", secretKey: "sk", displayName: "Yihao" },
+        ],
+        pinnedWorkspaces: [],
+      }),
+    });
+    try {
+      createSessionStore();
 
-    createSessionStore();
-
-    expect(setItem).toHaveBeenCalledTimes(1);
-    const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as { servers: { serverId: string }[] };
-    expect(written.servers[0]?.serverId).toBe("https://relay.test#u-1");
-    setItem.mockRestore();
+      expect(setItem).toHaveBeenCalledTimes(1);
+      const written = JSON.parse(localStorage.getItem("cadre.settings") ?? "{}") as { servers: { serverId: string }[] };
+      expect(written.servers[0]?.serverId).toBe("https://relay.test#u-1");
+    } finally {
+      restore();
+    }
   });
 
   /**
