@@ -15,7 +15,7 @@ const ORIGIN = `http://localhost:${PORT}`;
 export default defineConfig({
   testDir: "e2e",
   /**
-   * **The suite is this directory, minus the two files named here.** `test:e2e` used to enumerate
+   * **The suite is this directory, minus the three files named here.** `test:e2e` used to enumerate
    * its specs instead, and an enumerated list fails silently in one direction: a spec that is
    * written, committed and never added to it is, from CI's point of view, indistinguishable from a
    * spec that was never written. Three of them had accumulated — `a11y`, `palette-alpha` and
@@ -24,7 +24,7 @@ export default defineConfig({
    * alpha the component had deliberately stopped having. Issue #227.
    *
    * So the default is now *runs*, and skipping is the explicit act — an entry below, which a diff
-   * shows and a reviewer can argue with. Both current entries are files a bare `playwright test`
+   * shows and a reviewer can argue with. All three current entries are files a bare `playwright test`
    * must not sweep up, for reasons that are not "it is unstable":
    *
    * - `packaged.spec.ts` needs an **installed application**: it launches one and attaches over CDP,
@@ -36,15 +36,31 @@ export default defineConfig({
    *   is how `pnpm screenshots` still runs it, because `testIgnore` also filters a file named
    *   explicitly on the command line (measured: `playwright test e2e/packaged.spec.ts` reports "No
    *   tests found").
+   * - `pty-live-sync.spec.ts` needs a **credentialled `claude`** on the machine and a **trusted
+   *   project directory**, and half of it spends real API calls: it drives a real `claude` under a
+   *   real PTY (issue #211), which is the only way to see the seam between a terminal's bytes and the
+   *   vendor's own transcript. `playwright.pty-live.config.ts` is how it runs
+   *   (`pnpm --filter @cadre/client test:pty-live`).
    *
-   * **Anchored to the two exact basenames, and that is not pedantry.** `testIgnore` is matched
+   *   **This is the entry the directory glob made necessary**, and the direction of the error is
+   *   worth stating: while the suite was an enumerated list, an unlisted spec simply never ran, and
+   *   this one had never been in it. Now that the default *runs*, omitting it would put a billed,
+   *   `claude`-dependent spec into every shard of a CI job that has neither.
+   *
+   * **Anchored to the three exact basenames, and that is not pedantry.** `testIgnore` is matched
    * against the whole path, so the unanchored `/(packaged|screenshots)\.spec\.ts/` this shipped with
    * for one commit would also have excluded `unpackaged.spec.ts`, `new-packaged.spec.ts` or
    * `visual-screenshots.spec.ts` — from bare, explicit, `--grep`ped and `--shard`ed runs alike. A
    * spec that exists and silently never runs is #227 itself, reintroduced by the fix for it. Codex
-   * caught it.
+   * caught it. The third entry is anchored for the same reason and needs it just as much: the two
+   * mistakes are symmetrical and both silent, one dropping specs from every shard and the other
+   * adding this one to every shard.
    */
-  testIgnore: [/[\\/]packaged\.spec\.ts$/, /[\\/]screenshots\.spec\.ts$/],
+  testIgnore: [
+    /[\\/]packaged\.spec\.ts$/,
+    /[\\/]screenshots\.spec\.ts$/,
+    /[\\/]pty-live-sync\.spec\.ts$/,
+  ],
   outputDir: "test-results",
   /**
    * Build the `cadre` binary the daemon-backed specs drive, once, before any worker starts. The same
