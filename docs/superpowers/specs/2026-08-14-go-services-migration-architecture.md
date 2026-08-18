@@ -162,8 +162,9 @@ Symmetric HS256 would require sharing a signing secret between services — ever
 > No token will carry `mach`, `ws` or `asnap`; there is no 4 KiB budget, no snapshot store, and no
 > two-path branch. **Authorization resolves from the database on every request that needs it.**
 > Decided by the repo owner on 2026-08-18 in **#154** ("use the sql to replace the budget"). The
-> text below is kept because §15's findings 3, 7 and 15 argue against a *different* design that is
-> also not being built, and deleting the record would invite someone to re-derive it.
+> text below is kept, not deleted, because it is the reasoning that led here: §15's findings 3, 7
+> and 15 killed an even earlier claim design, and a section that simply vanished would invite the
+> next reader to re-derive one or the other.
 >
 > **Why.** The budget was the hinge of this whole section and it was a guess. This section itself
 > concedes that "`mach` grows with machine count, so the snapshot path is the expected path for
@@ -183,6 +184,12 @@ Symmetric HS256 would require sharing a signing secret between services — ever
 > **What is kept:** `aze` survives, rescoped — see §4.3. **What is closed:** deploying the relay
 > away from this Postgres (separate cluster, edge, multi-region) is the one thing signed claims
 > would have bought, and it is being given up here rather than discovered later.
+>
+> **The newer spec already assumes this.** `2026-08-16-delete-the-typescript-relay.md` §2.3 records,
+> as a verified fact it builds on, that "Go's tokens carry no role claims … roles are therefore a
+> live database read on every request, and a membership change takes effect on the next request
+> without any token invalidation", and §11 rejects a review finding on that basis. This decision
+> makes that permanent rather than incidental.
 
 #### 4.2.1 What this costs
 
@@ -194,9 +201,13 @@ Stated plainly, because it is not free:
 - **Nothing mitigates it today.** There is no cache in front of `relay.Store`, no per-connection
   memoization, and no snapshot store: `EffectiveRole` issues its lookups on each call, and every
   authorization site (`server.go:887`, `machines.go:350`/`:473`/`:855`, `archive_routes.go:316`/`:1006`)
-  goes through it. The only things working in its favour are that the queries are indexed
-  single-row lookups on a pooled connection to a database in the same deployment. Do not read a
-  mitigation into this section that the code does not contain.
+  goes through it. What works in its favour is only that each query is a small single-row lookup
+  on a pooled connection to a database in the same deployment. Not even the indexes are ideal:
+  `FindShare`/`FindWorkspaceMember` filter on two columns (`pgstore.go:109`, `:126`) and the
+  baseline provides single-column btrees for them (`Share_machineId_idx`, `Share_userId_idx`,
+  `WorkspaceMember_userId_idx` — `migrations/00003_public_baseline.sql`), with no composite index
+  on the predicate either query actually uses. Do not read a mitigation into this section that the
+  schema does not contain.
 - **If that latency ever becomes a measured problem, the fix is a cache with a fail-closed miss
   rule, not a claim.** The one property worth carrying forward out of the withdrawn design is §15
   finding 7's: a miss must be distinguishable from "this user has no memberships", must fail closed
@@ -235,7 +246,12 @@ So `cadre-api` resolves the lattice and signs the **outcome**:
 > the only mechanism for it: §2.4 shows the relay never revalidates a live socket, so ownership
 > transfer, machine deletion, suspension and credential rotation still need the epoch, the durable
 > per-principal floor, and the outbox stream below. `aze` is already issued
-> (`services/api/internal/tokens/issue.go`). Read this section as being about lifecycle, not roles.
+> (`services/api/internal/tokens/issue.go`), and `BumpEpoch`
+> (`internal/lifecycle/store.go:197`) has exactly one non-test caller today,
+> `lifecycle/tombstone.go:106` — which is consistent with the claims never having landed, not with
+> the epoch being unnecessary. The live-socket half of the
+> problem is `2026-08-16-delete-the-typescript-relay.md` §7. Read this section as being about
+> lifecycle, not roles.
 
 **Revised after review (§15, findings 2 and 6).** An earlier draft published `role.changed` on Redis pub/sub and had the relay "force re-auth". That does not revoke anything: the client re-authenticates with the *same unexpired token* carrying the *same stale claims*, and it verifies correctly. Pub/sub delivery is also not durable, so a relay restart or partition loses the signal entirely.
 
