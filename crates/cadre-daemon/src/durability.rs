@@ -54,7 +54,7 @@ use cadre_daemon_support::conversation::vault::CaptureLoop;
 use cadre_protocol::generated::{BindingSpec, SessionMode, SessionState, Vendor};
 use serde_json::Value;
 
-use crate::manager::SessionManager;
+use crate::manager::{Inner, SessionManager};
 
 /// Where a vendor transcript *would* live for a native id and cwd.
 ///
@@ -95,6 +95,58 @@ pub(crate) fn live_session_running(
 const LIVE_SESSION_READ_ATTEMPTS: u32 = 3;
 /// Base delay between those reads; multiplied by the attempt number.
 const LIVE_SESSION_READ_RETRY_MS: u64 = 50;
+
+impl Inner {
+    /// Retire a session's terminal: forget the process this daemon owned.
+    ///
+    /// **On [`Inner`] rather than on [`SessionManager`]**, which is the only structural part of
+    /// issue #248's fix. The pump task in [`crate::state::State::spawn_pump`] holds a `Weak<Inner>`
+    /// and nothing else, and it is the party that learns a CLI exited on its own — so the clear has
+    /// to be reachable from there. `SessionManager::retire_pty` stays as a thin delegate for the
+    /// command paths.
+    ///
+    /// Awaited, unlike the TypeScript's fire-and-forget. The reason the TypeScript detaches it is
+    /// that `stop()` is synchronous there between a lifecycle broadcast and a summary deletion;
+    /// here `stop` is already `async` and holds no lock across the await, so there is no window to
+    /// protect and `stop_all` gets the wait it needs for free — which is the bug the TypeScript had
+    /// to add a returned promise for. #149's C10 was that the *other* caller was unawaited; both are
+    /// awaited here.
+    ///
+    /// **Idempotent, and `pty_sessions` is what makes it so.** Two callers can now reach it for one
+    /// session — the pump and a later `stop` — and the `remove` below runs under the state lock, so
+    /// exactly one of them finds the recorded name and the other returns without touching the
+    /// database. `clear_live_session` is a `DELETE` besides, so even a genuine double would be
+    /// harmless; the early return means it does not happen.
+    ///
+    /// # Divergence: the **recorded** key is cleared, not only the caller's
+    ///
+    /// `retirePty(sessionId, conversation?.nativeSessionId)` in the TypeScript deletes the row under
+    /// the name the conversation holds *now*. For Codex those are different names: `recordLivePty`
+    /// runs immediately after `adapter.start`, when `vendorSessionId` is still undefined, so the row
+    /// is written under the **session id** — and by teardown the conversation has learned the thread
+    /// id, so the delete names a key that was never inserted and the real row survives as a claim
+    /// that this daemon is running a PTY it no longer has. The next daemon then refuses to resume
+    /// that conversation until the pid happens to die.
+    ///
+    /// Both names are cleared, and the recorded one always is. Pinned by
+    /// `clears_the_row_under_the_name_it_was_written_with_not_the_one_learned_later`.
+    pub(crate) async fn retire_pty(&self, session_id: &str, native_session_id: Option<&str>) {
+        let recorded = self.with_state(|state| state.pty_sessions.remove(session_id));
+        let Some(recorded) = recorded else { return };
+        let Some(store) = self.deps.conversations.clone() else { return };
+        let Some(live) = store.as_live_sessions() else { return };
+        let mut names = vec![recorded];
+        if let Some(late) = native_session_id.filter(|late| *late != names[0]) {
+            names.push(late.to_string());
+        }
+        for name in names {
+            if let Err(err) = live.clear_live_session(&name).await {
+                // Metadata must not affect a session that is already ending.
+                eprintln!("[daemon] clearing live_session for {session_id} failed: {err}");
+            }
+        }
+    }
+}
 
 impl SessionManager {
     // ------------------------------------------------------------ layer 2
@@ -445,43 +497,9 @@ impl SessionManager {
         }
     }
 
-    /// Retire a session's terminal: forget the process this daemon owned.
-    ///
-    /// Awaited, unlike the TypeScript's fire-and-forget. The reason the TypeScript detaches it is
-    /// that `stop()` is synchronous there between a lifecycle broadcast and a summary deletion;
-    /// here `stop` is already `async` and holds no lock across the await, so there is no window to
-    /// protect and `stop_all` gets the wait it needs for free — which is the bug the TypeScript had
-    /// to add a returned promise for.
-    ///
-    /// # Divergence: the **recorded** key is cleared, not only the caller's
-    ///
-    /// `retirePty(sessionId, conversation?.nativeSessionId)` in the TypeScript deletes the row under
-    /// the name the conversation holds *now*. For Codex those are different names: `recordLivePty`
-    /// runs immediately after `adapter.start`, when `vendorSessionId` is still undefined, so the row
-    /// is written under the **session id** — and by teardown the conversation has learned the thread
-    /// id, so the delete names a key that was never inserted and the real row survives as a claim
-    /// that this daemon is running a PTY it no longer has. The next daemon then refuses to resume
-    /// that conversation until the pid happens to die.
-    ///
-    /// Both names are cleared, and the recorded one always is. Pinned by
-    /// `clears_the_row_under_the_name_it_was_written_with_not_the_one_learned_later`.
+    /// [`Inner::retire_pty`], for the command paths that hold a [`SessionManager`].
     pub(crate) async fn retire_pty(&self, session_id: &str, native_session_id: Option<&str>) {
-        let recorded = self
-            .inner
-            .with_state(|state| state.pty_sessions.remove(session_id));
-        let Some(recorded) = recorded else { return };
-        let Some(store) = self.inner.deps.conversations.clone() else { return };
-        let Some(live) = store.as_live_sessions() else { return };
-        let mut names = vec![recorded];
-        if let Some(late) = native_session_id.filter(|late| *late != names[0]) {
-            names.push(late.to_string());
-        }
-        for name in names {
-            if let Err(err) = live.clear_live_session(&name).await {
-                // Metadata must not affect a session that is already ending.
-                eprintln!("[daemon] clearing live_session for {session_id} failed: {err}");
-            }
-        }
+        self.inner.retire_pty(session_id, native_session_id).await;
     }
 
     /// Read `live_session` back and reconcile it with what is actually running. Called once at

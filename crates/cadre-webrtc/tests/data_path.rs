@@ -24,6 +24,9 @@ use tokio::sync::mpsc;
 #[derive(Default)]
 struct FakePeerState {
     sent: Vec<String>,
+    /// What `send` answers instead of accepting. `Some` models a real backend refusal — an oversize
+    /// message, or a data channel that has gone while the path still believes it is open.
+    refuse: Option<PeerError>,
     closed: bool,
     started: bool,
     accepted: Vec<(String, DescriptionKind)>,
@@ -49,6 +52,11 @@ impl FakePeer {
     }
     fn sent(&self) -> Vec<String> {
         self.state.lock().unwrap().sent.clone()
+    }
+    /// Make every later `send` refuse. Nothing is recorded in `sent`, so a test can prove the frame
+    /// went nowhere as well as that the refusal was reported.
+    fn refuse_with(&self, err: PeerError) {
+        self.state.lock().unwrap().refuse = Some(err);
     }
 }
 
@@ -82,7 +90,14 @@ impl RtcDataPeer for FakePeer {
         self.state.lock().unwrap().pair.clone()
     }
     async fn send(&self, data: &str) -> Result<(), PeerError> {
-        self.state.lock().unwrap().sent.push(data.to_owned());
+        let mut state = self.state.lock().unwrap();
+        if let Some(refusal) = &state.refuse {
+            return Err(match refusal {
+                PeerError::NotOpen => PeerError::NotOpen,
+                PeerError::Backend(text) => PeerError::Backend(text.clone()),
+            });
+        }
+        state.sent.push(data.to_owned());
         Ok(())
     }
     async fn close(&self) {
@@ -290,8 +305,8 @@ async fn sends_queue_until_open_then_flush_in_order() {
     let peer = h.factory.peers()[0].clone();
 
     assert!(!h.path.is_open().await);
-    h.path.send("a").await;
-    h.path.send("b").await;
+    h.path.send("a").await.expect("queued for a path that has not opened yet");
+    h.path.send("b").await.expect("queued for a path that has not opened yet");
     assert!(peer.sent().is_empty(), "nothing goes out before the channel opens");
 
     peer.fire(PeerEvent::ChannelOpen);
@@ -299,13 +314,108 @@ async fn sends_queue_until_open_then_flush_in_order() {
     assert!(h.path.is_open().await);
     assert_eq!(peer.sent(), vec!["a".to_owned(), "b".to_owned()]);
 
-    h.path.send("c").await;
+    h.path.send("c").await.expect("handed to the open channel");
     settle().await;
     assert_eq!(peer.sent(), vec!["a".to_owned(), "b".to_owned(), "c".to_owned()]);
 
     peer.fire(PeerEvent::ChannelClose);
     settle().await;
     assert!(!h.path.is_open().await);
+}
+
+/// **Issue #247.** A send that lost the race with the channel closing must be *reported*, not parked.
+///
+/// `ChannelOpen` fires at most once per path and a path is single-use, so the pre-open queue has
+/// already had its one drain by the time this runs: anything pushed onto it here leaves on no path
+/// ever. The owner (`cadre_forwarder::channel`) answers `SendError::Closed` by putting the frame on
+/// the socket.io floor, which is the reason DESIGN.md keeps that floor — and it can only do that if
+/// the refusal reaches it.
+#[tokio::test]
+async fn a_send_after_the_channel_closed_is_refused_rather_than_parked() {
+    let h = harness(PeerRole::Offerer, None, false);
+    h.path.start().await.expect("starts");
+    settle().await;
+    let peer = h.factory.peers()[0].clone();
+    peer.fire(PeerEvent::ChannelOpen);
+    settle().await;
+    peer.fire(PeerEvent::ChannelClose);
+    settle().await;
+
+    let err = h.path.send("lost").await.expect_err("a closed path takes nothing");
+
+    assert!(matches!(err, cadre_webrtc::data_path::SendError::Closed), "{err:?}");
+    assert!(peer.sent().is_empty(), "and it did not reach the backend either");
+    // Not on the queue: a frame the caller has been told about must not also be sitting somewhere
+    // pretending it might still go out.
+    peer.fire(PeerEvent::ChannelOpen);
+    settle().await;
+    assert!(peer.sent().is_empty(), "a reopened channel does not resurrect it");
+}
+
+/// The same, for a channel that died **before** it ever opened — a handshake that failed.
+///
+/// Found by review: `channel_closed` was originally set only after the `open` check, so this case
+/// kept queueing frames as though the channel were still on its way. A path is single-use, so it is
+/// not: nothing queued here would ever leave.
+#[tokio::test]
+async fn a_send_after_a_channel_that_closed_before_opening_is_refused() {
+    let h = harness(PeerRole::Offerer, None, false);
+    h.path.start().await.expect("starts");
+    settle().await;
+    let peer = h.factory.peers()[0].clone();
+    // No `ChannelOpen` at all.
+    peer.fire(PeerEvent::ChannelClose);
+    settle().await;
+
+    let err = h.path.send("lost").await.expect_err("a dead path takes nothing");
+
+    assert!(matches!(err, cadre_webrtc::data_path::SendError::Closed), "{err:?}");
+    // And specifically *not* `QueueFull` after 256 more: the answer must be "closed" on the first
+    // frame, not after a queue the caller was told nothing about has filled up.
+    for _ in 0..300 {
+        assert!(matches!(
+            h.path.send("lost").await,
+            Err(cadre_webrtc::data_path::SendError::Closed)
+        ));
+    }
+}
+
+/// `close()` and a `ChannelClose` are different states in this struct (see `State::channel_closed`),
+/// so both are checked — an explicit teardown refuses a send too.
+#[tokio::test]
+async fn a_send_after_close_is_refused() {
+    let h = harness(PeerRole::Offerer, None, false);
+    h.path.start().await.expect("starts");
+    settle().await;
+    h.path.close().await;
+
+    let err = h.path.send("lost").await.expect_err("a closed path takes nothing");
+    assert!(matches!(err, cadre_webrtc::data_path::SendError::Closed), "{err:?}");
+}
+
+/// A backend refusal is the *other* thing the old signature swallowed, and it is not the same answer:
+/// a close is retryable on another path, while an oversize refusal would be refused again. The peer's
+/// own text is carried because it is the only thing separating the two in a log.
+#[tokio::test]
+async fn a_backend_refusal_reaches_the_caller_with_its_reason() {
+    let h = harness(PeerRole::Offerer, None, false);
+    h.path.start().await.expect("starts");
+    settle().await;
+    let peer = h.factory.peers()[0].clone();
+    peer.fire(PeerEvent::ChannelOpen);
+    settle().await;
+    peer.refuse_with(PeerError::Backend("outbound packet larger than maximum".to_owned()));
+
+    let err = h.path.send("too big").await.expect_err("the backend said no");
+
+    assert!(
+        err.to_string().contains("outbound packet larger than maximum"),
+        "the reason survives: {err}"
+    );
+    assert!(
+        matches!(err, cadre_webrtc::data_path::SendError::Peer(PeerError::Backend(_))),
+        "and it is not relabelled as a close: {err:?}"
+    );
 }
 
 #[tokio::test]
@@ -512,9 +622,16 @@ async fn the_pre_open_queue_is_bounded() {
     settle().await;
     let peer = h.factory.peers()[0].clone();
 
+    let mut refused = 0;
     for i in 0..1000 {
-        h.path.send(&format!("frame-{i}")).await;
+        if h.path.send(&format!("frame-{i}")).await.is_err() {
+            refused += 1;
+        }
     }
+    // **Reported, not silently dropped.** Bounding the queue is the intended behaviour; telling the
+    // caller which of its frames the bound ate is what issue #247 added, and it is what lets an owner
+    // put those on the floor instead of believing them sent.
+    assert_eq!(refused, 1000 - 256, "every frame past the cap was refused, not swallowed");
     peer.fire(PeerEvent::ChannelOpen);
     settle().await;
     let sent = peer.sent();

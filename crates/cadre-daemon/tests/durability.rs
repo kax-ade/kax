@@ -46,8 +46,8 @@ use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
 use cadre_daemon_support::conversation::store::LiveSessionRecord;
 use cadre_daemon_support::conversation::vault::TranscriptVault;
 use cadre_protocol::generated::{
-    ClientCommand, RebindTarget, RebindTier, SessionMode, SessionRebind, SessionSpawn, SpawnArgs,
-    Vendor,
+    ClientCommand, RebindTarget, RebindTier, SessionMode, SessionRebind, SessionSpawn,
+    SessionTakeover, SpawnArgs, Vendor,
 };
 use serde_json::Value;
 
@@ -494,6 +494,139 @@ async fn records_a_pty_backed_process_and_clears_the_row_when_it_ends() {
 
     assert!(store.live_keys().is_empty(), "the row goes with the process");
     assert!(store.cleared.lock().unwrap().contains(&"s-1".to_string()));
+    live.manager.stop_all().await;
+}
+
+/// **Issue #248.** A CLI that exits on its own — `/exit`, or a crash — leaves no row.
+///
+/// Nobody calls `stop` on this path: the pump's `finish_session` is the whole teardown, and it is
+/// the one the TypeScript covered with `void this.retirePty(..)` while the port covered neither
+/// half. So the row stood as a durable claim that this daemon was running a terminal it no longer
+/// had, for the rest of the daemon's life. A restart then reads it back, and if that dead pid has
+/// been reused within the same boot the conversation is refused (`foreign_pty_still_running`) and
+/// reported `occupied` by a process that has nothing to do with it (`occupant_of`) — #187's class,
+/// state outliving the thing it describes.
+#[tokio::test]
+async fn a_cli_that_exits_on_its_own_leaves_no_live_row_without_an_explicit_stop() {
+    let store = MemoryStore::shared();
+    let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
+
+    live.manager
+        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .await;
+    assert_eq!(store.live_keys(), vec!["s-1".to_string()], "the terminal was recorded");
+
+    // The CLI exits. Its event stream ends, and that is *all* that happens — no `stop`, no shutdown.
+    live.adapter.end();
+    for _ in 0..64 {
+        if store.live_keys().is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    assert!(
+        store.live_keys().is_empty(),
+        "the row outlived the process it described: {:?}",
+        store.live_keys()
+    );
+    // Cleared, not merely absent from a map: it is the *table* the next daemon reads.
+    assert!(store.cleared.lock().unwrap().contains(&"s-1".to_string()));
+    // And the session really did end the way this test claims, rather than the row having been
+    // cleared by some other path.
+    assert_eq!(live.manager.state_of("s-1"), cadre_protocol::generated::SessionState::Dead);
+    live.manager.stop_all().await;
+}
+
+/// The pump's clear must not outlive its own binding and delete the **successor's** row.
+///
+/// Raised by review as the one way the #248 fix could regress something: the clear is keyed by
+/// session id rather than by epoch, and it runs after the state lock is gone, so if it could overlap
+/// the replacement's `record_live_pty` it would delete a row that describes a live process. It
+/// cannot, and this pins the reason: every path that registers a replacement under the same session
+/// id first awaits the outgoing pump (`stop` at ops.rs, `rebind_t1`, `evict_mirror`), and
+/// `pump_finished` is now signalled *after* the retire — so the clear strictly precedes the record.
+///
+/// Driven through the realistic route: a message typed into a conversation whose CLI has exited
+/// awakens it, which is `stop` followed by a fresh `start_managed` on the same id.
+#[tokio::test]
+async fn an_awakening_after_a_self_exit_keeps_the_row_of_the_binding_that_replaced_it() {
+    let store = MemoryStore::shared();
+    let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
+
+    live.manager
+        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .await;
+    assert_eq!(store.live_keys(), vec!["s-1".to_string()]);
+
+    // The CLI exits on its own; the pump clears the row.
+    live.adapter.end();
+    for _ in 0..64 {
+        if store.live_keys().is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+    assert!(store.live_keys().is_empty(), "the exit cleared it");
+
+    // Now bring it back. A take-over of a conversation nothing is executing *is* an awakening —
+    // `stop` on the same id, then a fresh `start_managed` that records its own row.
+    live.manager
+        .handle(
+            ClientCommand::SessionTakeover(SessionTakeover {
+                r#type: SessionTakeover::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "u".to_string(),
+                client_msg_id: "m-1".to_string(),
+                force: false,
+            }),
+            &quiet_ctx("conn", Some(("u", "U"))),
+        )
+        .await;
+    for _ in 0..64 {
+        tokio::task::yield_now().await;
+    }
+
+    assert_eq!(
+        live.adapter.starts().len(),
+        2,
+        "the awakening started a second binding; errors: {}",
+        live.out.error_text()
+    );
+    assert_eq!(
+        store.live.lock().unwrap().get("s-1").map(|r| r.pid),
+        Some(4242),
+        "the replacement's row stands: a clear from the dead pump did not follow it"
+    );
+    live.manager.stop_all().await;
+}
+
+/// The Codex shape of the same path: the row was written under the session id because the thread id
+/// did not exist yet, and the id is learned before the CLI exits. Both names have to go, and the
+/// *recorded* one is the one that matters — clearing only the late name leaves the real row behind.
+#[tokio::test]
+async fn a_cli_that_exits_on_its_own_clears_the_name_its_row_was_written_under() {
+    let store = MemoryStore::shared();
+    let live = live_manager(Arc::clone(&store), FakeProbe::new(|_| true, booted_at()));
+
+    live.manager
+        .handle(spawn_with(pty_args(&[])), &quiet_ctx("conn", Some(("u", "U"))))
+        .await;
+    assert_eq!(store.live_keys(), vec!["s-1".to_string()]);
+    live.adapter.set_vendor_session_id(Some("thread-1"));
+
+    live.adapter.end();
+    for _ in 0..64 {
+        if store.live_keys().is_empty() {
+            break;
+        }
+        tokio::task::yield_now().await;
+    }
+
+    assert!(store.live_keys().is_empty(), "no row survives the process it described");
+    let cleared = store.cleared.lock().unwrap().clone();
+    assert!(cleared.contains(&"s-1".to_string()), "the recorded name: {cleared:?}");
+    assert!(cleared.contains(&"thread-1".to_string()), "and the one learned later: {cleared:?}");
     live.manager.stop_all().await;
 }
 

@@ -199,7 +199,10 @@ async fn a_webrtc_rs_pair_opens_a_data_channel_and_carries_a_message() {
         .expect("a 64-byte frame splits into one chunk");
     assert_eq!(envelopes.len(), 1);
     for envelope in envelopes {
-        pair.offerer.send(&serde_json::to_string(&envelope).unwrap()).await;
+        pair.offerer
+            .send(&serde_json::to_string(&envelope).unwrap())
+            .await
+            .expect("the chunk crosses");
     }
 
     let got = collector.await.expect("the collector task");
@@ -227,7 +230,7 @@ async fn a_1_mib_frame_crosses_the_channel_as_chunks() {
         // Each piece is under the ceiling the chunker was sized against, before it is sent - and
         // that ceiling is this backend's, not the TypeScript's.
         assert!(!exceeds_message_limit(&wire, WEBRTC_RS_CEILING - 1));
-        pair.offerer.send(&wire).await;
+        pair.offerer.send(&wire).await.expect("each chunk is under the ceiling");
     }
 
     let got = collector.await.expect("the collector task");
@@ -258,7 +261,10 @@ async fn two_interleaved_transfers_stay_apart() {
             vec![chunks_b.get(i), chunks_a.get(i)]
         };
         for envelope in round.into_iter().flatten() {
-            pair.offerer.send(&serde_json::to_string(envelope).unwrap()).await;
+            pair.offerer
+                .send(&serde_json::to_string(envelope).unwrap())
+                .await
+                .expect("the chunk crosses");
         }
     }
 
@@ -313,7 +319,7 @@ async fn the_sctp_message_ceiling_is_measured_not_assumed() {
 
     // One below the ceiling crosses intact.
     let just_under = "x".repeat(WEBRTC_RS_CEILING - 1);
-    pair.offerer.send(&just_under).await;
+    pair.offerer.send(&just_under).await.expect("65535 bytes is under the ceiling");
     let got = tokio::time::timeout(Duration::from_secs(20), frames.recv())
         .await
         .expect("65535 bytes must cross")
@@ -323,11 +329,14 @@ async fn the_sctp_message_ceiling_is_measured_not_assumed() {
     // Exactly the ceiling is refused by our own guard rather than reaching the library, and the
     // channel is still usable afterwards. Without the guard this send returns `Ok` and every send
     // after it fails with "DataChannel is not opened", for the life of the session.
-    pair.offerer.send(&"y".repeat(WEBRTC_RS_CEILING)).await;
+    let refused = pair.offerer.send(&"y".repeat(WEBRTC_RS_CEILING)).await;
+    // Reported, since #247: this refusal used to be swallowed by `send`, so the owner had no way to
+    // put the frame on the socket floor and it was simply lost.
+    assert!(refused.is_err(), "the guard's refusal reaches the caller");
     tokio::time::sleep(Duration::from_millis(300)).await;
 
     let after = "z".repeat(1024);
-    pair.offerer.send(&after).await;
+    pair.offerer.send(&after).await.expect("the channel survived the refusal");
     let survived = tokio::time::timeout(Duration::from_secs(20), frames.recv())
         .await
         .expect("the channel must survive a refused send")
@@ -348,12 +357,16 @@ async fn probe_the_message_size_boundary() {
         let mut frames = pair.answerer.subscribe_frames();
         tokio::time::sleep(Duration::from_millis(150)).await;
 
-        pair.offerer.send(&"x".repeat(n)).await;
+        let accepted = pair.offerer.send(&"x".repeat(n)).await;
         let delivered = tokio::time::timeout(Duration::from_secs(4), frames.recv()).await;
-        pair.offerer.send("ping").await;
+        let _ = pair.offerer.send("ping").await;
         let alive = tokio::time::timeout(Duration::from_secs(4), frames.recv()).await.is_ok();
         println!(
-            "{n:>7} | delivered: {:<12} | channel alive after: {alive}",
+            "{n:>7} | send: {:<58} | delivered: {:<12} | channel alive after: {alive}",
+            match &accepted {
+                Ok(()) => "Ok".to_owned(),
+                Err(err) => format!("Err({err})"),
+            },
             match &delivered {
                 Ok(Ok(s)) => format!("{} bytes", s.len()),
                 _ => "NOTHING".to_owned(),

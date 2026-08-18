@@ -19,6 +19,11 @@
 //! - **`send` before `start`** queues, as it does in the TypeScript, and the queue is drained on
 //!   open by the driver task rather than inline in the open callback. The observable order is the
 //!   same (queue first, then anything sent after open) because both go through the same lock.
+//! - **`send` reports, where the TypeScript's discards.** `data-path.ts` writes
+//!   `peer.send(data)` bare, and its owner wraps the call in `try { … } catch`; the first version of
+//!   this module transcribed the *inside* of that and dropped the error, which left
+//!   `cadre-forwarder`'s owner with nothing to catch. See [`WebRtcDataPath::send`] and
+//!   [`SendError`].
 //! - **`close()` is not async** even though `RtcDataPeer::close` is, because every caller of the
 //!   TypeScript's `close()` is a synchronous teardown path. It signals the driver task, which does
 //!   the awaiting. A `close()` that returns before the peer is torn down is the same guarantee the
@@ -54,9 +59,41 @@ use cadre_protocol::generated::{
 use tokio::sync::{broadcast, mpsc, Mutex};
 
 use crate::types::{
-    CandidatePair, DescriptionKind, PeerEvent, PeerFactory, PeerOptions, PeerRole, RtcDataPeer,
-    SignalingChannel,
+    CandidatePair, DescriptionKind, PeerError, PeerEvent, PeerFactory, PeerOptions, PeerRole,
+    RtcDataPeer, SignalingChannel,
 };
+
+/// Why a [`WebRtcDataPath::send`] did not put a frame on the data channel.
+///
+/// Every variant means **this path will not carry that frame**, which is what the owner needs in
+/// order to engage the socket.io floor (DESIGN.md §Phase 4 keeps relay frame forwarding as the
+/// reliability floor; the P2P channel is only a preference). The variants are kept apart because the
+/// responses differ in kind: [`Self::Closed`] is "try the other path", while a
+/// [`PeerError::Backend`] refusal is a property of the *message* and would be refused again.
+#[derive(Debug, thiserror::Error)]
+pub enum SendError {
+    /// The channel is not open and cannot become open again — either [`WebRtcDataPath::close`] has
+    /// run, or the channel opened and has since closed.
+    ///
+    /// **This is the close-race**, and it is why the variant exists rather than the frame going
+    /// quietly onto the pre-open queue: a path is single-use and `PeerEvent::ChannelOpen` fires at
+    /// most once, so a queue that has already been drained will never be drained again and anything
+    /// parked in it afterwards is lost.
+    #[error("the data path is closed")]
+    Closed,
+    /// The channel has not opened yet and the pre-open queue is full at [`MAX_QUEUE`] frames.
+    ///
+    /// Dropping past the cap is the intended behaviour for a path that may never open (see
+    /// [`MAX_QUEUE`]); reporting it is what changed, because "dropped" and "queued" are not the same
+    /// answer to the caller.
+    #[error("the pre-open queue is full at {MAX_QUEUE} frames")]
+    QueueFull,
+    /// The channel was open and the backend refused the message. Carries the peer's own error,
+    /// because the text is the only thing that separates an oversize refusal from a dead
+    /// association in a log.
+    #[error(transparent)]
+    Peer(#[from] PeerError),
+}
 
 /// Where session frames currently flow. Phase 4c telemetry; the preference order is
 /// direct → TURN → the socket floor.
@@ -119,6 +156,16 @@ struct State {
     peer: Option<Arc<dyn RtcDataPeer>>,
     open: bool,
     closed: bool,
+    /// The data channel has closed, whether or not it ever opened. **Distinct from `closed`**, which
+    /// means `close()` was called: this one is set by `PeerEvent::ChannelClose` and must not make
+    /// `close()` early-return, or the peer would never be torn down.
+    ///
+    /// It exists so that [`WebRtcDataPath::send`] can answer [`SendError::Closed`] instead of
+    /// parking the frame. `!open` on its own cannot tell "not open yet" (queue, legitimately) from
+    /// "not open any more" (a lost frame, because `ChannelOpen` fires at most once per path and a
+    /// path is single-use) — and "closed before it ever opened" belongs with the second, not the
+    /// first, because a single-use path that has closed will not open afterwards.
+    channel_closed: bool,
     remote_described: bool,
     pending_candidates: Vec<(String, Option<String>)>,
     queue: Vec<String>,
@@ -214,23 +261,55 @@ impl WebRtcDataPath {
         Ok(())
     }
 
-    /// Queue until the channel opens; the owner falls back to the socket floor while `!is_open`.
-    pub async fn send(&self, data: &str) {
+    /// Hand one frame to the data channel, or queue it until the channel opens.
+    ///
+    /// A refused send does not close the path — it stays open, exactly as libdatachannel's channel
+    /// survives an oversize refusal. What the refusal *does* is reach the owner, so that the owner
+    /// can put the frame on the socket.io floor.
+    ///
+    /// # What `Ok` means, and what it does not
+    ///
+    /// `Ok(())` means **this path accepted the frame**: either the backend took it, or it is on the
+    /// pre-open queue of a path that has not opened yet. It is *not* a delivery receipt, and nothing
+    /// on a data channel can be one — `RTCDataChannel::send` is an enqueue onto the SCTP
+    /// association, so the far end's receipt is only ever reported by the far end.
+    ///
+    /// # Errors
+    ///
+    /// [`SendError`]. An error means this path did not take the frame, so the caller must send it
+    /// over the socket floor rather than treat it as delivered.
+    ///
+    /// **`Err` means "not confirmed", not "nothing arrived"** — the same care #219 needed for
+    /// `PtyChannel::write`. There is no *partial* case to worry about, and that is a property of the
+    /// medium rather than an assumption: a data channel is message-framed, so `send_text` either
+    /// writes the whole message to the association or writes none of it (`webrtc-sctp` returns the
+    /// full length on success), which is exactly what a PTY byte stream cannot promise. What `Err`
+    /// still cannot rule out is a failure reported from below the point where bytes had already been
+    /// handed on, so a caller falling back to the floor may deliver the frame twice. That trade is
+    /// deliberate and is the one the floor already makes: a relay socket's queue survives a
+    /// reconnect, so a frame stream is at-least-once on both paths and every consumer is already
+    /// written for a repeat. Losing a frame is not recoverable; seeing one twice is.
+    pub async fn send(&self, data: &str) -> Result<(), SendError> {
         let mut state = self.state.lock().await;
+        // Checked before `open`, because both of these mean the pre-open queue below can never
+        // drain again — see `State::channel_closed`.
+        if state.closed || state.channel_closed {
+            return Err(SendError::Closed);
+        }
         if state.open {
-            if let Some(peer) = state.peer.clone() {
-                drop(state);
-                // A refused send is the owner's problem, not this path's: it stays open, exactly
-                // as libdatachannel's channel survives an oversize refusal. The error is dropped
-                // here for the same reason the TypeScript's `peer.send(data)` is unguarded — the
-                // caller measured the frame before choosing this path.
-                let _ = peer.send(data).await;
-                return;
-            }
+            // `open` is only ever set with a peer in place, so the `else` is unreachable; it answers
+            // `Closed` rather than falling through to the queue because a frame parked on a path
+            // whose peer has vanished is a lost frame, which is the whole defect this signature
+            // fixes.
+            let Some(peer) = state.peer.clone() else { return Err(SendError::Closed) };
+            drop(state);
+            return peer.send(data).await.map_err(SendError::Peer);
         }
-        if state.queue.len() < MAX_QUEUE {
-            state.queue.push(data.to_owned());
+        if state.queue.len() >= MAX_QUEUE {
+            return Err(SendError::QueueFull);
         }
+        state.queue.push(data.to_owned());
+        Ok(())
     }
 
     /// The selected pair, when the backend can report one.
@@ -354,6 +433,12 @@ impl WebRtcDataPath {
                 drop(state);
                 if let Some(peer) = peer {
                     for data in queued {
+                        // Dropped here and nowhere else, because there is nobody left to report to:
+                        // this runs on the driver task, the caller that queued the frame was already
+                        // answered `Ok` (see [`Self::send`] on what `Ok` promises), and this crate
+                        // has no log sink. The frames at stake are only those written between
+                        // `start()` and the channel opening, which for CADRE's own owner is none —
+                        // `cadre_forwarder::channel` sends only while its openness mirror is true.
                         let _ = peer.send(&data).await;
                     }
                 }
@@ -361,7 +446,16 @@ impl WebRtcDataPath {
             }
             PeerEvent::ChannelClose => {
                 let mut state = self.state.lock().await;
+                // **Set before the `open` check, not after.** A close can arrive for a channel that
+                // never opened — a connection that fails during the handshake — and a path is
+                // single-use, so that path will never open either. Recording it only for a channel
+                // that *had* opened left the dead-before-open case queueing frames as though the
+                // channel were still on its way, which is the very confusion between "not open yet"
+                // and "not open any more" this flag exists to remove. Found by review.
+                state.channel_closed = true;
                 if !state.open {
+                    // Nothing to announce: the mirror was never raised, so lowering it would be a
+                    // transition no subscriber saw the other half of.
                     return;
                 }
                 state.open = false;
