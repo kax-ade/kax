@@ -221,12 +221,15 @@ type header struct {
 // #153 lands one, is a different thing entirely - it binds *this* token to a key rather than
 // saying what its holder may do, and nothing above argues against it.)
 //
-// What that leaves is a token that says who you are and nothing about what you may do, so a
-// role change lands at the next lookup instead of waiting out the token's TTL. That is not
-// the same as immediate: a socket that has already joined its rooms is never revalidated, so
-// eviction is a separate mechanism and an unbuilt one. `Aze` is what that mechanism will use
-// - it stays, rescoped from invalidating stale claims to lifecycle revocation: ownership
-// transfer, machine deletion, suspension, credential rotation (§4.3).
+// What that leaves is a token that says who you are and nothing about what you may do. Today,
+// with authorization a direct read, a role change lands at the very next request instead of
+// waiting out this token's TTL. Do not read that as a property of the design: once the
+// snapshot store lands, the old role authorizes until the snapshot is invalidated, which is a
+// window this package neither creates nor bounds. And neither version is immediate - a socket
+// that has already joined its rooms is never revalidated, so eviction is a separate mechanism
+// and an unbuilt one. `Aze` is what that mechanism will use - it stays, rescoped from
+// invalidating stale claims to lifecycle revocation: ownership transfer, machine deletion,
+// suspension, credential rotation (§4.3).
 //
 // `Aud` is `any` because a JWT audience may be a string or an array. Every token issued
 // here uses the string form; the array form exists so the fixture can build the
