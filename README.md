@@ -198,7 +198,8 @@ arguments) to print it; there is no `--help`.
 | `cadre daemon enable\|disable` | Register (or remove) a per-user OS-login entry, no admin rights. What it promises differs per platform, and `status` reprints which you have. |
 | `cadre login <relay-url>` | Sign in as a human: approve the device code in the browser this opens. |
 | `cadre login <relay-url> --key <auth-key>` | Enrol **this machine** into the workspace the auth key was minted for. |
-| `cadre bindings` | List this machine's relay bindings. To remove one, delete `bindings/<bindingId>.json` under the CADRE config directory (`~/.cadre`, or `$CADRE_CONFIG_DIR`) and restart the daemon — `cadre logout` is not implemented. |
+| `cadre bindings` | List this machine's relay bindings. To remove one, delete `bindings/<bindingId>.json` under the CADRE config directory (`~/.cadre`, or `$CADRE_CONFIG_DIR`) and restart the daemon. `cadre logout` will not do it: it signs an account out and keeps the binding by design. |
+| `cadre logout [relay-url]` | Sign one account out: revoke its refresh token and stop acting as it. Keeps the device keypair (archive grants are sealed to it), this machine's binding, and running sessions. |
 | `cadre ps [--url <relay-url>]` | Every machine you can reach and the sessions on it. |
 | `cadre attach <sessionId>` | Join a session already running, here or on another machine. |
 | `cadre spawn --vendor claude\|codex [--machine <id>] [--relay-only] …` | Start a session — locally, or on another machine via the relay. |

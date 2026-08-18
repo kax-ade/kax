@@ -399,8 +399,15 @@ is `~/.cadre` unless `CADRE_CONFIG_DIR` says otherwise, and the id is the first 
 `cadre daemon restart`. A machine enrolled before multi-binding support has a single `relay.json`
 there instead, and `cadre bindings` lists nothing for it while saying so; delete that file.
 
-There is no `cadre logout`: the TypeScript CLI had one, and it was not ported because it cannot be
-made correct in exactly that legacy case, where it would silently remove nothing.
+`cadre logout [relay-url]` signs an *account* out, which is a different operation from undoing an
+enrolment and deliberately does not do it. It revokes the account's refresh token and stops the
+machine acting as that identity; it keeps the device keypair (archive grants are sealed to it, so
+discarding it would make that account's archives unreadable), this machine's relay binding, and
+every running session. Deleting a binding, as above, is what undoes an enrolment.
+
+The TypeScript CLI's `logout` was not ported and was recorded here as impossible to port, because
+it *removed bindings* and would have removed nothing in exactly the legacy `relay.json` case above.
+The verb described here keeps bindings by design, so that objection does not apply to it.
 
 ### 6c. Work across machines
 

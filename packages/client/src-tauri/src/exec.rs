@@ -45,10 +45,32 @@ pub fn run_engine(
     env_overrides: &[(OsString, OsString)],
     timeout: Duration,
 ) -> Result<ExecResult, String> {
+    run_engine_with_stdin(exe, args, env_overrides, timeout, None)
+}
+
+/// [`run_engine`], optionally writing `stdin_payload` to the child's stdin and closing it.
+///
+/// # Why anything needs stdin here
+///
+/// `cadre accounts upsert` takes an account as JSON on stdin rather than as an argument, because the
+/// payload carries a secret key, a `usk` and a recovery key, and a command line is readable by every
+/// other process on the machine (`ps`, `Get-CimInstance Win32_Process`). Passing it here is what
+/// keeps the credential off the process table.
+///
+/// The pipe is written on its own thread and dropped when the write finishes. Inline writing would
+/// deadlock the same way the output side already does: a payload larger than the pipe buffer blocks
+/// the parent while the child is blocked writing output nobody is draining yet.
+pub fn run_engine_with_stdin(
+    exe: &Path,
+    args: &[String],
+    env_overrides: &[(OsString, OsString)],
+    timeout: Duration,
+    stdin_payload: Option<String>,
+) -> Result<ExecResult, String> {
     let mut command = Command::new(exe);
     command
         .args(args)
-        .stdin(Stdio::null())
+        .stdin(if stdin_payload.is_some() { Stdio::piped() } else { Stdio::null() })
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     for (key, value) in env_overrides {
@@ -65,6 +87,18 @@ pub fn run_engine(
     let mut child = command
         .spawn()
         .map_err(|err| format!("could not run the engine ({}): {err}", exe.display()))?;
+
+    // Written on a thread and closed by the drop, for the reason above. A child that exited before
+    // reading -- a rejected verb, say -- makes this a broken pipe rather than an error worth
+    // surfacing: the exit code and stderr already say what happened, and reporting the write failure
+    // instead would replace the child's own diagnosis with a symptom of it.
+    if let Some(payload) = stdin_payload {
+        if let Some(mut pipe) = child.stdin.take() {
+            std::thread::spawn(move || {
+                let _ = std::io::Write::write_all(&mut pipe, payload.as_bytes());
+            });
+        }
+    }
 
     // Drained on threads rather than after `wait()`: a child that fills a 64 KiB pipe buffer while
     // the parent waits for exit deadlocks, and `cadre daemon logs --lines 200` is easily that large.

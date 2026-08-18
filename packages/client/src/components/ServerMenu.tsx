@@ -32,7 +32,7 @@ import {
  * with the current one announced as checked instead of merely coloured. `Join a server...` sits
  * below the separator and is **always** offered, including at zero servers: this corner is the
  * only way in, and a user with no server is exactly the user who needs it. The dashboard link and
- * `Leave server` act on the *active* server only; offering them per row made the menu N x 3 items,
+ * `Sign out` act on the *active* server only; offering them per row made the menu N x 3 items,
  * and the destructive one sat one keystroke from a row you meant to select.
  */
 export function ServerMenu() {
@@ -51,7 +51,16 @@ export function ServerMenu() {
   // rest of the shell was showing the local daemon.
   const activeServer = selectActiveServer({ servers, active, contexts });
 
-  async function leave(serverId: string) {
+  /**
+   * Sign out of the active server.
+   *
+   * Named for what it now does. `removeServer` used to be a purely local forget; since issue #203 SF
+   * it also revokes the account's refresh token on the relay and flags the machine's record, while
+   * **keeping** the device keypair - archive grants are sealed to it - this machine's binding, and any
+   * running sessions. The row and its pins still leave this client's list, which is the part the user
+   * sees.
+   */
+  async function signOut(serverId: string) {
     await controller.disconnectContext(serverId);
     removeServer(serverId);
   }
@@ -91,7 +100,7 @@ export function ServerMenu() {
           </button>
         </DropdownMenuTrigger>
         {/* `collisionPadding` because this menu is anchored in the *bottom* corner and grows upward
-            with every server joined: at Radix's default of 0, three servers put `Leave server`
+            with every server joined: at Radix's default of 0, three servers put `Sign out`
             flush against the window edge. It also shortens
             `--radix-dropdown-menu-content-available-height`, so the shared content's scroll starts
             a row before the floor rather than at it. */}
@@ -170,11 +179,11 @@ export function ServerMenu() {
                 Open web dashboard
               </DropdownMenuItem>
               <DropdownMenuItem
-                aria-label={`leave server ${relayLabel(activeServer.relayUrl)}`}
-                onSelect={() => { void leave(activeServer.serverId); }}
+                aria-label={`sign out of ${relayLabel(activeServer.relayUrl)}`}
+                onSelect={() => { void signOut(activeServer.serverId); }}
               >
                 <LogOut aria-hidden />
-                Leave server
+                Sign out
               </DropdownMenuItem>
             </>
           ) : null}

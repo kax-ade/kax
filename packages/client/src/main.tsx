@@ -7,7 +7,8 @@ import { platform } from "./platform/index.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
-import { createSessionStore, type SessionState } from "./store/store.js";
+import { adoptCredentials, createSessionStore, persistSettingsNow, readPersistedServers, type SessionState } from "./store/store.js";
+import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
@@ -28,7 +29,33 @@ import "./styles.css";
 // no listener for these at all: in a packaged Tauri build that is silence, not a console line.
 installGlobalErrorReporting();
 
-const store = createSessionStore();
+/*
+ * Credentials before the store, and with a top-level `await`.
+ *
+ * The desktop target keeps its accounts in `~/.cadre`, which is an `invoke` away, while
+ * `createSessionStore` is synchronous. Awaiting here rather than hydrating afterwards is deliberate:
+ * `bootConnect` below reads `servers` to choose the context to restore, so a store that filled in
+ * later would race it and restore the wrong one - or nothing, and show a signed-out shell first.
+ *
+ * A failure inside `resolveCredentials` does not reach here: it falls back to the `localStorage` copy
+ * and reports the reason, which `adoptCredentials` logs. A launch on the older copy beats a launch
+ * that refuses to start.
+ */
+const resolvedCredentials = await resolveCredentials(platform.credentials, readPersistedServers());
+const store = createSessionStore({
+  servers: adoptCredentials(resolvedCredentials),
+  /*
+   * Only when the machine store actually answered.
+   *
+   * `platform.credentials.external` is "is there an IPC bridge", which a packaged window has even when
+   * the bundled `cadre` binary is missing. Handing the store over on that alone meant a sign-out
+   * deleted the `localStorage` row - the only copy, since the migration had failed - and then failed to
+   * reach the machine. Raised by an independent review.
+   */
+  credentials: resolvedCredentials.external ? platform.credentials : undefined,
+});
+// The migration is only finished once the plaintext copy is gone.
+if (resolvedCredentials.external) persistSettingsNow(store);
 const engine = createEngine();
 /**
  * `onProblem` is the surface for the failures that have **no session to render on**: a project or

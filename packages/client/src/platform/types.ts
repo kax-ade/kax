@@ -1,4 +1,5 @@
 import type { ThemeFileReader } from "../theme/tauriThemes.js";
+import type { CredentialStore } from "../store/credentials.js";
 import type { LocalDaemon } from "./localDaemon.js";
 
 export interface Platform {
@@ -13,6 +14,12 @@ export interface Platform {
    * without the app needing the latter.
    */
   localDaemon: LocalDaemon | null;
+  /**
+   * Where this target keeps relay credentials: `~/.cadre` on the desktop, `localStorage` in a browser
+   * tab, which has neither a filesystem nor any Rust in the page. See {@link CredentialStore} for why
+   * the split is permanent rather than a migration in progress.
+   */
+  credentials: CredentialStore;
   getAppVersion(): Promise<string>;
   themeReader(): ThemeFileReader | null;
   exportTheme(name: string, json: string): Promise<void>;
