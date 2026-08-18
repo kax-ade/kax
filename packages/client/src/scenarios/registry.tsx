@@ -1,3 +1,4 @@
+import { emptyCredentialStore } from "../store/credentials.js";
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import {
   b64,
@@ -515,6 +516,7 @@ function scenarioPlatform(): Platform {
     kind: "web",
     hasLocalDaemon: false,
     localDaemon: null,
+  credentials: emptyCredentialStore,
     // The real build version, not a fixture string: the About panel's whole job is to print a
     // number a bug report can quote, and a screenshot of a placeholder proves nothing about that.
     async getAppVersion() { return BUILD_VERSION; },

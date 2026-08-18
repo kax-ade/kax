@@ -2,12 +2,19 @@ import type { Theme } from "../theme/schema.js";
 import { BUILD_VERSION } from "./buildVersion.js";
 import { exportTheme as exportTauriTheme, tauriThemeReader } from "../theme/tauriThemes.js";
 import { createTauriLocalDaemon } from "./localDaemon.js";
+import { createLocalCredentialStore, createTauriCredentialStore } from "../store/credentials.js";
+import { readPersistedServers } from "../store/store.js";
 import type { Platform } from "./types.js";
 
 export const tauriPlatform: Platform = {
   kind: "tauri",
   hasLocalDaemon: true,
   localDaemon: createTauriLocalDaemon(),
+  // `~/.cadre`, the store the CLI and the daemon already use, so this app and they agree about who is
+  // signed in. Falls back to `localStorage` where there is no IPC to call - `pnpm dev`, the scenario
+  // harness and jsdom all run this same bundle - for the reason `getAppVersion` below splits on the
+  // same check.
+  credentials: createTauriCredentialStore(createLocalCredentialStore(readPersistedServers)),
   async getAppVersion() {
     // `pnpm dev`, the scenario harness and jsdom run this same bundle with no Tauri IPC behind it,
     // and `getVersion()` there can only throw - which is how the About panel came to show "dev"

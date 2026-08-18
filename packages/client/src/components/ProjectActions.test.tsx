@@ -1,3 +1,4 @@
+import { emptyCredentialStore } from "../store/credentials.js";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -22,6 +23,7 @@ const webPlatform: Platform = {
   kind: "web",
   hasLocalDaemon: false,
   localDaemon: null,
+  credentials: emptyCredentialStore,
   async getAppVersion() { return "test"; },
   themeReader() { return null; },
   async exportTheme() {},

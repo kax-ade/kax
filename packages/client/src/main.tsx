@@ -7,7 +7,8 @@ import { platform } from "./platform/index.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
-import { createSessionStore, type SessionState } from "./store/store.js";
+import { adoptCredentials, createSessionStore, readPersistedServers, type SessionState } from "./store/store.js";
+import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
@@ -28,7 +29,23 @@ import "./styles.css";
 // no listener for these at all: in a packaged Tauri build that is silence, not a console line.
 installGlobalErrorReporting();
 
-const store = createSessionStore();
+/*
+ * Credentials before the store, and with a top-level `await`.
+ *
+ * The desktop target keeps its accounts in `~/.cadre`, which is an `invoke` away, while
+ * `createSessionStore` is synchronous. Awaiting here rather than hydrating afterwards is deliberate:
+ * `bootConnect` below reads `servers` to choose the context to restore, so a store that filled in
+ * later would race it and restore the wrong one - or nothing, and show a signed-out shell first.
+ *
+ * A failure inside `resolveCredentials` does not reach here: it falls back to the `localStorage` copy
+ * and reports the reason, which `adoptCredentials` logs. A launch on the older copy beats a launch
+ * that refuses to start.
+ */
+const resolvedCredentials = await resolveCredentials(platform.credentials, readPersistedServers());
+const store = createSessionStore({
+  servers: adoptCredentials(resolvedCredentials),
+  credentials: platform.credentials,
+});
 const engine = createEngine();
 /**
  * `onProblem` is the surface for the failures that have **no session to render on**: a project or
