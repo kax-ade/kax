@@ -866,7 +866,18 @@ impl PtyBridge {
     /// precision the correlation cannot use — and would put an allocation per query on the reader
     /// thread. The visible consequence is that a TUI which keeps asking keeps its unanswered
     /// licences alive, which is the right way round: a program repeatedly asking where the cursor is
-    /// makes an incoming CPR *more* likely to be its answer, not less.
+    /// makes an incoming CPR *more* likely to be its answer, not less — and a TUI polling that fast
+    /// has a fresh question outstanding at every instant anyway, so a per-licence deadline would
+    /// swallow the same modified-F3 press.
+    ///
+    /// **There is no generation guard, and the omission is deliberate.** `Cancel` stops a callback
+    /// that has not started; one already past that point runs anyway and clears a ledger that was
+    /// re-credited in between. That costs the *fix* — an answer then claims the turn, which is what
+    /// every answer did before #295 — and can never grant a licence, so the race resolves in the
+    /// safe direction. It is also the convention every other timer in this type already follows
+    /// (`cancel_idle`, `close_window`, `cancel_pressure_poll` are all re-armed the same way), and
+    /// those resolve the *unsafe* direction: a stale idle callback announces a quiet terminal that
+    /// is working. Fixing this one alone would be machinery on the least harmful of the four.
     fn arm_cursor_expiry(&self, state: &mut BridgeState) {
         cancel(&mut state.cancel_cursor_expiry);
         let me: Weak<Self> = self.weak();

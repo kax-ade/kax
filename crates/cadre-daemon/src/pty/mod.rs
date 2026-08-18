@@ -173,6 +173,20 @@ pub const CURSOR_POSITION_REQUEST: &[u8] = b"\x1b[6n";
 ///
 /// Non-overlapping and saturating: this runs on every byte a TUI produces, and the count it feeds is
 /// capped anyway.
+///
+/// # The spellings it does not recognise, and why that is the safe direction
+///
+/// A CSI parameter is a number, so `CSI 0 6 n` is DSR-6 as well, and a terminal that speaks 8-bit C1
+/// controls would accept `0x9b 6 n`. Neither is counted here. Both were looked for and neither is
+/// what anything reaching this code emits — a program writes `\e[6n`, and a raw `0x9b` cannot appear
+/// in the UTF-8 a TUI produces — so widening the matcher would be adding untested surface to the
+/// hottest path in the channel on a guess.
+///
+/// It matters that the miss is in the harmless direction: a query that goes uncounted licenses
+/// nothing, so its answer claims the turn — which is exactly what *every* answer did before #295.
+/// Being wrong here costs the fix, never the lease. The opposite error, counting something that was
+/// not a query, is what would hand out a licence nobody asked for, and that is why this is an exact
+/// four-byte match rather than a lenient parse.
 #[must_use]
 pub fn count_cursor_requests(bytes: &[u8]) -> u32 {
     let mut count = 0u32;
