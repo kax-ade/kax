@@ -340,8 +340,13 @@ func (s *Server) upsertKeyGrant(ctx context.Context, machineID string, grant Key
 	// To the grantee's own room and nowhere else. Not the machine's rooms: a grant is addressed to
 	// one person, and everyone who can see the machine is a much larger set than everyone who was
 	// handed this key.
-	s.fanout(event("key.grant", keyGrantEvent{Type: "key.grant", Grant: grant}),
-		userRoom(grant.GranteeUserID))
+	//
+	// Through fanoutTargeted, so a push that reaches nobody is counted and logged. This is the third
+	// interleaving issue #216 named, and the one storage does not cover: the row is safe, but a
+	// client whose REST snapshot came back empty has no reason to read again, so a lost *notification*
+	// is a grantee who never learns the key exists.
+	s.fanoutTargeted(event("key.grant", keyGrantEvent{Type: "key.grant", Grant: grant}),
+		userRoom(grant.GranteeUserID), "key.grant")
 }
 
 // removeSession deletes one session and announces it.
