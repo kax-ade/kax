@@ -168,12 +168,48 @@ pub async fn fetch_machines(
 /// listing the relay refused. Note that this **aborts** rather than skipping the machine: a relay
 /// that 403s one machine's session list makes the whole lookup fail, which is what the TypeScript
 /// does and is why an unreachable machine is not silently treated as "does not own it".
+/// The machine a session lives on, with the two facts a caller needs about it.
+///
+/// `online` is carried rather than dropped because the answer "machine B" is not actionable on its
+/// own: a session whose machine has gone offline is still in the relay's registry, so the lookup
+/// succeeds and the dial that follows reaches a relay room nobody is listening in. `cadre attach`
+/// used to answer that with silence and exit 0 — see [`super::attach_verb`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionMachine {
+    pub machine_id: String,
+    /// The display name, for a message that names the machine a human recognises rather than an id.
+    pub name: String,
+    pub online: bool,
+}
+
+/// Ask again whether one machine is connected.
+///
+/// Only called when a refusal is about to be printed. [`resolve_session_machine`] reads `online` from
+/// the `/machines` request it makes *before* walking each machine's session list, so by the time the
+/// walk finishes that flag can be several round trips old — long enough for a daemon to have come
+/// back. Refusing on it would then be a false refusal where the old code would have dialled
+/// successfully. This does not close the race (nothing short of an acknowledgement from the machine
+/// can), it narrows it from the whole fanout to one request, and it costs that request only on the
+/// path that was already going to fail. (Raised by an independent review.)
+pub async fn machine_is_online(
+    http: &dyn HttpTransport,
+    relay_url: &str,
+    token: &str,
+    machine_id: &str,
+) -> Result<bool, String> {
+    Ok(fetch_machines(http, relay_url, token)
+        .await?
+        .into_iter()
+        .find(|machine| machine.machine_id == machine_id)
+        .is_some_and(|machine| machine.online))
+}
+
 pub async fn resolve_session_machine(
     http: &dyn HttpTransport,
     relay_url: &str,
     token: &str,
     session_id: &str,
-) -> Result<Option<String>, String> {
+) -> Result<Option<SessionMachine>, String> {
     let machines = fetch_machines(http, relay_url, token).await?;
     let mut ordered = machines;
     ordered.sort_by_key(|machine| !machine.online);
@@ -192,7 +228,11 @@ pub async fn resolve_session_machine(
         .await?;
         let sessions = decode_registry_sessions(body)?;
         if sessions.iter().any(|session| session.session_id == session_id) {
-            return Ok(Some(machine.machine_id.clone()));
+            return Ok(Some(SessionMachine {
+                machine_id: machine.machine_id.clone(),
+                name: machine.name.clone(),
+                online: machine.online,
+            }));
         }
     }
     Ok(None)
@@ -275,6 +315,32 @@ mod tests {
         );
     }
 
+    /// **new.** A session whose machine has gone offline is still in the registry, so the lookup
+    /// still finds it — and the caller has to be able to tell. Before `online` travelled with the
+    /// answer, `cadre attach` dialled the offline machine, joined a room nobody was listening in,
+    /// wrote nothing to either stream and exited 0.
+    #[tokio::test]
+    async fn a_session_on_an_offline_machine_resolves_and_says_the_machine_is_offline() {
+        let stub = StubRelay::new(vec![
+            ("/machines", 200, serde_json::json!([machine("m-off", "the-nas", false)])),
+            (
+                "/machines/m-off/sessions",
+                200,
+                serde_json::json!([{
+                    "sessionId": "s-stranded", "machineId": "m-off", "state": "alive",
+                    "status": "running", "encryptedMeta": "opaque", "updatedAt": TIMESTAMP,
+                }]),
+            ),
+        ]);
+        let owner = resolve_session_machine(&stub, "http://relay.test", "tok", "s-stranded")
+            .await
+            .expect("lookup")
+            .expect("the registry still holds the row");
+        assert_eq!(owner.machine_id, "m-off");
+        assert!(!owner.online, "and the caller must be able to see that");
+        assert_eq!(owner.name, "the-nas", "named, so a refusal can say which machine to start");
+    }
+
     /// `fanout.test.ts`: "resolves a session owner by checking online machines before offline".
     #[tokio::test]
     async fn resolves_a_session_owner_by_checking_online_machines_before_offline_machines() {
@@ -296,7 +362,10 @@ mod tests {
         let owner = resolve_session_machine(&stub, "http://relay.test", "tok", "s-target")
             .await
             .expect("lookup");
-        assert_eq!(owner.as_deref(), Some("m-on"));
+        assert_eq!(owner.as_ref().map(|found| found.machine_id.as_str()), Some("m-on"));
+        // The `online` flag travels with the answer now, because "machine B" is not actionable on
+        // its own — see `SessionMachine`.
+        assert_eq!(owner.map(|found| found.online), Some(true));
         // The offline machine is never asked, because the online one answered first.
         assert_eq!(
             stub.urls(),
