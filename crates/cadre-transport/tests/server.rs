@@ -229,6 +229,22 @@ fn with_token(token: &str) -> TransportServerOptions {
     TransportServerOptions { require_token: Some(token.to_owned()), ..Default::default() }
 }
 
+/// **Windows only, because the *probe* is — not the property.**
+///
+/// The measurement below reads "a wildcard bind on this port still succeeds, therefore the server
+/// took a specific address". That inference holds on Windows, where a specific bind and a wildcard
+/// bind of the same port coexist. It is simply false on Linux: there `0.0.0.0` conflicts with *any*
+/// specific address on the port, so the wildcard bind fails whether the server bound `127.0.0.1` or
+/// `0.0.0.0` — the probe returns the same answer for the safe case and the dangerous one, which
+/// makes it no measurement at all.
+///
+/// So this is `cfg(windows)` rather than deleted or loosened, and that costs nothing today: until
+/// `crates-linux` existed this suite only ever ran on `windows-latest`, so the Linux coverage being
+/// preserved here is coverage that has never run. Asserting the property portably needs a different
+/// probe — binding a specific *non-loopback* address on the same port, which succeeds only if the
+/// server is not on the wildcard — and that needs a non-loopback address to exist, which is not
+/// true of every container. Worth doing; not worth doing inside a change about build times.
+#[cfg(windows)]
 #[tokio::test]
 async fn binds_loopback_only() {
     // The token is a capability, not a network boundary; refusing non-loopback is what keeps the
