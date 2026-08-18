@@ -9,31 +9,39 @@
 //!
 //! # This is a faithful port, and deliberately so
 //!
-//! The defects listed here are **reported, not fixed**, with one exception noted at
-//! [`client_spec`]. There is no depot on this machine (`p4 -ztag info` here times out against an
-//! unreachable `P4PORT`), so a fix could be neither measured nor regression-tested — and every
-//! item below is a wrong *number*, which a blind fix turns into a wrong *command*. The list, so
-//! that whoever has a depot can act on it:
+//! The defects listed here are **reported, not fixed**, with three exceptions: 1 and 4, both
+//! fixed below (see [`LocalChanges`]), and the one noted at [`client_spec`]. There is no depot on
+//! this machine (`p4 -ztag info` here times out against an unreachable `P4PORT`), so for the rest
+//! a fix could be neither measured nor regression-tested — and every remaining item is a wrong
+//! *number*, which a blind fix turns into a wrong *command*. The numbering is kept stable because
+//! issues and tests cite it by number. The list, so that whoever has a depot can act on it:
 //!
-//! 1. **`status` counts only the default changelist.** `p4 -ztag opened -c default` ignores
-//!    files opened in numbered changelists, so a workspace with everything staged in a numbered
-//!    CL reports `state: "clean", changedFiles: 0`. `fileStatuses` uses plain `p4 opened` and
-//!    sees them, so the summary and the file list disagree.
-//! 2. **`ahead` counts every shelved change on the server.** `p4 -ztag changes -s shelved` is
-//!    unfiltered: no `-c <client>`, no `-u <user>`. On a shared depot `ahead` becomes "how many
-//!    shelves exist in the company", which is not a per-worktree number by any reading.
+//! 1. ~~**`status` counts only the default changelist.**~~ **Fixed.** `p4 -ztag opened -c default`
+//!    ignored files opened in numbered changelists, so a workspace with everything staged in a
+//!    numbered CL reported `state: "clean", changedFiles: 0` while `fileStatuses`, which uses
+//!    plain `p4 opened`, saw them. Both now read the same rows — see [`LocalChanges`].
+//! 2. **`ahead` counts every shelved change on the server, and adds files to changelists.**
+//!    `p4 -ztag changes -s shelved` is unfiltered: no `-c <client>`, no `-u <user>`. On a shared
+//!    depot `ahead` becomes "how many shelves exist in the company", which is not a per-worktree
+//!    number by any reading. The addition is also unit-mismatched — `opened` counts *files* and
+//!    `changes -s shelved` counts *changelists*, so three files in one pending CL contribute
+//!    three while a shelf of thirty contributes one, and a shelved CL whose files are still open
+//!    contributes to both operands. Which unit `ahead` should be in is the decision a depot is
+//!    needed to make: "changelists to submit" and "files to send" are both defensible and they
+//!    are different numbers.
 //! 3. **`behind` counts prose when `p4 sync -n` has nothing to say.**
 //!    [`ztag_or_line_count`] falls back to counting non-blank lines when the ztag parse yields
 //!    no records, and an up-to-date `p4 sync -n` prints `File(s) up-to-date.` — one non-blank
 //!    line — so a fully synced workspace reports `behind: 1`. This is the one place the module
 //!    parses unpinned human output, and it is precisely where it is wrong.
-//! 4. **`status` misses local edits made outside `p4`.** `p4 opened` lists files opened *for*
-//!    edit; a file changed on disk without `p4 edit` (normal on an `allwrite` client) appears
-//!    only in `p4 status`, which `fileStatuses` reads and `status` does not. The provider
-//!    conformance case "reports clean then dirty status" fails on exactly this — see
-//!    `tests/perforce_conformance.rs`, which is the first time that suite has been run against
-//!    this provider at all (`perforce-provider.conformance.test.ts` supplies a fixture factory
-//!    that throws, behind a `CADRE_LIVE_P4=1` gate that nothing sets).
+//! 4. ~~**`status` misses local edits made outside `p4`.**~~ **Fixed.** `p4 opened` lists files
+//!    opened *for* edit; a file changed on disk without `p4 edit` (normal on an `allwrite`
+//!    client) appears only in `p4 status`, which `fileStatuses` read and `status` did not. The
+//!    provider conformance case "reports clean then dirty status" failed on exactly this — see
+//!    `tests/perforce_conformance.rs`, which is the first time that suite had been run against
+//!    this provider at all (`perforce-provider.conformance.test.ts` supplied a fixture factory
+//!    that throws, behind a `CADRE_LIVE_P4=1` gate that nothing set). [`LocalChanges`] is the fix
+//!    and explains what `state` now claims.
 //! 5. **Client names collide.** [`client_name`] slugs `//depot/task/foo` and `//depot/task-foo`
 //!    to the same `cadre-depot-task-foo`. Two worktrees then share one client spec, and removing
 //!    either deletes the other's.
@@ -43,6 +51,17 @@
 //!    the mainline, the ordinary case, names a client that does not exist.
 //! 7. **`removeWorktree` reverts `//...`**, which is every file open in that client across the
 //!    whole depot, not merely the ones under the worktree being removed.
+//! 8. **`fileStatuses` never reports `conflicted`.** `status` takes `WorktreeState::Conflict` from
+//!    `p4 -ztag resolve -n`, but [`LocalChanges::entries`] classifies from `action` alone, and no
+//!    `p4` action spells "unresolved" — so a conflicted workspace answers `state: "conflict"`
+//!    beside a file list that says `modified`. That is the same *shape* as the defect this module
+//!    just fixed, and it is left because the fix cannot be verified from here: the two lists would
+//!    have to be joined on a path, and the only recorded `p4 -ztag resolve -n` transcript
+//!    (`tests/perforce_scripted.rs`) carries `depotFile` while `p4 opened` carries `clientFile`,
+//!    so whether a join key even exists is exactly the kind of guess the rest of this list
+//!    refuses. It is also the *safe* direction — `state` overstates rather than understates, so
+//!    no caller is invited to destroy work — which is why it is defect 8 and not a blocker on the
+//!    fix to 1 and 4. Found by review of that fix; it predates it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -142,6 +161,128 @@ impl PerforceProvider {
         } else {
             Vec::new()
         })
+    }
+
+    /// Everything locally changed in this client, from the one query pair both `status` and
+    /// `file_statuses` are built on.
+    async fn local_changes(&self, worktree_path: &Path) -> Result<LocalChanges> {
+        Ok(LocalChanges {
+            opened: self
+                .rows_or_empty(&["-ztag", "opened"], worktree_path)
+                .await?,
+            reconcile: self
+                .rows_or_empty(&["-ztag", "status"], worktree_path)
+                .await?,
+        })
+    }
+}
+
+/// The two row sets that together are "what has changed in this workspace".
+///
+/// # Why this type exists
+///
+/// Defects 1 and 4 were one defect wearing two hats: `status` asked `p4` a *narrower* question
+/// than `file_statuses` did, so the summary could say `clean` about a workspace whose own file
+/// list showed a modification. `-c default` hid files opened in a numbered changelist (1) and
+/// omitting `p4 status` hid files edited on disk without `p4 edit` (4) — normal on an `allwrite`
+/// client, which is most of them. Two views of one workspace disagreeing is bad in general and
+/// worse in this direction: `status` is what callers use to decide whether a workspace is safe to
+/// act on, and a false `clean` invites an operation that assumes nothing would be lost.
+///
+/// So the fix is structural rather than arithmetical, and it is the same fix `UNMERGED` is in
+/// `git_provider`: **one query pair, read by both**. `changed_files` is exactly the number of
+/// entries `file_statuses` would return from the same rows, and `state` is `dirty` exactly when
+/// that list is non-empty.
+///
+/// What that does *not* buy is a shared snapshot. `status` and `file_statuses` are separate trait
+/// methods, so each builds its own `LocalChanges` from its own pair of `p4` calls at its own
+/// moment — as the git provider runs `git status` twice for the same reason. Two things follow,
+/// neither of them the defect above and neither fixable at this layer:
+///
+/// * a workspace edited *between* the two calls answers about two different moments, which is
+///   what "the workspace changed" means and not a contradiction;
+/// * the two calls inside one `local_changes` are not atomic either, so a `p4 edit` landing
+///   between `opened` and `status` can hide a file from both (reconcile ignores what is open).
+///   There is no single `p4` command that reports both sets, so the window cannot be closed here.
+///
+/// `rows_or_empty`'s treatment of a non-zero exit as "no rows" also survives: a `p4`
+/// that fails transiently degrades *towards* clean. That is inherited rather than introduced —
+/// `file_statuses` has always read `p4 status` through it — and it degrades both methods
+/// identically, so they agree about the wrong answer rather than disagreeing.
+///
+/// # What `state` claims, and what it costs
+///
+/// `p4 status` is reconcile's *preview*: it walks the client's files and compares them with the
+/// depot, so on a very large workspace it is the slowest thing here. It is called on every
+/// `status` anyway, and deliberately:
+///
+/// * the alternative is a weaker `state` — "clean as far as opened files go, not reconciled" —
+///   which the protocol's three-value [`WorktreeState`] cannot express, so it would have to be
+///   smuggled into `summary` and would read as `clean` to every caller that switches on `state`;
+/// * `WorktreeWatcher::refresh` already calls `file_statuses` beside `status` on every refresh
+///   (Perforce advertises `file_status`), so the reconcile walk is *already* on that path. The
+///   cost of honesty here is one extra `p4` invocation per refresh, not a new class of work.
+///
+/// A file changed on disk without `p4 edit` and one properly opened for edit both read as
+/// `dirty`, because both mean "acting on this workspace can lose work" and that is the question
+/// `state` answers. They are *not* conflated away: `summary` names the two counts separately, and
+/// `file_statuses` already distinguishes them by action (an `add` row from `p4 status` is
+/// `untracked`, from `p4 opened` it is `added`).
+#[derive(Debug)]
+struct LocalChanges {
+    /// `p4 -ztag opened` — every file open in this client, in **any** changelist.
+    opened: Vec<ZtagRecord>,
+    /// `p4 -ztag status` — reconcile's preview: changed on disk without `p4`'s knowledge.
+    ///
+    /// Disjoint from `opened` in practice, since reconcile ignores files that are already open.
+    /// Nothing here depends on that: an overlap would inflate both `changed_files` and
+    /// `file_statuses` by the same row, which is wrong but not *contradictory*, and the
+    /// contradiction is the defect being fixed.
+    reconcile: Vec<ZtagRecord>,
+}
+
+impl LocalChanges {
+    fn is_empty(&self) -> bool {
+        self.opened.is_empty() && self.reconcile.is_empty()
+    }
+
+    fn len(&self) -> usize {
+        self.opened.len() + self.reconcile.len()
+    }
+
+    fn entries(&self, root: &Path) -> Vec<FileStatusEntry> {
+        let opened = self.opened.iter().map(|row| FileStatusEntry {
+            path: relative_client_path(row_path(row), root),
+            status: action_status(row.get("action").map(String::as_str)),
+        });
+        let reconcile = self.reconcile.iter().map(|row| FileStatusEntry {
+            path: relative_client_path(row_path(row), root),
+            // `p4 status` is reconcile's preview: an `add` row there is a file on disk that the
+            // depot has never seen, i.e. untracked, whereas an `add` row from `p4 opened` is a
+            // file deliberately opened for add.
+            status: if row.get("action").map(String::as_str) == Some("add") {
+                FileEntryStatus::Untracked
+            } else {
+                action_status(row.get("action").map(String::as_str))
+            },
+        });
+        opened.chain(reconcile).collect()
+    }
+
+    /// A one-line note distinguishing work `p4` knows about from work it does not.
+    ///
+    /// `state` cannot carry that distinction — the protocol has three values and none of them is
+    /// "changed behind p4's back" — so it goes here rather than being lost. `None` when there is
+    /// nothing to say, so a clean workspace does not carry a summary saying so.
+    fn summary(&self) -> Option<String> {
+        match (self.opened.len(), self.reconcile.len()) {
+            (0, 0) => None,
+            (opened, 0) => Some(format!("{opened} open in a pending changelist")),
+            (0, unopened) => Some(format!("{unopened} changed on disk but not opened")),
+            (opened, unopened) => Some(format!(
+                "{opened} open in a pending changelist, {unopened} changed on disk but not opened"
+            )),
+        }
     }
 }
 
@@ -301,9 +442,7 @@ impl VcsProvider for PerforceProvider {
         _base: Option<&str>,
         _config: Option<&Value>,
     ) -> Result<WorktreeStatus> {
-        let opened = self
-            .rows_or_empty(&["-ztag", "opened", "-c", "default"], worktree_path)
-            .await?;
+        let changes = self.local_changes(worktree_path).await?;
         let unresolved = self
             .rows_or_empty(&["-ztag", "resolve", "-n"], worktree_path)
             .await?;
@@ -315,17 +454,21 @@ impl VcsProvider for PerforceProvider {
         Ok(WorktreeStatus {
             state: if !unresolved.is_empty() {
                 WorktreeState::Conflict
-            } else if opened.is_empty() {
+            } else if changes.is_empty() {
                 WorktreeState::Clean
             } else {
                 WorktreeState::Dirty
             },
-            changed_files: opened.len() as i64,
-            ahead: Some((opened.len() + shelved.len()) as i64),
+            changed_files: changes.len() as i64,
+            // Only *opened* files count as ahead: a file changed on disk without `p4 edit` is in
+            // no changelist, so nothing would send it to the server. It is `dirty` (work is at
+            // risk) without being `ahead` (work is queued). Defect 2 — the unfiltered shelved
+            // count — is untouched and still wrong.
+            ahead: Some((changes.opened.len() + shelved.len()) as i64),
             behind: sync
                 .succeeded()
                 .then(|| ztag_or_line_count(&sync.stdout) as i64),
-            summary: None,
+            summary: changes.summary(),
         })
     }
 
@@ -335,28 +478,7 @@ impl VcsProvider for PerforceProvider {
         _config: Option<&Value>,
     ) -> Result<Vec<FileStatusEntry>> {
         let root = self.client_root.clone().unwrap_or_else(|| worktree_path.to_path_buf());
-        let opened = self.rows_or_empty(&["-ztag", "opened"], worktree_path).await?;
-        let status = self.rows_or_empty(&["-ztag", "status"], worktree_path).await?;
-
-        let mut entries: Vec<FileStatusEntry> = opened
-            .iter()
-            .map(|row| FileStatusEntry {
-                path: relative_client_path(row_path(row), &root),
-                status: action_status(row.get("action").map(String::as_str)),
-            })
-            .collect();
-        entries.extend(status.iter().map(|row| FileStatusEntry {
-            path: relative_client_path(row_path(row), &root),
-            // `p4 status` is reconcile's preview: an `add` row there is a file on disk that the
-            // depot has never seen, i.e. untracked, whereas an `add` row from `p4 opened` is a
-            // file deliberately opened for add.
-            status: if row.get("action").map(String::as_str) == Some("add") {
-                FileEntryStatus::Untracked
-            } else {
-                action_status(row.get("action").map(String::as_str))
-            },
-        }));
-        Ok(entries)
+        Ok(self.local_changes(worktree_path).await?.entries(&root))
     }
 
     async fn merge(&self, params: &MergeParams) -> Result<MergeResult> {
