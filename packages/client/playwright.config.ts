@@ -14,11 +14,30 @@ const ORIGIN = `http://localhost:${PORT}`;
 
 export default defineConfig({
   testDir: "e2e",
-  // The packaged smoke test has its own config: it needs an installed application, launches it
-  // itself and attaches over CDP, so it must not be swept up by a bare `playwright test` here — that
-  // would fail on a clean checkout for a reason that has nothing to do with the change under test.
-  // See `playwright.packaged.config.ts`.
-  testIgnore: /packaged\.spec\.ts/,
+  /**
+   * **The suite is this directory, minus the two files named here.** `test:e2e` used to enumerate
+   * its specs instead, and an enumerated list fails silently in one direction: a spec that is
+   * written, committed and never added to it is, from CI's point of view, indistinguishable from a
+   * spec that was never written. Three of them had accumulated — `a11y`, `palette-alpha` and
+   * `spawn-mode`, the last carefully rewritten by the TypeScript-daemon retirement and then never
+   * run to confirm the rewrite was right, which is how `palette-alpha` came to assert a button
+   * alpha the component had deliberately stopped having. Issue #227.
+   *
+   * So the default is now *runs*, and skipping is the explicit act — an entry below, which a diff
+   * shows and a reviewer can argue with. Both current entries are files a bare `playwright test`
+   * must not sweep up, for reasons that are not "it is unstable":
+   *
+   * - `packaged.spec.ts` needs an **installed application**: it launches one and attaches over CDP,
+   *   so in this run it would fail on a clean checkout for a reason unrelated to the change under
+   *   test. It has its own config — see `playwright.packaged.config.ts`.
+   * - `screenshots.spec.ts` **asserts nothing.** It is the view-the-GUI tool from
+   *   `docs/gui-dev-framework.md`: one `page.screenshot` per entry in `SCENARIO_IDS`, 140 of them,
+   *   which is ~20 CI-minutes of captures no job would look at. `playwright.screenshots.config.ts`
+   *   is how `pnpm screenshots` still runs it, because `testIgnore` also filters a file named
+   *   explicitly on the command line (measured: `playwright test e2e/packaged.spec.ts` reports "No
+   *   tests found").
+   */
+  testIgnore: /(packaged|screenshots)\.spec\.ts/,
   outputDir: "test-results",
   /**
    * Build the `cadre` binary the daemon-backed specs drive, once, before any worker starts. The same

@@ -607,7 +607,7 @@ jobs:
     name: client e2e (playwright)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    # Two of these specs drive the real daemon; the binary comes from one job rather than from here.
+    # Three of these specs drive the real daemon; the binary comes from one job rather than from here.
     needs: daemon-binary
     env:
       # Pin where Playwright unpacks Chromium so the cache path is one literal
@@ -623,9 +623,9 @@ jobs:
           node-version: '22'
           cache: pnpm
 
-      # `shell-terminal` and `terminal-entry` start the real `cadre` binary, and
-      # it arrives already compiled — see `daemon-binary` and the same pair of
-      # steps in `node`.
+      # `shell-terminal`, `terminal-entry` and `spawn-mode` start the real `cadre`
+      # binary, and it arrives already compiled — see `daemon-binary` and the
+      # same pair of steps in `node`.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: cadre-binary-linux
@@ -645,8 +645,8 @@ jobs:
       #
       # The full build is required, not just the workspace dependencies: the
       # scenarios server is vite in dev mode, but `app-boot`, `csp`,
-      # `shell-terminal` and `terminal-entry` serve `packages/client/dist`
-      # through `e2e/_dist-server.ts`.
+      # `shell-terminal`, `terminal-entry` and `spawn-mode` serve
+      # `packages/client/dist` through `e2e/_dist-server.ts`.
       - name: Build
         run: pnpm build
 
@@ -671,6 +671,13 @@ jobs:
       - name: Install Chromium
         run: pnpm --filter @cadre/client exec playwright install --with-deps chromium
 
+      # `test:e2e` is a bare `playwright test`, which runs **every** spec in
+      # `packages/client/e2e/` bar the two `testIgnore` names. It used to
+      # enumerate its files, and this job was green for three specs it never
+      # ran — see the note on `testIgnore` in `playwright.config.ts` and issue
+      # #227. Nothing here lists specs, deliberately: a list in a workflow is a
+      # second place to forget, and forgetting is silent.
+      #
       # `reuseExistingServer` is off under CI (playwright.config.ts), so
       # Playwright starts its own vite on port 3100 and the worktree port
       # collision that makes this unreliable locally cannot happen here.
@@ -685,7 +692,9 @@ jobs:
       # with the log, then the job (45m) cancels with neither. Measured healthy
       # duration on a runner is 18m45s — this suite is genuinely ~8x slower here
       # than on a developer machine, `workbench.spec.ts` alone taking 8.3m — so
-      # none of the three is a performance bound.
+      # none of the three is a performance bound. #227 added three specs to the
+      # run that cost 40s locally between them, i.e. a few minutes here against
+      # the 16m of headroom that 18m45s leaves under `globalTimeout`.
       - name: Test
         timeout-minutes: 40
         env:

@@ -30,6 +30,13 @@ Runs the Playwright DOM-assertion + interaction specs (`e2e/scenarios.spec.ts`,
 `permission.decision`, submitting the composer records a `session.input`, the multi-machine
 roster shows both machines, etc. This is the deterministic, font-stable gate.
 
+**A new spec in `e2e/` joins the gate by existing.** `test:e2e` is a bare `playwright test`, so
+the suite is the directory; the only exclusions are the two `testIgnore` names in
+`playwright.config.ts`, each with its reason there. That is deliberate and recent: the script
+used to enumerate its files, and three written, committed specs sat in no list and ran in no
+workflow for months (issue #227). If a spec must stay out, add it to `testIgnore` and say why —
+so skipping is the thing a diff shows, rather than the thing that happens by default.
+
 The existing jsdom unit tests are unchanged and still run via `pnpm --filter @cadre/client test`.
 
 ### 3. Test the *packaged* app (Windows only, needs an installer)

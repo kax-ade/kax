@@ -62,7 +62,7 @@ async function paintOf(locator: Locator): Promise<Paint> {
  */
 async function washOverSurface(
   locator: Locator,
-): Promise<{ surface: number[]; blended: number[]; delta: number; contrast: number }> {
+): Promise<{ surface: number[]; blended: number[]; delta: number; contrast: number; luminance: number }> {
   return locator.evaluate((element) => {
     /**
      * A computed colour as `[r, g, b, a]` in bytes.
@@ -122,6 +122,9 @@ async function washOverSurface(
       // impressive the declaration behind it looks.
       delta: Math.max(...[0, 1, 2].map((i) => Math.abs(blended[i]! - surface[i]!))),
       contrast: (high + 0.05) / (low + 0.05),
+      // Relative luminance of the composited fill. `contrast` is unsigned - it cannot say whether a
+      // state got lighter or darker, which is the whole claim for a hover that must darken.
+      luminance: luminance(blended),
     };
   });
 }
@@ -287,20 +290,32 @@ for (const mode of MODES) {
      * one, `color-mix(in srgb, ...)`, which Chromium serialises as `color(srgb ...)`; that notation
      * change is the signal that the transition is over.
      *
-     * `hover:bg-primary/90` is 90% of the accent over whatever is behind the button - a visible
-     * step, and previously no step at all.
+     * **The hover darkens; it does not fade.** This test was written against `hover:bg-primary/90`,
+     * 90% of the accent over whatever is behind the button - and `buttonVariants` deliberately
+     * replaced that with `color-mix(in srgb, var(--primary) 88%, #000)`, because compositing the
+     * brand colour towards a *light* page lightened it and dropped the white label to 3.81-4.43
+     * against the 4.5 body-text floor in the one state a user is definitely looking at. So the
+     * settled fill is opaque and darker, and the assertions below say that rather than the alpha
+     * this file used to expect. (It expected 0.9 until #227: the spec was in no `test:e2e` list, so
+     * nothing noticed the component moving underneath it.)
      */
     await expect
       .poll(async () => (await paintOf(button)).background, { timeout: 5_000 })
       .toMatch(/^color\(srgb\b/);
 
-    expect((await paintOf(button)).alpha).toBeCloseTo(0.9, 3);
+    expect((await paintOf(button)).alpha, "the hovered fill stays opaque").toBe(1);
 
     // A hover on an already-filled control is measured against its *resting* colour, not against the
     // page: the question is whether the pointer changed anything a person can see.
     const hovered = await washOverSurface(button);
     const delta = Math.max(...[0, 1, 2].map((i) => Math.abs(hovered.blended[i]! - rest.blended[i]!)));
     expect(delta, `rest ${rest.blended} -> hover ${hovered.blended}`).toBeGreaterThanOrEqual(MIN_VISIBLE_DELTA);
+    // And it moved the way the variant promises, in **both** modes - which a bare delta cannot say.
+    // Fading towards the page satisfies the delta above and is the regression this replaced.
+    expect(
+      hovered.luminance,
+      `hover must darken: rest ${rest.blended} -> hover ${hovered.blended}`,
+    ).toBeLessThan(rest.luminance);
 
     await page.screenshot({ path: `screenshots/palette-hover-primary-${mode}.png` });
     await button.screenshot({ path: `screenshots/palette-hover-primary-${mode}-hover.png` });
