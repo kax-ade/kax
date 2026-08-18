@@ -1,3 +1,5 @@
+import os from "node:os";
+
 import { defineConfig } from "@playwright/test";
 
 /**
@@ -12,8 +14,67 @@ import { defineConfig } from "@playwright/test";
 const PORT = Number(process.env.CADRE_E2E_PORT ?? 3100);
 const ORIGIN = `http://localhost:${PORT}`;
 
+/**
+ * **Playwright's own default, with a ceiling of eight.**
+ *
+ * A worker here is a Chromium running Monaco, not a unit test, and past a certain absolute number
+ * of them the machine stops keeping up with the suite's fixed time budgets. Measured on a 32-core
+ * developer machine:
+ *
+ * | workers | wall clock | result |
+ * |---|---|---|
+ * | file-parallel (before `fullyParallel`) | 178s | 258 passed |
+ * | 16 (Playwright's default at 32 cores) | 73s | **4 failed** |
+ * | 8 (the ceiling) | 82s | 258 passed |
+ *
+ * The four were `scenarios.spec.ts`'s fence-colouring case and three `workbench.spec.ts` markdown
+ * cases, and none failed on its logic: one waited 25s for a fence to tokenize, two gave a locator
+ * 5s, the fourth slept a flat second and asserted the preview had stopped scrolling. Fixed budgets,
+ * missed. They are not order-dependent, so `test.describe.serial` would have been the wrong
+ * instrument — it serialises cases that race nothing and leaves the starvation to resurface at the
+ * next tight timeout.
+ *
+ * **A ceiling rather than a ratio, and that correction was expensive enough to record.** This first
+ * shipped as `cores / 4`, reasoning that each worker wants four cores. The CI runner then read six
+ * cores, took *one* worker, and ran the suite in **14 minutes against `main`'s 5.9** — the change
+ * sold as a speed-up was a 2.4x regression everywhere it actually mattered, because the same
+ * arithmetic that trims 16 to 8 on a large machine trims 3 to 1 on a small one. Three workers on
+ * six cores is demonstrably fine; sixteen on thirty-two is not. So the quantity to bound is the
+ * absolute number of browsers, and below the ceiling Playwright's own default is left alone.
+ *
+ * `availableParallelism`, not `cpus().length`: the runners are containers that may be pinned to a
+ * few processors of a much larger host, and `cpus()` reports the host's. `CADRE_E2E_WORKERS`
+ * overrides the lot.
+ */
+const WORKERS = Number(process.env.CADRE_E2E_WORKERS) ||
+  Math.max(1, Math.min(8, Math.ceil((os.availableParallelism?.() ?? 4) / 2)));
+
 export default defineConfig({
   testDir: "e2e",
+  /**
+   * **Parallel within a file, not merely across files.** Playwright's default gives each *file* to
+   * one worker, so a file's own cases run one after another however many cores are idle — and this
+   * suite's weight is concentrated in exactly the wrong shape for that. `workbench.spec.ts` holds
+   * 80 of the 259 cases, so it was one worker's serial queue and therefore the run's floor:
+   * measured at **159.6s alone against 37.4s parallel (4.3x)**, and the whole suite at
+   * **178s against 74s**.
+   *
+   * That also explains the CI figure in `globalTimeout` below. 18m45s on a runner with
+   * `workbench.spec.ts` at 8.3 of those minutes is not a slow machine, it is a machine that was
+   * never allowed to use itself; and because CI shards by file, no amount of sharding could reach
+   * inside the one file that dominates.
+   *
+   * No spec needed `test.describe.serial` to survive this: the cases in this suite carry their own
+   * state, and the four that failed on the first parallel run failed on CPU starvation rather than
+   * ordering. `WORKERS` above is where that is dealt with, and why it is a quarter of the cores
+   * rather than Playwright's half.
+   *
+   * New specs: keep files small — CI shards by file, so cases concentrated in one file are one
+   * worker's queue no matter how many runners are free — and put genuinely order-dependent cases
+   * in a `test.describe.serial` block rather than relying on the order they happen to be declared.
+   */
+  fullyParallel: true,
+  workers: WORKERS,
   /**
    * **The suite is this directory, minus the three files named here.** `test:e2e` used to enumerate
    * its specs instead, and an enumerated list fails silently in one direction: a spec that is

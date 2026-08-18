@@ -81,6 +81,45 @@ jobs:
           if-no-files-found: error
           retention-days: 1
 
+  # `CLAUDE.md` and `AGENTS.md` are compiled from `.apm/instructions/`, and both are committed —
+  # they have to be, because the tools that read them read the repository, not a build step. So the
+  # failure this guards against is the ordinary one: someone edits a source file, forgets to
+  # recompile, and the instructions every agent actually loads quietly disagree with the instructions
+  # in review. Recompiling and diffing is the whole check.
+  #
+  # `apm audit --ci` is **not** this check, despite the name. With locally-authored instructions and
+  # no dependencies it runs one lockfile assertion and exits 0 with the output stale; its drift
+  # replay is baselined on the lockfile, i.e. on dependency content. `--force-instructions` matters
+  # for the same reason it does locally: without it the compiler drops instructions it believes
+  # `.claude/rules/` already delivered, and the diff would then be clean against a CLAUDE.md that
+  # had lost half its content.
+  agent-context:
+    name: agent context (CLAUDE.md / AGENTS.md are current)
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: '3.12'
+
+      # Pinned: this CLI is pre-1.0, ships roughly monthly, and its manifest format still describes
+      # itself as a working draft. An unpinned upgrade would rewrite these two files on someone
+      # else's schedule.
+      - name: Install the compiler
+        run: pip install apm-cli==0.28.0
+
+      - name: Recompile the agent context
+        run: apm compile -t claude,codex --force-instructions
+
+      - name: Fail if the committed output is stale
+        run: |
+          if ! git diff --exit-code -- CLAUDE.md AGENTS.md; then
+            echo "::error::CLAUDE.md / AGENTS.md are stale. Run 'apm compile -t claude,codex --force-instructions' and commit the result."
+            exit 1
+          fi
+
   node:
     name: node (build, typecheck, test)
     runs-on: [self-hosted, Linux, X64, build]
@@ -660,15 +699,77 @@ jobs:
   # committed JSON Schema artifacts. When #107 added a schema and #106 committed
   # the derivative of it, the merged tree failed that gate — and CI stayed green,
   # because nothing ran it. See issue #89.
+  # The same workspace on the organisation's own Linux runners, and this one is **not** gated.
+  #
+  # f13d242 put every GitHub-hosted job behind `workflow_dispatch` to end the billing, which was
+  # the right call for the bill and left `crates/` — 163k lines, the largest body of code in the
+  # repository, touched by 27 of the following 40 merged PRs — with no automatic coverage at all.
+  # It is not surface that quietly stays working: while this job did run it failed 22 times in 78,
+  # i.e. it caught something real roughly one run in four. In the 41 hours after the gating, `main`
+  # went red and stayed red for 16 consecutive pushes.
+  #
+  # Self-hosted Linux costs no GitHub minutes, so the coverage returns without the bill returning
+  # with it. What Linux cannot see stays behind the manual Windows job below and is enumerated
+  # there; this job is for everything else, which is nearly all of it.
+  crates-linux:
+    name: rust (daemon crates, linux)
+    runs-on: [self-hosted, Linux, X64, build]
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: crates
+    env:
+      # Debug info costs 28% of the target directory and, measured on this workspace, no build
+      # time worth having; `CARGO_INCREMENTAL=0` is the usual CI setting, where nothing is
+      # incremental across jobs anyway and the cache is smaller without it.
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+      CARGO_INCREMENTAL: '0'
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - uses: dtolnay/rust-toolchain@6c977a6ca4077a0ceb28ffbe03f59d46e9ac8772 # master
+        with:
+          toolchain: '1.96.0'
+
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          workspaces: crates
+          # Keyed apart from the Windows job's cache, which is the same workspace built by a
+          # different host triple and with different profile settings.
+          prefix-key: crates-linux
+
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6
+        with:
+          go-version: '1.26'
+          cache-dependency-path: '**/go.sum'
+
+      # `cadre-relay-client`'s live_relay suite talks to a real Go relay. It does not skip when the
+      # binary is absent — it fails, deliberately, so that a missing dependency cannot read as
+      # coverage. Sixteen tests depend on this step; without it the job is red for a reason that
+      # has nothing to do with the change under review.
+      - name: Build the Go relay for the live interop suite
+        working-directory: services/api
+        run: go build -o "${{ runner.temp }}/cadre-relay" ./cmd/cadre-relay
+
+      - name: Test
+        env:
+          CADRE_GO_RELAY_BIN: ${{ runner.temp }}/cadre-relay
+        run: cargo test --workspace --locked --no-fail-fast
+
   crates:
-    name: rust (daemon crates)
+    name: rust (daemon crates, windows)
     runs-on: windows-latest
     # Windows runs on GitHub's runners at twice the Linux rate, and this is a private
     # repository; the rest of the suite is on the organisation's self-hosted Linux pool.
-    # Gated rather than deleted: CADRE ships a Windows desktop app and the daemon runs
-    # there, so this is the only coverage of the platform most users are on. Run this
-    # workflow by hand before a release, and after touching anything platform-specific
-    # -- `path_search`, `SpawnVia`, the PTY adapter or the Tauri shell.
+    # Gated rather than deleted, and now narrower than it was: `crates-linux` above runs
+    # this same workspace on every pull request, so what stays here is the part Linux
+    # genuinely cannot see -- ConPTY, `path_search`, `SpawnVia`, the archive's path
+    # handling, the reveal guards, and the `#[cfg(windows)]` surface generally. CADRE
+    # ships a Windows desktop app and the daemon runs there, so this remains the only
+    # coverage of the platform most users are on. Run this workflow by hand before a
+    # release, and after touching anything platform-specific.
     if: github.event_name == 'workflow_dispatch'
     timeout-minutes: 45
     defaults:
