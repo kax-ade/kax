@@ -209,8 +209,8 @@ type header struct {
 	Kid string `json:"kid,omitempty"`
 }
 
-// Claims is the access-token claim set: identity and lifetime only. This is the final set,
-// not an interim one.
+// Claims is the access-token claim set: identity, lifetime, and the lifecycle epoch. This is
+// the final set, not an interim one.
 //
 // It carries *no* authorization claims, and none are coming. §4.2's resolved claims
 // (`mach`/`ws`/`asnap`) were withdrawn on 2026-08-18 (#154): authorization resolves from the
@@ -218,11 +218,12 @@ type header struct {
 // budget, no snapshot store, and no claims-omitted branch to build. Do not add a field here
 // on the strength of an older reading of §4.2 - the spec section is marked withdrawn.
 //
-// What that leaves is a token that says who you are and nothing about what you may do, which
-// is also why revocation is immediate: a role change lands at the next lookup rather than
-// waiting out a token's TTL. `Aze` is the exception and stays, rescoped to lifecycle
-// revocation - disconnecting live sockets on ownership transfer, machine deletion,
-// suspension, credential rotation (§4.3) - because the relay never revalidates a live socket.
+// What that leaves is a token that says who you are and nothing about what you may do, so a
+// role change lands at the next lookup instead of waiting out the token's TTL. That is not
+// the same as immediate: a socket that has already joined its rooms is never revalidated, so
+// eviction is a separate mechanism and an unbuilt one. `Aze` is what that mechanism will use
+// - it stays, rescoped from invalidating stale claims to lifecycle revocation: ownership
+// transfer, machine deletion, suspension, credential rotation (§4.3).
 //
 // `Aud` is `any` because a JWT audience may be a string or an array. Every token issued
 // here uses the string form; the array form exists so the fixture can build the
