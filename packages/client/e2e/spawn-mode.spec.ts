@@ -70,8 +70,6 @@ const PTY_LINE = "Started under a terminal.";
 const CODEX_LINE = "Started as codex in chat mode.";
 /** Bytes only a rendered snapshot can put on screen, so "the terminal view opened" is provable. */
 const TERMINAL_BYTES = "claude> ready";
-/** An absolute path with nothing at it, so the daemon's `claude` resolver refuses. */
-const NO_SUCH_CLAUDE = join(tmpdir(), "cadre-no-such-claude-executable");
 
 let daemon: RunningDaemon | undefined;
 let proxy: InterceptingProxy | undefined;
@@ -131,8 +129,18 @@ interface BootOptions {
    * older-daemon path, where the client has no `adapters` to read and uses its vendor constant.
    */
   advertise?: Partial<DaemonInfoResultMsg>;
-  /** Extra environment for the daemon, for a test that needs the *machine* in a stated condition. */
-  env?: Record<string, string>;
+  /**
+   * Start the daemon on a machine that **cannot resolve `claude`** — the runner CI uses, where no
+   * vendor CLI is installed and the daemon reports the vendor in `unavailable`.
+   *
+   * `CADRE_CLAUDE_PATH` pointed at a path inside this boot's own scratch directory, which was
+   * created empty moments earlier: an explicit override is fatal rather than skipped, and a
+   * freshly-made unique directory is the only way to be *certain* nothing answers. A fixed name
+   * under `tmpdir()` would be a shared path, and one stray executable at it would turn this guard
+   * off silently on the machine that has it — which is precisely the "green for the wrong reason"
+   * this option exists to prevent. Codex caught that in review.
+   */
+  claudeUnresolvable?: boolean;
 }
 
 async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Promise<void> {
@@ -148,7 +156,7 @@ async function bootAgainstRealDaemon(page: Page, options: BootOptions = {}): Pro
 
   daemon = await startDaemon({
     fake: options.fake ?? { scripted: [{ kind: "assistant_text", data: { text: SDK_LINE } }], keepOpen: true },
-    ...(options.env === undefined ? {} : { env: options.env }),
+    ...(options.claudeUnresolvable === true ? { env: { CADRE_CLAUDE_PATH: join(root, "no-such-claude") } } : {}),
   });
   // The project the switcher offers, registered the way a user registers one. `vcs.kind` comes back
   // `none` for a plain directory, which is the no-isolation project this spec wants: `SpawnFlow`
@@ -381,7 +389,7 @@ test("codex is offered no terminal, and still spawns as a chat session", async (
       field again fails here as loudly as it failed in CI. Nothing in this test launches Claude - the
       spawn is a codex one - so the unresolvable path costs it nothing else.
     */
-    env: { CADRE_CLAUDE_PATH: NO_SUCH_CLAUDE },
+    claudeUnresolvable: true,
     // Claude's terminal is advertised so the radio starts enabled and the *switch* to codex is what
     // disables it, which is the behaviour under test. Without it D9 disables the radio for both vendors
     // and this test would pass without ever exercising the vendor reconciliation.
