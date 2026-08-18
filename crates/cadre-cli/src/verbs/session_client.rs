@@ -636,13 +636,8 @@ async fn drive(
                 if session.adopted() {
                     continue;
                 }
-                return Err(RunSessionError::Spawn(format!(
-                    "no session after {}s: the machine never answered this spawn. Either its \
-                     daemon is not connected to the relay (check `cadre ps`), or this device's \
-                     key grants cannot be opened — look for a `[cadre:relay]` line above. \
-                     Nothing typed into this terminal was delivered.",
-                    SPAWN_DEADLINE.as_secs(),
-                )));
+                let unsent = session.state.lock().expect("session state").buffered.len();
+                return Err(RunSessionError::Spawn(never_answered(unsent)));
             }
         };
         // The lock is taken once per line and released before the next `await`, which is the
@@ -693,7 +688,25 @@ async fn drive(
             // `timeout_at`, against the instant computed before the loop: whatever the loop already
             // spent waiting is spent, and this is the remainder of the same minute rather than a new
             // one.
-            let _ = tokio::time::timeout_at(spawn_deadline_at, session.settled.notified()).await;
+            let timed_out =
+                tokio::time::timeout_at(spawn_deadline_at, session.settled.notified()).await.is_err();
+            // **The deadline's own sentence**, not the generic one. Reaching here having waited the
+            // whole window is the failure the in-loop arm exists to explain, and only the arm could
+            // explain it while a terminal stayed open — a pipe waited the same minute and was then
+            // told "the spawn produced no session", which names no cause. Measured against a real
+            // relay with the far machine's daemon stopped.
+            //
+            // Only for a run that was waiting on a *machine*: the loopback path arms no deadline
+            // because nothing there is silently dropped, so "the machine never answered" would be
+            // inventing a relay for a spawn that never used one.
+            if timed_out && session.attach_on_adopt && !session.adopted() {
+                let state = session.state.lock().expect("session state");
+                if state.spawn_refusal.is_none() {
+                    let unsent = state.buffered.len();
+                    drop(state);
+                    return Err(RunSessionError::Spawn(never_answered(unsent)));
+                }
+            }
         }
     }
 
@@ -719,6 +732,30 @@ async fn drive(
             }
         ),
     }))
+}
+
+/// What a spawn is told when nothing ever answered it.
+///
+/// Shared by the two places that can reach that outcome, which is the point: the in-loop deadline
+/// and the wait past a closed pipe are the *same* failure — a machine that never replied — and they
+/// were giving different answers to it. A terminal that stayed open got this sentence; a pipe waited
+/// exactly as long and then got "the spawn produced no session", which names no cause and suggests
+/// no next step. The scripted path is the one with nobody watching, so it had the worse message.
+fn never_answered(unsent: usize) -> String {
+    format!(
+        "no session after {}s: the machine never answered this spawn. Either its daemon is not \
+         connected to the relay (check `cadre ps`), or this device's key grants cannot be opened — \
+         look for a `[cadre:relay]` line above. Nothing typed into this terminal was delivered{}.",
+        SPAWN_DEADLINE.as_secs(),
+        // The count the generic message carried. Keeping it is why this replaces that message rather
+        // than merely out-ranking it: a reader losing input wants the cause *and* how much went with
+        // it, and the two sentences each had one half.
+        match unsent {
+            0 => String::new(),
+            1 => " (1 line was discarded)".to_string(),
+            many => format!(" ({many} lines were discarded)"),
+        },
+    )
 }
 
 /// A `requestId` for one `session.spawn`.
@@ -2002,6 +2039,32 @@ mod tests {
         assert!(
             matches!(&err, RunSessionError::Spawn(message) if message.contains("1 line")),
             "the discarded line is still worth naming when nothing ever answered: {err}"
+        );
+    }
+
+    /// **A pipe that closes waits the same minute as a terminal, so it must get the same sentence.**
+    ///
+    /// Measured against a real relay with the far machine's daemon stopped: `echo x | cadre spawn
+    /// --machine <offline>` waited the full deadline — the wait added for a piped spawn — and then
+    /// reported "the spawn produced no session", while the identical run with stdin held open
+    /// reported the cause and what to check. Same failure, same duration, and the worse message went
+    /// to the scripted path where nobody is watching.
+    #[tokio::test(start_paused = true)]
+    async fn a_pipe_that_outlasts_the_deadline_is_told_the_machine_never_answered() {
+        let client = Arc::new(FakeTransport::relay());
+        let mut harness =
+            start(Arc::clone(&client), spawn_start(), PermissionPolicy::Allow, false);
+        flush().await;
+        harness.line("typed at a machine that is not there");
+        flush().await;
+        harness.input = None;
+
+        tokio::time::advance(SPAWN_DEADLINE + Duration::from_secs(1)).await;
+        let err = (&mut harness.run).await.expect("join").expect_err("the run must reject");
+        assert!(
+            matches!(&err, RunSessionError::Spawn(message)
+                if message.contains("never answered this spawn")),
+            "the deadline's own sentence, not the generic one: {err}"
         );
     }
 
