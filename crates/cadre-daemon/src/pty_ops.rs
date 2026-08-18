@@ -10,7 +10,7 @@
 use cadre_protocol::generated::{PtyAttach, PtyInput, PtyResize, Role};
 
 use crate::manager::{ReplyContext, SessionManager};
-use crate::pty::is_terminal_report_only;
+use crate::pty::{classify_pty_input, PtyInputKind};
 use crate::state::identity_of;
 
 impl SessionManager {
@@ -42,11 +42,26 @@ impl SessionManager {
     ///
     /// **A terminal answering the program is not a person typing**, and the difference is made here
     /// rather than in a client. A terminal view opened to *read* still answers what the TUI asks it;
-    /// measured against a real `claude` 2.1.218 in the shipping client, opening one sends two
-    /// `ESC [ I` focus reports and nothing else — and every gate below then fired on them, so the
-    /// reader took the 70-second lease without touching a key. This path still delivers every byte;
-    /// what it declines to infer is intent. The role check is *not* skipped: an observer is
-    /// read-only whatever the bytes are.
+    /// measured against a real `claude` 2.1.218 in the shipping client, opening one sends
+    /// `ESC[1;1R`, `ESC[I`, `ESC[1;1R`, `ESC[I`, `ESC[I` and nothing else — and every gate below
+    /// then fired on them, so the reader took the 70-second lease without touching a key. This path
+    /// still delivers every byte; what it declines to infer is intent. The role check is *not*
+    /// skipped: an observer is read-only whatever the bytes are.
+    ///
+    /// **One of those answers cannot be judged by its bytes**, which is issue #295: `CSI 1;1R` is a
+    /// Cursor Position Report *and* `CSI 1;2R` is modified F3, so shape alone either takes the lease
+    /// from every reader or swallows that key for everybody. So a report is a report only if
+    /// something asked for it — [`PtyBridge::admit_cursor_reports`] spends one query per answer, and
+    /// an answer with no question behind it claims the turn like the keystroke it might be.
+    ///
+    /// **The query is spent before the role is read, and that is safe only because the ledger is per
+    /// connection.** An observer who forges an answer spends a licence that was minted for their own
+    /// terminal and is refused the write regardless; nobody else's answer is affected, so the role
+    /// check and the turn claim stay in the one lock acquisition they were always in. A *shared*
+    /// count would have made this ordering a defect — a read-only participant could spend the query
+    /// a genuine reader was about to answer, and that reader would then take the lease.
+    ///
+    /// [`PtyBridge::admit_cursor_reports`]: crate::pty::PtyBridge::admit_cursor_reports
     pub(crate) fn pty_input(&self, command: &PtyInput, ctx: &ReplyContext) {
         let Some(bridge) = self.inner.pty_bridge(&command.session_id) else {
             self.no_terminal(&command.session_id, ctx);
@@ -62,14 +77,21 @@ impl SessionManager {
             });
             return;
         };
-        let report = is_terminal_report_only(&bytes);
+        // Before the state lock, never under it: the bridge's lock and the manager's are never held
+        // together (see [`crate::pty::bridge`]).
+        let answered = match classify_pty_input(&bytes) {
+            PtyInputKind::Keystrokes => false,
+            PtyInputKind::Answers { cursor_reports } => {
+                bridge.admit_cursor_reports(&ctx.connection_id, cursor_reports)
+            }
+        };
         let refused = self.inner.with_state(|state| {
             let who = identity_of(ctx, None);
             if state.effective_role(&command.session_id, &who.user_id) == Role::Observer {
                 state.reply_error(ctx, &command.session_id, "observer role is read-only", None);
                 return true;
             }
-            if report {
+            if answered {
                 return false;
             }
             // The same identity the role check above used. `pty.input` carries no `userId` to
@@ -122,7 +144,10 @@ impl SessionManager {
         });
         // Outside the lock, exactly as every other delivery is: `reply` is a connection's own
         // channel and over the relay it re-enters the manager.
-        let refuse = || (ctx.reply)(bridge.snapshot());
+        // `snapshot_for`, not `snapshot`: this screen goes to one connection, and if the child's
+        // `ESC[6n` is still in it that connection's emulator will answer — which must not then read
+        // as typing (#295).
+        let refuse = || (ctx.reply)(bridge.snapshot_for(&ctx.connection_id));
         if !allowed {
             refuse();
             return;
