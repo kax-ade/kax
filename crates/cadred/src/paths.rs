@@ -752,10 +752,15 @@ pub enum AccountRefusal {
     /// The active pointer names an account that has been signed out.
     ///
     /// Reachable only when a sign-out was interrupted between writing the record and clearing the
-    /// pointer (see [`sign_out_account`]), or when the files were edited by hand. It exists as its
-    /// own variant for the same reason `Unreadable` does: a signed-out account must not be reported
-    /// as corrupt, and must not be silently replaced by whichever other identity happens to be
-    /// readable.
+    /// pointer (see [`sign_out_account`]), or when the files were edited by hand -- **and** when at
+    /// least one other account is still signed in. With no signed-in account left the empty-list
+    /// branch above answers [`Self::NotSignedIn`] first, which is the better sentence for a machine
+    /// that holds no usable identity at all. (The narrower condition was raised by an independent
+    /// review; the variant is still reachable, and its test exercises the two-account case.)
+    ///
+    /// It exists as its own variant for the same reason `Unreadable` does: a signed-out account must
+    /// not be reported as corrupt, and must not be silently replaced by whichever other identity
+    /// happens to be readable.
     ActiveAccountSignedOut { account_id: String },
 }
 

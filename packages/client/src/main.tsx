@@ -7,7 +7,7 @@ import { platform } from "./platform/index.js";
 import { PlatformProvider } from "./platform/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
 import { createEngine } from "./engine/engine.js";
-import { adoptCredentials, createSessionStore, readPersistedServers, type SessionState } from "./store/store.js";
+import { adoptCredentials, createSessionStore, persistSettingsNow, readPersistedServers, type SessionState } from "./store/store.js";
 import { resolveCredentials } from "./store/credentials.js";
 import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
@@ -44,8 +44,18 @@ installGlobalErrorReporting();
 const resolvedCredentials = await resolveCredentials(platform.credentials, readPersistedServers());
 const store = createSessionStore({
   servers: adoptCredentials(resolvedCredentials),
-  credentials: platform.credentials,
+  /*
+   * Only when the machine store actually answered.
+   *
+   * `platform.credentials.external` is "is there an IPC bridge", which a packaged window has even when
+   * the bundled `cadre` binary is missing. Handing the store over on that alone meant a sign-out
+   * deleted the `localStorage` row - the only copy, since the migration had failed - and then failed to
+   * reach the machine. Raised by an independent review.
+   */
+  credentials: resolvedCredentials.external ? platform.credentials : undefined,
 });
+// The migration is only finished once the plaintext copy is gone.
+if (resolvedCredentials.external) persistSettingsNow(store);
 const engine = createEngine();
 /**
  * `onProblem` is the surface for the failures that have **no session to render on**: a project or

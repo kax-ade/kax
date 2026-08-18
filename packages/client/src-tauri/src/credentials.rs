@@ -68,18 +68,32 @@ fn require_success(result: ExecResult, what: &str) -> Result<String, String> {
     Ok(result.stdout)
 }
 
-/// `cadre accounts list --json` — every signed-in account, as the JSON the CLI printed.
+/// `cadre accounts list --json --all` — every account, signed out ones included.
+///
+/// `--all` is load-bearing rather than generous. The webview needs the signed-out records to tell "this
+/// machine has never held this account" from "this machine signed it out": without that distinction the
+/// migration re-wrote a stale `localStorage` row over a signed-out record, resurrecting the account and
+/// replacing its `usk` with the row's absent one. The webview filters them for display.
 ///
 /// Returned as a string and parsed in the webview rather than re-typed here: the shape is the store's
 /// and the client's `JoinedServer`, and a third definition in this crate would be a third thing to
 /// keep in step.
 pub fn list(native_cli: &Path) -> Result<String, String> {
-    let args = vec!["accounts".to_string(), "list".to_string(), "--json".to_string()];
-    let result = exec::run_engine(native_cli, &args, &[], STORE_TIMEOUT)?;
+    let result = exec::run_engine(native_cli, &list_args(), &[], STORE_TIMEOUT)?;
     let body = require_success(result, "reading this machine's accounts")?;
     let body = body.trim();
     // An empty store still has to parse as a list on the other side.
     Ok(if body.is_empty() { "[]".to_string() } else { body.to_string() })
+}
+
+/// Split out so the flags can be asserted without a binary to run. `--all` is the load-bearing one.
+fn list_args() -> Vec<String> {
+    vec![
+        "accounts".to_string(),
+        "list".to_string(),
+        "--json".to_string(),
+        "--all".to_string(),
+    ]
 }
 
 /// `cadre accounts upsert`, with the account on **stdin**.
@@ -125,6 +139,14 @@ mod tests {
                 "`{hostile}` must not reach argv as a value"
             );
         }
+    }
+
+    /// `--all` is why the webview can tell "never held this account" from "signed it out", which is what
+    /// keeps the migration from resurrecting one. Dropping the flag would reintroduce that silently, so
+    /// it is pinned.
+    #[test]
+    fn the_listing_asks_for_signed_out_records_too() {
+        assert_eq!(list_args(), vec!["accounts", "list", "--json", "--all"]);
     }
 
     #[test]

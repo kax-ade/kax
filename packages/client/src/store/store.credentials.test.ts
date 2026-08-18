@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { JoinedServer } from "./context.js";
 import type { CredentialStore } from "./credentials.js";
-import { adoptCredentials, createSessionStore, resetCredentialLocationForTests } from "./store.js";
+import { adoptCredentials, createSessionStore, persistSettingsNow, resetCredentialLocationForTests } from "./store.js";
 
 function server(user: string, extra: Partial<JoinedServer> = {}): JoinedServer {
   return {
@@ -57,12 +57,22 @@ describe("where the store persists credentials", () => {
    * The whole point of the move. Leaving a second copy in `localStorage` would recreate the two
    * stores that disagree *and* leave the secrets in the webview profile they were moved out of.
    */
-  it("writes no servers into localStorage once the machine holds them", async () => {
+  /**
+   * At **boot**, not on the next incidental save.
+   *
+   * Raised by an independent review: this test used to call `setName` first, so it proved only that a
+   * later write redacts. `adoptCredentials` sets a flag and nothing else, so before `persistSettingsNow`
+   * existed a launch that migrated and then closed left the entire secret-bearing blob in place - the
+   * one thing the migration is for.
+   */
+  it("clears the servers out of localStorage as soon as the migration succeeds", async () => {
     const { store: credentials } = machineStore();
+    localStorage.setItem("cadre.settings", JSON.stringify({ servers: [server("dee")] }));
     adoptCredentials({ servers: [server("dee")], external: true });
     const store = createSessionStore({ servers: [server("dee")], credentials });
 
-    store.getState().setName("triggers a save");
+    // Exactly what main.tsx does, and nothing else: no user action.
+    persistSettingsNow(store);
     const blob = JSON.stringify(persisted());
 
     expect(persisted().servers).toEqual([]);
@@ -71,6 +81,15 @@ describe("where the store persists credentials", () => {
     for (const secret of ["sk-dee", "usk-dee", "rsk-dee", "refresh-dee"]) {
       expect(blob).not.toContain(secret);
     }
+  });
+
+  it("still redacts on a later save", () => {
+    const { store: credentials } = machineStore();
+    adoptCredentials({ servers: [server("dee")], external: true });
+    const store = createSessionStore({ servers: [server("dee")], credentials });
+
+    store.getState().setName("a later action");
+    expect(persisted().servers).toEqual([]);
   });
 
   /** The web target, and any desktop launch whose machine store could not be read. */
@@ -110,6 +129,34 @@ describe("what the store writes through to the machine", () => {
   afterEach(() => {
     localStorage.clear();
     resetCredentialLocationForTests();
+  });
+
+  it("serialises writes, so a sign-in followed by a sign-out cannot land reversed", async () => {
+    /*
+     * Raised by an independent review. Independently fired promises can settle in either order, and the
+     * damaging order is logout-then-upsert: the machine ends up signed *in* to an account this client
+     * has already dropped. `slow` makes the first write finish last unless the calls are chained.
+     */
+    const order: string[] = [];
+    const credentials: CredentialStore = {
+      external: true,
+      load: async () => [],
+      upsert: async () => {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        order.push("upsert");
+      },
+      signOut: async () => {
+        order.push("signOut");
+      },
+    };
+    adoptCredentials({ servers: [], external: true });
+    const store = createSessionStore({ servers: [], credentials });
+
+    store.getState().addServer(server("dee"));
+    store.getState().removeServer("https://relay.test#dee");
+    await new Promise((resolve) => setTimeout(resolve, 80));
+
+    expect(order).toEqual(["upsert", "signOut"]);
   });
 
   it("upserts a newly joined server", async () => {

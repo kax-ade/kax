@@ -31,8 +31,16 @@ export interface CredentialStore {
    * was meant to get them out of.
    */
   readonly external: boolean;
-  /** Every account this target is signed in to. Signed-out ones are already excluded. */
-  load(): Promise<JoinedServer[]>;
+  /**
+   * Every account this target holds, **including signed-out ones**, each flagged.
+   *
+   * Signed-out records are included deliberately, and this was a defect before it was a decision. When
+   * `load` hid them, `resolveCredentials` could not tell "the machine has never seen this account" from
+   * "the machine signed this account out", so it re-migrated the stale `localStorage` row over the top:
+   * the account came back signed in *and* its `usk` was replaced by the row's absent one. Callers that
+   * want identities filter on the flag; the migration decision needs the unfiltered set.
+   */
+  load(): Promise<LoadedAccount[]>;
   /** Create or update one account, keyed by `(relayUrl, userId)`. */
   upsert(server: JoinedServer): Promise<void>;
   /**
@@ -44,6 +52,12 @@ export interface CredentialStore {
    * file-naming rule in two languages. The pair is what both already hold.
    */
   signOut(relayUrl: string, userId: string): Promise<void>;
+}
+
+/** One account as a target holds it: the client's shape, plus whether it is still an identity. */
+export interface LoadedAccount {
+  server: JoinedServer;
+  signedOut: boolean;
 }
 
 /** Whether a Tauri IPC bridge is reachable from this page. */
@@ -86,13 +100,21 @@ export async function resolveCredentials(
   if (!credentials.external) return { servers: localServers, external: false };
   try {
     const onMachine = await credentials.load();
-    // Migration, once: anything `localStorage` holds that the machine does not. Keyed on `serverId`,
-    // which is the `(relayUrl, userId)` pair, so an account already on the machine is never
-    // overwritten by a staler copy of itself.
-    const known = new Set(onMachine.map((server) => server.serverId));
+    /*
+     * Migration, once: anything `localStorage` holds that the machine has **no record of at all**.
+     *
+     * `known` counts signed-out records too, which is the whole point. Keyed on `serverId` - the
+     * `(relayUrl, userId)` pair - so an account the machine already holds is never overwritten by a
+     * staler copy of itself, and an account the user signed out of is never resurrected by one.
+     */
+    const known = new Set(onMachine.map((account) => account.server.serverId));
     const missing = localServers.filter((server) => !known.has(server.serverId));
     for (const server of missing) await credentials.upsert(server);
-    return { servers: missing.length > 0 ? await credentials.load() : onMachine, external: true };
+    const settled = missing.length > 0 ? await credentials.load() : onMachine;
+    return {
+      servers: settled.filter((account) => !account.signedOut).map((account) => account.server),
+      external: true,
+    };
   } catch (error) {
     return {
       servers: localServers,
@@ -193,7 +215,9 @@ export function createLocalCredentialStore(
   return {
     external: false,
     async load() {
-      return readServers();
+      // Nothing here can be signed out: `localStorage` has no flag for it, and the mutation that would
+      // have set one removes the row instead.
+      return readServers().map((server) => ({ server, signedOut: false }));
     },
     async upsert() {
       // Persisted by `saveSettings`, which the mutation that called this already triggers.
@@ -229,10 +253,12 @@ export function createTauriCredentialStore(
       const invoke = await invoker();
       const body = await invoke<string>("cadre_credentials_list");
       const parsed = JSON.parse(body) as MachineAccount[];
-      // Signed-out accounts are already filtered by the CLI. Filtered again here rather than trusted,
-      // because a signed-out record that reached the rail would offer an identity whose token the
-      // relay has revoked, and the failure would surface as an authentication error.
-      return parsed.filter((account) => !account.signedOut).map(serverFromAccount);
+      // Every record, flag included. `resolveCredentials` needs the signed-out ones to avoid
+      // resurrecting them; whoever wants identities filters.
+      return parsed.map((account) => ({
+        server: serverFromAccount(account),
+        signedOut: account.signedOut === true,
+      }));
     },
     async upsert(server) {
       if (!hasTauriBridge()) return fallback.upsert(server);

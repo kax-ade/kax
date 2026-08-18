@@ -670,6 +670,18 @@ export function adoptCredentials(resolved: ResolvedCredentials): JoinedServer[] 
   return resolved.servers;
 }
 
+/**
+ * Write the settings blob now.
+ *
+ * Called once after a successful migration, because {@link adoptCredentials} only sets a flag: without
+ * this, `servers: []` reached `localStorage` only when some *later* action happened to save, so a
+ * launch that migrated and then closed left the whole secret-bearing blob behind - the one thing the
+ * migration exists to remove. Raised by an independent review.
+ */
+export function persistSettingsNow(store: StoreApi<SessionState>): void {
+  saveSettings(currentSettings(() => store.getState()));
+}
+
 /** Test seam: forget what {@link adoptCredentials} recorded. */
 export function resetCredentialLocationForTests(): void {
   credentialsAreExternal = false;
@@ -861,11 +873,22 @@ export function createSessionStore(options: {
    * and the next launch re-reads the machine store, so a failed write surfaces as an account that did
    * not persist rather than as a broken click.
    */
+  let pending: Promise<unknown> = Promise.resolve();
   const writeThrough = (operation: string, run: () => Promise<unknown>): void => {
     if (!credentials?.external) return;
-    void run().catch((error: unknown) => {
-      console.error(`[cadre] ${operation} could not be written to the machine credential store`, error);
-    });
+    /*
+     * Chained, not merely fired.
+     *
+     * Two writes started independently can land in either order, and the pair that matters is a
+     * sign-in followed by a sign-out: if the logout finishes first, the delayed upsert lands last and
+     * the machine ends up signed *in* to an account this client has already dropped. Serialising makes
+     * the last write the last intent. Raised by an independent review.
+     */
+    pending = pending
+      .then(run)
+      .catch((error: unknown) => {
+        console.error(`[cadre] ${operation} could not be written to the machine credential store`, error);
+      });
   };
   const localContext = emptyContext("local", "local");
   const contexts = new Map<ContextId, RelayContext>([["local", localContext]]);

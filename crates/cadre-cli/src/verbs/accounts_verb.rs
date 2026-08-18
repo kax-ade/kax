@@ -27,6 +27,16 @@ use crate::cli::AccountsVerb;
 /// success — "this machine has no accounts" is an answer, not a failure.
 pub fn run_accounts(verb: &AccountsVerb) -> u8 {
     let config_dir = cadred::paths::default_config_dir();
+    /*
+     * Migrate a legacy `user.json` first, exactly as `resolve_account` does on every other verb.
+     *
+     * Without this the desktop app disagreed with the CLI about a machine that had only ever signed in
+     * before the multi-account store existed: `read_accounts` returns nothing for it, so `list` printed
+     * `[]` and the app showed a signed-out shell, while `cadre workspaces` on the same machine happily
+     * resolved the legacy identity and worked. A read-only verb that writes is documented rather than
+     * avoided here for the same reason it is there -- the alternative is every call site remembering.
+     */
+    let _ = cadred::paths::migrate_user_config(&config_dir);
     match verb {
         AccountsVerb::List { json, all } => {
             let accounts = cadred::paths::read_accounts(&config_dir);
@@ -59,6 +69,13 @@ pub fn run_accounts(verb: &AccountsVerb) -> u8 {
                     eprintln!("{message}");
                     return 1;
                 }
+            };
+            let held = cadred::paths::read_accounts(&config_dir)
+                .into_iter()
+                .find(|candidate| candidate.account_id == account.account_id);
+            let account = match held {
+                Some(existing) => merge_over_existing(account, existing),
+                None => account,
             };
             if let Err(err) = cadred::paths::append_account(&config_dir, &account) {
                 eprintln!("error: the account could not be written ({err})");
@@ -118,6 +135,31 @@ fn account_from_payload(body: &str) -> Result<cadred::paths::Account, String> {
     );
     serde_json::from_value(value)
         .map_err(|err| format!("error: stdin did not hold an account ({err})"))
+}
+
+/// Carry forward every key the payload did not supply.
+///
+/// # Why an upsert may not simply replace the file
+///
+/// A caller that knows less than the record does must not be able to erase what it does not know.
+/// `usk` and the recovery keys are *decryption* keys (see [`cadred::paths::Account::secret_key`]), and
+/// the client that sends an upsert may legitimately hold none of them — a row that predates E2E
+/// enrolment, say. Replacing the file wholesale in that case sets them to `null` and forfeits
+/// everything sealed to them, with no error until somebody opens a transcript.
+///
+/// So an absent-or-null field means "unchanged", never "clear it". A field the payload *does* carry
+/// wins, which is what makes a genuine re-enrolment able to rotate one.
+///
+/// `signedOut` is deliberately taken from the payload: an upsert is how the GUI records a sign-in, and
+/// a sign-in is what reverses a sign-out. Migration must therefore not upsert an account the machine
+/// already holds — that guard belongs to the caller, and lives in `resolveCredentials`.
+fn merge_over_existing(mut next: cadred::paths::Account, existing: cadred::paths::Account) -> cadred::paths::Account {
+    next.device_id = next.device_id.or(existing.device_id);
+    next.usk = next.usk.or(existing.usk);
+    next.recovery_public_key = next.recovery_public_key.or(existing.recovery_public_key);
+    next.recovery_secret_key = next.recovery_secret_key.or(existing.recovery_secret_key);
+    next.refresh_token = next.refresh_token.or(existing.refresh_token);
+    next
 }
 
 /// The human-readable listing. Separated from the reading so the format is assertable without a home
@@ -213,6 +255,36 @@ mod tests {
         assert!(account_from_payload("[]").is_err());
         assert!(account_from_payload("\"nope\"").is_err());
         assert!(account_from_payload("not json").is_err());
+    }
+
+    /// Raised by an independent review: an upsert from a client that predates E2E enrolment carries no
+    /// `usk`, and replacing the file wholesale set the stored one to `null` -- forfeiting everything
+    /// sealed to it, with no error until somebody opened a transcript.
+    #[test]
+    fn an_upsert_that_omits_a_key_keeps_the_one_already_stored() {
+        let mut existing = account("dee");
+        existing.usk = Some("the-real-usk".to_string());
+        existing.recovery_secret_key = Some("the-real-rsk".to_string());
+        existing.device_id = Some("dev-1".to_string());
+
+        // The payload a client with no E2E material sends.
+        let incoming = account_from_payload(&payload("")).expect("valid");
+        assert_eq!(incoming.usk, None, "the premise: the payload carries none");
+
+        let merged = merge_over_existing(incoming, existing);
+        assert_eq!(merged.usk.as_deref(), Some("the-real-usk"));
+        assert_eq!(merged.recovery_secret_key.as_deref(), Some("the-real-rsk"));
+        assert_eq!(merged.device_id.as_deref(), Some("dev-1"));
+    }
+
+    /// The other half: a field the payload *does* carry wins, or a genuine rotation could not land.
+    #[test]
+    fn an_upsert_that_supplies_a_key_replaces_the_stored_one() {
+        let mut existing = account("dee");
+        existing.usk = Some("old-usk".to_string());
+        let incoming = account_from_payload(&payload(r#","usk":"new-usk""#)).expect("valid");
+
+        assert_eq!(merge_over_existing(incoming, existing).usk.as_deref(), Some("new-usk"));
     }
 
     #[test]

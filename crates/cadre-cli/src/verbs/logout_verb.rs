@@ -128,6 +128,35 @@ fn select_account(
     user_id: Option<&str>,
 ) -> Result<cadred::paths::Account, String> {
     let Some(user_id) = user_id else {
+        /*
+         * A relay named here selects an account, and must not degrade into a bare URL override.
+         *
+         * `resolve_account`'s A9 rule is that an override matching no account "stays a pure URL
+         * override and the active account is used" -- correct for a verb that *talks to* a relay with
+         * whatever credential you hold, and wrong for this one, where the relay says which account to
+         * sign out. Delegating it produced a genuinely bad outcome: with the account on relay A
+         * already signed out and a live account on relay B, `cadre logout https://A` resolved to B,
+         * sent **B's refresh token to relay A** -- a token handed to a server that has no business
+         * seeing it -- and then signed B out. So an override that names no signed-in account is
+         * refused here before `resolve_account` is consulted.
+         */
+        if let Some(relay) = relay_url {
+            let on_relay = cadred::paths::read_accounts(config_dir)
+                .into_iter()
+                .filter(|account| cadred::paths::same_relay_url(&account.relay_url, relay))
+                .collect::<Vec<_>>();
+            if !on_relay.iter().any(cadred::paths::Account::is_signed_in) {
+                return Err(if on_relay.is_empty() {
+                    format!(
+                        "error: this machine holds no account on {relay}\n  see them with:  cadre accounts list"
+                    )
+                } else {
+                    format!(
+                        "error: every account this machine holds on {relay} is already signed out\n  their keys are kept so their archives stay readable"
+                    )
+                });
+            }
+        }
         return cadred::paths::resolve_account(config_dir, relay_url).map_err(|err| err.to_string());
     };
     let matched: Vec<cadred::paths::Account> = cadred::paths::read_accounts(config_dir)
@@ -175,15 +204,35 @@ pub async fn run_logout(relay_url: Option<&str>, user_id: Option<&str>) -> u8 {
             return 1;
         }
     };
-    // The caller's URL is the URL we talk to, the way every other verb treats an override.
-    let relay = relay_url.unwrap_or(&account.relay_url);
-    let http = cadred::http::DaemonHttpTransport::default();
-    let revocation = revoke_refresh_token(&http, relay, account.refresh_token.as_deref()).await;
+    /*
+     * The **account's** relay, never the caller's override.
+     *
+     * Every other verb uses `relay_url_override.unwrap_or(&account.relay_url)` so that the URL you
+     * were given is the URL you talk to. A refresh token is not like that: it is only valid at the
+     * relay that issued it, and posting it anywhere else hands a live credential to a server with no
+     * business seeing it. `select_account` has already refused an override that names no account here,
+     * so the two agree in every case that gets this far -- this is belt and braces on a mistake worth
+     * making impossible.
+     */
+    let relay = account.relay_url.as_str();
 
+    /*
+     * Local sign-out first, then revocation.
+     *
+     * The reverse order has a state with no recovery: the token is revoked at the relay while the
+     * record still reads signed in, so the account looks usable and every request it makes fails
+     * authentication. This way round, the failure that remains is the one C15 already handles -- the
+     * record says signed out and the warning says the token could not be revoked -- and the token is
+     * off this disk regardless, so it cannot be spent from here.
+     */
+    let token = account.refresh_token.clone();
     if let Err(err) = cadred::paths::sign_out_account(&config_dir, &account.relay_url, &account.user_id) {
         eprintln!("error: the account could not be signed out on disk ({err})");
         return 1;
     }
+    let http = cadred::http::DaemonHttpTransport::default();
+    let revocation = revoke_refresh_token(&http, relay, token.as_deref()).await;
+
     for line in logout_lines(relay, &account.user_id, &revocation) {
         println!("{line}");
     }
@@ -295,6 +344,49 @@ mod tests {
         let err = select_account(&dir, None, Some("one")).expect_err("must refuse");
         assert!(err.contains("already signed out"), "{err}");
         assert!(err.contains("archives stay readable"), "it says why the keys are still there: {err}");
+    }
+
+    /// The token-to-the-wrong-relay defect, kept closed.
+    ///
+    /// Raised by an independent review. `resolve_account`'s A9 rule lets an override that matches no
+    /// account fall through to the active one, which for this verb meant `cadre logout https://A`
+    /// resolving to the live account on relay **B**, posting B's refresh token to relay A, and signing
+    /// B out. Both halves are wrong and the first is a credential handed to the wrong server.
+    #[test]
+    fn a_relay_that_holds_no_signed_in_account_is_refused_not_redirected() {
+        let dir = store("unmatched-relay-override");
+        cadred::paths::append_account(&dir, &held("https://a", "gone")).expect("append");
+        cadred::paths::append_account(&dir, &held("https://b", "live")).expect("append");
+        cadred::paths::sign_out_account(&dir, "https://a", "gone").expect("sign out");
+
+        // The premise: resolve_account alone would answer with the account on the *other* relay.
+        assert_eq!(
+            cadred::paths::resolve_account(&dir, Some("https://a")).expect("falls through").user_id,
+            "live",
+        );
+
+        let err = select_account(&dir, Some("https://a"), None).expect_err("must refuse");
+        assert!(err.contains("already signed out"), "{err}");
+        assert!(!err.contains("live"), "it must not name, or reach, the other relay's account: {err}");
+    }
+
+    #[test]
+    fn a_relay_this_machine_has_never_held_is_refused() {
+        let dir = store("unknown-relay-override");
+        cadred::paths::append_account(&dir, &held("https://b", "live")).expect("append");
+
+        let err = select_account(&dir, Some("https://nowhere"), None).expect_err("must refuse");
+        assert!(err.contains("no account on https://nowhere"), "{err}");
+    }
+
+    /// The override still selects normally when it does name a signed-in account.
+    #[test]
+    fn a_relay_that_does_hold_a_signed_in_account_still_selects_it() {
+        let dir = store("matched-relay-override");
+        cadred::paths::append_account(&dir, &held("https://a", "one")).expect("append");
+        cadred::paths::append_account(&dir, &held("https://b", "two")).expect("append");
+
+        assert_eq!(select_account(&dir, Some("https://a"), None).expect("selects").user_id, "one");
     }
 
     /// One user id on two different relays is a real shape (the same person on two servers), so it

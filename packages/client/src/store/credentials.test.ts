@@ -8,6 +8,7 @@ import {
   resolveCredentials,
   serverFromAccount,
   type CredentialStore,
+  type LoadedAccount,
 } from "./credentials.js";
 
 function server(user: string, extra: Partial<JoinedServer> = {}): JoinedServer {
@@ -22,9 +23,14 @@ function server(user: string, extra: Partial<JoinedServer> = {}): JoinedServer {
   };
 }
 
-/** A stand-in for `~/.cadre`, recording what it was asked to do. */
-function fakeMachineStore(initial: JoinedServer[] = []) {
-  const accounts = new Map(initial.map((s) => [s.serverId, s]));
+/**
+ * A stand-in for `~/.cadre`, recording what it was asked to do.
+ *
+ * `signOut` **flags** rather than deletes, exactly as the machine store does. A fake that deleted would
+ * have hidden the resurrection defect this file now tests for.
+ */
+function fakeMachineStore(initial: LoadedAccount[] = []) {
+  const accounts = new Map(initial.map((a) => [a.server.serverId, a]));
   const calls: string[] = [];
   const store: CredentialStore = {
     external: true,
@@ -34,15 +40,24 @@ function fakeMachineStore(initial: JoinedServer[] = []) {
     },
     async upsert(next) {
       calls.push(`upsert:${next.userId}`);
-      accounts.set(next.serverId, next);
+      // Merges, as `accounts upsert` does: an absent key means unchanged, never cleared.
+      const held = accounts.get(next.serverId);
+      accounts.set(next.serverId, {
+        server: { ...next, usk: next.usk ?? held?.server.usk },
+        signedOut: false,
+      });
     },
     async signOut(relayUrl, userId) {
       calls.push(`signOut:${relayUrl}:${userId}`);
-      accounts.delete(`${relayUrl}#${userId}`);
+      const id = `${relayUrl}#${userId}`;
+      const held = accounts.get(id);
+      if (held) accounts.set(id, { ...held, signedOut: true });
     },
   };
   return { store, calls, accounts };
 }
+
+const live = (server: JoinedServer): LoadedAccount => ({ server, signedOut: false });
 
 describe("the machine account shape and the client's", () => {
   it("mints a serverId from the pair rather than carrying the machine's accountId", () => {
@@ -117,7 +132,7 @@ describe("resolveCredentials", () => {
 
   it("does not overwrite a machine account with a staler localStorage copy of itself", async () => {
     const onMachine = server("dee", { usk: "the-real-usk" });
-    const { store, calls } = fakeMachineStore([onMachine]);
+    const { store, calls } = fakeMachineStore([live(onMachine)]);
     // The localStorage copy predates enrolment and has no usk.
     const resolved = await resolveCredentials(store, [server("dee")]);
     expect(calls).not.toContain("upsert:dee");
@@ -154,6 +169,45 @@ describe("resolveCredentials", () => {
   });
 });
 
+describe("an account the machine signed out", () => {
+  /**
+   * Raised by an independent review, and the worst defect in the first version of this change.
+   *
+   * `load` used to hide signed-out records, so migration could not tell "never seen" from "signed out"
+   * and re-wrote the stale `localStorage` row over the top: the account came back signed in, and its
+   * `usk` was replaced by the row's absent one. Two failures at once - resurrection, and the silent
+   * loss of a decryption key.
+   */
+  it("is not resurrected by a stale localStorage row", async () => {
+    const withKey = server("dee", { usk: "the-real-usk" });
+    const { store, calls, accounts } = fakeMachineStore([{ server: withKey, signedOut: true }]);
+    // The stale row: same identity, no usk, and no idea it was signed out.
+    const resolved = await resolveCredentials(store, [server("dee")]);
+
+    expect(calls).not.toContain("upsert:dee");
+    expect(accounts.get("https://relay.test#dee")?.signedOut).toBe(true);
+    expect(accounts.get("https://relay.test#dee")?.server.usk).toBe("the-real-usk");
+    expect(resolved.servers).toEqual([]);
+    expect(resolved.external).toBe(true);
+  });
+
+  it("is not offered as an identity, while a signed-in one beside it still is", async () => {
+    const { store } = fakeMachineStore([
+      { server: server("gone"), signedOut: true },
+      live(server("stays")),
+    ]);
+    const resolved = await resolveCredentials(store, []);
+    expect(resolved.servers.map((s) => s.userId)).toEqual(["stays"]);
+  });
+
+  it("stays flagged after a sign-out rather than vanishing", async () => {
+    const { store, accounts } = fakeMachineStore([live(server("dee"))]);
+    await store.signOut("https://relay.test", "dee");
+    expect(accounts.size).toBe(1);
+    expect(accounts.get("https://relay.test#dee")?.signedOut).toBe(true);
+  });
+});
+
 describe("the Tauri credential store", () => {
   const bridge = "__TAURI_INTERNALS__";
 
@@ -169,10 +223,10 @@ describe("the Tauri credential store", () => {
       throw new Error("invoke must not be reached with no bridge");
     });
     expect(store.external).toBe(false);
-    expect((await store.load()).map((s) => s.userId)).toEqual(["dee"]);
+    expect((await store.load()).map((a) => a.server.userId)).toEqual(["dee"]);
   });
 
-  it("reads accounts over the bridge and omits signed-out ones", async () => {
+  it("reads every account over the bridge, keeping the signed-out flag", async () => {
     (globalThis as Record<string, unknown>)[bridge] = {};
     const invoke = vi.fn().mockResolvedValue(JSON.stringify([
       { accountId: "a", relayUrl: "https://relay.test", userId: "live", publicKey: "pk", secretKey: "sk", displayName: "Live" },
@@ -181,7 +235,9 @@ describe("the Tauri credential store", () => {
     const store = createTauriCredentialStore(createLocalCredentialStore(() => []), async () => invoke as never);
 
     expect(store.external).toBe(true);
-    expect((await store.load()).map((s) => s.userId)).toEqual(["live"]);
+    const loaded = await store.load();
+    // Both, flagged - the migration needs the signed-out one to avoid resurrecting it.
+    expect(loaded.map((a) => [a.server.userId, a.signedOut])).toEqual([["live", false], ["gone", true]]);
     expect(invoke).toHaveBeenCalledWith("cadre_credentials_list");
   });
 
