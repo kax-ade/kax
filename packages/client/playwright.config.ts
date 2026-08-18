@@ -2,6 +2,8 @@ import os from "node:os";
 
 import { defineConfig } from "@playwright/test";
 
+import { e2eWorkerCount } from "./src/test-support/e2e-workers";
+
 /**
  * The dev-server port, overridable with `CADRE_E2E_PORT`.
  *
@@ -45,9 +47,19 @@ const ORIGIN = `http://localhost:${PORT}`;
  * `availableParallelism`, not `cpus().length`: the runners are containers that may be pinned to a
  * few processors of a much larger host, and `cpus()` reports the host's. `CADRE_E2E_WORKERS`
  * overrides the lot.
+ *
+ * **And bounded by memory too, which this rule originally was not.** Cores were the only scarce
+ * resource on the machine the ceiling was measured on; on the organisation's Linux runner — six
+ * processors to 4,917 MiB — memory is, and three browsers on it drove free memory to 139 MiB and
+ * timed out every `rollback.spec.ts` case that boots a workbench. `e2eWorkerCount` carries that
+ * arithmetic and the evidence for it, so both can be asserted against machine shapes nobody here
+ * has: see `src/test-support/e2e-workers.ts`.
  */
 const WORKERS = Number(process.env.CADRE_E2E_WORKERS) ||
-  Math.max(1, Math.min(8, Math.ceil((os.availableParallelism?.() ?? 4) / 2)));
+  e2eWorkerCount({
+    cores: os.availableParallelism?.() ?? 4,
+    totalMib: os.totalmem() / (1024 * 1024),
+  });
 
 export default defineConfig({
   testDir: "e2e",
