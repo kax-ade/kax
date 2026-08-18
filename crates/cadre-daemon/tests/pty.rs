@@ -27,7 +27,8 @@ use cadre_daemon::{
     AdapterRegistry, ConnectionChannel, Deps, PtyChannel, PtyTuning, ReplyContext, SessionManager,
 };
 use cadre_protocol::generated::{
-    BinaryFrameHeader, ClientCommand, DaemonEvent, PtyActivity, PtyAttach, PtyDetach, PtyInput,
+    BinaryFrameHeader, ClientCommand, DaemonEvent, EventKind, PtyActivity, PtyAttach, PtyDetach,
+    PtyInput,
     PtyOutput, PtyResize, PtySnapshot, RebindTarget, RebindTier, Role, RoleGrant, SessionAttach,
     SessionInput, SessionMode, SessionRebind, SessionSpawn, SpawnArgs, TurnRelease, Vendor,
 };
@@ -136,11 +137,20 @@ impl H {
 /// A manager with one `pty`-mode adapter and no coalescing. `with_pty: false` gives the same
 /// manager over an adapter whose sessions have no terminal at all.
 async fn harness(with_pty: bool) -> H {
+    harness_refusing_sends(with_pty, None).await
+}
+
+/// The same harness over an adapter whose every `send` fails, armed **before** the spawn because a
+/// session copies the setting when it starts.
+async fn harness_refusing_sends(with_pty: bool, send_error: Option<&str>) -> H {
     let adapter = if with_pty {
         PtyAdapter::new("claude-pty", 4242)
     } else {
         PtyAdapter::without_pty("claude")
     };
+    if let Some(message) = send_error {
+        adapter.refusing_sends(message);
+    }
     let mut registry = AdapterRegistry::new();
     registry.register(Arc::clone(&adapter) as Arc<_>);
     let timers = ManualTimers::new();
@@ -926,6 +936,59 @@ async fn a_registered_backlog_probe_is_what_makes_a_connection_pausable() {
         h.adapter.pty().pauses() > 0,
         "a connection that reports a 4 MiB backlog must stop the child, not buffer without bound"
     );
+    h.manager.stop_all().await;
+}
+
+/// **§7.2 R2 in the negative: a refused `send` says nothing in the log here, and must not.**
+///
+/// In `sdk` mode the daemon writes the `user_message` into the numbered stream before it calls
+/// `send`, so a refusal has a numbered claim to correct and gets a numbered `error`
+/// (`activity.rs::a_refused_send_settles_the_session_it_started_and_says_so_in_the_log`). R2
+/// forbids that echo in `pty` mode — the tail is the sole writer — so here there is no claim, and
+/// a correction would be the daemon asserting something about a turn it never logged.
+///
+/// The cost of getting this wrong is not cosmetic. The refusal a `pty` adapter actually raises is
+/// its type-ahead cap, which is recoverable and arrives *while the agent is working*; an `error`
+/// on the stream would settle a session whose turn is genuinely running, and the machine would say
+/// `idle` under a CLI still producing output.
+///
+/// **What this does and does not fence, stated because the difference matters.** Every assertion
+/// here also held before the `sdk` fix existed, so it does not fence that fix — it fences the
+/// *guard*, which is the thing a later edit is likely to drop. It went red against the first
+/// version of this change, which emitted unconditionally.
+#[tokio::test]
+async fn a_refused_send_puts_nothing_in_the_log_of_a_terminal_session() {
+    let h = harness_refusing_sends(true, Some("16 messages are already waiting to be typed")).await;
+
+    h.manager
+        .handle(
+            ClientCommand::SessionInput(SessionInput {
+                r#type: SessionInput::TYPE.to_string(),
+                session_id: "s-1".to_string(),
+                user_id: "alice".to_string(),
+                text: "hello".to_string(),
+                client_msg_id: "m-1".to_string(),
+            }),
+            &h.ctx_for("a", "alice"),
+        )
+        .await;
+
+    // The sender is told, as #187 requires.
+    assert!(
+        h.errors("a").iter().any(|e| e.contains("already waiting to be typed")),
+        "{:?}",
+        h.errors("a")
+    );
+    // ...and nobody else is, because nothing was ever claimed on their behalf.
+    let numbered: Vec<_> = h
+        .out
+        .session_events(EventKind::Error)
+        .into_iter()
+        .filter(|e| e.seq >= 0)
+        .collect();
+    assert!(numbered.is_empty(), "a pty refusal must not enter the numbered stream: {numbered:?}");
+    // ...so the lifecycle is untouched: no `user_message` started it and no error settled it.
+    assert_eq!(h.out.session_events(EventKind::StateUpdate), Vec::new());
     h.manager.stop_all().await;
 }
 

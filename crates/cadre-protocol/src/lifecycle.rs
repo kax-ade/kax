@@ -227,11 +227,16 @@ use crate::generated::{
 /// **The rule binds this input and cannot bind the observed one**, which is worth knowing before
 /// reading a session that looks wrong. In `sdk` mode the daemon writes the `user_message` into the
 /// numbered stream *before* it calls `send`, so the observation has already produced a `Start` by
-/// the time a refusal is known — and the refusal is answered to the sender alone, with no event on
-/// the session stream, so nothing settles it. The session reads `running` until the next settle.
-/// That is the direction of error this module argues for throughout (visibly wrong beats
-/// invisibly wrong), and closing it properly means moving the log entry after the acceptance,
-/// which is a §7.2 R2 question about optimistic rendering rather than one about this reducer.
+/// the time a refusal is known, and no operation can undo it: only an accepted one is fed here.
+///
+/// What closes it is on the *observed* side, where the problem is. The daemon puts the refusal on
+/// the session's own stream as an `error`, which this reducer already settles, so the session goes
+/// `idle` with `_error` rather than reading `running` until something else happens to settle it.
+/// That is not the optimistic rendering §7.2 R2 forbids — it is emitted after the failure and
+/// states only the failure — and it is the same rule the withdrawal path follows: a claim made in
+/// the numbered stream is corrected in the numbered stream. The `Start` the `user_message`
+/// produced is still a transition that was made on incomplete information; the settle is what
+/// stops it being permanent.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Operation<'a> {
     /// A turn reached the agent. The one input that is evidence *without* output, which is what

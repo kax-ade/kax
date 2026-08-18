@@ -711,6 +711,10 @@ impl PtyChannel for FakePty {
 struct PtySession {
     queue: cadre_daemon::testing::EventQueue,
     pty: Option<Arc<dyn PtyChannel>>,
+    /// What `send` refuses with, when it refuses. A `pty` adapter's type-ahead cap is the real
+    /// one, and it is the case that matters: a refusal the agent recovers from, on a session
+    /// whose turn is genuinely running.
+    send_error: Option<String>,
     /// Shared with the adapter so a test can make it appear *after* `start`, which is what Codex
     /// does: the rollout file is named after a thread id the vendor mints once the thread runs.
     vendor_session_id: Arc<Mutex<Option<String>>>,
@@ -725,7 +729,10 @@ struct PtySession {
 #[async_trait::async_trait]
 impl AgentSession for PtySession {
     async fn send(&self, _text: &str) -> Result<(), AgentError> {
-        Ok(())
+        match &self.send_error {
+            Some(message) => Err(AgentError::new(message.clone())),
+            None => Ok(()),
+        }
     }
 
     async fn respond_permission(
@@ -773,6 +780,8 @@ pub struct PtyAdapter {
     /// Every started session's event queue, so a test can end a CLI **without** calling `stop` —
     /// which is the only way to exercise "the CLI exited on its own".
     queues: Mutex<Vec<cadre_daemon::testing::EventQueue>>,
+    /// Set by [`PtyAdapter::refusing_sends`].
+    send_error: Mutex<Option<String>>,
 }
 
 impl PtyAdapter {
@@ -790,6 +799,7 @@ impl PtyAdapter {
             starts: Mutex::new(Vec::new()),
             ptys: Mutex::new(Vec::new()),
             queues: Mutex::new(Vec::new()),
+            send_error: Mutex::new(None),
         })
     }
 
@@ -813,6 +823,7 @@ impl PtyAdapter {
             starts: Mutex::new(Vec::new()),
             ptys: Mutex::new(Vec::new()),
             queues: Mutex::new(Vec::new()),
+            send_error: Mutex::new(None),
         })
     }
 
@@ -830,7 +841,16 @@ impl PtyAdapter {
             starts: Mutex::new(Vec::new()),
             ptys: Mutex::new(Vec::new()),
             queues: Mutex::new(Vec::new()),
+            send_error: Mutex::new(None),
         })
+    }
+
+    /// Make every `send` this adapter's sessions receive fail with `message`.
+    ///
+    /// Set before `start`, because the session copies it. The refusal a `pty` adapter really
+    /// raises is its type-ahead cap, which is recoverable and arrives while the agent is working.
+    pub fn refusing_sends(self: &Arc<Self>, message: &str) {
+        *self.send_error.lock().unwrap() = Some(message.to_string());
     }
 
     /// What a session of this adapter does inside `stop()`, before it returns.
@@ -899,6 +919,7 @@ impl AgentAdapter for PtyAdapter {
             },
             vendor_session_id: Arc::clone(&self.vendor_session_id),
             on_stop: self.on_stop.lock().unwrap().clone(),
+            send_error: self.send_error.lock().unwrap().clone(),
         };
         Ok(StartedAgent { session: Arc::new(session), events: queue.take_stream() })
     }
