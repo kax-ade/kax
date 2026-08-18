@@ -18,15 +18,30 @@
  *   pnpm --filter @cadre/transport exec vitest run src/relay-ws-socket.go.test.ts
  * ```
  *
- * Without `GO_RELAY_CONFORMANCE=1` every case is skipped, so the ordinary suite is unaffected on a
- * machine with no Go toolchain — the same gate `packages/relay`'s conformance file uses.
+ * Without `GO_RELAY_CONFORMANCE=1` every case is skipped, so `pnpm test` is unaffected on a machine
+ * with no Go toolchain.
+ *
+ * ## Who satisfies that gate — and what happened when nobody did
+ *
+ * **ci.yml's `relay wire conformance (ts client vs go relay)` job**, which builds the relay and sets
+ * both variables. Nothing did for months: a grep over every `*.yml`, `*.yaml`, `*.json` and `*.md` in
+ * the repository found `GO_RELAY_CONFORMANCE` nowhere but in this file, so the whole suite skipped
+ * locally and skipped in CI while reporting green — an honest `describe.skipIf` with the effect of a
+ * false one. Issue #245. `scripts/check-test-env-gates.mjs` now fails the build if a test file is
+ * gated on a variable no workflow sets, so this cannot recur silently; a `skipIf` that is not paid
+ * for is a suite that does not exist.
+ *
+ * That is also why the gate stays opt-in rather than becoming `GO_RELAY_CONFORMANCE=skip`: the
+ * default has to keep working for a contributor with no Go, and CI carries the obligation instead.
  *
  * ## What it does not cover
  *
  * `RelayTransportClient` and `RelayForwarder` themselves are not driven here: they need the REST
  * plane (`/auth/*`, `/machines/:id/keys`, `/ice-servers`) that this binary deliberately does not
  * serve. What is under test is the seam that changed — the wire — and the tokens are signed
- * directly, exactly as `packages/relay/src/go-relay-conformance.test.ts` does.
+ * directly. (`packages/relay/src/go-relay-conformance.test.ts` did the same and is gone with the
+ * TypeScript relay, which is part of why this file is now the only thing checking a *client* against
+ * a running relay in TypeScript at all.)
  */
 import { execFile, spawn } from "node:child_process";
 import { generateKeyPairSync, sign as signBytes } from "node:crypto";
