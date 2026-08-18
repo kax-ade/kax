@@ -15,6 +15,7 @@ use cadre_protocol::generated::{
     RebindTarget, Role, SessionInput, SessionLifecycleChange, SessionMode, SessionSpawn,
     SessionState, SessionStatus, SessionSummary, SessionTakeover, SpawnArgs, Vendor,
 };
+use cadre_protocol::lifecycle::Operation as LifecycleOperation;
 use serde_json::{json, Value};
 
 use crate::adapter::{AgentAdapter, AgentError, SpawnOptions, StartedAgent};
@@ -869,15 +870,36 @@ impl SessionManager {
                     // `clientMsgId`, exactly as the observer and turn refusals above are: a
                     // refusal that cannot be tied to a message is one the client cannot hand the
                     // typed draft back for.
-                    if let Err(err) = agent.send(&command.text).await {
-                        self.inner.with_state(|state| {
-                            state.reply_error(
-                                ctx,
-                                &session_id,
-                                &format!("the agent did not accept your message: {err}"),
-                                Some(&msg_id),
-                            );
-                        });
+                    match agent.send(&command.text).await {
+                        // **The lifecycle's only input that is evidence without output**, and on a
+                        // `pty` binding the only evidence a turn was submitted at all — the vendor
+                        // transcript is the sole witness there and may never be written. Fed here
+                        // rather than beside the `user_message` above because a refused send never
+                        // happened; see `cadre_protocol::lifecycle::Operation`.
+                        //
+                        // **This is not ordered against the pump**, and cannot be. The agent's
+                        // events arrive on their own task, so a turn that settles before `send()`
+                        // resolves is followed by this `Start` and the session reads `running` with
+                        // nothing left to settle it. Raised by an independent review, and accepted
+                        // rather than fixed: the window is the adapter's submit gap, the two
+                        // available orderings are "feed before acceptance" (which reports a refused
+                        // send as work, with nothing to correct it) and this one, and this one errs
+                        // in the direction `lifecycle.rs` argues for throughout — visibly wrong and
+                        // corrected by the next settle, rather than invisibly wrong for ever.
+
+                        Ok(()) => self.inner.with_state(|state| {
+                            state.note_operation(&session_id, LifecycleOperation::Send);
+                        }),
+                        Err(err) => {
+                            self.inner.with_state(|state| {
+                                state.reply_error(
+                                    ctx,
+                                    &session_id,
+                                    &format!("the agent did not accept your message: {err}"),
+                                    Some(&msg_id),
+                                );
+                            });
+                        }
                     }
                 }
                 Next::Awaken => {
@@ -1434,6 +1456,12 @@ impl SessionManager {
                 // Parked, not dropped: `finish_session` runs on the pump task and emits the
                 // withdrawals and the ended lifecycle against this object.
                 state.closing.insert(session_id.to_string(), session);
+                // Settled here, while the object that owns the stream is the one just parked, and
+                // **before** the withdrawals `finish_session` will add: a client learns the work
+                // stopped and then that the questions it was holding went with it. The reducer
+                // empties the pending set on a settle, so those withdrawals classify as `Ignore`
+                // and add no second edge.
+                state.note_operation(session_id, LifecycleOperation::Stop);
                 return Some(Some(handle));
             }
             Some(None)

@@ -20,8 +20,9 @@ use cadre_protocol::generated::{
     DaemonEvent, EventKind, McpServerConfig, PermissionWithdrawalCause, PermissionWithdrawnData,
     Presence, PresenceViewer, Role, SessionEvent, SessionEventEvent, SessionLifecycle,
     SessionLifecycleChange, SessionMode, SessionOccupant, SessionOccupantKind, SessionState,
-    SessionStatus, SessionSummary, Turn, Vendor, Viewer,
+    SessionStatus, SessionSummary, StateUpdateData, Turn, Vendor, Viewer,
 };
+use cadre_protocol::lifecycle::{LifecycleInput, Operation};
 use serde_json::{json, Value};
 
 use crate::adapter::{AgentSession, ApprovalDecider, Decision, StartedAgent};
@@ -1087,7 +1088,83 @@ impl State {
             }
             _ => {}
         }
+        // **The observation feed**, and this is the only funnel it needs: every event that enters a
+        // session's numbered stream passes through here, whoever authored it.
+        //
+        // Fed *before* the publish so the payload is borrowed rather than cloned — a
+        // `transcript_line` reaches 1.3 MB (see `DEFAULT_BUFFER_BYTES_LIMIT`) and this runs at agent
+        // token rates — and published *after*, so the edge's seq follows the event that caused it.
+        // A `state_update` stamped ahead of its cause would tell a replaying client the session was
+        // working before the work arrived.
+        //
+        // `alive` only, for the reason the ledger above is: `lifecycle.rs` forbids feeding replayed
+        // history, and a mirror backfilling a transcript would be driven to `running` by a message
+        // from last Tuesday and left there, because a transcript file records no "and then it
+        // finished". A mirror is never `Alive` — see [`Self::state_of`].
+        let update = if alive { self.observe(session_id, &event) } else { None };
+        // Depth is bounded at two. The `state_update` below re-enters this function, and
+        // `Lifecycle::apply` classifies `EventKind::StateUpdate` as `Ignore`, so it produces no
+        // further edge. Asserted rather than trusted: the failure mode is not a wrong answer, it is
+        // an unbounded recursion.
+        debug_assert!(
+            !(event.event.kind == EventKind::StateUpdate && update.is_some()),
+            "a state_update must not produce another state_update"
+        );
         self.emit(DaemonEvent::SessionEvent(event));
+        if let Some(update) = update {
+            self.publish_state(session_id, &update);
+        }
+    }
+
+    /// Show one event to this session's lifecycle. `Some` only when the state actually moved.
+    fn observe(&mut self, session_id: &str, event: &SessionEvent) -> Option<StateUpdateData> {
+        // A payload-less event is `Null` rather than skipped: `Ignore` is a classification the
+        // reducer makes, not one this decides, and an event with no data can still be a settle
+        // (`status` carries its phase, but `binding_changed` is read for its kind alone).
+        //
+        // A local binding rather than a `const`: `&SOME_CONST` compiles only because rvalue static
+        // promotion happens to apply to a field-less variant, and a reader should not have to know
+        // that to see the borrow is sound.
+        let no_data = Value::Null;
+        let data = event.event.data.as_ref().unwrap_or(&no_data);
+        self.stream_session_mut(session_id)?
+            .lifecycle
+            .apply(LifecycleInput::Observed { kind: event.event.kind, data })
+    }
+
+    /// Feed one operation the agent **accepted**, and publish the edge it produces.
+    ///
+    /// Only after acceptance: a refused `send` never happened, and reporting one as a start would
+    /// put the session into `running` for a turn nobody submitted. See
+    /// `cadre_adapter::contract::AgentOperation::lifecycle_input`, which is the same mapping from
+    /// the adapter's side.
+    pub fn note_operation(&mut self, session_id: &str, operation: Operation<'_>) {
+        let Some(session) = self.stream_session_mut(session_id) else { return };
+        let Some(update) = session.lifecycle.apply(LifecycleInput::Operation(operation)) else {
+            return;
+        };
+        self.publish_state(session_id, &update);
+    }
+
+    /// Put one lifecycle edge on the session's numbered stream.
+    ///
+    /// `emit_in_stream` rather than `emit_session_event`, so a session `stop` has already parked in
+    /// [`Self::closing`] is covered — settling a session is precisely what stopping it does.
+    fn publish_state(&mut self, session_id: &str, update: &StateUpdateData) {
+        let data = serde_json::to_value(update).expect("StateUpdateData serializes");
+        self.emit_in_stream(session_id, EventKind::StateUpdate, data);
+    }
+
+    /// Whichever session object owns the stream now, matching [`Self::emit_in_stream`]'s order.
+    ///
+    /// The two must agree: a machine fed on the live object while its edge was emitted on the
+    /// closing one would number the edge against a stream nothing had observed.
+    fn stream_session_mut(&mut self, session_id: &str) -> Option<&mut Session> {
+        if self.closing.contains_key(session_id) {
+            self.closing.get_mut(session_id)
+        } else {
+            self.sessions.get_mut(session_id)
+        }
     }
 
     /// The agent's stream ended. Runs on the pump task, which is the only party that knows.

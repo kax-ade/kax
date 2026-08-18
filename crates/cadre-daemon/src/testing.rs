@@ -188,6 +188,18 @@ impl FakeSession {
     pub fn stops(&self) -> usize {
         self.state.lock().unwrap().stops
     }
+
+    /// This session's event queue, so a test can make the agent talk **after** a command returned.
+    ///
+    /// `FakeAdapterOptions::scripted` covers events that exist before `start` returns, which is
+    /// every event that precedes the first assertion. It cannot express "and then the agent said
+    /// something", and an ordering question — does a settle land after the output that caused it —
+    /// is only answerable by pushing one event at a chosen moment. Cloned rather than borrowed
+    /// because [`EventQueue`] is a pair of `Arc`s and a caller usually wants to keep it.
+    #[must_use]
+    pub fn queue(&self) -> EventQueue {
+        self.queue.clone()
+    }
 }
 
 #[async_trait::async_trait]

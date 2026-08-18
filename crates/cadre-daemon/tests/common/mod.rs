@@ -207,6 +207,8 @@ pub struct HarnessOptions {
     pub send_error: Option<String>,
     pub stall: Option<Arc<cadre_daemon::testing::StallGate>>,
     pub max_live_mirrors: usize,
+    /// Whether the sessions this adapter starts can change model in place — the T0/T1 difference.
+    pub can_set_model: bool,
 }
 
 impl Default for HarnessOptions {
@@ -225,6 +227,7 @@ impl Default for HarnessOptions {
             send_error: None,
             stall: None,
             max_live_mirrors: 8,
+            can_set_model: false,
         }
     }
 }
@@ -246,6 +249,7 @@ impl Harness {
             respond_permission_error: options.respond_permission_error.clone(),
             send_error: options.send_error.clone(),
             stall: options.stall.clone(),
+            can_set_model: options.can_set_model,
             ..FakeAdapterOptions::default()
         });
         let mut registry = AdapterRegistry::new();
