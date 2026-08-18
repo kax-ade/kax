@@ -102,6 +102,11 @@ type Server struct {
 	revocations atomic.Pointer[RevocationWatcher]
 	// limiter is the per-client request bound Handler wraps the mux in. See ExemptPaths.
 	limiter *ratelimit.Middleware
+	// targetedWithNoRecipient counts the payloads addressed at one named recipient that found no
+	// connection in that recipient's room on this node. Named for what it measures rather than for a
+	// drop: see fanoutTargeted for why only the targeted path is counted, and for the two things this
+	// number is deliberately not (a delivery receipt, and a fault on a clustered deployment).
+	targetedWithNoRecipient atomic.Uint64
 
 	// The org plane's inbound half. orgBus is nil when no carrier is configured, orgResync is the
 	// bounded queue behind DeliverOrg's re-derivations, and the counters are what `/health`
@@ -226,6 +231,77 @@ var ExemptPaths = []string{HealthPath, Path}
 func (s *Server) fanout(payload []byte, rooms ...string) {
 	s.hub.emit(payload, rooms...)
 	s.cluster.publish(payload, rooms)
+}
+
+// fanoutTargeted is fanout for a payload addressed at **one named recipient**, and it counts the
+// deliveries that reach nobody here.
+//
+// # Why only the targeted path is instrumented
+//
+// A broadcast into an empty room is the ordinary state of a relay: nobody is watching that session,
+// and a counter over it would be pure noise. A payload addressed at one user or one machine is the
+// opposite -- something decided that *this* recipient should have it, so zero recipients is a fact
+// worth having in a log. Before issue #216 the only symptom anywhere in the system was a test
+// deadline expiring, which is why the admission window it fixes took a CI flake plus a review pass
+// to find. The three call sites are the targeted branch of `onMachineFrame`, `onMachineSignal`, and
+// `upsertKeyGrant`; deliverFanout is excluded (the publishing node addressed every node, so most
+// nodes hold none of the recipients), and so is `uplink:<id>` (an offline machine is an ordinary
+// state, not a lost delivery).
+//
+// # What the count is not
+//
+// It is **membership, not a delivery receipt**. Hub.emit reports how many connections held the room,
+// and a connection that is in the room but already tearing down swallows the payload in Conn.send --
+// so a peer that vanished a microsecond ago counts as reached. Closing that gap would mean threading
+// a per-connection "was it queued" answer back through the fan-out, and it would still not mean
+// delivered, because the write can fail afterwards. Membership is the fact this counter can state
+// exactly, and it is the fact issue #216 was about: whether anybody had joined the room the payload
+// was addressed to.
+//
+// And on a clustered deployment it is not a fault at all -- the recipient is expected to be on
+// another node -- which is why noteUndeliveredTargeted logs at debug there.
+//
+// `kind` names the payload in the log line, because "a targeted frame was lost" and "a key grant was
+// lost" want different responses: a frame or a signal is gone, whereas a key grant was stored before
+// it was pushed and is still readable over `GET /machines/{id}/keys`.
+func (s *Server) fanoutTargeted(payload []byte, room, kind string) {
+	delivered := s.hub.emit(payload, room)
+	s.cluster.publish(payload, []string{room})
+	if delivered == 0 {
+		s.noteUndeliveredTargeted(room, kind)
+	}
+}
+
+// noteUndeliveredTargeted records a targeted payload that found no recipient on this node.
+//
+// Sampled at one line in sixty-four, like queueOrgResync's drop: the shape this reports is a burst
+// -- one peer addressing a recipient that is not here will usually do it many times -- and a line
+// per occurrence is how an incident becomes a disk-full incident.
+//
+// A warning on a single-node relay, where "not here" is the whole truth, and debug when a cluster is
+// attached, where it is not: fanoutTargeted has already published the same payload to every other
+// node, and the node holding the recipient is expected to be a different one.
+//
+// The warning names **both** causes rather than asserting the interesting one. A recipient who is
+// simply not connected is ordinary -- a machine may seal a key grant for somebody who is offline,
+// and a signal may race a tab closing -- so the line says what was not delivered and to which room,
+// and leaves the diagnosis to whoever knows whether that recipient should have been there. `payload`
+// is what makes it actionable: a `key.grant` has a stored fallback the grantee can still read, a
+// `frame` or a `signal` has none.
+func (s *Server) noteUndeliveredTargeted(room, kind string) {
+	total := s.targetedWithNoRecipient.Add(1)
+	if total%64 != 1 {
+		return
+	}
+	if s.cluster != nil {
+		s.log.Debug("relay: a targeted payload found no recipient on this node; another node may "+
+			"hold it",
+			"room", room, "payload", kind, "count", total)
+		return
+	}
+	s.log.Warn("relay: a targeted payload found no recipient, so nothing was delivered and nothing "+
+		"retries it; either that recipient is not connected or it had not joined its room yet",
+		"room", room, "payload", kind, "count", total)
 }
 
 // deliverFanout applies another node's message to this node's rooms. Never re-publishes: the
@@ -360,13 +436,23 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	})
 	defer timer.Stop()
 
-	principal, visibility, ok := s.handshake(ctx, conn, &settled)
+	admitted, ok := s.handshake(ctx, conn, &settled)
 	timer.Stop()
 	if !ok {
 		return
 	}
-	conn.principal = principal
+	conn.principal = admitted.principal
 
+	// `ready` means attached (issue #216, doc §3). Everything that makes this connection
+	// *operational* happens before the byte goes out: the principal room, the revocation re-check,
+	// and attach's visibility rooms. So a peer that has read `ready` is in every room its own
+	// admission entitles it to, and a targeted frame another connection addresses at it the instant
+	// afterwards is delivered rather than fanned out to a room nobody had joined yet.
+	//
+	// The alternative -- publishing a separate attachment milestone and leaving `ready` where it was
+	// -- was rejected: it moves a server-side ordering problem onto every client and every future
+	// SDK, for a guarantee clients reasonably assume `ready` already gives them.
+	//
 	// The rooms a principal holds from the handshake. A user joins `user:<id>` so a machine
 	// can address a targeted frame at them; a machine joins `uplink:<id>` so a client's frame
 	// can reach it.
@@ -374,18 +460,21 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 	// Named by principalRoom rather than concatenated here, because the revocation sweep has to
 	// address the *same* room from an outbox subject: two spellings of one fact is how a
 	// revocation ends up sweeping a room nothing joins.
-	if room, ok := principalRoom(principal.Kind, principal.ID); ok {
+	if room, ok := principalRoom(admitted.principal.Kind, admitted.principal.ID); ok {
 		s.hub.join(conn, room)
 		// Publish, then re-check. The token was verified against a floor read *before* this
 		// connection was in any room, so a revocation that landed in between would have swept an
 		// empty room and been consumed. RevocationWatcher's package comment has the ordering
 		// argument in full; the short version is that one of the two always sees the other.
-		if s.dropIfRevoked(conn, room) {
+		//
+		// The encoded `ready` is handed over because this runs before `ready` is written and the
+		// refusal has to stay byte-identical on the wire: see dropIfRevoked.
+		if s.dropIfRevoked(conn, room, admitted.ready) {
 			return
 		}
 	}
 
-	state := s.attach(ctx, conn, visibility)
+	state, announceArrival := s.attach(ctx, conn, admitted.visibility)
 	// Detached with the request's *values* but not its cancellation, and bounded. The HTTP server
 	// cancels `r.Context()` on shutdown, and a teardown that inherited that would skip its store
 	// reads exactly when a deploy is closing every uplink at once -- leaving every machine on this
@@ -395,6 +484,20 @@ func (s *Server) serve(ctx context.Context, conn *Conn) {
 		defer cancel()
 		s.detach(teardownCtx, conn, state)
 	}()
+
+	conn.send(admitted.ready)
+	// A user's own `registry.user.online` is the one thing held back until after `ready`, so no
+	// existing client observes a changed ordering on its own socket -- the single real cost of
+	// reordering, and one deferred send buys it back. Nothing *inbound* is deferred with it: the
+	// presence count was already incremented inside attach, under the announce stripe, because
+	// hoisting the decision out here would let a departure be announced between the increment and
+	// the broadcast. Deferring only the *send* is safe because the count can fall back to zero
+	// only through this connection's own detach, which runs on this goroutine strictly after this
+	// line. nil for a machine principal, whose `registry.machine.online` goes to the machine's
+	// audience and never to `uplink:<id>`.
+	if announceArrival != nil {
+		announceArrival()
+	}
 
 	for {
 		messageType, raw, err := conn.ws.Read(ctx)
@@ -443,7 +546,37 @@ type userState struct {
 }
 
 // attach joins the rooms a principal's *visibility* entitles it to and announces its arrival.
-func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) *connState {
+//
+// # It runs before `ready`, and it cannot refuse
+//
+// Since issue #216 this is on the near side of the handshake response, so nothing here may invent a
+// new way to be refused: the room joins cannot fail, a FindUserDisplayName error falls back to the
+// user id, and announceMachineOnline logs and announces nothing when the identity row will not read.
+// What *did* move ahead of `ready` is the store reads -- and, on a clustered deployment,
+// presence.AddOnline's Redis round trip -- so a database that has stopped answering now delays
+// `ready` where it used to delay an invisible attach. That lands on the client's own connect
+// deadline, which retries, and it is the same class of exposure readVisibility already had on this
+// path. No separate attach budget is imposed, deliberately: cutting attach short would turn a hang
+// into a `registry.machine.online` nobody ever receives, which is the failure this ordering exists
+// to remove.
+//
+// Two consequences of that state are worth naming rather than discovering. The handshake deadline can
+// no longer fire -- `settled` was claimed before this ran, which is what stops a 4408 landing on an
+// admitted connection -- so nothing server-side bounds it; the bound is the client's own connect
+// deadline. And this connection is now in its rooms while it waits, so a flood addressed at it can
+// fill its outbound queue and abort it before `ready` is written. That is the ordinary
+// slow-consumer policy (Conn.send) reached in an unusual place, and its outcome is the same: the
+// socket goes away and the client redials.
+//
+// # The second return is the arrival announcement, for the caller to run after `ready`
+//
+// Non-nil for a user principal only, and it carries *just the broadcast*: the presence count is
+// incremented here, inside the announce stripe, because the increment and the decision to announce
+// must not be separable -- see Server.serve for why deferring only the send is safe, and the repo
+// owner's decision on issue #216 for why a user's own `registry.user.online` is held back at all.
+// A machine returns nil: `registry.machine.online` is addressed at the machine's audience and never
+// at `uplink:<id>`, so no uplink observes its own arrival event and there is no ordering to preserve.
+func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) (*connState, func()) {
 	if conn.principal.IsUser() {
 		userID := conn.principal.ID
 		// Derived in the handshake, joined synchronously here: from this line on, this connection
@@ -460,13 +593,16 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 		if name, err := s.store.FindUserDisplayName(ctx, userID); err == nil && name != "" {
 			state.displayName = name
 		}
+		var arrival func()
 		s.announce(userID, func() {
 			if s.presence.AddOnline(userID) {
-				s.broadcast(userPresenceRooms(userID, visibility.WorkspaceIDs),
-					registryUserPresence{Type: "registry.user.online", UserID: userID})
+				arrival = func() {
+					s.broadcast(userPresenceRooms(userID, visibility.WorkspaceIDs),
+						registryUserPresence{Type: "registry.user.online", UserID: userID})
+				}
 			}
 		})
-		return &connState{user: state}
+		return &connState{user: state}, arrival
 	}
 
 	machineID := conn.principal.ID
@@ -478,7 +614,7 @@ func (s *Server) attach(ctx context.Context, conn *Conn, visibility Visibility) 
 			s.announceMachineOnline(ctx, machineID)
 		}
 	})
-	return &connState{}
+	return &connState{}, nil
 }
 
 // detach is the teardown half of attach. Runs on the read loop's goroutine.
@@ -531,6 +667,21 @@ func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
 	})
 }
 
+// admission is what a successful handshake produces: who the peer is, what it may see, and the
+// `ready` bytes the *caller* writes once the connection is operational.
+//
+// The encoded response travels rather than being sent here, and that is the whole of issue #216's
+// fix at this seam: `ready` has to be the last thing the admission path does, after the principal
+// room, the revocation re-check and attach -- so it cannot be written by the function that decides
+// the admission. Encoded here anyway, because this is where the correlation id to echo lives.
+type admission struct {
+	principal  auth.Principal
+	visibility Visibility
+	// ready is the encoded `ready` envelope, and it is also what dropIfRevoked writes when it
+	// refuses a latecomer: a `revoked` with no `ready` in front of it would be a new wire shape.
+	ready []byte
+}
+
 // handshake reads the first message and authenticates it (§3).
 //
 // # Pipelining is served by not reading, which is a divergence worth naming
@@ -554,27 +705,27 @@ func (s *Server) detach(ctx context.Context, conn *Conn, state *connState) {
 // gets. That is the right end of the trade: the client's reconnect loop recovers, whereas admitting
 // a connection with empty visibility would produce a permanently registry-blind connection that
 // looks exactly like an idle deployment.
-func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool) (auth.Principal, Visibility, bool) {
+func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool) (admission, bool) {
 	messageType, raw, err := conn.ws.Read(ctx)
 	if err != nil {
 		// The peer went away, or the handshake timer closed the socket under us. Either way
 		// the close code is already decided.
 		conn.closeWith(CloseProtocol, "no hello")
-		return auth.Principal{}, Visibility{}, false
+		return admission{}, false
 	}
 	if messageType != websocket.MessageText {
 		conn.closeWith(CloseProtocol, "binary frames are not supported")
-		return auth.Principal{}, Visibility{}, false
+		return admission{}, false
 	}
 	envelope, err := DecodeEnvelope(raw)
 	if err != nil || envelope.Type != "hello" {
 		conn.closeWith(CloseProtocol, "expected hello")
-		return auth.Principal{}, Visibility{}, false
+		return admission{}, false
 	}
 	hello, ok := DecodeHello(envelope.Data)
 	if !ok {
 		conn.closeWith(CloseUnauthorized, "unauthorized")
-		return auth.Principal{}, Visibility{}, false
+		return admission{}, false
 	}
 
 	principal, err := s.verifier.Verify(ctx, hello.Token)
@@ -583,14 +734,14 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 		// The reason goes to the log, where an operator can see it and a peer cannot.
 		s.log.Info("relay: handshake refused", "connection", conn.id, "error", err)
 		conn.closeWith(CloseUnauthorized, "unauthorized")
-		return auth.Principal{}, Visibility{}, false
+		return admission{}, false
 	}
 	if principal.Kind != tokens.KindUser && principal.Kind != tokens.KindMachine {
 		// Unreachable through auth.Verifier, which refuses any other kind. Kept because
 		// everything below branches on the kind, and "some third kind reaches a handler" is
 		// the failure this file must not have.
 		conn.closeWith(CloseUnauthorized, "unauthorized")
-		return auth.Principal{}, Visibility{}, false
+		return admission{}, false
 	}
 
 	// A machine principal has no registry visibility of its own: it hears about itself through
@@ -603,7 +754,7 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 				"connection admitted without it would be registry-blind for its whole life",
 				"connection", conn.id, "principal", principal.ID, "error", err)
 			conn.closeWith(CloseUnauthorized, "unauthorized")
-			return auth.Principal{}, Visibility{}, false
+			return admission{}, false
 		}
 	}
 
@@ -611,14 +762,22 @@ func (s *Server) handshake(ctx context.Context, conn *Conn, settled *atomic.Bool
 	// losing it means the timer already closed this connection, so `ready` must not be written
 	// and the caller must not treat the principal as admitted.
 	if !settled.CompareAndSwap(false, true) {
-		return auth.Principal{}, Visibility{}, false
+		return admission{}, false
 	}
-	conn.send(mustEncode(Envelope{
-		Type: "ready",
-		ID:   envelope.ID,
-		Data: readyData(principal),
-	}))
-	return principal, visibility, true
+	// Encoded, not sent. The caller writes it after the principal room, the revocation re-check and
+	// attach, so that `ready` means attached (§3, issue #216). Claiming `settled` still happens here
+	// and still means the deadline can no longer fire -- the timer's contract is "either 4408 or an
+	// admitted connection", and an admitted connection whose `ready` is a few store reads away must
+	// not be torn down with 4408 in the meantime.
+	return admission{
+		principal:  principal,
+		visibility: visibility,
+		ready: mustEncode(Envelope{
+			Type: "ready",
+			ID:   envelope.ID,
+			Data: readyData(principal),
+		}),
+	}, true
 }
 
 // dispatch routes one decoded envelope by `type` (§4).
@@ -796,7 +955,8 @@ func (s *Server) onMachineFrame(conn *Conn, data []byte) {
 		return
 	}
 	if frame.TargetUserID != nil && *frame.TargetUserID != "" {
-		s.fanout(event("frame", frame), "user:"+*frame.TargetUserID)
+		// Targeted, so a delivery that reaches nobody is counted: see fanoutTargeted.
+		s.fanoutTargeted(event("frame", frame), "user:"+*frame.TargetUserID, "frame")
 		return
 	}
 	s.fanout(event("frame", frame), frame.Room(conn.principal.ID))
@@ -814,7 +974,7 @@ func (s *Server) onMachineSignal(conn *Conn, data []byte) {
 	if signal.TargetUserID == nil || *signal.TargetUserID == "" {
 		return
 	}
-	s.fanout(event("signal", signal), "user:"+*signal.TargetUserID)
+	s.fanoutTargeted(event("signal", signal), "user:"+*signal.TargetUserID, "signal")
 }
 
 // logStoreError records the difference the wire cannot carry.
@@ -839,11 +999,30 @@ func (s *Server) logStoreError(err error, what string, conn *Conn) {
 // lookup, not a database read: the authoritative floor was already read by the verifier, and what
 // this closes is the window between that read and the join.
 //
-// It runs *after* `ready` has been sent, which is not a problem worth reordering for: the client
-// receives `ready` and then `revoked` and then the close, which is a client that was admitted and
-// immediately revoked -- an accurate account of what happened, and one it already has to handle,
-// since a bump one millisecond later produces exactly the same three messages.
-func (s *Server) dropIfRevoked(conn *Conn, room string) bool {
+// # It writes `ready` itself, and that is load-bearing
+//
+// It runs *before* `ready` now (issue #216 moved the join ahead of the response), so the encoded
+// response is passed in and written here, ahead of `revoked` and the close. On **this** path the
+// wire shape is therefore unchanged: the client receives `ready`, then `revoked`, then the close --
+// a connection that was admitted and immediately revoked, which is an accurate account of what
+// happened and one every client already handles, since a bump one millisecond later produces the
+// same three messages. Every existing revocation test passes unmodified because of it.
+//
+// It is written here rather than left to the caller because a `revoked` with **no** `ready` in front
+// of it is a shape whose danger is invisible: `CloseRevoked` is 1000, indistinguishable from an
+// ordinary hang-up, so a client that classifies a close by its code alone reads a refused token as a
+// blip and reconnects against it forever.
+//
+// What this does *not* do is make that shape impossible, and the difference is worth being exact
+// about. Between the join above and this check, a concurrent revocation sweep or the writer-lease
+// fence can win `claimTerminal` first, or close the connection while attach is still running -- and
+// then the terminal event goes out with no `ready` before it, because there is no longer a moment at
+// which this goroutine could have written one. That is a genuinely new interleaving, it is why doc §3
+// says a client must process what it reads before `ready`, and it is what
+// `cadre-relay-client`'s handshake loop was taught to classify by the event rather than by the close
+// code. Reordered to make it impossible, the fix would have to hold `ready` until after attach *and*
+// write it before the join, which is a contradiction.
+func (s *Server) dropIfRevoked(conn *Conn, room string, ready []byte) bool {
 	watcher := s.revocations.Load()
 	if watcher == nil {
 		return false
@@ -858,6 +1037,7 @@ func (s *Server) dropIfRevoked(conn *Conn, room string) bool {
 	// Losing the claim means a sweep is already dropping this connection, so the terminal event
 	// is on its way and this goroutine's job is only to stop serving it.
 	if conn.claimTerminal() {
+		conn.send(ready)
 		conn.send(event("revoked", notice))
 		conn.closeWith(CloseRevoked, "revoked")
 	}

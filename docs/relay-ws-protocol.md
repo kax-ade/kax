@@ -101,6 +101,21 @@ On success the relay replies and the connection is live:
 
 `kind` is `"user"` or `"machine"`; it determines which messages the connection may send (§4).
 
+**`ready` means attached.** The relay joins every room this connection's own admission entitles it
+to — `user:<userId>` or `uplink:<machineId>`, plus the visibility rooms of §8 — *before* it writes
+`ready`. So a connection that has read `ready` is operational: a frame another connection addresses
+at it the instant afterwards is delivered, and no client needs to wait for a second milestone or
+send anything first to establish itself. Two consequences are visible to a client:
+
+- the connection's **own** `registry.user.online` is the one event deliberately held back until
+  after `ready`, so the ordering on a client's own socket is unchanged;
+- anything *else* may precede `ready` on the wire — a `revoked` from a bump that landed during the
+  handshake, or a `fenced` from an uplink superseded in the same window (§4.3), because the room
+  membership those are addressed through now exists before the response does. A client must
+  therefore process what it reads before `ready` rather than discarding it; in particular a
+  terminal event before `ready` is the relay's verdict on the handshake, and the close that follows
+  it carries `1000`, which says nothing on its own.
+
 On failure the relay **closes** — it does not reply:
 
 | close code | when |
@@ -252,8 +267,10 @@ CDR1 decoder — `crates/cadre-relay-client` has none.
 
 ## 8. Rooms, and what a second relay node does not do yet
 
-Rooms are the relay's authorization scope, derived per connection at handshake time and adjusted
-live:
+Rooms are the relay's authorization scope. The ones a connection holds from its own identity and
+visibility — `user:`, `uplink:`, `ws:`, `share:` — are derived **and joined** per connection during
+the handshake, before `ready` is written (§3); the rest are joined by an authorized `room` request
+(§4.1), and every membership is adjusted live afterwards as entitlements change:
 
 | room | who is in it |
 |---|---|
@@ -334,7 +351,10 @@ the same instant otherwise.
 §4.3's terminal events: a close *preceded* by `revoked` or `fenced` is the relay refusing this
 principal and will not heal, and a client that redials through it loops until its token expires.
 Every other close — including `1009`, `4400` and `4401` — is worth retrying, because a refused token
-may be re-mintable and the alternative is a client that gives up silently.
+may be re-mintable and the alternative is a client that gives up silently. **This applies to the
+handshake too**: since `ready` means attached (§3), a `revoked` or `fenced` can arrive *before*
+`ready`, and a handshake loop that classifies the close on its code alone reads that refusal as a
+blip and reconnects against it forever.
 
 **4. Keep the connection alive, and notice when it is not.** *The protocol defines no heartbeat, and
 neither implementation applies a read deadline*, so an idle connection is never timed out by the
