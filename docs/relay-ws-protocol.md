@@ -91,7 +91,8 @@ The first message must be:
 
 The token is the same credential socket.io takes in `handshake.auth.token`, verified by the same
 code path — signature (HS256 or EdDSA-via-JWKS, per deployment), issuer, audience, expiry, `kind`
-claim, and the authorization-epoch floor of architecture §4.3. There is no second verifier.
+claim, the authorization-epoch floor of architecture §4.3, and — for `kind: "machine"` — the `cnf`
+binding of §3.1. There is no second verifier.
 
 On success the relay replies and the connection is live:
 
@@ -122,17 +123,75 @@ On failure the relay **closes** — it does not reply:
 |---|---|
 | `4400` | the first message was not a well-formed `hello`, or a binary message arrived |
 | `4401` | no usable token, or the token was refused |
+| `4403` | the token was accepted and the proof of possession was not (§3.1) |
 | `4408` | no `hello` within 10 s |
 | `1009` | a message exceeded the size ceiling (§6); emitted by the WebSocket layer |
 
-A refusal says nothing beyond the code: `4401` is the only verdict, whether the signature was wrong,
-the audience was wrong, or the epoch floor rejected it.
+A token refusal says nothing beyond the code: `4401` is the only verdict, whether the signature was
+wrong, the audience was wrong, the epoch floor rejected it, or a machine token carried no `cnf`.
+`4403` is the one refusal that is *not* folded into it, and §3.1 says why.
 
 **Pipelining is allowed.** Messages sent after `hello` but before `ready` are queued by the relay
 and processed in order once the handshake completes, up to **64 KiB** of queued text; beyond that
-the connection is closed with `4400`.
+the connection is closed with `4400`. A machine connection is the exception: between the
+`challenge` and the `proof` the relay reads exactly one message, so anything pipelined into that
+window is a `4403`.
 
 A second `hello` on a live connection is ignored. Identity is fixed at the handshake.
+
+### 3.1 Proof of possession, for a machine principal
+
+A `kind: "machine"` token carries RFC 7800's `cnf` claim:
+
+```json
+{ "kind": "machine", "sub": "m-1", "cnf": { "jkt": "<thumbprint>" } }
+```
+
+`jkt` is the RFC 7638 thumbprint of the machine's **enrolment key** — the same key
+`POST /auth/challenge` + `POST /auth/verify` made it sign a nonce with to be issued the token.
+Holding the token is therefore no longer enough to be the machine; the relay makes the connecting
+peer prove it holds the key as well:
+
+```
+client → relay   hello      {"token":"…"}
+relay  → client  challenge  {"nonce":"<32 random bytes, base64>"}
+client → relay   proof      {"publicKey":"…","signature":"…"}
+relay  → client  ready      …
+```
+
+- The `challenge` echoes the `hello`'s `id`, as `ready` does. Only a machine principal receives
+  one; a user handshake is unchanged.
+- Both base64 fields use the **standard, padded** alphabet — the one `@cadre/crypto` writes and
+  the one the machine's key is stored in. Base64url will not match its own thumbprint.
+- The nonce is fresh per connection, held only for the duration of that handshake, and admits
+  exactly one attempt: the next message must be a valid `proof` or the connection closes.
+- The signature is a detached Ed25519 signature over the UTF-8 bytes of
+
+  ```
+  "cadre-relay-pop:v1:" + <machine id> + ":" + <base64 nonce>
+  ```
+
+  The machine id is the client's **own**, from its configuration — the relay does not send it. The
+  domain prefix is required: `POST /auth/challenge` has this key sign a bare 32-byte nonce, so
+  without the prefix a proof produced here would be a valid answer to that route.
+- The exchange happens inside the 10 s handshake budget; a peer that receives a challenge and says
+  nothing is closed with `4408`, not `4403`.
+
+**A failed proof is `4403`, deliberately not `4401`.** The three refusals a machine can meet call
+for three different responses — mint a fresh token (`4401`), fix the key this process is using
+(`4403`), stop (`revoked`, §4.3) — and a client that could not tell them apart would retry the
+unfixable one forever. `4403` reveals only that the token is valid and the peer does not hold the
+key, which tells the holder of a stolen token nothing it did not already know.
+
+**No transition mode.** A machine token minted without `cnf` is refused outright, at `4401`, rather
+than admitted with the absence recorded. The claim and the challenge shipped together with the
+issuer, the relay and the daemon, tokens are short-lived, and a "record it and continue" mode is one
+in which the replay this closes is still possible and which nothing would ever turn off.
+
+**REST is not covered.** `cnf` binds the credential everywhere and both services refuse a machine
+token without it, but only this socket handshake challenges. A stolen machine token remains
+replayable against the REST surface for its TTL; closing that needs a per-request proof (DPoP's
+shape) and is separate work.
 
 ## 4. Messages
 
@@ -319,6 +378,7 @@ client and the machines it talks to onto one node, or run one node.
 |---|---|
 | Envelope, close codes, path, limits | `services/api/internal/relay/envelope.go` |
 | The ingress | `services/api/internal/relay/server.go` |
+| §3.1's challenge, and the whole replay argument | `services/api/internal/relay/pop.go`; the `cnf` claim it checks against is `services/api/internal/tokens/confirm.go` |
 | The role lattice every verdict comes from | `services/api/internal/relay/role.go` |
 | Cross-node fan-out | `services/api/internal/relay/cluster.go`, `redisbus.go` |
 | Payload schemas | `packages/protocol/src/relay.ts` (`RelayFrame`, `RoomRequest`, `SignalMessage`, `UplinkMessage`, `RegistryEvent`) — authored in Zod; the Go and Rust types are generated from the JSON Schema it emits |
@@ -350,6 +410,11 @@ the same instant otherwise.
 **3. Tell an eviction from an outage.** A close frame does not say which it was. The signal is
 §4.3's terminal events: a close *preceded* by `revoked` or `fenced` is the relay refusing this
 principal and will not heal, and a client that redials through it loops until its token expires.
+`4403` is the second signal, and the only refusal a *code* alone identifies: the token was fine and
+the possession proof was not (§3.1), which no redial fixes because a freshly minted token is bound
+to the same key it just failed to prove. Treat it as terminal and say so — a wrong key file
+otherwise presents as an endless backoff with nothing in any log.
+
 Every other close — including `1009`, `4400` and `4401` — is worth retrying, because a refused token
 may be re-mintable and the alternative is a client that gives up silently. **This applies to the
 handshake too**: since `ready` means attached (§3), a `revoked` or `fenced` can arrive *before*
