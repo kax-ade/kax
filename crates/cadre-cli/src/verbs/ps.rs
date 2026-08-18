@@ -204,8 +204,8 @@ struct PsRosterSession<'a> {
     ///
     /// `modified_at` is `null` rather than skipped when the daemon did not report one, matching
     /// `occupant` below: the key is present for every session, so a consumer never has to tell an
-    /// absent field from an unknown value. It is absent for an app-managed session, whose activity
-    /// is the event stream rather than a file.
+    /// absent field from an unknown value. The *value* is missing for an app-managed session, whose
+    /// activity is the event stream rather than a file; the *key* never is.
     started_at: &'a str,
     modified_at: Option<&'a str>,
     /// The protocol object, not the `[occupied by pid N]` badge — and serialised as `null` rather
@@ -639,11 +639,17 @@ mod tests {
         let listed = &roster["machines"][0]["sessions"];
         assert_eq!(listed[0]["startedAt"], TIMESTAMP);
         assert_eq!(listed[0]["modifiedAt"], MODIFIED);
-        assert_eq!(
-            listed[1]["modifiedAt"],
-            serde_json::Value::Null,
-            "present, and null — not absent"
+        // `Value`'s `Index` yields `Null` for a *missing* key as well as a null one, so indexing
+        // cannot tell "present, and null" from "not serialised at all" — which is the whole claim.
+        // (The `occupant` assertion above reads the same way and has the same blind spot; it is
+        // covered in aggregate by the full-payload test, and left alone here rather than widening
+        // this change.)
+        let app_managed = listed[1].as_object().expect("a session is an object");
+        assert!(
+            app_managed.contains_key("modifiedAt"),
+            "the key is there for every session: {app_managed:?}"
         );
+        assert_eq!(app_managed["modifiedAt"], serde_json::Value::Null);
     }
 
     /// **The two paths diverge here, deliberately.** The text suppresses an offline machine's
