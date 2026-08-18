@@ -132,6 +132,17 @@ interface BootOptions {
    * whose upgrade is slow, and nothing else about the app, the transport or the daemon is touched.
    */
   pressNewTerminalDuringHandshake?: boolean;
+  /**
+   * The `userId` the stored settings carry, and therefore the one `client.hello` announces.
+   *
+   * Only the *data* in `localStorage` changes - no app code, no transport shim, no daemon flag. An
+   * empty string is a value `loadSettings` accepts without comment (it spreads the persisted fields
+   * over the defaults, and nothing validates this one), so it is reachable from a settings file, and
+   * it is the one identity the daemon's shell authorizer treats as no identity at all: see
+   * `cadre_shell::authorize_shell`, whose comment is "an empty string is the same absence wearing a
+   * value's clothes".
+   */
+  userId?: string;
 }
 
 /** How long the socket is held short of `open`. Long enough that first paint cannot lose the race. */
@@ -145,7 +156,7 @@ async function boot(page: Page, options: BootOptions = {}): Promise<void> {
   ctl = await control(daemon.url, "diagnostics", "Diagnostics");
   const settings = {
     daemonUrl: daemon.url,
-    userId: "boot-user",
+    userId: options.userId ?? "boot-user",
     name: "Boot User",
     themeId: "quiet-editorial",
     themeMode: "dark",
@@ -287,27 +298,73 @@ test("several terminals at once, each with its own screen", async ({ page }) => 
 });
 
 /**
- * **Deleted with the in-process daemon: "a caller whose role is not owner is refused, and told why
- * on screen".**
+ * **A refusal the daemon really made, on screen, in the daemon's own words.**
  *
- * It worked by handing the `ShellManager` a `roleFor` that answered `collaborator`. There is no
- * such seam across a socket, and the shipping daemon cannot be made to produce that refusal here:
- * `cadred::shell::create_shell_manager` resolves a role with `local_owner_role_resolver`, which
- * answers `owner` for **every** connection that did not arrive over a relay uplink — and the
- * transport binds loopback only, so a local test connection is an owner by construction. The only
- * caller who can be refused for role is a relay principal, which needs a relay.
+ * The join that #202's migration lost, restored with the one refusal a loopback caller can still
+ * provoke - and it is not the role one. See the note under this test for why no suite can provoke
+ * that, relay or no relay.
  *
- * The claim is therefore split across the two suites that can still make it, and neither of them
- * joins the halves:
+ * Every step is real: the daemon is `cadre up`, the decision is `cadre_shell::authorize_shell`, the
+ * words are `ShellDenialReason::NoIdentity`'s, and the only thing this test arranges is a stored
+ * `userId` of `""` - which the daemon accepts as an identity and its authorizer then reads as
+ * *nobody*. What that exercises is the whole chain no other test covers: the daemon's `shell.error`
+ * crossing the socket, `controller.ts` mapping it onto `setShellError` (a line with no unit test at
+ * all - nothing in `src/**` sends a `shell.error` through the controller), and `ShellPanelStrip`
+ * rendering it where a person is looking. `ShellPanel.test.tsx` starts one step past that: it calls
+ * `setShellError` itself, so it cannot see a refusal that never reached the store.
  *
- * - the daemon refuses a non-owner and with which message —
- *   `crates/cadre-shell/src/manager_tests.rs`, `…role does not permit a terminal on this machine`;
- * - the panel renders a `shell.error` where a person will see it —
- *   `src/components/shell/ShellPanel.test.tsx`, `terminal refused`.
+ * **It is also the fence that makes its neighbour mean something.** "A terminal asked for before the
+ * socket opens is not lost" asserts `terminal refused` has count *zero*; if the notice never
+ * rendered at all, that assertion would be green forever, and the refusal it guards against is this
+ * very `no-identity` one - the mechanism of issue #66. The pair has to pass together: a client that
+ * stopped saying hello in time fails the other one, and a panel that stopped reporting refusals
+ * fails this one. Neither is satisfiable by getting the other wrong.
+ */
+test("a refusal from the daemon is reported on screen, in the daemon's own words", async ({ page }) => {
+  await boot(page, { userId: "" });
+  await page.getByLabel("terminals").click();
+  await page.getByLabel("new terminal").click();
+
+  // The authorizer's fixed text for `no-identity`, quoted from `cadre-shell/src/authorizer.rs`. The
+  // exact words are the assertion because a refusal a person cannot act on is the failure this
+  // channel exists to prevent - "something went wrong" would pass a substring check and tell nobody
+  // what to do.
+  await expect(page.getByLabel("terminal refused")).toHaveText(
+    "a terminal needs an identified caller; send client.hello first",
+    { timeout: 20_000 },
+  );
+  // …and the refusal was real: no terminal opened behind it.
+  await expect(page.locator("[data-terminal-tab]")).toHaveCount(0);
+  expect(await daemonTerminals()).toBe("0");
+});
+
+/**
+ * **Deleted with the in-process daemon, and *not* recoverable with a relay: "a caller whose role is
+ * not owner is refused, and told why on screen".**
  *
- * Recorded rather than quietly dropped: what is genuinely no longer covered is that the daemon's
- * refusal *reaches* that panel, and the way to get it back is a relay-authenticated e2e, not a
- * weaker version of this test.
+ * It worked by handing the `ShellManager` a `roleFor` that answered `collaborator`. There is no such
+ * seam across a socket, and issue #212's proposal - a relay-authenticated client holding a share
+ * role below `owner` - does not produce that refusal either. Measured rather than argued, in
+ * `crates/cadred/src/shell.rs`
+ * (`a_relay_caller_is_refused_for_locality_and_a_local_one_is_owner_whatever_the_share_says`):
+ *
+ * - `authorize_shell` checks **locality before role**, and every relay caller's server-measured
+ *   `local` is false, so a relay principal hears `terminals are local-only in this release` - a
+ *   different refusal with a different message from the one the deleted test asserted;
+ * - `local_owner_role_resolver` consults the share table only for a `relay:` connection id, which
+ *   only the relay path mints, so a loopback caller is `owner` whatever the table says.
+ *
+ * The role branch therefore needs a caller that is *both* server-verified local *and*
+ * relay-namespaced, and no transport produces one. (`shell.*` is not routed over a relay binding at
+ * all - see `crates/cadred/src/host.rs` - which is the second, independent reason.) So the refusal
+ * is unreachable end to end by construction, not for want of infrastructure, and it stays where the
+ * resolver can be injected: `crates/cadre-shell/src/manager_tests.rs`,
+ * `…role does not permit a terminal on this machine`.
+ *
+ * What #212 actually named as uncovered - a daemon refusal *reaching* this panel - is covered by the
+ * test above. The sliver left is that one refusal *reason* is never seen crossing the wire, and it
+ * is the same wire, the same `shell.error` and the same renderer for all five of them: the reason is
+ * a `&'static str` chosen inside the authorizer, which `manager_tests.rs` pins per reason.
  */
 
 test("a terminal survives a reload, because ownership is by principal and not by connection", async ({ page }) => {
