@@ -212,12 +212,12 @@ func (h *harness) dialWith(t *testing.T, interleaved bool) *client {
 	return c
 }
 
-// split stops interleaving: pushed events go back to `events` from here on.
-//
-// Envelopes already delivered stay where they landed, which is the point rather than a caveat -- the
-// ordering a test just asserted on is in `messages`, and moving it afterwards would erase the
-// evidence. Called after the sequence under test and before the ordinary helpers are used again.
-func (c *client) split() { c.interleaved.Store(false) }
+// There is deliberately no way back to the two channels on a live connection. A `split()` that
+// flipped the flag mid-flight would race the pump: an unsolicited event the pump had already taken
+// off the socket, but not yet routed, would land in `messages` after the flip and stand between the
+// next assertion and the envelope it wants. So an interleaved client stays interleaved, and a case
+// that needs the ordinary routing dials an ordinary client -- which is why the delivery case below
+// does exactly that rather than asserting the `ready`-first ordering a second time.
 
 func (c *client) pump() {
 	for {
@@ -1184,17 +1184,21 @@ func (g *gatedDisplayName) FindUserDisplayName(ctx context.Context, userID strin
 // No barrier and no sleep, and the stranger has sent **nothing**: this is precisely the non-causal
 // case the review pass on #109 raised, since `targetUserId` names a *user* and the action that
 // produced this frame may have come from another tab, another device or a socket that has since
-// closed. It is dialled interleaved so `hello` reading `ready` as the *first* envelope is part of
-// the assertion, then split so the registry noise stops standing between the frame and `next`.
+// closed.
+//
+// An ordinary client rather than an interleaved one, so the stranger's own `registry.user.online`
+// goes to `events` and cannot stand between the frame and `next`. The `ready`-first ordering is not
+// re-asserted here, and must not be: this frame is queued by the *machine's* goroutine while the
+// online event is queued by the stranger's, so their relative order is genuinely not promised and a
+// case that demanded one would be a flake wearing an assertion's clothes.
 func TestAFrameTargetedAtAUserThatHasJustBecomeReadyIsDelivered(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, testFixture(), nil)
 	machine := h.dial(t)
 	machine.hello(h.token(t, tokens.KindMachine, testMachine), "h")
 
-	stranger := h.dialInterleaved(t)
+	stranger := h.dial(t)
 	stranger.hello(h.token(t, tokens.KindUser, testStranger), "h")
-	stranger.split()
 
 	frame := sessionFrame("targeted-at-a-newcomer")
 	frame["targetUserId"] = testStranger
