@@ -166,10 +166,18 @@ export type PtyResizeMsg = z.infer<typeof PtyResize>;
  * Every alternative below is unreachable from a keyboard, which is the property that makes this
  * classification safe to act on (see {@link isTerminalReportOnly}):
  *
- * - `CSI I` / `CSI O` — **focus in/out** (DECSET 1004). The whole reason this function exists:
- *   measured against `claude` 2.1.218 in the shipping client, the only unsolicited `pty.input` a
- *   terminal view sends is a pair of `ESC [ I`. The TUI turns focus reporting *on*, xterm.js reports
- *   focus through the same `onData` as a keystroke, and the daemon then read "somebody is typing".
+ * - `CSI I` / `CSI O` — **focus in/out** (DECSET 1004). The whole reason this function exists: the
+ *   TUI turns focus reporting *on*, xterm.js reports focus through the same `onData` as a keystroke,
+ *   and the daemon then read "somebody is typing".
+ *
+ *   This entry used to say focus reports were *all* a terminal view sends unsolicited, and
+ *   `packages/client/e2e/pty-live-sync.spec.ts` falsified it against the same CLI it was measured on.
+ *   `claude` 2.1.218 through the shipping client sends `ESC[1;1R`, `ESC[I`, `ESC[1;1R`, `ESC[I`,
+ *   `ESC[I` — a **Cursor Position Report** among them, which the note below excludes on purpose. So
+ *   the consequence that note calls hypothetical ("*if* a future TUI asks for the cursor position")
+ *   is the behaviour of the CLI CADRE ships against today: opening a terminal view to read it claims
+ *   the turn lease. That spec pins the loss and names the inversion; the trade below is unchanged and
+ *   still the reason the CPR stays out.
  * - `CSI ? … c` / `CSI > … c` — Primary/Secondary Device Attributes **replies**. The private-marker
  *   prefix is required: a bare `CSI c` is the *request*, which a program sends downstream.
  * - `CSI <digits> n`, `CSI ? <digits> n` — Device Status Report replies (`CSI 0 n`).
