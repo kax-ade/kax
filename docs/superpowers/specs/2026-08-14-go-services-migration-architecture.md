@@ -21,7 +21,7 @@
 1. **`cadre-api` (Go) owns identity, accounts, tokens, devices, recovery, and the whole org model** — workspaces, projects, membership, roles, invites, auth keys, machine enrollment.
 2. **`cadre-relay` becomes a pure connection plane** and is *also* ported to Go — but only after its wire protocol and fan-out topology are fixed in TypeScript first (§8).
 3. **The relay stops minting tokens.** Signing moves to `cadre-api` with EdDSA; the relay verifies against a cached JWKS (§4).
-4. **Authorization moves into the token.** Membership claims make `effectiveRole` a pure function, deleting 3–5 sequential Postgres queries from every room join (§4.2).
+4. ~~**Authorization moves into the token.** Membership claims make `effectiveRole` a pure function, deleting 3–5 sequential Postgres queries from every room join (§4.2).~~ **Superseded 2026-08-18 (#154): authorization stays in the database.** Tokens carry identity and lifetime only; the relay resolves the role lattice per request against the shared Postgres, as it already does. §4.2 records the decision, and §4.2.1 records what it costs.
 5. **The two services never make a synchronous call to each other on a hot path.** They share a Postgres *instance* but no tables, and exchange derived state through Redis projections (§5).
 6. **The protocol gets a language-neutral artifact** — JSON Schema emitted from zod, a hand-written addendum for the four refinements, a fence test so a new refinement cannot land unmodelled, and a conformance-vector corpus both languages execute (§7). zod stays the authoring format.
 7. **Clients do not change for specs 1–4** — Caddy routes by path prefix, so both services sit behind one origin (§3.2). **Spec 5 is a different matter: it is an explicit versioned client protocol migration** (§8.3), not a transparent one.
@@ -156,7 +156,54 @@ Symmetric HS256 would require sharing a signing secret between services — ever
 
 > **Since landed (issue #153).** The follow-up shipped: machine tokens carry `cnf.jkt` bound to `public."Machine"."publicKey"`, and the relay challenges an uplink for a nonce signature before admitting it. This paragraph is left as written because it records what *this* migration decided; `docs/relay-ws-protocol.md` §3.1 and `services/api/internal/relay/pop.go` are the current statement. The one part still true is the last sentence's premise about REST: `cnf` binds the credential, and only the socket handshake challenges.
 
-### 4.2 Resolved authorization claims, not membership claims
+### 4.2 Resolved authorization claims, not membership claims — **withdrawn 2026-08-18**
+
+> **This section is history, not a plan.** Resolved authorization claims are **not being built**.
+> No token will carry `mach`, `ws` or `asnap`; there is no 4 KiB budget, no snapshot store, and no
+> two-path branch. **Authorization resolves from the database on every request that needs it.**
+> Decided by the repo owner on 2026-08-18 in **#154** ("use the sql to replace the budget"). The
+> text below is kept because §15's findings 3, 7 and 15 argue against a *different* design that is
+> also not being built, and deleting the record would invite someone to re-derive it.
+>
+> **Why.** The budget was the hinge of this whole section and it was a guess. This section itself
+> concedes that "`mach` grows with machine count, so the snapshot path is the expected path for
+> large deployments" — which makes the number not a safety valve but the switch that decides
+> **which code path is primary**, set without data. Removing the fork removes the guess: one path,
+> always exercised, no wrong-way error, and nothing to tune.
+>
+> **The premise is also narrower than it reads.** "Once machine identity lives in `cadre-api`, the
+> relay does not have that mapping" is about **ownership, not reachability**. The two services
+> share one Postgres *instance* (§5), and the relay's ownership fence is on **writes** — its reads
+> are not fenced. `relay.EffectiveRole` (`services/api/internal/relay/role.go:69`) resolves the
+> entire four-layer lattice against `relay.Store` today, machine→workspace widening included. So
+> the problem these claims solve is **latency, not knowledge** — and a bearer token is an expensive
+> cache: its entry is stale until it expires or `aze` bumps it, which is exactly why §4.3 has to
+> carry a durable epoch, a per-principal floor, and a transactional outbox.
+>
+> **What is kept:** `aze` survives, rescoped — see §4.3. **What is closed:** deploying the relay
+> away from this Postgres (separate cluster, edge, multi-region) is the one thing signed claims
+> would have bought, and it is being given up here rather than discovered later.
+
+#### 4.2.1 What this costs
+
+Stated plainly, because it is not free:
+
+- **The 3–5 sequential Postgres queries per room join that §1 item 4 promised to delete are staying.**
+  That is the *status quo*, not a new cost — nothing regresses — but the optimization is now
+  permanently forgone rather than deferred.
+- **Nothing mitigates it today.** There is no cache in front of `relay.Store`, no per-connection
+  memoization, and no snapshot store: `EffectiveRole` issues its lookups on each call, and every
+  authorization site (`server.go:887`, `machines.go:350`/`:473`/`:855`, `archive_routes.go:316`/`:1006`)
+  goes through it. The only things working in its favour are that the queries are indexed
+  single-row lookups on a pooled connection to a database in the same deployment. Do not read a
+  mitigation into this section that the code does not contain.
+- **If that latency ever becomes a measured problem, the fix is a cache with a fail-closed miss
+  rule, not a claim.** The one property worth carrying forward out of the withdrawn design is §15
+  finding 7's: a miss must be distinguishable from "this user has no memberships", must fail closed
+  with a distinct retryable error, and must hydrate off the hot path. That is a note for whoever
+  measures the problem — **no cache, metric, or resolver is being built by this decision.**
+
+#### 4.2.2 The withdrawn design, for the record
 
 **Revised after review (§15, finding 3).** An earlier draft embedded raw membership maps (`ws`, `proj`, `shr`, `own`) and expected the relay to evaluate the lattice. That does not work: to authorize a join to machine `M` for a user who is neither its owner nor an explicit sharee but *is* a member of `M`'s workspace, the relay must know `M → workspaceId`. Once machine identity lives in `cadre-api`, the relay does not have that mapping, and would have to either deny ordinary workspace members or apply an unrelated workspace role to `M` — a cross-tenant hazard.
 
@@ -177,9 +224,18 @@ So `cadre-api` resolves the lattice and signs the **outcome**:
 
 **Atomicity.** All claims plus `aze` are read in a single repeatable-read transaction, so a token can never mix a new workspace role with a stale share and compute a role that never existed.
 
-**Size cap.** The budget is measured on the **final encoded JWT**, not the raw claim JSON, default **4 KiB**. Above it, `mach`/`ws` are omitted entirely (never truncated — a partial map reads as a denial rather than as absent data) and `"claims": "snapshot"` is set. The relay then requires an **exact-`asnap` hit** in a snapshot store whose entry lifetime exceeds the token's, and **fails closed** on a miss with a distinct retryable error. A cache miss must never be indistinguishable from "this user has no memberships"; hydration happens off the hot path. `mach` grows with machine count, so the snapshot path is the expected path for large deployments, not an exotic edge.
+**Size cap — this is the 4 KiB budget #154 withdrew. It is not a number to implement.** The budget is measured on the **final encoded JWT**, not the raw claim JSON, default **4 KiB**. Above it, `mach`/`ws` are omitted entirely (never truncated — a partial map reads as a denial rather than as absent data) and `"claims": "snapshot"` is set. The relay then requires an **exact-`asnap` hit** in a snapshot store whose entry lifetime exceeds the token's, and **fails closed** on a miss with a distinct retryable error. A cache miss must never be indistinguishable from "this user has no memberships"; hydration happens off the hot path. `mach` grows with machine count, so the snapshot path is the expected path for large deployments, not an exotic edge.
 
 ### 4.3 Revocation: a durable authorization epoch
+
+> **Rescoped by §4.2's withdrawal (#154, 2026-08-18), not deleted.** `aze` was doing two jobs.
+> The half that invalidated **stale authorization claims** goes away with the claims — a role
+> change now takes effect at the next lookup, so revocation is immediate rather than bounded by
+> token TTL. The half that **disconnects live sockets on a lifecycle change** stays, and is still
+> the only mechanism for it: §2.4 shows the relay never revalidates a live socket, so ownership
+> transfer, machine deletion, suspension and credential rotation still need the epoch, the durable
+> per-principal floor, and the outbox stream below. `aze` is already issued
+> (`services/api/internal/tokens/issue.go`). Read this section as being about lifecycle, not roles.
 
 **Revised after review (§15, findings 2 and 6).** An earlier draft published `role.changed` on Redis pub/sub and had the relay "force re-auth". That does not revoke anything: the client re-authenticates with the *same unexpired token* carrying the *same stale claims*, and it verifies correctly. Pub/sub delivery is also not durable, so a relay restart or partition loses the signal entirely.
 
@@ -204,7 +260,7 @@ Because §2.4 shows the relay never revalidates a live socket today, this is a n
 | `fenceEpoch`, `fenceWriterId`, `fenceClaimedAt`, conflict counters | `cadre-relay` | **Postgres only** — never Redis |
 | online, `lastSeenAt`, advertisements | `cadre-relay` | Redis (ephemeral) + Postgres (durable last-seen) |
 
-The relay never needs the identity half for authorization, because §4.2 hands it the *resolved* per-machine role; and an uplink authenticates with the machine keypair, so `sub` **is** the machineId.
+~~The relay never needs the identity half for authorization, because §4.2 hands it the *resolved* per-machine role~~ — **not after #154 (§4.2).** The relay reads the identity half directly: it is in the same Postgres instance, and `relay.EffectiveRole` needs the machine→workspace binding to resolve the lattice. Ownership is still `cadre-api`'s — the relay's fence is on **writes**, so this is a read of a table it does not own, which the shared-instance assumption of this section already permits. An uplink authenticates with the machine keypair, so `sub` **is** the machineId.
 
 **The fence stays in Postgres under a transaction, by explicit requirement (§15, finding 4).** `claimMachineFence` (`store-prisma.ts:930`) is already a `$transaction` with a comment stating why: "two hosts racing their claims must not both read the old mark and both conclude they took the lease." That property is load-bearing and must not be relaxed. An earlier draft's "Redis + Postgres" was ambiguous enough to read as permission to move the epoch into Redis, where eviction would create an ABA case and let a superseded lease become valid again. **The epoch is monotonic, durable, and acquired by transactional compare-and-set. Archive confirms recheck it in the same transaction.**
 
@@ -424,7 +480,7 @@ Plus per-connection goroutines make **per-socket backpressure and rate limiting*
 | 2a | **Relay verifier first** — JWKS client, `iss`/`aud`/`alg` pinning, bounded HS256+EdDSA dual paths, `aze` floor plumbing. TypeScript, no issuer change. | 1b | Yes: hardens existing verification |
 | 2b | **`cadre-api` identity** — accounts, devices, challenge/verify, refresh, EdDSA issuance. Tokens carry `sub`/`kind`/`aze` **only — no authorization claims yet.** | 1, 2a | Yes |
 | 3 | **Org + machine identity transfer** — workspaces/projects/members/shares/machine identity move; FK inventory (§10.1.1); tombstone lifecycle; writer-generation cutover; relay reduction | 2b | Yes |
-| 3b | **Enable resolved claims** — `mach`/`ws` in tokens, snapshot store, epoch outbox stream | 3 | Yes: deletes 3–5 queries per room join |
+| ~~3b~~ | ~~**Enable resolved claims** — `mach`/`ws` in tokens, snapshot store, epoch outbox stream~~ **Cancelled 2026-08-18 (#154).** No claims, no snapshot store, no budget — see §4.2. The **epoch outbox stream survives** and needs a home: it is lifecycle revocation (§4.3), not authorization caching, and it is the only part of this row still worth building. Fold it into 3, or open a new spec for it. | 3 | — |
 | 4 | **Recovery migration** — personal + org recovery, 13 routes | 2b | Yes |
 | 5 | **Wire migration + fan-out fix** — socket.io → raw WS, scoped rooms, multiplexing, dual-stack client negotiation (§8.3). TypeScript. | 3 | Yes: fixes the 10k-user ceiling regardless of language |
 | 6 | **Go relay** | 5 | Yes |
@@ -432,9 +488,9 @@ Plus per-connection goroutines make **per-socket backpressure and rate limiting*
 **Why 2a precedes 2b (revised after review — §15, finding 13).** An earlier draft had one spec 2 that both issued EdDSA tokens *and* embedded membership claims. Both halves were mis-ordered:
 
 - **Verifier before issuer.** If `cadre-api` starts signing EdDSA before every relay can verify it, every new token is rejected. The verifier ships first and accepts both algorithms; the issuer flips second; HS256 is retired last, after all pre-flip tokens have expired.
-- **Claims after the data.** Resolved `mach` claims require the org model, machine identity, and shares that only move in spec 3. Issuing them in 2b would mean `cadre-api` reading tables it does not own, or emitting `"claims":"snapshot"` with nothing to hydrate from. So 3b, not 2b.
+- **Claims after the data.** Resolved `mach` claims require the org model, machine identity, and shares that only move in spec 3. Issuing them in 2b would mean `cadre-api` reading tables it does not own, or emitting `"claims":"snapshot"` with nothing to hydrate from. So 3b, not 2b. **Moot since #154 (2026-08-18):** the ordering was right and the thing it ordered is cancelled. 2b's claim set — `sub`/`kind`/`aze` and nothing else — is now the final one, not an interim one.
 
-Specs 1, 1b, and 1c are mutually independent and can run in parallel. 4 may run in parallel with 3 once 2b lands. 5 needs 3 but not 3b.
+Specs 1, 1b, and 1c are mutually independent and can run in parallel. 4 may run in parallel with 3 once 2b lands. 5 needs 3, and 3b no longer exists.
 
 ### 10.1 Data migration
 
@@ -630,3 +686,5 @@ An independent adversarial review (Codex `gpt-5.6-sol`, 2026-08-14) returned 17 
 **Score: 14 confirmed outright, 3 partially rejected on verified grounds (4, 11, 17), 1 confirmed but deferred (8). Zero rejected as wrong.**
 
 Two findings (3 and 13) invalidated the central mechanism and its ordering respectively, which is the return on the review. Finding 11 surfaced a live bug in shipped code that no one was looking for.
+
+**Findings 3, 7 and 15 now describe a mechanism that no longer exists (#154, 2026-08-18).** All three are about resolved authorization claims — how to compute them (3), how to fall back when they do not fit (7), how to snapshot them atomically (15) — and §4.2 withdrew the claims entirely. The dispositions are left as written because they are the reasoning that led here: finding 7's demand that a lookup miss be distinguishable from "no memberships", fail closed, and hydrate off the hot path is the one requirement that outlives the design, and applies to any cache anyone later puts in front of the database (§4.2.1). Findings 2 and 6 are unaffected — §4.3's epoch is rescoped, not withdrawn.
