@@ -875,6 +875,170 @@ describe("saying why there is no terminal", () => {
 });
 
 /**
+ * **Issue #251: an observer was offered every control that takes the session over.**
+ *
+ * Severity first, because the fix differs: the daemon **refuses** all three of them. `session.takeover`
+ * runs `refuse_observer` as the first thing inside its `with_state`, above the routing that decides
+ * between taking the lease, awakening a dead conversation and stopping the process holding an occupied
+ * one - so all three routes are behind it - and `turn.acquire` has its own. This is therefore a
+ * **UI-honesty** defect and not an authorization hole: nothing was ever seized. What the reader got was
+ * a button that changed nothing, and then "observer role is read-only" in the transcript seconds later.
+ * Learning your role from an error message is the defect being fixed.
+ *
+ * The gates are the daemon's and stay the daemon's - these tests assert only what the pane *says* and
+ * *offers*, which is the half a client can be wrong about. They are paired with their collaborator
+ * counterparts on purpose: an assertion that a control is absent passes just as well when the pane is
+ * broken, so each one is next to the case that proves the control exists at all.
+ */
+describe("controls an observer's role forbids", () => {
+  function panel(store: ReturnType<typeof createSessionStore>, controller: Controller) {
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SessionPanel sessionId="s-1" onOpenView={vi.fn()} />
+      </AppProvider>,
+    );
+  }
+
+  /** The role the daemon reports for this reader, which is where the pane's answer comes from. */
+  function asRole(store: ReturnType<typeof createSessionStore>, role: "owner" | "collaborator" | "observer"): void {
+    store.getState().setUserId("u-me");
+    store.getState().applyEvent({
+      type: "presence", sessionId: "s-1", viewers: [{ userId: "u-me", name: "Me", role }],
+    });
+  }
+
+  function occupiedSeed(store: ReturnType<typeof createSessionStore>): void {
+    seed(store, "occupied", { mode: undefined, occupant: { kind: "process", pid: 4821, cwd: "/x" } });
+  }
+
+  it("offers an observer no take-over on an occupied session, and says the role is why", () => {
+    const store = createSessionStore();
+    occupiedSeed(store);
+    asRole(store, "observer");
+    panel(store, noop());
+
+    // Neither of the two controls that send `session.takeover` - the view bar's "Take over" and the
+    // one under the transcript. Queried by text rather than by role so a `disabled` button would
+    // fail this too: the point is not to offer the seizure, not to offer it greyed out.
+    expect(screen.queryByText(/Take over/)).toBeNull();
+    // ...and the reason is the role, named, with the way out of it. "Nothing here" is what a broken
+    // render looks like; this is the difference.
+    const said = screen.getByLabelText("takeover unavailable").textContent ?? "";
+    expect(said).toMatch(/your role on this machine is observer/i);
+    expect(said).toMatch(/an owner can make you a collaborator/i);
+  });
+
+  /**
+   * **Which process holds the conversation survives the fix**, and that is deliberate rather than
+   * incidental: it is the answer to "why is this read-only", it is true whatever role the reader
+   * holds, and it is the one fact this pane knows that the reader cannot find out anywhere else. What
+   * goes is the *caveat*, because the caveat describes what the button does to that process and there
+   * is no longer a button.
+   */
+  it("still names the process to an observer, without promising to stop it", () => {
+    const store = createSessionStore();
+    occupiedSeed(store);
+    asRole(store, "observer");
+    panel(store, noop());
+
+    expect(screen.getByLabelText("takeover unavailable").textContent).toMatch(/pid 4821/);
+    expect(screen.getByLabelText("terminal unavailable").textContent).toMatch(/pid 4821/);
+    // The promise the absent button would have made, made nowhere.
+    expect(document.body.textContent).not.toMatch(/asks pid 4821 to stop/i);
+  });
+
+  /**
+   * The other side of the pair, and the falsifier for the two above: a collaborator's pane is
+   * unchanged, both controls and all. Without this, deleting the controls outright would pass.
+   */
+  it("still offers a collaborator both take-over controls, guarded together", () => {
+    const store = createSessionStore();
+    occupiedSeed(store);
+    asRole(store, "collaborator");
+    const controller = noop();
+    panel(store, controller);
+
+    expect(screen.queryByLabelText("takeover unavailable")).toBeNull();
+    const inBar = within(screen.getByLabelText("terminal unavailable")).getByRole("button", { name: /take over/i });
+    fireEvent.click(inBar);
+    expect(controller.takeover).toHaveBeenCalledWith("s-1");
+    // One command from two controls: the second is acknowledged as sent rather than sending again.
+    expect(screen.getByText(/Stopping that process/)).toBeDefined();
+  });
+
+  /**
+   * The keyboard row, which is the same defect through a different button.
+   *
+   * "Take the keyboard" is `turn.acquire` and "Take the keyboard from X" ends in
+   * `session.takeover { force: true }` - literally the command the block under the transcript sends.
+   * Gating one and not the other would have left the pane offering an observer a forced take-over
+   * while its own composer told them they cannot send.
+   */
+  it("offers an observer neither the keyboard nor the keyboard somebody else holds", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    asRole(store, "observer");
+    panel(store, noop());
+
+    expect(screen.queryByText("Take the keyboard")).toBeNull();
+    const row = screen.getByLabelText("keyboard");
+    expect(row.textContent).toMatch(/only a collaborator can hold the keyboard/i);
+
+    // ...and with a holder, where the control is the *forced* take-over rather than an acquire.
+    act(() => {
+      store.getState().applyEvent({
+        type: "turn", sessionId: "s-1", holder: { userId: "user-bea", name: "Bea" },
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      });
+    });
+    expect(screen.queryByText("Take the keyboard from Bea")).toBeNull();
+    // Who holds it is still said: information an observer wants and cannot act on wrongly.
+    expect(screen.getByLabelText("keyboard").textContent).toMatch(/Bea holds the keyboard/);
+  });
+
+  /** The pair for that one: a collaborator's keyboard row is untouched. */
+  it("still offers a collaborator the keyboard, and the keyboard Bea holds", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    asRole(store, "collaborator");
+    panel(store, noop());
+    expect(screen.getByText("Take the keyboard")).toBeDefined();
+
+    act(() => {
+      store.getState().applyEvent({
+        type: "turn", sessionId: "s-1", holder: { userId: "user-bea", name: "Bea" },
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      });
+    });
+    expect(screen.getByText("Take the keyboard from Bea")).toBeDefined();
+  });
+
+  /**
+   * **A demotion must not strand a live lease.** `turn.release` is gated on *holding* the lease and
+   * not on a role (`manager.rs`'s `TurnRelease` arm), so a collaborator who was holding the keyboard
+   * when they were made an observer can still hand it back - and has to be able to, or the session
+   * keeps a lease nobody can release until it expires. This is why the role branch sits *after*
+   * `iHoldIt` rather than in front of the whole row.
+   */
+  it("lets an observer who still holds the keyboard release it", () => {
+    const store = createSessionStore();
+    seed(store, "alive");
+    asRole(store, "observer");
+    const controller = noop();
+    panel(store, controller);
+    act(() => {
+      store.getState().applyEvent({
+        type: "turn", sessionId: "s-1", holder: { userId: "u-me", name: "Me" },
+        expiresAt: new Date(Date.now() + 600_000).toISOString(),
+      });
+    });
+
+    fireEvent.click(screen.getByText("Release"));
+    expect(controller.releaseTurn).toHaveBeenCalledWith("s-1");
+  });
+});
+
+/**
  * **There is no "change the terminal's size" surface any more, and this note is what is left of it.**
  *
  * A whole describe block lived here: a "Terminal size…" button, a confirmation naming the restart,
