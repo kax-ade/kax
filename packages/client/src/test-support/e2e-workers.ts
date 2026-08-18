@@ -33,10 +33,27 @@
  * rounds that to the next power of two, which gives the starved runner two workers instead of
  * three and leaves the margin the observed low-water mark did not have.
  *
- * **It binds only where RAM is the scarce resource.** A 32-core/64 GiB developer machine allows 32
- * by memory and is still held at the ceiling of eight; a 2-core/7.9 GiB GitHub-hosted runner allows
- * three and is still held at one by its cores. The only machine whose worker count changes is one
- * with more cores than memory to feed them, which is the machine that went red.
+ * **Where the new term binds, stated exactly rather than reassuringly.** It wins whenever a machine
+ * has less than 2 GiB for every worker its cores would allow, which is not only the pathological
+ * runner: a 16-core machine sold as 16 GB reports ~15.6 GiB and goes from eight workers to seven,
+ * and an 8-core/7.9 GiB one from four to three. That is the rule working rather than a regression
+ * — those are the same shape as
+ * the runner that died, scaled up — but it is a real reduction on machines that were not failing,
+ * so the boundary is pinned in the tests rather than left to be discovered. A 32-core/64 GiB
+ * developer machine allows 32 by memory and is still held at the ceiling of eight; a 2-core/7.9 GiB
+ * GitHub-hosted runner allows three and is still held at one by its cores.
+ *
+ * **Two caveats this arithmetic cannot see**, both worth knowing before trusting it further:
+ *
+ * - `totalmem()` reports the host's RAM, not a cgroup limit, on some container/Node combinations —
+ *   and it fails in the dangerous direction, overestimating capacity. It is *verified* correct on
+ *   the runner this was written for: `_fixtures.ts` reports the same 4,917 MiB, and that is the
+ *   figure the suite actually exhausted. A future runner where the two disagree needs
+ *   `CADRE_E2E_WORKERS`.
+ * - Nothing here reserves headroom for the OS, vite and the test runner, and nothing subtracts what
+ *   a *neighbouring* job is already using. `freemem()` would, but it is sampled once at config load
+ *   and would make the worker count differ run to run — a worse trade than a fixed rule with an
+ *   override.
  */
 
 /** The shape of the machine, in the two units that bound a browser. */
@@ -66,10 +83,13 @@ export const MIB_PER_WORKER = 2048;
 /**
  * The worker count for a machine of this shape — at least one, whatever the numbers say, because a
  * suite that runs nothing is not a smaller suite.
+ *
+ * A term that cannot be read is dropped rather than allowed to poison the result: `Math.min` of a
+ * `NaN` is `NaN` and the outer `Math.max` does not recover it, so an unreadable `totalMib` would
+ * hand Playwright `NaN` workers instead of falling back to the bound that *is* known.
  */
 export function e2eWorkerCount({ cores, totalMib }: MachineSize): number {
-  return Math.max(
-    1,
-    Math.min(MAX_WORKERS, Math.ceil(cores / 2), Math.floor(totalMib / MIB_PER_WORKER)),
-  );
+  const byCores = Number.isFinite(cores) ? Math.ceil(cores / 2) : MAX_WORKERS;
+  const byMemory = Number.isFinite(totalMib) ? Math.floor(totalMib / MIB_PER_WORKER) : MAX_WORKERS;
+  return Math.max(1, Math.min(MAX_WORKERS, byCores, byMemory));
 }

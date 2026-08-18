@@ -28,4 +28,24 @@ describe("e2eWorkerCount", () => {
     // A machine below one worker's share still has to run the suite; it just runs it serially.
     expect(e2eWorkerCount({ cores: 1, totalMib: 512 })).toBe(1);
   });
+
+  /**
+   * The memory term binds on ordinary machines too, not only on the runner that went red, and that
+   * is a deliberate policy rather than a side effect nobody priced. Pinned so the next person to
+   * move `MIB_PER_WORKER` sees which everyday shapes move with it.
+   */
+  it("costs a core-rich machine a worker once RAM is under 2 GiB apiece", () => {
+    // A "16 GB" machine reports ~15.6 GiB usable, which is under 2 GiB for the eighth worker.
+    expect(e2eWorkerCount({ cores: 16, totalMib: 15_974 })).toBe(7); // was 8 on cores alone
+    expect(e2eWorkerCount({ cores: 16, totalMib: 16_384 })).toBe(8); // a full 16 GiB: unchanged
+    expect(e2eWorkerCount({ cores: 8, totalMib: 8192 })).toBe(4); // exactly 2 GiB each: unchanged
+    expect(e2eWorkerCount({ cores: 8, totalMib: 7938 })).toBe(3); // just under: one fewer
+  });
+
+  it("drops a term it cannot read rather than returning NaN", () => {
+    // `Math.min(8, 3, NaN)` is `NaN` and `Math.max(1, NaN)` does not recover it, so an unreadable
+    // figure would reach Playwright as `NaN` workers. Fall back to the bound that is known.
+    expect(e2eWorkerCount({ cores: 6, totalMib: Number.NaN })).toBe(3);
+    expect(e2eWorkerCount({ cores: Number.NaN, totalMib: 4917 })).toBe(2);
+  });
 });
