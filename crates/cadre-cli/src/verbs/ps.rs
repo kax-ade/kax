@@ -146,6 +146,8 @@ pub fn format_ps_json(machines: &[MachineInfo], sessions: &PsSessions) -> String
                         status: session.status,
                         state: session.state,
                         cwd: &session.cwd,
+                        started_at: &session.started_at,
+                        modified_at: session.modified_at.as_deref(),
                         occupant: session.occupant.as_ref(),
                     })
                     .collect(),
@@ -191,6 +193,21 @@ struct PsRosterSession<'a> {
     /// `status` is what the process is doing, `state` is whether anyone is holding the session.
     state: SessionState,
     cwd: &'a str,
+    /// When the session began, and when its underlying transcript was last written.
+    ///
+    /// Both are here for the same reason `capabilities` is reported for an offline machine:
+    /// withholding data from `--json` answers a question the caller did not ask. A roster is
+    /// mostly `ended` sessions — 26 of 28 on the machine this was written on — and `status` alone
+    /// cannot tell the one worked on ten minutes ago from the one finished yesterday. The daemon
+    /// maintains both (`modifiedAt` monotonically, from the transcript's own mtime), so the only
+    /// thing standing between a caller and an ordered roster was this projection.
+    ///
+    /// `modified_at` is `null` rather than skipped when the daemon did not report one, matching
+    /// `occupant` below: the key is present for every session, so a consumer never has to tell an
+    /// absent field from an unknown value. It is absent for an app-managed session, whose activity
+    /// is the event stream rather than a file.
+    started_at: &'a str,
+    modified_at: Option<&'a str>,
     /// The protocol object, not the `[occupied by pid N]` badge — and serialised as `null` rather
     /// than skipped, so the key is there for every session and a consumer never has to tell an
     /// absent field from an unheld session.
@@ -523,6 +540,8 @@ mod tests {
                             "status": "running",
                             "state": "alive",
                             "cwd": "/repo",
+                            "startedAt": TIMESTAMP,
+                            "modifiedAt": null,
                             "occupant": null,
                         }],
                     },
@@ -538,6 +557,8 @@ mod tests {
                             "status": "running",
                             "state": "dead",
                             "cwd": "/repo",
+                            "startedAt": TIMESTAMP,
+                            "modifiedAt": null,
                             "occupant": null,
                         }],
                     },
@@ -595,6 +616,34 @@ mod tests {
             "the badge is a rendering; the data path must not carry it"
         );
         assert_eq!(listed[1]["occupant"], serde_json::Value::Null, "present, and null");
+    }
+
+    /// A roster of `ended` sessions is unorderable without a date, and the daemon reports one.
+    ///
+    /// `status` distinguishes two states; a real machine's roster was 26 `ended` out of 28, which
+    /// `status` renders identical. Dropping `startedAt`/`modifiedAt` from the data path made
+    /// `--json` answer a question the caller did not ask, exactly as dropping an offline machine's
+    /// capabilities would.
+    #[test]
+    fn the_data_path_reports_when_a_session_started_and_was_last_written() {
+        const MODIFIED: &str = "2026-06-14T09:30:00.000Z";
+
+        let mut sessions = PsSessions::new();
+        let mut dated = summary("m-1", "s-1", SessionState::Dead);
+        dated.modified_at = Some(MODIFIED.to_owned());
+        sessions.add("m-1", dated);
+        // An app-managed session has no transcript mtime: its activity is the event stream.
+        sessions.add("m-1", summary("m-1", "s-2", SessionState::Alive));
+
+        let roster = parsed_json(&[machine("m-1", "alpha", true, vec![])], &sessions);
+        let listed = &roster["machines"][0]["sessions"];
+        assert_eq!(listed[0]["startedAt"], TIMESTAMP);
+        assert_eq!(listed[0]["modifiedAt"], MODIFIED);
+        assert_eq!(
+            listed[1]["modifiedAt"],
+            serde_json::Value::Null,
+            "present, and null — not absent"
+        );
     }
 
     /// **The two paths diverge here, deliberately.** The text suppresses an offline machine's
