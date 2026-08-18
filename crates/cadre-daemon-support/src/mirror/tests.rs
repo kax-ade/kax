@@ -485,6 +485,68 @@ async fn flips_a_mirror_to_ended_after_the_idle_window_with_no_growth() {
 }
 
 #[tokio::test]
+async fn ends_a_mirror_whose_transcript_was_last_written_before_the_idle_window() {
+    let base = (now_ms() / 1000) * 1000;
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "stale-1", "/x");
+    // Inside the 24 h freshness window, so it is still worth mirroring, but untouched for far
+    // longer than the idle window. This is what *every* transcript looks like to a daemon that
+    // has just started, which is why it was worth fixing: a restart reported a whole roster of
+    // long-finished sessions as `running` until the idle window elapsed from the restart.
+    set_mtime(&path, base - 20 * 60 * 60 * 1000);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+    f.discovery.check_idle();
+
+    assert!(
+        f.manager.calls().contains(&"ended:stale-1".to_string()),
+        "a transcript nobody had touched for 20 h was left running: {:?}",
+        f.manager.calls()
+    );
+}
+
+#[tokio::test]
+async fn keeps_a_mirror_running_once_it_has_grown_however_stale_its_mtime_reads() {
+    // The mtime is only a stand-in for "when was this last worked on", and a weaker one than
+    // watching the file grow. Once growth has been seen the stale-mtime rule must not fire, or a
+    // stat whose mtime trailed its own size would end a session the daemon is actively following
+    // — and, because growth flips an ended mirror back, end it again on every sweep.
+    let base = (now_ms() / 1000) * 1000;
+    let stale = base - 20 * 60 * 60 * 1000;
+
+    let root = TempDir::new("cadre-disc");
+    let path = write_transcript(&root, "grew-1", "/x");
+    set_mtime(&path, stale);
+
+    let f = build(
+        |adapter| vec![claude_source(&[root.path()], adapter)],
+        None,
+        MirrorTuning::default(),
+        Some(fixed_clock(base)),
+    );
+    f.discovery.scan_once().await;
+
+    // Grow the file but hold its mtime where it was. The monotonic guard in `visit` keeps
+    // `modified_ms` at the older value, so this is the mtime-trails-size case exactly.
+    append(&path, r#"{"type":"user","cwd":"/x","sessionId":"grew-1"}"#);
+    set_mtime(&path, stale);
+    f.discovery.scan_once().await;
+    f.discovery.check_idle();
+
+    assert!(
+        !f.manager.calls().contains(&"ended:grew-1".to_string()),
+        "a mirror the daemon had just watched grow was ended on its mtime: {:?}",
+        f.manager.calls()
+    );
+}
+
+#[tokio::test]
 async fn does_not_mirror_a_transcript_whose_stem_is_a_claimed_app_managed_id() {
     let root = TempDir::new("cadre-disc");
     write_transcript(&root, "owned-1", "/x");
