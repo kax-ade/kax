@@ -196,6 +196,21 @@ const TITLE_LIMIT = 64;
 export const UNTITLED_SESSION = "Untitled session";
 
 /**
+ * Titles already derived, keyed on the **event array's identity**.
+ *
+ * The walk below stops at the first `user_message`, which is cheap for a conversation a human
+ * started - but a session with none (a mirror whose transcript is all tool and assistant lines) is
+ * walked to the end, every call. And the calls are not rare: the sidebar derives a title per row per
+ * render, and the tab labels derive one per open tab per refresh, so an unnamed session with no user
+ * message cost O(events) per row per event.
+ *
+ * Identity is a sound key because `transcripts` hands out a new array exactly when it changes -
+ * `insertBySeq` copies rather than pushing, deliberately, so that React and the conversion memo see
+ * a change. A `WeakMap` so a closed session's transcript is not held alive by its title.
+ */
+const titleCache = new WeakMap<SessionEventMsg[], { name: string; title: string }>();
+
+/**
  * What to call a session: its name, else the first thing the human asked it - the same rule the
  * Claude and Codex desktop apps use for a conversation list - else a neutral placeholder. The path
  * is deliberately not a candidate; it belongs to the project title and nowhere else.
@@ -204,13 +219,25 @@ export function sessionTitle(session: SessionSummary, transcripts: Map<string, S
   const named = session.name.trim();
   if (named) return named;
 
-  for (const event of transcripts.get(session.sessionId) ?? []) {
+  const events = transcripts.get(session.sessionId);
+  if (events === undefined) return UNTITLED_SESSION;
+  // `name` is part of the key as well as the array: a rename to blank falls back to the transcript,
+  // and caching on the array alone would keep answering with the title derived under the old name.
+  const cached = titleCache.get(events);
+  if (cached !== undefined && cached.name === named) return cached.title;
+
+  let title = UNTITLED_SESSION;
+  for (const event of events) {
     if (event.event.kind !== "user_message") continue;
     const data = event.event.data as { text?: unknown } | null;
     const text = typeof data?.text === "string" ? data.text.replace(/\s+/g, " ").trim() : "";
-    if (text) return text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}…` : text;
+    if (text) {
+      title = text.length > TITLE_LIMIT ? `${text.slice(0, TITLE_LIMIT - 1)}…` : text;
+      break;
+    }
   }
-  return UNTITLED_SESSION;
+  titleCache.set(events, { name: named, title });
+  return title;
 }
 
 const MINUTE = 60_000;
