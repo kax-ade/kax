@@ -198,6 +198,7 @@ export const session = {
     messageAria: "Message",
     placeholder: "Type a message...",
     sendAria: "Send message",
+    attachAria: "Attach a file",
     send: "Send",
   },
 };

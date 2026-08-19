@@ -12,6 +12,7 @@ import {
   windowStart,
 } from "./Transcript.js";
 import { UNKNOWN_TOOL_NAME } from "./convert.js";
+import { createStagingAttachmentAdapter } from "./attachmentAdapter.js";
 
 function evt(seq: number, kind: SessionEventMsg["event"]["kind"], data: unknown): SessionEventMsg {
   return { type: "session.event", sessionId: "s-1", seq, ts: "2026-06-08T10:00:00Z", event: { kind, data } };
@@ -74,20 +75,61 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * The mirror normalizers put a model's thinking, a compaction summary and a local command's
-   * stdout in `status.detail`. Rendering only `phase` dropped every one of them - present on the
-   * wire, invisible on screen - which reads as the transcript having lost the reasoning.
+   * The mirror normalizers put a compaction summary and a local command's stdout in
+   * `status.detail`. Rendering only `phase` dropped every one of them - present on the wire,
+   * invisible on screen - which reads as the transcript having lost them.
+   *
+   * A model's *thinking* arrives the same way and is deliberately not the example here: it is
+   * gathered into a block of its own (below), and these two are about every other detail.
    */
   it("renders a status detail rather than dropping it", () => {
-    mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })]);
+    mount([evt(0, "status", { phase: "compacting", detail: "weighing two designs" })]);
     expect(screen.getByText(/weighing two designs/)).toBeDefined();
   });
 
   it("folds a long status detail into a disclosure instead of flooding the log", () => {
     const long = "x".repeat(400);
-    const { container } = mount([evt(0, "status", { phase: "thinking", detail: long })]);
+    const { container } = mount([evt(0, "status", { phase: "compacting", detail: long })]);
     expect(container.querySelector("details")).not.toBeNull();
-    expect(screen.getByText(/\[status\] thinking/)).toBeDefined();
+    expect(screen.getByText(/\[status\] compacting/)).toBeDefined();
+  });
+
+  /**
+   * A turn's reasoning arrives as one thinking status per block, and one row per status buried the
+   * conversation it belonged to. The run is one collapsed aside instead - closed, because putting
+   * the wall of text back on screen is the thing being fixed.
+   */
+  it("gathers a run of thinking into one collapsed block", () => {
+    const { container } = mount([
+      evt(0, "status", { phase: "thinking", detail: "weighing two designs" }),
+      evt(1, "status", { phase: "thinking", detail: "the second one is cheaper" }),
+      evt(2, "status", { phase: "thinking", detail: "going with it" }),
+    ]);
+
+    const blocks = container.querySelectorAll("details");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.open).toBe(false);
+    expect(screen.getByText(/Thinking process · 3 steps/)).toBeDefined();
+    // Behind the arrow, in order, and not a `[status] thinking` row in sight.
+    expect(blocks[0]!.textContent).toContain("weighing two designs");
+    expect(blocks[0]!.textContent).toContain("going with it");
+    expect(screen.queryByText(/\[status\] thinking/)).toBeNull();
+  });
+
+  /**
+   * The click is also the whole of the streaming story. `Disclosure` is given no `open` prop here,
+   * so React never writes the attribute and no re-render for a newly arrived segment can shut a
+   * block the reader opened. That end of it cannot be driven through the component - assistant-ui's
+   * external store does not pick up a re-rendered `events` prop under Testing Library, as the
+   * windowing and announcer tests both record - so what gets pinned is the absence of the attribute
+   * React would otherwise be fighting the reader over.
+   */
+  it("opens the thinking block when its summary is clicked, and then owns the state itself", () => {
+    const { container } = mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })]);
+    const block = container.querySelector("details")!;
+    expect(block.hasAttribute("open")).toBe(false);
+    fireEvent.click(block.querySelector("summary")!);
+    expect(block.open).toBe(true);
   });
 
   it("still renders a status with no detail", () => {
@@ -145,8 +187,9 @@ describe("transcript rendering", () => {
 
   /**
    * ACP reasoning (#231) renders as the reasoning the mirror already renders: `agent_thought_chunk`
-   * becomes the `status { phase: "thinking" }` part above, so the SDK path and the transcript path
-   * are indistinguishable on screen instead of drawing the same thought two ways.
+   * folds into the same thinking block a run of `status { phase: "thinking" }` does, so the SDK
+   * path and the transcript path are indistinguishable on screen instead of drawing the same
+   * thought two ways.
    */
   it("renders a streamed thought as one thinking block rather than one row per chunk", () => {
     mount([
@@ -154,8 +197,12 @@ describe("transcript rendering", () => {
       evt(1, "agent_thought_chunk", { text: "and the second is cheaper" }),
     ]);
     expect(screen.getByText(/two designs, and the second is cheaper/)).toBeDefined();
-    // One marker, not one per chunk.
-    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(1);
+    // One block, and one *step* inside it. A chunk is a fragment of a thought rather than a thought,
+    // so the summary must not offer a step count: "2 steps" would report one sentence as two.
+    expect(screen.queryAllByText(/Thinking process/)).toHaveLength(1);
+    expect(screen.queryAllByText(/steps/)).toHaveLength(0);
+    // And no bare marker survives beside it.
+    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(0);
   });
 
   /**
@@ -561,6 +608,159 @@ describe("transcript composer", () => {
     expect(box.disabled).toBe(true);
     const described = document.getElementById(box.getAttribute("aria-describedby") ?? "");
     expect(described?.textContent).toMatch(/cannot be written/i);
+  });
+});
+
+/**
+ * Files into the composer, by the two routes people actually use.
+ *
+ * Both are library code - `ComposerPrimitive.Input`'s paste handler and
+ * `ComposerPrimitive.AttachmentDropzone`'s drop handler - and both do nothing at all unless
+ * `capabilities.attachments` is true, which is exactly `!!adapters.attachments` on the runtime.
+ * So these cases are about the wiring: that the adapter reaches the runtime, that what it stages
+ * comes back out in the text handed to `onSend`, and that a composer nobody may type in cannot be
+ * dropped on either.
+ *
+ * The events are hand-built because jsdom implements neither `DataTransfer` nor `ClipboardEvent`'s
+ * file list; `dataTransfer`/`clipboardData` are defined onto a plain `Event`, which is the same
+ * shape the library's own dropzone test uses.
+ */
+describe("transcript composer attachments", () => {
+  function png(name = "shot.png"): File {
+    return new File(["not really a png"], name, { type: "image/png" });
+  }
+
+  function dropOf(files: File[]): Event {
+    const event = new Event("drop", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "dataTransfer", {
+      value: { files, types: ["Files"] },
+      configurable: true,
+    });
+    return event;
+  }
+
+  function pasteOf(files: File[]): Event {
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files }, configurable: true });
+    return event;
+  }
+
+  /** The real staging adapter over a machine that accepts everything, so paths look like paths. */
+  function withAdapter(props: { disabled?: boolean } = {}) {
+    const onSend = vi.fn();
+    const writes: string[] = [];
+    const attachments = createStagingAttachmentAdapter({
+      machineId: "m1",
+      cwd: "/w/proj",
+      makeDir: async () => {},
+      writeFile: async (_machineId: string, path: string) => { writes.push(path); },
+    });
+    render(
+      <TranscriptRuntimeProvider
+        events={[]}
+        sessionId="s-1"
+        onSend={onSend}
+        attachments={attachments}
+        {...props}
+      >
+        <TranscriptComposer />
+      </TranscriptRuntimeProvider>,
+    );
+    return { onSend, writes };
+  }
+
+  it("takes a pasted image", async () => {
+    withAdapter();
+    fireEvent(screen.getByRole("textbox"), pasteOf([png()]));
+    await waitFor(() => expect(screen.getByText("shot.png")).toBeDefined());
+  });
+
+  it("takes a dropped file", async () => {
+    withAdapter();
+    // Fired at the field rather than at the wrapper: `drop` bubbles, and the dropzone listens in
+    // the capture phase, so a file let go over the text box passes through it exactly as it does in
+    // a browser. It also keeps the test off a selector for an element that has no name of its own.
+    fireEvent(screen.getByRole("textbox"), dropOf([new File(["log"], "server.log", { type: "text/plain" })]));
+    await waitFor(() => expect(screen.getByText("server.log")).toBeDefined());
+  });
+
+  /**
+   * The whole point of the feature, in one assertion: the bytes go to the machine and the message
+   * says where. The path is matched by shape rather than spelled out because the stamp in it is a
+   * clock reading, and the thing under test is that the *same* path was written and sent.
+   */
+  it("stages the file and sends its path alongside the typed text", async () => {
+    const { onSend, writes } = withAdapter();
+    const box = screen.getByRole("textbox");
+    fireEvent(box, pasteOf([png()]));
+    await waitFor(() => expect(screen.getByText("shot.png")).toBeDefined());
+    fireEvent.change(box, { target: { value: "what is wrong here" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    const sent = String(onSend.mock.calls[0]?.[0]);
+    expect(sent).toMatch(/^what is wrong here\n\n\/w\/proj\/\.cadre\/attachments\/\d{8}-\d{6}-\d+[a-z0-9]{5}-shot\.png$/);
+    expect(writes).toContain(sent.split("\n\n")[1]);
+  });
+
+  /** A screenshot pasted with nothing typed is still a message: "look at this" is implied. */
+  it("sends the path alone when nothing was typed", async () => {
+    const { onSend } = withAdapter();
+    fireEvent(screen.getByRole("textbox"), pasteOf([png()]));
+    await waitFor(() => expect(screen.getByText("shot.png")).toBeDefined());
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    expect(String(onSend.mock.calls[0]?.[0])).toMatch(/^\/w\/proj\/\.cadre\/attachments\//);
+  });
+
+  /**
+   * An observer's composer must refuse files too, and this is **not** covered by `isDisabled`.
+   *
+   * The dropzone reads `capabilities.attachments` and its own `disabled` prop and never asks
+   * whether the thread is disabled; the paste handler reads `addAttachmentOnPaste` and the same
+   * capability. So both gates are this component's to close, and without them a viewer who cannot
+   * type could still push a file onto somebody else's machine.
+   */
+  it("refuses both routes while the composer is disabled", async () => {
+    withAdapter({ disabled: true });
+    fireEvent(screen.getByRole("textbox"), pasteOf([png()]));
+    fireEvent(screen.getByRole("textbox"), dropOf([png("dragged.png")]));
+    await waitFor(() => expect(screen.getByRole("textbox")).toHaveProperty("disabled", true));
+    expect(screen.queryByText("shot.png")).toBeNull();
+    expect(screen.queryByText("dragged.png")).toBeNull();
+    // Present but dead, the way Send is: the capability exists on this composer, it is this moment
+    // that does not allow it. Absent would say the session cannot take files at all.
+    expect(screen.getByRole("button", { name: "Attach a file" })).toHaveProperty("disabled", true);
+  });
+
+  /**
+   * No adapter, no paperclip - hidden rather than disabled.
+   *
+   * `useComposerAddAttachment` reports disabled only for `!composer.isEditing`, which a thread
+   * composer never is, so a button rendered here unconditionally would be a live control that
+   * opens a file picker and then silently discards what the user chose.
+   */
+  it("offers no attach button when there is nowhere to put a file", () => {
+    render(
+      <TranscriptRuntimeProvider events={[]} sessionId="s-1" onSend={vi.fn()}>
+        <TranscriptComposer />
+      </TranscriptRuntimeProvider>,
+    );
+    expect(screen.queryByRole("button", { name: "Attach a file" })).toBeNull();
+  });
+
+  /** A refusal has to be reachable from the field, not merely printed near it. */
+  it("says why a file did not attach, where the field points", () => {
+    render(
+      <TranscriptRuntimeProvider events={[]} sessionId="s-1" onSend={vi.fn()}>
+        <TranscriptComposer problem="huge.bin is 91 MB. Attachments are limited to 32 MB." />
+      </TranscriptRuntimeProvider>,
+    );
+    const box = screen.getByRole("textbox");
+    const ids = (box.getAttribute("aria-describedby") ?? "").split(" ").filter((id) => id !== "");
+    const described = ids.map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+    expect(described).toMatch(/limited to 32 MB/);
+    expect(screen.getByRole("alert").textContent).toMatch(/huge\.bin/);
   });
 });
 

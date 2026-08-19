@@ -36,6 +36,48 @@ test("submitting composer text records session input", async ({ page }) => {
   );
 });
 
+/**
+ * Dropping a file, in a browser that has a real drag-and-drop implementation.
+ *
+ * jsdom has neither `DataTransfer` nor `DragEvent`, so the unit tests dispatch a hand-built event
+ * with the one field the library reads defined onto it - which proves the wiring and cannot prove
+ * that a real drag reaches it. This does: the transfer is built in the page, kept as a handle
+ * across two evaluations so the same object carries both events, and dispatched as the events
+ * Chromium itself would send.
+ *
+ * Tauri's native drag-drop is off (`dragDropEnabled: false`, set in 277a4986 because it suppressed
+ * in-webview HTML5 DnD and broke the dockview tab drag), so this HTML5 path is the only one there
+ * is in the desktop app as well as in browser mode.
+ */
+test("dropping a file onto the composer stages it as an attachment", async ({ page }) => {
+  await gotoScenario(page, "session-transcript");
+
+  const transfer = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(["a log line\n"], "cadred.log", { type: "text/plain" }));
+    return data;
+  });
+
+  const fire = (kind: string) =>
+    page.evaluate(
+      ({ kind, data }) => {
+        const field = document.querySelector("textarea[aria-label='Message']");
+        if (field === null) throw new Error("the composer has no message field");
+        field.dispatchEvent(new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: data }));
+      },
+      { kind, data: transfer },
+    );
+
+  // Held over the composer: the zone says so, which is the only feedback there is that letting go
+  // will do anything at all.
+  await fire("dragenter");
+  await expect(page.locator("[data-dragging='true']")).toBeVisible();
+
+  await fire("drop");
+  await expect(page.getByText("cadred.log")).toBeVisible();
+  await expect(page.locator("[data-dragging='true']")).toHaveCount(0);
+});
+
 test("opens settings from the rail and changes theme mode", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 
@@ -156,10 +198,14 @@ test("choosing a project re-scopes the chat list and persists the selection", as
   await gotoScenario(page, "sidebar-default");
   await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toBeVisible();
 
-  await page.getByLabel("active project").click();
+  await page.getByLabel("active workspace").click();
   await page.getByRole("menuitem", { name: "select project api" }).click();
 
-  await expect(page.getByLabel("active project")).toContainText("D:/scratch/api");
+  // The switcher's title line is the workspace, so the project it moved to is the second line and
+  // the path is that line's tooltip.
+  const trigger = page.getByLabel("active workspace");
+  await expect(trigger).toContainText("api");
+  await expect(trigger.getByTitle("D:/scratch/api")).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" }).getByText("Sketch the ingest endpoint")).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toHaveCount(0);
   const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").activeProjectKey);
@@ -172,7 +218,7 @@ test("choosing a project re-scopes the chat list and persists the selection", as
 // nothing here can pass because the test itself clicked into the right place.
 test("Add project in the switcher opens a usable dialog and sends project.add", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const trigger = page.getByLabel("active project");
+  const trigger = page.getByLabel("active workspace");
 
   await trigger.click();
   await page.getByRole("menuitem", { name: "add project" }).click();
@@ -215,8 +261,8 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
 /**
  * Connect, in the whole app, in a relay workspace: **which transport it builds**.
  *
- * `ConnectionBar` called `controller.connect()` - the *local* dial - from every context, so this
- * press opened a socket to `daemonUrl` and let the relay pool go (local-mode UX spec §7.2). The
+ * The retired `ConnectionBar` called `controller.connect()` - the *local* dial - from every context,
+ * so this press opened a socket to `daemonUrl` and let the relay pool go (local-mode UX spec §7.2). The
  * transport badge is what tells the two apart: the relay pool reports `Relay`, and the old
  * behaviour could only ever produce `Direct` - or, with nothing listening on the daemon port, a
  * connection failure.
@@ -228,9 +274,17 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
  */
 test("Connect in a relay workspace builds the relay transport, not a local socket", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
+  // The pair lives on the Connection page of workspace settings now, reached the way a user reaches
+  // it: through the sidebar dropdown that names the workspace.
+  await page.getByLabel("active workspace").click();
+  await page.getByRole("menuitem", { name: "workspace settings" }).click();
+  await page
+    .getByRole("navigation", { name: "workspace sections" })
+    .getByRole("button", { name: "Connection" })
+    .click();
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
 
-  await page.getByRole("button", { name: "Connect" }).click();
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
 
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Connected");
   await expect(page.getByLabel("transport", { exact: true })).toContainText("Relay");

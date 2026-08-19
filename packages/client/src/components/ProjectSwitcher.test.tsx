@@ -72,7 +72,7 @@ function mount(store = createSessionStore(), controller = stubController()) {
 }
 
 async function openAddProject(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByLabelText("active project"));
+  await user.click(screen.getByLabelText("active workspace"));
   await user.click(screen.getByRole("menuitem", { name: "add project" }));
 }
 
@@ -89,13 +89,14 @@ describe("ProjectSwitcher add project", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [cadreProject] });
     mount(store);
 
-    screen.getByLabelText("active project").focus();
+    screen.getByLabelText("active workspace").focus();
     await user.keyboard("{Enter}");
-    // One entry, so one ArrowDown past it lands on Add project.
-    await user.keyboard("{ArrowDown}");
+    // One entry, then Workspace settings, then Add project. Invite people is not in the way here:
+    // this is a local context, which has no workspace to invite anybody to.
+    await user.keyboard("{ArrowDown}{ArrowDown}");
     expect(document.activeElement).toBe(screen.getByRole("menuitem", { name: "add project" }));
     // Spec §10.3: a distinct item, separated from the entries above it.
-    expect(screen.getByRole("separator")).toBeDefined();
+    expect(screen.getAllByRole("separator").length).toBeGreaterThan(0);
 
     await user.keyboard("{Enter}");
 
@@ -108,7 +109,7 @@ describe("ProjectSwitcher add project", () => {
     const user = userEvent.setup();
     mount();
 
-    const trigger = screen.getByLabelText("active project");
+    const trigger = screen.getByLabelText("active workspace");
     expect(trigger.hasAttribute("disabled")).toBe(false);
     await user.click(trigger);
 
@@ -243,7 +244,7 @@ describe("ProjectSwitcher add project", () => {
     seedRelayContext(store, undefined);
     const { controller } = mount(store);
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
     const item = screen.getByRole("menuitem", { name: "add project" });
     expect(item.getAttribute("data-disabled")).not.toBeNull();
     expect(item.textContent).toMatch(/loading workspaces/i);
@@ -293,7 +294,7 @@ describe("ProjectSwitcher add project", () => {
     seedRelayContext(store, orgTree(), "w-gone");
     mount(store);
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
 
     expect(screen.queryByRole("menuitem", { name: "add project" })).toBeNull();
   });
@@ -305,7 +306,7 @@ describe("ProjectSwitcher add project", () => {
     seedRelayContext(store, orgTree("viewer"));
     mount(store);
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
 
     expect(screen.queryByRole("menuitem", { name: "add project" })).toBeNull();
   });
@@ -380,6 +381,6 @@ describe("ProjectSwitcher add project", () => {
     await screen.findByRole("dialog");
     await user.click(screen.getByRole("button", { name: /^Cancel$/ }));
 
-    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("active project")));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText("active workspace")));
   });
 });

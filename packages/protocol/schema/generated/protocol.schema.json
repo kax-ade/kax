@@ -3887,6 +3887,19 @@
         "T3"
       ]
     },
+    "RecoveryCodeWrapReplaceRequest": {
+      "type": "object",
+      "properties": {
+        "recoveryCodeWrap": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "recoveryCodeWrap"
+      ],
+      "additionalProperties": true
+    },
     "RecoveryCodeWrapResponse": {
       "type": "object",
       "properties": {

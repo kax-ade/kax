@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fileURLToPath, URL } from "node:url";
 import { assetsInlineLimit, katexWoff2Only } from "./vite.katex";
+import { BUILD_TARGET } from "./src/platform/supported";
 
 const __dirname = fileURLToPath(new URL(".", import.meta.url));
 
@@ -274,6 +275,19 @@ export default defineConfig(({ mode, command }) => {
     },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: {
+      /**
+       * Bind every interface, not just loopback, so a phone or a second machine on the LAN can
+       * load the app. `true` rather than "0.0.0.0" because it takes `::` as well, and the webview
+       * resolves `localhost` to either.
+       *
+       * Two things this does *not* buy, both worth knowing before pointing another machine at it:
+       * `preview.host` inherits this, so the preview server is exposed too; and the relay this
+       * build offers stays `http://localhost:${DEV_PORT}` (see CADRE_OFFICIAL_RELAY_URL), which on
+       * another machine means that machine's own loopback. Overriding it with a LAN address does
+       * not help either -- probeRelay refuses cleartext to anything but loopback
+       * (src/relay/version.ts) -- so cross-machine dev wants a `.localhost` name or TLS.
+       */
+      host: true,
       port: DEV_PORT,
       strictPort: true,
       watch: { ignored: ["**/src-tauri/**"] },
@@ -309,11 +323,15 @@ export default defineConfig(({ mode, command }) => {
        * Only `vite build` reads this. The dev server transpiles at esnext, which is why the
        * gap survived: nothing you can see while developing depends on this line.
        *
-       * The cost is the web build's floor -- Chrome 89, Safari 15, Firefox 89, all mid-2021.
-       * There is no support matrix to contradict; buildTarget.test.ts holds the invariant that
-       * actually matters, which is that this never drops below the TypeScript target again.
+       * **Imported rather than written here**, for the same reason the CSP and the version above
+       * are read from tauri.conf.json: the browser floor and the macOS floor are one decision, and
+       * a build target chosen next to the bundler is a decision made where nobody can see the
+       * other half of it. src/platform/supported.ts is the whole argument, including why the
+       * macOS floor is what pins `safari16`. buildTarget.test.ts still holds the invariant that
+       * this never drops below the TypeScript target, and supported.test.ts holds the new one:
+       * that the Safari entry never rises above what the declared minimum macOS ships.
        */
-      target: "es2022",
+      target: [...BUILD_TARGET],
       ...(isWeb ? { outDir: "dist/web", emptyOutDir: true } : {}),
       rollupOptions: {
         input: {

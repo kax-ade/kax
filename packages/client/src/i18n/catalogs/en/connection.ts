@@ -66,23 +66,6 @@ export const connection = {
     versionsAria: "daemon versions",
   },
 
-  connectionBar: {
-    stateAria: "connection state",
-    connected: "Connected",
-    connecting: "Connecting",
-    reconnecting: "Reconnecting",
-    error: "Connection failed",
-    disconnected: "Disconnected",
-    notJoined: "not joined",
-    notJoinedTitle: "You are not on a server for this endpoint. Join one from the corner of the rail.",
-    transportAria: "transport",
-    transportP2p: "P2P",
-    transportRelay: "Relay",
-    transportDirect: "Direct",
-    transportRelayOnly: "relay-only",
-    disconnect: "Disconnect",
-    connect: "Connect",
-  },
 
   daemonUnavailable: {
     sectionAria: "daemon unavailable",
@@ -136,19 +119,6 @@ export const connection = {
     confirm: "Reconnect and hide my address",
   },
 
-  relayControls: {
-    trigger: "Relay",
-    connect: "Connect",
-    onlineAria: "online",
-    offlineAria: "offline",
-    shareTitle: "share {{name}}",
-    share: "share",
-    noMachines: "no machines paired",
-    noServerForWorkspaceTitle: "No server for this workspace",
-    notOnServerTitle: "Not on a server",
-    noServerForWorkspaceBody: "Machines, sharing and relay-only mode belong to a server workspace. Pick or add one in the sidebar.",
-    notOnServerBody: "Join a server from the corner of the rail to connect this desktop to one.",
-  },
 
   relayAuthRequired: {
     sectionAria: "relay sign-in required",

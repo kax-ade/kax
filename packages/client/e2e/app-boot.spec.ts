@@ -55,8 +55,14 @@ test("the shell's own chrome is present, not just some DOM", async ({ page }) =>
   await page.goto(`${origin}/index.html`);
   await expect(page.locator("#root")).not.toBeEmpty({ timeout: 15_000 });
 
-  // Something recognisably CADRE, so a rendered error page cannot pass as success.
-  await expect(page.getByText("CADRE").first()).toBeVisible();
+  /*
+   * Something recognisably CADRE, so a rendered error page cannot pass as success. That used to be
+   * the wordmark in the top strip, and the strip was deleted - so the claim moved onto the two
+   * pieces of chrome that are unmistakably this app and that no error page has: the workspace rail
+   * down the side, and the switcher naming the workspace the window is scoped to.
+   */
+  await expect(page.getByRole("navigation", { name: "workspaces" })).toBeVisible();
+  await expect(page.getByLabel("active workspace")).toBeVisible();
 });
 
 // ---------------------------------------------------------------------------

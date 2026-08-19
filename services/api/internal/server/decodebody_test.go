@@ -167,6 +167,23 @@ func decodedMembers() []decodedMember {
 			},
 		},
 		{
+			// `PUT /auth/recovery/code-wrap`'s only member, and it is the string that becomes the
+			// user's sole way back into their account. A case variant choosing which one is stored
+			// would leave them holding a code that opens nothing.
+			name:        "codeWrapReplaceRequest.recoveryCodeWrap",
+			canonical:   `{"recoveryCodeWrap":"rcw"}`,
+			shadowed:    `{"recoveryCodeWrap":"rcw","RECOVERYCODEWRAP":"other"}`,
+			variantOnly: `{"RecoveryCodeWrap":"rcw"}`,
+			nulled:      `{"recoveryCodeWrap":null}`,
+			extraKey:    `{"recoveryCodeWrap":"rcw","recoveryPublicKey":"ignored"}`,
+			want:        "rcw",
+			read: func(body string) (string, error) {
+				return read(body, decodeReplaceCodeWrapRequest, func(r codeWrapReplaceRequest) string {
+					return r.RecoveryCodeWrap
+				})
+			},
+		},
+		{
 			name:        "wrapEntryRequest.deviceId",
 			canonical:   `{"deviceId":"d1","boxed":"b","nonce":"n","senderPublicKey":"spk"}`,
 			shadowed:    `{"deviceId":"d1","boxed":"b","nonce":"n","senderPublicKey":"spk","DEVICEID":"d2"}`,

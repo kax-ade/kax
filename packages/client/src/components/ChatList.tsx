@@ -7,6 +7,7 @@ import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { VendorIcon } from "./VendorIcon.js";
 import { useChatListModel } from "./use-chat-list.js";
+import { MachineSpawnButton } from "./ProjectActions.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 
 const STATUS: Record<string, string> = {
@@ -60,7 +61,7 @@ export function ChatList({
   heading?: boolean;
 }) {
   const t = useT();
-  const { entries, hosts } = useChatListModel();
+  const { active, entries, hosts } = useChatListModel();
   const transcripts = useSessionState((s) => s.transcripts);
   // Not derivable from `transcripts`: whether an event is a witness to activity depends on the state
   // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
@@ -103,7 +104,10 @@ export function ChatList({
           <p className="px-2 py-3 text-xs text-muted-foreground">
             {t("session.chatList.noProjects")}
           </p>
-        ) : hosts.length === 0 ? (
+        ) : hosts.every((host) => host.sessions.length === 0) ? (
+          /* Keyed on the sessions rather than on `hosts`, which is no longer the same question: a
+             host is listed for a machine the project *could* run on, so an untouched project draws a
+             row and a `+` per machine and would otherwise say nothing about being empty. */
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
         {hosts.map((host) => (
@@ -118,7 +122,10 @@ export function ChatList({
                 aria-label={t(host.online ? "session.chatList.machineOnline" : "session.chatList.machineOffline")}
                 className={cn("h-1.5 w-1.5 shrink-0 rounded-full", host.online ? "bg-ok" : "bg-muted-foreground")}
               />
-              <span className="min-w-0 truncate">{host.name}</span>
+              <span className="min-w-0 flex-1 truncate">{host.name}</span>
+              {/* The `+` lives here, not beside the project name: a project is a name, so it has no
+                  machine to aim a spawn at, and this row is the first place on screen that does. */}
+              <MachineSpawnButton host={host} entry={active} />
             </h3>
             <ul>
               {host.sessions.map((session) => (

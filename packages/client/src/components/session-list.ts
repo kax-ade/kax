@@ -59,10 +59,30 @@ export interface ProjectEntry {
    * disabled control that can never enable is worse than offering none.
    */
   checkouts: ProjectCheckout[];
-  /** The org project this entry *is*, when a relay tree named it. What "Add checkout" needs. */
+  /** The org project this entry *is*, when a relay tree named it. What a checkout is written under. */
   orgProject?: OrgProjectNode;
   /** The first non-`ok` health among the checkouts - what a "Reconnect" affordance keys on. */
   health: VcsHealth;
+}
+
+/**
+ * One directory on one machine a session can be started in - what the `+` on a machine row offers.
+ *
+ * `project` is the daemon's own record and is what carries vcs capabilities, so a worktree can only
+ * be offered when it is present. It is absent for a checkout the machine has not registered (or has
+ * not reported yet), which is exactly the case `indexOrg` drops from {@link ProjectEntry.checkouts} -
+ * the path is still worth offering, because the spawn can register it on the way.
+ */
+export interface SpawnPathOption {
+  path: string;
+  project?: ProjectInfo;
+  /** The org record that scopes the path, when a relay tree named it. */
+  checkout?: OrgCheckoutInfo;
+}
+
+/** The option a daemon project (with its org checkout, when there is one) stands for. */
+export function pathOption(project: ProjectInfo, checkout?: OrgCheckoutInfo): SpawnPathOption {
+  return { path: checkout?.path ?? project.path, project, checkout };
 }
 
 export interface HostGroup {
@@ -71,6 +91,33 @@ export interface HostGroup {
   online: boolean;
   /** Most recent activity first. */
   sessions: SessionSummary[];
+  /**
+   * Where a session could be started on this machine, for the active entry. May be empty - a machine
+   * in the workspace with nothing checked out on it is listed anyway, because the whole point of a
+   * virtual project is that the path is chosen per session rather than at creation.
+   */
+  paths: SpawnPathOption[];
+  /**
+   * Whether the roster actually names this machine.
+   *
+   * False for the synthetic group `groupSessionsByMachine` invents when a session names a machine the
+   * roster does not have. Such a row is a report of sessions that exist, not an offer: it has no
+   * capabilities, no owner to ask, and a `+` on it would aim a spawn at an id nothing can confirm.
+   */
+  known: boolean;
+}
+
+/**
+ * Whether a machine belongs to a workspace, from the client's point of view.
+ *
+ * The roster is per relay, not per workspace, and only some rows carry a `workspaceId` - a row
+ * without one is not scoped and is offered everywhere, which is what a single-workspace relay looks
+ * like. An unknown `workspaceId` (no org tree yet) admits everything for the same reason: filtering
+ * on silence would empty the list on a perfectly healthy relay.
+ */
+export function machineForWorkspace(machine: MachineInfo, workspaceId: string | undefined): boolean {
+  const scoped = machine as MachineInfo & { workspaceId?: string };
+  return !scoped.workspaceId || !workspaceId || scoped.workspaceId === workspaceId;
 }
 
 export interface ChatListModel {
@@ -81,7 +128,14 @@ export interface ChatListModel {
   entries: ProjectEntry[];
   /** The selected entry, or the first one when the persisted key names nothing. */
   active?: ProjectEntry;
-  /** The active entry's sessions, by host. Hosts with no sessions in this project are dropped. */
+  /**
+   * The active entry's sessions, by host - and the hosts it could be started on, which is not the
+   * same set. A machine is listed when it holds sessions in this project, when it holds a path the
+   * project could be started in, or when the project is a relay one and the machine is in the
+   * workspace: that last arm is what puts "every machine, including your own" under a project that
+   * is nothing but a name. Machines with neither sessions nor paths are dropped for an inferred
+   * directory, where there is no project to start anything in.
+   */
   hosts: HostGroup[];
 }
 
@@ -325,6 +379,8 @@ type OrgMatch = ProjectEntry | null;
 interface OrgIndex {
   /** One entry per project of the active workspace, in tree order. */
   entries: ProjectEntry[];
+  /** Which workspace that was - the tree's own fallback, resolved once. What scopes the machine list. */
+  activeWorkspaceId?: string;
   /** `machineId:daemonProjectId` of every checkout in the tree. */
   byDaemonProject: Map<string, OrgMatch>;
   /** Normalized checkout path of every checkout in the tree. */
@@ -390,7 +446,52 @@ function indexOrg(
     }
   }
 
-  return { entries, byDaemonProject, byPath };
+  return { entries, activeWorkspaceId: active?.workspaceId, byDaemonProject, byPath };
+}
+
+/**
+ * Every path the entry could start a session in, per machine.
+ *
+ * Read from **both** sides, because neither is complete. `entry.checkouts` holds only the checkouts
+ * whose daemon project resolved (see `indexOrg`), so a checkout on a machine that is offline or has
+ * not reported its projects is missing from it - and that is a path the user should still see, since
+ * the spawn registers what it needs on the way. `orgProject.checkouts` holds every checkout the relay
+ * knows and no vcs information at all. Deduped by normalized path, keeping whichever side resolved
+ * the daemon project: that record is what the "Run in" control reads its capabilities from.
+ */
+function candidatePaths(entry: ProjectEntry, daemonProjects: Map<string, ProjectInfo>): Map<string, SpawnPathOption[]> {
+  const byMachine = new Map<string, Map<string, SpawnPathOption>>();
+
+  function add(machineId: string, option: SpawnPathOption): void {
+    const key = normalizePath(option.path) || option.path;
+    let held = byMachine.get(machineId);
+    if (!held) byMachine.set(machineId, (held = new Map()));
+    const already = held.get(key);
+    if (!already) {
+      held.set(key, option);
+      return;
+    }
+    held.set(key, {
+      path: already.project ? already.path : option.project ? option.path : already.path,
+      project: already.project ?? option.project,
+      checkout: already.checkout ?? option.checkout,
+    });
+  }
+
+  for (const checkout of entry.orgProject?.checkouts ?? []) {
+    add(checkout.machineId, {
+      path: checkout.path,
+      project: checkout.daemonProjectId
+        ? daemonProjects.get(`${checkout.machineId}:${checkout.daemonProjectId}`)
+        : undefined,
+      checkout,
+    });
+  }
+  for (const held of entry.checkouts) {
+    add(held.checkout?.machineId ?? held.project.machineId, pathOption(held.project, held.checkout));
+  }
+
+  return new Map([...byMachine].map(([machineId, held]) => [machineId, [...held.values()]]));
 }
 
 /**
@@ -477,6 +578,26 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
   const inferred = new Map<string, ProjectEntry>();
   let none: ProjectEntry | undefined;
 
+  /**
+   * The active entry, as far as it can be known before the pass below runs.
+   *
+   * Registered and org entries are all built by now, and those are the only kinds that can hold a
+   * path - an inferred directory has no project record to start anything in. So looking it up early
+   * is enough to decide which machines the entry can be started on, and the `activeKey` fallback at
+   * the bottom re-runs the whole pass with the resolved key when the persisted one named nothing.
+   */
+  const activeEntry = activeKey === undefined
+    ? undefined
+    : (index?.entries.find((entry) => entry.key === activeKey) ?? registered.get(activeKey));
+  const candidates = activeEntry ? candidatePaths(activeEntry, daemonProjects) : new Map<string, SpawnPathOption[]>();
+  /**
+   * Which ids are real roster rows, so the workspace arm below cannot invent a spawn target.
+   * `groupSessionsByMachine` appends a synthetic "Unknown machine" group per machine id a session
+   * names and the roster does not, and offering a `+` on one would address a machine nothing knows
+   * how to reach. Those groups always carry sessions, so they are still listed by the first arm.
+   */
+  const roster = new Set(machines.map((machine) => machine.machineId));
+
   /** sessions of the active entry, per machine, in machine order. */
   const hosts: HostGroup[] = [];
 
@@ -515,14 +636,29 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
       entry.sessionCount += project.sessions.length;
       if (entry.key === activeKey) matched.push(...project.sessions);
     }
-    if (matched.length > 0) {
+    const paths = candidates.get(group.machine.machineId) ?? [];
+    /*
+      Three reasons to list a machine, in the order they were added. Sessions is the original one.
+      A path means the project *is* startable here, which is what keeps a registered project's own
+      machine on screen now that the project row no longer carries a `+`. The workspace arm is the
+      virtual-project requirement: a relay project with nothing checked out anywhere still lists the
+      workspace's machines, because choosing the path is what the `+` is for.
+    */
+    const listed = matched.length > 0
+      || paths.length > 0
+      || (activeEntry?.orgProject !== undefined
+        && roster.has(group.machine.machineId)
+        && machineForWorkspace(group.machine, index?.activeWorkspaceId));
+    if (listed) {
       hosts.push({
         machineId: group.machine.machineId,
         name: group.machine.name,
         online: group.machine.online,
+        known: roster.has(group.machine.machineId),
         sessions: matched.sort(
           (a, b) => time(lastActivityAt(b, transcripts, liveEventAt)) - time(lastActivityAt(a, transcripts, liveEventAt)),
         ),
+        paths,
       });
     }
   }

@@ -5,6 +5,7 @@ mod browser;
 mod credentials;
 mod exec;
 mod paths;
+mod recovery;
 mod reveal;
 
 use std::env;
@@ -12,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
-// The whole boundary between the webview and the host is these seven commands. Deliberately
+// The whole boundary between the webview and the host is these eight commands. Deliberately
 // small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
 //
 // The three `cadre_credentials_*` commands are the app's credential store, added when the relay
@@ -23,8 +24,9 @@ use tauri::Manager;
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
 // anything the argv allowlist does not recognise, `reveal_path` refuses anything outside the state
-// directory, and `open_external_url` refuses any scheme but http and https — none of them trusts
-// its caller.
+// directory, `open_external_url` refuses any scheme but http and https, and `save_recovery_kit`
+// writes only where a native dialog put the user in charge of the path — none of them trusts its
+// caller.
 
 /// What the app says when it has no `cadre` to run, in the shape `daemonStatusFromError`
 /// (`packages/client/src/daemon/status.ts`) parses out of a rejection — so it renders as the panel's
@@ -156,9 +158,29 @@ fn open_external_url(url: String) -> Result<(), String> {
     browser::open_external_url(&url)
 }
 
+/// Save the recovery-code kit to one file the user picks (rotation design §4). `Ok(false)` means the
+/// dialog was dismissed, which is not an error. See `recovery.rs` for why this is a command of the
+/// app's own rather than a wider `fs:scope`.
+///
+/// `async` on a synchronous function is load-bearing: it puts the body on the runtime's blocking pool
+/// rather than the main thread, and `blocking_save_file` deadlocks if it runs on the main thread.
+#[tauri::command(async)]
+fn save_recovery_kit(
+    app: tauri::AppHandle,
+    contents: String,
+    suggested_name: String,
+) -> Result<bool, String> {
+    recovery::save_recovery_kit(&app, &contents, &suggested_name)
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_fs::init())
+        // Registered, unlike `tauri_plugin_opener` below, because `DialogExt::dialog()` reads the
+        // plugin's managed state and so cannot work as a bare library call. `capabilities/default.json`
+        // grants no `dialog:` permission, so the plugin's own `save`/`open`/`message` commands stay
+        // unreachable from the webview and `save_recovery_kit` remains the one file-saving verb.
+        .plugin(tauri_plugin_dialog::init())
         // `tauri_plugin_opener` is deliberately **not** registered: `open_external_url` calls its
         // free function from here, so the webview gains one narrow verb instead of the plugin's
         // `open_url` / `open_path` / `reveal_item_in_dir` command surface. `browser.rs` explains.
@@ -169,7 +191,8 @@ fn main() {
             cadre_credentials_upsert,
             cadre_credentials_sign_out,
             reveal_path,
-            open_external_url
+            open_external_url,
+            save_recovery_kit
         ])
         .run(tauri::generate_context!())
         .expect("error while running CADRE");

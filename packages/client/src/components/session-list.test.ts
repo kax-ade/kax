@@ -131,6 +131,32 @@ describe("buildChatListModel with an org tree", () => {
     expect(model.hosts.flatMap((host) => host.sessions.map((s) => s.sessionId))).toEqual(["s-1", "s-2"]);
   });
 
+  /**
+   * A machine that only a session names is a report, not an offer.
+   *
+   * `groupSessionsByMachine` invents a host for a `machineId` the roster does not have, so those
+   * sessions are visible rather than silently dropped. It carries no capabilities and there is nobody
+   * to ask whether this user owns it, so the row must not claim the project can be *started* there -
+   * which is what `known` is read for: a virtual project offers a `+` on a real machine only.
+   */
+  it("marks a host the roster does not name, so nothing offers to spawn on it", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [
+        ...SPANNED_SESSIONS.slice(0, 1),
+        session("s-ghost", { machineId: "m-gone", projectId: "daemon-a", cwd: "C:/work/cadre" }),
+      ],
+      projects: SPANNED_PROJECTS,
+      transcripts: new Map(),
+      org: spannedTree(),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.hosts.map((host) => [host.name, host.known])).toEqual([["Studio", true], ["Unknown machine", false]]);
+    // Still listed with its session, which is the whole reason the synthetic group exists.
+    expect(model.hosts[1]!.sessions.map((session) => session.sessionId)).toEqual(["s-ghost"]);
+  });
+
   // Both lookups have to apply the same precedence. The path index guarded this; the id index did
   // not, so an inactive workspace visited later overwrote the live entry with `null` and took the
   // active project's sessions off the list with it.
@@ -206,6 +232,88 @@ describe("buildChatListModel with an org tree", () => {
     expect(model.entries).toHaveLength(1);
     expect(model.entries[0]!.sessionCount).toBe(2);
     expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop"]);
+  });
+
+  /**
+   * Requirement 2, and the case the old model had no answer for: an org project is created with no
+   * path at all (`createOrgProject` takes a name), so until somebody checks it out there is nothing
+   * to key a host on. Listing the workspace's machines anyway is what gives each one a row - and a
+   * `+` - and `paths: []` is the honest report that nothing is registered on them yet.
+   */
+  it("lists every machine in the workspace for a project with no checkouts at all", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.active?.key).toBe("org:op-cadre");
+    expect(model.hosts.map((host) => [host.name, host.paths.length, host.sessions.length]))
+      .toEqual([["Studio", 0, 0], ["Laptop", 0, 0]]);
+  });
+
+  /**
+   * The gap `indexOrg` leaves. It attaches a checkout to the entry only when the checkout names a
+   * `daemonProjectId` *and* that machine reported the project, so a checkout on a machine that is
+   * offline - or simply has not answered `project.list` yet - is absent from `entry.checkouts`
+   * entirely. Reading the org project's own records as well is what keeps that path offerable: it is
+   * a real directory on a real machine, and the spawn registers it when it is chosen.
+   */
+  it("offers a checkout on a machine that never reported the project", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio"), machine("m-2", "Laptop", false)],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [
+          checkout("op-cadre", "m-2", "D:/work/cadre", null),
+        ])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    const laptop = model.hosts.find((host) => host.machineId === "m-2");
+    expect(laptop?.online).toBe(false);
+    expect(laptop?.paths.map((option) => option.path)).toEqual(["D:/work/cadre"]);
+    // Nothing resolved it, so the dialog has no vcs capabilities to offer - and says so by omission
+    // rather than by inventing a project record.
+    expect(laptop?.paths[0]!.project).toBeUndefined();
+    expect(laptop?.paths[0]!.checkout?.checkoutId).toBe("co-op-cadre-m-2");
+  });
+
+  /**
+   * A machine scoped to another workspace is not a place this project can run, so it gets no row and
+   * no `+`. `machineForWorkspace` is the filter, and the reason is that offering the row would be
+   * offering a spawn the relay would refuse.
+   */
+  it("leaves out a machine that belongs to another workspace", () => {
+    const model = buildChatListModel({
+      machines: [
+        { ...machine("m-1", "Studio"), workspaceId: "ws-core" } as MachineInfo,
+        { ...machine("m-3", "Elsewhere"), workspaceId: "ws-other" } as MachineInfo,
+      ],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: orgTree([{
+        workspaceId: "ws-core",
+        name: "Core",
+        projects: [orgProject("op-cadre", "ws-core", "cadre", [])],
+      }]),
+      workspaceId: "ws-core",
+    });
+
+    expect(model.hosts.map((host) => host.name)).toEqual(["Studio"]);
   });
 
   it("offers only the active workspace's projects, and hides the other workspace's sessions", () => {
@@ -344,7 +452,15 @@ describe("buildChatListModel entries", () => {
     expect(model.entries.map((entry) => entry.key)).toEqual(["p-1"]);
     expect(model.entries[0]!.sessionCount).toBe(0);
     expect(model.active?.key).toBe("p-1");
-    expect(model.hosts).toEqual([]);
+    /*
+      The machine is listed although it has no sessions, and this is the change that moved the `+`
+      onto the machine row: a host is now "a machine this project could run on", not "a machine this
+      project is already running on". Without it a project with nothing in it had no row to hang a
+      spawn control from, which is why the old project-level button had to guess a checkout.
+    */
+    expect(model.hosts.map((host) => [host.machineId, host.sessions.length])).toEqual([["m-1", 0]]);
+    expect(model.hosts[0]!.paths.map((option) => option.path)).toEqual(["C:/work/cadre"]);
+    expect(model.hosts[0]!.paths[0]!.project?.projectId).toBe("p-1");
   });
 
   it("folds a second machine's checkout of the same path into the registered project", () => {

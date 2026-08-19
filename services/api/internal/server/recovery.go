@@ -12,11 +12,11 @@ import (
 )
 
 /*
-The recovery routes (§10.1). This file is the read side; recovery_writes.go is the other six.
+The recovery routes (§10.1). This file is the read side; recovery_writes.go is the other seven.
 
 §10.1's ownership transfer is "`cadre-api` deploys read-only against it -> verify equivalence
 -> transfer the writer generation". The seven GETs below are served against the relay's tables
-unconditionally. The six mutating ones are served **only when the generation row says this
+unconditionally. The seven mutating ones are served **only when the generation row says this
 service holds the identity group**, and answer notServedHere's 501 until it does -- so the
 transfer is a bump rather than a deploy of this file.
 
@@ -64,10 +64,10 @@ type RecoveryRoutes struct {
 	// Identity reads devices. Three routes need the caller's device list, and internal/identity
 	// already owns that query -- a second copy here could drift from the first.
 	Identity *identity.Repository
-	// Writes serves the six mutating routes, gated by the writer generation.
+	// Writes serves the seven mutating routes, gated by the writer generation.
 	//
 	// **Nil is the correct value until the cutover**, and is what a deployment that has not set
-	// CADRE_API_IDENTITY_WRITER_GENERATION gets: the six routes are then registered and answer
+	// CADRE_API_IDENTITY_WRITER_GENERATION gets: the seven routes are then registered and answer
 	// 501 unconditionally, exactly as they did before this field existed. Non-nil does not mean
 	// "this service writes" either -- it means "this service will write once the generation row
 	// says so", and until then every one of those routes answers the same 501 for the same
@@ -78,7 +78,7 @@ type RecoveryRoutes struct {
 // registerRecovery mounts the group on the mux.
 //
 // Method-qualified patterns, so `http.ServeMux` answers 405 with an `Allow` header for a wrong
-// method rather than 404 -- and so that the six unserved mutating routes can be registered on
+// method rather than 404 -- and so that the seven unserved mutating routes can be registered on
 // the same paths as their read counterparts.
 func registerRecovery(mux *http.ServeMux, routes *RecoveryRoutes) {
 	if routes.Verifier == nil || routes.Recovery == nil || routes.Identity == nil {
@@ -106,7 +106,7 @@ func registerRecovery(mux *http.ServeMux, routes *RecoveryRoutes) {
 	registerRecoveryWrites(mux, routes, guarded)
 }
 
-// registerRecoveryWrites mounts the six mutating routes, or refuses them.
+// registerRecoveryWrites mounts the seven mutating routes, or refuses them.
 //
 // # Registered either way, never left out
 //
@@ -147,6 +147,9 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 	// distinguisher: 401 is the answer to an anonymous caller whether or not a writer is
 	// configured, and whether or not the cutover has happened.
 	guarded("POST /auth/recovery/provision", handlers.provision)
+	// The PUT that pairs with the GET registered above. Method-qualified patterns are what let one
+	// path carry a read and a write with different handlers.
+	guarded("PUT /auth/recovery/code-wrap", handlers.replaceCodeWrap)
 	guarded("POST /auth/recovery/wrap", handlers.wrap)
 	guarded("POST /auth/recovery/shares", handlers.provisionShares)
 	guarded("DELETE /auth/recovery/shares", handlers.deleteShares)
@@ -154,10 +157,16 @@ func registerRecoveryWrites(mux *http.ServeMux, routes *RecoveryRoutes, guarded 
 	guarded("DELETE /workspaces/{id}/org-recovery", handlers.clearOrgRecovery)
 }
 
-// writeRoutePatterns is the six mutating routes, in one place so the served and the refused
+// writeRoutePatterns is the seven mutating routes, in one place so the served and the refused
 // registration cannot disagree about which paths exist.
+//
+// A route missing from this list is a route that 404s on a deployment with no writer -- and on
+// `/auth/recovery/code-wrap` that is worse than on the others, because 404 is what the *GET* on the
+// same path answers for an un-provisioned account. A client could not tell "this deployment does
+// not write" from "you have no recovery key".
 var writeRoutePatterns = []string{
 	"POST /auth/recovery/provision",
+	"PUT /auth/recovery/code-wrap",
 	"POST /auth/recovery/wrap",
 	"POST /auth/recovery/shares",
 	"DELETE /auth/recovery/shares",

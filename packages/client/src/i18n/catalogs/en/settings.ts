@@ -36,6 +36,7 @@ export const settings = {
     closeAria: "close settings",
     appearance: "Appearance",
     connection: "Connection",
+    account: "Account",
     keybindings: "Keybindings",
     about: "About",
   },

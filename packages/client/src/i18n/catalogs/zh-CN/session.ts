@@ -167,6 +167,7 @@ export const session = {
     messageAria: "消息",
     placeholder: "输入消息…",
     sendAria: "发送消息",
+    attachAria: "附加文件",
     send: "发送",
   },
 };

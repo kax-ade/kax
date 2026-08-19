@@ -1,8 +1,9 @@
 import type { OrgWorkspaceNode } from "@cadre/protocol";
 import { useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
-import { selectActiveServer, type JoinedServer } from "../store/context.js";
 import { useT } from "../i18n/index.js";
+import { selectActiveServer, type JoinedServer } from "../store/context.js";
+import { parseWorkspaceInvite } from "../relay/invite.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Input } from "./ui/input.js";
@@ -193,7 +194,25 @@ function CreateJoinTabs({
           className="grid gap-3"
           onSubmit={(event) => {
             event.preventDefault();
-            void run(() => controller.joinWorkspace(inviteCode.trim()).then(() => undefined));
+            /*
+             * The box takes a code **or** the `cadre://join` link the invite page hands out, because
+             * the app generates that link and had no way to accept it: pasting one submitted the
+             * whole url as a code and the relay refused it with nothing that explained why.
+             *
+             * A link naming a *different* relay is refused rather than redeemed. The code would be
+             * sent to the server this dialog is on, where it is not valid, and the resulting failure
+             * would read as "bad code" when the real answer is "wrong server".
+             */
+            const parsed = parseWorkspaceInvite(inviteCode);
+            if ("problem" in parsed) {
+              setProblem(parsed.problem);
+              return;
+            }
+            if (parsed.relayUrl && parsed.relayUrl !== server.relayUrl) {
+              setProblem(`That invite is for ${parsed.relayUrl}. Join that server first.`);
+              return;
+            }
+            void run(() => controller.joinWorkspace(parsed.code).then(() => undefined));
           }}
         >
           <div className="grid gap-2">

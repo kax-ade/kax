@@ -1,7 +1,10 @@
 import { useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
-import type { OrgCheckoutInfo, OrgProjectNode, ProjectInfo, SpawnTargetMsg, Vendor } from "@cadre/protocol";
+import type { OrgProjectNode, SpawnTargetMsg, Vendor } from "@cadre/protocol";
+import type { SpawnPathOption } from "./session-list.js";
+import { normalizePath } from "./machine-overview.js";
+import { useMachineOwnership } from "./use-machine-ownership.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
 import { Label } from "./ui/label.js";
@@ -65,33 +68,27 @@ import {
  * the real ones has to answer for `pty` and `codex` first.
  */
 export function SpawnFlow({
-  project,
-  checkout,
+  machineId,
+  entryName,
+  paths,
   orgProject,
   onClose,
+  fetchImpl,
 }: {
-  project: ProjectInfo;
-  checkout?: OrgCheckoutInfo;
+  /** The machine this spawn is aimed at - the row whose `+` was clicked. */
+  machineId: string;
+  /** What the project is called, for the title. Not a path: the path is chosen below. */
+  entryName: string;
+  /** Where a session could be started on that machine. May be empty for a virtual project. */
+  paths: SpawnPathOption[];
+  /** The org project, when this is a relay one. What makes a *new* path registrable. */
   orgProject?: OrgProjectNode;
   onClose: () => void;
+  /** Test seam for the ownership probe; nothing else in the dialog makes a request. */
+  fetchImpl?: typeof fetch;
 }) {
   const t = useT();
   const controller = useController();
-  const worktrees = useSessionState(useShallow((s) => s.worktrees.get(project.projectId) ?? []));
-  const hasIsolation = project.vcs.capabilities.isolation !== "none";
-  /**
-   * The machine this spawn is aimed at, and what it says it can execute.
-   *
-   * The same id every branch below sends the spawn to, so the control cannot offer a mode the target
-   * has not advertised. `undefined` when that machine is not in the roster - which `SpawnModeChoice`
-   * reads as "not advertised" and answers from its constant, never as "runs nothing".
-   *
-   * The **row**, not its `adapters`: a refusal has to say which of three reasons it is, and the two
-   * that separate a missing CLI from a missing `node-pty` live in `capabilities` and `unavailable`.
-   * Selecting one field was how the control came to blame a native module for an uninstalled CLI.
-   */
-  const targetMachineId = checkout?.machineId ?? project.machineId;
-  const machine = useSessionState(useShallow((s) => s.machines.get(targetMachineId)));
   const [vendor, setVendor] = useState<Vendor>("claude");
   /**
    * Whether this session is born with a terminal (§7.1) - the choice `SpawnArgs.mode` accepted all
@@ -103,6 +100,55 @@ export function SpawnFlow({
   const [browseOpen, setBrowseOpen] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
+  /**
+   * A path the picker returned that nothing has registered yet.
+   *
+   * Held beside `paths` rather than acted on immediately: the picker used to spawn the moment a
+   * directory was chosen, so the vendor and the interface the dialog happened to be showing were sent
+   * without the reader ever confirming them. It now becomes the selected option, and the writes
+   * happen on Spawn with everything else on screen agreed to.
+   */
+  const [pending, setPending] = useState<SpawnPathOption | undefined>();
+  const [selected, setSelected] = useState<string | undefined>(() => paths[0]?.path);
+
+  const options = pending ? [...paths, pending] : paths;
+  const chosen = options.find((option) => option.path === selected) ?? options[0];
+  /**
+   * Whether spawning would **register** the chosen path rather than use one already on record.
+   *
+   * A path with neither a daemon project nor a checkout is a path nothing knows about, which only the
+   * picker produces; a published checkout whose machine never registered the directory has a
+   * `checkout` and is not this. The distinction is what the ownership gate is about - adding a
+   * directory to somebody else's machine - so it is asked here and re-asked at the write, not
+   * inferred from a button being disabled at the time it was clicked.
+   */
+  const creatingPath = chosen !== undefined && chosen.project === undefined && chosen.checkout === undefined;
+  /** The daemon's own record for the chosen path, when there is one. What carries vcs capabilities. */
+  const project = chosen?.project;
+  const worktrees = useSessionState(useShallow((s) => s.worktrees.get(project?.projectId ?? "") ?? []));
+  const hasIsolation = project !== undefined && project.vcs.capabilities.isolation !== "none";
+  /**
+   * What the target machine says it can execute.
+   *
+   * The **row**, not its `adapters`: a refusal has to say which of three reasons it is, and the two
+   * that separate a missing CLI from a missing `node-pty` live in `capabilities` and `unavailable`.
+   * Selecting one field was how the control came to blame a native module for an uninstalled CLI.
+   * `undefined` when that machine is not in the roster - which `SpawnModeChoice` reads as "not
+   * advertised" and answers from its constant, never as "runs nothing".
+   */
+  const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
+  const machineLabel = machine?.name ?? machineId;
+  /**
+   * Whether a path that does not exist yet can be created here.
+   *
+   * Two conditions, and both are decisions rather than conveniences. A **relay** project is the only
+   * kind whose paths are chosen per session - a local project *is* a registered directory - and a
+   * path may only be added on a machine this user **owns**, asked of the relay rather than assumed
+   * from whichever machine this GUI happens to run on. On anybody else's machine the select above is
+   * the whole offer.
+   */
+  const ownership = useMachineOwnership(machineId, orgProject !== undefined, fetchImpl);
+  const canCreatePath = orgProject !== undefined && ownership === "own";
   /**
    * Whether the target machine can launch the **selected** vendor at all - the question every button
    * below sends a spawn without asking.
@@ -118,7 +164,7 @@ export function SpawnFlow({
    * refused. The vendor select is deliberately left showing both - see the note on the button.
    */
   const availability = vendorAvailability(machine, vendor);
-  const canSpawn = !busy && availability.available;
+  const canSpawn = !busy && availability.available && chosen !== undefined && (!creatingPath || canCreatePath);
   /**
    * Whether the Interface note above has already said *why*, so the note at the button does not say
    * it again.
@@ -126,15 +172,6 @@ export function SpawnFlow({
    * True whenever `SpawnModeChoice` draws its `cli-missing` arm, which is where the daemon's whole
    * sentence goes. The first screenshot of this fix printed those five lines twice inside one small
    * dialog, which reads as a bug in the app rather than a fact about the machine.
-   *
-   * **It used to be false for `codex` and is now true for every vendor**, and that followed the
-   * `terminalAvailability` precedence rather than being decided here: `cli-missing` was reachable only
-   * for a terminal-capable vendor, so `codex`'s interface note was the vendor sentence about terminals
-   * and said nothing about whether the machine had the CLI - and the reader who got there by switching
-   * the select needed the full reason at the button. With D9 gating `pty` for everyone, the vendor arm
-   * stopped diagnosing machines at all and `cli-missing` was ungated, so both vendors now say it in
-   * the same place. Derived from the same call the note is drawn from, which is what keeps the two in
-   * step through a change like that one.
    */
   const reasonShownAbove = terminalAvailability(machine, vendor).reason === "cli-missing";
   /**
@@ -152,13 +189,8 @@ export function SpawnFlow({
       ? `${SPAWN_UNAVAILABLE_NOTE_ID} ${UNSUPPORTED_NOTE_ID}`
       : SPAWN_UNAVAILABLE_NOTE_ID;
 
-  function daemonProjectId(): string {
-    return checkout?.daemonProjectId ?? project.projectId;
-  }
-
-  function buildTarget(): SpawnTargetMsg {
-    const projectId = daemonProjectId();
-    if (!hasIsolation) return { kind: "project", projectId };
+  function buildTarget(projectId: string): SpawnTargetMsg {
+    if (!hasIsolation || !project) return { kind: "project", projectId };
     if (runIn === "worktree.new") {
       return project.defaultRef
         ? { kind: "worktree.new", projectId, base: project.defaultRef }
@@ -180,65 +212,112 @@ export function SpawnFlow({
     return spawnModeArgs(vendor, spawnInterface, machine);
   }
 
-  function spawnCurrent() {
-    if (checkout) {
-      controller.spawnTo(
-        buildTarget(),
-        vendor,
-        { checkoutId: checkout.checkoutId, orgProjectId: checkout.projectId, ...modeArgs() },
-        checkout.machineId,
-      );
-    } else {
-      // Attribute the session to the project's machine so it groups under the right machine
-      // instead of falling into MachineOverview's "Unknown machine" bucket (§4.2.3).
-      controller.spawnTo(buildTarget(), vendor, { ...modeArgs() }, project.machineId);
-    }
-    onClose();
-  }
+  /**
+   * One route to a session, for all three states the Path control can be in.
+   *
+   * A path the daemon already holds spawns **synchronously**, exactly as it always did: nothing is
+   * awaited before `spawnTo`, so nothing can move in between. The other two register what is missing
+   * first - a checkout whose machine never registered the directory needs a daemon project, and a
+   * path the picker just returned needs that and the org checkout record. These were two functions
+   * and had begun to diverge; the writes are the same writes in the same order, so this is one.
+   *
+   * `availability.available` is re-asked here rather than trusted from the button. Between the click
+   * and this line the roster can move - a machine going offline and coming back, a
+   * `daemon.info.result` landing on a row that had said nothing yet - and this route *writes* before
+   * it spawns: a daemon project and a checkout, neither of which is undone by the refusal that would
+   * follow.
+   */
+  async function spawn() {
+    if (!chosen || !availability.available) return;
+    // Re-asked for the same reason `availability` is: the picker outlives the click that opened it,
+    // and the answer this button rests on can move while it is open - a context switched, an
+    // ownership probe resolving to somebody else's machine. Registering a directory is the one write
+    // here that ownership gates, so it is refused at the write rather than only at the control.
+    if (creatingPath && !canCreatePath) return;
+    const orgProjectId = orgProject?.projectId ?? chosen.checkout?.projectId;
+    // `?? undefined`: a checkout's `daemonProjectId` is nullable on the wire, and `null` here would
+    // read as "already registered" and skip the write that registers it.
+    let projectId = chosen.project?.projectId ?? chosen.checkout?.daemonProjectId ?? undefined;
+    let checkoutId = chosen.checkout?.checkoutId;
+    const args = () => ({
+      ...(checkoutId !== undefined && orgProjectId !== undefined ? { checkoutId, orgProjectId } : {}),
+      ...modeArgs(),
+    });
 
-  async function addCheckoutAndSpawn(path: string) {
-    /*
-      Re-asked here, not only on the button that opens the picker. Between the click and the Select
-      the roster can move - a machine going offline and coming back, a `daemon.info.result` landing
-      on a row that had said nothing yet - and this path *writes* before it spawns: a daemon project
-      and a checkout, neither of which is undone by the refusal that follows. The picker is unmounted
-      on the same condition below, so this is the guard for the frame in between.
-    */
-    if (!orgProject || !availability.available) {
-      setBrowseOpen(false);
+    if (projectId !== undefined && (checkoutId !== undefined || orgProject === undefined)) {
+      // Attribute the session to the target machine so it groups under the right machine instead of
+      // falling into MachineOverview's "Unknown machine" bucket (§4.2.3).
+      controller.spawnTo(buildTarget(projectId), vendor, args(), machineId);
+      onClose();
       return;
     }
-    const machineId = targetMachineId;
+
     setBusy(true);
     setError(undefined);
     try {
-      const daemonProject = await controller.addDaemonProject(machineId, path);
-      const nextCheckout = await controller.createCheckout(orgProject.projectId, {
-        machineId,
-        path,
-        daemonProjectId: daemonProject.projectId,
-      });
-      controller.spawnTo(
-        { kind: "project", projectId: daemonProject.projectId },
-        vendor,
-        { checkoutId: nextCheckout.checkoutId, orgProjectId: orgProject.projectId, ...modeArgs() },
-        machineId,
-      );
+      if (projectId === undefined) {
+        projectId = (await controller.addDaemonProject(machineId, chosen.path)).projectId;
+      }
+      if (orgProject && checkoutId === undefined) {
+        checkoutId = (
+          await controller.createCheckout(orgProject.projectId, {
+            machineId,
+            path: chosen.path,
+            daemonProjectId: projectId,
+          })
+        ).checkoutId;
+      }
+      controller.spawnTo(buildTarget(projectId), vendor, args(), machineId);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
-      setBrowseOpen(false);
     }
   }
+
+  /*
+    The Path control is drawn for every relay project, even with a single option, because *which*
+    directory a session runs in is the thing this dialog exists to decide there - the project is a
+    name, and the path belongs to the session. A local project is one registered directory and has
+    nothing to choose, so it renders exactly as it did before.
+  */
+  const showPaths = orgProject !== undefined || options.length > 1;
 
   return (
     <>
       <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
         <DialogContent showCloseButton={false} className="max-w-sm">
-          <DialogHeader><DialogTitle className="text-sm">{t("spawn.spawnFlow.title", { name: project.name })}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle className="text-sm">Spawn in {entryName}</DialogTitle></DialogHeader>
           <div className="flex flex-col gap-2 text-sm">
+            {showPaths ? (
+              <>
+                <Label className="text-xs">{t("spawn.spawnFlow.pathOnMachine", { machine: machineLabel })}</Label>
+                <Select value={chosen?.path ?? ""} onValueChange={setSelected} disabled={options.length === 0}>
+                  <SelectTrigger aria-label={t("spawn.spawnFlow.pathAria")}><SelectValue placeholder={t("spawn.spawnFlow.pathPlaceholder")} /></SelectTrigger>
+                  <SelectContent>
+                    {options.map((option) => (
+                      <SelectItem key={option.path} value={option.path}>{option.path}</SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </>
+            ) : null}
+            {/*
+              Stated rather than left to an absent control, for the reason the vendor select gives
+              below: a reader who cannot start a session here needs to know which of the two reasons
+              it is. "Nothing is checked out on this machine" is theirs to fix on a machine they own,
+              and the owner's to fix on any other.
+            */}
+            {options.length === 0 ? (
+              <p className="text-[10px] text-muted-foreground">
+                {canCreatePath
+                  ? `Nothing is checked out on ${machineLabel} yet - choose a directory with "New path" below.`
+                  : ownership === "pending"
+                    ? `Checking whether ${machineLabel} is yours...`
+                    : `${entryName} is not checked out on ${machineLabel}, and only that machine's owner can add a path there.`}
+              </p>
+            ) : null}
             <Label className="text-xs">{t("spawn.spawnFlow.vendorLabel")}</Label>
             <Select value={vendor} onValueChange={(v) => setVendor(v as Vendor)}>
               <SelectTrigger aria-label={t("spawn.spawnFlow.vendorAria")}><SelectValue /></SelectTrigger>
@@ -262,7 +341,12 @@ export function SpawnFlow({
               value={effectiveSpawnInterface(vendor, spawnInterface, machine)}
               onChange={setSpawnInterface}
             />
-            {hasIsolation ? (
+            {/*
+              Offered only for a path whose daemon project is in hand: `capabilities` come from that
+              record, so a checkout the machine has not reported cannot be asked whether it can hold a
+              worktree. That spawn registers the directory and runs in it directly.
+            */}
+            {hasIsolation && project ? (
               <>
                 <Label className="text-xs">{t("spawn.spawnFlow.runInLabel")}</Label>
                 <Select value={runIn} onValueChange={setRunIn}>
@@ -287,20 +371,19 @@ export function SpawnFlow({
                 </Select>
               </>
             ) : null}
-            {orgProject ? (
+            {canCreatePath ? (
               /*
-                Disabled by the same answer, because this button spawns too - it registers a daemon
-                project and a checkout on the way, and then calls `spawnTo` with the vendor the
-                select above is showing. Left enabled it would be the same refusal, reached after
-                two writes that cannot be taken back.
+                Disabled by the same answer as Spawn, because it leads to the same writes: what this
+                picker returns registers a daemon project and a checkout when Spawn is pressed, and a
+                machine that cannot run the selected vendor would refuse afterwards.
               */
               <Button
                 variant="outline"
-                disabled={!canSpawn}
+                disabled={busy || !availability.available}
                 {...(describedBy === undefined ? {} : { "aria-describedby": describedBy })}
                 onClick={() => setBrowseOpen(true)}
               >
-                {t("spawn.spawnFlow.browseNewPath")}
+                {t("spawn.spawnFlow.newPath")}
               </Button>
             ) : null}
             {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
@@ -340,7 +423,7 @@ export function SpawnFlow({
             <Button
               disabled={!canSpawn}
               {...(describedBy === undefined ? {} : { "aria-describedby": describedBy })}
-              onClick={spawnCurrent}
+              onClick={() => void spawn()}
             >
               {effectiveSpawnInterface(vendor, spawnInterface, machine) === "terminal"
                 ? t("spawn.spawnFlow.spawnTerminalCta")
@@ -351,18 +434,28 @@ export function SpawnFlow({
       </Dialog>
       {/*
         Unmounted the moment the target stops being able to run the vendor, not merely opened from a
-        button that is disabled by then. The picker outlives the click that opened it, and the Select
-        inside it registers a daemon project and a checkout before it spawns - so a roster update
-        arriving while it is open (a machine reconnecting, a `daemon.info.result` landing on a row
-        that had said nothing) would otherwise leave a live path to two writes and a refusal. The
-        note explaining it is already on the dialog behind this.
+        button that is disabled by then. The picker outlives the click that opened it and what it
+        returns leads to two writes, so a roster update arriving while it is open (a machine
+        reconnecting, a `daemon.info.result` landing on a row that had said nothing) would otherwise
+        leave a live route to them. The note explaining it is already on the dialog behind this.
       */}
-      {browseOpen && availability.available ? (
+      {browseOpen && canCreatePath && availability.available ? (
         <PathPicker
-          machineId={targetMachineId}
+          machineId={machineId}
           select="directory"
-          initialPath={checkout?.path ?? project.path}
-          onSelect={(path) => void addCheckoutAndSpawn(path)}
+          initialPath={chosen?.path}
+          onSelect={(path) => {
+            /*
+              A directory the select already lists is *selected*, not added a second time. Browsing to
+              a path that is already checked out here is an ordinary way to arrive at it, and pending
+              it anyway put two items with the same value in the select - so the option the reader
+              then picked was the registered one while the dialog believed it was holding a new path.
+            */
+            const held = paths.find((option) => normalizePath(option.path) === normalizePath(path));
+            setPending(held ? undefined : { path });
+            setSelected(held?.path ?? path);
+            setBrowseOpen(false);
+          }}
           onCancel={() => setBrowseOpen(false)}
         />
       ) : null}

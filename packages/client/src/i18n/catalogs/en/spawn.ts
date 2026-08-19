@@ -37,6 +37,10 @@ export const spawn = {
      */
     worktreePrimary: "{{ref}} (primary)",
     browseNewPath: "Browse new path...",
+    pathOnMachine: "Path on {{machine}}",
+    pathAria: "path",
+    pathPlaceholder: "no path chosen yet",
+    newPath: "New path...",
     spawnCta: "Spawn",
     spawnTerminalCta: "Spawn in a terminal",
   },

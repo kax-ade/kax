@@ -1,59 +1,65 @@
 /**
- * How many Chromiums the e2e suite may run at once — bounded by **cores and by memory**, because
- * one of those is what actually ran out.
+ * How many Chromiums the e2e suite may run at once — bounded by **cores**, with a memory term that
+ * only stops a machine launching browsers that could not possibly fit.
  *
  * `playwright.config.ts` owns the policy; this file owns the arithmetic, so the numbers below can
  * be asserted against machine shapes no developer here has. Nothing else imports it.
  *
- * # The memory bound, and the run that bought it
+ * # The core bound
  *
- * The core bound (`cores / 2`, ceilinged at eight) came from a 32-core developer machine, where
- * sixteen browsers missed the suite's fixed time budgets and eight did not. It says nothing about
- * RAM, and the organisation's Linux runner is the shape that makes the omission matter: **six
- * logical processors and 4,917 MiB**, i.e. 0.8 GiB per core, where the rule asked for three
- * browsers.
+ * `cores / 2`, ceilinged at eight, from a 32-core developer machine where sixteen browsers missed
+ * the suite's fixed time budgets and eight did not. Below the ceiling this is Playwright's own
+ * default, left alone.
  *
- * That was survivable while Playwright's default gave each *file* to one worker: three concurrently
- * running files are three unrelated weights, and the suite was green at 5.9 minutes with a
- * low-water mark of 1,566 MiB free. Turning on `fullyParallel` let three cases from the *same* file
- * run at once, and `rollback.spec.ts` is five cases that each boot a whole workbench. On run
- * 32167594443 all three of its heavy cases started within 2.4 seconds of each other, free memory
- * fell to **139 MiB of 4,917**, and the machine stopped keeping up: `page.goto` of a static
- * `favicon.png` on loopback took 7.2s, and a scenario that is ready in about a second took 14.9s.
- * All three then blew the 30s test budget while the page snapshot showed a healthy, fully booted
- * app in exactly the state asserted. Nothing was broken; nothing was fast enough.
+ * # The memory term, and the measurement that cut it down
  *
- * So a browser is a memory unit as much as a CPU unit, and the quantity to bound is the same one
- * the core rule bounds — the absolute number of browsers — against the other resource.
+ * This briefly read `MIB_PER_WORKER = 2048`, on the theory that `rollback.spec.ts`'s timeouts on
+ * the organisation's Linux runner — **six logical processors and 4,917 MiB** — were starvation, and
+ * that taking it from three browsers to two would fix them. That theory was falsified by the very
+ * next run, and the falsification is recorded here because the arithmetic is the obvious place to
+ * reach for again.
  *
- * # Why 2 GiB apiece
+ * | run | workers | free-memory low water | result |
+ * |---|---|---|---|
+ * | 32167594443 | 3 | 139 MiB of 4,917 | the 3 memento-rewriting `rollback` cases failed, 6.0m |
+ * | 32229004891 | 2 | **103 MiB** of 4,917 | 2 of those same 3 failed, **7.8m** |
  *
- * Measured from the failure rather than guessed: three of them plus vite, the test runner and the
- * OS did not fit in 4,917 MiB, so a browser's share is more than 1,639 MiB. {@link MIB_PER_WORKER}
- * rounds that to the next power of two, which gives the starved runner two workers instead of
- * three and leaves the margin the observed low-water mark did not have.
+ * Halving the browsers did not raise the low-water mark, did not fix the failures, and cost 1.8
+ * minutes of a job issue #230 is open about being too slow. Three things say why the memory reading
+ * was the wrong signal to *steer on* — note the exact claim, which is that this dial does not fix
+ * these tests, not the stronger one that memory pressure played no part at all:
  *
- * **Where the new term binds, stated exactly rather than reassuringly.** It wins whenever a machine
- * has less than 2 GiB for every worker its cores would allow, which is not only the pathological
- * runner: a 16-core machine sold as 16 GB reports ~15.6 GiB and goes from eight workers to seven,
- * and an 8-core/7.9 GiB one from four to three. That is the rule working rather than a regression
- * — those are the same shape as
- * the runner that died, scaled up — but it is a real reduction on machines that were not failing,
- * so the boundary is pinned in the tests rather than left to be discovered. A 32-core/64 GiB
- * developer machine allows 32 by memory and is still held at the ceiling of eight; a 2-core/7.9 GiB
- * GitHub-hosted runner allows three and is still held at one by its cores.
+ * - **`freemem()` is not the headroom it looks like.** On an unconstrained Linux host Node derives
+ *   it from `sysinfo`'s `freeram`, which is `MemFree` — it excludes the page cache, which is
+ *   reclaimable and which a runner fills the moment it checks out a repo and installs dependencies.
+ *   A few hundred MiB "free" on such a box is ordinary rather than terminal. (Some cgroup-aware
+ *   libuv builds compute it differently, so treat this as the likely reading rather than a
+ *   guarantee.) It is also *sampled*, so a lower figure over a longer run is not by itself a
+ *   comparison between two worker counts.
+ * - **No renderer was OOM-killed.** `_fixtures.ts` watches `Target.targetCrashed` precisely so a
+ *   renderer that dies of memory is distinguishable from one that does not, and both runs report
+ *   *no browser crash*: the tests timed out with the page alive and the app booted. That rules out
+ *   the crash path; it does not rule out reclaim stalls or swap.
+ * - **The failures were positional**, and this is the load-bearing one. Three workers failed three
+ *   adjacent cases, two workers failed two adjacent cases, and the file-parallel run before
+ *   `fullyParallel` — same runner, same 4,917 MiB, *more* workers — was green. What changed was that
+ *   one file's own heavyweight cases began running at once, which is a scheduling fact. It is fixed
+ *   where it happens: `e2e/rollback.spec.ts` opts that file out of `fullyParallel`.
  *
- * **Two caveats this arithmetic cannot see**, both worth knowing before trusting it further:
+ * So {@link MIB_PER_WORKER} is 1,024 and is deliberately a **floor, not a tuner**. The number is a
+ * judgement rather than a measurement — nothing here establishes 1 GiB as the least a Chromium plus
+ * Monaco needs — and it is chosen to sit below 1,639 MiB, the per-browser share three concurrent
+ * browsers are measured to have coped with, so that it cannot bind on any machine this suite has
+ * been observed on. What it still does is keep a pathologically small container — plenty of cores, a
+ * gigabyte of RAM — from launching eight browsers. If a future machine really is memory-bound, the
+ * evidence should be a browser crash with an OOM exit code in `_fixtures.ts`'s report rather than a
+ * `freemem()` reading; until then, `CADRE_E2E_WORKERS` is the honest override.
  *
- * - `totalmem()` reports the host's RAM, not a cgroup limit, on some container/Node combinations —
- *   and it fails in the dangerous direction, overestimating capacity. It is *verified* correct on
- *   the runner this was written for: `_fixtures.ts` reports the same 4,917 MiB, and that is the
- *   figure the suite actually exhausted. A future runner where the two disagree needs
- *   `CADRE_E2E_WORKERS`.
- * - Nothing here reserves headroom for the OS, vite and the test runner, and nothing subtracts what
- *   a *neighbouring* job is already using. `freemem()` would, but it is sampled once at config load
- *   and would make the worker count differ run to run — a worse trade than a fixed rule with an
- *   override.
+ * **One caveat this arithmetic cannot see.** `totalmem()` reports the host's RAM, not a cgroup
+ * limit, on some container/Node combinations, and it fails in the dangerous direction by
+ * overestimating capacity. It is *verified* correct on the runner this was written for:
+ * `_fixtures.ts` reports the same 4,917 MiB. A future runner where the two disagree needs
+ * `CADRE_E2E_WORKERS`.
  */
 
 /** The shape of the machine, in the two units that bound a browser. */
@@ -75,10 +81,12 @@ export interface MachineSize {
 export const MAX_WORKERS = 8;
 
 /**
- * Total RAM a single Chromium-plus-Monaco worker is assumed to want. See the note above: derived
- * from the run where three did not fit in 4,917 MiB.
+ * Least RAM a single Chromium-plus-Monaco worker is assumed to need — an explicitly **heuristic**
+ * tiny-machine guard, not a measured minimum. See the note above: it is set below the 1,639 MiB
+ * apiece that three concurrent browsers are measured to have coped with, so it binds only on
+ * machines far smaller than any this suite has been observed on.
  */
-export const MIB_PER_WORKER = 2048;
+export const MIB_PER_WORKER = 1024;
 
 /**
  * The worker count for a machine of this shape — at least one, whatever the numbers say, because a

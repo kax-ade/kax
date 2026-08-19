@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Copy } from "lucide-react";
+import { Copy, Download } from "lucide-react";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { recoverWithCode } from "../../relay/enrolment.js";
 import type { JoinedServer } from "../../store/context.js";
@@ -28,9 +28,22 @@ import { Label } from "../ui/label.js";
 export function ShowRecoveryCode({
   recoveryCode,
   onAcknowledged,
+  onSave,
+  saveStatus,
 }: {
   recoveryCode: string;
   onAcknowledged: () => void;
+  /**
+   * Offer "Save to file" beside Copy.
+   *
+   * Optional, and absent means the button is not rendered — so the sign-in path and the settings path
+   * share one screen while only the callers that can actually write a file offer to. The writing
+   * itself is the caller's, because the two targets differ (a browser download versus a native save
+   * dialog) and this component has no business knowing which one it is inside.
+   */
+  onSave?: () => void;
+  /** Rendered beside the copy status. Empty string shows nothing, including after a cancelled save. */
+  saveStatus?: string;
 }) {
   const t = useT();
   const [copyStatus, setCopyStatus] = useState("");
@@ -64,11 +77,19 @@ export function ShowRecoveryCode({
           <Copy aria-hidden />
           {t("signin.recoveryStep.copyCta")}
         </Button>
+        {onSave ? (
+          <Button type="button" variant="outline" onClick={onSave} aria-label="save recovery code to a file">
+            <Download aria-hidden />
+            Save to file
+          </Button>
+        ) : null}
         <Button type="button" onClick={onAcknowledged}>
           {t("signin.recoveryStep.acknowledgeCta")}
         </Button>
       </div>
-      {copyStatus ? <p className="text-xs text-muted-foreground">{copyStatus}</p> : null}
+      {copyStatus || saveStatus ? (
+        <p className="text-xs text-muted-foreground">{[copyStatus, saveStatus].filter(Boolean).join(" · ")}</p>
+      ) : null}
     </div>
   );
 }

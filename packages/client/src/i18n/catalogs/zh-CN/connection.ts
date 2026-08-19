@@ -51,23 +51,6 @@ export const connection = {
     versionsAria: "守护进程版本",
   },
 
-  connectionBar: {
-    stateAria: "连接状态",
-    connected: "已连接",
-    connecting: "连接中",
-    reconnecting: "重连中",
-    error: "连接失败",
-    disconnected: "已断开",
-    notJoined: "未加入",
-    notJoinedTitle: "你尚未加入该端点所属的服务器。请从侧边栏角落加入一个。",
-    transportAria: "传输方式",
-    transportP2p: "P2P",
-    transportRelay: "中继",
-    transportDirect: "直连",
-    transportRelayOnly: "仅中继",
-    disconnect: "断开连接",
-    connect: "连接",
-  },
 
   daemonUnavailable: {
     sectionAria: "守护进程不可用",
@@ -109,19 +92,6 @@ export const connection = {
     confirm: "重新连接并隐藏我的地址",
   },
 
-  relayControls: {
-    trigger: "中继",
-    connect: "连接",
-    onlineAria: "在线",
-    offlineAria: "离线",
-    shareTitle: "共享 {{name}}",
-    share: "共享",
-    noMachines: "没有已配对的机器",
-    noServerForWorkspaceTitle: "此工作区没有对应的服务器",
-    notOnServerTitle: "尚未加入服务器",
-    noServerForWorkspaceBody: "机器、共享和仅中继模式都属于服务器工作区。请在侧边栏中选择或添加一个。",
-    notOnServerBody: "从侧边栏角落加入一个服务器，把这台桌面端接入其中。",
-  },
 
   relayAuthRequired: {
     sectionAria: "需要登录中继",

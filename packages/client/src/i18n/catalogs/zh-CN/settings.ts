@@ -24,6 +24,7 @@ export const settings = {
     closeAria: "关闭设置",
     appearance: "外观",
     connection: "连接",
+    account: "账户",
     keybindings: "快捷键",
     about: "关于",
   },

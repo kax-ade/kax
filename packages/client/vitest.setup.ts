@@ -46,6 +46,25 @@ if (typeof Element !== "undefined") {
 }
 
 /**
+ * `Blob.arrayBuffer` (and so `File.arrayBuffer`), which jsdom 24 still does not implement.
+ *
+ * Every real target has it - it is how the composer's attachment adapter reads a pasted screenshot
+ * before staging it on the session's machine - so without this the code under test throws
+ * "arrayBuffer is not a function" in jsdom and nowhere else. `FileReader` is implemented, so the
+ * shim is the standard method expressed in terms of the older one.
+ */
+if (typeof Blob !== "undefined" && !Blob.prototype.arrayBuffer) {
+  Blob.prototype.arrayBuffer = function arrayBuffer(this: Blob): Promise<ArrayBuffer> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error ?? new Error("could not read the blob"));
+      reader.readAsArrayBuffer(this);
+    });
+  };
+}
+
+/**
  * Initialise i18next for its side effect, before any test renders.
  *
  * This is what keeps ~158 existing assertions on literal English text passing without a provider

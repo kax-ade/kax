@@ -13,6 +13,7 @@ import {
 } from "react";
 import {
   AssistantRuntimeProvider,
+  AttachmentPrimitive,
   ComposerPrimitive,
   useAuiState,
   MessagePrimitive,
@@ -21,9 +22,10 @@ import {
   useExternalMessageConverter,
   useExternalStoreRuntime,
 } from "@assistant-ui/react";
-import type { AppendMessage } from "@assistant-ui/react";
-import type { TFunction } from "i18next";
+import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
+import { FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
+import type { TFunction } from "i18next";
 import { t, useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
@@ -73,6 +75,31 @@ function firstText(message: AppendMessage): string {
     .map((part) => part.text)
     .join("")
     .trim();
+}
+
+/**
+ * The staged paths, folded into the text of the message.
+ *
+ * `session.input` carries a string and only a string, so this is where an attachment stops being a
+ * structured thing and becomes something an agent can act on: the typed text, a blank line, then one
+ * absolute path per line. The blank line is not decoration - it is what stops a path being read as
+ * the tail of the sentence above it - and paths alone is the right message when the user pasted a
+ * screenshot and typed nothing, because "look at this" is implied by having sent it.
+ *
+ * The text comes out of `content`, which the staging adapter filled in during `send`. Anything with
+ * no `content` contributes nothing rather than an empty line, so an attachment from some future
+ * adapter that does not stage paths degrades to being absent instead of to a blank the agent has to
+ * puzzle over.
+ */
+function withAttachments(text: string, message: AppendMessage): string {
+  const paths = (message.attachments ?? []).flatMap((attachment) =>
+    (attachment.content ?? [])
+      .filter((part): part is { type: "text"; text: string } => part.type === "text")
+      .map((part) => part.text)
+      .filter((path) => path.length > 0),
+  );
+  if (paths.length === 0) return text;
+  return text.length > 0 ? `${text}\n\n${paths.join("\n")}` : paths.join("\n");
 }
 
 /**
@@ -240,6 +267,7 @@ export function TranscriptRuntimeProvider({
   events,
   sessionId,
   onSend,
+  attachments,
   disabled = false,
   viewerUserId,
   ownsUnattributed = false,
@@ -249,6 +277,14 @@ export function TranscriptRuntimeProvider({
   sessionId: string;
   /** Omitted for a read-only transcript (archives, and any view with no controller). */
   onSend?: ((text: string) => void) | undefined;
+  /**
+   * Turns a pasted or dropped file into something the session can be told about.
+   *
+   * Absent for a transcript with nowhere to put bytes - the archive reader, and any session whose
+   * working directory we do not know - and its absence is what the composer reads to decide whether
+   * to offer a paperclip at all: `capabilities.attachments` is exactly `!!adapters.attachments`.
+   */
+  attachments?: AttachmentAdapter | undefined;
   disabled?: boolean;
   /**
    * The reader, so their own turns can be told from the other humans' in a shared session. See
@@ -344,15 +380,23 @@ export function TranscriptRuntimeProvider({
   const onNew = useCallback(
     async (message: AppendMessage) => {
       if (!onSend) return READ_ONLY_ON_NEW();
-      const text = firstText(message);
+      const text = withAttachments(firstText(message), message);
       if (text.length > 0) onSend(text);
     },
     [onSend],
   );
 
   const adapter = useMemo(
-    () => ({ messages, onNew, isDisabled: disabled || onSend === undefined }),
-    [messages, onNew, disabled, onSend],
+    () => ({
+      messages,
+      onNew,
+      isDisabled: disabled || onSend === undefined,
+      // Spread rather than always present, because `capabilities.attachments` is
+      // `!!adapters.attachments`: passing the key with `undefined` behind it is the same as not
+      // passing it, but writing it that way invites someone to "simplify" it into a truthy object.
+      ...(attachments !== undefined ? { adapters: { attachments } } : {}),
+    }),
+    [messages, onNew, disabled, onSend, attachments],
   );
   const runtime = useExternalStoreRuntime(adapter);
 
@@ -827,7 +871,21 @@ export const COMPOSER_FOCUS_ATTR = "data-cadre-composer";
  *   else: no text, and the explanatory prop was never passed in production. `reason` is rendered and
  *   is the field's description, so "why can I not type" is answerable without guessing.
  */
-export function TranscriptComposer({ readOnly = false, reason }: { readOnly?: boolean; reason?: string }) {
+export function TranscriptComposer({
+  readOnly = false,
+  reason,
+  problem,
+}: {
+  readOnly?: boolean;
+  reason?: string;
+  /**
+   * Why the last attachment did not happen, if it did not.
+   *
+   * Owned by the caller because the caller owns the adapter that produces it. See
+   * `AttachmentStagingDeps.onProblem` for why anything has to say this out loud at all.
+   */
+  problem?: string;
+}) {
   const tr = useT();
   // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
   // both: it used the deleted `mirror` concept, and it justified read-only by where the session came
@@ -839,34 +897,115 @@ export function TranscriptComposer({ readOnly = false, reason }: { readOnly?: bo
   // sharing an id makes `aria-describedby` resolve to whichever one the document happens to hold
   // first.
   const noteId = useId();
+  const problemId = useId();
+  /*
+   * Attaching is gated *here*, and this is not the duplication of `isDisabled` it looks like.
+   *
+   * `ComposerPrimitive.Input` disables itself from `thread.isDisabled`, so a stopped session or an
+   * observer cannot type - but neither of the other two ways in consults it. The dropzone reads
+   * `capabilities.attachments` and its own `disabled` prop and nothing else, and the paperclip's
+   * hook reports disabled only for `!composer.isEditing`, which the thread composer never is. So
+   * without this an observer could drop a file onto a composer they cannot type in, and the write
+   * would travel to the daemon to be refused there - a round trip to discover what the UI already
+   * knew.
+   *
+   * Two selectors rather than one returning a pair: `useAuiState` compares what the selector
+   * returns, so an object literal would be a new value on every store notification.
+   */
+  const canAttach = useAuiState((s) => s.thread.capabilities.attachments);
+  const threadDisabled = useAuiState((s) => s.thread.isDisabled);
+  const attachable = canAttach && !threadDisabled;
+  const describedBy = [note !== undefined ? noteId : "", problem !== undefined ? problemId : ""]
+    .filter((id) => id !== "")
+    .join(" ");
   return (
     <ComposerPrimitive.Root className="p-2">
-      <div className="flex items-end gap-2">
-        <ComposerPrimitive.Input
-          rows={1}
-          aria-label={tr("session.transcript.messageAria")}
-          {...(note !== undefined ? { "aria-describedby": noteId } : {})}
-          placeholder={tr("session.transcript.placeholder")}
-          submitMode="enter"
-          {...{ [COMPOSER_FOCUS_ATTR]: "" }}
-          className={cn(
-            // `bg-accent`, not `bg-background`: the composer is a field, and `ui/input.tsx` explains
-            // why only the translucent token works for one - the pane behind this is `--card` in the
-            // buddy layout and `--background` in the workbench one.
-            "h-control min-w-0 flex-1 resize-none rounded-md bg-accent px-3 py-1.5 text-sm disabled:opacity-50",
-            FOCUS_RING_ALWAYS,
-          )}
-        />
-        <ComposerPrimitive.Send
-          aria-label={tr("session.transcript.sendAria")}
-          className={cn(
-            "h-control shrink-0 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)] disabled:opacity-50",
-            FOCUS_RING,
-          )}
-        >
-          {tr("session.transcript.send")}
-        </ComposerPrimitive.Send>
-      </div>
+      <ComposerPrimitive.AttachmentDropzone
+        disabled={!attachable}
+        // The ring is drawn *outside* the box so it cannot reflow the composer when it appears -
+        // a field that shifts under a file the user is still holding is a field they miss.
+        className="rounded-md outline-none ring-offset-2 ring-offset-transparent data-[dragging=true]:ring-2 data-[dragging=true]:ring-primary"
+      >
+        <div className="flex flex-wrap gap-1 pb-1.5 empty:hidden">
+          <ComposerPrimitive.Attachments>
+            {({ attachment }) => (
+              <AttachmentPrimitive.Root className="flex max-w-[14rem] items-center gap-1 rounded-md bg-accent py-1 pl-2 pr-1 text-xs">
+                {attachment.type === "image" ? (
+                  <ImageIcon className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                ) : (
+                  <FileText className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                )}
+                {/* `AttachmentPrimitive.Name` renders a bare fragment and takes no props, so the
+                    truncation has to live on something wrapped around it. */}
+                <span className="truncate">
+                  <AttachmentPrimitive.Name />
+                </span>
+                <AttachmentPrimitive.Remove
+                  aria-label={`Remove ${attachment.name}`}
+                  className={cn(
+                    "shrink-0 rounded-sm p-0.5 text-muted-foreground hover:text-foreground",
+                    FOCUS_RING,
+                  )}
+                >
+                  <X className="size-3" aria-hidden />
+                </AttachmentPrimitive.Remove>
+              </AttachmentPrimitive.Root>
+            )}
+          </ComposerPrimitive.Attachments>
+        </div>
+        <div className="flex items-end gap-2">
+          <ComposerPrimitive.Input
+            rows={1}
+            aria-label={tr("session.transcript.messageAria")}
+            {...(describedBy !== "" ? { "aria-describedby": describedBy } : {})}
+            placeholder={tr("session.transcript.placeholder")}
+            submitMode="enter"
+            // The paste handler is the library's own and does not consult `thread.isDisabled`. A
+            // disabled `<textarea>` fires no paste in a browser, so this changes nothing there; it
+            // is the gate in jsdom, where events reach disabled elements, and the honest statement
+            // of the rule either way.
+            addAttachmentOnPaste={attachable}
+            {...{ [COMPOSER_FOCUS_ATTR]: "" }}
+            className={cn(
+              // `bg-accent`, not `bg-background`: the composer is a field, and `ui/input.tsx` explains
+              // why only the translucent token works for one - the pane behind this is `--card` in the
+              // buddy layout and `--background` in the workbench one.
+              "h-control min-w-0 flex-1 resize-none rounded-md bg-accent px-3 py-1.5 text-sm disabled:opacity-50",
+              FOCUS_RING_ALWAYS,
+            )}
+          />
+          {/* Hidden rather than disabled when no adapter is configured: a permanently dead
+              paperclip on the archive reader would advertise a feature that pane does not have,
+              and the library's own hook would leave it enabled - it reports disabled only for
+              `!composer.isEditing`, which a thread composer never is. */}
+          {canAttach ? (
+            <ComposerPrimitive.AddAttachment
+              disabled={!attachable}
+              aria-label={tr("session.transcript.attachAria")}
+              className={cn(
+                "h-control shrink-0 rounded-md bg-accent px-2.5 text-muted-foreground hover:text-foreground disabled:opacity-50",
+                FOCUS_RING,
+              )}
+            >
+              <Paperclip className="size-4" aria-hidden />
+            </ComposerPrimitive.AddAttachment>
+          ) : null}
+          <ComposerPrimitive.Send
+            aria-label={tr("session.transcript.sendAria")}
+            className={cn(
+              "h-control shrink-0 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)] disabled:opacity-50",
+              FOCUS_RING,
+            )}
+          >
+            {tr("session.transcript.send")}
+          </ComposerPrimitive.Send>
+        </div>
+      </ComposerPrimitive.AttachmentDropzone>
+      {problem !== undefined ? (
+        <p id={problemId} role="alert" className="px-1 pt-1 text-xs text-destructive">
+          {problem}
+        </p>
+      ) : null}
       {note !== undefined ? (
         <p id={noteId} className="px-1 pt-1 text-xs text-muted-foreground">
           {note}
@@ -875,7 +1014,6 @@ export function TranscriptComposer({ readOnly = false, reason }: { readOnly?: bo
     </ComposerPrimitive.Root>
   );
 }
-
 
 /** Transcript with no controller behind it: the archive reader, and anything else read-only. */
 export function ReadOnlyTranscript({
