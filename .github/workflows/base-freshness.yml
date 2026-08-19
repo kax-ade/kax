@@ -57,132 +57,271 @@ jobs:
     name: stale base (rebase gate)
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 5
+    env:
+      REPO: ${{ github.repository }}
+      # The PR's *own* base, not literally `main`: a stacked PR targeting
+      # another feature branch should be measured against that branch, and
+      # forcing it onto main's tip would be simply wrong.
+      BASE_REF: ${{ github.event.pull_request.base.ref }}
+      # `github.event.pull_request.head.sha`, deliberately, and not
+      # `github.sha`. On a `pull_request` event `github.sha` is the *merge*
+      # commit - head merged with the base as of the event - so it contains
+      # the base tip by construction and would report every PR as fresh.
+      HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+      PR_NUMBER: ${{ github.event.pull_request.number }}
+      OVERRIDE_LABEL: ci:stale-base-ok
+      LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
     steps:
-      # No `actions/checkout`. Everything below is three REST calls against
-      # `gh`/`jq`, both preinstalled on the runner image, so the job answers in
-      # seconds and never clones the repo. That matters for a check people are
-      # asked to re-run by hand (see the note on staleness at the end).
-      - name: Compare this PR against the tip of its base branch
+      # No `actions/checkout`. Everything below is three REST calls, so the job
+      # answers in seconds and never clones the repo. That matters for a check
+      # people are asked to re-run by hand (see the note on staleness at the end).
+      #
+      # Those calls were `gh api` until this step was rewritten, and the reason
+      # they are not any more is worth recording. `gh` ships preinstalled on
+      # GitHub's *hosted* runner images and is **not** on this org's self-hosted
+      # fleet, so from the moment #298 changed `runs-on` from `ubuntu-latest` to
+      # `[self-hosted, Linux, X64, build]` every run died at the first call with
+      #
+      #     .../_temp/....sh: line 37: gh: command not found
+      #
+      # 29 of the following 30 runs failed that way. A gate that fails every PR is
+      # indistinguishable from no gate, only noisier, so for a day this file
+      # produced no signal at all. Same shape as the container leak #320 fixed in
+      # `services-image.yml`: a workflow written against a guarantee of the hosted
+      # image, silently revoked by a one-word `runs-on` diff.
+      #
+      # `actions/github-script` carries no such dependency. It runs in the Node
+      # the runner already ships to execute JavaScript actions - present by
+      # construction on any runner, hosted or not - and its client is
+      # authenticated with the same `github.token` under the same two read scopes
+      # declared above. `scripts/check-workflow-runner-tools.mjs` now fails the
+      # build if a self-hosted job reaches for `gh` again.
+      #
+      # `jq` in the next step stays, and that is evidence rather than
+      # inconsistency: the same failing log proves it is installed. Under `set -e`
+      # the `jq` call that encoded the base ref ran without complaint twenty-one
+      # lines before the one that could not find `gh`. `gh` was measured absent on
+      # this fleet; `jq`, `curl` and `docker` were measured present.
+      - name: Look up the base branch and this PR's position against it
+        id: lookup
+        uses: actions/github-script@ed597411d8f924073f98dfc5c65a23a2325f34cd # v8
+        with:
+          script: |
+            const { writeFileSync } = require("node:fs");
+            const { join } = require("node:path");
+
+            const temp = process.env.RUNNER_TEMP;
+            const [owner, repo] = String(process.env.REPO).split("/");
+            const baseRef = String(process.env.BASE_REF);
+            const headSha = String(process.env.HEAD_SHA);
+            const prNumber = Number(process.env.PR_NUMBER);
+
+            // Every lookup below fails the job rather than skipping it. An unreachable API is
+            // not evidence that a branch is fresh, and a job whose whole purpose is to stop a
+            // false green must not manufacture one. It does have to say which of the two
+            // happened, though - "could not check" and "you are behind" ask completely
+            // different things from the person reading it.
+            class CannotDetermine extends Error {}
+            const stop = (why) => {
+              throw new CannotDetermine(why);
+            };
+
+            // A call that **failed** and a call that **answered with nothing** are different
+            // faults with different fixes, and the shell this replaced could not tell them
+            // apart. `base_sha=$(gh api ...) || fail "Could not resolve the base branch"`
+            // attributed any non-zero exit to the branch, so a missing binary was reported for
+            // a day as a ref problem - pointing every reader at renames, deletions and token
+            // scopes. The mirror-image hole was there too: an empty body with a zero exit set
+            // `base_sha=""` and sailed on. So the transport outcome (an HTTP status, or the
+            // error class when the request never got one) is reported separately from the
+            // shape of what came back, and both are fatal.
+            const describe = (error) =>
+              typeof error?.status === "number"
+                ? `HTTP ${error.status}`
+                : `no HTTP response (${error?.name ?? "Error"})`;
+            const request = async (what, route, params) => {
+              try {
+                return await github.request(route, params ?? {});
+              } catch (error) {
+                stop(`${what} failed: ${describe(error)}. ${error?.message ?? String(error)}`);
+              }
+            };
+
+            const run = async () => {
+              // `git/ref/heads/<ref>` rather than folding the ref straight into a
+              // `compare/{base}...{head}` path: `compare` takes a single `{base}...{head}`
+              // path segment, so a branch named `feat/x` would add a segment there and 404.
+              // `git/ref` treats everything after `ref/` as the ref, so slashes survive.
+              // Resolving to a sha first also makes every later call slash-free.
+              //
+              // Encoded per path segment rather than whole, and by hand rather than through
+              // an Octokit `{ref}` placeholder: git forbids space, `~`, `^`, `:`, `?`, `*`,
+              // `[` and `\` in a branch name but permits `#`, `%` and `&`, each of which
+              // would otherwise terminate or corrupt the URL - while a placeholder would
+              // additionally percent-encode the `/` separators that `git/ref` needs to keep.
+              // A route carrying no `{...}` placeholder is sent verbatim, which is what makes
+              // hand-encoding safe here.
+              const refPath = baseRef.split("/").map(encodeURIComponent).join("/");
+              const ref = await request(
+                `Resolving the base branch \`${baseRef}\``,
+                `GET /repos/${owner}/${repo}/git/ref/heads/${refPath}`,
+              );
+              const baseSha = ref.data?.object?.sha;
+              if (typeof baseSha !== "string" || !/^[0-9a-f]{7,64}$/.test(baseSha)) {
+                stop(
+                  `The API answered for \`heads/${baseRef}\` but carried no commit sha ` +
+                    `(got ${JSON.stringify(ref.data?.object?.sha)}). The ref resolved, so this ` +
+                    `is a response shape this job does not understand, not a missing branch.`,
+                );
+              }
+
+              const compare = await request(
+                `Comparing \`${baseRef}\` (${baseSha.slice(0, 7)}) with this PR's head commit`,
+                `GET /repos/${owner}/${repo}/compare/${baseSha}...${headSha}`,
+              );
+              const behind = compare.data?.behind_by;
+              if (!Number.isInteger(behind) || behind < 0) {
+                stop(
+                  `The compare API did not report a commit count (got ${JSON.stringify(behind)}).`,
+                );
+              }
+              const mergeBase = compare.data?.merge_base_commit?.sha;
+              if (typeof mergeBase !== "string" || mergeBase === "") {
+                stop(
+                  `The compare API reported ${behind} commit(s) behind but no merge base ` +
+                    `(got ${JSON.stringify(compare.data?.merge_base_commit?.sha)}).`,
+                );
+              }
+
+              core.setOutput("base_sha", baseSha);
+              core.setOutput("merge_base", mergeBase);
+              core.setOutput("behind", String(behind));
+              core.setOutput("truncated", "");
+              if (behind === 0) return;
+
+              // From here the verdict is already decided - `behind > 0` fails. The two calls
+              // below exist only to make the failure *actionable*: which commits landed, and
+              // which of them touched files this PR also touches.
+              const landed = await request(
+                `Listing what landed on \`${baseRef}\` since the merge base`,
+                `GET /repos/${owner}/${repo}/compare/${mergeBase}...${baseSha}`,
+              );
+              const commits = (landed.data?.commits ?? []).slice(-10).map((entry) => {
+                const subject = String(entry?.commit?.message ?? "")
+                  .split("\n")[0]
+                  .replace(/\r$/, "");
+                return `${String(entry?.sha ?? "").slice(0, 7)}  ${subject}`;
+              });
+              writeFileSync(
+                join(temp, "landed_commits.txt"),
+                commits.map((line) => `${line}\n`).join(""),
+              );
+
+              // The compare endpoint caps `files` at 300, and on a long-lived branch it hits
+              // that cap exactly - measured on #73, 310 commits behind, where the truncated
+              // list reported *no* overlap for a PR that plainly has some. So truncation is
+              // detected and said out loud rather than left to read as an all-clear. It never
+              // changes the verdict.
+              const baseFiles = new Set(
+                (landed.data?.files ?? []).map((file) => file?.filename).filter(Boolean),
+              );
+              core.setOutput("truncated", baseFiles.size >= 300 ? "yes" : "");
+
+              // Paginated: this endpoint answers 30 files a page by default, and a partial
+              // list would under-report the overlap. (GitHub caps it at 3000 files however it
+              // is paged; a PR that large is beyond what this diagnosis can see, and the
+              // overlap is diagnosis rather than the verdict.)
+              let prFiles;
+              try {
+                prFiles = await github.paginate(
+                  "GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
+                  { owner, repo, pull_number: prNumber, per_page: 100 },
+                );
+              } catch (error) {
+                stop(
+                  `Listing the files this PR touches failed: ${describe(error)}. ` +
+                    `${error?.message ?? String(error)}`,
+                );
+              }
+              const overlap = [...new Set(prFiles.map((file) => file?.filename).filter(Boolean))]
+                .filter((filename) => baseFiles.has(filename))
+                .sort();
+              writeFileSync(join(temp, "overlap.txt"), overlap.map((name) => `${name}\n`).join(""));
+            };
+
+            try {
+              await run();
+            } catch (error) {
+              if (!(error instanceof CannotDetermine)) throw error;
+              await core.summary
+                .addRaw(
+                  [
+                    "### Base freshness: could not be determined",
+                    "",
+                    error.message,
+                    "",
+                    "This is not a verdict on the branch - the check could not run. Re-run the",
+                    "job; if it keeps failing, the base branch may have been renamed or deleted,",
+                    "or the two read permissions this job declares no longer cover it.",
+                    "",
+                  ].join("\n"),
+                )
+                .write();
+              core.error(error.message, { title: "Base freshness could not be determined" });
+              core.setFailed(error.message);
+            }
+
+      # Skipped outright when the step above fails, which is the division of labour: that step
+      # owns every "could not determine" outcome, this one owns every verdict. Nothing below can
+      # fail for a reason other than "the base moved".
+      - name: Report where this PR stands
         shell: bash
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          # The PR's *own* base, not literally `main`: a stacked PR targeting
-          # another feature branch should be measured against that branch, and
-          # forcing it onto main's tip would be simply wrong.
-          BASE_REF: ${{ github.event.pull_request.base.ref }}
-          # `github.event.pull_request.head.sha`, deliberately, and not
-          # `github.sha`. On a `pull_request` event `github.sha` is the *merge*
-          # commit - head merged with the base as of the event - so it contains
-          # the base tip by construction and would report every PR as fresh.
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          OVERRIDE_LABEL: ci:stale-base-ok
-          LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          BASE_SHA: ${{ steps.lookup.outputs.base_sha }}
+          MERGE_BASE: ${{ steps.lookup.outputs.merge_base }}
+          BEHIND: ${{ steps.lookup.outputs.behind }}
+          TRUNCATED: ${{ steps.lookup.outputs.truncated }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
 
-          # `git/ref/heads/<ref>` rather than folding the ref straight into a
-          # `compare/{base}...{head}` path: `compare` takes a single
-          # `{base}...{head}` path segment, so a branch named `feat/x` would add
-          # a segment there and 404. `git/ref` treats everything after `ref/` as
-          # the ref, so slashes survive. Resolving to a sha first also makes
-          # every later call slash-free.
-          #
-          # Encoded per path segment rather than whole: git forbids space, `~`,
-          # `^`, `:`, `?`, `*`, `[` and `\` in a branch name but permits `#`, `%`
-          # and `&`, each of which would otherwise terminate or corrupt the URL.
-          # Encoding the whole ref would also escape the `/` separators that
-          # `git/ref` needs to keep.
-          base_ref_path=$(jq -rn --arg r "$BASE_REF" '$r | split("/") | map(@uri) | join("/")')
-
-          # Every REST call below fails the job rather than skipping it. An
-          # unreachable API is not evidence that a branch is fresh, and a job
-          # whose whole purpose is to stop a false green must not manufacture
-          # one. It does have to say which of the two happened, though - "could
-          # not check" and "you are behind" ask for completely different things
-          # from the person reading it.
-          fail_hard() {
-            echo "::error title=Base freshness could not be determined::$1"
-            {
-              echo "### Base freshness: could not be determined"
-              echo
-              echo "$1"
-              echo
-              echo "This is not a verdict on the branch - the check could not run. Re-run the"
-              echo "job; if it keeps failing, the base branch may have been renamed or deleted."
-            } >> "$GITHUB_STEP_SUMMARY"
-            exit 1
-          }
-
-          base_sha=$(gh api "repos/$REPO/git/ref/heads/$base_ref_path" --jq '.object.sha') \
-            || fail_hard "Could not resolve the base branch \`$BASE_REF\` to a commit."
-
-          gh api "repos/$REPO/compare/$base_sha...$HEAD_SHA" > compare.json \
-            || fail_hard "Could not compare \`$BASE_REF\` with this PR's head commit."
-          behind=$(jq -r '.behind_by' compare.json)
-          merge_base=$(jq -r '.merge_base_commit.sha' compare.json)
-          case "$behind" in
-            ''|*[!0-9]*) fail_hard "The compare API did not report a commit count (got '$behind')." ;;
-          esac
-
-          printf 'base   %s = %s\n' "$BASE_REF" "$base_sha"
+          printf 'base   %s = %s\n' "$BASE_REF" "$BASE_SHA"
           printf 'head   %s\n' "$HEAD_SHA"
-          printf 'merge base %s\n' "$merge_base"
-          printf 'behind by  %s commit(s)\n\n' "$behind"
+          printf 'merge base %s\n' "$MERGE_BASE"
+          printf 'behind by  %s commit(s)\n\n' "$BEHIND"
 
-          if [ "$behind" -eq 0 ]; then
+          if [ "$BEHIND" -eq 0 ]; then
             echo "This PR contains the tip of $BASE_REF. Nothing has landed underneath it."
             {
               echo "### Base freshness: up to date"
               echo
-              echo "\`$HEAD_SHA\` contains \`$BASE_REF\` (\`${base_sha:0:7}\`)."
+              echo "\`$HEAD_SHA\` contains \`$BASE_REF\` (\`${BASE_SHA:0:7}\`)."
             } >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          # From here the verdict is already decided - `behind > 0` fails. What
-          # follows exists only to make the failure *actionable*: which commits
-          # landed, and which of them touched files this PR also touches.
-          #
-          # That file overlap is diagnosis, never policy. It was the obvious
-          # cheaper rule ("fail only when a file this PR touches moved on the
-          # base"), and #106/#107 killed it: those two branches changed **zero
-          # files in common** and still broke the merged tree, because the
-          # coupling was artifact-level - one edited a source of truth, the other
-          # committed a generated derivative of it. A rule that is wrong in a
-          # known way is worse than a strict one, because people learn to ignore
-          # it. So the strict rule decides, and the overlap only tells you how
-          # alarmed to be.
-          #
-          # The compare endpoint caps `files` at 300, and on a long-lived branch
-          # it hits that cap exactly - measured on #73, 310 commits behind, where
-          # the truncated list reported *no* overlap for a PR that plainly has
-          # some. So truncation is detected and said out loud rather than left to
-          # read as an all-clear. It never changes the verdict.
-          gh api "repos/$REPO/compare/$merge_base...$base_sha" > landed.json
-          jq -r '.files[]?.filename' landed.json | sort -u > base_files.txt
-          truncated=''
-          if [ "$(wc -l < base_files.txt)" -ge 300 ]; then truncated=yes; fi
-          gh api --paginate "repos/$REPO/pulls/$PR_NUMBER/files" --jq '.[].filename' \
-            | sort -u > pr_files.txt
-          comm -12 pr_files.txt base_files.txt > overlap.txt
-
+          # The file overlap reported below is diagnosis, never policy. It was the obvious
+          # cheaper rule ("fail only when a file this PR touches moved on the base"), and
+          # #106/#107 killed it: those two branches changed **zero files in common** and
+          # still broke the merged tree, because the coupling was artifact-level - one
+          # edited a source of truth, the other committed a generated derivative of it. A
+          # rule that is wrong in a known way is worse than a strict one, because people
+          # learn to ignore it. So the strict rule decides, and the overlap only tells you
+          # how alarmed to be.
           {
             echo "### Base freshness: \`$BASE_REF\` has moved underneath this PR"
             echo
             echo "| | |"
             echo "|---|---|"
-            echo "| merge base | \`${merge_base:0:7}\` |"
-            echo "| \`$BASE_REF\` tip | \`${base_sha:0:7}\` |"
-            echo "| commits landed since | **$behind** |"
+            echo "| merge base | \`${MERGE_BASE:0:7}\` |"
+            echo "| \`$BASE_REF\` tip | \`${BASE_SHA:0:7}\` |"
+            echo "| commits landed since | **$BEHIND** |"
             echo
             echo "#### What landed"
             echo
             echo '```'
-            jq -r '.commits[-10:][] | "\(.sha[0:7])  \(.commit.message | split("\n")[0] | rtrimstr("\r"))"' landed.json
-            if [ "$behind" -gt 10 ]; then echo "... and $((behind - 10)) earlier commit(s)"; fi
+            cat landed_commits.txt
+            if [ "$BEHIND" -gt 10 ]; then echo "... and $((BEHIND - 10)) earlier commit(s)"; fi
             echo '```'
             echo
             if [ -s overlap.txt ]; then
@@ -195,7 +334,7 @@ jobs:
               echo "This is the #76/#78 shape: both of those PRs touched"
               echo "\`.github/workflows/ci.yml\` and \`crash-report.spec.ts\`, and each was"
               echo "green against a base that did not contain the other."
-            elif [ -n "$truncated" ]; then
+            elif [ -n "$TRUNCATED" ]; then
               echo "#### Overlap unknown"
               echo
               echo "The compare API capped its changed-file list at 300, so the comparison"
@@ -227,12 +366,12 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
           echo "--- commits landed on $BASE_REF since the merge base ---"
-          jq -r '.commits[-10:][] | "  \(.sha[0:7])  \(.commit.message | split("\n")[0] | rtrimstr("\r"))"' landed.json
+          sed 's/^/  /' landed_commits.txt
           echo
           if [ -s overlap.txt ]; then
             echo "--- files this PR touches that also changed there ---"
             sed 's/^/  /' overlap.txt
-          elif [ -n "$truncated" ]; then
+          elif [ -n "$TRUNCATED" ]; then
             echo "(overlap unknown: the compare API capped its file list at 300)"
           else
             echo "(no file this PR touches changed on $BASE_REF - see the summary)"
@@ -254,13 +393,20 @@ jobs:
           # bypass is "merge it red", which is indistinguishable from ignoring a
           # real failure. The point is not to make bypass hard; it is to make it
           # legible.
+          #
+          # `jq` here rather than the `gh` this file used to reach for, and the difference is
+          # measured rather than stylistic - see the long note on the step above. This comment
+          # is also the live fixture for `scripts/check-workflow-runner-tools.mjs`: it names a
+          # banned tool inside a `run:` block, so if that script ever stops stripping comments
+          # before matching it fails on this repository's own workflows instead of on someone's
+          # pull request six months from now.
           if jq -e --arg l "$OVERRIDE_LABEL" 'index($l) != null' <<<"$LABELS" > /dev/null; then
-            echo "::notice title=Stale base overridden::The '$OVERRIDE_LABEL' label is set, so this PR is $behind commit(s) behind $BASE_REF on purpose."
+            echo "::notice title=Stale base overridden::The '$OVERRIDE_LABEL' label is set, so this PR is $BEHIND commit(s) behind $BASE_REF on purpose."
             echo "Overridden by the '$OVERRIDE_LABEL' label - passing."
             echo >> "$GITHUB_STEP_SUMMARY"
             echo "> Overridden by the \`$OVERRIDE_LABEL\` label." >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
 
-          echo "::error title=Stale base::$BASE_REF is $behind commit(s) ahead of this PR. Run: git rebase origin/$BASE_REF"
+          echo "::error title=Stale base::$BASE_REF is $BEHIND commit(s) ahead of this PR. Run: git rebase origin/$BASE_REF"
           exit 1
