@@ -1,3 +1,5 @@
+import { t } from "../i18n/index.js";
+
 /**
  * How long the advisory turn lease has left, as text.
  *
@@ -21,6 +23,12 @@
  * have. Minutes above 60 s, seconds below it, and "expired" past the deadline - the last of which is a
  * real state, not an impossible one: the release arrives as its own `turn` event, and between the
  * deadline and that event the honest thing to say is that the lease is up.
+ *
+ * ## Why `t` is called here rather than read at module scope
+ *
+ * A string resolved when this module loads would be frozen in whatever language was active then,
+ * which for the default English catalog is *always* -- the lookup has to happen per call, on the
+ * same tick the value is rendered.
  */
 export function formatLeaseRemaining(expiresAt: string, now: number): string | undefined {
   const deadline = Date.parse(expiresAt);
@@ -28,8 +36,8 @@ export function formatLeaseRemaining(expiresAt: string, now: number): string | u
   // placeholder (several tests do) must not put "NaNm" on screen. Saying nothing is the honest answer.
   if (Number.isNaN(deadline)) return undefined;
   const remaining = deadline - now;
-  if (remaining <= 0) return "expired";
+  if (remaining <= 0) return t("session.turn.expired");
   const seconds = Math.ceil(remaining / 1000);
-  if (seconds < 60) return `${seconds}s left`;
-  return `${Math.ceil(seconds / 60)}m left`;
+  if (seconds < 60) return t("session.turn.secondsLeft", { count: seconds });
+  return t("session.turn.minutesLeft", { count: Math.ceil(seconds / 60) });
 }

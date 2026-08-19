@@ -6,6 +6,7 @@ import type { ArchiveForkRequest, KeyGrant } from "@cadre/protocol";
 import { unwrapArchiveSessionKey, type DecryptInputs } from "../crypto/archive-reader.js";
 import { forkArchive, getArchiveContents, postKeyGrant } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 import { selectActiveServer, type JoinedServer } from "../store/context.js";
 import type { SessionState } from "../store/store.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
@@ -42,6 +43,7 @@ export function ForkSessionDialog({
   fetchImpl = fetch,
   newSessionId: makeNewSessionId = defaultNewSessionId,
 }: ForkSessionDialogProps) {
+  const t = useT();
   const server = useSessionState(selectForkServer);
   const [targetMachineId, setTargetMachineId] = useState(targetMachines[0]?.machineId ?? "");
   const [cwdInput, setCwdInput] = useState(cwd ?? "");
@@ -113,23 +115,29 @@ export function ForkSessionDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
-          <DialogTitle className="text-sm">Fork archived session</DialogTitle>
-          <Button variant="ghost" size="icon" aria-label="close fork session" onClick={onClose}>
+          <DialogTitle className="text-sm">{t("session.forkSessionDialog.title")}</DialogTitle>
+          <Button variant="ghost" size="icon" aria-label={t("session.forkSessionDialog.closeAria")} onClick={onClose}>
             <X aria-hidden className="h-4 w-4" />
           </Button>
         </DialogHeader>
 
         <div className="flex flex-col gap-3 text-sm">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor={`fork-target-${sessionId}`} className="text-xs">Target machine</Label>
+            <Label htmlFor={`fork-target-${sessionId}`} className="text-xs">
+              {t("session.forkSessionDialog.targetMachineLabel")}
+            </Label>
             <Select value={targetMachineId} onValueChange={setTargetMachineId} disabled={targetMachines.length === 0}>
-              <SelectTrigger id={`fork-target-${sessionId}`} aria-label="target machine">
-                <SelectValue placeholder="No machines" />
+              <SelectTrigger id={`fork-target-${sessionId}`} aria-label={t("session.forkSessionDialog.targetMachineAria")}>
+                <SelectValue placeholder={t("session.forkSessionDialog.noMachines")} />
               </SelectTrigger>
               <SelectContent>
                 {targetMachines.map((machine) => (
                   <SelectItem key={machine.machineId} value={machine.machineId}>
-                    {machine.name}{machine.online === false ? " (offline)" : ""}
+                    {/* The whole entry is one key, not a name with a translated suffix bolted on:
+                        a parenthesised qualifier does not sit after the noun in every language. */}
+                    {machine.online === false
+                      ? t("session.forkSessionDialog.machineOffline", { name: machine.name })
+                      : machine.name}
                   </SelectItem>
                 ))}
               </SelectContent>
@@ -137,10 +145,12 @@ export function ForkSessionDialog({
           </div>
 
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor={`fork-cwd-${sessionId}`} className="text-xs">Working directory</Label>
+            <Label htmlFor={`fork-cwd-${sessionId}`} className="text-xs">
+              {t("session.forkSessionDialog.cwdLabel")}
+            </Label>
             <Input
               id={`fork-cwd-${sessionId}`}
-              aria-label="fork cwd"
+              aria-label={t("session.forkSessionDialog.cwdAria")}
               value={cwdInput}
               onChange={(event) => setCwdInput(event.target.value)}
             />
@@ -148,11 +158,13 @@ export function ForkSessionDialog({
 
           <Button disabled={busy || !server || !targetMachine} aria-busy={busy} onClick={() => void submit()}>
             <GitFork aria-hidden className="h-4 w-4" />
-            {busy ? "Forking" : "Fork"}
+            {busy ? t("session.forkSessionDialog.forking") : t("session.forkSessionDialog.fork")}
           </Button>
 
           {successSessionId ? (
-            <p className="text-xs text-muted-foreground">Fork requested: {successSessionId}</p>
+            <p className="text-xs text-muted-foreground">
+              {t("session.forkSessionDialog.forkRequested", { sessionId: successSessionId })}
+            </p>
           ) : null}
           {error ? <p className="text-xs text-destructive">{error}</p> : null}
         </div>

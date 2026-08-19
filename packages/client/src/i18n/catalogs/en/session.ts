@@ -4,5 +4,200 @@
  *
  * No `as const`: values must widen to `string`, or the `zh-CN` mirror could never be assigned
  * `typeof` this object (see catalogs/zh-CN/index.ts).
+ *
+ * Two conventions this area leans on repeatedly:
+ *
+ * - **An `aria-label` is its own key even when it reads like the visible text.** `viewers` names a
+ *   region and `Viewing:` is what the region says; `owner` names an icon and `owner` is also an
+ *   option in a `<select>`. Folding them together would make one editorial decision govern two
+ *   surfaces that tests select on separately.
+ * - **A whole sentence is one key.** The compact relative times (`{{count}}m ago`) interpolate the
+ *   number rather than concatenating it onto a fragment, and the two `tooLarge` variants repeat
+ *   their shared tail instead of splitting "is at least" / "reports itself as" out as a clause --
+ *   a bare verb phrase cannot be translated on its own.
  */
-export const session = {};
+export const session = {
+  sessionPanel: {
+    composerEnded: "This session is no longer running, so it accepts no more input.",
+    composerObserver:
+      "You are an observer in this session. An owner can make you a collaborator if you need to send.",
+    observerNoTakeover:
+      "Your role on this machine is observer, so you cannot take this session over. An owner can make you a collaborator.",
+    takeKeyboardTitle: "Take the keyboard from {{name}}?",
+    takeKeyboardBody:
+      "{{name}} is writing. Taking it now interrupts them mid-message - nothing stops and nothing restarts, but their next keystroke will be refused.",
+    sending: "Sending…",
+    takeKeyboardConfirm: "Take it",
+    takeKeyboardCancel: "Leave it",
+    occupiedByPid: "Something outside CADRE is running this session (pid {{pid}}).",
+    occupiedByPidInCwd: "Something outside CADRE is running this session (pid {{pid}} in {{cwd}}).",
+    takeOverStopsProcess: "Take over (stops that process)",
+    takeOverPidCaveat:
+      "This asks pid {{pid}} to stop, waits for it to finish writing, and refuses if it will not stop.",
+    occupiedUnnamed: "CADRE found a process holding this conversation, but cannot tell which one.",
+    takeOverCta: "Take over",
+    takeOverUnnamedCaveat:
+      "Because CADRE cannot identify it, it will not stop it for you - close that session and try again.",
+    holderIsYou: "You hold the keyboard",
+    holderIsOther: "{{name}} holds the keyboard",
+    /** The unnamed vendor, in the sentence about what this machine cannot do with it. */
+    vendorFallback: "This agent",
+    /** The unnamed vendor, in the sentence about what it is doing right now. */
+    agentFallback: "The agent",
+    cliMissing: "This machine cannot run {{vendor}} at all, so there is nothing to attach a terminal to.",
+    cliMissingDetail:
+      "CADRE found no usable {{vendor}} CLI on it - install it there, or point CADRE at the executable.",
+    noPtyAdapter:
+      "This machine can run {{vendor}}, but not in a terminal: its daemon advertises no {{vendor}} terminal adapter - usually because node-pty failed to load there. Another machine may still offer one.",
+    terminalObserverOnly: "Only a collaborator can run this in a terminal.",
+    terminalUnknownMode:
+      "This daemon does not report how the session runs, so it cannot be moved to a terminal.",
+    unavailableAria: "session unavailable",
+    unavailableTitle: "This session is no longer available.",
+    unavailableBody:
+      "The daemon no longer lists it. A session discovered on disk drops out once it falls outside the freshness window, and a session that ended is not kept forever. Close this tab to dismiss it.",
+    terminalUnavailableAria: "terminal unavailable",
+    takingOver: "Taking over…",
+    terminalModeAria: "terminal mode",
+    terminalModeNote:
+      "{{vendor}} is running here in a terminal. Switching to it restarted the agent process and resumed this same conversation natively, so nothing said in it was lost - and the transcript updates only when a whole block finishes, a message or a tool call, never part of one, so this screen can be well ahead of it.",
+    diffUnavailableAria: "diff unavailable",
+    diffUnavailableTitle: "No diff for this session.",
+    diffUnavailableBody:
+      "A diff needs a worktree and a version control system that reports file status. Open the transcript instead.",
+    granularityAria: "transcript granularity",
+    activityAria: "terminal activity",
+    activityBusy: "Working now",
+    activityIdle: "Idle",
+    granularityNote:
+      "Running in a terminal - this transcript updates only when a whole block finishes, so the terminal can be well ahead of it.",
+    openTerminal: "Open the terminal",
+    viewersAria: "viewers",
+    viewersLabel: "Viewing:",
+    viewerTitle: "{{name}} - {{role}}",
+    roleOwner: "owner",
+    roleCollaborator: "collaborator",
+    roleObserver: "observer",
+    ownerIconAria: "owner",
+    observerIconAria: "observer",
+    verifiedAria: "verified",
+    verifiedTitle: "relay-verified",
+    roleSelectAria: "role for {{name}}",
+    keyboardAria: "keyboard",
+    keyboardFree: "Keyboard free",
+    keyboardTakenFromYou: "{{name}} took the keyboard from you.",
+    someone: "Someone",
+    release: "Release",
+    observerNoKeyboard: "Observer - only a collaborator can hold the keyboard.",
+    takeKeyboardFrom: "Take the keyboard from {{name}}",
+    asking: "Asking…",
+    takeKeyboard: "Take the keyboard",
+    decisionSessionEnded: "Session ended - decision no longer applicable.",
+    decisionOccupied: "Something outside CADRE is running this session - it answers its own prompts.",
+    decisionObserver: "Observer role - approvals are made by collaborators or the owner.",
+    stoppingProcess: "Stopping that process…",
+    takeoverUnavailableAria: "takeover unavailable",
+  },
+
+  chatList: {
+    sectionAria: "chats",
+    heading: "Chats",
+    unavailableAria: "chats unavailable",
+    connecting: "Connecting to the daemon - your projects and conversations will appear here.",
+    disconnected:
+      "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show.",
+    noProjects: "No projects yet. Open the project menu at the top of the sidebar and choose \"Add project…\".",
+    noSessions: "No sessions in this project",
+    machineOnline: "machine online",
+    machineOffline: "machine offline",
+    sessionNameAria: "session name",
+    openSessionAria: "open session {{title}}, {{status}}, active {{when}}",
+    statusTitle: "{{status}} session",
+    renameSessionAria: "rename session {{title}}",
+    renameTitle: "Rename",
+  },
+
+  sessionHeader: {
+    nameAria: "session name",
+    merge: "Merge",
+    discard: "Discard",
+    openReview: "Open Review",
+  },
+
+  archivedSessionView: {
+    failureNoServer:
+      "This archive lives on a server you are not on. Join it from the corner of the rail, then open this again.",
+    failureNoKey: "None of the keys this archive was sealed to are yours - it has not been shared with you.",
+    failureNoUnwrapSecret:
+      "You hold no secret that can unwrap the archive's key. If your organisation configured recovery, the ceremony below can supply it.",
+    failureDecryptFailed:
+      "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
+    failureFetchFailed: "The archive's encrypted chunks could not be downloaded from the relay.",
+    failureTooLarge:
+      "This archive is larger than this client will open in one page, so none of it has been rendered.",
+    tooLargeReceived:
+      "This archive is at least {{size}}, larger than the {{limit}} this client will open in one page. None of it has been rendered: a partial transcript cannot be told apart from a short conversation.",
+    tooLargeManifest:
+      "This archive reports itself as {{size}}, larger than the {{limit}} this client will open in one page. None of it has been rendered: a partial transcript cannot be told apart from a short conversation.",
+    unitBytes: "bytes",
+    unitKb: "KB",
+    unitMb: "MB",
+    loading: "Loading archive...",
+    cannotOpen: "Cannot open this archive",
+    recoverWithOrgKey: "Recover with org key",
+  },
+
+  sessionViewSwitch: {
+    groupAria: "session views",
+    chat: "Chat",
+    terminal: "Terminal",
+    diff: "Diff",
+  },
+
+  leaseCountdown: {
+    aria: "turn lease",
+  },
+
+  forkSessionDialog: {
+    title: "Fork archived session",
+    closeAria: "close fork session",
+    targetMachineLabel: "Target machine",
+    targetMachineAria: "target machine",
+    noMachines: "No machines",
+    machineOffline: "{{name}} (offline)",
+    cwdLabel: "Working directory",
+    cwdAria: "fork cwd",
+    forking: "Forking",
+    fork: "Fork",
+    forkRequested: "Fork requested: {{sessionId}}",
+  },
+
+  sessionList: {
+    untitled: "Untitled session",
+    noProject: "Not in project",
+    justNow: "just now",
+    minutesAgo: "{{count}}m ago",
+    hoursAgo: "{{count}}h ago",
+    daysAgo: "{{count}}d ago",
+  },
+
+  turn: {
+    expired: "expired",
+    secondsLeft: "{{count}}s left",
+    minutesLeft: "{{count}}m left",
+  },
+
+  transcript: {
+    agentSpeaker: "Agent",
+    unnamedSpeaker: "A person",
+    you: "You",
+    anotherPerson: "Another person",
+    viewportAria: "transcript",
+    announcement: "{{speaker}}: {{words}}",
+    composerReadOnly: "This session cannot be written to from here.",
+    messageAria: "Message",
+    placeholder: "Type a message...",
+    sendAria: "Send message",
+    send: "Send",
+  },
+};

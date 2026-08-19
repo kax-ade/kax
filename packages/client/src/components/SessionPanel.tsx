@@ -13,6 +13,7 @@ import { SendFailureNotice } from "./SendFailureNotice.js";
 import { SessionViewSwitch } from "./SessionViewSwitch.js";
 import { TerminalView } from "./terminal/TerminalView.js";
 import { useController, useSessionState } from "../react/context.js";
+import { t as translate, useT, type MessageKey } from "../i18n/index.js";
 import { selectLocalMachineId, selectViewerUserId } from "../store/context.js";
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
 
@@ -26,6 +27,17 @@ const NO_EVENTS: SessionEventMsg[] = [];
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
 
 /**
+ * The share roles as a reader sees them. Keys rather than words for the usual reason - a table of
+ * text at module scope resolves once, at import - and indexed by the wire enum, which never moves:
+ * the `<option value>` and the `grantRole` argument stay `owner`/`collaborator`/`observer`.
+ */
+const ROLE_KEYS = {
+  owner: "session.sessionPanel.roleOwner",
+  collaborator: "session.sessionPanel.roleCollaborator",
+  observer: "session.sessionPanel.roleObserver",
+} as const satisfies Record<"owner" | "collaborator" | "observer", MessageKey>;
+
+/**
  * Why the composer will not take input, in the order the reasons override each other.
  *
  * An ended session is the stronger fact: an observer looking at one cannot send for either reason,
@@ -33,8 +45,8 @@ const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex"
  * `undefined` when there is nothing to explain - a sendable composer needs no note.
  */
 function composerReason(status: string | undefined, isObserver: boolean): string | undefined {
-  if (status !== "running") return "This session is no longer running, so it accepts no more input.";
-  if (isObserver) return "You are an observer in this session. An owner can make you a collaborator if you need to send.";
+  if (status !== "running") return translate("session.sessionPanel.composerEnded");
+  if (isObserver) return translate("session.sessionPanel.composerObserver");
   return undefined;
 }
 
@@ -54,10 +66,11 @@ function composerReason(status: string | undefined, isObserver: boolean): string
  * the role that produced this is the machine-level share (`default_roles`), and a revoked share
  * resolves to `observer` too (`state.rs`'s `effective_role` short-circuit), so a reader whose access
  * was withdrawn gets the same sentence rather than a per-session one that would be wrong for them.
+ *
+ * A key rather than the sentence: a `const` string would be resolved when this module loads and
+ * would keep whatever language was active then. Both readers below call it during their render.
  */
-const OBSERVER_NO_TAKEOVER =
-  "Your role on this machine is observer, so you cannot take this session over. An owner can make "
-  + "you a collaborator.";
+const OBSERVER_NO_TAKEOVER = "session.sessionPanel.observerNoTakeover" satisfies MessageKey;
 
 
 /**
@@ -126,6 +139,7 @@ function TakeKeyboardConfirm({
   onConfirm: () => void;
   onCancel: () => void;
 }) {
+  const t = useT();
   const container = useRef<HTMLSpanElement>(null);
   const leaveButton = useRef<HTMLButtonElement>(null);
   /** Where focus was when this opened, so a decision hands it straight back. */
@@ -168,11 +182,15 @@ function TakeKeyboardConfirm({
       }}
     >
       <span className="sr-only" id={titleId}>
-        Take the keyboard from {holderName}?
+        {t("session.sessionPanel.takeKeyboardTitle", { name: holderName })}
       </span>
+      {/*
+        The holder's name is interpolated *into* the sentence rather than being a sibling node of
+        it: which side of "is writing" a name sits on is a fact about the language, and a JSX
+        fragment fixes it at English word order.
+      */}
       <span id={bodyId}>
-        {holderName} is writing. Taking it now interrupts them mid-message - nothing stops
-        and nothing restarts, but their next keystroke will be refused.
+        {t("session.sessionPanel.takeKeyboardBody", { name: holderName })}
       </span>
       <button
         type="button"
@@ -180,7 +198,7 @@ function TakeKeyboardConfirm({
         disabled={sent}
         onClick={onConfirm}
       >
-        {sent ? "Sending…" : "Take it"}
+        {sent ? t("session.sessionPanel.sending") : t("session.sessionPanel.takeKeyboardConfirm")}
       </button>
       <button
         ref={leaveButton}
@@ -188,7 +206,7 @@ function TakeKeyboardConfirm({
         className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
         onClick={onCancel}
       >
-        Leave it
+        {t("session.sessionPanel.takeKeyboardCancel")}
       </button>
     </span>
   );
@@ -208,6 +226,7 @@ export function SessionPanel({
   kind?: SessionViewKind;
   onOpenView?: (kind: SessionViewKind) => void;
 }) {
+  const t = useT();
   const controller = useController();
   const session = useSessionState((s) => s.sessions.get(sessionId));
   const project = useSessionState((s) => (session?.projectId ? s.projects.get(session.projectId) : undefined));
@@ -235,19 +254,21 @@ export function SessionPanel({
   const occupancy: { says: string; action: string; caveat: string } =
     occupant?.kind === "process" && occupant.pid !== undefined
       ? {
-          says: `Something outside CADRE is running this session (pid ${occupant.pid}`
-            + `${occupant.cwd === undefined ? "" : ` in ${occupant.cwd}`}).`,
-          action: "Take over (stops that process)",
-          caveat: `This asks pid ${occupant.pid} to stop, waits for it to finish writing, and refuses if it will not stop.`,
+          // Two keys rather than one with an optional clause spliced in: " in <cwd>" is a
+          // prepositional phrase, and where it goes relative to the pid is the language's business.
+          says: occupant.cwd === undefined
+            ? t("session.sessionPanel.occupiedByPid", { pid: occupant.pid })
+            : t("session.sessionPanel.occupiedByPidInCwd", { pid: occupant.pid, cwd: occupant.cwd }),
+          action: t("session.sessionPanel.takeOverStopsProcess"),
+          caveat: t("session.sessionPanel.takeOverPidCaveat", { pid: occupant.pid }),
         }
       : {
           // `unnamed`: found, and carrying no pid. "Found" is the word doing the work - this is not
           // the old "cannot tell", and offering to stop a process picked by vendor name could end
           // any of the reader's other sessions.
-          says: "CADRE found a process holding this conversation, but cannot tell which one.",
-          action: "Take over",
-          caveat: occupant?.detail
-            ?? "Because CADRE cannot identify it, it will not stop it for you - close that session and try again.",
+          says: t("session.sessionPanel.occupiedUnnamed"),
+          action: t("session.sessionPanel.takeOverCta"),
+          caveat: occupant?.detail ?? t("session.sessionPanel.takeOverUnnamedCaveat"),
         };
 
   const viewers = useSessionState((s) => s.presence.get(sessionId)) ?? [];
@@ -295,7 +316,11 @@ export function SessionPanel({
   const turn = useSessionState((s) => s.turns.get(sessionId));
   const holder = turn?.holder ?? null;
   const iHoldIt = holder?.userId === userId;
-  const holderText = holder ? (iHoldIt ? "You hold the keyboard" : `${holder.name} holds the keyboard`) : "";
+  const holderText = holder
+    ? (iHoldIt
+        ? t("session.sessionPanel.holderIsYou")
+        : t("session.sessionPanel.holderIsOther", { name: holder.name }))
+    : "";
   /** True while this reader is the one the keyboard was taken from. */
   const tookFromMe = turn?.takenFrom !== undefined && turn.takenFrom.userId === userId;
   /** Confirmation state for the one take-over that interrupts a person rather than ending a process. */
@@ -449,7 +474,9 @@ export function SessionPanel({
    * Nothing is said about an ended session or one already in a terminal: the first is already
    * explained by the composer, and the second has the switch.
    */
-  const vendorName = VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? "This agent";
+  // `VENDOR_LABELS` stays untranslated - "Claude" and "Codex" are product names in every language.
+  // Only the anonymous fallback, which is a description rather than a name, goes through a key.
+  const vendorName = VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? t("session.sessionPanel.vendorFallback");
   /*
     Three sentences for three reasons, exactly as `SpawnModeChoice` draws them, because each one sends
     the reader somewhere different. A gated mode is a decision of this build that no retry and no
@@ -470,13 +497,10 @@ export function SessionPanel({
     which one this machine hit.
   */
   const unsupportedWhy = terminal.reason === "cli-missing"
-    ? `This machine cannot run ${vendorName} at all, so there is nothing to attach a terminal to. `
-      + (terminal.detail
-        ?? `CADRE found no usable ${vendorName} CLI on it - install it there, or point CADRE at the executable.`)
+    ? `${t("session.sessionPanel.cliMissing", { vendor: vendorName })} `
+      + (terminal.detail ?? t("session.sessionPanel.cliMissingDetail", { vendor: vendorName }))
     : terminal.reason === "no-pty-adapter"
-      ? `This machine can run ${vendorName}, but not in a terminal: its daemon advertises no `
-        + `${vendorName} terminal adapter - usually because node-pty failed to load there. `
-        + "Another machine may still offer one."
+      ? t("session.sessionPanel.noPtyAdapter", { vendor: vendorName })
       : TERMINAL_GATED_NOTE;
   const terminalNote: { why: string; takeover: boolean } | undefined =
     status !== "running" || isPty || canEnterPty
@@ -504,15 +528,15 @@ export function SessionPanel({
             // saying it would promise the one thing this arm is refusing to offer. Which process
             // holds the conversation is still said, because that is the answer to "why is this
             // read-only" and it is true whatever the reader's role is.
-            why: `${occupancy.says} ${isObserver ? OBSERVER_NO_TAKEOVER : occupancy.caveat}`
+            why: `${occupancy.says} ${isObserver ? t(OBSERVER_NO_TAKEOVER) : occupancy.caveat}`
               + (terminal.reason === "vendor" ? ` ${unsupportedWhy}` : ""),
             takeover: !isObserver,
           }
         : !terminal.supported
           ? { why: unsupportedWhy, takeover: false }
           : isObserver
-            ? { why: "Only a collaborator can run this in a terminal.", takeover: false }
-            : { why: "This daemon does not report how the session runs, so it cannot be moved to a terminal.", takeover: false };
+            ? { why: t("session.sessionPanel.terminalObserverOnly"), takeover: false }
+            : { why: t("session.sessionPanel.terminalUnknownMode"), takeover: false };
   /** Ties the take-over button to the sentence that qualifies it. Per pane, so two panes never collide. */
   const noteId = `terminal-unavailable-${sessionId}`;
   /**
@@ -611,14 +635,12 @@ export function SessionPanel({
   if (!known && connection === "connected") {
     return (
       <div
-        aria-label="session unavailable"
+        aria-label={t("session.sessionPanel.unavailableAria")}
         className="flex h-full min-w-0 flex-col items-center justify-center gap-3 bg-background px-6 text-center"
       >
-        <p className="text-sm text-foreground">This session is no longer available.</p>
+        <p className="text-sm text-foreground">{t("session.sessionPanel.unavailableTitle")}</p>
         <p className="max-w-md text-xs text-muted-foreground">
-          The daemon no longer lists it. A session discovered on disk drops out once it falls
-          outside the freshness window, and a session that ended is not kept forever. Close this tab
-          to dismiss it.
+          {t("session.sessionPanel.unavailableBody")}
         </p>
       </div>
     );
@@ -662,7 +684,7 @@ export function SessionPanel({
         */
         <p
           role="note"
-          aria-label="terminal unavailable"
+          aria-label={t("session.sessionPanel.terminalUnavailableAria")}
           className="flex min-w-0 flex-wrap items-center gap-x-2 text-xs text-muted-foreground"
         >
           {/*
@@ -684,7 +706,7 @@ export function SessionPanel({
               disabled={takeoverSent}
               onClick={() => { setSentCommand("takeover"); controller.takeover(sessionId); }}
             >
-              {takeoverSent ? "Taking over…" : "Take over"}
+              {takeoverSent ? t("session.sessionPanel.takingOver") : t("session.sessionPanel.takeOverCta")}
             </button>
           ) : null}
         </p>
@@ -739,14 +761,12 @@ export function SessionPanel({
         {isPty ? (
           <p
             role="note"
-            aria-label="terminal mode"
+            aria-label={t("session.sessionPanel.terminalModeAria")}
             className="px-3 py-1 text-xs text-muted-foreground"
           >
-            {VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? "The agent"} is running here
-            in a terminal. Switching to it restarted the agent process and resumed this same
-            conversation natively, so nothing said in it was lost - and the transcript updates only
-            when a whole block finishes, a message or a tool call, never part of one, so this screen
-            can be well ahead of it.
+            {t("session.sessionPanel.terminalModeNote", {
+              vendor: VENDOR_LABELS[session?.vendor ?? ""] ?? session?.vendor ?? t("session.sessionPanel.agentFallback"),
+            })}
           </p>
         ) : null}
         <TerminalView key={sessionId} sessionId={sessionId} onOpenChat={() => openView("chat")} />
@@ -775,13 +795,12 @@ export function SessionPanel({
           <DiffSummary worktreeId={session.worktreeId} />
         ) : (
           <div
-            aria-label="diff unavailable"
+            aria-label={t("session.sessionPanel.diffUnavailableAria")}
             className="flex min-w-0 flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
           >
-            <p className="text-sm text-foreground">No diff for this session.</p>
+            <p className="text-sm text-foreground">{t("session.sessionPanel.diffUnavailableTitle")}</p>
             <p className="max-w-md text-xs text-muted-foreground">
-              A diff needs a worktree and a version control system that reports file status. Open the
-              transcript instead.
+              {t("session.sessionPanel.diffUnavailableBody")}
             </p>
           </div>
         )}
@@ -838,12 +857,12 @@ export function SessionPanel({
             version of this claim that nobody could correct by looking at it, so leaving the old label
             would have preserved the error exactly where it was least visible.
           */
-          aria-label="transcript granularity"
+          aria-label={t("session.sessionPanel.granularityAria")}
           className="flex flex-wrap items-center gap-x-1.5 px-3 py-1 text-xs text-muted-foreground"
         >
           {ptyActivity !== undefined ? (
             <span
-              aria-label="terminal activity"
+              aria-label={t("session.sessionPanel.activityAria")}
               data-pty-activity={ptyActivity}
               className="inline-flex items-center gap-1.5 font-medium text-foreground"
             >
@@ -862,16 +881,17 @@ export function SessionPanel({
                     : "inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground/60"
                 }
               />
-              {ptyActivity === "busy" ? "Working now" : "Idle"}
+              {ptyActivity === "busy"
+                ? t("session.sessionPanel.activityBusy")
+                : t("session.sessionPanel.activityIdle")}
             </span>
           ) : null}
           <span>
-            Running in a terminal - this transcript updates only when a whole block finishes, so the
-            terminal can be well ahead of it.
+            {t("session.sessionPanel.granularityNote")}
           </span>
           {onOpenView ? (
             <button type="button" className="underline hover:text-foreground" onClick={() => openView("terminal")}>
-              Open the terminal
+              {t("session.sessionPanel.openTerminal")}
             </button>
           ) : null}
         </p>
@@ -884,29 +904,35 @@ export function SessionPanel({
       {viewers.length > 0 ? (
         <div
           role="status"
-          aria-label="viewers"
+          aria-label={t("session.sessionPanel.viewersAria")}
           className="flex flex-wrap items-center gap-2 px-3 py-1 text-xs text-muted-foreground"
         >
-          <span>Viewing:</span>
+          <span>{t("session.sessionPanel.viewersLabel")}</span>
           {viewers.map((v) => {
             const role = v.role ?? "collaborator";
             return (
               <span key={v.userId} className="inline-flex items-center gap-1">
                 <span
-                  title={`${v.name} - ${role}`}
+                  title={t("session.sessionPanel.viewerTitle", { name: v.name, role: t(ROLE_KEYS[role]) })}
                   className="inline-flex h-5 min-w-5 items-center justify-center rounded-full bg-muted px-1 text-[10px] font-medium text-foreground"
                 >
                   {v.name.slice(0, 2).toUpperCase()}
                 </span>
-                {role === "owner" ? <Crown className="h-3 w-3" aria-label="owner" /> : role === "observer" ? <Eye className="h-3 w-3" aria-label="observer" /> : null}
+                {/*
+                  The icons' names are their own keys, separate from the `<select>` options below
+                  even though English spells both "owner". One names a glyph and the other is a
+                  choice in a control; a translator may well want different registers, and the tests
+                  select on them independently.
+                */}
+                {role === "owner" ? <Crown className="h-3 w-3" aria-label={t("session.sessionPanel.ownerIconAria")} /> : role === "observer" ? <Eye className="h-3 w-3" aria-label={t("session.sessionPanel.observerIconAria")} /> : null}
                 {v.verified === true ? (
-                  <span aria-label="verified" title="relay-verified" className="text-[10px] text-ok">
+                  <span aria-label={t("session.sessionPanel.verifiedAria")} title={t("session.sessionPanel.verifiedTitle")} className="text-[10px] text-ok">
                     {"\u2713"}
                   </span>
                 ) : null}
                 {amOwner && v.userId !== myUserId ? (
                   <select
-                    aria-label={`role for ${v.name}`}
+                    aria-label={t("session.sessionPanel.roleSelectAria", { name: v.name })}
                     // A field, so it fills the way `ui/input.tsx` does. `bg-background` would be the
                     // pane's own colour in the workbench layout and the control would lose its shape
                     // there while keeping it in buddy; the translucent accent works on both.
@@ -916,9 +942,10 @@ export function SessionPanel({
                       controller.grantRole(sessionId, v.userId, e.target.value as "owner" | "collaborator" | "observer")
                     }
                   >
-                    <option value="owner">owner</option>
-                    <option value="collaborator">collaborator</option>
-                    <option value="observer">observer</option>
+                    {/* The `value` is the wire enum and never moves; only the label is translated. */}
+                    <option value="owner">{t("session.sessionPanel.roleOwner")}</option>
+                    <option value="collaborator">{t("session.sessionPanel.roleCollaborator")}</option>
+                    <option value="observer">{t("session.sessionPanel.roleObserver")}</option>
                   </select>
                 ) : null}
               </span>
@@ -935,7 +962,7 @@ export function SessionPanel({
         <div
           ref={keyboardRow}
           role="status"
-          aria-label="keyboard"
+          aria-label={t("session.sessionPanel.keyboardAria")}
           /*
             Programmatically focusable, never in the tab order: the take-over confirmation restores
             focus here when the button it came from has been replaced by the very take-over it
@@ -951,7 +978,7 @@ export function SessionPanel({
               {turn?.expiresAt ? <LeaseCountdown expiresAt={turn.expiresAt} /> : null}
             </span>
           ) : (
-            <span><Key className="inline h-3 w-3" aria-hidden /> Keyboard free</span>
+            <span><Key className="inline h-3 w-3" aria-hidden /> {t("session.sessionPanel.keyboardFree")}</span>
           )}
           {/*
             Said **to the person it happened to**, at the moment it happened. A forced hand-over
@@ -961,7 +988,7 @@ export function SessionPanel({
           */}
           {tookFromMe ? (
             <span role="alert" className="font-medium text-destructive">
-              {holder?.name ?? "Someone"} took the keyboard from you.
+              {t("session.sessionPanel.keyboardTakenFromYou", { name: holder?.name ?? t("session.sessionPanel.someone") })}
             </span>
           ) : null}
           {iHoldIt ? (
@@ -970,7 +997,7 @@ export function SessionPanel({
               className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
               onClick={() => controller.releaseTurn(sessionId)}
             >
-              Release
+              {t("session.sessionPanel.release")}
             </button>
           ) : isObserver ? (
             /*
@@ -991,7 +1018,7 @@ export function SessionPanel({
               (`manager.rs`'s `TurnRelease` arm), so hiding it would strand a live lease on someone
               the daemon will happily let hand it back.
             */
-            <span>Observer - only a collaborator can hold the keyboard.</span>
+            <span>{t("session.sessionPanel.observerNoKeyboard")}</span>
           ) : holder ? (
             /*
               Contested. `turn.acquire` will not steal - deliberately, because an advisory lease that
@@ -1004,7 +1031,7 @@ export function SessionPanel({
               className="rounded bg-muted px-2 py-0.5 font-medium text-foreground hover:opacity-90"
               onClick={() => setTakingLease(true)}
             >
-              Take the keyboard from {holder.name}
+              {t("session.sessionPanel.takeKeyboardFrom", { name: holder.name })}
             </button>
           ) : (
             <button
@@ -1013,7 +1040,7 @@ export function SessionPanel({
               disabled={keyboardSent}
               onClick={() => { setSentCommand("keyboard"); controller.acquireTurn(sessionId); }}
             >
-              {keyboardSent ? "Asking…" : "Take the keyboard"}
+              {keyboardSent ? t("session.sessionPanel.asking") : t("session.sessionPanel.takeKeyboard")}
             </button>
           )}
           {/*
@@ -1076,15 +1103,15 @@ export function SessionPanel({
             />
           ) : status !== "running" ? (
             <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-              Session ended - decision no longer applicable.
+              {t("session.sessionPanel.decisionSessionEnded")}
             </div>
           ) : occupied ? (
             <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-              Something outside CADRE is running this session - it answers its own prompts.
+              {t("session.sessionPanel.decisionOccupied")}
             </div>
           ) : isObserver ? (
             <div className="m-2 rounded-md px-3 py-2 text-sm text-muted-foreground">
-              Observer role - approvals are made by collaborators or the owner.
+              {t("session.sessionPanel.decisionObserver")}
             </div>
           ) : (
             <PermissionPrompt
@@ -1117,10 +1144,10 @@ export function SessionPanel({
             */
             <p
               role="note"
-              aria-label="takeover unavailable"
+              aria-label={t("session.sessionPanel.takeoverUnavailableAria")}
               className="m-2 rounded-md bg-accent px-3 py-2 text-xs text-muted-foreground"
             >
-              {occupancy.says} {OBSERVER_NO_TAKEOVER}
+              {occupancy.says} {t(OBSERVER_NO_TAKEOVER)}
             </p>
           ) : (
           <div className="m-2 rounded-md bg-accent px-3 py-2">
@@ -1135,7 +1162,7 @@ export function SessionPanel({
                 happening: this take-over asks a process outside CADRE to stop and waits for it to
                 finish writing, which is seconds during which the only other feedback is silence.
               */}
-              {takeoverSent ? "Stopping that process…" : occupancy.action}
+              {takeoverSent ? t("session.sessionPanel.stoppingProcess") : occupancy.action}
             </button>
             {/*
               The one thing the old copy asked the reader to know - whether the other terminal is

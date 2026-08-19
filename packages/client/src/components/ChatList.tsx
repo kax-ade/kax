@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { Pencil } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { VendorIcon } from "./VendorIcon.js";
@@ -58,6 +59,7 @@ export function ChatList({
    */
   heading?: boolean;
 }) {
+  const t = useT();
   const { entries, hosts } = useChatListModel();
   const transcripts = useSessionState((s) => s.transcripts);
   // Not derivable from `transcripts`: whether an event is a witness to activity depends on the state
@@ -76,9 +78,11 @@ export function ChatList({
   const now = useClock();
 
   return (
-    <section aria-label="chats" className="flex min-h-0 flex-auto flex-col">
+    <section aria-label={t("session.chatList.sectionAria")} className="flex min-h-0 flex-auto flex-col">
       {heading ? (
-        <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">Chats</h2>
+        <h2 className="px-3 pb-1 pt-2 text-[10px] uppercase tracking-wider text-muted-foreground">
+          {t("session.chatList.heading")}
+        </h2>
       ) : null}
       <div className="scrollbar-monaco min-h-0 flex-1 overflow-y-auto px-1 pb-2">
         {/* Guidance, not a second control. "Add project" has exactly one home - the project menu -
@@ -90,17 +94,17 @@ export function ChatList({
             were all discovered on disk shows an inferred directory per cwd, and testing the entry
             count would hide the pointer from precisely the user who has never added a project. */}
         {connection !== "connected" && entries.length === 0 ? (
-          <p aria-label="chats unavailable" className="px-2 py-3 text-xs text-muted-foreground">
+          <p aria-label={t("session.chatList.unavailableAria")} className="px-2 py-3 text-xs text-muted-foreground">
             {connection === "connecting" || connection === "reconnecting"
-              ? "Connecting to the daemon - your projects and conversations will appear here."
-              : "Not connected to the daemon, so this list is empty for that reason rather than because there is nothing to show."}
+              ? t("session.chatList.connecting")
+              : t("session.chatList.disconnected")}
           </p>
         ) : entries.every((entry) => entry.kind !== "registered") ? (
           <p className="px-2 py-3 text-xs text-muted-foreground">
-            No projects yet. Open the project menu at the top of the sidebar and choose "Add project…".
+            {t("session.chatList.noProjects")}
           </p>
         ) : hosts.length === 0 ? (
-          <p className="px-2 py-2 text-xs text-muted-foreground">No sessions in this project</p>
+          <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
         {hosts.map((host) => (
           <div key={host.machineId} className="mb-1">
@@ -111,7 +115,7 @@ export function ChatList({
                   way. */}
               <span
                 role="img"
-                aria-label={host.online ? "machine online" : "machine offline"}
+                aria-label={t(host.online ? "session.chatList.machineOnline" : "session.chatList.machineOffline")}
                 className={cn("h-1.5 w-1.5 shrink-0 rounded-full", host.online ? "bg-ok" : "bg-muted-foreground")}
               />
               <span className="min-w-0 truncate">{host.name}</span>
@@ -148,6 +152,7 @@ function SessionRow({
   active: boolean;
   onOpenSession: (sessionId: string) => void;
 }) {
+  const t = useT();
   const controller = useController();
   const [draft, setDraft] = useState<string | undefined>();
 
@@ -162,7 +167,7 @@ function SessionRow({
       <li className="px-1 py-1">
         <input
           autoFocus
-          aria-label="session name"
+          aria-label={t("session.chatList.sessionNameAria")}
           className={`w-full rounded bg-background px-2 py-1 text-sm ${FOCUS_RING}`}
           value={draft}
           onChange={(event) => setDraft(event.target.value)}
@@ -210,7 +215,7 @@ function SessionRow({
         /* The label carries what the row shows. A flat `open session ${title}` **replaces** the
            button's children, so the timestamp and the status dot inside it - the two facts that
            distinguish one row from the next - were invisible to a screen reader. */
-        aria-label={`open session ${title}, ${session.status}, active ${when}`}
+        aria-label={t("session.chatList.openSessionAria", { title, status: session.status, when })}
         className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-7 text-left"
         onClick={() => onOpenSession(session.sessionId)}
       >
@@ -223,14 +228,14 @@ function SessionRow({
             of it would be the same fact twice. Colour alone is fine for a *duplicate* cue. */}
         <span
           aria-hidden
-          title={`${session.status} session`}
+          title={t("session.chatList.statusTitle", { status: session.status })}
           className={cn("h-1.5 w-1.5 shrink-0 rounded-full", STATUS[session.status] ?? "bg-muted-foreground")}
         />
       </button>
       <button
         type="button"
-        aria-label={`rename session ${title}`}
-        title="Rename"
+        aria-label={t("session.chatList.renameSessionAria", { title })}
+        title={t("session.chatList.renameTitle")}
         className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground focus:opacity-100 group-hover:opacity-100"
         onClick={() => setDraft(session.name)}
       >
