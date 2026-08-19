@@ -119,7 +119,8 @@ func (s *PostgresStore) FindShare(ctx context.Context, machineID, userID string)
 		return "", fmt.Errorf("relay: reading the share on machine %q: %w", machineID, err)
 	}
 	// Returned verbatim, including a value outside the vocabulary: the column is free text, and
-	// shareToRole is where the mapping lives. Normalising here would put the rule in two places.
+	// rolelattice.ShareToRole is where the mapping lives. Normalising here would put the rule in two
+	// places.
 	return ShareRole(role), nil
 }
 

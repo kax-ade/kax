@@ -131,7 +131,7 @@ func TestARemovedMemberWithASurvivingShareIsNotRevoked(t *testing.T) {
 //
 // The `viewer` -> `observer` mapping is asserted because it is the *inverse* of the one the role
 // lattice applies, with the opposite default: `toDaemonShareRole` sends everything that is not a
-// viewer as `collaborator`, where `shareToRole` reads everything that is not a collaborator as
+// viewer as `collaborator`, where `rolelattice.ShareToRole` reads everything that is not a collaborator as
 // `viewer`. Swapping either default changes what a daemon believes a user may do.
 func TestAddingAMemberFansTheShareOutToEveryMachine(t *testing.T) {
 	h := newOrgHarness(t, "org_member_fanout", orgHarnessOptions{})

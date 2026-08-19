@@ -8,6 +8,7 @@ import (
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/db"
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/dbtest"
 	"github.com/AlayaCapybara/gear-cadre/services/api/internal/org"
+	"github.com/AlayaCapybara/gear-cadre/services/api/internal/rolelattice"
 )
 
 /*
@@ -191,6 +192,38 @@ func TestBothEffectiveRolesAgreeOverOneDatabase(t *testing.T) {
 					question.userID, question.scope, orgTxRole, orgRole)
 			}
 		})
+	}
+}
+
+// TestBothRoleVocabulariesAreTheResolvers is the other half of sharing the decision.
+//
+// rolelattice.Resolve returns plain strings and each service converts them to its own Role, which
+// is what keeps the resolver out of both public surfaces. The conversion is only sound while the
+// spellings match: a package that renamed its own `RoleOwner` to `"Owner"` would go on compiling,
+// and EffectiveRole would start returning a Role none of that package's own predicates recognise
+// -- `CanWrite` would be false for a machine owner. No other test can see that, because both
+// sides of every existing assertion would move together.
+func TestBothRoleVocabulariesAreTheResolvers(t *testing.T) {
+	t.Parallel()
+	pairs := []struct {
+		what          string
+		relay, orgOne string
+		resolver      string
+	}{
+		{"no grant", string(RoleNone), string(org.RoleNone), rolelattice.None},
+		{"owner", string(RoleOwner), string(org.RoleOwner), rolelattice.Owner},
+		{"member", string(RoleMember), string(org.RoleMember), rolelattice.Member},
+		{"viewer", string(RoleViewer), string(org.RoleViewer), rolelattice.Viewer},
+		{"a collaborator share", string(ShareCollaborator), string(org.ShareCollaborator),
+			rolelattice.Collaborator},
+	}
+	for _, pair := range pairs {
+		if pair.relay != pair.resolver {
+			t.Errorf("the relay spells %s %q, the resolver %q", pair.what, pair.relay, pair.resolver)
+		}
+		if pair.orgOne != pair.resolver {
+			t.Errorf("cadre-api spells %s %q, the resolver %q", pair.what, pair.orgOne, pair.resolver)
+		}
 	}
 }
 

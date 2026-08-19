@@ -3,6 +3,8 @@ package relay
 import (
 	"context"
 	"errors"
+
+	"github.com/AlayaCapybara/gear-cadre/services/api/internal/rolelattice"
 )
 
 // Role is the four-tier workspace role. The empty string is "no layer granted" -- the `null`
@@ -32,107 +34,105 @@ type RoleScope struct {
 // EffectiveRole resolves a user's role over a scope. Most-specific-wins; RoleNone when no
 // layer grants.
 //
-// # This is a port, not a re-derivation
+// # This is a port, not a re-derivation -- and it is no longer a second copy of one
 //
-// `packages/relay/src/effective-role.ts`, layer for layer and short-circuit for short-circuit.
-// The rule set is small enough that writing it afresh from the prose would have produced
-// something *plausible*, and a plausible authorization lattice that differs from the shipped
-// one in a corner is the worst possible outcome of this migration. The corners that a fresh
-// implementation would have got wrong, and that are therefore load-bearing:
+// The rule is `packages/relay/src/effective-role.ts`, layer for layer and short-circuit for
+// short-circuit, and it lives once in internal/rolelattice: the four corners a fresh
+// implementation would get wrong, the layer order, and the fact that errors deny *as errors* are
+// all documented there. `cadre-api`'s org surface resolves the same questions about the same users
+// and used to carry its own transcription of it; issue #164 is what that cost, and the shared
+// resolver is the answer. The dependency runs from each service to the algorithm and never between
+// the two services, so the reason the duplication existed -- `relay.Store` is a connection-plane
+// interface holding uplinks, fences and rooms, and `cadre-api` has none of it -- is untouched.
 //
-//  1. **A share shadows the machine owner.** The share lookup runs first and returns
-//     unconditionally, so a machine's owner who also holds an `observer` share on their own
-//     machine resolves to `viewer`, not `owner`. That looks like a bug and is the shipped
-//     behaviour; changing it here would make the Go relay grant *more* than the TypeScript one
-//     in the one case the two would be run side by side.
-//  2. **A share's role maps through a two-value table**: `collaborator` -> `member`, and
-//     *everything else* -> `viewer`, including a role string the vocabulary does not contain.
-//     `Share.role` is free text in the schema, so this is reachable.
-//  3. **The machine layer widens the scope only when no workspace was named.** An explicit
-//     `WorkspaceID` in the scope wins over the machine's own, so a caller asking "may this
-//     user see this machine *as part of that workspace*" gets that question answered.
-//  4. **The project layer is skipped entirely when no project is named**, even for a machine
-//     whose sessions belong to projects. Nothing in the room path sets ProjectID, so layer 3
-//     is unreachable from `room` on both relays -- see the note on the session layer below.
+// What stays here is this relay's half: the Store, its reads, and its ErrNotFound. That half is
+// still duplicated on purpose, and role_agreement_test.go is what watches it.
 //
 // # Layer 1, the session layer, does not exist
 //
 // The TypeScript resolver's comment says so: session-layer grants live on the daemon, and the
 // relay consults layers 2-4 only. `RoleScope.SessionID` is carried because the caller has it
-// and a future session-layer grant would be asked for here, not because anything reads it.
+// and a future session-layer grant would be asked for here, not because anything reads it --
+// which is why it is not passed to the resolver below.
 //
-// # Errors deny
+// # The project layer is skipped entirely when no project is named
 //
-// A store failure returns an error, and every caller turns that into `{"ok":false}` -- the same
-// place the TypeScript `try/catch` around `onRoom` lands. The error still travels so the caller
-// can log the difference between "denied" and "could not tell", which the wire cannot express.
+// Nothing in the room path sets ProjectID, so layer 3 is unreachable from `room` on both relays.
+// That is a property of this relay's callers rather than of the lattice, which is why it is
+// recorded here and not in internal/rolelattice.
 func EffectiveRole(ctx context.Context, store Store, userID string, scope RoleScope) (Role, error) {
-	if scope.MachineID != "" {
-		share, err := store.FindShare(ctx, scope.MachineID, userID)
-		if err == nil {
-			return shareToRole(share), nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return RoleNone, err
-		}
-
-		machine, err := store.FindMachine(ctx, scope.MachineID)
-		switch {
-		case err == nil:
-			if machine.OwnerUserID == userID {
-				return RoleOwner, nil
-			}
-			if machine.WorkspaceID != "" && scope.WorkspaceID == "" {
-				scope.WorkspaceID = machine.WorkspaceID
-			}
-		case errors.Is(err, ErrNotFound):
-			// Fall through to the remaining layers with the scope unchanged. The TypeScript
-			// `machine?.ownerUserId` reads through a null the same way; a missing machine
-			// narrows nothing and grants nothing.
-		default:
-			return RoleNone, err
-		}
-	}
-
-	if scope.ProjectID != "" {
-		role, err := store.FindProjectMember(ctx, scope.ProjectID, userID)
-		if err == nil {
-			return role, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return RoleNone, err
-		}
-		if scope.WorkspaceID == "" {
-			workspaceID, err := store.FindProjectWorkspace(ctx, scope.ProjectID)
-			switch {
-			case err == nil:
-				scope.WorkspaceID = workspaceID
-			case errors.Is(err, ErrNotFound):
-			default:
-				return RoleNone, err
-			}
-		}
-	}
-
-	if scope.WorkspaceID != "" {
-		role, err := store.FindWorkspaceMember(ctx, scope.WorkspaceID, userID)
-		if err == nil {
-			return role, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return RoleNone, err
-		}
-	}
-	return RoleNone, nil
+	role, err := rolelattice.Resolve(ctx, latticeReader{store: store}, userID, rolelattice.Scope{
+		WorkspaceID: scope.WorkspaceID,
+		ProjectID:   scope.ProjectID,
+		MachineID:   scope.MachineID,
+	})
+	return Role(role), err
 }
 
-// shareToRole is `shareToWorkspaceRole`: two values, and everything that is not `collaborator`
-// is a viewer.
-func shareToRole(role ShareRole) Role {
-	if role == ShareCollaborator {
-		return RoleMember
+// latticeReader adapts a Store to the resolver's five reads.
+//
+// Every method is the same three-way answer: a row, an absent row, or a failure. ErrNotFound
+// becomes `found == false` with a nil error -- "a missing machine narrows nothing and grants
+// nothing", as the TypeScript's `machine?.ownerUserId` reads through a null -- and every other
+// error travels unwrapped so the caller can log the difference between "denied" and "could not
+// tell", which the wire cannot express. Nothing here decides anything.
+type latticeReader struct{ store Store }
+
+func (l latticeReader) Share(ctx context.Context, machineID, userID string) (string, bool, error) {
+	share, err := l.store.FindShare(ctx, machineID, userID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
 	}
-	return RoleViewer
+	if err != nil {
+		return "", false, err
+	}
+	return string(share), true, nil
+}
+
+func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, error) {
+	machine, err := l.store.FindMachine(ctx, machineID)
+	if errors.Is(err, ErrNotFound) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	// Machine.WorkspaceID is already "" for a machine in no workspace: PostgresStore scans the
+	// nullable column through a sql.NullString so a NULL never becomes a workspace id.
+	return machine.OwnerUserID, machine.WorkspaceID, true, nil
+}
+
+func (l latticeReader) ProjectMember(ctx context.Context, projectID, userID string) (string, bool, error) {
+	role, err := l.store.FindProjectMember(ctx, projectID, userID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return string(role), true, nil
+}
+
+func (l latticeReader) ProjectWorkspace(ctx context.Context, projectID string) (string, bool, error) {
+	workspaceID, err := l.store.FindProjectWorkspace(ctx, projectID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return workspaceID, true, nil
+}
+
+func (l latticeReader) WorkspaceMember(ctx context.Context, workspaceID, userID string) (string, bool, error) {
+	role, err := l.store.FindWorkspaceMember(ctx, workspaceID, userID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return string(role), true, nil
 }
 
 // CanRead is the predicate the room path uses: any granted layer may read.

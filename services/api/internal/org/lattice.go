@@ -6,35 +6,28 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+
+	"github.com/AlayaCapybara/gear-cadre/services/api/internal/rolelattice"
 )
 
 /*
 The role lattice: `packages/relay/src/effective-role.ts`, layer for layer.
 
-# Why a second copy of internal/relay/role.go
+# What is shared with internal/relay/role.go, and what is not
 
-`relay.EffectiveRole` is the same algorithm, and it is not reused. The two packages become two
-binaries (spec §3), so importing it here would be a dependency from `cadre-api`'s org surface onto
-the relay server for one function and five reads -- and the relay's version resolves against
-`relay.Store`, a connection-plane interface holding uplinks, fences and rooms, none of which this
-service has. What must not drift is the *rule*, and both files carry the same four corners in their
-docs so a change to one reads as a change the other has to make.
+The *rule* is shared and lives in internal/rolelattice: the layer order, the short-circuits, the
+four corners, and the share mapping. It used to be transcribed here a second time, and the reason
+given for the duplication was the store -- the two packages become two binaries (spec §3), and the
+relay's resolver runs against `relay.Store`, a connection-plane interface holding uplinks, fences
+and rooms, none of which this service has. That objection is real and internal/rolelattice does not
+meet it: nothing in that package names a store, a connection or a row, so depending on it couples
+this package to an algorithm rather than to the relay. Neither service depends on the other.
 
-# The four corners a fresh implementation would get wrong
-
-Reproduced from the TypeScript, and each is pinned by a test in lattice_test.go:
-
- 1. **A share shadows the machine owner.** The share lookup runs first and returns unconditionally,
-    so an owner who also holds an `observer` share on their own machine resolves to `viewer`.
-    `POST /machines/:id/shares` refuses to create that row and nothing else does, so rows already in
-    the table reach here.
- 2. **A share's role maps through a two-value table**: `collaborator` -> `member`, and *everything
-    else* -> `viewer`, including a string the vocabulary does not contain. `Share.role` is free
-    `text` with no CHECK, so that is reachable rather than theoretical.
- 3. **The machine layer widens the scope only when no workspace was named.** An explicit
-    `WorkspaceID` wins over the machine's own.
- 4. **A missing row narrows nothing.** An unknown machine, project or workspace falls through to the
-    remaining layers exactly as `machine?.ownerUserId` reads through a null, and ends at RoleNone.
+The *reads* are still two sets, on purpose, and that is the whole of what is duplicated: the SQL
+below, the ErrNotFound sentinel it raises, and the `FOR UPDATE` the Session twins take. What used
+to defend the rule against drift was a doc comment on each side; what defends the reads now is
+internal/relay/role_agreement_test.go, which asks both services the same questions over one
+database and fails when the answers differ. See issue #164.
 
 # One resolver, two connections
 
@@ -42,13 +35,14 @@ RoleReader is implemented by both *Repository (the read pool, which the GET rout
 (the write transaction, which the write routes use). That is not a convenience: a write route must
 decide "may this caller do this" against the same transaction that performs the write, or a
 concurrent demotion commits in the gap between the check and the row. Session's reads additionally
-take `FOR UPDATE` where the relay's do not -- see FindWorkspaceMember.
+take `FOR UPDATE` where the relay's do not -- see FindWorkspaceMember. Both are driven through the
+one resolver, so the four corners cannot differ between a GET and the POST that follows it.
 */
 
 // ShareRole is `public."Share".role`, the daemon-facing vocabulary.
 //
-// Two constants and a free-text column: `shareToRole` is total over every string, so a row carrying
-// something else is a `viewer` rather than an error.
+// Two constants and a free-text column: `rolelattice.ShareToRole` is total over every string, so a
+// row carrying something else is a `viewer` rather than an error.
 type ShareRole string
 
 const (
@@ -83,88 +77,98 @@ type RoleReader interface {
 // EffectiveRole resolves a user's role over a scope. Most-specific-wins; RoleNone when no layer
 // grants.
 //
-// # Errors deny, and they are returned
-//
-// A read failure is an error rather than RoleNone, and every caller turns it into a 500. "Could not
-// tell" is not "denied": a route that silently mapped a dead connection onto a 401 would log the
-// fleet out during a Postgres blip, and a route that mapped it onto a grant would be worse.
+// The rule is rolelattice.Resolve's; this is the org half of it -- the reads, and the conversion
+// between this package's column vocabulary and the resolver's plain strings. See
+// internal/rolelattice for the four corners, the layer order and why errors deny as errors.
 func EffectiveRole(ctx context.Context, reader RoleReader, userID string, scope RoleScope) (Role, error) {
-	if scope.MachineID != "" {
-		share, err := reader.FindShare(ctx, scope.MachineID, userID)
-		if err == nil {
-			// Returns unconditionally -- corner 1. The owner check below never runs for a user who
-			// holds an explicit share, which is what makes a share a ceiling as well as a floor.
-			return shareToRole(share), nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return RoleNone, err
-		}
-
-		machine, err := reader.FindMachine(ctx, scope.MachineID)
-		switch {
-		case err == nil:
-			if machine.OwnerUserID == userID {
-				return RoleOwner, nil
-			}
-			if machine.WorkspaceID.Valid && machine.WorkspaceID.String != "" && scope.WorkspaceID == "" {
-				scope.WorkspaceID = machine.WorkspaceID.String
-			}
-		case errors.Is(err, ErrNotFound):
-			// Corner 4: fall through with the scope unchanged.
-		default:
-			return RoleNone, err
-		}
-	}
-
-	if scope.ProjectID != "" {
-		role, err := reader.FindProjectMember(ctx, scope.ProjectID, userID)
-		if err == nil {
-			// Returned verbatim, `owner` included. `OrgProjectMemberRequest` is bounded by
-			// `RedeemableRole` so no route can write one today, but rows predating that bound
-			// exist and the resolver must report what is there.
-			return role, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return RoleNone, err
-		}
-		if scope.WorkspaceID == "" {
-			project, err := reader.FindWorkspaceProject(ctx, scope.ProjectID)
-			switch {
-			case err == nil:
-				scope.WorkspaceID = project.WorkspaceID
-			case errors.Is(err, ErrNotFound):
-			default:
-				return RoleNone, err
-			}
-		}
-	}
-
-	if scope.WorkspaceID != "" {
-		role, err := reader.FindWorkspaceMember(ctx, scope.WorkspaceID, userID)
-		if err == nil {
-			return role, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return RoleNone, err
-		}
-	}
-	return RoleNone, nil
+	role, err := rolelattice.Resolve(ctx, latticeReader{reader: reader}, userID, rolelattice.Scope{
+		WorkspaceID: scope.WorkspaceID,
+		ProjectID:   scope.ProjectID,
+		MachineID:   scope.MachineID,
+	})
+	return Role(role), err
 }
 
-// shareToRole is `shareToWorkspaceRole`: corner 2, total over every string.
-func shareToRole(role ShareRole) Role {
-	if role == ShareCollaborator {
-		return RoleMember
+// latticeReader adapts a RoleReader to the resolver's five reads.
+//
+// Every method is the same three-way answer: a row, an absent row, or a failure. ErrNotFound
+// becomes `found == false` with a nil error -- corner 4, "a missing row narrows nothing" -- and
+// every other error travels unwrapped, so a caller can still tell "denied" from "could not tell".
+// Nothing here decides anything.
+type latticeReader struct{ reader RoleReader }
+
+func (l latticeReader) Share(ctx context.Context, machineID, userID string) (string, bool, error) {
+	share, err := l.reader.FindShare(ctx, machineID, userID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
 	}
-	return RoleViewer
+	if err != nil {
+		return "", false, err
+	}
+	return string(share), true, nil
+}
+
+func (l latticeReader) Machine(ctx context.Context, machineID string) (string, string, bool, error) {
+	machine, err := l.reader.FindMachine(ctx, machineID)
+	if errors.Is(err, ErrNotFound) {
+		return "", "", false, nil
+	}
+	if err != nil {
+		return "", "", false, err
+	}
+	// NULL and "" are both "no workspace" to the lattice; the column distinguishes them and the
+	// resolver must not, or a personal machine would be resolved against a workspace named "".
+	workspaceID := ""
+	if machine.WorkspaceID.Valid {
+		workspaceID = machine.WorkspaceID.String
+	}
+	return machine.OwnerUserID, workspaceID, true, nil
+}
+
+func (l latticeReader) ProjectMember(ctx context.Context, projectID, userID string) (string, bool, error) {
+	role, err := l.reader.FindProjectMember(ctx, projectID, userID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	// Verbatim, `owner` included. `OrgProjectMemberRequest` is bounded by `RedeemableRole` so no
+	// route can write one today, but rows predating that bound exist and the resolver must report
+	// what is there.
+	return string(role), true, nil
+}
+
+func (l latticeReader) ProjectWorkspace(ctx context.Context, projectID string) (string, bool, error) {
+	project, err := l.reader.FindWorkspaceProject(ctx, projectID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return project.WorkspaceID, true, nil
+}
+
+func (l latticeReader) WorkspaceMember(ctx context.Context, workspaceID, userID string) (string, bool, error) {
+	role, err := l.reader.FindWorkspaceMember(ctx, workspaceID, userID)
+	if errors.Is(err, ErrNotFound) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, err
+	}
+	return string(role), true, nil
 }
 
 // ToDaemonShareRole is `toDaemonShareRole` (`effective-role.ts:43-48`): the inverse mapping, used
 // by the `share` fan-out the member routes emit.
 //
 // `viewer` becomes `observer` and **everything else** becomes `collaborator` -- note the asymmetry
-// with shareToRole, whose default is the restrictive value. Both defaults are the TypeScript's, and
-// swapping either one changes what a daemon is told a user may do.
+// with rolelattice.ShareToRole, whose default is the restrictive value. Both defaults are the
+// TypeScript's, and swapping either one changes what a daemon is told a user may do. This
+// direction stays here rather than in internal/rolelattice because nothing resolves a role with
+// it: it is what a member route *tells a daemon*, not a layer of the lattice.
 func ToDaemonShareRole(role Role) ShareRole {
 	if role == RoleViewer {
 		return ShareObserver
