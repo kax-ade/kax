@@ -66,6 +66,7 @@ import { isWorkbenchStarted } from "./host.js";
 import { isEditorLayoutEnforced, onEditorLayoutEnforcedChange } from "./layoutPolicy.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import { reportWorkbenchProblem } from "./problems.js";
+import { useT, type MessageKey } from "../i18n/index.js";
 
 /** Stable across releases: it is persisted inside the editor-part layout. */
 export const MARKDOWN_EDITOR_TYPE_ID = "cadre.markdownPreview";
@@ -137,11 +138,15 @@ export function deriveViewMode(halves: { preview: boolean; source: boolean }): M
   return halves.preview ? "preview" : "source";
 }
 
-export const MARKDOWN_MODE_LABELS: Readonly<Record<MarkdownViewMode, string>> = {
-  source: "Source",
-  preview: "Preview",
-  sideBySide: "Side by side",
-};
+/**
+ * Keys rather than labels: this is module scope, so a resolved string would be fixed at import and
+ * the mode switch would keep the launch language for the life of the process.
+ */
+export const MARKDOWN_MODE_LABEL_KEYS = {
+  source: "workbench.markdownPane.modeSource",
+  preview: "workbench.markdownPane.modePreview",
+  sideBySide: "workbench.markdownPane.modeSideBySide",
+} as const satisfies Readonly<Record<MarkdownViewMode, MessageKey>>;
 
 /**
  * Why Side by side can be missing, said in the words the reader needs.
@@ -201,6 +206,7 @@ interface ModeButtonProps {
 }
 
 function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
+  const t = useT();
   const active = mode === current;
   return (
     <button
@@ -227,7 +233,7 @@ function ModeButton({ mode, current, onSelect }: ModeButtonProps) {
           : `rounded bg-accent px-2 py-0.5 text-xs font-medium text-muted-foreground hover:text-foreground ${FOCUS_RING_ALWAYS}`
       }
     >
-      {MARKDOWN_MODE_LABELS[mode]}
+      {t(MARKDOWN_MODE_LABEL_KEYS[mode])}
     </button>
   );
 }
@@ -269,6 +275,7 @@ export function MarkdownDocument({
   /** False while a layout mode owns the groups. Defaults to true - the workbench layout. */
   sideBySideAvailable?: boolean;
 }) {
+  const t = useT();
   return (
     <div
       className="flex h-full w-full flex-col bg-background text-foreground"
@@ -277,7 +284,7 @@ export function MarkdownDocument({
     >
       <div className="flex shrink-0 items-center justify-between gap-3 px-3 py-1.5">
         <span className="truncate font-mono text-xs text-muted-foreground">{name}</span>
-        <div className="flex items-center gap-1" role="group" aria-label="Markdown view">
+        <div className="flex items-center gap-1" role="group" aria-label={t("workbench.markdownPane.groupAria")}>
           <ModeButton mode="source" current={mode} onSelect={onSetMode} />
           <ModeButton mode="preview" current={mode} onSelect={onSetMode} />
           {/* Still rendered when the pair is *already* side by side, whatever the layout says: the

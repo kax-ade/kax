@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useController } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
@@ -18,6 +19,7 @@ import { FOCUS_RING } from "./ui/focus.js";
 
 /** A relay workspace: a name, and the projects follow. */
 export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const controller = useController();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,19 +42,19 @@ export function NewWorkspaceDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">New workspace</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className="text-sm">{t("project.orgDialogs.newWorkspaceTitle")}</DialogTitle></DialogHeader>
         <div className="flex flex-col gap-2">
-          <Label className="text-xs">Name</Label>
+          <Label className="text-xs">{t("project.orgDialogs.nameLabel")}</Label>
           <input
-            aria-label="workspace name"
+            aria-label={t("project.orgDialogs.nameAria")}
             className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          {error ? <p aria-label="new workspace error" className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p aria-label={t("project.orgDialogs.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button disabled={busy || !name.trim()} onClick={() => void submit()}>Create</Button>
+            <Button variant="ghost" onClick={onClose}>{t("project.orgDialogs.cancel")}</Button>
+            <Button disabled={busy || !name.trim()} onClick={() => void submit()}>{t("project.orgDialogs.createCta")}</Button>
           </div>
         </div>
       </DialogContent>

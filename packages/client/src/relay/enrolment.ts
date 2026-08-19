@@ -32,6 +32,7 @@ import {
   provisionRecovery as realProvisionRecovery,
 } from "./recovery.js";
 import { deriveServerId, type JoinedServer } from "../store/context.js";
+import { t } from "../i18n/index.js";
 
 interface DeviceInfoResponse {
   deviceId: string;
@@ -85,12 +86,16 @@ export function defaultDeps(fetchImpl: typeof fetch = fetch): EnrolmentDeps {
         headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
         body: JSON.stringify({ publicKey, kind: "desktop", name: "desktop" }),
       });
-      if (!res.ok) throw new Error(await readError(res, `device registration failed (${res.status})`));
+      // Translated inside the call, never at module scope: this is the sentence the sign-in dialog
+      // shows when the relay sends no `error` field of its own.
+      if (!res.ok) {
+        throw new Error(await readError(res, t("connection.enrolment.deviceRegistrationFailed", { status: res.status })));
+      }
       return (await res.json()) as DeviceInfoResponse;
     },
     fetchDevices: async (relayUrl, token) => {
       const res = await fetchImpl(`${relayUrl}/auth/devices`, { headers: { authorization: `Bearer ${token}` } });
-      if (!res.ok) throw new Error(await readError(res, `getting devices failed (${res.status})`));
+      if (!res.ok) throw new Error(await readError(res, t("connection.enrolment.fetchDevicesFailed", { status: res.status })));
       return (await res.json()) as DeviceInfoResponse[];
     },
     getRecoveryStatus: realGetRecoveryStatus,

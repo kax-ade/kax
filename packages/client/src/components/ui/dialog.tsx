@@ -4,6 +4,7 @@ import { X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { FOCUS_RING_ALWAYS } from "./focus.js"
+import { useT } from "../../i18n/index.js";
 
 const Dialog = DialogPrimitive.Root
 
@@ -83,6 +84,7 @@ const DialogContent = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Content>,
   DialogContentProps
 >(({ className, children, showCloseButton = true, onOpenAutoFocus, onCloseAutoFocus, ...props }, ref) => {
+  const t = useT()
   const opener = React.useRef<HTMLElement | null>(null)
   return (
   <DialogPortal>
@@ -136,7 +138,7 @@ const DialogContent = React.forwardRef<
       {showCloseButton ? (
         <DialogPrimitive.Close className={cn("absolute right-4 top-4 rounded-sm opacity-70 transition-opacity hover:opacity-100 disabled:pointer-events-none data-[state=open]:bg-accent data-[state=open]:text-muted-foreground", FOCUS_RING_ALWAYS)}>
           <X className="h-4 w-4" />
-          <span className="sr-only">Close</span>
+          <span className="sr-only">{t("misc.dialog.close")}</span>
         </DialogPrimitive.Close>
       ) : null}
     </DialogPrimitive.Content>

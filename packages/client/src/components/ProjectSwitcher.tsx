@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check, ChevronsUpDown, Plus, Settings, UserPlus } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
+import { useT } from "../i18n/index.js";
 import { AddProjectDialog, useAddProjectTarget, type AddProjectTarget } from "./AddProjectDialog.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { useChatListModel } from "./use-chat-list.js";
@@ -49,6 +50,7 @@ import type { ProjectEntry } from "./session-list.js";
  * `SessionHeader` offers both on the session that holds one.
  */
 export function ProjectSwitcher() {
+  const t = useT();
   const { entries, active } = useChatListModel();
   const setActiveProjectKey = useSessionState((s) => s.setActiveProjectKey);
   // The subtitle under the trigger is the one line that reports "there is nothing here", so it has
@@ -121,7 +123,7 @@ export function ProjectSwitcher() {
               the one state that hides the page explaining why the rest is empty. */}
           <DropdownMenuTrigger
             ref={triggerRef}
-            aria-label="active workspace"
+            aria-label={t("project.projectSwitcher.workspaceAria")}
             className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-background px-2 py-1.5 text-left hover:bg-accent disabled:opacity-60"
           >
             <span className="min-w-0 flex-1">
@@ -138,7 +140,7 @@ export function ProjectSwitcher() {
             {entries.map((entry) => (
               <DropdownMenuItem
                 key={entry.key}
-                aria-label={`select project ${entry.name}`}
+                aria-label={t("project.projectSwitcher.selectProjectAria", { name: entry.name })}
                 className="items-start gap-2"
                 onSelect={() => setActiveProjectKey(entry.key)}
               >
@@ -158,12 +160,12 @@ export function ProjectSwitcher() {
             ))}
             {active ? <ProjectActions entry={active} onShare={setShareMachine} /> : null}
             <DropdownMenuSeparator />
-            <DropdownMenuItem aria-label="workspace settings" onSelect={() => setSettingsSection("general")}>
+            <DropdownMenuItem aria-label={t("project.projectSwitcher.workspaceSettingsAria")} onSelect={() => setSettingsSection("general")}>
               <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
               <span className="text-sm">Workspace settings…</span>
             </DropdownMenuItem>
             {canInvite ? (
-              <DropdownMenuItem aria-label="invite people" onSelect={() => setSettingsSection("invite")}>
+              <DropdownMenuItem aria-label={t("project.projectSwitcher.invitePeopleAria")} onSelect={() => setSettingsSection("invite")}>
                 <UserPlus className="h-3.5 w-3.5 shrink-0" aria-hidden />
                 <span className="text-sm">Invite people…</span>
               </DropdownMenuItem>
@@ -175,20 +177,20 @@ export function ProjectSwitcher() {
                     means is only knowable from the tree, and guessing dispatches the wrong one. */}
                 {addTarget.kind === "none" ? null : (
                   <DropdownMenuItem
-                    aria-label="add project"
+                    aria-label={t("project.projectSwitcher.addProjectAria")}
                     disabled={addTarget.kind === "pending"}
                     onSelect={() => openAdd(addTarget)}
                   >
                     <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden />
-                    <span className="text-sm">Add project…</span>
+                    <span className="text-sm">{t("project.projectSwitcher.addProject")}</span>
                     {addTarget.kind === "pending" ? (
-                      <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">Loading workspaces…</span>
+                      <span className="ml-auto shrink-0 text-[10px] text-muted-foreground">{t("project.projectSwitcher.loadingWorkspaces")}</span>
                     ) : null}
                   </DropdownMenuItem>
                 )}
                 {canCreateWorkspace ? (
-                  <DropdownMenuItem aria-label="new workspace" onSelect={() => setWorkspaceOpen(true)}>
-                    <span className="text-sm">New workspace…</span>
+                  <DropdownMenuItem aria-label={t("project.projectSwitcher.newWorkspaceAria")} onSelect={() => setWorkspaceOpen(true)}>
+                    <span className="text-sm">{t("project.projectSwitcher.newWorkspace")}</span>
                   </DropdownMenuItem>
                 ) : null}
               </>
@@ -225,10 +227,11 @@ export function ProjectSwitcher() {
  * question.
  */
 function UnregisteredBadge({ entry }: { entry: ProjectEntry }) {
+  const t = useT();
   if (entry.kind === "registered") return null;
   return (
     <span className="shrink-0 rounded bg-accent px-1 text-[9px] uppercase tracking-wide text-muted-foreground">
-      {entry.kind === "none" ? "no path" : "unregistered"}
+      {entry.kind === "none" ? t("project.projectSwitcher.noPathBadge") : t("project.projectSwitcher.unregisteredBadge")}
     </span>
   );
 }
@@ -242,13 +245,14 @@ function UnregisteredBadge({ entry }: { entry: ProjectEntry }) {
  * the fix.
  */
 function HealthBadge({ entry }: { entry: ProjectEntry }) {
+  const t = useT();
   if (entry.health === "ok") return null;
   return (
     <span
-      aria-label={`${entry.name} needs attention`}
+      aria-label={t("project.projectSwitcher.healthAria", { name: entry.name })}
       className="shrink-0 rounded bg-destructive/10 px-1 text-[9px] uppercase tracking-wide text-destructive"
     >
-      {entry.health === "unauthenticated" ? "sign in" : "offline"}
+      {entry.health === "unauthenticated" ? t("project.projectSwitcher.signInBadge") : t("project.projectSwitcher.offlineBadge")}
     </span>
   );
 }

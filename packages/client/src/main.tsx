@@ -13,6 +13,7 @@ import { selectLocalMachineId, type MachineRow } from "./store/context.js";
 import { createController } from "./store/controller.js";
 import { bootConnect } from "./store/boot.js";
 import { bootstrapPlatformThemes } from "./theme/platformBootstrap.js";
+import { startI18nBootstrap } from "./i18n/bootstrap.js";
 import { createWorkbenchHost, markWorkbenchStarting } from "./workbench/host.js";
 import { reportWorkbenchProblem } from "./workbench/problems.js";
 import { setFileDecorations, worktreeFileDecorations } from "./workbench/fileDecorations.js";
@@ -99,6 +100,9 @@ async function main(): Promise<void> {
 
   // Built-ins apply immediately; user themes merge in once disk read resolves.
   bootstrapPlatformThemes(store, platform);
+  // Beside the theme bootstrap because it is the same kind of thing: a stored preference that has
+  // to be resolved against the host and re-resolved when it changes.
+  startI18nBootstrap(store);
 
   /**
    * The store narrowed to the project the window is on, memoized on the state

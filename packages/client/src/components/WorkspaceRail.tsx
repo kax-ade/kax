@@ -3,6 +3,7 @@ import { Monitor, Plus, Settings } from "lucide-react";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
+import { useT } from "../i18n/index.js";
 import type { ContextId, PinnedWorkspace, RelayContext } from "../store/context.js";
 import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
@@ -12,6 +13,7 @@ import { WorkspaceDialog } from "./WorkspaceDialog.js";
  * without a handler would be an enabled control that silently does nothing.
  */
 export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }) {
+  const t = useT();
   const platform = usePlatform();
   const controller = useController();
   const pinnedWorkspaces = useSessionState((s) => s.pinnedWorkspaces);
@@ -47,13 +49,13 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
     you have (`org.workspaces`). Pins survive as the offline fallback only - see `workspacesOn`.
   */
   return (
-    <nav aria-label="workspaces" className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs">
+    <nav aria-label={t("project.workspaceRail.navAria")} className="flex w-[60px] shrink-0 flex-col items-center bg-card py-2 text-xs">
       {/* D6: desktop only - there is no direct-daemon mode to switch to in the web build. */}
       {platform.hasLocalDaemon ? (
         <>
           <RailButton
-            ariaLabel="local workspace"
-            title="Local"
+            ariaLabel={t("project.workspaceRail.localAria")}
+            title={t("project.workspaceRail.localTitle")}
             active={localActive}
             onClick={() => void controller.switchContext({ contextId: "local" })}
           >
@@ -97,8 +99,8 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
       <div className="flex w-full shrink-0 flex-col items-center pt-3">
         <button
           type="button"
-          aria-label="add workspace"
-          title="Add a workspace"
+          aria-label={t("project.workspaceRail.addWorkspaceAria")}
+          title={t("project.workspaceRail.addWorkspaceTitle")}
           // The dashed circle became a filled one, so the hover has to go *past* the resting fill:
           // `hover:bg-accent` on top of `bg-accent` is the same colour twice and the button would
           // stop acknowledging the pointer. Same 14% step the outline button variant takes.
@@ -122,8 +124,8 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
         <div className="my-1.5 h-px w-8 bg-accent" />
         <button
           type="button"
-          aria-label="open settings"
-          title="Settings"
+          aria-label={t("project.workspaceRail.settingsAria")}
+          title={t("project.workspaceRail.settingsTitle")}
           className="flex h-9 w-9 items-center justify-center rounded-lg text-muted-foreground hover:bg-accent hover:text-foreground"
           onClick={onOpenSettings}
         >

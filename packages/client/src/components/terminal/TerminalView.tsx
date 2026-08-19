@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { DEFAULT_PTY_COLS, DEFAULT_PTY_ROWS } from "@cadre/protocol";
 import { useShallow } from "zustand/react/shallow";
-import { TERMINAL_GATED_NOTE, terminalAvailability } from "../SpawnModeChoice.js";
+import { terminalAvailability } from "../SpawnModeChoice.js";
+import { useT } from "../../i18n/index.js";
 import { useController, useSessionState } from "../../react/context.js";
 import { SendFailureNotice } from "../SendFailureNotice.js";
 import { TerminalFocusHint, useTerminalFocusEscape } from "./focusEscape.js";
@@ -62,6 +63,7 @@ export function TerminalView({
   /** Offered when there is no terminal to show, so the pane is never a dead end. */
   onOpenChat?: () => void;
 }) {
+  const t = useT();
   const controller = useController();
   const known = useSessionState((s) => s.sessions.has(sessionId));
   const mode = useSessionState((s) => s.sessions.get(sessionId)?.mode);
@@ -547,7 +549,8 @@ export function TerminalView({
                         reader of *this* pane is the one who asked for a terminal, so the sentence they
                         get has to say that nothing is broken and nowhere else is better.
                       */
-                      : TERMINAL_GATED_NOTE
+                      // Translated, not the English constant -- see SessionPanel.
+                      : t("spawn.spawnModeChoice.terminalGated")
                   : state !== undefined && state !== "alive"
                     // No binding, therefore no mode - the case that used to print "the agent is in
                     // mirror mode", which named a mode that was really the absence of one.

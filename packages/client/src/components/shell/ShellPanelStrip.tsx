@@ -3,6 +3,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { ShellTerminalView } from "./ShellTerminalView.js";
 import { shellPanelTitle } from "./shellStream.js";
 import type { TerminalSinkFactory } from "../terminal/sink.js";
+import { useT } from "../../i18n/index.js";
 
 /**
  * The terminal **panel**: where a user goes when they ask "where is the terminal?".
@@ -27,6 +28,7 @@ export function ShellPanelStrip({
   createSink?: TerminalSinkFactory;
   defaultProjectId?: string;
 }) {
+  const t = useT();
   const controller = useController();
   const shells = useSessionState((s) => s.shells);
   const shellError = useSessionState((s) => s.shellError);
@@ -96,12 +98,14 @@ export function ShellPanelStrip({
       <div className="flex items-center gap-1 px-2 py-1 text-xs">
         <button
           type="button"
-          aria-label="terminals"
+          aria-label={t("shell.panelStrip.toggleAria")}
           aria-expanded={open}
           className="rounded px-2 py-0.5 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
           onClick={() => setOpen((was) => !was)}
         >
-          Terminal{terminals.length > 0 ? ` (${terminals.length})` : ""}
+          {terminals.length > 0
+            ? t("shell.panelStrip.labelWithCount", { count: terminals.length })
+            : t("shell.panelStrip.label")}
         </button>
         {open ? (
           <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
@@ -109,7 +113,7 @@ export function ShellPanelStrip({
               <button
                 key={terminal.terminalId}
                 type="button"
-                aria-label={`terminal ${shellPanelTitle(terminal.cwd)}`}
+                aria-label={t("shell.panelStrip.tabAria", { name: shellPanelTitle(terminal.cwd) })}
                 aria-pressed={terminal.terminalId === active}
                 data-terminal-tab={terminal.terminalId}
                 className={`shrink-0 rounded px-2 py-0.5 ${
@@ -125,21 +129,21 @@ export function ShellPanelStrip({
         <div className="ml-auto flex shrink-0 items-center gap-1">
           <button
             type="button"
-            aria-label="new terminal"
+            aria-label={t("shell.panelStrip.newTerminalAria")}
             className="rounded px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             onClick={openTerminal}
           >
-            New terminal
+            {t("shell.panelStrip.newTerminal")}
           </button>
           {open && active !== undefined ? (
             <button
               type="button"
-              aria-label="close terminal"
+              aria-label={t("shell.panelStrip.closeTerminalAria")}
               className="rounded px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
               // Closing a *panel* is hiding it; this ends the shell, which is why it says so.
               onClick={() => controller.closeShell(active)}
             >
-              Kill terminal
+              {t("shell.panelStrip.killTerminal")}
             </button>
           ) : null}
         </div>
@@ -150,7 +154,7 @@ export function ShellPanelStrip({
         renders no transcript, so without this a refused open is perfectly silent.
       */}
       {shellError !== undefined ? (
-        <p role="status" aria-label="terminal refused" className="bg-destructive/10 px-3 py-1 text-xs text-destructive">
+        <p role="status" aria-label={t("shell.panelStrip.refusedAria")} className="bg-destructive/10 px-3 py-1 text-xs text-destructive">
           {shellError}
         </p>
       ) : null}
@@ -158,8 +162,7 @@ export function ShellPanelStrip({
         <div className="h-64 min-h-0">
           {active === undefined ? (
             <p className="p-3 text-xs text-muted-foreground">
-              No terminals yet. &ldquo;New terminal&rdquo; opens a shell in this project&apos;s directory - a plain
-              shell, not the agent&apos;s.
+              {t("shell.panelStrip.emptyState")}
             </p>
           ) : (
             /*

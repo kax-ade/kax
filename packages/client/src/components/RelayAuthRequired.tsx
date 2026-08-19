@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useSessionState } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 import type { JoinedServer } from "../store/context.js";
 import { Button } from "./ui/button.js";
 import { SignInDialog } from "./SignInDialog.js";
@@ -23,6 +24,7 @@ import { SignInDialog } from "./SignInDialog.js";
  * two implementations.
  */
 export function RelayAuthRequired({ relayUrl }: { relayUrl?: string }) {
+  const t = useT();
   const addServer = useSessionState((s) => s.addServer);
   const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
   const [open, setOpen] = useState(false);
@@ -35,18 +37,18 @@ export function RelayAuthRequired({ relayUrl }: { relayUrl?: string }) {
 
   return (
     <section
-      aria-label="relay sign-in required"
+      aria-label={t("connection.relayAuthRequired.sectionAria")}
       className="mx-auto flex h-full max-w-md flex-col justify-center px-6 py-10 text-center"
     >
-      <h1 className="font-display text-xl font-semibold tracking-tight">Sign in to continue</h1>
+      <h1 className="font-display text-xl font-semibold tracking-tight">{t("connection.relayAuthRequired.title")}</h1>
       <p className="mt-2 text-sm text-muted-foreground">
         {relayUrl
-          ? `This workspace is on ${hostOf(relayUrl)}, and this device isn't signed in to it any more.`
-          : "This device isn't signed in to a relay."}
+          ? t("connection.relayAuthRequired.bodyWithRelay", { host: hostOf(relayUrl) })
+          : t("connection.relayAuthRequired.bodyNoRelay")}
       </p>
       <div className="mt-5">
         <Button type="button" onClick={() => setOpen(true)}>
-          Sign in
+          {t("connection.relayAuthRequired.signIn")}
         </Button>
       </div>
       {open ? (

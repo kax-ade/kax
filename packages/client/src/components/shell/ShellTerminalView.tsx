@@ -4,6 +4,7 @@ import { TerminalFocusHint, useTerminalFocusEscape } from "../terminal/focusEsca
 import { cellSizeOf, encodeKeystrokeChunks, fitToBox } from "../terminal/ptyStream.js";
 import type { TerminalSink, TerminalSinkFactory } from "../terminal/sink.js";
 import { shellAction, type ShellFrame } from "./shellStream.js";
+import { useT } from "../../i18n/index.js";
 
 /** Same dynamic reach as `TerminalView`'s, and for the same two reasons — see the comment there. */
 const createDefaultSink: TerminalSinkFactory = async (host, options) => {
@@ -33,6 +34,7 @@ export function ShellTerminalView({
   terminalId: string;
   createSink?: TerminalSinkFactory;
 }) {
+  const t = useT();
   const controller = useController();
   const shell = useSessionState((s) => s.shells.get(terminalId));
   const themeId = useSessionState((s) => s.themeId);
@@ -209,25 +211,25 @@ export function ShellTerminalView({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {truncated ? (
-        <p role="status" aria-label="shell truncated" className="px-3 py-1 text-xs text-muted-foreground">
-          Earlier output was dropped - this screen starts from what the daemon still held.
+        <p role="status" aria-label={t("shell.terminalView.truncatedAria")} className="px-3 py-1 text-xs text-muted-foreground">
+          {t("shell.terminalView.truncated")}
         </p>
       ) : null}
       {!controlling ? (
         <p className="flex items-center gap-2 px-3 py-1 text-xs text-muted-foreground">
-          <span aria-label="shell read only">Another view holds this terminal&apos;s keyboard.</span>
+          <span aria-label={t("shell.terminalView.readOnlyAria")}>{t("shell.terminalView.readOnly")}</span>
           <button
             type="button"
             className="underline hover:text-foreground"
             onClick={() => controller.claimShell(terminalId)}
           >
-            Take the keyboard
+            {t("shell.terminalView.takeKeyboard")}
           </button>
         </p>
       ) : null}
       <div
         ref={frameRef}
-        aria-label="shell terminal"
+        aria-label={t("shell.terminalView.frameAria")}
         data-terminal-id={terminalId}
         data-shell-cols={shell?.cols}
         data-shell-rows={shell?.rows}
@@ -235,8 +237,8 @@ export function ShellTerminalView({
       >
         <div ref={hostRef} className="h-full w-full" />
         {sinkError !== undefined ? (
-          <p aria-label="shell terminal failed" className="absolute inset-x-0 top-1/2 text-center text-xs text-destructive">
-            The terminal could not be started: {sinkError}
+          <p aria-label={t("shell.terminalView.failedAria")} className="absolute inset-x-0 top-1/2 text-center text-xs text-destructive">
+            {t("shell.terminalView.failed", { reason: sinkError })}
           </p>
         ) : null}
       </div>

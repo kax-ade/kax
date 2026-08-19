@@ -9,6 +9,7 @@ import { Button } from "./ui/button.js";
 import { ArchiveReadError, hasOrgUnwrap, orgSecretOpensArchive, readArchive } from "../crypto/archive-reader.js";
 import { getArchiveContents } from "../relay/archive.js";
 import { useSessionState } from "../react/context.js";
+import { t, useT, type MessageKey } from "../i18n/index.js";
 import { selectActiveServer, type JoinedServer } from "../store/context.js";
 
 interface Props {
@@ -36,20 +37,27 @@ type ViewState =
  * discarding the message. That threw away exactly the useful half: the relay wrappers already build
  * human text (`relay/errors.ts`, `relayFailure`), so a failed fetch arrives explaining itself and
  * was replaced with a word that explains nothing.
+ *
+ * The map holds **keys, not sentences**: a `Record<ArchiveFailure, string>` of text at module scope
+ * would resolve once at import and keep serving the language that was loaded then. {@link
+ * failureMessage} does the lookup at the moment the failure is turned into state.
  */
-const FAILURE_TEXT: Record<ArchiveFailure, string> = {
-  "no-server": "This archive lives on a server you are not on. Join it from the corner of the rail, then open this again.",
-  "no-key": "None of the keys this archive was sealed to are yours - it has not been shared with you.",
-  "no-unwrap-secret":
-    "You hold no secret that can unwrap the archive's key. If your organisation configured recovery, the ceremony below can supply it.",
-  "decrypt-failed": "The archive's contents did not decrypt. A chunk is corrupt, or it was written by a build this one cannot read.",
-  "fetch-failed": "The archive's encrypted chunks could not be downloaded from the relay.",
-  "too-large": "This archive is larger than this client will open in one page, so none of it has been rendered.",
-};
+const FAILURE_KEYS = {
+  "no-server": "session.archivedSessionView.failureNoServer",
+  "no-key": "session.archivedSessionView.failureNoKey",
+  "no-unwrap-secret": "session.archivedSessionView.failureNoUnwrapSecret",
+  "decrypt-failed": "session.archivedSessionView.failureDecryptFailed",
+  "fetch-failed": "session.archivedSessionView.failureFetchFailed",
+  "too-large": "session.archivedSessionView.failureTooLarge",
+} as const satisfies Record<ArchiveFailure, MessageKey>;
+
+function failureMessage(reason: ArchiveFailure): string {
+  return t(FAILURE_KEYS[reason]);
+}
 
 /**
  * The one failure whose text is not a constant: a size refusal is only useful if it names **both**
- * numbers - how big this archive is, and how big is too big (#224). `FAILURE_TEXT` above is the
+ * numbers - how big this archive is, and how big is too big (#224). `FAILURE_KEYS` above is the
  * fallback for a `too-large` that arrives without them.
  *
  * And it says that nothing was rendered, because nothing was: a truncated transcript is
@@ -58,7 +66,7 @@ const FAILURE_TEXT: Record<ArchiveFailure, string> = {
  * it can be wrong about which messages were really sent. Refusing out loud is the honest state.
  */
 function failureText(err: ArchiveReadError): string {
-  if (err.reason !== "too-large" || err.tooLarge === undefined) return FAILURE_TEXT[err.reason];
+  if (err.reason !== "too-large" || err.tooLarge === undefined) return failureMessage(err.reason);
   /*
    * Neither number is stated as a plain fact, because neither is one.
    *
@@ -68,17 +76,26 @@ function failureText(err: ArchiveReadError): string {
    *
    * `received` counts only the chunks decrypted before the read stopped, so it is a floor on the
    * real size rather than the size; "at least" keeps that number honest too.
+   *
+   * Two whole keys rather than one sentence with an interpolated clause. "is at least" and "reports
+   * itself as" are verb phrases, and a language whose verb does not sit there cannot be served by
+   * translating them apart from the sentence they govern; the duplicated tail is the cheap half of
+   * that trade.
    */
-  const size = err.tooLarge.source === "received"
-    ? `is at least ${formatBytes(err.tooLarge.bytes)}`
-    : `reports itself as ${formatBytes(err.tooLarge.bytes)}`;
-  return `This archive ${size}, larger than the ${formatBytes(err.tooLarge.limitBytes)} this client will open in one page. `
-    + "None of it has been rendered: a partial transcript cannot be told apart from a short conversation.";
+  return t(
+    err.tooLarge.source === "received"
+      ? "session.archivedSessionView.tooLargeReceived"
+      : "session.archivedSessionView.tooLargeManifest",
+    { size: formatBytes(err.tooLarge.bytes), limit: formatBytes(err.tooLarge.limitBytes) },
+  );
 }
 
+/** The arithmetic is untouched - only the unit is a catalog value. */
 function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} bytes`;
-  const [value, unit] = bytes < 1024 * 1024 ? [bytes / 1024, "KB"] : [bytes / (1024 * 1024), "MB"];
+  if (bytes < 1024) return `${bytes} ${t("session.archivedSessionView.unitBytes")}`;
+  const [value, unit] = bytes < 1024 * 1024
+    ? [bytes / 1024, t("session.archivedSessionView.unitKb")]
+    : [bytes / (1024 * 1024), t("session.archivedSessionView.unitMb")];
   // `Number(...)` drops a pointless ".0", so the 32 MB ceiling reads as "32 MB".
   return `${Number(value.toFixed(1))} ${unit}`;
 }
@@ -98,6 +115,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
    * The values are flat strings, so a shallow comparison is exact: the reference changes only when one
    * of the keys or the token actually does - which is precisely when the archive must be read again.
    */
+  const tr = useT();
   const server = useSessionState(useShallow(selectArchiveServer));
   const [state, setState] = useState<ViewState>({ status: "loading" });
   // Break-glass: an org-recovery archive is only readable with the reconstructed org
@@ -121,7 +139,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
     async function load(): Promise<void> {
       setState({ status: "loading" });
       if (!server) {
-        setState({ status: "error", reason: "no-server", message: FAILURE_TEXT["no-server"] });
+        setState({ status: "error", reason: "no-server", message: failureMessage("no-server") });
         return;
       }
 
@@ -151,12 +169,16 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
   }, [server, fetchImpl, keyInputs, sessionId]);
 
   if (state.status === "loading") {
-    return <div data-scenario-loading className="p-3 text-sm text-muted-foreground">Loading archive...</div>;
+    return (
+      <div data-scenario-loading className="p-3 text-sm text-muted-foreground">
+        {tr("session.archivedSessionView.loading")}
+      </div>
+    );
   }
   if (state.status === "error") {
     return (
       <div role="alert" className="space-y-2 p-3 text-sm text-muted-foreground">
-        <div className="font-medium text-foreground">Cannot open this archive</div>
+        <div className="font-medium text-foreground">{tr("session.archivedSessionView.cannotOpen")}</div>
         <div>{state.message}</div>
         {/*
           * An archive with no org wrap has no quorum that opens it, so the offer would be a dead
@@ -165,7 +187,7 @@ export function ArchivedSessionView({ sessionId, fetchImpl = fetch }: Props) {
           */}
         {state.reason === "no-unwrap-secret" && orgSecretKeyB64 === undefined && contents !== undefined && hasOrgUnwrap(contents) ? (
           <Button type="button" variant="outline" size="sm" onClick={() => setCeremonyOpen(true)}>
-            Recover with org key
+            {tr("session.archivedSessionView.recoverWithOrgKey")}
           </Button>
         ) : null}
         {ceremonyOpen && contents !== undefined ? (

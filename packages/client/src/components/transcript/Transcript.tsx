@@ -25,6 +25,8 @@ import {
 import type { AppendMessage, AttachmentAdapter } from "@assistant-ui/react";
 import { FileText, Image as ImageIcon, Paperclip, X } from "lucide-react";
 import type { SessionEventMsg } from "@cadre/protocol";
+import type { TFunction } from "i18next";
+import { t, useT, type MessageKey } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
 import { createMessageMemo, type ConverterMessage } from "./convert.js";
@@ -418,16 +420,22 @@ export function TranscriptRuntimeProvider({
  * a contiguous run into this one message.
  */
 function AssistantMessage() {
+  const tr = useT();
   return (
     <MessagePrimitive.Root className="mt-4 flex w-full flex-col items-start gap-1.5">
-      <SpeakerName name={AGENT_SPEAKER} />
+      <SpeakerName name={tr(AGENT_SPEAKER_KEY)} />
       <MessagePrimitive.Parts components={ASSISTANT_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
   );
 }
 
-/** What the agent's turns are called when the transcript has to name a speaker. */
-const AGENT_SPEAKER = "Agent";
+/**
+ * What the agent's turns are called when the transcript has to name a speaker.
+ *
+ * A key rather than the word, because the word would be resolved at import time and frozen there.
+ * Both readers of it - the message heading above and `selectTail` below - look it up when they run.
+ */
+const AGENT_SPEAKER_KEY = "session.transcript.agentSpeaker" satisfies MessageKey;
 
 /**
  * Who is speaking, on **every** turn - visibly when the design calls for a label, and to assistive
@@ -458,6 +466,7 @@ function SpeakerName({ name, visible = false }: { name: string; visible?: boolea
  * turning into a column of repeated labels.
  */
 function UserMessage() {
+  const tr = useT();
   const { name, mine, grouped } = useUserTurn();
   return (
     <MessagePrimitive.Root
@@ -472,7 +481,7 @@ function UserMessage() {
         of the same person's - and `visible` is what expresses it. The name itself is now always
         present for a reader who cannot see the sides; see `SpeakerName`.
       */}
-      <SpeakerName name={humanSpeaker(name, mine)} visible={!mine && !grouped && name.length > 0} />
+      <SpeakerName name={humanSpeaker(tr, name, mine)} visible={!mine && !grouped && name.length > 0} />
       <MessagePrimitive.Parts components={USER_PART_COMPONENTS} unstable_showEmptyOnNonTextEnd={false} />
     </MessagePrimitive.Root>
   );
@@ -485,10 +494,13 @@ function UserMessage() {
  * *visible* label stays absent in that case - inventing a heading would look like a participant -
  * but a linear reading still has to distinguish this turn from the agent's, so it falls back to a
  * description of what is known rather than to a fabricated name.
+ *
+ * `t` is a parameter rather than the module-scope binding: the caller is a component, and taking the
+ * hook's `t` is what re-renders this label when the language changes.
  */
-function humanSpeaker(name: string, mine: boolean): string {
-  if (mine) return "You";
-  return name.length > 0 ? name : "Another person";
+function humanSpeaker(t: TFunction, name: string, mine: boolean): string {
+  if (mine) return t("session.transcript.you");
+  return name.length > 0 ? name : t("session.transcript.anotherPerson");
 }
 
 const MESSAGE_COMPONENTS = { UserMessage, AssistantMessage } as const;
@@ -656,6 +668,7 @@ function WindowedMessages() {
  * here is the scroll box and the gutter the alignment needs.
  */
 export function TranscriptThread() {
+  const tr = useT();
   return (
     <ThreadPrimitive.Root className="flex min-h-0 flex-1 flex-col">
       {/*
@@ -672,7 +685,7 @@ export function TranscriptThread() {
       <ThreadPrimitive.Viewport
         role="log"
         aria-live="off"
-        aria-label="transcript"
+        aria-label={tr("session.transcript.viewportAria")}
         {...{ [VIEWPORT_ATTR]: "" }}
         /**
          * `[overflow-anchor:none]` is load-bearing, and its absence was a measured defect.
@@ -756,7 +769,9 @@ const selectTail = (state: ThreadTailState): string => {
   const author = last.role === "user"
     ? (last.metadata?.custom?.["author"] as { name?: string; userId?: string } | undefined)
     : undefined;
-  const speaker = last.role === "user" ? (author?.name ?? author?.userId ?? "A person") : AGENT_SPEAKER;
+  const speaker = last.role === "user"
+    ? (author?.name ?? author?.userId ?? t("session.transcript.unnamedSpeaker"))
+    : t(AGENT_SPEAKER_KEY);
   return `${last.id ?? index}\u0000${speaker}\u0000${text}`;
 };
 
@@ -803,6 +818,7 @@ function parseTail(encoded: string): Tail {
  * not per message, and nothing that touches the windowing above.
  */
 function TranscriptAnnouncer() {
+  const tr = useT();
   const encoded = useAuiState(selectTail);
   const [announcement, setAnnouncement] = useState("");
   /** What has already been spoken, so a stream that resumes is continued rather than repeated. */
@@ -813,12 +829,12 @@ function TranscriptAnnouncer() {
     const timer = setTimeout(() => {
       const { words, tail } = nextAnnouncement(encoded, spoken.current);
       spoken.current = tail;
-      if (words.length > 0) setAnnouncement(`${tail.speaker}: ${words}`);
+      if (words.length > 0) setAnnouncement(tr("session.transcript.announcement", { speaker: tail.speaker, words }));
     }, ANNOUNCE_QUIET_MS);
     // Every token that arrives cancels the pending announcement and starts the wait again, which is
     // what turns "the stream is still going" into "the turn is over".
     return () => clearTimeout(timer);
-  }, [encoded]);
+  }, [encoded, tr]);
 
   return (
     <div data-transcript-announcer className="sr-only" role="status" aria-live="polite" aria-atomic="true">
@@ -870,12 +886,13 @@ export function TranscriptComposer({
    */
   problem?: string;
 }) {
+  const tr = useT();
   // The fallback names a *state*, never an origin. "Read-only mirror - started outside CADRE" was
   // both: it used the deleted `mirror` concept, and it justified read-only by where the session came
   // from, which is exactly the conflation `SessionState` replaced. Read-only is a consequence now,
   // so the honest fallback says only that writing is unavailable; every caller that knows *why*
   // passes `reason`, which wins.
-  const note = reason ?? (readOnly ? "This session cannot be written to from here." : undefined);
+  const note = reason ?? (readOnly ? tr("session.transcript.composerReadOnly") : undefined);
   // `useId`, not a constant: a split editor mounts two session panes at once, and two elements
   // sharing an id makes `aria-describedby` resolve to whichever one the document happens to hold
   // first.
@@ -939,9 +956,9 @@ export function TranscriptComposer({
         <div className="flex items-end gap-2">
           <ComposerPrimitive.Input
             rows={1}
-            aria-label="Message"
+            aria-label={tr("session.transcript.messageAria")}
             {...(describedBy !== "" ? { "aria-describedby": describedBy } : {})}
-            placeholder="Type a message..."
+            placeholder={tr("session.transcript.placeholder")}
             submitMode="enter"
             // The paste handler is the library's own and does not consult `thread.isDisabled`. A
             // disabled `<textarea>` fires no paste in a browser, so this changes nothing there; it
@@ -964,7 +981,7 @@ export function TranscriptComposer({
           {canAttach ? (
             <ComposerPrimitive.AddAttachment
               disabled={!attachable}
-              aria-label="Attach a file"
+              aria-label={tr("session.transcript.attachAria")}
               className={cn(
                 "h-control shrink-0 rounded-md bg-accent px-2.5 text-muted-foreground hover:text-foreground disabled:opacity-50",
                 FOCUS_RING,
@@ -974,13 +991,13 @@ export function TranscriptComposer({
             </ComposerPrimitive.AddAttachment>
           ) : null}
           <ComposerPrimitive.Send
-            aria-label="Send message"
+            aria-label={tr("session.transcript.sendAria")}
             className={cn(
               "h-control shrink-0 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:bg-[color-mix(in_srgb,var(--primary)_88%,#000)] disabled:opacity-50",
               FOCUS_RING,
             )}
           >
-            Send
+            {tr("session.transcript.send")}
           </ComposerPrimitive.Send>
         </div>
       </ComposerPrimitive.AttachmentDropzone>

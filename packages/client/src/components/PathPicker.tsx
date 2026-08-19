@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Button } from "./ui/button.js";
 import { useController } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 
 export interface PathPickerProps {
   machineId: string;
@@ -16,6 +17,7 @@ interface DirState { path: string; parent: string | null; entries: Entry[]; trun
 interface RootsState { home: string; roots: { name: string; path: string }[]; separator: string; }
 
 export function PathPicker({ machineId, select, initialPath, onSelect, onCancel }: PathPickerProps) {
+  const t = useT();
   const controller = useController();
   const [roots, setRoots] = useState<RootsState | undefined>();
   const [dir, setDir] = useState<DirState | undefined>();
@@ -98,15 +100,15 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
     <Dialog open onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent showCloseButton={false} className="max-w-xl">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
-          <DialogTitle className="text-sm">Browse {machineId}</DialogTitle>
-          <Button variant="ghost" size="icon" aria-label="close path picker" onClick={onCancel}>
+          <DialogTitle className="text-sm">{t("project.pathPicker.title", { machine: machineId })}</DialogTitle>
+          <Button variant="ghost" size="icon" aria-label={t("project.pathPicker.closeAria")} onClick={onCancel}>
             <span aria-hidden>x</span>
           </Button>
         </DialogHeader>
 
         <div className="flex flex-col gap-2 text-sm">
           <div className="flex items-center gap-2 text-xs">
-            <select aria-label="root" value={roots?.roots.find((r) => dir?.path.startsWith(r.path))?.path ?? ""}
+            <select aria-label={t("project.pathPicker.rootAria")} value={roots?.roots.find((r) => dir?.path.startsWith(r.path))?.path ?? ""}
               onChange={(e) => void navigate(e.target.value)}>
               {(roots?.roots ?? []).map((r) => <option key={r.path} value={r.path}>{r.name}</option>)}
             </select>
@@ -118,8 +120,8 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
               ))}
             </div>
             <label className="ml-auto inline-flex items-center gap-1">
-              <input type="checkbox" aria-label="show dotfiles" checked={showDotfiles} onChange={(e) => setShowDotfiles(e.target.checked)} />
-              <span>dotfiles</span>
+              <input type="checkbox" aria-label={t("project.pathPicker.dotfilesAria")} checked={showDotfiles} onChange={(e) => setShowDotfiles(e.target.checked)} />
+              <span>{t("project.pathPicker.dotfilesLabel")}</span>
             </label>
           </div>
 
@@ -129,7 +131,7 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
             announced to assistive tech and then not honoured, which is worse than the plain grouping
             these buttons actually are.
           */}
-          <div className="max-h-[40vh] min-h-[10rem] overflow-auto rounded bg-accent" role="group" aria-label="directory entries">
+          <div className="max-h-[40vh] min-h-[10rem] overflow-auto rounded bg-accent" role="group" aria-label={t("project.pathPicker.entriesAria")}>
             {/*
               Which of the three reasons there is nothing to show. An empty box was indistinguishable
               between "still listing", "this folder holds nothing" and "everything in it is a dotfile
@@ -138,15 +140,15 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
             {filtered.length === 0 ? (
               <p className="px-2 py-1 text-xs text-muted-foreground">
                 {busy
-                  ? "Listing this folder..."
+                  ? t("project.pathPicker.listing")
                   : !dir
                     // Nothing listed and nothing in flight: the first browse failed, and the line
                     // below says which path and why. Claiming to still be listing would be the
                     // *third* wrong answer for an empty box.
-                    ? (error ? "Nothing is listed." : "Listing this folder...")
+                    ? (error ? t("project.pathPicker.nothingListed") : t("project.pathPicker.listing"))
                     : dir.entries.length > 0
-                      ? `Nothing here but dotfiles (${dir.entries.length} hidden). Tick "dotfiles" to show them.`
-                      : "This folder is empty."}
+                      ? t("project.pathPicker.dotfilesOnly", { count: dir.entries.length })
+                      : t("project.pathPicker.empty")}
               </p>
             ) : null}
             {filtered.map((e) => {
@@ -167,20 +169,25 @@ export function PathPicker({ machineId, select, initialPath, onSelect, onCancel 
                 </button>
               );
             })}
-            {dir?.truncated ? <p className="px-2 py-1 text-xs text-muted-foreground">... truncated</p> : null}
+            {dir?.truncated ? <p className="px-2 py-1 text-xs text-muted-foreground">{t("project.pathPicker.truncated")}</p> : null}
           </div>
 
           {error ? (
             <p role="alert" className="text-[10px] text-destructive">
-              {error.path ? `Could not open ${error.path}: ${error.message}.` : `Could not browse this machine: ${error.message}.`}
-              {error.path && dir ? ` Still showing ${dir.path}.` : ""}
+              {/* Whole sentences, not a stem plus a " Still showing …" tail: a lone trailing clause
+                  is untranslatable on its own, and only the path failure ever grows one. */}
+              {error.path
+                ? (dir
+                    ? t("project.pathPicker.errorPathStillShowing", { path: error.path, message: error.message, shown: dir.path })
+                    : t("project.pathPicker.errorPath", { path: error.path, message: error.message }))
+                : t("project.pathPicker.errorMachine", { message: error.message })}
             </p>
           ) : null}
 
           <div className="flex items-center justify-end gap-2">
-            <Button variant="ghost" onClick={onCancel}>Cancel</Button>
-            {dir?.parent ? <Button variant="outline" disabled={busy} onClick={() => void navigate(dir.parent!)}>Up</Button> : null}
-            <Button disabled={!canSelect || busy} onClick={() => dir && onSelect(dir.path)}>Select</Button>
+            <Button variant="ghost" onClick={onCancel}>{t("project.pathPicker.cancel")}</Button>
+            {dir?.parent ? <Button variant="outline" disabled={busy} onClick={() => void navigate(dir.parent!)}>{t("project.pathPicker.up")}</Button> : null}
+            <Button disabled={!canSelect || busy} onClick={() => dir && onSelect(dir.path)}>{t("project.pathPicker.select")}</Button>
           </div>
         </div>
       </DialogContent>
