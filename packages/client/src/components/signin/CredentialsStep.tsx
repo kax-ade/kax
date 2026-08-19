@@ -282,10 +282,11 @@ export function CredentialsStep({
           * confirmation's message becomes true *while* focus is already inside the field, which is
           * the case `aria-describedby` alone does not cover -- hence the always-mounted polite
           * region there. This rule is true before the first keystroke, so it is read when the field
-          * takes focus, which is exactly when it is useful. Making it live would buy nothing and
-          * cost chatter: unlike the mismatch, whose sentence is identical for every keystroke, a
-          * hint that appeared or changed as the password grew would be re-announced as the user
-          * types their password.
+          * takes focus, which is exactly when it is useful. A live region would add nothing that
+          * focus does not already deliver, and it invites the failure it cannot protect against:
+          * the moment somebody makes the sentence responsive -- "5 more characters" -- the region
+          * re-announces on every keystroke of a password. The mismatch escapes that only because
+          * its sentence is identical for every mismatched keystroke.
           *
           * Register-only, in both halves. The hint is only rendered on that tab -- because sign-in
           * deliberately accepts any non-empty password, so that credentials set under an older
@@ -294,10 +295,12 @@ export function CredentialsStep({
           * not enforce.
           *
           * No `minLength={8}`, for the reason `required` was rejected in the block above and one
-          * more. The button is disabled until `canSubmit` agrees, so native constraint validation
-          * never runs and it would enforce nothing; and it is worse than `required` here, because a
-          * half-typed password matches `:invalid` on the way to being valid. The rule is stated in
-          * the accessibility tree instead, which changes no CSS state and no validity state.
+          * more. It would block no submission: the button is disabled until `canSubmit` agrees, so
+          * no submit event fires and the browser's validation UI never runs. What it would do is
+          * set `tooShort` and match `:invalid` -- and worse than `required` does, because a
+          * half-typed password is "too short" the whole way to being valid, on an `Input` shared by
+          * every form in the app. The rule is stated in the accessibility tree instead, which
+          * changes no CSS state and no `ValidityState`.
           */}
         <div className="grid gap-2">
           <Label htmlFor="signin-password">{t("signin.credentialsStep.passwordLabel")}</Label>

@@ -336,8 +336,16 @@ describe("announcing the password minimum", () => {
    */
   it("describes the rule statically instead of speaking on every keystroke", () => {
     renderStep({ initialMode: "register" });
+    // Existence first, deliberately. Without it the case still fails when the reference is missing
+    // -- but only because `null?.getAttribute()` is `undefined` rather than `null`, which is an
+    // accident of optional chaining and not a statement about live regions.
+    expect(description()).not.toBeNull();
     expect(description()?.getAttribute("aria-live")).toBeNull();
-    expect(description()?.getAttribute("role")).toBeNull();
+    // The roles that announce, named rather than banning every role: `note` or `paragraph` here
+    // would be inert, and forbidding them would only pin markup nobody argued about.
+    expect(["status", "alert", "log", "timer", "marquee"]).not.toContain(
+      description()?.getAttribute("role"),
+    );
 
     const before = description()?.textContent;
     fireEvent.change(passwordField(), { target: { value: "abc" } });
