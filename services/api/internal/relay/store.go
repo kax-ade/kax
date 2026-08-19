@@ -63,7 +63,7 @@ type Session struct {
 // the only way a value from a request body becomes one of these.
 //
 // The read path is deliberately *not* closed the same way: `Share.role` is free text in the schema,
-// so FindShare returns whatever the column holds and shareToRole maps everything that is not
+// so FindShare returns whatever the column holds and rolelattice.ShareToRole maps everything that is not
 // `collaborator` onto `viewer`. Closing the vocabulary on the way in and reading it open on the way
 // out is the same asymmetry TypeScript has, and it is the safe direction: an unrecognised stored
 // role grants the *less* of the two.
