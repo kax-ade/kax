@@ -417,6 +417,15 @@ jobs:
       # leftover one holds 8080 forever, and a uniquely-named replacement would fail to bind rather
       # than fail to start - the same outage reported as a different error. Removing by name fixes
       # both, and it keeps the names greppable in `docker ps` on a runner someone is debugging.
+      #
+      # Output is not swallowed and the failure is not silent. `docker rm -f` exits 0 for a
+      # container that does not exist - it is `--force` doing what it says, verified against a real
+      # daemon with a mix of present and absent names - so a non-zero exit here is a *real* failure
+      # (an unreachable daemon, a container that will not die) and is worth saying out loud. It is a
+      # warning rather than a failure because the job's own result is the interesting one and
+      # cleanup must not overwrite it; the pre-flight step recovers whatever this leaves.
       - name: Remove the boot containers
         if: always()
-        run: docker rm -f cadre-api cadre-relay cadre-web >/dev/null 2>&1 || true
+        run: |
+          docker rm -f cadre-api cadre-relay cadre-web \
+            || echo "::warning::could not remove every boot container; the next run's pre-flight will"
