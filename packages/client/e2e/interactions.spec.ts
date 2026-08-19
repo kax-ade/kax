@@ -146,12 +146,24 @@ test("Start daemon runs the engine's start and then reconnects through the contr
   expect(await page.evaluate(() => window.__cadreDaemonReconnects ?? 0)).toBe(1);
 });
 
+/**
+ * The scenario starts the daemon itself before this runs, because that is the only way the right is
+ * real: the engine grants `canStop` on the result of the `daemon start` that spawned the daemon and
+ * on nothing else, and that result is where the app records the boot nonce (§7.5, #340).
+ */
 test("Stop is sent only for a daemon this app started", async ({ page }) => {
   await gotoScenario(page, "daemon-app-started");
   await page.getByLabel("stop daemon").click();
   await expect
     .poll(async () => (await page.evaluate(() => window.__cadreDaemonCalls ?? [])).includes("stop"))
     .toBe(true);
+  /*
+   * **And it named the boot**, which is the half "stop was called" cannot see. `cadre daemon stop`
+   * is unrestricted when no nonce is named (§7.5 - right for a person in a terminal), so a stop the
+   * app sends without one is a stop that has opted out of D3 and would kill an adopted daemon just
+   * as happily. The nonce is the app's claim of authorship, so asserting it is asserting the gate.
+   */
+  expect(await page.evaluate(() => window.__cadreDaemonStopNonce)).toBe("boot-4f2a91");
   await expect(page.getByLabel("daemon state")).toContainText("stopped");
 });
 

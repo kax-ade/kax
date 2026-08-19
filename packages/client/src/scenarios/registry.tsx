@@ -107,6 +107,15 @@ declare global {
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
     __cadreDaemonCalls?: string[];
     /**
+     * The nonce the last `stop` carried, or `""` for a stop that named none.
+     *
+     * "`stop` was called" is *not* the claim D3 needs. `cadre daemon stop` is unrestricted when no
+     * nonce is named (§7.5, right for a person in a terminal), so a stop the app sends without one
+     * is a stop that has opted out of the gate - and it is indistinguishable, in the call list,
+     * from the stop that is allowed. This records the argument so a test can tell them apart.
+     */
+    __cadreDaemonStopNonce?: string;
+    /**
      * Every URL the scenario platform was asked to open externally, in order.
      *
      * The link gate needs this to be a *record* rather than a no-op: "the page did not navigate"
@@ -2541,6 +2550,15 @@ const DAEMON_LOG_TAIL = [
   "                                     at ProjectManager.reconcile (file:///C:/Program%20Files/CADRE/engine/cadre.js:41220:17)",
 ];
 
+/**
+ * The boot this app session starts in `daemon-app-started`.
+ *
+ * A real `daemon.info` always carries one - it is minted per boot - and it is what the app records
+ * at start and names again at stop, so the engine's gate can tell this daemon from an adopted one
+ * (§7.5). The fixture omitted it entirely, which is half of #340.
+ */
+const DAEMON_NONCE = "boot-4f2a91";
+
 /** A running `daemon.info.result`, as the probe reports it (bundled-daemon 7.3). */
 function daemonRunning(
   startedBy: "app" | "cli" | "foreground",
@@ -2557,6 +2575,7 @@ function daemonRunning(
       stateDir: DAEMON_STATE_DIR,
       logFile: DAEMON_LOG_FILE,
       startedBy,
+      nonce: DAEMON_NONCE,
       cadreVersion: "0.1.0",
       protocolVersion,
       // What `cadred` actually answers: a static Rust binary spawns `claude`/`codex` directly and
@@ -2577,16 +2596,23 @@ function daemonFailure(error: { kind: string; message: string; hint: string; log
 }
 
 /**
+ * Note one `cadre daemon <verb>` a scenario's stub was asked to run.
+ *
+ * Module-level rather than closed over inside {@link scenarioDaemon}, because an override passed to
+ * it has to record too - and an override that forgot to is a call the interaction tests cannot see.
+ */
+function recordDaemonCall(verb: string): void {
+  window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), verb];
+}
+
+/**
  * A stand-in for `platform.localDaemon` - the same six methods, answering from a fixture instead of
  * shelling out to the engine. Every call is recorded so an interaction test can prove the UI never
  * asked for something it must not (a stop for an adopted daemon).
  */
 function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDaemon> = {}): LocalDaemon {
-  const record = (verb: string) => {
-    window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), verb];
-  };
   const answer = async (verb: string): Promise<DaemonStatus> => {
-    record(verb);
+    recordDaemonCall(verb);
     if (status instanceof Error) throw status;
     return status;
   };
@@ -2596,23 +2622,25 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
     },
     status: () => answer("status"),
     start: () => answer("start"),
-    async stop() {
-      record("stop");
+    async stop(_port, nonce) {
+      recordDaemonCall("stop");
+      // The gate lives in this argument, so the fixture keeps it rather than dropping it (§7.5).
+      window.__cadreDaemonStopNonce = nonce;
       return { state: "stopped", url: DAEMON_URL, canStart: true };
     },
     async logs() {
-      record("logs");
+      recordDaemonCall("logs");
       return DAEMON_LOG_TAIL;
     },
     async reveal() {
-      record("reveal");
+      recordDaemonCall("reveal");
     },
     async mirror() {
-      record("mirror");
+      recordDaemonCall("mirror");
       return MIRROR_ON;
     },
     async setMirror(enabled: boolean) {
-      record("setMirror");
+      recordDaemonCall("setMirror");
       return { ...MIRROR_ON, enabled, explicit: true, changed: true };
     },
     ...overrides,
@@ -5709,14 +5737,53 @@ export const SCENARIOS: Scenario[] = [
     id: "daemon-app-started",
     title: "Daemon Started By This App (Stop offered)",
     description: "The one case Stop is offered: a running daemon this app session started itself.",
+    /**
+     * **The app starts it here rather than finding it already started, because that is the only way
+     * the right is real** (#340).
+     *
+     * The fixture used to answer the *poll* with `canStop: true`, which the engine cannot do: it
+     * decides `canStop` from a `startedHere` set held in a one-shot process, so the right arrives
+     * only on the result of the `daemon start` that spawned the daemon, and every later `daemon
+     * status` says `false` for the very same boot (`adoptStopRights` is what re-asserts it). A
+     * fixture that skips the start therefore skips the nonce with it - and the nonce is what the app
+     * names to opt into the engine's gate (§7.5), so Stop was correctly refused for a daemon the
+     * scenario only *claimed* this session owned. `useLocalDaemon.test.tsx` was corrected the same
+     * way in #337; this fixture was not, which is why the e2e case went red rather than the unit one.
+     */
     render() {
       const { store, controller } = createScenarioContext({ connection: "connected", themeMode: "light" });
       seedLocalMode(store);
-      return renderComponent(
-        store,
-        controller,
-        <SettingsModal open initialSection="connection" onClose={() => {}} />,
-        scenarioDaemon(daemonRunning("app", true)),
+      let booted = false;
+      const stopped: DaemonStatus = { state: "stopped", url: DAEMON_URL, canStart: true };
+      const daemon = scenarioDaemon(stopped, {
+        // The poll never grants the right, exactly as the engine never does.
+        status: async () => {
+          recordDaemonCall("status");
+          return booted ? daemonRunning("app", false) : stopped;
+        },
+        start: async () => {
+          recordDaemonCall("start");
+          booted = true;
+          return daemonRunning("app", true);
+        },
+        // Overridden only to make the stop stick: without it the next poll reports the daemon
+        // running again, and "the panel says stopped" would be a claim about the poll's timing.
+        stop: async (_port, nonce) => {
+          recordDaemonCall("stop");
+          window.__cadreDaemonStopNonce = nonce;
+          booted = false;
+          return stopped;
+        },
+      });
+      return (
+        <AutoClickByLabel label="start daemon">
+          {renderComponent(
+            store,
+            controller,
+            <SettingsModal open initialSection="connection" onClose={() => {}} />,
+            daemon,
+          )}
+        </AutoClickByLabel>
       );
     },
   },
