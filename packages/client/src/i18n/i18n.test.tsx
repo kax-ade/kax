@@ -4,9 +4,17 @@ import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { useTranslation } from "react-i18next";
 import { changeLocale, i18next, t } from "./index.js";
+import { startI18nBootstrap } from "./bootstrap.js";
 import { en } from "./catalogs/en/index.js";
 import { zhCN } from "./catalogs/zh-CN/index.js";
-import { DEFAULT_LOCALE, LOCALES, resolveHostLocale, resolveLocale, isLocaleSetting } from "./locale.js";
+import {
+  DEFAULT_LOCALE,
+  LOCALES,
+  resolveHostLocale,
+  resolveLocale,
+  isLocaleSetting,
+  type LocaleSetting,
+} from "./locale.js";
 
 /**
  * These are not incidental unit tests -- they fence the two assumptions the whole design rests on
@@ -84,6 +92,25 @@ describe("catalogs", () => {
     expect(missing.map((p) => p.join("."))).toEqual([]);
   });
 
+  it("has no Chinese key that English does not declare", () => {
+    /*
+     * The `zhCN: Catalog` annotation does NOT catch this, which is the whole reason the test
+     * exists. Excess-property checking applies to an object *literal*, and the sections in that
+     * barrel are imported variables, so TypeScript's structural assignability lets a section carry
+     * extra nested keys. Verified by injecting one: `tsc -b` accepted it silently.
+     *
+     * An orphan translation is not cosmetic. It is a string that was deleted from the UI in English
+     * and left behind in Chinese, so it reads as coverage that is not there.
+     */
+    const leaves = (value: unknown, path: string[] = []): string[] =>
+      typeof value === "object" && value !== null
+        ? Object.entries(value).flatMap(([k, v]) => leaves(v, [...path, k]))
+        : [path.join(".")];
+
+    const english = new Set(leaves(en));
+    expect(leaves(zhCN).filter((key) => !english.has(key))).toEqual([]);
+  });
+
   it("never drops an interpolation placeholder that English declares", () => {
     /*
      * Asserts containment, not equality, and the asymmetry is the point.
@@ -111,6 +138,61 @@ describe("catalogs", () => {
         walk(v, (b as Record<string, unknown>)?.[k], [...path, k]));
     };
     expect(walk(en, zhCN)).toEqual([]);
+  });
+});
+
+describe("bootstrap", () => {
+  /*
+   * Every case here was written from a defect an independent review found, and each one fails
+   * without the generation counter or the `languagechange` listener in bootstrap.ts.
+   */
+  const storeFor = (locale: LocaleSetting) => {
+    let state = { locale };
+    const listeners = new Set<() => void>();
+    return {
+      getState: () => state as unknown as never,
+      subscribe: (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); },
+      set(next: LocaleSetting) { state = { locale: next }; listeners.forEach((fn) => fn()); },
+    };
+  };
+
+  it("lets the last request win when two switches overlap", async () => {
+    // zh-CN needs a dynamic import; en does not. So en settles first and the older Chinese load
+    // lands afterwards -- which, unguarded, applies itself and leaves the UI in Chinese while the
+    // setting says English, with the memo blocking any correction.
+    const store = storeFor("zh-CN");
+    const stop = startI18nBootstrap(store as never, { tags: ["en"] });
+    store.set("en");
+    // Long enough for the Chinese import to resolve and try to apply itself.
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(i18next.language).toBe("en");
+    expect(t("settings.appearance.theme")).toBe("Theme");
+    stop();
+  });
+
+  it("does not apply a catalog that lands after teardown", async () => {
+    const store = storeFor("zh-CN");
+    const stop = startI18nBootstrap(store as never, { tags: ["en"] });
+    stop();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(i18next.language).toBe("en");
+  });
+
+  it("re-resolves a `system` locale when the host language changes", async () => {
+    // Without a `languagechange` listener this only happened if some unrelated store update
+    // happened to fire, which in an idle app may be never.
+    let tags: readonly string[] = ["en"];
+    const store = storeFor("system");
+    const stop = startI18nBootstrap(store as never, { get tags() { return tags; } } as never);
+    expect(i18next.language).toBe("en");
+
+    tags = ["zh-CN"];
+    window.dispatchEvent(new Event("languagechange"));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(i18next.language).toBe("zh-CN");
+
+    stop();
+    await changeLocale(DEFAULT_LOCALE);
   });
 });
 

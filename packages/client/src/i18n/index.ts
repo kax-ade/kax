@@ -56,16 +56,30 @@ export async function loadLocale(locale: Locale): Promise<void> {
 }
 
 /**
+ * Commit a locale that is already loaded.
+ *
+ * Split from `changeLocale` so a caller that awaited the catalog can re-check, after the await,
+ * whether its request is still the current one before mutating global state. `bootstrap.ts` needs
+ * exactly that; see the generation counter there.
+ */
+export async function applyLocale(locale: Locale): Promise<void> {
+  if (i18next.language !== locale) await i18next.changeLanguage(locale);
+  // Lets CSS (`:lang()`), font fallback and the webview's own text handling agree with the UI.
+  if (typeof document !== "undefined") document.documentElement.lang = locale;
+}
+
+/**
  * Switch the active locale, loading its catalog first.
  *
  * The order matters: registering the bundle before `changeLanguage` means React never re-renders
  * against a language whose catalog has not landed, so there is no frame of untranslated keys.
+ *
+ * This form has no staleness check, so it is only safe where calls cannot overlap -- tests, and
+ * one-shot switches. Anything driven by user input should use `bootstrap.ts`, which guards it.
  */
 export async function changeLocale(locale: Locale): Promise<void> {
   await loadLocale(locale);
-  if (i18next.language !== locale) await i18next.changeLanguage(locale);
-  // Lets CSS (`:lang()`), font fallback and the webview's own text handling agree with the UI.
-  if (typeof document !== "undefined") document.documentElement.lang = locale;
+  await applyLocale(locale);
 }
 
 export { i18next };
