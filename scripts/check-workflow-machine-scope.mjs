@@ -149,6 +149,15 @@ function withoutComment(line) {
  * The trailing strip runs *after* the fold so a comment cannot swallow the line a folded block was
  * joined onto.
  *
+ * **The key is kept on the joined line**, which is the difference from the sibling guards' copy of
+ * this function and is not cosmetic. Dropping it turns `run: >` into a bare command with no `run:`
+ * in front, `runBody` then finds no `run:` key in the step, and rule 2 stops seeing the install
+ * entirely — a violation made invisible purely by being folded, which is the exact trap a probe
+ * workflow once sprang on the container guard. This was a real hole in the first draft, found by
+ * the probe cases in the falsification pass; the direction matters, because the siblings' rules
+ * *require* things to be present, so the same hole makes them red, while this one's rules *forbid*
+ * things, so it made this one green.
+ *
  * @param {string} text
  */
 function executable(text) {
@@ -157,7 +166,7 @@ function executable(text) {
   const out = [];
   for (let index = 0; index < lines.length; index += 1) {
     const line = lines[index] ?? "";
-    const folded = /^(\s*)(?:-\s+)?[\w.-]+:\s*>[-+]?\s*$/.exec(line);
+    const folded = /^(\s*)((?:-\s+)?[\w.-]+:)\s*>[-+]?\s*$/.exec(line);
     if (folded === null) {
       out.push(line);
       continue;
@@ -172,7 +181,7 @@ function executable(text) {
       parts.push(next.trim());
       index += 1;
     }
-    out.push(`${" ".repeat(owner)}${parts.join(" ")}`);
+    out.push(`${" ".repeat(owner)}${folded[2]} ${parts.join(" ")}`);
   }
   return out
     .join("\n")
