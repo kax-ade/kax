@@ -30,6 +30,8 @@ import { Button } from "../ui/button.js";
  */
 export interface RegenerateRecoveryCodeProps {
   server: JoinedServer;
+  /** The account's recovery public key, so the USK can be checked before it is sealed. */
+  expectedRecoveryPublicKey?: string;
   fetchImpl?: typeof fetch;
   /** Injected so tests can assert the file contents without a save dialog or a jsdom download. */
   saveImpl?: typeof saveRecoveryKit;
@@ -47,6 +49,7 @@ export interface RegenerateRecoveryCodeProps {
 
 export function RegenerateRecoveryCode({
   server,
+  expectedRecoveryPublicKey,
   fetchImpl,
   saveImpl = saveRecoveryKit,
   rotateImpl = rotateRecoveryCode,
@@ -70,7 +73,12 @@ export function RegenerateRecoveryCode({
     setProblem("");
     try {
       const outcome = await rotateImpl(
-        { relayUrl: server.relayUrl, identity: server, usk: server.usk ?? server.recoverySecretKey },
+        {
+          relayUrl: server.relayUrl,
+          identity: server,
+          usk: server.usk ?? server.recoverySecretKey,
+          expectedRecoveryPublicKey,
+        },
         fetchImpl,
       );
       if (!live.current) return;
@@ -79,6 +87,15 @@ export function RegenerateRecoveryCode({
         // machine that can only be trusted because of its caller is a state machine that breaks when
         // the caller is refactored. Answered here rather than asserted.
         setProblem("This device holds no recovery key, so there is nothing to re-wrap.");
+        return;
+      }
+      if (outcome.status === "usk-mismatch") {
+        // AccountSettings shows no button in this state, so this is the same belt-and-braces as
+        // `no-usk` above: the state machine answers for itself rather than trusting its caller.
+        setProblem(
+          "The recovery key on this device is not the one this account uses, so it was not replaced. " +
+            "Your old code still works.",
+        );
         return;
       }
       if (outcome.status === "not-provisioned") {

@@ -217,7 +217,56 @@ Then `ShowRecoveryCode` (`signin/RecoveryStep.tsx:27`) is reused verbatim except
   lands. Specifically: break the `WHERE` guard and see the un-provisioned 404 test go red; return
   the code before awaiting the `PUT` and see the ordering test go red.
 
-## 8. Out of scope
+## 8. What the independent review changed, and what it did not
+
+Codex (`gpt-5.6-sol`) reviewed the finished diff. Four findings were adopted, four were not; the
+reasoning matters more than the count.
+
+**Adopted.**
+
+1. **The held USK is now checked against the account's `recoveryPublicKey` before anything is
+   sealed** (`relay/recovery-rotation.ts`, `signingKeyMatchesPublicKey`). This was the most valuable
+   finding. A device holding a stale or unrelated secret produced a wrap the new code opened
+   perfectly — so every round-trip test passed — while the secret inside opened none of the
+   account's archives, *and* the write replaced the good wrap on the way. Symptomless until someone
+   needed to recover. The UI gained a fifth row state for it rather than a failed button.
+2. **An ambiguous write is reconciled rather than assumed failed.** HTTP failure does not prove the
+   row did not commit: it can commit and lose its 204 to a timeout. The old code path claimed "your
+   old code still works", which is exactly the claim a user acts on. The client now compares the
+   wrap it sent against what the account holds — conclusive, since the wrap carries a random salt
+   and nonce — and shows the code if it landed.
+3. **Two tests were named for more than they proved.** A `not.toContain(<a fake USK>)` assertion no
+   parameter could ever violate, and a jsdom "downloads the kit" that cannot observe a download.
+   The vacuous assertion is gone; the other is renamed to what it checks.
+
+**Not adopted, with reasons.**
+
+4. **"The route should prove possession of the existing recovery secret."** Correct, and a real
+   gap: any valid user bearer can replace the wrap with any non-empty string, which destroys the
+   code path for an account (device wraps and guardian shares still recover it). This is new
+   surface that did not exist before rotation did. It is deliberately deferred rather than
+   dismissed: the fix is a signature over the new wrap verified against the stored
+   `recoveryPublicKey` — feasible precisely because the recovery key is a signing keypair — and
+   that is a protocol change wanting its own change and its own review. Filed as follow-up.
+   The client-side check in (1) closes the honest-client half of it today.
+5. **"The relay should validate the wrap's structure."** Rejected on an existing invariant:
+   `internal/recovery/recovery.go:26-37` states that every one of these blobs is client-side
+   ciphertext the services cannot open and validate as `min(1)` and nothing more. Parsing it here
+   would make the relay a party to a format it is documented not to know.
+6. **"Concurrent rotations both report success."** True, and already on the record in §2. A lock
+   does not fix the real race (two people writing down two codes), the loser recovers by rotating
+   again, and (2)'s reconciliation now means a losing rotation compares wraps and reports honestly.
+7. **"`#[tauri::command(async)]` schedules on the async executor, not a blocking pool."** Not
+   adopted: this contradicts the specific claim, verified against `tauri-macros-2.6.2`, that the
+   attribute maps a synchronous command to `sync_threadpool`. Recorded as a disagreement rather
+   than silently dropped — if the macro's behaviour is ever confirmed otherwise, the deadlock note
+   in `src-tauri/src/recovery.rs` is where to start.
+
+One further finding — that closing the settings modal mid-request discards a code whose write
+landed — is real but much smaller than it was ranked: the user still holds the USK, so pressing the
+button again mints another code. Left as is.
+
+## 9. Out of scope
 
 Key rotation (leak containment), provisioning recovery from settings, unlocking a no-USK device
 from settings, re-sealing guardian shares (unnecessary — same secret), and any auto-save.

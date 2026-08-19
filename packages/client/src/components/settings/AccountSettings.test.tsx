@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, fireEvent, waitFor } from "@testing-library/react";
+import { generateSigningKeyPair } from "@cadre/crypto";
 import { AccountSettings, type AccountSettingsProps } from "./AccountSettings.js";
 import { AppProvider } from "../../react/context.js";
 import { createSessionStore } from "../../store/store.js";
@@ -41,10 +42,17 @@ function renderSection(servers: JoinedServer[], injected: AccountSettingsProps =
 }
 
 /** The status probe, injected: see `Injected` in the component for why not via `fetchImpl`. */
+/*
+ * `recoveryPublicKey: null` on purpose in the shared helper: these cases are about the three-way row
+ * state and the consent machine, not about key matching, and a placeholder like "rpk" is not a real
+ * ed25519 public key -- so once the match check landed it would have pushed every one of them into
+ * the mismatch row. Null is the relay saying nothing about which key, which the component treats as
+ * "no check possible". The match itself has its own two tests, with real keypairs.
+ */
 function statusImpl(provisioned: boolean) {
   return vi.fn(async () => ({
     provisioned,
-    recoveryPublicKey: provisioned ? "rpk" : null,
+    recoveryPublicKey: null,
     devicesMissingWrap: [],
   }));
 }
@@ -73,6 +81,39 @@ describe("AccountSettings", () => {
     renderSection([server()], { statusImpl: statusImpl(false) });
     expect(await screen.findByText("Recovery code: never set up")).toBeDefined();
     expect(screen.queryByRole("button", { name: "Regenerate recovery code" })).toBeNull();
+  });
+
+  it("offers no button when the key held here is not the account's, and says which it is", async () => {
+    // Raised in review: this device holds *a* key, so the old two-way test called it rotatable, and
+    // rotating would have replaced a working wrap with one sealed to the wrong secret.
+    const account = generateSigningKeyPair();
+    const somethingElse = generateSigningKeyPair();
+    const rotateImpl = vi.fn(async () => ({ status: "rotated" as const, code: "NEVER-SHOWN" }));
+    renderSection([server({ usk: somethingElse.secretKey })], {
+      statusImpl: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: account.publicKey,
+        devicesMissingWrap: [],
+      })),
+      rotateImpl,
+    });
+
+    expect(await screen.findByText("Recovery code: configured, with a different key")).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Regenerate recovery code" })).toBeNull();
+    expect(rotateImpl).not.toHaveBeenCalled();
+  });
+
+  it("offers the button when the key held here is the account's", async () => {
+    const account = generateSigningKeyPair();
+    renderSection([server({ usk: account.secretKey })], {
+      statusImpl: vi.fn(async () => ({
+        provisioned: true,
+        recoveryPublicKey: account.publicKey,
+        devicesMissingWrap: [],
+      })),
+    });
+
+    expect(await screen.findByRole("button", { name: "Regenerate recovery code" })).toBeDefined();
   });
 
   it("says the status could not be checked rather than calling it un-provisioned", async () => {

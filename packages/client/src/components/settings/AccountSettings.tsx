@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { signingKeyMatchesPublicKey } from "@cadre/crypto";
 import { useSessionState } from "../../react/context.js";
 import { getRecoveryStatus } from "../../relay/recovery.js";
 import type { JoinedServer } from "../../store/context.js";
@@ -20,15 +21,22 @@ import { RegenerateRecoveryCode, type RegenerateRecoveryCodeProps } from "./Rege
  * Neither side knows the whole answer. The relay knows whether the *account* has a recovery key
  * (`GET /auth/recovery/status`); only this client knows whether *this device* holds the USK, because
  * a device that took "Continue without recovery" at sign-in is fully registered and holds none. Asking
- * one and not the other produces a button that either lies or errors, so both are consulted and the
- * three resulting states are named on screen.
+ * one and not the other produces a button that either lies or errors, so both are consulted and every
+ * resulting state is named on screen.
+ *
+ * The status also carries `recoveryPublicKey`, and that third fact is what decides whether the key
+ * held here is the *right* key. Raised in review: without it, a device holding a stale or unrelated
+ * secret looks rotatable, and rotating replaces a working wrap with one sealed to a secret that opens
+ * none of the account's archives -- a failure with no symptom until someone needs to recover.
  */
 type RowState =
   | { kind: "loading" }
   | { kind: "unreachable"; detail: string }
   | { kind: "unprovisioned" }
   | { kind: "provisioned-elsewhere" }
-  | { kind: "rotatable" };
+  /** Provisioned, a key is held here, and it is the *wrong* key -- see `expectedRecoveryPublicKey`. */
+  | { kind: "key-mismatch" }
+  | { kind: "rotatable"; recoveryPublicKey: string | null };
 
 /**
  * The seams the tests and the screenshot scenarios drive, in one bag rather than five drilled props.
@@ -81,7 +89,18 @@ function ServerRecoveryRow({ server, injected }: { server: JoinedServer; injecte
           setState({ kind: "unprovisioned" });
           return;
         }
-        setState(holdsUsk ? { kind: "rotatable" } : { kind: "provisioned-elsewhere" });
+        if (!holdsUsk) {
+          setState({ kind: "provisioned-elsewhere" });
+          return;
+        }
+        // Checked here as well as inside `rotateRecoveryCode`, so a device holding the wrong key is
+        // never offered a button whose only outcome is a refusal.
+        const held = server.usk ?? server.recoverySecretKey ?? "";
+        if (status.recoveryPublicKey !== null && !signingKeyMatchesPublicKey(held, status.recoveryPublicKey)) {
+          setState({ kind: "key-mismatch" });
+          return;
+        }
+        setState({ kind: "rotatable", recoveryPublicKey: status.recoveryPublicKey });
       } catch (err) {
         if (cancelled) return;
         // A relay that cannot be reached is reported as such rather than as "not set up", which would
@@ -132,11 +151,26 @@ function RowBody({ state, server, injected }: { state: RowState; server: JoinedS
           </p>
         </div>
       );
+    case "key-mismatch":
+      return (
+        <div className="grid gap-1">
+          <p className="text-xs text-muted-foreground">Recovery code: configured, with a different key</p>
+          <p className="text-xs text-muted-foreground">
+            The recovery key stored on this device is not the one this account uses, so regenerating
+            here would replace a working code with one that opens nothing. Sign in again on this
+            server, or use a device that holds the right key.
+          </p>
+        </div>
+      );
     case "rotatable":
       return (
         <div className="grid gap-2">
           <p className="text-xs text-muted-foreground">Recovery code: configured</p>
-          <RegenerateRecoveryCode server={server} {...injected} />
+          <RegenerateRecoveryCode
+            server={server}
+            expectedRecoveryPublicKey={state.recoveryPublicKey ?? undefined}
+            {...injected}
+          />
         </div>
       );
   }

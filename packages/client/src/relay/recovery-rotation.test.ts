@@ -97,6 +97,83 @@ describe("rotateRecoveryCode", () => {
     expect(relay.raw).not.toHaveBeenCalled();
   });
 
+  it("refuses when the held key is not the account's recovery key, and sends nothing", async () => {
+    // The failure this prevents is silent: sealing the wrong secret produces a wrap the new code
+    // opens perfectly, so nothing downstream notices until an archive will not open.
+    const wrong = generateSigningKeyPair();
+    const account = generateSigningKeyPair();
+    const relay = fakeRelay(() => ({ status: 204 }));
+
+    await expect(
+      rotateRecoveryCode(
+        {
+          relayUrl: "https://relay.test",
+          identity,
+          usk: wrong.secretKey,
+          expectedRecoveryPublicKey: account.publicKey,
+        },
+        relay.fetchImpl,
+      ),
+    ).resolves.toEqual({ status: "usk-mismatch" });
+    expect(relay.raw).not.toHaveBeenCalled();
+  });
+
+  it("proceeds when the held key is the account's recovery key", async () => {
+    const account = generateSigningKeyPair();
+    const relay = fakeRelay(() => ({ status: 204 }));
+
+    const outcome = await rotateRecoveryCode(
+      {
+        relayUrl: "https://relay.test",
+        identity,
+        usk: account.secretKey,
+        expectedRecoveryPublicKey: account.publicKey,
+      },
+      relay.fetchImpl,
+    );
+
+    expect(outcome.status).toBe("rotated");
+  });
+
+  it("shows the code when the write landed but its response was lost", async () => {
+    /*
+     * The ambiguous failure: the row commits, the 204 never arrives. Treating that as a failure tells
+     * the user their old code still works when it is already dead -- so the wrap that was sent is
+     * compared against what the account actually holds.
+     */
+    let sent = "";
+    const relay = fakeRelay((init) => {
+      if (init?.method === "PUT") {
+        sent = JSON.parse(init.body as string).recoveryCodeWrap as string;
+        return { status: 504, body: { error: "gateway timeout" } };
+      }
+      // The reconciling GET: the write did land, so the account holds exactly what was sent.
+      return { status: 200, body: { recoveryPublicKey: "rpk", recoveryCodeWrap: sent } };
+    });
+
+    const outcome = await rotateRecoveryCode(
+      { relayUrl: "https://relay.test", identity, usk: USK },
+      relay.fetchImpl,
+    );
+
+    if (outcome.status !== "rotated") throw new Error(`expected rotated, got ${outcome.status}`);
+    // And the code it hands back must be the one that opens the wrap the account now holds.
+    await expect(openWithRecoveryCode(JSON.parse(sent) as RecoveryCodeWrap, outcome.code)).resolves.toBe(USK);
+  });
+
+  it("still throws when the write genuinely did not land", async () => {
+    const relay = fakeRelay((init) =>
+      init?.method === "PUT"
+        ? { status: 504, body: { error: "gateway timeout" } }
+        : // The account still holds somebody else's wrap, so nothing of ours landed.
+          { status: 200, body: { recoveryPublicKey: "rpk", recoveryCodeWrap: "an-older-wrap" } },
+    );
+
+    await expect(
+      rotateRecoveryCode({ relayUrl: "https://relay.test", identity, usk: USK }, relay.fetchImpl),
+    ).rejects.toThrow(/replacing the recovery code/);
+  });
+
   it("reports an un-provisioned account rather than throwing", async () => {
     const relay = fakeRelay(() => ({ status: 404 }));
 

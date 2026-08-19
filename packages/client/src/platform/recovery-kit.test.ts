@@ -9,7 +9,6 @@ const invoke = vi.hoisted(() => vi.fn(async () => undefined as unknown));
 vi.mock("@tauri-apps/api/core", () => ({ invoke }));
 
 /** A distinctive stand-in for key material, so its *absence* from the kit can be asserted. */
-const FAKE_USK = "dXNrLXNlY3JldC1uZXZlci1pbi10aGUtZmlsZS0wMDAwMDA=";
 
 /** The instant every formatting assertion is pinned to. */
 const SAVED_AT = new Date("2026-08-19T14:03:27.512Z");
@@ -50,10 +49,14 @@ describe("formatRecoveryKit", () => {
    * *only* secret in it. There is no parameter that could carry the USK — this is the test that would
    * notice if one were ever added, or if a caller's key leaked in through another field.
    */
-  it("leaks no key material", () => {
+  /*
+   * Raised in review: an earlier version also asserted `not.toContain(<a fake USK>)`, which was vacuous --
+   * no parameter routes a USK in here, so nothing could have put it in the output. What is left is the
+   * assertion that does work: nothing in the file may *look* like key material, whatever its source.
+   */
+  it("puts nothing key-shaped in the file", () => {
     const text = formatRecoveryKit({ ...KIT, displayName: "Dee Example" });
 
-    expect(text).not.toContain(FAKE_USK);
     // Nothing in the file may even look like a key: the code is 4x4 from a 32-character alphabet, so
     // any base64-ish run of 24+ characters is something that does not belong here.
     expect(text.match(/[A-Za-z0-9+/]{24,}={0,2}/g) ?? []).toEqual([]);
@@ -118,7 +121,7 @@ describe("saveRecoveryKit", () => {
   });
 
   describe("in a browser tab", () => {
-    it("downloads the kit under the suggested name and revokes the object URL", async () => {
+    it("hands the browser a named, attached anchor and cleans up after it", async () => {
       const result = await saveRecoveryKit("kit contents", "cadre-recovery-code-relay.test-2026-08-19.txt");
 
       expect(result).toBe("saved");

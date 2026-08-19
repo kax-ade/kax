@@ -4189,9 +4189,12 @@ export const SCENARIOS: Scenario[] = [
     description: "Recovery status per joined server: rotatable, no key on this device, never set up.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // A real keypair, because the row is only rotatable when the held secret derives the account's
+      // public key -- a placeholder would render the key-mismatch row instead.
+      const accountKey = generateSigningKeyPair();
       store.setState({
         servers: [
-          { ...RELAY_USER, usk: "usk-held" },
+          { ...RELAY_USER, usk: accountKey.secretKey },
           {
             ...RELAY_USER,
             serverId: "http://staging.relay.test#gui-scenario",
@@ -4209,7 +4212,7 @@ export const SCENARIOS: Scenario[] = [
       // Provisioned everywhere but the third host, so all three rows appear at once.
       const statusImpl: AccountSettingsProps["statusImpl"] = async (relayUrl) => ({
         provisioned: !relayUrl.includes("fresh"),
-        recoveryPublicKey: relayUrl.includes("fresh") ? null : "rpk",
+        recoveryPublicKey: relayUrl.includes("fresh") ? null : accountKey.publicKey,
         devicesMissingWrap: [],
       });
       return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
@@ -4221,10 +4224,11 @@ export const SCENARIOS: Scenario[] = [
     description: "The warning shown before a code is regenerated, including the leaked-code caveat.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      store.setState({ servers: [{ ...RELAY_USER, usk: "usk-held" }] });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
       const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
         provisioned: true,
-        recoveryPublicKey: "rpk",
+        recoveryPublicKey: accountKey.publicKey,
         devicesMissingWrap: [],
       });
       return renderComponent(
@@ -4242,10 +4246,11 @@ export const SCENARIOS: Scenario[] = [
     description: "The regenerated code with Copy and Save to file, reached through the consent step.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
-      store.setState({ servers: [{ ...RELAY_USER, usk: "usk-held" }] });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
       const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
         provisioned: true,
-        recoveryPublicKey: "rpk",
+        recoveryPublicKey: accountKey.publicKey,
         devicesMissingWrap: [],
       });
       // A fixed code, since a screenshot of a random one changes every run and reviews as a diff.
