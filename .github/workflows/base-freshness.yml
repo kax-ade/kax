@@ -193,60 +193,75 @@ jobs:
                 );
               }
 
+              // Each output is written exactly once. `$GITHUB_OUTPUT` is an append-only file and
+              // a repeated key is resolved by the runner rather than by this script, which is
+              // not a rule worth depending on for a verdict.
               core.setOutput("base_sha", baseSha);
               core.setOutput("merge_base", mergeBase);
               core.setOutput("behind", String(behind));
-              core.setOutput("truncated", "");
               if (behind === 0) return;
 
               // From here the verdict is already decided - `behind > 0` fails. The two calls
               // below exist only to make the failure *actionable*: which commits landed, and
-              // which of them touched files this PR also touches.
-              const landed = await request(
-                `Listing what landed on \`${baseRef}\` since the merge base`,
-                `GET /repos/${owner}/${repo}/compare/${mergeBase}...${baseSha}`,
-              );
-              const commits = (landed.data?.commits ?? []).slice(-10).map((entry) => {
-                const subject = String(entry?.commit?.message ?? "")
-                  .split("\n")[0]
-                  .replace(/\r$/, "");
-                return `${String(entry?.sha ?? "").slice(0, 7)}  ${subject}`;
-              });
-              writeFileSync(
-                join(temp, "landed_commits.txt"),
-                commits.map((line) => `${line}\n`).join(""),
-              );
-
-              // The compare endpoint caps `files` at 300, and on a long-lived branch it hits
-              // that cap exactly - measured on #73, 310 commits behind, where the truncated
-              // list reported *no* overlap for a PR that plainly has some. So truncation is
-              // detected and said out loud rather than left to read as an all-clear. It never
-              // changes the verdict.
-              const baseFiles = new Set(
-                (landed.data?.files ?? []).map((file) => file?.filename).filter(Boolean),
-              );
-              core.setOutput("truncated", baseFiles.size >= 300 ? "yes" : "");
-
-              // Paginated: this endpoint answers 30 files a page by default, and a partial
-              // list would under-report the overlap. (GitHub caps it at 3000 files however it
-              // is paged; a PR that large is beyond what this diagnosis can see, and the
-              // overlap is diagnosis rather than the verdict.)
-              let prFiles;
+              // which of them touched files this PR also touches. So they are **not** allowed
+              // to be fatal, and that is the one place where `stop()` would be wrong: a 500 on
+              // a diagnostic would otherwise erase a verdict already established, print "this
+              // is not a verdict on the branch" about a branch that is provably stale, and -
+              // worse - deny a PR carrying `ci:stale-base-ok` the pass the label promises,
+              // because the report step it lives in would never run. A missing diagnosis is
+              // said out loud and the verdict still stands.
+              writeFileSync(join(temp, "landed_commits.txt"), "");
+              writeFileSync(join(temp, "overlap.txt"), "");
+              let truncated = "";
+              let diagnosisError = "";
               try {
-                prFiles = await github.paginate(
+                const landed = await github.request(
+                  `GET /repos/${owner}/${repo}/compare/${mergeBase}...${baseSha}`,
+                );
+                const commits = (landed.data?.commits ?? []).slice(-10).map((entry) => {
+                  const subject = String(entry?.commit?.message ?? "")
+                    .split("\n")[0]
+                    .replace(/\r$/, "");
+                  return `${String(entry?.sha ?? "").slice(0, 7)}  ${subject}`;
+                });
+                writeFileSync(
+                  join(temp, "landed_commits.txt"),
+                  commits.map((line) => `${line}\n`).join(""),
+                );
+
+                // The compare endpoint caps `files` at 300, and on a long-lived branch it hits
+                // that cap exactly - measured on #73, 310 commits behind, where the truncated
+                // list reported *no* overlap for a PR that plainly has some. So truncation is
+                // detected and said out loud rather than left to read as an all-clear. It never
+                // changes the verdict.
+                const baseFiles = new Set(
+                  (landed.data?.files ?? []).map((file) => file?.filename).filter(Boolean),
+                );
+                truncated = baseFiles.size >= 300 ? "yes" : "";
+
+                // Paginated: this endpoint answers 30 files a page by default, and a partial
+                // list would under-report the overlap. (GitHub caps it at 3000 files however it
+                // is paged; a PR that large is beyond what this diagnosis can see, and the
+                // overlap is diagnosis rather than the verdict.)
+                const prFiles = await github.paginate(
                   "GET /repos/{owner}/{repo}/pulls/{pull_number}/files",
                   { owner, repo, pull_number: prNumber, per_page: 100 },
                 );
-              } catch (error) {
-                stop(
-                  `Listing the files this PR touches failed: ${describe(error)}. ` +
-                    `${error?.message ?? String(error)}`,
+                const overlap = [...new Set(prFiles.map((file) => file?.filename).filter(Boolean))]
+                  .filter((filename) => baseFiles.has(filename))
+                  .sort();
+                writeFileSync(
+                  join(temp, "overlap.txt"),
+                  overlap.map((name) => `${name}\n`).join(""),
                 );
+              } catch (error) {
+                diagnosisError = `${describe(error)}. ${error?.message ?? String(error)}`;
+                core.warning(`Could not list what landed on ${baseRef}: ${diagnosisError}`, {
+                  title: "Base freshness: the verdict stands, the diagnosis is missing",
+                });
               }
-              const overlap = [...new Set(prFiles.map((file) => file?.filename).filter(Boolean))]
-                .filter((filename) => baseFiles.has(filename))
-                .sort();
-              writeFileSync(join(temp, "overlap.txt"), overlap.map((name) => `${name}\n`).join(""));
+              core.setOutput("truncated", truncated);
+              core.setOutput("diagnosis_error", diagnosisError);
             };
 
             try {
@@ -281,6 +296,7 @@ jobs:
           MERGE_BASE: ${{ steps.lookup.outputs.merge_base }}
           BEHIND: ${{ steps.lookup.outputs.behind }}
           TRUNCATED: ${{ steps.lookup.outputs.truncated }}
+          DIAGNOSIS_ERROR: ${{ steps.lookup.outputs.diagnosis_error }}
         run: |
           set -euo pipefail
           cd "$RUNNER_TEMP"
@@ -319,12 +335,25 @@ jobs:
             echo
             echo "#### What landed"
             echo
-            echo '```'
-            cat landed_commits.txt
-            if [ "$BEHIND" -gt 10 ]; then echo "... and $((BEHIND - 10)) earlier commit(s)"; fi
-            echo '```'
+            if [ -n "$DIAGNOSIS_ERROR" ]; then
+              # The verdict above came from a call that succeeded; only the detail is missing.
+              echo "Unavailable - listing those commits failed with \`$DIAGNOSIS_ERROR\`"
+              echo
+              echo "The count above is still measured, and so is the verdict. Re-run the job to"
+              echo "get the detail back."
+            else
+              echo '```'
+              cat landed_commits.txt
+              if [ "$BEHIND" -gt 10 ]; then echo "... and $((BEHIND - 10)) earlier commit(s)"; fi
+              echo '```'
+            fi
             echo
-            if [ -s overlap.txt ]; then
+            if [ -n "$DIAGNOSIS_ERROR" ]; then
+              echo "#### Overlap unknown"
+              echo
+              echo "The files this PR touches could not be compared with the files those commits"
+              echo "touched, for the same reason. Read that as *unknown*, not as *none*."
+            elif [ -s overlap.txt ]; then
               echo "#### Files this PR touches that also changed on \`$BASE_REF\`"
               echo
               echo '```'
@@ -365,10 +394,17 @@ jobs:
             echo "$(date -u +%FT%TZ). Re-run this job before merging if it has moved since.</sub>"
           } >> "$GITHUB_STEP_SUMMARY"
 
-          echo "--- commits landed on $BASE_REF since the merge base ---"
-          sed 's/^/  /' landed_commits.txt
+          if [ -n "$DIAGNOSIS_ERROR" ]; then
+            echo "--- commits landed on $BASE_REF since the merge base ---"
+            echo "  (unavailable: $DIAGNOSIS_ERROR)"
+          else
+            echo "--- commits landed on $BASE_REF since the merge base ---"
+            sed 's/^/  /' landed_commits.txt
+          fi
           echo
-          if [ -s overlap.txt ]; then
+          if [ -n "$DIAGNOSIS_ERROR" ]; then
+            echo "(overlap unknown: the file lists could not be fetched)"
+          elif [ -s overlap.txt ]; then
             echo "--- files this PR touches that also changed there ---"
             sed 's/^/  /' overlap.txt
           elif [ -n "$TRUNCATED" ]; then

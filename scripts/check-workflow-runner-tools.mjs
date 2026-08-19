@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * No job that runs on the **self-hosted** fleet may invoke a command line tool that only
+ * No job that can land on the **self-hosted** fleet may invoke a command line tool that only
  * GitHub's **hosted** runner images provide — or this fails.
  *
  * # The failure mode it exists to end
@@ -33,19 +33,38 @@
  * there — the very log above shows `jq` succeeding under `set -e` twenty-one lines before `gh`
  * was not found, and `services-image.yml` passes while driving `docker` and `curl` throughout.
  *
+ * # Which jobs are scanned
+ *
+ * The question is asked the safe way round: a job is **hosted** only when its `runs-on` names a
+ * GitHub-hosted image (`ubuntu-*`, `windows-*`, `macos-*`), and **everything else is scanned**.
+ * Asking it the other way — "does it say `self-hosted`?" — misses a job that reaches the same
+ * machines through their other labels, and that word is not required in a `runs-on`:
+ * `[Linux, X64, build]` selects this fleet perfectly well, as would a runner group or a YAML
+ * alias. Under this polarity an unrecognised runner is scanned rather than skipped, which is the
+ * direction a guard should fail in.
+ *
+ * A job with no `runs-on` because it *calls a reusable workflow* (`jobs.<id>.uses`) is skipped:
+ * it runs no shell of its own, and the workflow it calls is checked on its own account when it
+ * lives in this repository.
+ *
  * # Exactly what it checks, and exactly what it does not
  *
- * Per job. A job is self-hosted when its `runs-on` names `self-hosted`; only those are scanned,
- * because a hosted job may legitimately use any of these (`vendor-drift.yml` runs on
- * `windows-latest` and files issues with `gh`). Within such a job, only the text of `run:`
- * blocks is read — a tool named in a step `name:`, an `env:` value or a YAML comment is not an
- * invocation.
+ * Within a scanned job, only the text of `run:` blocks is read — a tool named in a step `name:`,
+ * an `env:` value or a YAML comment is not an invocation.
  *
- * Matching is at **command position**: the first word of a fragment, after shell separators
- * (`; & | ( ) { } newline backtick`), leading keywords (`if`, `then`, `while`, ...), `VAR=value`
- * assignments and wrappers (`sudo`, `env`, `xargs`, `time`, ...) are stripped, and a path is
- * reduced to its basename so `/usr/bin/gh` counts. `echo "install gh first"` does not, and nor
- * does `actions/github-script`.
+ * Matching is at **command position**, and the scan is quote-aware and heredoc-aware:
+ * separators (`; & | ( ) { }`, newline, backtick) split commands only outside quotes, a `#`
+ * opens a comment only outside quotes, and the body of a `<<EOF` heredoc is data rather than
+ * script. Leading keywords (`if`, `then`, `while`, ...) and `VAR=value` assignments are
+ * stripped, and a path is reduced to its basename so `/usr/bin/gh` counts. So
+ * `echo "install gh first"` does not match, and neither does `actions/github-script`.
+ *
+ * One deliberate over-approximation: after a wrapper whose argument is itself a command
+ * (`sudo`, `bash -c`, `timeout`, `xargs`, `env`, ...) *every* remaining word is checked, not
+ * only the first. `sudo -u runner gh api` and `bash -c 'gh api'` are invocations no first-word
+ * rule can see, and the alternative is a per-wrapper table of which options take an argument.
+ * The cost is that `sudo apt-get install gh` is flagged too — which, given the header above, is
+ * the right answer anyway.
  *
  * **Comments are stripped before matching, both whole-line and trailing**, and that is not
  * tidiness. `check-test-env-gates.mjs` documents the same defect in its own header: it once
@@ -65,9 +84,9 @@
  *   - **Other hosted-runner assumptions** — leaked processes and ports, writes outside the
  *     workspace, global installs. Those are real (see #318) and are a different mechanism.
  *
- * So the claim is: *no self-hosted job invokes a tool this repository has measured to be absent
- * from the self-hosted fleet.* It is **not**: *every self-hosted job will find every tool it
- * needs.*
+ * So the claim is: *no job that might run on the self-hosted fleet invokes a tool this
+ * repository has measured to be absent from it.* It is **not**: *every self-hosted job will find
+ * every tool it needs.*
  *
  * Run it: `pnpm check:workflow-runner-tools`, or the `node` job's step of the same name.
  */
@@ -94,13 +113,11 @@ const HOSTED_ONLY = [
   },
 ];
 
-/** A `runs-on` value naming `self-hosted`, in any of the spellings YAML allows for a list. */
-const SELF_HOSTED = /(?:^|[^\w-])self-hosted(?:[^\w-]|$)/;
-/** An expression this scanner cannot resolve to a literal set of labels. */
-const UNRESOLVED = /\$\{\{/;
+/** A label naming one of GitHub's hosted images. Anything else is scanned. */
+const HOSTED_IMAGE = /^(?:ubuntu|windows|macos)-/;
 
 /** Shell words that precede a command without being one. */
-const NOT_THE_COMMAND = new Set([
+const KEYWORDS = new Set([
   "!",
   "if",
   "then",
@@ -114,6 +131,12 @@ const NOT_THE_COMMAND = new Set([
   "case",
   "esac",
   "in",
+  "{",
+  "}",
+]);
+
+/** Wrappers whose argument is itself a command. See the note on over-approximation above. */
+const WRAPPERS = new Set([
   "sudo",
   "env",
   "command",
@@ -121,12 +144,172 @@ const NOT_THE_COMMAND = new Set([
   "builtin",
   "nohup",
   "time",
+  "timeout",
   "xargs",
-  "then;",
+  "nice",
+  "ionice",
+  "stdbuf",
+  "setsid",
+  "bash",
+  "sh",
+  "dash",
+  "ksh",
+  "zsh",
 ]);
 
+/** `/usr/bin/gh` and `"gh"` are both `gh`. */
+function basename(word) {
+  const bare = word.replace(/^\\/, "").replace(/^["']+|["']+$/g, "");
+  return bare.slice(bare.lastIndexOf("/") + 1);
+}
+
 /**
- * Every job in one workflow: its name, its `runs-on` value, and the text of its `run:` blocks.
+ * Everything before an unquoted `#` that opens a comment.
+ *
+ * The quote tracking is what stops `printf '%s\n' ' # note'; gh api ...` losing its real
+ * invocation to a `#` the shell never treats as a comment.
+ *
+ * @param {string} line
+ */
+function withoutComment(line) {
+  /** @type {string | null} */
+  let quote = null;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === "\\") {
+      index += 1;
+      continue;
+    }
+    if (character === "#" && (index === 0 || /\s/.test(line[index - 1] ?? " "))) {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
+/**
+ * A `run:` body as a shell would see it: comments gone, heredoc bodies gone, continuations
+ * joined.
+ *
+ * Heredoc bodies are dropped rather than scanned because their content is data. Without that,
+ * `cat <<'EOF'` / `gh api ...` / `EOF` — an ordinary way to write a note into a file — would
+ * fail this check for a command nothing runs.
+ *
+ * @param {string} text
+ */
+function shell(text) {
+  /** @type {string[]} */
+  const out = [];
+  /** @type {string | null} */
+  let terminator = null;
+  let indented = false;
+  for (const line of text.split(/\r?\n/)) {
+    if (terminator !== null) {
+      const candidate = indented ? line.trim() : line.replace(/\s+$/, "");
+      if (candidate === terminator) terminator = null;
+      continue;
+    }
+    if (/^\s*#/.test(line)) continue;
+    const code = withoutComment(line);
+    const heredoc = /<<([-~]?)\s*(?:"([^"]*)"|'([^']*)'|\\?([A-Za-z_]\w*))/.exec(code);
+    if (heredoc !== null) {
+      indented = heredoc[1] !== "";
+      terminator = heredoc[2] ?? heredoc[3] ?? heredoc[4] ?? null;
+    }
+    out.push(code);
+  }
+  return out.join("\n").replace(/\\\r?\n\s*/g, " ");
+}
+
+/**
+ * A shell body split into command fragments, with quotes consumed.
+ *
+ * Splitting only outside quotes is what keeps `echo "documentation; gh api is unavailable"` a
+ * single fragment whose command is `echo`; consuming the quotes is what lets `bash -c 'gh api'`
+ * resolve to the words `bash`, `-c`, `gh`, `api`.
+ *
+ * @param {string} text
+ * @returns {string[][]}
+ */
+function fragments(text) {
+  /** @type {string[][]} */
+  const out = [];
+  let buffer = "";
+  /** @type {string | null} */
+  let quote = null;
+  const flush = () => {
+    const words = buffer.trim().split(/\s+/).filter(Boolean);
+    if (words.length > 0) out.push(words);
+    buffer = "";
+  };
+  for (let index = 0; index < text.length; index += 1) {
+    const character = text[index] ?? "";
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      else buffer += character;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if ("\n;&|(){}`".includes(character)) {
+      flush();
+      continue;
+    }
+    buffer += character;
+  }
+  flush();
+  return out;
+}
+
+/**
+ * The commands a `run:` body invokes.
+ *
+ * @param {string} text
+ * @returns {Set<string>}
+ */
+function commandsIn(text) {
+  /** @type {Set<string>} */
+  const found = new Set();
+  for (const words of fragments(shell(text))) {
+    let index = 0;
+    let wrapped = false;
+    while (index < words.length) {
+      const word = words[index] ?? "";
+      if (KEYWORDS.has(word) || /^[A-Za-z_]\w*=/.test(word)) {
+        index += 1;
+        continue;
+      }
+      if (WRAPPERS.has(basename(word))) {
+        found.add(basename(word));
+        wrapped = true;
+        index += 1;
+        continue;
+      }
+      break;
+    }
+    if (wrapped) {
+      for (const word of words.slice(index)) found.add(basename(word));
+      continue;
+    }
+    const word = words[index];
+    if (word !== undefined && basename(word) !== "") found.add(basename(word));
+  }
+  return found;
+}
+
+/**
+ * Every job in one workflow: its name, its `runs-on` value, whether it merely calls a reusable
+ * workflow, and the text of its `run:` blocks.
  *
  * A hand-rolled scanner rather than a YAML parse, for the same reason its sibling gives: the
  * repository root has no YAML dependency and this check must not acquire one to run in the
@@ -135,16 +318,16 @@ const NOT_THE_COMMAND = new Set([
  * following line indented past it.
  *
  * @param {string} source
- * @returns {{ name: string, runsOn: string, runs: string[] }[]}
+ * @returns {{ name: string, runsOn: string, callsWorkflow: boolean, runs: string[] }[]}
  */
 function jobsOf(source) {
   const lines = source.split(/\r?\n/);
-  /** @type {{ name: string, runsOn: string, runs: string[] }[]} */
+  /** @type {{ name: string, runsOn: string, callsWorkflow: boolean, runs: string[] }[]} */
   const jobs = [];
   let inJobs = false;
   /** Indent of a job key, fixed by the first one seen. */
   let jobIndent = -1;
-  /** @type {{ name: string, runsOn: string, runs: string[] } | null} */
+  /** @type {{ name: string, runsOn: string, callsWorkflow: boolean, runs: string[] } | null} */
   let current = null;
 
   const indentOf = (line) => line.length - line.trimStart().length;
@@ -164,24 +347,30 @@ function jobsOf(source) {
 
     const key = /^(\s+)([A-Za-z0-9_.-]+):\s*(.*)$/.exec(line);
     if (key !== null && (jobIndent === -1 || indent === jobIndent) && key[3] === "") {
-      // Only a bare `name:` at the job indent starts a job; anything with a value is a job's
-      // own key at a deeper level, and this branch is guarded to the job indent anyway.
       if (jobIndent === -1) jobIndent = indent;
-      current = { name: key[2], runsOn: "", runs: [] };
+      current = { name: key[2], runsOn: "", callsWorkflow: false, runs: [] };
       jobs.push(current);
       continue;
     }
     if (current === null) continue;
 
+    // A job's own keys sit one level in from the job key. `uses:` there is a reusable-workflow
+    // call, which is a different thing from a step's `uses:` further in.
+    if (indent === jobIndent + 2 && /^\s+uses:\s*\S/.test(line)) {
+      current.callsWorkflow = true;
+      continue;
+    }
+
     const runsOn = /^\s+runs-on:\s*(.*)$/.exec(line);
     if (runsOn !== null && current.runsOn === "") {
       /** @type {string[]} */
-      const parts = [runsOn[1].replace(/\s+#.*$/, "").trim()];
-      // A block sequence: `runs-on:` then `- self-hosted` on the lines below it.
+      const parts = [withoutComment(runsOn[1]).trim()];
+      // A block sequence, or a `group:`/`labels:` mapping written under the key rather than
+      // beside it. Read on until the indentation returns to the key's own level.
       while (parts[0] === "" && index + 1 < lines.length) {
         const next = lines[index + 1] ?? "";
-        if (!blank(next) && indentOf(next) <= indent) break;
-        if (!blank(next)) parts.push(next.trim());
+        if (next.trim() !== "" && indentOf(next) <= indent) break;
+        if (!blank(next)) parts.push(withoutComment(next).trim());
         index += 1;
       }
       current.runsOn = parts.join(" ").trim();
@@ -192,8 +381,7 @@ function jobsOf(source) {
     if (run === null) continue;
     // The column of `run` itself: body lines of its scalar are indented past that.
     const keyColumn = line.indexOf("run:");
-    const head = run[2].replace(/\s+#.*$/, "").trim();
-    const folded = /^>[-+]?$/.test(head);
+    const head = withoutComment(run[2]).trim();
     if (!/^[|>][-+]?$/.test(head)) {
       current.runs.push(head);
       continue;
@@ -206,55 +394,37 @@ function jobsOf(source) {
       body.push(next);
       index += 1;
     }
-    current.runs.push(folded ? body.map((entry) => entry.trim()).join(" ") : body.join("\n"));
+    if (head.startsWith("|")) {
+      current.runs.push(body.join("\n"));
+      continue;
+    }
+    // A folded scalar joins each *paragraph* with spaces and keeps the blank line between two
+    // paragraphs as a newline. Folding those away as well would hide `echo a` / blank /
+    // `gh api`, where the shell really is given two commands.
+    current.runs.push(
+      body
+        .join("\n")
+        .split(/\n\s*\n/)
+        .map((paragraph) =>
+          paragraph
+            .split(/\r?\n/)
+            .map((entry) => entry.trim())
+            .join(" "),
+        )
+        .join("\n"),
+    );
   }
 
   return jobs;
 }
 
-/**
- * A `run:` body as a shell would see it: no comments, no line continuations.
- *
- * Both comment forms go, and the trailing one matters as much as the whole-line one — without
- * it, `deploy # or fall back to | gh api` puts a command position inside prose.
- *
- * @param {string} text
- */
-function shell(text) {
-  return text
-    .split(/\r?\n/)
-    .filter((line) => !/^\s*#/.test(line))
-    .map((line) => line.replace(/\s#.*$/, ""))
-    .join("\n")
-    .replace(/\\\r?\n\s*/g, " ");
-}
-
-/**
- * The commands a `run:` body invokes, as basenames, in command position only.
- *
- * @param {string} text
- * @returns {Set<string>}
- */
-function commandsIn(text) {
-  /** @type {Set<string>} */
-  const found = new Set();
-  for (const fragment of shell(text).split(/[\n;&|(){}`]/)) {
-    let words = fragment.trim().split(/\s+/).filter(Boolean);
-    while (words.length > 0) {
-      const word = words[0];
-      if (NOT_THE_COMMAND.has(word) || /^[A-Za-z_][A-Za-z0-9_]*=/.test(word)) {
-        words = words.slice(1);
-        continue;
-      }
-      break;
-    }
-    const word = words[0];
-    if (word === undefined) continue;
-    const bare = word.replace(/^\\/, "").replace(/^["']|["']$/g, "");
-    if (bare === "") continue;
-    found.add(bare.slice(bare.lastIndexOf("/") + 1));
-  }
-  return found;
+/** The labels a `runs-on` value names, whatever spelling it is written in. */
+function labelsOf(runsOn) {
+  return runsOn
+    .replace(/[[\]]/g, " ")
+    .split(/[\s,]+/)
+    .map((label) => label.replace(/^-\s*/, "").replace(/^["']|["']$/g, ""))
+    .filter(Boolean);
 }
 
 const files = readdirSync(WORKFLOWS, { withFileTypes: true })
@@ -266,7 +436,7 @@ const files = readdirSync(WORKFLOWS, { withFileTypes: true })
 const problems = [];
 if (files.length === 0) problems.push("no workflow files were found - .github/workflows moved");
 
-let selfHostedJobs = 0;
+let scannedJobs = 0;
 let runBlocks = 0;
 
 for (const file of files) {
@@ -278,27 +448,22 @@ for (const file of files) {
   }
 
   for (const job of jobs) {
+    // A job that calls a reusable workflow has no `runs-on` of its own and runs no shell here.
+    if (job.callsWorkflow && job.runsOn === "") continue;
     if (job.runsOn === "") {
       problems.push(
-        `${where}: job \`${job.name}\` has no \`runs-on\` this script could find.\n` +
-          `    It therefore cannot tell whether the job runs on the self-hosted fleet, so it ` +
-          `cannot prove anything about the tools the job uses.`,
+        `${where}: job \`${job.name}\` has no \`runs-on\` this script could find, and does not ` +
+          `call a reusable workflow either.\n` +
+          `    It therefore cannot tell which fleet the job lands on, so it cannot prove ` +
+          `anything about the tools the job uses.`,
       );
       continue;
     }
-    if (UNRESOLVED.test(job.runsOn)) {
-      problems.push(
-        `${where}: job \`${job.name}\` selects its runner with an expression ` +
-          `(\`runs-on: ${job.runsOn}\`).\n` +
-          `    This check cannot resolve that to a set of labels, so it cannot prove the job ` +
-          `is not self-hosted. Use literal labels, or extend this script to evaluate the ` +
-          `matrix.`,
-      );
-      continue;
-    }
-    if (!SELF_HOSTED.test(job.runsOn)) continue;
+    // Hosted only when it says so. Anything unrecognised - a bare label set, a runner group, a
+    // YAML alias, an expression - is scanned, because a guard should over-approximate.
+    if (labelsOf(job.runsOn).some((label) => HOSTED_IMAGE.test(label))) continue;
 
-    selfHostedJobs += 1;
+    scannedJobs += 1;
     for (const body of job.runs) {
       runBlocks += 1;
       const commands = commandsIn(body);
@@ -322,28 +487,29 @@ for (const file of files) {
 // one of them runs shell; if either count reaches zero it is either a real change - in which case
 // delete this script and its `pnpm` entry - or the scanner above has quietly stopped matching,
 // which is the case worth shouting about.
-if (problems.length === 0 && (selfHostedJobs === 0 || runBlocks === 0)) {
+if (problems.length === 0 && (scannedJobs === 0 || runBlocks === 0)) {
   problems.push(
-    `nothing was scanned (${selfHostedJobs} self-hosted job(s), ${runBlocks} \`run:\` block(s)), ` +
-      `so this check proved nothing.\n` +
-      "    Either the scanner has stopped matching `runs-on:` / `run:`, or no job runs shell on\n" +
-      "    the self-hosted fleet any more - in which case delete this script and\n" +
+    `nothing was scanned (${scannedJobs} job(s) off a hosted image, ${runBlocks} \`run:\` ` +
+      `block(s)), so this check proved nothing.\n` +
+      "    Either the scanner has stopped matching `runs-on:` / `run:`, or every job now runs on\n" +
+      "    a GitHub-hosted image - in which case delete this script and\n" +
       "    `check:workflow-runner-tools`.",
   );
 }
 
 if (problems.length > 0) {
-  console.error(`hosted-only tools in self-hosted jobs, ${problems.length} problem(s):\n`);
+  console.error(`hosted-only tools on the self-hosted fleet, ${problems.length} problem(s):\n`);
   for (const problem of problems) console.error(`  - ${problem}\n`);
   process.exit(1);
 }
 
 console.log(
-  `workflow runner tools: ${runBlocks} \`run:\` block(s) across ${selfHostedJobs} self-hosted ` +
-    `job(s) in ${files.length} workflow(s), none of which invokes ` +
+  `workflow runner tools: ${runBlocks} \`run:\` block(s) across ${scannedJobs} job(s) not on a ` +
+    `GitHub-hosted image, in ${files.length} workflow(s), none of which invokes ` +
     `${HOSTED_ONLY.map((entry) => `\`${entry.tool}\``).join(", ")}.`,
 );
 console.log(
-  "Out of scope, by design: hosted jobs, tools inside `uses:` actions, tools a lexical scan " +
-    "cannot resolve, and every hosted-runner assumption that is not a missing binary. See the header.",
+  "Out of scope, by design: jobs on hosted images, tools inside `uses:` actions, tools a lexical " +
+    "scan cannot resolve, and every hosted-runner assumption that is not a missing binary. " +
+    "See the header.",
 );
