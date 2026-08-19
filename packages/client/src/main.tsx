@@ -45,9 +45,16 @@ installGlobalErrorReporting();
  * own default (10.13) stands, and `build:web` is served by the relay to whatever browser asks. A
  * raised target turns this loud build error into a blank window on somebody's laptop.
  *
- * Nothing is lost by the wrap. Every statement below already ran in the continuation of that
- * `await`, in exactly this order; the module exports nothing and only `index.html` loads it.
- * `entry-target.test.ts` is what keeps the entry and the declared baseline in step.
+ * The **boot ordering** is untouched, which is the part the comments below specify: every statement
+ * in here already ran in the continuation of that `await`, in exactly this sequence, so credentials
+ * still resolve before `createSessionStore` and `bootConnect` still reads a filled `servers`.
+ *
+ * What does change is the *module's* completion: it now finishes evaluating as soon as `main`
+ * reaches its first `await`, where a top-level `await` kept the module itself pending until the
+ * boot finished. Nothing observes that here - the module exports nothing, only `index.html`'s
+ * `<script type="module">` loads it, and no `load` handler or importer waits on it - but it is a
+ * real difference, and an importer added later would see a module that resolves before the app has
+ * booted. `entry-target.test.ts` keeps the entry and the declared baseline in step.
  */
 async function main(): Promise<void> {
   /*
