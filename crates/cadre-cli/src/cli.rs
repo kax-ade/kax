@@ -375,6 +375,14 @@ pub struct StartArgs {
 pub struct StopArgs {
     #[arg(long)]
     pub port: Option<u16>,
+    /// Stop it **only if** its boot nonce is this one, i.e. only if the caller started it.
+    ///
+    /// Without this the verb is unrestricted (see [`terminal_order`]), which is right for a person
+    /// in a terminal and wrong for the app: §7.5's adopt-never-kill rule is supposed to bind the
+    /// app, and the app stops daemons by running this verb. Passing the nonce it recorded at start
+    /// is how it opts back into the gate.
+    #[arg(long, value_name = "NONCE")]
+    pub nonce: Option<String>,
     /// How long the graceful `daemon.shutdown` is given before the force fallback.
     #[arg(long, value_name = "MS")]
     pub timeout: Option<u64>,
@@ -391,6 +399,10 @@ pub struct StopArgs {
 pub struct RestartArgs {
     #[arg(long)]
     pub port: Option<u16>,
+    /// Restart it only if its boot nonce is this one. See [`StopArgs::nonce`] - a restart is a stop
+    /// the caller is allowed to make, so it takes the same gate.
+    #[arg(long, value_name = "NONCE")]
+    pub nonce: Option<String>,
     #[arg(long, value_name = "MS")]
     pub wait: Option<u64>,
     #[arg(long, value_name = "MS")]
@@ -493,6 +505,27 @@ fn target(state_dir: Option<&PathBuf>, port: Option<u16>) -> DaemonTarget {
 /// one. The adopt-never-kill gate binds the *app*, and lives in `can_stop_daemon`.
 fn terminal_order() -> StopGate {
     StopGate { observed_nonces: None, unrestricted: true }
+}
+
+/// The gate a caller asked for by naming a nonce, else [`terminal_order`].
+///
+/// This is what gives §7.5's "adopt-never-kill gate binds the *app*" any teeth. The gate lived in
+/// `can_stop_daemon` and the app never reached it: `LocalDaemon.stop` runs `cadre daemon stop`, which
+/// took `terminal_order()`, so a daemon the app was told it must not stop was stopped anyway if
+/// anything asked. `canStop` was therefore a hint the UI drew a button from rather than a rule, and
+/// an adopted daemon - a previous app session's, a `cadre daemon start` from a terminal - died on any
+/// path that called stop.
+///
+/// A named nonce means "only if this is the boot I started", which is exactly `observed_nonces`, so
+/// no new gate concept is invented. Naming *no* nonce keeps the terminal's unrestricted order,
+/// because a person issuing an explicit order is the case §7.5 is about.
+fn ordered_by(nonce: Option<&String>) -> StopGate {
+    match nonce {
+        Some(nonce) => {
+            StopGate { observed_nonces: Some(vec![nonce.clone()]), unrestricted: false }
+        }
+        None => terminal_order(),
+    }
 }
 
 /// Dispatch. Returns the process exit code.
@@ -602,7 +635,7 @@ async fn run_stop(args: &StopArgs) -> u8 {
         target: target(args.state_dir.as_ref(), args.port),
         timeout_ms: args.timeout,
         force: args.force,
-        gate: terminal_order(),
+        gate: ordered_by(args.nonce.as_ref()),
         info_timeout_ms: None,
     })
     .await;
@@ -639,7 +672,7 @@ async fn run_restart(args: &RestartArgs) -> u8 {
             info_timeout_ms: None,
         },
         timeout_ms: args.timeout,
-        gate: terminal_order(),
+        gate: ordered_by(args.nonce.as_ref()),
         force: false,
     };
     match control::restart_daemon(&options).await {
@@ -716,6 +749,69 @@ fn pretty<T: serde::Serialize>(value: &T) -> String {
 
 #[cfg(test)]
 mod tests {
+
+    use crate::control::{can_stop_daemon, DaemonOrigin};
+    use cadre_protocol::generated::DaemonInfoResultStartedBy as StartedBy;
+
+    fn origin(started_by: StartedBy, nonce: &str) -> DaemonOrigin {
+        DaemonOrigin { started_by, nonce: nonce.to_string() }
+    }
+
+    /// **The gate §7.5 says binds the app now binds it.**
+    ///
+    /// `cadre daemon stop` is deliberately unrestricted, and the app stops daemons by running it - so
+    /// the adopt-never-kill rule was documented against a path that never consulted it, and a daemon
+    /// started by a previous app session (or by `cadre daemon start` in a terminal) was stopped on
+    /// request. Naming a nonce is how a caller opts into the rule.
+    #[test]
+    fn a_named_nonce_stops_only_that_boot() {
+        let mine = origin(StartedBy::App, "nonce-mine");
+        let theirs = origin(StartedBy::App, "nonce-theirs");
+        let gate = ordered_by(Some(&"nonce-mine".to_string()));
+
+        assert!(can_stop_daemon(&mine, &gate), "the boot this caller started is stoppable");
+        assert!(
+            !can_stop_daemon(&theirs, &gate),
+            "another session's boot must be refused even though both say startedBy=app"
+        );
+    }
+
+    /// Naming no nonce is still the terminal's explicit order (§7.5), which is the case the
+    /// unrestricted gate exists for. Pinned so tightening the app cannot quietly tighten the CLI.
+    #[test]
+    fn naming_no_nonce_keeps_the_terminals_unrestricted_order() {
+        let gate = ordered_by(None);
+        assert!(can_stop_daemon(&origin(StartedBy::App, "any"), &gate));
+        // Including the one a nonce could never match, which is the point of "unrestricted".
+        assert!(can_stop_daemon(&origin(StartedBy::Foreground, "any"), &gate));
+    }
+
+    /// A nonce is authorship, not an override: `foreground` and `login` are refused for reasons that
+    /// have nothing to do with who started them, and naming a nonce must not buy past that.
+    #[test]
+    fn a_nonce_does_not_unlock_a_supervised_or_foreground_daemon() {
+        let gate = ordered_by(Some(&"nonce-mine".to_string()));
+        assert!(!can_stop_daemon(&origin(StartedBy::Foreground, "nonce-mine"), &gate));
+        assert!(!can_stop_daemon(&origin(StartedBy::Login, "nonce-mine"), &gate));
+    }
+
+    /// The flag reaches the parser, or everything above is testing a struct nobody can populate.
+    #[test]
+    fn stop_and_restart_accept_a_nonce() {
+        let Command::Daemon { verb: DaemonVerb::Stop(stop) } =
+            Cli::try_parse_from(["cadre", "daemon", "stop", "--nonce", "n-1"]).expect("parses").command
+        else {
+            panic!("`daemon stop --nonce` must parse");
+        };
+        assert_eq!(stop.nonce.as_deref(), Some("n-1"));
+
+        let Command::Daemon { verb: DaemonVerb::Restart(restart) } =
+            Cli::try_parse_from(["cadre", "daemon", "restart", "--nonce", "n-2"]).expect("parses").command
+        else {
+            panic!("`daemon restart --nonce` must parse");
+        };
+        assert_eq!(restart.nonce.as_deref(), Some("n-2"));
+    }
 
     /// The verb is wired into clap at all. Every other assertion about `cadre bindings` is on its
     /// formatter, which would keep passing with the subcommand deleted — and a subcommand that does

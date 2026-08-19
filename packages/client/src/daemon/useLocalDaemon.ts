@@ -298,14 +298,37 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     void runAction("start", (daemonRef) => daemonRef.start(port));
   }, [port, runAction]);
 
-  // Belt and braces with the engine's own gate (10.1): the app refuses before it asks, so a UI bug
-  // cannot turn into a stop request for an adopted daemon.
+  /*
+   * Belt and braces with the engine's own gate (10.1) - and until now this check was the *only* one.
+   * `cadre daemon stop` is unrestricted by design (§7.5), so the engine's adopt-never-kill gate, which
+   * §7.5 says binds the app, was never consulted on the app's own stop path: a UI bug, or any other
+   * caller, stopped a daemon this app was told it must not touch. Passing the recorded nonce is what
+   * makes the engine refuse it too, so the two checks are now independent rather than one wearing the
+   * name of two.
+   *
+   * `startedHere.current` is the same value `canOfferStop` is derived from, so a refusal here and a
+   * refusal in the engine cannot disagree about which boot this session owns.
+   *
+   * **No nonce means refuse, never "stop it unrestricted".** The two conditions cannot disagree today
+   * - a poll cannot report `canStop: true`, because the engine decides it from a `startedHere` set
+   * that lives in a one-shot process, so the right can only arrive on an action's own result, which
+   * is where the nonce is recorded. The guard is here because the *consequence* of them disagreeing
+   * is not a dead button but an unrestricted stop, and the one case that can still produce it is real:
+   * a daemon old enough to omit `nonce` from `daemon.info`, which §7.2 P3 says to expect, since the
+   * daemon outlives the app. Stop is then unavailable in the GUI and `cadre daemon stop` still works,
+   * which is the same answer this file already gives for a daemon it may not stop.
+   */
   const stop = useCallback(() => {
     if (!canOfferStop(statusRef.current)) {
       setActionError(NOT_OURS);
       return;
     }
-    void runAction("stop", (daemonRef) => daemonRef.stop(port));
+    const nonce = startedHere.current;
+    if (nonce === null) {
+      setActionError(NOT_OURS);
+      return;
+    }
+    void runAction("stop", (daemonRef) => daemonRef.stop(port, nonce));
   }, [port, runAction]);
 
   const restart = useCallback(() => {
@@ -313,8 +336,13 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
       setActionError(NOT_OURS);
       return;
     }
+    const nonce = startedHere.current;
+    if (nonce === null) {
+      setActionError(NOT_OURS);
+      return;
+    }
     void runAction("restart", async (daemonRef) => {
-      await daemonRef.stop(port);
+      await daemonRef.stop(port, nonce);
       return daemonRef.start(port);
     });
   }, [port, runAction]);

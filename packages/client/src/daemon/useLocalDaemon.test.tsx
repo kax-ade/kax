@@ -264,26 +264,80 @@ describe("useLocalDaemon", () => {
   });
 
   it("stops a daemon this session started", async () => {
-    const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("app", true)) });
+    /*
+     * **Started, not merely observed**, and the difference is the whole gate.
+     *
+     * A poll cannot report `canStop: true`: the engine decides it from a `startedHere` set that lives
+     * in the one-shot process it was minted in, so the right only ever arrives on an action's own
+     * result. A fixture whose *status* claims the right therefore models a state the engine cannot
+     * produce - and it hid the fact that no nonce was recorded, so the stop went out unrestricted.
+     */
+    const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("app", false)) });
     const { seen } = mountHook(daemon);
+    await flush();
+
+    await act(async () => { seen.current?.start(); await Promise.resolve(); });
     await flush();
 
     await act(async () => { seen.current?.stop(); await Promise.resolve(); });
     await flush();
 
-    expect(daemon.stop).toHaveBeenCalledWith(7878);
+    /*
+     * **The nonce travels, and that is the assertion.**
+     *
+     * `cadre daemon stop` is unrestricted by design (§7.5), so the engine used to be handed a stop
+     * request it would honour for *any* boot - including one a previous app session started. The
+     * refusal above it was the only thing standing between a UI bug and an adopted daemon. Naming the
+     * boot this session recorded is what makes the engine refuse the others, so a stop that omits it
+     * is a stop that has opted out of D3.
+     */
+    expect(daemon.stop).toHaveBeenCalledWith(7878, NONCE);
     expect(seen.current?.status).toEqual(STOPPED);
   });
 
-  it("restarts by stopping then starting, and only when it may stop", async () => {
-    const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("app", true)) });
+  /**
+   * **The app never issues an unrestricted stop**, even when the engine says it may.
+   *
+   * `cadre daemon stop` honours any boot by design (§7.5), so a stop that carries no nonce is a stop
+   * that has opted out of D3. The two conditions cannot disagree today - the right and the nonce
+   * arrive together, on an action's result - but the failure mode if they ever do is not a dead
+   * button, it is somebody else's daemon dying. The reachable case is a daemon old enough to omit
+   * `nonce` from `daemon.info`, which §7.2 P3 says to expect because the daemon outlives the app.
+   */
+  it("refuses to stop when it has no nonce to name, whatever the status claims", async () => {
+    const noNonce = runningStatus("app", true);
+    noNonce.info = { ...noNonce.info!, nonce: undefined as unknown as string };
+    const daemon = fakeDaemon({ status: vi.fn(async () => noNonce), start: vi.fn(async () => noNonce) });
     const { seen } = mountHook(daemon);
     await flush();
+    await act(async () => { seen.current?.start(); await Promise.resolve(); });
+    await flush();
+
+    act(() => { seen.current?.stop(); });
+    await flush();
+
+    expect(daemon.stop).not.toHaveBeenCalled();
+    act(() => { seen.current?.restart(); });
+    await flush();
+    expect(daemon.stop).not.toHaveBeenCalled();
+  });
+
+  it("restarts by stopping then starting, and only when it may stop", async () => {
+    const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("app", false)) });
+    const { seen } = mountHook(daemon);
+    await flush();
+
+    // See the note above: the right, and the nonce, come from a start this session performed.
+    await act(async () => { seen.current?.start(); await Promise.resolve(); });
+    await flush();
+    vi.mocked(daemon.start).mockClear();
 
     await act(async () => { seen.current?.restart(); await Promise.resolve(); await Promise.resolve(); });
     await flush();
 
     expect(daemon.stop).toHaveBeenCalledTimes(1);
+    // A restart is a stop the app is allowed to make, so it carries the same authorship.
+    expect(daemon.stop).toHaveBeenCalledWith(7878, NONCE);
     expect(daemon.start).toHaveBeenCalledTimes(1);
 
     const adopted = fakeDaemon({ status: vi.fn(async () => runningStatus("foreground", false)) });
@@ -395,15 +449,23 @@ describe("useLocalDaemon", () => {
     });
 
     it("clears the pending change once a restart has produced a new daemon", async () => {
+      const firstBoot = runningStatus("app", true);
       const secondBoot = { ...runningStatus("app", true) };
       secondBoot.info = { ...secondBoot.info!, nonce: "a-second-boot" };
       const daemon = fakeDaemon({
-        status: vi.fn(async () => runningStatus("app", true)),
+        status: vi.fn(async () => firstBoot),
         stop: vi.fn(async () => STOPPED),
-        start: vi.fn(async () => secondBoot),
+        start: vi.fn(async () => firstBoot),
       });
       const { seen } = mountHook(daemon);
       await flush();
+
+      // A start first, because a restart is a stop and the app may only stop the boot it started -
+      // the nonce comes from an action's result, never from a poll. Then the restart produces the
+      // second boot, which is what this case is actually about.
+      await act(async () => { seen.current?.start(); await Promise.resolve(); });
+      await flush();
+      vi.mocked(daemon.start).mockImplementation(async () => secondBoot);
 
       await act(async () => { seen.current?.setMirror(false); await Promise.resolve(); });
       await flush();
