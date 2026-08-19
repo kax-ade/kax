@@ -223,6 +223,14 @@ jobs:
       - name: Workflows clean up the containers they start
         run: pnpm check:workflow-containers
 
+      # The other half of the same #298 fallout, in a different resource. `base-freshness.yml`
+      # answered its three REST calls with `gh`, which ships on `ubuntu-latest` and is not on the
+      # self-hosted fleet, so the rebase gate failed 29 of its next 30 runs with
+      # `gh: command not found` - a gate that fails everything, which is no gate at all. Same
+      # one-word `runs-on` diff, same invisible assumption, so the same kind of mechanism.
+      - name: Self-hosted jobs only use tools the self-hosted fleet has
+        run: pnpm check:workflow-runner-tools
+
       # `pnpm test` is `pnpm -r --workspace-concurrency=1 test`, and the
       # concurrency bound is load-bearing rather than cosmetic.
       #
