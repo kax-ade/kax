@@ -29,6 +29,7 @@ import {
 } from "./context.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
+import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 // Types only, and from a module that imports no VS Code: the store holds buddy
 // mode's per-session memory (I4) but knows nothing about editor groups.
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
@@ -270,6 +271,12 @@ export interface SessionState {
   machineDialFailures: Map<string, MachineDialFailure>;
   themeId: string;
   themeMode: ThemeMode;
+  /**
+   * The stored *preference*, not the resolved locale: `"system"` means follow the host, the same
+   * way `themeMode: "system"` follows `prefers-color-scheme`. `i18n/bootstrap.ts` resolves it and
+   * drives i18next; nothing here reads a resolved value.
+   */
+  locale: LocaleSetting;
   /** Persisted like the theme, and read by `AppShell` to decide whether to enforce buddy mode. */
   layoutMode: LayoutMode;
   /**
@@ -385,6 +392,7 @@ export interface SessionState {
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
   setThemeId(id: string): void;
   setThemeMode(mode: ThemeMode): void;
+  setLocale(locale: LocaleSetting): void;
   setLayoutMode(mode: LayoutMode): void;
   /** Record one session's right group. See {@link SessionState.buddyReferences}. */
   rememberBuddyReferences(sessionId: string, memory: BuddyReferenceMemory): void;
@@ -410,6 +418,7 @@ interface PersistedSettings {
   pinnedWorkspaces: PinnedWorkspace[];
   themeId: string;
   themeMode: ThemeMode;
+  locale: LocaleSetting;
   layoutMode: LayoutMode;
   fonts: FontSelection;
   dockLayout?: unknown;
@@ -445,6 +454,7 @@ function loadSettings(): PersistedSettings {
     name: userId,
     themeId: "quiet-editorial",
     themeMode: "system",
+    locale: "system",
     layoutMode: DEFAULT_LAYOUT_MODE,
     fonts: DEFAULT_FONTS,
     servers: [],
@@ -606,6 +616,10 @@ function loadSettings(): PersistedSettings {
       // section *and* this line together, and decides then whether a preference chosen
       // before the withdrawal is one it wants to honour.
       layoutMode: DEFAULT_LAYOUT_MODE,
+      // Validated rather than spread. `parsed` is a *cast*, not a parse, so a hand-edited or
+      // downgrade-written `"klingon"` would arrive typed as a `LocaleSetting` and be handed
+      // straight to `changeLanguage`, which would then resolve nothing and render bare keys.
+      locale: isLocaleSetting(persistedFields.locale) ? persistedFields.locale : fallback.locale,
     };
     /*
      * Written back only when something was actually upgraded, so a boot that changed nothing does
@@ -705,6 +719,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     pinnedWorkspaces: s.pinnedWorkspaces,
     themeId: s.themeId,
     themeMode: s.themeMode,
+    locale: s.locale,
     layoutMode: s.layoutMode,
     fonts: s.fonts,
     dockLayout: s.dockLayout,
@@ -906,6 +921,7 @@ export function createSessionStore(options: {
     active,
     themeId: initial.themeId,
     themeMode: initial.themeMode,
+    locale: initial.locale,
     layoutMode: initial.layoutMode,
     buddyReferences: new Map<string, BuddyReferenceMemory>(),
     fonts: initial.fonts,
@@ -1256,6 +1272,7 @@ export function createSessionStore(options: {
       }),
     setThemeId: (id) => { set({ themeId: id }); saveSettings(currentSettings(get)); },
     setThemeMode: (mode) => { set({ themeMode: mode }); saveSettings(currentSettings(get)); },
+    setLocale: (locale) => { set({ locale }); saveSettings(currentSettings(get)); },
     setLayoutMode: (mode) => { set({ layoutMode: mode }); saveSettings(currentSettings(get)); },
     rememberBuddyReferences: (sessionId, memory) => set((s) => {
       const buddyReferences = new Map(s.buddyReferences);

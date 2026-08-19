@@ -3,10 +3,34 @@ import { useSessionState } from "../../react/context.js";
 import { usePlatform } from "../../platform/context.js";
 import type { ThemeMode } from "../../theme/schema.js";
 import { AVAILABLE_FONTS } from "../../theme/fonts.js";
+import { useT } from "../../i18n/index.js";
+import { LOCALES, LOCALE_LABELS, type LocaleSetting } from "../../i18n/locale.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
 
 const MODES: ThemeMode[] = ["light", "dark", "system"];
+
+/**
+ * Mode and font-role labels go through keys rather than rendering the enum value directly, which
+ * is what the old `{m}` and `{role}` did. English still resolves to the same lowercase words --
+ * `AppearanceSettings.test.tsx:30` selects `{ name: "dark" }` -- but Chinese no longer shows the
+ * raw identifier.
+ */
+const MODE_KEYS = {
+  light: "settings.appearance.modeLight",
+  dark: "settings.appearance.modeDark",
+  system: "settings.appearance.modeSystem",
+} as const satisfies Record<ThemeMode, string>;
+
+const FONT_ROLE_KEYS = {
+  display: "settings.appearance.fontDisplay",
+  body: "settings.appearance.fontBody",
+  mono: "settings.appearance.fontMono",
+} as const;
+
+/** `system` first: it is the default, and it is the only option that does not name a language, so
+ * listing it among the endonyms would read as a third language. */
+const LOCALE_SETTINGS: LocaleSetting[] = ["system", ...LOCALES];
 
 /**
  * No Layout section: buddy is the only arrangement the app offers.
@@ -19,6 +43,7 @@ const MODES: ThemeMode[] = ["light", "dark", "system"];
  * reason; see `DEFAULT_LAYOUT_MODE`.
  */
 export function AppearanceSettings() {
+  const t = useT();
   const platform = usePlatform();
   const themes = useSessionState(useShallow((s) => s.availableThemes.map((t) => [t.id, t.name] as const)));
   const themeId = useSessionState((s) => s.themeId);
@@ -27,14 +52,16 @@ export function AppearanceSettings() {
   const setThemeMode = useSessionState((s) => s.setThemeMode);
   const fonts = useSessionState((s) => s.fonts);
   const setFonts = useSessionState((s) => s.setFonts);
+  const locale = useSessionState((s) => s.locale);
+  const setLocale = useSessionState((s) => s.setLocale);
   const active = useSessionState((s) => s.availableThemes.find((t) => t.id === s.themeId));
 
   return (
     <div className="flex flex-col gap-4 text-sm">
       <div>
-        <div className="mb-1 text-xs font-medium text-muted-foreground">Theme</div>
+        <div className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.theme")}</div>
         <Select value={themeId} onValueChange={setThemeId}>
-          <SelectTrigger aria-label="theme" className="w-full"><SelectValue /></SelectTrigger>
+          <SelectTrigger aria-label={t("settings.appearance.themeAria")} className="w-full"><SelectValue /></SelectTrigger>
           <SelectContent>
             {themes.map(([id, name]) => <SelectItem key={id} value={id}>{name}</SelectItem>)}
           </SelectContent>
@@ -42,7 +69,7 @@ export function AppearanceSettings() {
       </div>
 
       <div>
-        <div className="mb-1 text-xs font-medium text-muted-foreground">Mode</div>
+        <div className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.mode")}</div>
         <div className="flex w-fit gap-1">
           {MODES.map((m) => (
             <Button
@@ -52,20 +79,35 @@ export function AppearanceSettings() {
               className="capitalize"
               onClick={() => setThemeMode(m)}
             >
-              {m}
+              {t(MODE_KEYS[m])}
             </Button>
           ))}
         </div>
       </div>
 
       <div>
-        <div className="mb-1 text-xs font-medium text-muted-foreground">Fonts</div>
+        <div className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.language")}</div>
+        <Select value={locale} onValueChange={(v) => setLocale(v as LocaleSetting)}>
+          <SelectTrigger aria-label={t("settings.appearance.languageAria")} className="w-full"><SelectValue /></SelectTrigger>
+          <SelectContent>
+            {LOCALE_SETTINGS.map((option) => (
+              <SelectItem key={option} value={option}>
+                {option === "system" ? t("settings.appearance.modeSystem") : LOCALE_LABELS[option]}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      </div>
+
+      <div>
+        <div className="mb-1 text-xs font-medium text-muted-foreground">{t("settings.appearance.fonts")}</div>
         <div className="flex flex-col gap-2">
           {(["display", "body", "mono"] as const).map((role) => (
             <div key={role} className="flex items-center justify-between gap-2">
-              <span className="text-xs capitalize text-muted-foreground">{role}</span>
+              <span className="text-xs capitalize text-muted-foreground">{t(FONT_ROLE_KEYS[role])}</span>
               <Select value={fonts[role]} onValueChange={(v) => setFonts({ ...fonts, [role]: v })}>
-                <SelectTrigger aria-label={`${role} font`} className="w-48"><SelectValue /></SelectTrigger>
+                {/* The interpolated role is itself translated, or Chinese would read "display字体". */}
+                <SelectTrigger aria-label={t("settings.appearance.fontAria", { role: t(FONT_ROLE_KEYS[role]) })} className="w-48"><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {AVAILABLE_FONTS[role].map((f) => <SelectItem key={f} value={f}>{f}</SelectItem>)}
                 </SelectContent>
@@ -81,7 +123,7 @@ export function AppearanceSettings() {
           size="sm"
           onClick={() => active && void platform.exportTheme(active.id, JSON.stringify(active, null, 2)).catch(() => {})}
         >
-          Export theme
+          {t("settings.appearance.exportTheme")}
         </Button>
       </div>
     </div>

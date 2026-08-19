@@ -44,3 +44,13 @@ if (typeof Element !== "undefined") {
     Element.prototype.scrollTo = () => {};
   }
 }
+
+/**
+ * Initialise i18next for its side effect, before any test renders.
+ *
+ * This is what keeps ~158 existing assertions on literal English text passing without a provider
+ * being added to 142 test files: importing the module registers the default instance with the
+ * English catalog already in memory, so `t("...")` returns English on the first render rather than
+ * the key. See docs/superpowers/specs/2026-08-19-i18n-design.md §2.
+ */
+import "./src/i18n/index.js";

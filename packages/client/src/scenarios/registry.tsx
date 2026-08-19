@@ -59,6 +59,7 @@ import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
 import { startThemeBootstrap } from "../theme/bootstrap.js";
+import { startI18nBootstrap } from "../i18n/bootstrap.js";
 import { BUILTIN_THEMES } from "../theme/builtins/index.js";
 import type { Theme } from "../theme/schema.js";
 import { Button } from "../components/ui/button.js";
@@ -609,6 +610,9 @@ function createScenarioContext(options: ScenarioOptions = {}): ScenarioContext {
   if (typeof window !== "undefined") {
     window.__cadreScenario = mock.handle();
     startThemeBootstrap(store);
+    // Scenarios drive the screenshot and e2e runs, so without this a locale set by a scenario
+    // would render English and the visual check would silently pass on the wrong thing.
+    startI18nBootstrap(store);
   }
 
   return { store, controller, mock };
