@@ -1,6 +1,39 @@
 import { describe, it, expect, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+/**
+ * Which settings panels were ever *mounted*, in order - the evidence behind "with no frame of
+ * another section" below.
+ *
+ * The two panels are wrapped rather than replaced, so every other test in this file (and the
+ * dialog itself) still renders the real thing; all the wrapper adds is a mount effect. React
+ * discards a render aborted by a render-phase update before it reaches the children, so a panel
+ * that is corrected away never renders at all and a panel that was committed cannot be un-recorded.
+ */
+const sectionsMounted = vi.hoisted(() => [] as string[]);
+
+vi.mock("./components/settings/AppearanceSettings.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/settings/AppearanceSettings.js")>();
+  const { createElement, useEffect } = await import("react");
+  return {
+    AppearanceSettings: () => {
+      useEffect(() => { sectionsMounted.push("appearance"); }, []);
+      return createElement(actual.AppearanceSettings);
+    },
+  };
+});
+
+vi.mock("./components/settings/ConnectionSettings.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/settings/ConnectionSettings.js")>();
+  const { createElement, useEffect } = await import("react");
+  return {
+    ConnectionSettings: () => {
+      useEffect(() => { sectionsMounted.push("connection"); }, []);
+      return createElement(actual.ConnectionSettings);
+    },
+  };
+});
+
 import { App } from "./App.js";
 import { AppProvider } from "./react/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
@@ -153,6 +186,38 @@ describe("App mount", () => {
     expect(screen.queryByLabelText("close settings")).toBeNull();
     // And the way back is the user's: the panel keeps a route into the same dialog.
     expect(screen.getByLabelText("open daemon settings")).toBeDefined();
+  });
+
+  /**
+   * The dialog the app opens for itself arrives **on Connection**, with no frame of anything else.
+   *
+   * `SettingsModal` stays mounted while it is closed, so the section a caller asks for reaches it as
+   * a prop change; corrected in an effect, that committed Appearance first and swapped a beat later.
+   * A flash nobody complained about - and a CI failure that looked like a mystery. The test above
+   * awaits the close button and then reads the daemon block synchronously, and between those two
+   * DOM states sat the Appearance commit: `findBy*` resolves on a MutationObserver callback, so
+   * which of the two it lands on is decided by one more turn of the host's event loop. It landed on
+   * the wrong one once, on a self-hosted runner (CI run 32226315816), and never here.
+   *
+   * So the guarantee is asserted where the ambiguity was, and asserted on the panels' **own mount
+   * effects** rather than on the DOM. A mount effect runs once, after the commit that mounted it,
+   * and nothing later can take it back - whereas any reading of the document is a reading of
+   * whatever the document holds *now*, which is the settled state that was never in doubt. A test
+   * for a scheduling bug may not itself depend on the schedule.
+   */
+  it("opens settings straight on Connection, with no frame of another section", async () => {
+    const store = createSessionStore();
+    store.getState().setConnection("error");
+    sectionsMounted.length = 0;
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <LocalDaemonProvider daemon={stoppedDaemon()}><App /></LocalDaemonProvider>
+      </AppProvider>,
+    );
+    await screen.findByLabelText("local daemon");
+
+    expect(sectionsMounted).toEqual(["connection"]);
   });
 
   /**
