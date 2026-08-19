@@ -1,3 +1,4 @@
+import React from "react";
 import { render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { AppProvider } from "../react/context.js";
@@ -245,5 +246,42 @@ describe("SignInDialog", () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
 
     expect(deps.registerDevice).not.toHaveBeenCalled();
+  });
+
+  it("still enrols after StrictMode has rehearsed the unmount", async () => {
+    /*
+     * Every other case in this file renders bare, and that is why the guard above shipped
+     * inverted: StrictMode mounts twice in development -- effect, cleanup, effect -- so its
+     * rehearsal ran the cleanup that clears `live` and nothing ever set it back. `useRef(true)`
+     * is not the same as "true on mount"; the ref outlives the replay, which is the point of it
+     * and also the trap.
+     *
+     * Failing, this looks like nothing at all: login succeeds and `enrol` returns at its first
+     * line, before the "Setting up this device..." step, so the form sits there spinning with
+     * no error and no server. That is exactly how it reached a user -- `POST /auth/login`
+     * answered 200 and no `POST /auth/devices` ever followed. So the assertion is that the
+     * chain *starts*, not that some message appears.
+     */
+    const deps = enrolmentDeps();
+    const store = createSessionStore();
+    const controller = { switchContext: vi.fn(async () => {}) } as unknown as Controller;
+    render(
+      <React.StrictMode>
+        <AppProvider value={{ store, controller }}>
+          <SignInDialog
+            onClose={() => {}}
+            onSignedIn={vi.fn()}
+            onPersist={vi.fn()}
+            fetchImpl={relayFetch()}
+            enrolmentDeps={deps}
+          />
+        </AppProvider>
+      </React.StrictMode>,
+    );
+
+    await signIn();
+
+    await waitFor(() => expect(deps.registerDevice).toHaveBeenCalled());
+    await waitFor(() => expect(screen.getByText("ABCD-EFGH-JKLM-NPQR")).toBeDefined());
   });
 });
