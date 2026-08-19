@@ -72,6 +72,11 @@ describe("the supported-platform baseline", () => {
   it("agrees with what Ventura actually shipped", () => {
     expect(bundledSafari("13.0")?.safari, "macOS 13 Ventura shipped Safari 16.1 (both 2022-10-24)").toBe("16.1");
     expect(bundledSafari("12.0")?.safari, "macOS 12 Monterey shipped Safari 15.1").toBe("15.1");
+    // The 10.x family is fifteen releases, so a match on the major alone is a wrong answer rather
+    // than a missing one. 10.16 is real -- it is what Big Sur reports for compatibility -- and it
+    // ships Safari 14, so inheriting Catalina's 13 would be a silently loosened floor.
+    expect(bundledSafari("10.16"), "10.16 is Big Sur's compatibility version, not Catalina").toBeUndefined();
+    expect(bundledSafari("10.14"), "Mojave shipped Safari 12; the table has no row for it").toBeUndefined();
   });
 
   /**
@@ -103,25 +108,36 @@ describe("the supported-platform baseline", () => {
     ).toBeGreaterThanOrEqual(0);
   });
 
-  it("never targets a Safari newer than the declared minimum macOS ships", async () => {
-    const wanted = safariTargetVersion(await resolvedTarget());
-    const row = bundledSafari(MACOS_MINIMUM_SYSTEM_VERSION);
-    // Restated here rather than left to the case above, so a missing input fails with a sentence
-    // instead of a TypeError from the dereference two lines down.
-    expect(wanted, "build.target names no safari version").toBeDefined();
-    expect(row, `MACOS_BUNDLED_SAFARI has no row for macOS ${MACOS_MINIMUM_SYSTEM_VERSION}`).toBeDefined();
-    const ships = row as NonNullable<typeof row>;
-    const asked = wanted as number[];
-    const shipped = parseVersion(ships.safari) as number[];
+  /**
+   * Both of vite's targets, not just `build.target`.
+   *
+   * `build.cssTarget` defaults to `build.target` but is a separate setting, and setting it alone
+   * would raise the real browser floor while leaving the JS target — and, before this, every
+   * assertion here — untouched. CSS is exactly where that bites, since it is the half where a
+   * Safari version difference is a feature query rather than syntax esbuild can rewrite.
+   */
+  it.each(["target", "cssTarget"] as const)(
+    "never lets build.%s ask for a Safari newer than the declared minimum macOS ships",
+    async (which) => {
+      const wanted = safariTargetVersion(await resolvedTarget(which));
+      const row = bundledSafari(MACOS_MINIMUM_SYSTEM_VERSION);
+      // Restated here rather than left to the case above, so a missing input fails with a sentence
+      // instead of a TypeError from the dereference two lines down.
+      expect(wanted, `build.${which} names no safari version`).toBeDefined();
+      expect(row, `MACOS_BUNDLED_SAFARI has no row for macOS ${MACOS_MINIMUM_SYSTEM_VERSION}`).toBeDefined();
+      const ships = row as NonNullable<typeof row>;
+      const asked = wanted as number[];
+      const shipped = parseVersion(ships.safari) as number[];
 
-    expect(
-      compareVersions(asked, shipped),
-      `build.target asks for safari${asked.join(".")}, but macOS ${MACOS_MINIMUM_SYSTEM_VERSION} (${ships.name}) ` +
-        `ships Safari ${ships.safari}. On macOS the webview is the system WebKit, so such a bundle reaches the ` +
-        "declared floor and cannot run there. Either lower the browser target or raise " +
-        "bundle.macOS.minimumSystemVersion (and MACOS_MINIMUM_SYSTEM_VERSION with it).",
-    ).toBeLessThanOrEqual(0);
-  });
+      expect(
+        compareVersions(asked, shipped),
+        `build.${which} asks for safari${asked.join(".")}, but macOS ${MACOS_MINIMUM_SYSTEM_VERSION} ` +
+          `(${ships.name}) ships Safari ${ships.safari}. On macOS the webview is the system WebKit, so such a ` +
+          "bundle reaches the declared floor and cannot run there. Either lower the browser target or raise " +
+          "bundle.macOS.minimumSystemVersion (and MACOS_MINIMUM_SYSTEM_VERSION with it).",
+      ).toBeLessThanOrEqual(0);
+    },
+  );
 
   it("is what vite resolves, not just what the module says", async () => {
     // The module is only the baseline if the build reads it. Resolving the real config is what
@@ -130,10 +146,10 @@ describe("the supported-platform baseline", () => {
   });
 });
 
-/** `build.target` as the production build sees it, normalised to a list. */
-async function resolvedTarget(): Promise<string[]> {
+/** `build.target` (or `build.cssTarget`) as the production build sees it, normalised to a list. */
+async function resolvedTarget(which: "target" | "cssTarget" = "target"): Promise<string[]> {
   const config = await resolveConfig({ root: CLIENT_ROOT, logLevel: "silent" }, "build", "production");
-  const declared = config.build.target;
-  expect(declared, "build.target is false, which switches the transpile pass off entirely").not.toBe(false);
+  const declared = config.build[which];
+  expect(declared, `build.${which} is false, which switches the transpile pass off entirely`).not.toBe(false);
   return Array.isArray(declared) ? declared : [declared as string];
 }

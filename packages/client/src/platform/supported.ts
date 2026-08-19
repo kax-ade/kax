@@ -73,11 +73,16 @@ export const ES_TARGET = "es2022";
 /**
  * The oldest browser version of each engine family the web build is expected to run in.
  *
- * Safari 16 is the load-bearing entry — see the file comment; the rest are set to its
- * contemporaries (Chrome/Edge 110 and Firefox 110 are all February 2023) so that the desktop floor
- * and the browser floor describe the same era rather than drifting apart. Strings rather than
- * numbers because esbuild accepts minor versions (`safari16.4`), and a baseline that could not
- * express one would be a baseline that quietly rounded.
+ * Safari 16 is the load-bearing entry — see the file comment. The other three are *not* its
+ * contemporaries and are not claimed to be: Safari 16.1 is October 2022, while Chrome, Edge and
+ * Firefox 110 are all February 2023, three or four releases later. Being newer on those engines
+ * costs nothing, because all three update themselves on every platform, so there is no OS floor
+ * they have to stay in step with — the one coupling that exists is Safari's, and only that one is
+ * enforced (`supported.test.ts`). 110 is a round number a few months the far side of the macOS
+ * floor, chosen so nothing here is the oldest thing the app must tolerate by accident.
+ *
+ * Strings rather than numbers because esbuild accepts minor versions (`safari16.4`), and a
+ * baseline that could not express one would be a baseline that quietly rounded.
  */
 export const BROWSER_BASELINE = {
   safari: "16",
@@ -175,8 +180,13 @@ export const WINDOWS_MINIMUM = "Windows 10 1809 (build 17763)";
  * sets **2.38** is the engine feature level: WebKitGTK 2.38.0 (2022-09-16) is the release
  * contemporaneous with Safari 16.0, so it is the WebKitGTK corresponding to the Safari floor above.
  *
- * The named distros are the first of each family carrying `webkit2gtk-4.1`; on any of them an
- * updated system is well past 2.38, since WebKitGTK is security-tracked.
+ * The named distros mark where `webkit2gtk-4.1` first appears in each family, which is a statement
+ * about the *API* and not about the engine version — and the two do not coincide. Ubuntu 22.04 and
+ * Fedora 36 both shipped WebKitGTK **2.36**, below this floor; they satisfy it only once updated,
+ * which on a maintained release they are (an updated 22.04 carries 2.50 today). So the floor is
+ * "a fully updated Ubuntu 22.04", not "any 22.04 disc". Fedora 36 is named for the API boundary
+ * alone: it went end-of-life in 2023 and gets no updates at all, so a current Fedora is what is
+ * actually meant.
  */
 export const LINUX_MINIMUM_WEBKITGTK = "2.38";
 
@@ -190,7 +200,11 @@ export const LINUX_MINIMUM_DISTROS = ["Ubuntu 22.04", "Debian 12", "Fedora 36"] 
 export function parseVersion(value: string): number[] | undefined {
   const trimmed = value.trim();
   if (!/^\d+(?:\.\d+)*$/.test(trimmed)) return undefined;
-  return trimmed.split(".").map(Number);
+  const parts = trimmed.split(".").map(Number);
+  // A component past 2^53 aliases onto its neighbours and a long enough one becomes Infinity,
+  // which makes `compareVersions` return NaN and quietly break its own `< 0 / 0 / > 0` contract.
+  // Nothing legitimate gets near this; refusing is how it stays a contract.
+  return parts.every(Number.isSafeInteger) ? parts : undefined;
 }
 
 /** `< 0`, `0`, `> 0`. Missing components count as zero, so `13` and `13.0` compare equal. */
@@ -222,20 +236,36 @@ export function safariTargetVersion(target: readonly string[]): number[] | undef
  * The {@link MACOS_BUNDLED_SAFARI} row describing what a given macOS version ships, or `undefined`
  * when the table cannot answer for it.
  *
- * `undefined` covers two distinct cases and both are meant to fail loudly rather than quietly
- * disable the guard: a version *older* than every row, so `10.14` does not inherit Catalina's
- * Safari 13 (Mojave shipped 12); and a version whose leading component no row names, so raising
- * the floor to a macOS nobody has added a row for is an error rather than a comparison against
- * whichever release happens to be the newest written down.
+ * `undefined` covers three cases and all of them are meant to fail loudly rather than quietly
+ * disable the guard:
+ *
+ * - a version *older* than every row, so `10.14` does not inherit Catalina's Safari 13 (Mojave
+ *   shipped 12);
+ * - a version no row names, so raising the floor to a macOS nobody has added a row for is an
+ *   error rather than a comparison against whichever release happens to be newest written down;
+ * - and, the subtle one, a version inside the `10.x` family that is not Catalina. `10.16` is not a
+ *   fiction — it is the compatibility version Big Sur reports — and a match on the major alone
+ *   would hand it Catalina's Safari 13 when Big Sur ships 14. So the rule is that **every
+ *   component a row states must match**: `13` matches `13.0` and `13.6`, `10.15` matches only
+ *   `10.15`.
+ *
+ * The best qualifying row is computed rather than taken as the last one seen, so the table's
+ * documented oldest-first ordering is a convenience for the reader and not something a reordering
+ * could silently break.
  */
 export function bundledSafari(macOsVersion: string): (typeof MACOS_BUNDLED_SAFARI)[number] | undefined {
   const wanted = parseVersion(macOsVersion);
   if (!wanted) return undefined;
   let match: (typeof MACOS_BUNDLED_SAFARI)[number] | undefined;
+  let matchVersion: number[] | undefined;
   for (const row of MACOS_BUNDLED_SAFARI) {
     const rowVersion = parseVersion(row.macOS);
-    if (rowVersion && compareVersions(rowVersion, wanted) <= 0) match = row;
+    if (!rowVersion || compareVersions(rowVersion, wanted) > 0) continue;
+    if (!matchVersion || compareVersions(rowVersion, matchVersion) > 0) {
+      match = row;
+      matchVersion = rowVersion;
+    }
   }
-  if (!match) return undefined;
-  return (parseVersion(match.macOS) as number[])[0] === wanted[0] ? match : undefined;
+  if (!match || !matchVersion) return undefined;
+  return matchVersion.every((part, i) => part === wanted[i]) ? match : undefined;
 }

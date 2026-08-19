@@ -76,8 +76,8 @@ break browser mode.
 | --- | --- | --- |
 | macOS desktop | **macOS 13 Ventura** | The Tauri webview *is* the system WebKit, and Ventura is the oldest release whose **shipped** Safari (16.1) can execute the bundle without the user updating anything. |
 | Windows desktop | **Windows 10 1809** | WebView2 is evergreen on Windows 10+, so the engine is not the constraint; 1809 is the oldest build Microsoft still services (via LTSC 2019). Below Windows 10, WebView2 is frozen at 109 — under the Chrome floor anyway. |
-| Linux desktop | **WebKitGTK 2.38+** (Ubuntu 22.04+, Debian 12+, Fedora 36+) | Tauri 2 links `webkit2gtk-4.1` (WebKitGTK 2.32+), which rules out Debian 11 and Ubuntu 20.04; 2.38 is the WebKitGTK contemporaneous with Safari 16. |
-| Browser / web build | **Safari 16, Chrome 110, Edge 110, Firefox 110** | The floor `build.target` transpiles **syntax** to — not a measurement of the app running there. Chrome/Edge/Firefox 110 are Safari 16's contemporaries, so the two floors describe one era. |
+| Linux desktop | **WebKitGTK 2.38+** — a fully updated Ubuntu 22.04+, Debian 12+ or current Fedora | Tauri 2 links `webkit2gtk-4.1` (WebKitGTK 2.32+), which rules out Debian 11 and Ubuntu 20.04; 2.38 is the WebKitGTK contemporaneous with Safari 16. Ubuntu 22.04 *shipped* 2.36 and reaches 2.38+ only via updates. |
+| Browser / web build | **Safari 16, Chrome 110, Edge 110, Firefox 110** | The floor `build.target` transpiles **syntax** to — not a measurement of the app running there. Only Safari is coupled to an OS floor; the other three update themselves everywhere, so 110 (Feb 2023) is set a few months past Safari 16.1 (Oct 2022) rather than alongside it. |
 
 **This cuts off macOS 12 Monterey and earlier.** Safari 16 *was* offered to Monterey and Big
 Sur as an update, so some macOS 12 machines have a webview new enough — but an un-updated one
