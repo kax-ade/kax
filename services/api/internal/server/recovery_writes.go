@@ -13,11 +13,18 @@ import (
 )
 
 /*
-The six mutating recovery routes (§10.1), each gated by the writer generation.
+The seven mutating recovery routes (§10.1), each gated by the writer generation.
 
-Every rule below is the relay's, reproduced from `app.ts:604-670`, `recovery.routes.ts` and
-`org-recovery.routes.ts`. The read side's preamble applies here too and is not repeated; what
+Six of the seven reproduce the relay's rules exactly, from `app.ts:604-670`, `recovery.routes.ts`
+and `org-recovery.routes.ts`. The read side's preamble applies here too and is not repeated; what
 follows is what is *different* about serving a write.
+
+The seventh, `PUT /auth/recovery/code-wrap` (replaceCodeWrap), has **no relay counterpart**: it is
+new surface for recovery-code rotation, so it is the one route here answering a status the relay
+never sent (204) and the one whose shape was chosen rather than transcribed. Everything else about
+it -- the writer gate, the 501, reading the body before the gate, the strict member decode -- is
+the same as its six neighbours, because those properties are about serving a write here and not
+about which relay route is being shadowed.
 
 # 1. Why a refusal is 501 and not 4xx, 409 or 503
 
@@ -116,7 +123,8 @@ func writeAlreadyProvisioned(w http.ResponseWriter) {
 }
 
 func writeOK(w http.ResponseWriter) {
-	// `{ ok: true }`. Fastify sends 200 with this body for all six routes on success.
+	// `{ ok: true }`. Fastify sends 200 with this body for all six routes it serves. The seventh,
+	// `PUT /auth/recovery/code-wrap`, is not one of them and answers 204 -- see writeNoContent.
 	writeJSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
@@ -208,6 +216,28 @@ func decodeProvisionRequest(raw []byte) (provisionRequest, error) {
 			body.DeviceWraps = append(body.DeviceWraps, readWrapEntry(r.object(element)))
 		}
 		return body
+	})
+}
+
+type codeWrapReplaceRequest struct {
+	RecoveryCodeWrap string `json:"recoveryCodeWrap"`
+}
+
+// valid is `RecoveryCodeWrapReplaceRequest`: one non-empty string.
+func (r codeWrapReplaceRequest) valid() bool {
+	return r.RecoveryCodeWrap != ""
+}
+
+// decodeReplaceCodeWrapRequest reads `PUT /auth/recovery/code-wrap`'s body.
+//
+// One member, and it is the *only* member -- see replaceCodeWrap for why a `recoveryPublicKey`
+// must never be added here. Read through the same decodeObject the others use, so a body spelling
+// the member as a case variant beside the real one (`{"recoveryCodeWrap":"new","RECOVERYCODEWRAP":
+// "..."}`) cannot choose which string gets written; a struct decode would take the variant. See
+// decodebody_test.go.
+func decodeReplaceCodeWrapRequest(raw []byte) (codeWrapReplaceRequest, error) {
+	return decodeObject(raw, func(r reader) codeWrapReplaceRequest {
+		return codeWrapReplaceRequest{RecoveryCodeWrap: r.str("recoveryCodeWrap")}
 	})
 }
 
@@ -419,6 +449,51 @@ func (h *recoveryWriteHandlers) provision(w http.ResponseWriter, r *http.Request
 	})
 }
 
+// replaceCodeWrap serves `PUT /auth/recovery/code-wrap`: re-seal the existing recovery secret
+// under a freshly generated code.
+//
+//	parse (400) -> replace the wrap where the account is provisioned (404 if it is not) -> 204
+//
+// The only route in this file that is not a reproduction of a relay route, so it answers **204 with
+// no body** rather than the relay's `{ok:true}`: there is no existing client parsing a response
+// here, and a resource replace that returns nothing has nothing for an envelope to wrap.
+//
+// # `recoveryPublicKey` is absent from the request by design
+//
+// Rotating the code re-wraps the same secret. `recoveryPublicKey` is unchanged, so every
+// `ArchiveKeyWrap`, every other device's `UserRecoveryWrap` and every guardian `RecoveryShare`
+// still open -- which is exactly what makes this safe where re-minting a key is not. Accepting a
+// public key here would demote "must not change the key" to a comparison a future diff can get
+// wrong, and getting it wrong orphans every archive wrap the account owns. Neither
+// codeWrapReplaceRequest nor Session.ReplaceUserRecoveryCodeWrap has a field or a column for one:
+// do not add either. Leak containment is a different feature (design §1).
+//
+// # No pre-read, and no lock
+//
+// The provisioned check is the writer's `WHERE` clause, not a HasRecoveryKey call. `provision`
+// needs that read (and its `FOR UPDATE`) because it chooses between writing and answering 409
+// across two statements; one conditional UPDATE has no read-then-write window to protect. See
+// Session.ReplaceUserRecoveryCodeWrap, which also records why two concurrent rotations are
+// allowed to race.
+func (h *recoveryWriteHandlers) replaceCodeWrap(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFrom(r.Context())
+	body, parseErr := decodeBody(r, decodeReplaceCodeWrapRequest)
+
+	h.writeNoContent(w, r, func(ctx context.Context, session *recovery.Session) error {
+		if parseErr != nil || !body.valid() {
+			return errRouteBadRequest
+		}
+		err := session.ReplaceUserRecoveryCodeWrap(ctx, principal.ID, body.RecoveryCodeWrap)
+		if errors.Is(err, recovery.ErrNotFound) {
+			// Nothing to re-wrap. Same 404 `GET /auth/recovery/code-wrap` answers for the same
+			// account, so the pair on this path agrees about what "provisioned" means -- both
+			// reduce to recovery.userKeyProvisioned.
+			return errRouteNotFound
+		}
+		return err
+	})
+}
+
 // wrap reproduces `POST /auth/recovery/wrap` (app.ts:649): an existing device fulfils a
 // sibling's missing wrap.
 //
@@ -606,17 +681,36 @@ func requireWorkspaceAdmin(ctx context.Context, session *recovery.Session, works
 
 // --- the gate and the response mapping --------------------------------------------------------
 
-// write runs one gated write and maps its outcome to the relay's status code.
+// write runs one gated write and maps its outcome to the relay's status code, answering
+// `{ok:true}` on success -- which is what Fastify sends for all six routes it reproduces.
 //
 // The refusal branch is the load-bearing one: it answers notServedHere, which is the *same
 // function* an unconfigured deployment's routes are registered with, so the two cannot drift
 // into distinguishable responses. See TestARefusedWriteIsIndistinguishableFromAnUnservedRoute.
 func (h *recoveryWriteHandlers) write(w http.ResponseWriter, r *http.Request, fn func(context.Context, *recovery.Session) error) {
+	h.writeThen(w, r, writeOK, fn)
+}
+
+// writeNoContent is write with a 204 success instead of `{ok:true}`.
+//
+// Only `PUT /auth/recovery/code-wrap` uses it, because it is the only route here that is not
+// reproducing a relay response: there is no client already parsing `{ok:true}` from it, and a
+// resource replace has no document to return. The **failure** mapping is shared rather than copied,
+// deliberately -- a second switch over the sentinels is a second place the same sentinel could
+// start meaning a different status.
+func (h *recoveryWriteHandlers) writeNoContent(w http.ResponseWriter, r *http.Request, fn func(context.Context, *recovery.Session) error) {
+	h.writeThen(w, r, func(w http.ResponseWriter) { w.WriteHeader(http.StatusNoContent) }, fn)
+}
+
+// writeThen is write's body, with the success response as a parameter.
+func (h *recoveryWriteHandlers) writeThen(w http.ResponseWriter, r *http.Request,
+	success func(http.ResponseWriter), fn func(context.Context, *recovery.Session) error,
+) {
 	err := h.routes.Writes.Do(r.Context(), fn)
 
 	switch {
 	case err == nil:
-		writeOK(w)
+		success(w)
 	case errors.Is(err, errRouteBadRequest):
 		writeBadRequest(w)
 	case errors.Is(err, errRouteForbidden):

@@ -21,6 +21,11 @@ serde_json = "1"
 # plugin's `open_url` / `open_path` / `reveal_item_in_dir` commands and `capabilities/default.json`
 # needs no new grant. See `browser.rs` for the whole argument.
 tauri-plugin-opener = "2"
+# The native save dialog behind `save_recovery_kit` (recovery-code rotation design, §4). Registered as
+# a plugin, unlike `tauri-plugin-opener` above, because `DialogExt::dialog()` needs the plugin's state
+# — but `capabilities/default.json` grants no `dialog:` permission, so the webview cannot call the
+# plugin's own commands and the app keeps exactly one file-saving verb. See `recovery.rs`.
+tauri-plugin-dialog = "2"
 
 [dev-dependencies]
 # The bundler's own `bundle.resources` resolver, so `paths.rs` can prove where the packaged engine

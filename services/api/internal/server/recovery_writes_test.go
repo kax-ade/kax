@@ -1,6 +1,7 @@
 package server
 
 import (
+	"database/sql"
 	"net/http"
 	"strings"
 	"testing"
@@ -10,7 +11,7 @@ import (
 )
 
 /*
-The six mutating recovery routes.
+The seven mutating recovery routes.
 
 Most of this file is about a route *refusing*, because refusing is what these routes do in every
 deployment that exists today: the relay holds generation 1 of the `identity` group and this
@@ -66,7 +67,7 @@ func orgBody(key string, adminDeviceIDs ...string) map[string]any {
 	}
 }
 
-// writeRequest is one of the six routes with a payload that would succeed.
+// writeRequest is one of the seven routes with a payload that would succeed.
 type writeRequest struct {
 	name   string
 	method string
@@ -74,11 +75,13 @@ type writeRequest struct {
 	body   any
 }
 
-// everyWriteRoute is a valid, authorized request to each of the six -- so that when one of them
+// everyWriteRoute is a valid, authorized request to each of the seven -- so that when one of them
 // is refused, the refusal is the generation and nothing else.
 func everyWriteRoute() []writeRequest {
 	return []writeRequest{
 		{"provision", http.MethodPost, "/auth/recovery/provision", provisionBody("d-1")},
+		{"replace the code wrap", http.MethodPut, "/auth/recovery/code-wrap", map[string]any{
+			"recoveryCodeWrap": "WRAP-rotated"}},
 		{"wrap", http.MethodPost, "/auth/recovery/wrap", map[string]any{
 			"deviceId": "d-1", "boxed": "b", "nonce": "n", "senderPublicKey": "k"}},
 		{"provision shares", http.MethodPost, "/auth/recovery/shares", sharesBody("u-1", "g-1", "g-2")},
@@ -202,6 +205,203 @@ func TestProvisionSkipsWrapsForRevokedDevices(t *testing.T) {
 	if got := h.get(t, "/auth/recovery/wrap/d-dead", token); got.Code != 404 {
 		t.Errorf("status %d for a revoked device, want 404: no wrap should have been stored (#97)",
 			got.Code)
+	}
+}
+
+// --- PUT /auth/recovery/code-wrap -------------------------------------------------------------
+//
+// The one route in this group with no relay counterpart, so there is no mirrored test to name: what
+// follows is the design's §2 and §7, not `app.test.ts`.
+
+// The route's whole contract in one function: 204 with no body, the new wrap readable through the
+// GET on the same path, and **`recoveryPublicKey` byte-identical** afterwards.
+//
+// That last assertion is the reason the route has this shape rather than a relaxed `provision`.
+// Every archive epoch key is sealed to the public half, as is every other device's wrap and every
+// guardian share, so a rotation that also wrote a public key would silently orphan every
+// `ArchiveKeyWrap` the account owns. The device wrap is checked for the same reason: rotating a
+// code re-seals the same secret, so a sibling device's wrap must still be there and still be the
+// bytes it was.
+func TestReplaceCodeWrapReplacesTheWrapAndNothingElse(t *testing.T) {
+	h := newWritableHarness(t, "w_recodewrap")
+	seedWriteFixtures(t, h)
+	token := h.token(t, tokens.KindUser, "u-1")
+
+	if got := h.send(t, http.MethodPost, "/auth/recovery/provision", token,
+		provisionBody("d-1")); got.Code != 200 {
+		t.Fatalf("provisioning: %d %s", got.Code, got.Body.String())
+	}
+	before := decode[map[string]string](t, h.get(t, "/auth/recovery/code-wrap", token), 200)
+	deviceWrapBefore := decode[map[string]string](t, h.get(t, "/auth/recovery/wrap/d-1", token), 200)
+
+	const rotated = `{"salt":"new-salt","nonce":"new-nonce","ciphertext":"new-ciphertext"}`
+	got := h.send(t, http.MethodPut, "/auth/recovery/code-wrap", token,
+		map[string]any{"recoveryCodeWrap": rotated})
+	if got.Code != http.StatusNoContent {
+		t.Fatalf("status %d, want 204: %s", got.Code, got.Body.String())
+	}
+	if body := got.Body.String(); body != "" {
+		t.Errorf("204 carried a body: %q", body)
+	}
+
+	after := decode[map[string]string](t, h.get(t, "/auth/recovery/code-wrap", token), 200)
+	if after["recoveryCodeWrap"] != rotated {
+		t.Errorf("recoveryCodeWrap is %q, want the rotated wrap", after["recoveryCodeWrap"])
+	}
+	if after["recoveryPublicKey"] != before["recoveryPublicKey"] {
+		t.Fatalf("recoveryPublicKey moved from %q to %q. Rotating a code must not touch the key: "+
+			"every ArchiveKeyWrap, every other device's wrap and every guardian share is sealed to "+
+			"it, and this write orphans all of them.",
+			before["recoveryPublicKey"], after["recoveryPublicKey"])
+	}
+	deviceWrapAfter := decode[map[string]string](t, h.get(t, "/auth/recovery/wrap/d-1", token), 200)
+	for _, field := range []string{"boxed", "nonce", "senderPublicKey"} {
+		if deviceWrapAfter[field] != deviceWrapBefore[field] {
+			t.Errorf("the device wrap's %s changed from %q to %q; the rotation re-sealed the same "+
+				"secret and must leave sibling wraps alone",
+				field, deviceWrapBefore[field], deviceWrapAfter[field])
+		}
+	}
+	if status := decode[statusBody](t, h.get(t, "/auth/recovery/status", token), 200); !status.Provisioned ||
+		len(status.DevicesMissingWrap) != 0 {
+		t.Errorf("status after a rotation is %+v, want provisioned with no device missing a wrap", status)
+	}
+
+	// Rotating again is not a conflict -- unlike provisioning, this route is repeatable, which is
+	// what makes "your new code failed to save, try again" a safe thing to tell a user.
+	const twice = `{"salt":"newer","nonce":"newer","ciphertext":"newer"}`
+	if got := h.send(t, http.MethodPut, "/auth/recovery/code-wrap", token,
+		map[string]any{"recoveryCodeWrap": twice}); got.Code != http.StatusNoContent {
+		t.Fatalf("a second rotation: status %d, want 204: %s", got.Code, got.Body.String())
+	}
+	if final := decode[map[string]string](t, h.get(t, "/auth/recovery/code-wrap", token), 200); final["recoveryCodeWrap"] != twice {
+		t.Errorf("recoveryCodeWrap is %q after a second rotation", final["recoveryCodeWrap"])
+	}
+}
+
+// 404 for an account with no recovery key to re-wrap, in both spellings of "no recovery key": never
+// provisioned, and the half-provisioned row (a public key, a NULL wrap) that
+// recovery.userKeyProvisioned defines as un-provisioned.
+//
+// The second case is the one a bare `WHERE "id" = $1` would get wrong, and getting it wrong is
+// worse than a wrong status code: it would seal a code against a secret that no device wrap and no
+// guardian share was ever built from, and then report success.
+func TestReplaceCodeWrapIs404WithoutARecoveryKeyToReWrap(t *testing.T) {
+	h := newWritableHarness(t, "w_recodewrap_404")
+	seedWriteFixtures(t, h)
+	dbtest.SeedUser(t, h.dsn, "u-half", "Half", "")
+	dbtest.SetUserRecoveryKey(t, h.dsn, "u-half", "UPK-half", "")
+
+	for _, tc := range []struct{ name, user string }{
+		{"never provisioned", "u-1"},
+		{"a public key but no code wrap", "u-half"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := h.send(t, http.MethodPut, "/auth/recovery/code-wrap",
+				h.token(t, tokens.KindUser, tc.user),
+				map[string]any{"recoveryCodeWrap": "WRAP-rotated"})
+			if got.Code != http.StatusNotFound {
+				t.Fatalf("status %d, want 404: %s", got.Code, got.Body.String())
+			}
+			if body := strings.TrimSpace(got.Body.String()); body != `{"error":"not found"}` {
+				t.Errorf("body %q, want the relay's not-found string", body)
+			}
+		})
+	}
+
+	// Nothing was written by either refusal. The half-provisioned row in particular must still be
+	// half provisioned -- so the GET on this path still 404s, as it did before the PUT.
+	var publicKey, codeWrap sql.NullString
+	if err := h.database.Reader.QueryRowContext(h.ctx,
+		`SELECT "recoveryPublicKey", "recoveryCodeWrap" FROM public."User" WHERE "id" = $1`,
+		"u-half").Scan(&publicKey, &codeWrap); err != nil {
+		t.Fatalf("reading the half-provisioned row back: %v", err)
+	}
+	if publicKey.String != "UPK-half" || codeWrap.Valid {
+		t.Errorf("the row is publicKey=%+v codeWrap=%+v, want UPK-half/NULL: a 404 wrote anyway",
+			publicKey, codeWrap)
+	}
+	if got := h.get(t, "/auth/recovery/code-wrap", h.token(t, tokens.KindUser, "u-1")); got.Code != 404 {
+		t.Errorf("GET status %d for the un-provisioned account, want 404: the PUT provisioned it", got.Code)
+	}
+}
+
+// 400 for a body that is not `RecoveryCodeWrapReplaceRequest`, with the relay's error string.
+//
+// The case-variant rows are the ones a struct decode would fail. `{"RECOVERYCODEWRAP":...}` alone
+// has no `recoveryCodeWrap` at all and must be refused rather than read as one; the shadowed pair
+// is checked below, where the canonical spelling has to win. See decodebody_test.go.
+func TestReplaceCodeWrapRejectsAMalformedBody(t *testing.T) {
+	h := newWritableHarness(t, "w_recodewrap_400")
+	seedWriteFixtures(t, h)
+	token := h.token(t, tokens.KindUser, "u-1")
+	if got := h.send(t, http.MethodPost, "/auth/recovery/provision", token,
+		provisionBody("d-1")); got.Code != 200 {
+		t.Fatalf("provisioning: %d %s", got.Code, got.Body.String())
+	}
+	original := decode[map[string]string](t, h.get(t, "/auth/recovery/code-wrap", token), 200)
+
+	for _, tc := range []struct{ name, raw string }{
+		{"an empty wrap", `{"recoveryCodeWrap":""}`},
+		{"a missing wrap", `{}`},
+		{"an explicit null", `{"recoveryCodeWrap":null}`},
+		{"the member spelled only as a case variant", `{"RECOVERYCODEWRAP":"rotated"}`},
+		{"a public key instead of a wrap", `{"recoveryPublicKey":"attacker-upk"}`},
+		{"not an object", `"rotated"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := h.sendRaw(t, http.MethodPut, "/auth/recovery/code-wrap", token, tc.raw)
+			if got.Code != http.StatusBadRequest {
+				t.Fatalf("status %d, want 400: %s", got.Code, got.Body.String())
+			}
+			if body := strings.TrimSpace(got.Body.String()); body != `{"error":"bad request"}` {
+				t.Errorf("body %q, want the relay's BAD_REQUEST", body)
+			}
+		})
+	}
+
+	// A bodyless PUT too: decodeBody does not run the decoder for one, so valid() is what refuses it.
+	if got := h.send(t, http.MethodPut, "/auth/recovery/code-wrap", token, nil); got.Code != http.StatusBadRequest {
+		t.Errorf("a bodyless PUT: status %d, want 400", got.Code)
+	}
+
+	// None of them changed anything.
+	after := decode[map[string]string](t, h.get(t, "/auth/recovery/code-wrap", token), 200)
+	if after["recoveryCodeWrap"] != original["recoveryCodeWrap"] ||
+		after["recoveryPublicKey"] != original["recoveryPublicKey"] {
+		t.Errorf("the key is %v after six refused requests, want %v", after, original)
+	}
+}
+
+// A case variant beside the real member is stripped, and the **canonical** spelling is what gets
+// written -- the divergence with an incident behind it (see internal/jsonx). Written as a route test
+// rather than only a decoder one because what is at stake here is which string becomes the user's
+// only way back into the account.
+func TestReplaceCodeWrapWritesTheCanonicallySpelledMember(t *testing.T) {
+	h := newWritableHarness(t, "w_recodewrap_shadow")
+	seedWriteFixtures(t, h)
+	token := h.token(t, tokens.KindUser, "u-1")
+	if got := h.send(t, http.MethodPost, "/auth/recovery/provision", token,
+		provisionBody("d-1")); got.Code != 200 {
+		t.Fatalf("provisioning: %d %s", got.Code, got.Body.String())
+	}
+
+	// The correct spelling first, a shadowing variant second, plus a `recoveryPublicKey` this route
+	// has no field for: zod strips both unknown keys and neither may reach the database.
+	raw := `{"recoveryCodeWrap":"the-real-wrap","RECOVERYCODEWRAP":"the-shadow",` +
+		`"recoveryPublicKey":"attacker-upk"}`
+	if got := h.sendRaw(t, http.MethodPut, "/auth/recovery/code-wrap", token, raw); got.Code != http.StatusNoContent {
+		t.Fatalf("status %d, want 204: an unknown key must be stripped, not rejected: %s",
+			got.Code, got.Body.String())
+	}
+	after := decode[map[string]string](t, h.get(t, "/auth/recovery/code-wrap", token), 200)
+	if after["recoveryCodeWrap"] != "the-real-wrap" {
+		t.Errorf("recoveryCodeWrap is %q, want the-real-wrap -- a case variant shadowed the member",
+			after["recoveryCodeWrap"])
+	}
+	if after["recoveryPublicKey"] != "UPK" {
+		t.Errorf("recoveryPublicKey is %q, want UPK: a stripped key reached the database",
+			after["recoveryPublicKey"])
 	}
 }
 

@@ -150,6 +150,104 @@ func TestHasRecoveryKeyMatchesTheReadPathOnAHalfProvisionedRow(t *testing.T) {
 	}
 }
 
+// The assertion this route exists for: rotating a code replaces `recoveryCodeWrap` and leaves
+// `recoveryPublicKey` **byte-identical**.
+//
+// Not a nicety. Every archive epoch key is sealed to that public half, as is every other device's
+// wrap and every guardian share, so a statement that wrote a new public key beside the new wrap
+// would orphan all of it -- silently, and with no way back. The wrap is checked too, since a
+// no-op that changed nothing would otherwise satisfy the public-key half.
+func TestReplaceUserRecoveryCodeWrapLeavesThePublicKeyByteIdentical(t *testing.T) {
+	writer, database, dsn, ctx := newFixture(t, "wr_recodewrap")
+	dbtest.SeedUser(t, dsn, "u-1", "Ada", "")
+	dbtest.SetUserRecoveryKey(t, dsn, "u-1", "UPK", `{"salt":"old","nonce":"old","ciphertext":"old"}`)
+	repo := NewRepository(database.Reader)
+
+	const rotated = `{"salt":"new","nonce":"new","ciphertext":"new"}`
+	if err := writer.Do(ctx, func(ctx context.Context, s *Session) error {
+		return s.ReplaceUserRecoveryCodeWrap(ctx, "u-1", rotated)
+	}); err != nil {
+		t.Fatalf("ReplaceUserRecoveryCodeWrap: %v", err)
+	}
+
+	key, err := repo.UserKey(ctx, "u-1")
+	if err != nil {
+		t.Fatalf("UserKey: %v", err)
+	}
+	if key.RecoveryCodeWrap != rotated {
+		t.Errorf("recoveryCodeWrap is %q, want the rotated wrap", key.RecoveryCodeWrap)
+	}
+	if key.RecoveryPublicKey != "UPK" {
+		t.Fatalf("recoveryPublicKey is %q, want UPK unchanged. Rotating a code must not touch the "+
+			"key: every ArchiveKeyWrap, every other device's UserRecoveryWrap and every guardian "+
+			"share is sealed to this value, so changing it here orphans all of them.",
+			key.RecoveryPublicKey)
+	}
+}
+
+// A user with nothing to re-wrap is ErrNotFound, which the route answers as 404 -- and nothing is
+// written, so a half-provisioned row does not become provisioned by a rotation.
+//
+// Both rows below are un-provisioned by userKeyProvisioned's definition, which is the same
+// expression `GET /auth/recovery/code-wrap` 404s on. Reusing it is what keeps the PUT and the GET
+// on one path from disagreeing about which accounts have a recovery key.
+func TestReplaceUserRecoveryCodeWrapIsNotFoundWithoutAProvisionedKey(t *testing.T) {
+	writer, database, dsn, ctx := newFixture(t, "wr_recodewrap_404")
+	dbtest.SeedUser(t, dsn, "u-bare", "Bare", "")
+	dbtest.SeedUser(t, dsn, "u-half", "Half", "")
+	dbtest.SetUserRecoveryKey(t, dsn, "u-half", "UPK-half", "") // a public key, a NULL wrap
+
+	for _, userID := range []string{"u-bare", "u-half", "no-such-user"} {
+		err := writer.Do(ctx, func(ctx context.Context, s *Session) error {
+			return s.ReplaceUserRecoveryCodeWrap(ctx, userID, "WRAP-new")
+		})
+		if !errors.Is(err, ErrNotFound) {
+			t.Errorf("%s: error is %v, want ErrNotFound: the route answers 404 from this", userID, err)
+		}
+	}
+
+	// The half-provisioned row is untouched: still a public key, still no wrap. A guard written as
+	// a bare `WHERE "id" = $1` would have made this one provisioned -- under a code its owner's
+	// device sealed against a secret nothing else was ever wrapped to.
+	var publicKey, codeWrap sql.NullString
+	if err := database.Reader.QueryRowContext(ctx,
+		`SELECT "recoveryPublicKey", "recoveryCodeWrap" FROM public."User" WHERE "id" = $1`,
+		"u-half").Scan(&publicKey, &codeWrap); err != nil {
+		t.Fatalf("reading the half-provisioned row back: %v", err)
+	}
+	if publicKey.String != "UPK-half" {
+		t.Errorf("recoveryPublicKey is %+v, want UPK-half", publicKey)
+	}
+	if codeWrap.Valid {
+		t.Errorf("recoveryCodeWrap is %+v, want NULL: a refused rotation wrote a wrap anyway", codeWrap)
+	}
+}
+
+// One user's rotation is one user's. A `WHERE` clause that lost its `"id" = $1` would re-wrap every
+// provisioned account in the table to the caller's code.
+func TestReplaceUserRecoveryCodeWrapTouchesOnlyThatUser(t *testing.T) {
+	writer, database, dsn, ctx := newFixture(t, "wr_recodewrap_scope")
+	dbtest.SeedUser(t, dsn, "u-1", "Ada", "")
+	dbtest.SeedUser(t, dsn, "u-2", "Grace", "")
+	dbtest.SetUserRecoveryKey(t, dsn, "u-1", "UPK-1", "WRAP-1")
+	dbtest.SetUserRecoveryKey(t, dsn, "u-2", "UPK-2", "WRAP-2")
+	repo := NewRepository(database.Reader)
+
+	if err := writer.Do(ctx, func(ctx context.Context, s *Session) error {
+		return s.ReplaceUserRecoveryCodeWrap(ctx, "u-1", "WRAP-1-rotated")
+	}); err != nil {
+		t.Fatalf("ReplaceUserRecoveryCodeWrap: %v", err)
+	}
+
+	other, err := repo.UserKey(ctx, "u-2")
+	if err != nil {
+		t.Fatalf("UserKey: %v", err)
+	}
+	if other.RecoveryCodeWrap != "WRAP-2" || other.RecoveryPublicKey != "UPK-2" {
+		t.Errorf("the other user's key is %+v, want UPK-2/WRAP-2: the rotation was not scoped", other)
+	}
+}
+
 func TestUpsertUserRecoveryWrapReplacesAnExistingWrap(t *testing.T) {
 	writer, database, dsn, ctx := newFixture(t, "wr_upsertwrap")
 	dbtest.SeedUser(t, dsn, "u-1", "Ada", "")

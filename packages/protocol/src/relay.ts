@@ -742,6 +742,27 @@ export const RecoveryStatusResponse = z.object({
 });
 export type RecoveryStatusResponse = z.infer<typeof RecoveryStatusResponse>;
 
+/**
+ * A replacement for `User.recoveryCodeWrap`, carrying the wrap and **deliberately nothing else**.
+ *
+ * This is the body of `PUT /auth/recovery/code-wrap`: a user who still holds a device re-seals the
+ * USK they already have under a freshly generated code. The USK, `recoveryPublicKey`, every other
+ * device's wrap and every guardian share are unchanged by that, which is the whole reason rotating
+ * a *code* is safe where re-minting a *key* is not (`relay/enrolment.ts` refuses the latter because
+ * it would orphan every other device's wrap).
+ *
+ * The absent field is the point. A rotation request that could also carry `recoveryPublicKey` would
+ * make "must not change the key" a comparison somebody can get wrong, and getting it wrong orphans
+ * every `ArchiveKeyWrap` the account owns -- silently, and unrecoverably. Here there is no field to
+ * carry it, so the mistake is unrepresentable rather than merely guarded against. Do not add one:
+ * changing the key is a different operation that has to re-seal every epoch key and re-issue every
+ * device wrap and guardian share.
+ */
+export const RecoveryCodeWrapReplaceRequest = z.object({
+  recoveryCodeWrap: z.string().min(1), // JSON {salt,nonce,ciphertext}, opaque to the relay
+});
+export type RecoveryCodeWrapReplaceRequest = z.infer<typeof RecoveryCodeWrapReplaceRequest>;
+
 export const RecoveryWrapPostRequest = RecoveryWrapEntry; // an existing device fulfils a sibling
 export type RecoveryWrapPostRequest = z.infer<typeof RecoveryWrapPostRequest>;
 

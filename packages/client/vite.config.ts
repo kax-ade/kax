@@ -275,6 +275,19 @@ export default defineConfig(({ mode, command }) => {
     },
     resolve: { alias: { "@": fileURLToPath(new URL("./src", import.meta.url)) } },
     server: {
+      /**
+       * Bind every interface, not just loopback, so a phone or a second machine on the LAN can
+       * load the app. `true` rather than "0.0.0.0" because it takes `::` as well, and the webview
+       * resolves `localhost` to either.
+       *
+       * Two things this does *not* buy, both worth knowing before pointing another machine at it:
+       * `preview.host` inherits this, so the preview server is exposed too; and the relay this
+       * build offers stays `http://localhost:${DEV_PORT}` (see CADRE_OFFICIAL_RELAY_URL), which on
+       * another machine means that machine's own loopback. Overriding it with a LAN address does
+       * not help either -- probeRelay refuses cleartext to anything but loopback
+       * (src/relay/version.ts) -- so cross-machine dev wants a `.localhost` name or TLS.
+       */
+      host: true,
       port: DEV_PORT,
       strictPort: true,
       watch: { ignored: ["**/src-tauri/**"] },

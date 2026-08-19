@@ -42,6 +42,7 @@ import { PathPicker } from "../components/PathPicker.js";
 import { RecoveryCeremonyDialog } from "../components/RecoveryCeremonyDialog.js";
 import { matchesPublicKey } from "../crypto/shamir.js";
 import { RecoveryConfigPanel, type RecoveryDeviceOption } from "../components/RecoveryConfigPanel.js";
+import { AccountSettings, type AccountSettingsProps } from "../components/settings/AccountSettings.js";
 import { ErrorBoundary } from "../components/ErrorBoundary.js";
 import { SessionPanel } from "../components/SessionPanel.js";
 import { SpawnFlow } from "../components/SpawnFlow.js";
@@ -4170,6 +4171,99 @@ export const SCENARIOS: Scenario[] = [
           initialMode="guardians"
           fetchImpl={recoveryFetch}
         />,
+      );
+    },
+  },
+  /*
+   * Recovery rotation, three screenshots deep, because the copy *is* the feature here.
+   *
+   * The consent screen carries the one thing a user can most easily come away believing wrongly --
+   * that rotating a code contains a leak -- so it needs to be reviewable as rendered rather than as
+   * source. `AccountSettings` is rendered directly rather than through `SettingsModal` for the reason
+   * `recovery-config` is: the seams that decide which of the three row states appears are props, and
+   * the modal (correctly) passes none.
+   */
+  {
+    id: "settings-account",
+    title: "Settings - Account",
+    description: "Recovery status per joined server: rotatable, no key on this device, never set up.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      // A real keypair, because the row is only rotatable when the held secret derives the account's
+      // public key -- a placeholder would render the key-mismatch row instead.
+      const accountKey = generateSigningKeyPair();
+      store.setState({
+        servers: [
+          { ...RELAY_USER, usk: accountKey.secretKey },
+          {
+            ...RELAY_USER,
+            serverId: "http://staging.relay.test#gui-scenario",
+            relayUrl: "http://staging.relay.test",
+            usk: undefined,
+            recoverySecretKey: undefined,
+          },
+          {
+            ...RELAY_USER,
+            serverId: "http://fresh.relay.test#gui-scenario",
+            relayUrl: "http://fresh.relay.test",
+          },
+        ],
+      });
+      // Provisioned everywhere but the third host, so all three rows appear at once.
+      const statusImpl: AccountSettingsProps["statusImpl"] = async (relayUrl) => ({
+        provisioned: !relayUrl.includes("fresh"),
+        recoveryPublicKey: relayUrl.includes("fresh") ? null : accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      return renderComponent(store, controller, <AccountSettings statusImpl={statusImpl} />);
+    },
+  },
+  {
+    id: "settings-account-consent",
+    title: "Settings - Account (consent)",
+    description: "The warning shown before a code is regenerated, including the leaked-code caveat.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label="Regenerate recovery code">
+          <AccountSettings statusImpl={statusImpl} />
+        </AutoClickByLabel>,
+      );
+    },
+  },
+  {
+    id: "settings-account-new-code",
+    title: "Settings - Account (new code)",
+    description: "The regenerated code with Copy and Save to file, reached through the consent step.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      const accountKey = generateSigningKeyPair();
+      store.setState({ servers: [{ ...RELAY_USER, usk: accountKey.secretKey }] });
+      const statusImpl: AccountSettingsProps["statusImpl"] = async () => ({
+        provisioned: true,
+        recoveryPublicKey: accountKey.publicKey,
+        devicesMissingWrap: [],
+      });
+      // A fixed code, since a screenshot of a random one changes every run and reviews as a diff.
+      const rotateImpl: AccountSettingsProps["rotateImpl"] = async () => ({
+        status: "rotated",
+        code: "QRST-7HJK-2WXY-4MNP",
+      });
+      return renderComponent(
+        store,
+        controller,
+        <AutoClickByLabel label={["Regenerate recovery code", "Generate a new code"]}>
+          <AccountSettings statusImpl={statusImpl} rotateImpl={rotateImpl} />
+        </AutoClickByLabel>,
       );
     },
   },

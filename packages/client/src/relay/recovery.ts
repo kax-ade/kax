@@ -1,5 +1,6 @@
 import { relayAuthenticate, type RelayIdentity } from "@cadre/transport/client";
 import type {
+  RecoveryCodeWrapReplaceRequest,
   RecoveryCodeWrapResponse,
   RecoveryProvisionRequest,
   RecoveryStatusResponse,
@@ -68,6 +69,36 @@ export async function postRecoveryWrap(
     body: JSON.stringify(wrap),
   });
   if (!res.ok) throw await relayFailure("posting recovery wrap", res);
+}
+
+/**
+ * Replace the stored code wrap: the same USK, sealed under a new recovery code.
+ *
+ * A `PUT` on the resource the `GET` below reads, which is the whole safety argument in one line --
+ * the body carries the wrap and has no field for `recoveryPublicKey`, so the mistake that would
+ * orphan every archive wrap this account owns cannot be made through this call. See
+ * `RecoveryCodeWrapReplaceRequest` in the protocol for why that is structural rather than checked.
+ *
+ * 404 is a real answer and not an error to swallow: it means this account has no recovery key to
+ * re-wrap, which the caller must distinguish from a failed write, because the difference decides
+ * whether the user's old code still works.
+ */
+export async function replaceRecoveryCodeWrap(
+  relayUrl: string,
+  identity: RelayIdentity,
+  recoveryCodeWrap: string,
+  fetchImpl: typeof fetch = fetch,
+): Promise<"replaced" | "not-provisioned"> {
+  const token = await bearer(relayUrl, identity, fetchImpl);
+  const body: RecoveryCodeWrapReplaceRequest = { recoveryCodeWrap };
+  const res = await fetchImpl(`${relayUrl}/auth/recovery/code-wrap`, {
+    method: "PUT",
+    headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+    body: JSON.stringify(body),
+  });
+  if (res.status === 404) return "not-provisioned";
+  if (!res.ok) throw await relayFailure("replacing the recovery code", res);
+  return "replaced";
 }
 
 export async function getRecoveryCodeWrap(
