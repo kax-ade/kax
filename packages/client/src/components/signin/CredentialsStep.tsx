@@ -270,6 +270,35 @@ export function CredentialsStep({
           </div>
         ) : null}
 
+        {/*
+          * The eight-character minimum, said to a screen reader as well as painted beside the box.
+          *
+          * `canSubmit` refuses a shorter password on register, so a user who cannot see the hint
+          * gets a dead button and no reason for it. The existing paragraph is given an `id` and
+          * referenced rather than duplicated into a visually-hidden twin: one sentence, one
+          * catalog key, and no way for the two copies to drift.
+          *
+          * A **static description, not a live region**, and the difference is the point. The
+          * confirmation's message becomes true *while* focus is already inside the field, which is
+          * the case `aria-describedby` alone does not cover -- hence the always-mounted polite
+          * region there. This rule is true before the first keystroke, so it is read when the field
+          * takes focus, which is exactly when it is useful. Making it live would buy nothing and
+          * cost chatter: unlike the mismatch, whose sentence is identical for every keystroke, a
+          * hint that appeared or changed as the password grew would be re-announced as the user
+          * types their password.
+          *
+          * Register-only, in both halves. The hint is only rendered on that tab -- because sign-in
+          * deliberately accepts any non-empty password, so that credentials set under an older
+          * policy still work -- so the reference has to be withdrawn with it. Left unconditional it
+          * would dangle at a missing element on the sign-in tab, and claim a minimum that mode does
+          * not enforce.
+          *
+          * No `minLength={8}`, for the reason `required` was rejected in the block above and one
+          * more. The button is disabled until `canSubmit` agrees, so native constraint validation
+          * never runs and it would enforce nothing; and it is worse than `required` here, because a
+          * half-typed password matches `:invalid` on the way to being valid. The rule is stated in
+          * the accessibility tree instead, which changes no CSS state and no validity state.
+          */}
         <div className="grid gap-2">
           <Label htmlFor="signin-password">{t("signin.credentialsStep.passwordLabel")}</Label>
           <Input
@@ -277,12 +306,15 @@ export function CredentialsStep({
             type="password"
             aria-label={t("signin.credentialsStep.passwordAria")}
             aria-required
+            aria-describedby={mode === "register" ? "signin-password-hint" : undefined}
             autoComplete={mode === "register" ? "new-password" : "current-password"}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
           {mode === "register" ? (
-            <p className="text-xs text-muted-foreground">{t("signin.credentialsStep.passwordHint")}</p>
+            <p id="signin-password-hint" className="text-xs text-muted-foreground">
+              {t("signin.credentialsStep.passwordHint")}
+            </p>
           ) : null}
         </div>
 

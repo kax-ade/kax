@@ -303,6 +303,81 @@ describe("marking the required fields", () => {
 });
 
 /**
+ * The eight-character minimum, and whether anything but the screen says so.
+ *
+ * `canSubmit` refuses a shorter password on register and the button simply stays dead, so the rule
+ * is discoverable only by hitting it unless the field carries it. What has to be pinned is the
+ * *link* -- input -> id -> element -> sentence -- because "the hint renders" passed against the
+ * broken version, where the paragraph was on screen and attached to nothing.
+ */
+describe("announcing the password minimum", () => {
+  const passwordField = () => screen.getByLabelText("password");
+  const description = () =>
+    document.getElementById(passwordField().getAttribute("aria-describedby") ?? "");
+
+  it("points the password field at the visible hint that states the minimum", () => {
+    renderStep({ initialMode: "register" });
+
+    // Resolved through the attribute rather than looked up by a hard-coded id, so this fails if the
+    // reference is missing, misspelt, or points at an element that is not on the page.
+    expect(description()).not.toBeNull();
+    expect(description()?.textContent).toBe("At least 8 characters.");
+    // And it is the paragraph the sighted user reads, not a second copy of the same sentence: one
+    // catalog key, one node, nothing that can drift out of step.
+    expect(description()).toBe(screen.getByText("At least 8 characters."));
+  });
+
+  /**
+   * Described, not announced -- and the distinction is not cosmetic.
+   *
+   * The confirmation's mismatch needs a live region because it becomes true while focus is already
+   * in the box. This rule is true before the first keystroke, so focus is when to read it. A live
+   * region here would re-announce as the password grew, interrupting the user mid-password.
+   */
+  it("describes the rule statically instead of speaking on every keystroke", () => {
+    renderStep({ initialMode: "register" });
+    expect(description()?.getAttribute("aria-live")).toBeNull();
+    expect(description()?.getAttribute("role")).toBeNull();
+
+    const before = description()?.textContent;
+    fireEvent.change(passwordField(), { target: { value: "abc" } });
+    fireEvent.change(passwordField(), { target: { value: "correct-horse" } });
+    // Unchanged text is what makes a static description silent: nothing for a reader to re-read.
+    expect(description()?.textContent).toBe(before);
+  });
+
+  /**
+   * `minLength` would state the same rule and cost more than it is worth.
+   *
+   * The submit button is disabled until `canSubmit` agrees, so no submit event fires and native
+   * constraint validation never runs -- it enforces nothing here. What it *does* do is make a
+   * half-typed password match `:invalid` on its way to being valid, on an `Input` primitive shared
+   * by every form in the app. Pinned so that "just add minLength" has to argue with a test.
+   */
+  it("states the rule in the accessibility tree rather than as native validity", () => {
+    renderStep({ initialMode: "register" });
+    expect(passwordField().getAttribute("minlength")).toBeNull();
+    expect(passwordField().getAttribute("pattern")).toBeNull();
+  });
+
+  /**
+   * Sign-in enforces no minimum on purpose, so it must claim none.
+   *
+   * A password set under an older policy still has to work, and `canSubmit` lets any non-empty one
+   * through on that tab. An unconditional reference would also dangle: the hint is not rendered
+   * there, so `aria-describedby` would point at nothing.
+   */
+  it("withdraws the claim on the sign-in tab, where no minimum is enforced", () => {
+    renderStep({ initialMode: "register" });
+    fireEvent.click(screen.getByRole("tab", { name: "Sign in" }));
+
+    expect(passwordField().getAttribute("aria-describedby")).toBeNull();
+    expect(document.getElementById("signin-password-hint")).toBeNull();
+    expect(screen.queryByText("At least 8 characters.")).toBeNull();
+  });
+});
+
+/**
  * The one sentence in this component that is *generated* rather than labelled.
  *
  * Every other string here goes through `t`, and the catalogs declare
