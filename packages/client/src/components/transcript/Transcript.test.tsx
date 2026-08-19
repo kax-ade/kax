@@ -187,8 +187,9 @@ describe("transcript rendering", () => {
 
   /**
    * ACP reasoning (#231) renders as the reasoning the mirror already renders: `agent_thought_chunk`
-   * becomes the `status { phase: "thinking" }` part above, so the SDK path and the transcript path
-   * are indistinguishable on screen instead of drawing the same thought two ways.
+   * folds into the same thinking block a run of `status { phase: "thinking" }` does, so the SDK
+   * path and the transcript path are indistinguishable on screen instead of drawing the same
+   * thought two ways.
    */
   it("renders a streamed thought as one thinking block rather than one row per chunk", () => {
     mount([
@@ -196,8 +197,12 @@ describe("transcript rendering", () => {
       evt(1, "agent_thought_chunk", { text: "and the second is cheaper" }),
     ]);
     expect(screen.getByText(/two designs, and the second is cheaper/)).toBeDefined();
-    // One marker, not one per chunk.
-    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(1);
+    // One block, and one *step* inside it. A chunk is a fragment of a thought rather than a thought,
+    // so the summary must not offer a step count: "2 steps" would report one sentence as two.
+    expect(screen.queryAllByText(/Thinking process/)).toHaveLength(1);
+    expect(screen.queryAllByText(/steps/)).toHaveLength(0);
+    // And no bare marker survives beside it.
+    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(0);
   });
 
   /**

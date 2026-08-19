@@ -6,7 +6,6 @@ import { unstable_convertExternalMessages as convertExternalMessages } from "@as
 import type { SessionEventMsg } from "@cadre/protocol";
 import {
   DATA_PART,
-  THINKING_PHASE,
   UNKNOWN_TOOL_NAME,
   createMessageMemo,
   eventsToMessages,
@@ -220,9 +219,9 @@ describe("eventsToMessages - event kinds", () => {
     // the agent concluded from what it merely considered. Reasoning must therefore *not* arrive as
     // a text part, which is what `assistant_text` produces and what a renderer shows as the answer.
     expect(firstPart(message)).not.toHaveProperty("text");
-    // `detail` is the bare string rather than `{ text }`: `StatusPart` renders a string as prose and
-    // anything else through `prettyJson`, so the wrapper would draw a thought as a JSON code block.
-    expect(firstPart(message)).toMatchObject({ data: { phase: "thinking", detail: "maybe the mutex" } });
+    // The segment is the bare string rather than `{ text }`: `ThinkingPart` renders a string as
+    // prose and anything else through `prettyJson`, so a wrapper would draw a thought as JSON.
+    expect(firstPart(message)).toMatchObject({ type: DATA_PART.thinking, data: { segments: ["maybe the mutex"] } });
   });
 
   /**
@@ -355,20 +354,20 @@ describe("eventsToMessages - event kinds", () => {
   /**
    * The ACP v1 agent-activity kinds (#231), and the three different answers they got.
    *
-   * `agent_thought_chunk` renders as the reasoning status the tail normalizers already emit, so the
-   * SDK path and the transcript path look the same on screen; `plan` folds in place because the
+   * `agent_thought_chunk` renders as the reasoning block the tail normalizers' statuses fold into,
+   * so the SDK path and the transcript path look the same on screen; `plan` folds in place as the
    * protocol defines a plan as a replacement; `usage_update` is a session-level level rather than
    * scrollback content and renders nothing at all. Each is asserted rather than assumed, because
    * "renders nothing" and "was forgotten" are indistinguishable from the outside.
    */
-  it("maps agent_thought_chunk onto the same thinking status a tail transcript produces", () => {
+  it("maps agent_thought_chunk onto the same thinking block a tail transcript produces", () => {
     const [message] = eventsToMessages([evt(0, "agent_thought_chunk", { text: "weighing two designs" })], SESSION);
     expect(firstPart(message)).toEqual({
-      type: DATA_PART.status,
-      data: { phase: THINKING_PHASE, detail: "weighing two designs" },
+      type: DATA_PART.thinking,
+      data: { segments: ["weighing two designs"], startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:00Z" },
     });
     // Byte-identical to what `claude_tail`/`codex_tail` emit for a thinking block, which is the
-    // whole reason it reuses the status part rather than getting one of its own.
+    // whole reason both kinds fold into one part rather than each getting one of its own.
     const [fromTail] = eventsToMessages([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })], SESSION);
     expect(firstPart(message)).toEqual(firstPart(fromTail));
   });
@@ -385,9 +384,11 @@ describe("eventsToMessages - event kinds", () => {
     // One row, not three: a streaming turn emits dozens of chunks and each would otherwise be its
     // own `[status] thinking` marker with a fragment of a sentence under it.
     expect(messages).toHaveLength(1);
+    // One *step*, too: a chunk is a fragment of a thought, so it extends the step already open
+    // rather than adding one - three steps here would misreport a sentence as three thoughts.
     expect(firstPart(messages[0])).toEqual({
-      type: DATA_PART.status,
-      data: { phase: THINKING_PHASE, detail: "first second third" },
+      type: DATA_PART.thinking,
+      data: { segments: ["first second third"], startedAt: "2026-08-08T10:00:00Z", endedAt: "2026-08-08T10:00:00Z" },
     });
     // The run keeps its *first* chunk's id, so an arriving token does not re-key the row.
     expect(idOf(messages[0])).toBe("s-1:0:0");
@@ -403,8 +404,8 @@ describe("eventsToMessages - event kinds", () => {
       SESSION,
     );
     expect(messages).toHaveLength(3);
-    expect(firstPart(messages[0])).toMatchObject({ data: { detail: "before" } });
-    expect(firstPart(messages[2])).toMatchObject({ data: { detail: "after" } });
+    expect(firstPart(messages[0])).toMatchObject({ data: { segments: ["before"] } });
+    expect(firstPart(messages[2])).toMatchObject({ data: { segments: ["after"] } });
   });
 
   it("maps plan to a checklist part carrying every entry's status and priority", () => {
