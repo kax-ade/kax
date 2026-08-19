@@ -352,8 +352,14 @@ jobs:
     runs-on: [self-hosted, Linux, X64, build]
     timeout-minutes: 30
 
-    # Throwaway Postgres and Redis on a disposable runner, the same images and the same health
-    # probes `services-image.yml` argues for:
+    # Throwaway Postgres and Redis, the same images and the same health probes
+    # `services-image.yml` argues for. Throwaway is a property of the *runner's* handling of a
+    # `services:` block rather than of the machine — this fleet is persistent since #298, and the
+    # sentence here used to say "on a disposable runner", which is the assumption that wedged
+    # `services-image.yml` (#320) written down as fact. These two containers are safe for a
+    # different reason: the runner names them itself, labels them, and removes them in its own
+    # post-job hook, so nothing about them is shared with the next job on this machine.
+    #
     #
     #   - `pg_isready -h 127.0.0.1` and not the default: on first boot the image's entrypoint
     #     runs a temporary server with `listen_addresses=''` to apply initdb, which answers on
@@ -931,6 +937,71 @@ jobs:
       - name: Install Chromium
         run: pnpm --filter @cadre/client exec playwright install --with-deps chromium
 
+      # Playwright starts the scenarios server itself — `reuseExistingServer` is off under CI
+      # (playwright.config.ts) — and `--strictPort` means it fails outright rather than picking
+      # another port. So a port this job cannot bind is a job that cannot run at all, and on a
+      # **persistent** runner a port is not private to one run.
+      #
+      # This is the container bug of #320 in a different resource (#318). A vite that outlives its
+      # job — a cancelled run, a runner that dies, the 40-minute step timeout below — keeps
+      # listening, and every later e2e run on that machine dies on `--strictPort`. It cost nothing
+      # while `runs-on` was `ubuntu-latest`, because that machine was destroyed afterwards; #298
+      # moved the job to `[self-hosted, Linux, X64, build]` and revoked that without touching the
+      # comment here, which until now asserted the collision "cannot happen here".
+      #
+      # **The scope is what makes killing safe, not any property of the fleet.** A runner agent
+      # runs one job at a time and `$RUNNER_WORKSPACE` is that agent's own checkout, so a vite
+      # whose cwd is inside it belongs to an *earlier job of this agent* and to nothing running
+      # now — not to a job on another agent (a different workspace), and not to a human on a
+      # machine someone shares. That is the reason this does not ask "who holds port 3100" and
+      # kill the answer: on a shared machine the answer can be a developer's own server or another
+      # repository's job, and #318 was left unfixed by #320 for precisely that reason.
+      #
+      # **This is the load-bearing half.** It recovers a machine that is *already* holding a
+      # leaked server, which the teardown at the bottom of the job cannot: cleanup added today
+      # says nothing about a process sitting on a runner since yesterday, and `if: always()` does
+      # not run when the runner itself dies.
+      - name: Reap scenario servers earlier jobs left on this runner
+        run: |
+          reaped=0
+          for entry in /proc/[0-9]*; do
+            pid=${entry#/proc/}
+            cmd=$(tr '\0' ' ' < "$entry/cmdline" 2>/dev/null) || continue
+            case "$cmd" in *"node_modules/vite/bin/vite.js"*) ;; *) continue ;; esac
+            cwd=$(readlink "$entry/cwd" 2>/dev/null) || continue
+            case "$cwd" in "$RUNNER_WORKSPACE"|"$RUNNER_WORKSPACE"/*) ;; *) continue ;; esac
+            echo "killing pid $pid, a scenarios server an earlier job of this agent left: $cmd"
+            kill -9 "$pid" 2>/dev/null || true
+            reaped=$((reaped + 1))
+          done
+          echo "reaped $reaped leaked scenarios server(s) under $RUNNER_WORKSPACE"
+
+      # A port of this run's own, rather than the 3100 every run used to share. `--strictPort`
+      # turns a shared port into a hard failure, and a leaked server on a *unique* port wedges
+      # nothing — it is garbage the step above collects, not a wedge the next run trips over.
+      #
+      # 20000-29999 sits below Linux's ephemeral range (32768-60999), so the kernel cannot hand
+      # this port to an outgoing connection between the probe and vite's bind, and clear of both
+      # 3100 (a developer's own scenarios server) and the service ports `services-image.yml`
+      # holds. The run id picks the start so two runs do not walk the same candidates in step;
+      # the probe is what makes it true rather than likely, and 50 tries then failing loudly is
+      # better than a silent fallback to a port something else owns.
+      - name: Pick this run's scenarios-server port
+        run: |
+          base=$(( GITHUB_RUN_ID % 10000 ))
+          for offset in $(seq 0 49); do
+            port=$(( 20000 + (base + offset) % 10000 ))
+            if (exec 3<>"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+              echo "port $port already has a listener, trying the next"
+              continue
+            fi
+            echo "CADRE_E2E_PORT=$port" >> "$GITHUB_ENV"
+            echo "the scenarios server will listen on $port"
+            exit 0
+          done
+          echo "::error::no free port in 20000-29999 after 50 candidates from $((20000 + base))"
+          exit 1
+
       # `test:e2e` is a bare `playwright test`, which runs **every** spec in
       # `packages/client/e2e/` bar the two `testIgnore` names. It used to
       # enumerate its files, and this job was green for three specs it never
@@ -938,9 +1009,8 @@ jobs:
       # #227. Nothing here lists specs, deliberately: a list in a workflow is a
       # second place to forget, and forgetting is silent.
       #
-      # `reuseExistingServer` is off under CI (playwright.config.ts), so
-      # Playwright starts its own vite on port 3100 and the worktree port
-      # collision that makes this unreliable locally cannot happen here.
+      # `CADRE_E2E_PORT` comes from the step above through `$GITHUB_ENV`, so
+      # `playwright.config.ts` binds this run's port instead of its 3100 default.
       #
       # `timeout-minutes` for the reason the `node` job's `Test` step carries
       # one: a job cancelled by its own limit uploads neither its log nor the
@@ -969,3 +1039,29 @@ jobs:
             packages/client/playwright-report
             packages/client/test-results
           retention-days: 7
+
+      # Playwright reaps its own web server on a normal exit; this is for the exits that are not
+      # normal, which are the ones that leak. `if: always()` because the run that most needs it is
+      # the one that failed or was cancelled — and it still does not cover a runner that dies
+      # mid-suite, which is why the reaper above exists and is the half that recovers.
+      #
+      # Matched on this run's own port, so what it kills is provably the server this job started:
+      # the pattern is the command line Playwright gave vite (`--port 20123 --strictPort`), and
+      # the trailing space is what stops a port of 2012 matching a server on 20123.
+      - name: Stop this run's scenarios server
+        if: always()
+        run: |
+          if [ -z "${CADRE_E2E_PORT:-}" ]; then
+            echo "no port was claimed, so no server was started from here"
+            exit 0
+          fi
+          killed=0
+          for entry in /proc/[0-9]*; do
+            pid=${entry#/proc/}
+            cmd=$(tr '\0' ' ' < "$entry/cmdline" 2>/dev/null) || continue
+            case "$cmd" in *"vite.js --port $CADRE_E2E_PORT "*) ;; *) continue ;; esac
+            echo "killing pid $pid, this run's scenarios server on $CADRE_E2E_PORT"
+            kill -9 "$pid" 2>/dev/null || true
+            killed=$((killed + 1))
+          done
+          echo "stopped $killed scenarios server(s) on port $CADRE_E2E_PORT"
