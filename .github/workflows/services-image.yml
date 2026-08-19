@@ -130,10 +130,12 @@ jobs:
       API_IMAGE: cadre-api:ci
       RELAY_IMAGE: cadre-relay:ci
       WEB_IMAGE: cadre-web:ci
-      # Throwaway credentials for containers that live for about a minute on a disposable runner
-      # and are never reachable from outside it. Inline rather than in `secrets` on purpose: a
-      # secret here would be a secret in name only, and hiding it would make the boot steps harder
-      # to reproduce locally.
+      # Throwaway credentials for containers that live for about a minute and are never reachable
+      # from outside the runner. This used to say "on a disposable runner", which stopped being
+      # true when #298 moved the job to the persistent self-hosted fleet — the containers are
+      # short-lived because the steps below remove them, not because the machine goes away.
+      # Inline rather than in `secrets` on purpose: a secret here would be a secret in name only,
+      # and hiding it would make the boot steps harder to reproduce locally.
       # base64 of the literal `ci-only-not-a-secret-32-bytes!!!` - exactly 32 bytes, which the
       # Ed25519 seed loader requires and refuses to round.
       CADRE_API_SIGNING_KEY: Y2ktb25seS1ub3QtYS1zZWNyZXQtMzItYnl0ZXMhISE=
@@ -208,16 +210,34 @@ jobs:
       # being wedged again. Removing on the way *in* is what makes the job idempotent.
       #
       # Removing another run's containers mid-flight would be the obvious hazard here, and it is not
-      # reachable on this fleet: a self-hosted runner agent takes one job at a time, and each of the
-      # two machines (`gh-runner-hnd-01`, `gh-runner-hnd-02`) registers one agent. 136 self-hosted
-      # jobs sampled from the run history contain zero pairs that overlap in time on a single runner
-      # - the closest was 4 seconds apart, consecutive rather than concurrent. The `concurrency`
-      # group above keys on `github.ref`, so two *refs* can build at once, but they land on the two
-      # different machines and share no docker daemon and no port space.
+      # reachable on this fleet: a self-hosted runner agent takes one job at a time, and every agent
+      # has a machine to itself. **Re-measured on 2026-08-20 for #322**, because the fleet has grown
+      # since #320 sampled it - it is no longer the two `hnd` runners:
       #
-      # That is a property of the fleet, not of this file. Registering a second agent on either
-      # machine would break it - and would equally break the fixed host ports below, which is the
-      # more fundamental reason renaming per-run was not the fix. See the note on the teardown step.
+      #   - 300 workflow runs, 1,078 jobs, 541 of them on `[self-hosted, ...]`, spread over five
+      #     agents: `fuji-runner-01/02/03` and `hnd-runner-01/02`. 525 of the 541 had both a runner
+      #     and two timestamps (the rest were still running), giving 520 same-agent pairs.
+      #   - Zero of those 520 pairs overlap in time - the one-job-at-a-time property of the runner
+      #     software, confirmed rather than assumed.
+      #   - **One agent per machine**, which is the load-bearing half and the half the fleet's
+      #     growth could have changed: 30 job logs, six per agent, each reporting a distinct
+      #     `Machine name` - `gh-runner-fuji-01/02/03`, `gh-runner-hnd-01/02`. Two agents sharing a
+      #     host would report one name twice, and none does.
+      #   - Corroborating, for the two that predate the `fuji` boxes: while this workflow was
+      #     wedged on 2026-08-18/19 *nothing removed these containers at all*, and in that window
+      #     `hnd-runner-01` reported `/cadre-api` held by `de2b4b6f4c76` and later `32730e091c43`
+      #     while `hnd-runner-02` reported it held by `5cf6760a366d`. One daemon can only give the
+      #     name `/cadre-api` to one container, so two live holders of it is two daemons.
+      #
+      # The `concurrency` group above keys on `github.ref`, so two *refs* can build at once - they
+      # land on two different machines and share no docker daemon and no port space.
+      #
+      # That is a property of the fleet, not of this file, and #322 is open on exactly that: register
+      # a second agent on one machine and this pre-flight becomes a weapon against a live run, while
+      # the fixed host ports below stop being bindable at all. The fix for that day is a machine-wide
+      # `concurrency` group (it serialises the workflow across the fleet, which is a throughput
+      # decision for the repository owner), not a per-run rename - renaming dodges the name conflict
+      # and leaves the port conflict. See the note on the teardown step.
       - name: Remove containers an earlier run left on this runner
         run: |
           for name in cadre-api cadre-relay cadre-web; do
@@ -256,11 +276,24 @@ jobs:
       # `--max-time` is what makes "120s" true. A process that accepts the connection and then
       # never answers would otherwise park curl on the first iteration until the job timeout fires
       # 30 minutes later, and the failure would be reported as the wrong thing.
+      #
+      # `$RUNNER_TEMP` rather than `/tmp`, here and in every step below, and the reason is #322
+      # rather than taste. `/tmp` is one directory shared by every job that ever runs on this
+      # machine, and since #298 that machine is not destroyed between them, so these documents
+      # outlive the run that wrote them and two runs that ever do land together overwrite each
+      # other's.
+      #
+      # Being precise about what is and is not broken today: the loop below only reads the file
+      # after a 200, and curl truncates what it writes, so with *this* shell a stale document is
+      # not reachable — the exposure is a second run on the same machine, and the fleet's
+      # one-agent-per-machine property is currently all that prevents it. That is a fleet
+      # property holding up a file path, which is a strange thing to depend on when
+      # `$RUNNER_TEMP` is per-job and free. The JWKS below is the case where it bites for real.
       - name: Wait for cadre-api GET /health
         run: |
           for _ in $(seq 1 60); do
             code=$(curl -sS --connect-timeout 2 --max-time 5 \
-              -o /tmp/api-health.json -w '%{http_code}' http://127.0.0.1:8788/health) || code=000
+              -o "$RUNNER_TEMP/api-health.json" -w '%{http_code}' http://127.0.0.1:8788/health) || code=000
             if [ "$code" = "200" ]; then break; fi
             if [ -z "$(docker ps -q -f name=cadre-api -f status=running)" ]; then
               echo "::error::cadre-api exited before it answered /health"
@@ -274,7 +307,7 @@ jobs:
             docker logs cadre-api
             exit 1
           fi
-          cat /tmp/api-health.json
+          cat "$RUNNER_TEMP/api-health.json"
 
       # The status code is not enough on its own, and that is by design rather than by omission:
       # `/health` is liveness, so it answers 200 whenever the process can reply at all and puts the
@@ -282,24 +315,38 @@ jobs:
       # whose pool then died.
       - name: Assert cadre-api's dependencies answered
         run: |
-          jq -e '.checks.postgres == "up" and .checks.orgbus == "up"' /tmp/api-health.json \
-            || { echo "::error::/health reported $(cat /tmp/api-health.json)"; docker logs cadre-api; exit 1; }
+          jq -e '.checks.postgres == "up" and .checks.orgbus == "up"' "$RUNNER_TEMP/api-health.json" \
+            || { echo "::error::/health reported $(cat "$RUNNER_TEMP/api-health.json")"; docker logs cadre-api; exit 1; }
 
       # The hand-off compose performs with the `jwks-init` container. Doing it here rather than
       # baking a key set into the repo is the point: it proves the document cadre-api *publishes*
       # is the document cadre-relay *accepts*, which is the only way a signing-key format change
       # gets caught before a deploy.
+      #
+      # This is the sharpest of the `/tmp` paths #322 names, because the directory is bind-mounted
+      # into `cadre-relay` below rather than merely read by a step. A shared `/tmp/jwks` is a
+      # directory two runs write and one long-lived container reads: run B overwriting
+      # `jwks.json` while run A's relay holds the mount hands A's relay B's key set, and a relay
+      # verifying tokens against another run's API fails as though the signing code were broken.
+      # `$RUNNER_TEMP` is per job, so the mount cannot be shared with anything.
+      #
+      # The two `chmod`s are the permission defect compose already paid for — `cadre-relay` runs
+      # as `USER cadre`, and `jwks-init` copies the document with `chmod 0644` because the relay
+      # otherwise died on "Permission denied". A bind mount exposes the subtree, so only these two
+      # modes matter inside the container, not the runner's own directory chain above them.
       - name: Fetch the JWKS the way jwks-init does
         run: |
-          mkdir -p /tmp/jwks
-          curl -sS --max-time 10 -o /tmp/jwks/jwks.json http://127.0.0.1:8788/.well-known/jwks.json
-          jq -e '.keys[0].kty == "OKP" and .keys[0].alg == "EdDSA"' /tmp/jwks/jwks.json \
-            || { echo "::error::cadre-api published $(cat /tmp/jwks/jwks.json)"; exit 1; }
+          mkdir -p "$RUNNER_TEMP/jwks"
+          chmod 0755 "$RUNNER_TEMP/jwks"
+          curl -sS --max-time 10 -o "$RUNNER_TEMP/jwks/jwks.json" http://127.0.0.1:8788/.well-known/jwks.json
+          chmod 0644 "$RUNNER_TEMP/jwks/jwks.json"
+          jq -e '.keys[0].kty == "OKP" and .keys[0].alg == "EdDSA"' "$RUNNER_TEMP/jwks/jwks.json" \
+            || { echo "::error::cadre-api published $(cat "$RUNNER_TEMP/jwks/jwks.json")"; exit 1; }
 
       - name: Boot cadre-relay
         run: |
           docker run -d --name cadre-relay --network host \
-            -v /tmp/jwks:/jwks:ro \
+            -v "$RUNNER_TEMP/jwks:/jwks:ro" \
             -e CADRE_RELAY_ADDR=":8790" \
             -e CADRE_API_ISSUER=cadre-api \
             -e CADRE_API_DB_SCHEMA=api \
@@ -312,7 +359,7 @@ jobs:
         run: |
           for _ in $(seq 1 30); do
             code=$(curl -sS --connect-timeout 2 --max-time 5 \
-              -o /tmp/relay-health.json -w '%{http_code}' http://127.0.0.1:8790/health) || code=000
+              -o "$RUNNER_TEMP/relay-health.json" -w '%{http_code}' http://127.0.0.1:8790/health) || code=000
             if [ "$code" = "200" ]; then break; fi
             if [ -z "$(docker ps -q -f name=cadre-relay -f status=running)" ]; then
               echo "::error::cadre-relay exited before it answered /health"
@@ -326,7 +373,7 @@ jobs:
             docker logs cadre-relay
             exit 1
           fi
-          cat /tmp/relay-health.json
+          cat "$RUNNER_TEMP/relay-health.json"
 
       # `postgres` and `redis` up is the assertion that the read pool and the cluster carrier both
       # work in the *runtime* image. `visibility` is asserted too: it is the sweep that enforces a
@@ -334,8 +381,8 @@ jobs:
       # authorization decisions are going out of date without any route failing.
       - name: Assert cadre-relay's dependencies answered
         run: |
-          jq -e '.checks.postgres == "up" and .checks.redis == "up" and .checks.visibility == "ok"' /tmp/relay-health.json \
-            || { echo "::error::/health reported $(cat /tmp/relay-health.json)"; docker logs cadre-relay; exit 1; }
+          jq -e '.checks.postgres == "up" and .checks.redis == "up" and .checks.visibility == "ok"' "$RUNNER_TEMP/relay-health.json" \
+            || { echo "::error::/health reported $(cat "$RUNNER_TEMP/relay-health.json")"; docker logs cadre-relay; exit 1; }
 
       # The machine plane, hit unauthenticated. 401 is the pass: it proves the ten `/machines`
       # routes are *mounted* and reached their auth gate, which is what the key-grant reader defect
@@ -355,7 +402,7 @@ jobs:
           docker run -d --name cadre-web --network host "$WEB_IMAGE"
           for _ in $(seq 1 15); do
             code=$(curl -sS --connect-timeout 2 --max-time 5 \
-              -o /tmp/device.html -w '%{http_code}' http://127.0.0.1:8080/device) || code=000
+              -o "$RUNNER_TEMP/device.html" -w '%{http_code}' http://127.0.0.1:8080/device) || code=000
             if [ "$code" = "200" ]; then break; fi
             sleep 2
           done
@@ -363,9 +410,9 @@ jobs:
           # the `try_files` fallthrough as well as the bundle's presence, and it is the only UI
           # anywhere that can approve a `cadre login` device request. The body is checked as well
           # as the code so that "200" cannot come from something other than the bundle.
-          if [ "$code" != "200" ] || ! grep -q 'id="root"' /tmp/device.html; then
+          if [ "$code" != "200" ] || ! grep -q 'id="root"' "$RUNNER_TEMP/device.html"; then
             echo "::error::GET /device answered $code; the image booted without the @cadre/web bundle"
-            head -c 500 /tmp/device.html || true
+            head -c 500 "$RUNNER_TEMP/device.html" || true
             docker logs cadre-web
             exit 1
           fi
