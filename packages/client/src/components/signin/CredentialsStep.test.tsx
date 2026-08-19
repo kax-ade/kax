@@ -219,3 +219,83 @@ describe("confirming the password on the register tab", () => {
     expect(signIn).toHaveProperty("disabled", false);
   });
 });
+
+/**
+ * Which fields say they are mandatory, and which do not.
+ *
+ * `canSubmit` is the authority and it requires all four boxes, but a disabled button reports only
+ * that *something* is missing -- it names no field. So each field has to say so itself, and the
+ * interesting half of that is the negative: the two register-only fields must not claim to be
+ * required while somebody is signing in, because that tab has no way to satisfy them.
+ */
+describe("marking the required fields", () => {
+  /**
+   * Every input on screen, in document order, paired with what it claims about being required.
+   *
+   * Deliberately the whole inventory rather than a lookup per field. "Is this one input marked?"
+   * is the assertion that cannot fail usefully: it passes while the three fields beside it are
+   * silently unmarked, which is the state this change is fixing -- and it would also pass if a
+   * field that is *not* required grew the attribute. A whole-list equality fails in both
+   * directions, and fails by showing which field is wrong.
+   */
+  const inputsWithRequired = (): [string, string | null][] =>
+    [...document.querySelectorAll("input")].map((input) => [
+      input.getAttribute("aria-label") ?? input.id,
+      input.getAttribute("aria-required"),
+    ]);
+
+  it("marks the email and the password on the sign-in tab, and has nothing else to mark", () => {
+    renderStep({ initialMode: "signin" });
+    expect(inputsWithRequired()).toEqual([
+      ["email", "true"],
+      ["password", "true"],
+    ]);
+  });
+
+  it("marks the display name and the confirmation too, on the tab that requires them", () => {
+    renderStep({ initialMode: "register" });
+    expect(inputsWithRequired()).toEqual([
+      ["email", "true"],
+      ["display name", "true"],
+      ["password", "true"],
+      ["confirm password", "true"],
+    ]);
+  });
+
+  /**
+   * Switching tabs has to withdraw the two claims, not just hide them.
+   *
+   * Pinned separately from the `initialMode` cases above because a future implementation could keep
+   * the register-only fields mounted and hidden -- at which point "not rendered on sign-in" stops
+   * being what makes this true, and a screen reader would be told about two mandatory fields the
+   * user cannot see or fill.
+   */
+  it("withdraws the register-only requirements when the user switches to signing in", () => {
+    renderStep({ initialMode: "register" });
+    fireEvent.click(screen.getByRole("tab", { name: "Sign in" }));
+    expect(inputsWithRequired()).toEqual([
+      ["email", "true"],
+      ["password", "true"],
+    ]);
+  });
+
+  /**
+   * Required and empty is not the same as wrong.
+   *
+   * The confirmation carries `aria-invalid` when the two values disagree, and a freshly opened
+   * register tab must not have both at once: a field announced as required *and* invalid before a
+   * single keystroke tells the user they have already made a mistake.
+   */
+  it("does not announce the untouched confirmation as invalid as well as required", () => {
+    renderStep({ initialMode: "register" });
+    const confirm = screen.getByLabelText("confirm password");
+    expect(confirm.getAttribute("aria-required")).toBe("true");
+    expect(confirm.getAttribute("aria-invalid")).toBeNull();
+
+    // And once it really does disagree, both are true -- required is not withdrawn by being wrong.
+    fillRegister();
+    fireEvent.change(confirm, { target: { value: "correct-hors" } });
+    expect(confirm.getAttribute("aria-required")).toBe("true");
+    expect(confirm.getAttribute("aria-invalid")).toBe("true");
+  });
+});
