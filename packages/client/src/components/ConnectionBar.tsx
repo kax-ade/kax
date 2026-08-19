@@ -4,6 +4,7 @@ import { selectActiveEndpoint } from "../store/context.js";
 import { RelayControls } from "./RelayControls.js";
 import { cn } from "../lib/utils.js";
 import { Button } from "./ui/button.js";
+import { useT } from "../i18n/index.js";
 
 const DOT: Record<string, string> = {
   connected: "text-ok",
@@ -21,15 +22,21 @@ const DOT: Record<string, string> = {
  * `text-warn`, so they were indistinguishable *sighted* too - which matters because they mean
  * different things about whether this client has ever been talking to that daemon.
  */
-const CONNECTION_TEXT: Record<string, string> = {
-  connected: "Connected",
-  connecting: "Connecting",
-  reconnecting: "Reconnecting",
-  error: "Connection failed",
-  disconnected: "Disconnected",
-};
+const CONNECTION_TEXT = {
+  connected: "connection.connectionBar.connected",
+  connecting: "connection.connectionBar.connecting",
+  reconnecting: "connection.connectionBar.reconnecting",
+  error: "connection.connectionBar.error",
+  disconnected: "connection.connectionBar.disconnected",
+} as const satisfies Record<string, string>;
+
+/** Keeps the old `?? connection` fallback: an unrecognised state still prints itself. */
+function isKnownConnection(state: string): state is keyof typeof CONNECTION_TEXT {
+  return state in CONNECTION_TEXT;
+}
 
 export function ConnectionBar() {
+  const t = useT();
   const controller = useController();
   const connection = useSessionState((s) => s.connection);
   const error = useSessionState((s) => s.connectionError);
@@ -44,7 +51,11 @@ export function ConnectionBar() {
   // join form that duplicates the rail's single entry point (D6). Hide it instead.
   const hasServer = useSessionState((s) => s.servers.length > 0);
   const transportMode = useSessionState((s) => s.transportMode);
-  const transportLabel = transportMode?.mode === "p2p" ? "P2P" : transportMode?.mode === "relay" ? "Relay" : "Direct";
+  const transportLabel = transportMode?.mode === "p2p"
+    ? t("connection.connectionBar.transportP2p")
+    : transportMode?.mode === "relay"
+      ? t("connection.connectionBar.transportRelay")
+      : t("connection.connectionBar.transportDirect");
 
   return (
     <div className="flex items-center gap-2 bg-card px-3 py-2">
@@ -67,10 +78,12 @@ export function ConnectionBar() {
           `state`, not `status`: a name should not repeat its element's role, and a reader that
           speaks the role of a live region would say "connection status, status". `state` is this
           file's own word for it (see `CONNECTION_TEXT`) and the repo's elsewhere (`daemon state`). */}
-      <span role="status" aria-label="connection state" className="inline-flex items-center gap-1.5">
+      <span role="status" aria-label={t("connection.connectionBar.stateAria")} className="inline-flex items-center gap-1.5">
         <Circle className={cn("h-2.5 w-2.5 fill-current", DOT[connection] ?? "text-muted-foreground")} aria-hidden />
         <span className={cn("text-xs", DOT[connection] ?? "text-muted-foreground")}>
-          {CONNECTION_TEXT[connection] ?? connection}
+          {/* The raw state stays the fallback: an unknown one has no key, and printing it beats
+              printing a key nobody wrote. */}
+          {isKnownConnection(connection) ? t(CONNECTION_TEXT[connection]) : connection}
         </span>
       </span>
       <span className="font-mono text-xs text-muted-foreground">{url}</span>
@@ -82,21 +95,23 @@ export function ConnectionBar() {
           live one has been reached; "Connected ... not joined" would be a header contradicting
           itself, which is the failure this whole change is about. */}
       {notJoined && connection !== "connected" ? (
-        <span className="text-xs text-warn" title="You are not on a server for this endpoint. Join one from the corner of the rail.">
-          not joined
+        <span className="text-xs text-warn" title={t("connection.connectionBar.notJoinedTitle")}>
+          {t("connection.connectionBar.notJoined")}
         </span>
       ) : null}
       {connection === "connected" && transportMode ? (
-        <span aria-label="transport" className="inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-xs text-muted-foreground">
+        <span aria-label={t("connection.connectionBar.transportAria")} className="inline-flex items-center gap-1 rounded bg-accent px-1.5 py-0.5 text-xs text-muted-foreground">
           <span>{transportLabel}</span>
-          {transportMode.relayOnly === true ? <span className="text-[10px]">relay-only</span> : null}
+          {transportMode.relayOnly === true ? (
+            <span className="text-[10px]">{t("connection.connectionBar.transportRelayOnly")}</span>
+          ) : null}
         </span>
       ) : null}
       <div className="ml-auto flex items-center gap-2">
         {hasServer ? <RelayControls /> : null}
         {connection === "connected" ? (
           <Button variant="outline" size="sm" onClick={() => void controller.disconnect()}>
-            Disconnect
+            {t("connection.connectionBar.disconnect")}
           </Button>
         ) : (
           // `connectActive`, not `connect`: the latter is the *local* dial, so this button used to
@@ -104,7 +119,7 @@ export function ConnectionBar() {
           // dropping a relay context's pool and reporting the local daemon's sessions under it
           // (§7.2). The button means "connect the thing I am looking at".
           <Button size="sm" onClick={() => void controller.connectActive()}>
-            Connect
+            {t("connection.connectionBar.connect")}
           </Button>
         )}
         {error ? <span className="text-xs text-destructive">{error}</span> : null}

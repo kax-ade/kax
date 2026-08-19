@@ -18,6 +18,7 @@ import type { ReactElement, ReactNode } from "react";
 import { Loader2 } from "lucide-react";
 import { DAEMON_NODE_VERSION_NONE } from "@cadre/protocol";
 import { useLocalDaemonControls } from "../daemon/context.js";
+import { t, useT } from "../i18n/index.js";
 import {
   canOfferStart,
   canOfferStop,
@@ -36,61 +37,65 @@ function isStarting(daemon: LocalDaemonControls): boolean {
 }
 
 function StartButton({ daemon, size }: { daemon: LocalDaemonControls; size?: "sm" }): ReactElement {
+  const tr = useT();
   const starting = isStarting(daemon);
   return (
     <Button
       type="button"
-      aria-label="start daemon"
+      aria-label={tr("connection.daemonControls.startAria")}
       aria-busy={starting}
       disabled={starting}
       onClick={daemon.start}
       {...(size === undefined ? {} : { size })}
     >
       {starting ? <Loader2 className="animate-spin" aria-hidden /> : null}
-      {starting ? "Starting..." : "Start daemon"}
+      {starting ? tr("connection.daemonControls.starting") : tr("connection.daemonControls.start")}
     </Button>
   );
 }
 
 function StopButton({ daemon, size }: { daemon: LocalDaemonControls; size?: "sm" }): ReactElement {
+  const tr = useT();
   return (
     <Button
       type="button"
       variant="outline"
-      aria-label="stop daemon"
+      aria-label={tr("connection.daemonControls.stopAria")}
       aria-busy={daemon.busy === "stop"}
       disabled={daemon.busy !== null}
       onClick={daemon.stop}
       {...(size === undefined ? {} : { size })}
     >
-      {daemon.busy === "stop" ? "Stopping..." : "Stop daemon"}
+      {daemon.busy === "stop" ? tr("connection.daemonControls.stopping") : tr("connection.daemonControls.stop")}
     </Button>
   );
 }
 
 function RestartButton({ daemon, size }: { daemon: LocalDaemonControls; size?: "sm" }): ReactElement {
+  const tr = useT();
   return (
     <Button
       type="button"
       variant="outline"
-      aria-label="restart daemon"
+      aria-label={tr("connection.daemonControls.restartAria")}
       aria-busy={daemon.busy === "restart"}
       disabled={daemon.busy !== null}
       onClick={daemon.restart}
       {...(size === undefined ? {} : { size })}
     >
-      {daemon.busy === "restart" ? "Restarting..." : "Restart daemon"}
+      {daemon.busy === "restart" ? tr("connection.daemonControls.restarting") : tr("connection.daemonControls.restart")}
     </Button>
   );
 }
 
 /** 8.3: the tail inline, plus the affordances for the whole file. Never a stack trace (8.4). */
 function LogTail({ lines }: { lines: string[] }): ReactElement {
+  const tr = useT();
   return (
     // The height is load-bearing: 8px of top padding plus nine whole 16px (`leading-4`) lines, so a
     // tail longer than the box scrolls without ever ending on a half-clipped line.
     <pre
-      aria-label="daemon log tail"
+      aria-label={tr("connection.daemonControls.logTailAria")}
       className="mt-2 max-h-[152px] overflow-auto whitespace-pre-wrap break-all rounded-md bg-accent px-3 py-2 font-mono text-[11px] leading-4 text-muted-foreground"
     >
       {lines.join("\n")}
@@ -99,8 +104,9 @@ function LogTail({ lines }: { lines: string[] }): ReactElement {
 }
 
 function FailureDetails({ error, lines }: { error: NonNullable<DaemonStatus["error"]>; lines: string[] | null }): ReactElement {
+  const tr = useT();
   return (
-    <div aria-label="daemon failure" className="w-full">
+    <div aria-label={tr("connection.daemonControls.failureAria")} className="w-full">
       <p className="text-sm text-foreground">{error.message}</p>
       {error.hint !== undefined && error.hint.length > 0 ? (
         <p className="mt-1 text-xs text-muted-foreground">{error.hint}</p>
@@ -130,6 +136,7 @@ function Note({ label, children, tone = "muted" }: { label: string; children: Re
  * there.
  */
 export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void } = {}): ReactElement | null {
+  const tr = useT();
   const daemon = useLocalDaemonControls();
   if (!daemon.available) return null;
 
@@ -150,30 +157,32 @@ export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void 
           one (a wedged daemon, a changed setting), so the ordinary case had no control at all. */}
       {canOfferStop(status) ? <RestartButton daemon={daemon} /> : null}
       {failure?.kind === "port-in-use" && onOpenSettings !== undefined ? (
-        <Button type="button" variant="outline" aria-label="change daemon port" onClick={onOpenSettings}>
-          Change port
+        <Button type="button" variant="outline" aria-label={tr("connection.daemonControls.changePortAria")} onClick={onOpenSettings}>
+          {tr("connection.daemonControls.changePort")}
         </Button>
       ) : null}
       {failure !== undefined && canReveal ? (
-        <Button type="button" variant="outline" aria-label="open daemon log folder" onClick={daemon.revealLog}>
-          Open log folder
+        <Button type="button" variant="outline" aria-label={tr("connection.daemonControls.openLogFolderAria")} onClick={daemon.revealLog}>
+          {tr("connection.daemonControls.openLogFolder")}
         </Button>
       ) : null}
       {/* Only where a log exists to read: a start that never reached the engine wrote none. */}
       {failure?.logTail !== undefined && daemon.logLines === null ? (
-        <Button type="button" variant="outline" aria-label="show full daemon log" onClick={daemon.loadLogs}>
-          Show full log
+        <Button type="button" variant="outline" aria-label={tr("connection.daemonControls.showFullLogAria")} onClick={daemon.loadLogs}>
+          {tr("connection.daemonControls.showFullLog")}
         </Button>
       ) : null}
 
-      {status === null ? <Note label="daemon probe">Checking for a local daemon...</Note> : null}
+      {status === null ? (
+        <Note label={tr("connection.daemonControls.probeAria")}>{tr("connection.daemonControls.probing")}</Note>
+      ) : null}
       {failure !== undefined ? <FailureDetails error={failure} lines={tail} /> : null}
-      {origin !== null ? <Note label="daemon origin" tone="warning">{origin}</Note> : null}
+      {origin !== null ? <Note label={tr("connection.daemonControls.originAria")} tone="warning">{origin}</Note> : null}
       {skew !== undefined ? (
-        <Note label="daemon protocol skew" tone="warning">{skewNote(skew, canOfferStop(status))}</Note>
+        <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew, canOfferStop(status))}</Note>
       ) : null}
       {daemon.actionError !== null ? (
-        <Note label="daemon action error" tone="warning">{daemon.actionError}</Note>
+        <Note label={tr("connection.daemonControls.actionErrorAria")} tone="warning">{daemon.actionError}</Note>
       ) : null}
     </>
   );
@@ -210,29 +219,34 @@ export function mirrorStatus(
   if (!running) {
     return {
       message: enabled
-        ? "On. The next daemon will show conversations you start in your own terminal, read-only."
-        : "Off. The next daemon will show only sessions CADRE started.",
+        ? t("connection.daemonControls.mirrorNextOn")
+        : t("connection.daemonControls.mirrorNextOff"),
       pending,
     };
   }
   if (!ours) {
+    // Two whole sentences rather than one with an interpolated "on"/"off": the word the switch is
+    // saved as is the subject of the sentence, and a language that inflects around it cannot be
+    // served by a hole punched in the middle of an English one.
     return {
-      message: `Saved as ${enabled ? "on" : "off"}. A daemon started outside this app keeps whatever it was started with until it is restarted.`,
+      message: enabled
+        ? t("connection.daemonControls.mirrorForeignOn")
+        : t("connection.daemonControls.mirrorForeignOff"),
       pending,
     };
   }
   if (pending) {
     return {
       message: enabled
-        ? "Saved. This daemon is not mirroring - it started before the change. Restart it to apply."
-        : "Saved. This daemon is still mirroring; the rows it adopted go when it stops. Restart it to apply.",
+        ? t("connection.daemonControls.mirrorPendingOn")
+        : t("connection.daemonControls.mirrorPendingOff"),
       pending: true,
     };
   }
   return {
     message: enabled
-      ? "On. Conversations you start in your own terminal appear here, read-only."
-      : "Off. Only sessions CADRE started appear here.",
+      ? t("connection.daemonControls.mirrorLiveOn")
+      : t("connection.daemonControls.mirrorLiveOff"),
     pending: false,
   };
 }
@@ -245,6 +259,7 @@ export function mirrorStatus(
  * off over an unknown value is worse than no switch.
  */
 function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement | null {
+  const tr = useT();
   const setting = daemon.mirror;
   if (setting === null) return null;
   const status = mirrorStatus(
@@ -260,15 +275,15 @@ function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement
           id="daemon-mirror"
           checked={setting.enabled}
           onCheckedChange={(checked) => daemon.setMirror(checked)}
-          aria-label="mirror sessions started outside CADRE"
+          aria-label={tr("connection.daemonControls.mirrorAria")}
         />
         <Label htmlFor="daemon-mirror" className="text-xs text-muted-foreground">
-          Mirror sessions started outside CADRE
+          {tr("connection.daemonControls.mirrorLabel")}
         </Label>
       </div>
       <p
         role="status"
-        aria-label="mirror status"
+        aria-label={tr("connection.daemonControls.mirrorStatusAria")}
         className={`text-[11px] ${status.pending ? "text-warn" : "text-muted-foreground"}`}
       >
         {status.message}
@@ -279,16 +294,16 @@ function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement
 
 /** `stopped  ws://...` / `running  ws://...  pid 61176, port 7878` - facts only, all from the engine. */
 function stateLine(status: DaemonStatus | null): string {
-  if (status === null) return "checking...";
+  if (status === null) return t("connection.daemonControls.stateChecking");
   if (status.state === "running") {
     const info = status.info;
     return info === undefined
-      ? `running  ${status.url}`
-      : `running  ${status.url}  pid ${info.pid}, port ${info.port}`;
+      ? t("connection.daemonControls.stateRunning", { url: status.url })
+      : t("connection.daemonControls.stateRunningInfo", { url: status.url, pid: info.pid, port: info.port });
   }
-  if (status.state === "starting") return `starting  ${status.url}`;
-  if (status.state === "stopped") return `stopped  ${status.url}  (nothing is listening)`;
-  return `failed  ${status.url}`;
+  if (status.state === "starting") return t("connection.daemonControls.stateStarting", { url: status.url });
+  if (status.state === "stopped") return t("connection.daemonControls.stateStopped", { url: status.url });
+  return t("connection.daemonControls.stateFailed", { url: status.url });
 }
 
 /**
@@ -330,6 +345,7 @@ function versionsLine(info: NonNullable<DaemonStatus["info"]>): string {
  * `cadre up` is a healthy, connected state and still needs to explain that the app will not stop it.
  */
 export function LocalDaemonSettings(): ReactElement | null {
+  const tr = useT();
   const daemon = useLocalDaemonControls();
   if (!daemon.available) return null;
 
@@ -341,29 +357,29 @@ export function LocalDaemonSettings(): ReactElement | null {
   const stoppable = canOfferStop(status);
 
   return (
-    <section aria-label="local daemon" className="flex flex-col gap-2 rounded-md bg-card p-3">
+    <section aria-label={tr("connection.daemonControls.sectionAria")} className="flex flex-col gap-2 rounded-md bg-card p-3">
       <div className="flex items-center justify-between gap-2">
-        <span className="text-xs font-medium text-muted-foreground">Local daemon</span>
+        <span className="text-xs font-medium text-muted-foreground">{tr("connection.daemonControls.sectionTitle")}</span>
         {daemon.paths?.isDev === true ? (
-          <span className="font-mono text-[10px] text-muted-foreground">dev engine</span>
+          <span className="font-mono text-[10px] text-muted-foreground">{tr("connection.daemonControls.devEngine")}</span>
         ) : null}
       </div>
 
-      <span aria-label="daemon state" className="font-mono text-xs text-foreground">{stateLine(status)}</span>
+      <span aria-label={tr("connection.daemonControls.stateAria")} className="font-mono text-xs text-foreground">{stateLine(status)}</span>
 
       {info !== undefined ? (
-        <span aria-label="daemon versions" className="text-[11px] text-muted-foreground">
+        <span aria-label={tr("connection.daemonControls.versionsAria")} className="text-[11px] text-muted-foreground">
           {versionsLine(info)}
         </span>
       ) : null}
 
-      {origin !== null ? <Note label="daemon origin" tone="warning">{origin}</Note> : null}
+      {origin !== null ? <Note label={tr("connection.daemonControls.originAria")} tone="warning">{origin}</Note> : null}
       {skew !== undefined ? (
-        <Note label="daemon protocol skew" tone="warning">{skewNote(skew, stoppable)}</Note>
+        <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew, stoppable)}</Note>
       ) : null}
       {failure !== undefined ? <FailureDetails error={failure} lines={daemon.logLines ?? failure.logTail ?? null} /> : null}
       {daemon.actionError !== null ? (
-        <Note label="daemon action error" tone="warning">{daemon.actionError}</Note>
+        <Note label={tr("connection.daemonControls.actionErrorAria")} tone="warning">{daemon.actionError}</Note>
       ) : null}
 
       {/* Directly above the button row, because "restart it to apply" is only a useful sentence
@@ -378,8 +394,8 @@ export function LocalDaemonSettings(): ReactElement | null {
             version mismatch to unlock it. */}
         {stoppable ? <RestartButton daemon={daemon} size="sm" /> : null}
         {info !== undefined || daemon.paths !== null ? (
-          <Button type="button" variant="outline" size="sm" aria-label="open daemon log folder" onClick={daemon.revealLog}>
-            Open log folder
+          <Button type="button" variant="outline" size="sm" aria-label={tr("connection.daemonControls.openLogFolderAria")} onClick={daemon.revealLog}>
+            {tr("connection.daemonControls.openLogFolder")}
           </Button>
         ) : null}
       </div>

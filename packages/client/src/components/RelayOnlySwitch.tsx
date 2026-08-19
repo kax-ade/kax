@@ -1,6 +1,7 @@
 import { useState } from "react";
 import type { TransportInfo } from "@cadre/transport/client";
 import { useController, useSessionState } from "../react/context.js";
+import { t, useT } from "../i18n/index.js";
 import { selectActiveServer, type ConnectionState } from "../store/context.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
@@ -73,14 +74,14 @@ export function relayOnlyStatus(
   if (connection !== "connected") {
     return {
       message: setting
-        ? "Your address will be hidden from peers when you next connect."
-        : "Peers may see your address when you next connect.",
+        ? t("connection.relayOnlySwitch.pendingOn")
+        : t("connection.relayOnlySwitch.pendingOff"),
       divergent: false,
     };
   }
   const live = transport?.relayOnly === true;
   if (setting && live) {
-    return { message: "In effect: this connection routes through the relay and hides your address.", divergent: false };
+    return { message: t("connection.relayOnlySwitch.inEffect"), divergent: false };
   }
   if (setting && !live) {
     /**
@@ -97,7 +98,7 @@ export function relayOnlyStatus(
      * quieter form.
      */
     return {
-      message: "Not in effect on this connection - your address is still visible to peers.",
+      message: t("connection.relayOnlySwitch.notInEffect"),
       divergent: true,
       needsReconnect: true,
     };
@@ -107,11 +108,11 @@ export function relayOnlyStatus(
     // Whether ICE actually picks one is up to the two networks, and a NAT that defeats every direct
     // pair will keep using TURN. Promising a direct connection would be a claim this cannot make.
     return {
-      message: "This connection is still relay-only. Direct connections are allowed again from your next connection.",
+      message: t("connection.relayOnlySwitch.stillRelayOnly"),
       divergent: true,
     };
   }
-  return { message: "Peers can see your address on this connection.", divergent: false };
+  return { message: t("connection.relayOnlySwitch.visible"), divergent: false };
 }
 
 /**
@@ -119,6 +120,7 @@ export function relayOnlyStatus(
  * by every surface that offers the setting, so the two cannot drift back apart.
  */
 export function RelayOnlySwitch({ id }: { id: string }) {
+  const tr = useT();
   const controller = useController();
   const server = useSessionState(selectActiveServer);
   const connection = useSessionState((s) => s.connection);
@@ -159,15 +161,15 @@ export function RelayOnlySwitch({ id }: { id: string }) {
             }
             setAsking(true);
           }}
-          aria-label="relay-only (hide IP from peers)"
+          aria-label={tr("connection.relayOnlySwitch.toggleAria")}
         />
         <Label htmlFor={id} className="text-xs text-muted-foreground">
-          Relay-only (hide IP from peers)
+          {tr("connection.relayOnlySwitch.toggleLabel")}
         </Label>
       </div>
       <p
         role="status"
-        aria-label="relay-only status"
+        aria-label={tr("connection.relayOnlySwitch.statusAria")}
         className={`text-[11px] ${status.divergent ? "text-warn" : "text-muted-foreground"}`}
       >
         {status.message}
@@ -177,7 +179,7 @@ export function RelayOnlySwitch({ id }: { id: string }) {
             className="ml-1 underline underline-offset-2 hover:no-underline"
             onClick={() => setAsking(true)}
           >
-            Reconnect to apply it
+            {tr("connection.relayOnlySwitch.reconnectCta")}
           </button>
         ) : null}
       </p>
@@ -220,43 +222,40 @@ function ReconnectForPrivacyDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const tr = useT();
   return (
     <Dialog open={open} onOpenChange={(next) => { if (!next) onCancel(); }}>
       <DialogContent showCloseButton={false} className="max-w-md">
         <DialogHeader>
-          <DialogTitle>Reconnect now to hide your address?</DialogTitle>
+          <DialogTitle>{tr("connection.reconnectForPrivacyDialog.title")}</DialogTitle>
         </DialogHeader>
         <div className="flex flex-col gap-2 text-sm text-muted-foreground">
-          <p className="text-foreground">
-            Whether peers see your address is decided when a connection is made, so this one has to be
-            replaced. Until it is, the peers you are connected to can still see your address.
-          </p>
-          <p>
-            Your sessions keep running on their machines and this window re-attaches to them. What goes
-            is here:
-          </p>
+          <p className="text-foreground">{tr("connection.reconnectForPrivacyDialog.lead")}</p>
+          <p>{tr("connection.reconnectForPrivacyDialog.whatGoes")}</p>
           <ul className="list-disc space-y-1 pl-5">
+            {/*
+              Each bullet is **one** key with `{{count}}` inside it, not a counted noun assembled
+              from fragments around the surrounding prose. The English these replace inflected in
+              three places at once - "closes"/"close", "1 message"/"N messages", and a bare
+              "is"/"are" interpolated into the JSX - and that last one is untranslatable on its
+              own: a copula is not a word every language has, let alone in that position. The
+              `_one`/`_other` suffixes are i18next's, so the singular and plural English stay
+              exactly what they were.
+            */}
             {openShells > 0 ? (
-              <li>
-                {openShells === 1 ? "1 terminal panel closes" : `${openShells} terminal panels close`} in
-                this window. The terminals themselves keep running on the machine.
-              </li>
+              <li>{tr("connection.reconnectForPrivacyDialog.shellsLost", { count: openShells })}</li>
             ) : null}
             {heldDrafts > 0 ? (
-              <li>
-                {heldDrafts === 1 ? "1 message" : `${heldDrafts} messages`} CADRE is holding after a
-                refusal {heldDrafts === 1 ? "is" : "are"} dropped - copy the text out first if you want
-                to keep it.
-              </li>
+              <li>{tr("connection.reconnectForPrivacyDialog.draftsLost", { count: heldDrafts })}</li>
             ) : null}
-            <li>A command still waiting for the daemon&apos;s answer stops being tracked here.</li>
+            <li>{tr("connection.reconnectForPrivacyDialog.pendingCommand")}</li>
           </ul>
         </div>
         <div className="flex justify-end gap-2">
           <Button variant="outline" onClick={onCancel}>
-            Not now
+            {tr("connection.reconnectForPrivacyDialog.cancel")}
           </Button>
-          <Button onClick={onConfirm}>Reconnect and hide my address</Button>
+          <Button onClick={onConfirm}>{tr("connection.reconnectForPrivacyDialog.confirm")}</Button>
         </div>
       </DialogContent>
     </Dialog>

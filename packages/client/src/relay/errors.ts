@@ -7,6 +7,8 @@
  * append the relay's own detail plus what to do about that status.
  */
 
+import { t } from "../i18n/index.js";
+
 /** The subset of `Response` these helpers need; the test fakes only supply `json`. */
 export interface RelayErrorResponse {
   status: number;
@@ -14,17 +16,22 @@ export interface RelayErrorResponse {
   json?: () => Promise<unknown>;
 }
 
-const ADVICE = new Map<number, string>([
-  [401, "Sign in to the relay again"],
-  [403, "Your account does not have permission for this"],
-  [404, "The relay has no record of it"],
-  [409, "It conflicts with something already on the relay; reload and try again"],
-  [429, "Too many requests; wait a moment and retry"],
-]);
+/**
+ * Status -> **key**, not status -> sentence. The map is module scope, so holding the resolved
+ * English here would freeze this file's half of the UI in whatever language was active when the
+ * module first loaded; `adviceFor` translates on lookup instead, at the moment the failure happens.
+ */
+const ADVICE = {
+  401: "connection.relayErrors.advice401",
+  403: "connection.relayErrors.advice403",
+  404: "connection.relayErrors.advice404",
+  409: "connection.relayErrors.advice409",
+  429: "connection.relayErrors.advice429",
+} as const satisfies Record<number, string>;
 
 function adviceFor(status: number): string {
-  if (status >= 500) return "The relay is unavailable; try again in a moment";
-  return ADVICE.get(status) ?? "";
+  if (status >= 500) return t("connection.relayErrors.advice5xx");
+  return status in ADVICE ? t(ADVICE[status as keyof typeof ADVICE]) : "";
 }
 
 function errorField(raw: unknown): string {
@@ -57,6 +64,8 @@ async function readDetail(res: RelayErrorResponse): Promise<string> {
 /** Builds `<what> failed (<status>): <relay detail>. <what the user can do>`. */
 export async function relayFailure(what: string, res: RelayErrorResponse): Promise<Error> {
   const suffix = [await readDetail(res), adviceFor(res.status)].filter((part) => part.length > 0).join(". ");
-  const head = `${what} failed (${res.status})`;
+  // `what` is the caller's own phrase ("provisioning org recovery"), passed through untouched;
+  // only the frame around it belongs to this file.
+  const head = t("connection.relayErrors.failureHead", { what, status: res.status });
   return new Error(suffix.length > 0 ? `${head}: ${suffix}` : head);
 }

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 import { selectActiveServer } from "../store/context.js";
 import { RelayOnlySwitch } from "./RelayOnlySwitch.js";
 import { SharePanel } from "./SharePanel.js";
@@ -19,6 +20,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "./ui/popover.js";
  * provisioning a second implementation would have to duplicate or silently skip.
  */
 export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
+  const t = useT();
   const server = useSessionState(selectActiveServer);
   const machines = useSessionState((s) => s.machines);
   // `ConnectionBar` mounts this whenever *any* server is joined, while everything below acts on the
@@ -38,7 +40,7 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button type="button" variant="outline" size="sm">Relay</Button>
+        <Button type="button" variant="outline" size="sm">{t("connection.relayControls.trigger")}</Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72">
         {server ? (
@@ -50,7 +52,7 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
               className="mt-2 w-full"
               onClick={() => void controller.connectRelayFanout()}
             >
-              Connect
+              {t("connection.relayControls.connect")}
             </Button>
             <ul className="mt-2">
               {[...machines.values()].map((machine) => (
@@ -58,18 +60,20 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   <div className="flex items-center">
                     <div className="flex w-full items-center gap-2 rounded-md px-2 py-1 text-left text-sm">
                       <span
-                        aria-label={machine.online ? "online" : "offline"}
+                        aria-label={machine.online
+                          ? t("connection.relayControls.onlineAria")
+                          : t("connection.relayControls.offlineAria")}
                         className={`h-2 w-2 rounded-full ${machine.online ? "bg-ok" : "bg-muted-foreground"}`}
                       />
                       <span>{machine.name}</span>
                     </div>
                     <button
                       type="button"
-                      title={`share ${machine.name}`}
+                      title={t("connection.relayControls.shareTitle", { name: machine.name })}
                       className="rounded-md px-2 py-1 text-xs text-muted-foreground hover:bg-accent"
                       onClick={() => setSharingMachineId((prev) => (prev === machine.machineId ? undefined : machine.machineId))}
                     >
-                      share
+                      {t("connection.relayControls.share")}
                     </button>
                   </div>
                   {machine.capabilities.length > 0 ? (
@@ -86,18 +90,22 @@ export function RelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
                   ) : null}
                 </li>
               ))}
-              {machines.size === 0 ? <li className="px-2 py-1 text-xs text-muted-foreground">no machines paired</li> : null}
+              {machines.size === 0 ? (
+                <li className="px-2 py-1 text-xs text-muted-foreground">{t("connection.relayControls.noMachines")}</li>
+              ) : null}
             </ul>
           </>
         ) : (
           <div className="flex flex-col gap-1 text-xs">
             <p className="font-medium">
-              {hasAnyServer ? "No server for this workspace" : "Not on a server"}
+              {hasAnyServer
+                ? t("connection.relayControls.noServerForWorkspaceTitle")
+                : t("connection.relayControls.notOnServerTitle")}
             </p>
             <p className="text-muted-foreground">
               {hasAnyServer
-                ? "Machines, sharing and relay-only mode belong to a server workspace. Pick or add one in the sidebar."
-                : "Join a server from the corner of the rail to connect this desktop to one."}
+                ? t("connection.relayControls.noServerForWorkspaceBody")
+                : t("connection.relayControls.notOnServerBody")}
             </p>
           </div>
         )}
