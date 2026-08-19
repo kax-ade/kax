@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { useTranslation } from "react-i18next";
@@ -46,14 +47,20 @@ describe("production wiring", () => {
    * the first assertion guards the *locale setting* rather than initialisation: without the
    * bootstrap call the app is correct but permanently English, which no rendering test would flag.
    */
+  /*
+   * Anchored to the vitest root rather than to `import.meta.url`: under the full-suite run the
+   * module URL is not a `file:` URL, so `readFileSync(new URL(...))` throws
+   * ERR_INVALID_URL_SCHEME -- and it throws only in the full run, passing in isolation, which is
+   * the most annoying possible way for a test to be wrong.
+   */
+  const source = (relative: string): string => readFileSync(join(process.cwd(), "src", relative), "utf8");
+
   it("starts the i18n bootstrap from the app entry", () => {
-    const main = readFileSync(new URL("../main.tsx", import.meta.url), "utf8");
-    expect(main).toContain("startI18nBootstrap(store)");
+    expect(source("main.tsx")).toContain("startI18nBootstrap(store)");
   });
 
   it("starts it from the scenario registry too, so screenshots and e2e honour a locale", () => {
-    const registry = readFileSync(new URL("../scenarios/registry.tsx", import.meta.url), "utf8");
-    expect(registry).toContain("startI18nBootstrap(store)");
+    expect(source("scenarios/registry.tsx")).toContain("startI18nBootstrap(store)");
   });
 });
 
