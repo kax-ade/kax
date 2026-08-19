@@ -24,6 +24,7 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { t } from "../i18n/index.js";
 import { fetchAltchaChallenge } from "../relay/accounts.js";
 import { solveChallenge, type AltchaChallenge, type SolveResult } from "./solve.js";
 
@@ -155,7 +156,9 @@ export function useAltcha(
 
       if (!result.ok) {
         if (result.reason === "aborted") return;
-        setState({ status: "failed", detail: "The verification check could not be completed." });
+        // Resolved here rather than at module scope: this runs when the solve gives up, so it
+        // speaks whatever language is current then rather than whichever one was loaded first.
+        setState({ status: "failed", detail: t("signin.altcha.solveFailed") });
         return;
       }
 

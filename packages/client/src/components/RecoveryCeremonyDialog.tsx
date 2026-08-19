@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { KeyRound, Plus, X } from "lucide-react";
 import { reconstructFromOpenedShares, type ReconstructionCheck } from "../crypto/shamir.js";
+import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
@@ -27,6 +28,7 @@ export function RecoveryCeremonyDialog({
   onRecovered,
   onClose,
 }: RecoveryCeremonyDialogProps) {
+  const t = useT();
   const [shares, setShares] = useState<string[]>(() => Array.from({ length: threshold }, () => ""));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string>();
@@ -55,8 +57,12 @@ export function RecoveryCeremonyDialog({
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-lg">
         <DialogHeader className="flex-row items-center justify-between space-y-0 text-left">
-          <DialogTitle className="text-sm">{flow === "org-key" ? "Org key recovery" : "Guardian recovery"}</DialogTitle>
-          <Button variant="ghost" size="icon" aria-label="close recovery ceremony" onClick={onClose}>
+          <DialogTitle className="text-sm">
+            {flow === "org-key"
+              ? t("signin.recoveryCeremony.titleOrgKey")
+              : t("signin.recoveryCeremony.titleGuardians")}
+          </DialogTitle>
+          <Button variant="ghost" size="icon" aria-label={t("signin.recoveryCeremony.closeAria")} onClick={onClose}>
             <X aria-hidden className="h-4 w-4" />
           </Button>
         </DialogHeader>
@@ -64,10 +70,10 @@ export function RecoveryCeremonyDialog({
         <div className="flex flex-col gap-3">
           {shares.map((share, index) => (
             <div key={index} className="flex flex-col gap-1.5">
-              <Label htmlFor={`recovery-share-${index}`} className="text-xs">Share {index + 1}</Label>
+              <Label htmlFor={`recovery-share-${index}`} className="text-xs">{t("signin.recoveryCeremony.shareLabel", { n: index + 1 })}</Label>
               <textarea
                 id={`recovery-share-${index}`}
-                aria-label={`recovery share ${index + 1}`}
+                aria-label={t("signin.recoveryCeremony.shareAria", { n: index + 1 })}
                 className={`min-h-16 resize-y rounded-md bg-accent px-3 py-2 font-mono text-xs ${FOCUS_RING}`}
                 value={share}
                 onChange={(event) => updateShare(index, event.target.value)}
@@ -78,11 +84,13 @@ export function RecoveryCeremonyDialog({
           <div className="flex flex-wrap items-center gap-2">
             <Button type="button" variant="outline" onClick={() => setShares((current) => [...current, ""])}>
               <Plus aria-hidden />
-              Add share
+              {t("signin.recoveryCeremony.addShare")}
             </Button>
             <Button type="button" onClick={() => void reconstruct()} disabled={busy || shares.filter((share) => share.trim()).length < threshold}>
               <KeyRound aria-hidden />
-              {busy ? "Reconstructing" : "Reconstruct"}
+              {busy
+                ? t("signin.recoveryCeremony.reconstructing")
+                : t("signin.recoveryCeremony.reconstructCta")}
             </Button>
           </div>
 

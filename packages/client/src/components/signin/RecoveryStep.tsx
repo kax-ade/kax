@@ -3,6 +3,7 @@ import { Copy } from "lucide-react";
 import type { RecoveryStatusResponse } from "@cadre/protocol";
 import { recoverWithCode } from "../../relay/enrolment.js";
 import type { JoinedServer } from "../../store/context.js";
+import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -31,39 +32,40 @@ export function ShowRecoveryCode({
   recoveryCode: string;
   onAcknowledged: () => void;
 }) {
+  const t = useT();
   const [copyStatus, setCopyStatus] = useState("");
 
   async function copy(): Promise<void> {
     if (typeof navigator === "undefined" || !navigator.clipboard) {
-      setCopyStatus("copy unavailable");
+      setCopyStatus(t("signin.recoveryStep.copyUnavailable"));
       return;
     }
     try {
       await navigator.clipboard.writeText(recoveryCode);
-      setCopyStatus("copied");
+      setCopyStatus(t("signin.recoveryStep.copied"));
     } catch {
-      setCopyStatus("copy failed");
+      setCopyStatus(t("signin.recoveryStep.copyFailed"));
     }
   }
 
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background p-4" role="status" aria-live="polite">
       <div>
-        <h2 className="text-sm font-semibold">Save this recovery code</h2>
+        <h2 className="text-sm font-semibold">{t("signin.recoveryStep.saveTitle")}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          Save this recovery code. It&apos;s the only way to recover your sessions if you lose all devices.
+          {t("signin.recoveryStep.saveBody")}
         </p>
       </div>
       <p className="select-all rounded-md border border-border bg-card px-3 py-2 font-mono text-lg font-semibold tracking-widest">
         {recoveryCode}
       </p>
       <div className="flex flex-wrap gap-2">
-        <Button type="button" variant="outline" onClick={() => void copy()} aria-label="copy recovery code">
+        <Button type="button" variant="outline" onClick={() => void copy()} aria-label={t("signin.recoveryStep.copyAria")}>
           <Copy aria-hidden />
-          Copy
+          {t("signin.recoveryStep.copyCta")}
         </Button>
         <Button type="button" onClick={onAcknowledged}>
-          I saved it
+          {t("signin.recoveryStep.acknowledgeCta")}
         </Button>
       </div>
       {copyStatus ? <p className="text-xs text-muted-foreground">{copyStatus}</p> : null}
@@ -86,6 +88,7 @@ export function RecoverWithCode({
   onSkipped: () => void;
   fetchImpl?: typeof fetch;
 }) {
+  const t = useT();
   const [showForm, setShowForm] = useState(false);
   const [code, setCode] = useState("");
   const [problem, setProblem] = useState("");
@@ -109,7 +112,7 @@ export function RecoverWithCode({
       // Null is a wrong code, which is an ordinary thing for a person to do rather than an
       // error to render as a stack of relay wording.
       if (unlocked === null) {
-        setProblem("incorrect recovery code");
+        setProblem(t("signin.recoveryStep.incorrectCode"));
         return;
       }
       onRecovered(unlocked);
@@ -123,18 +126,18 @@ export function RecoverWithCode({
   return (
     <div className="grid gap-3 rounded-md border border-border bg-background p-4">
       <div>
-        <h2 className="text-sm font-semibold">Recover this device</h2>
+        <h2 className="text-sm font-semibold">{t("signin.recoveryStep.recoverTitle")}</h2>
         <p className="mt-1 text-sm text-muted-foreground">
-          This account already has a recovery key. Use your recovery code to unlock recovery on this device.
+          {t("signin.recoveryStep.recoverBody")}
         </p>
       </div>
       {!showForm ? (
         <div className="flex flex-wrap gap-2">
           <Button type="button" onClick={() => setShowForm(true)}>
-            Recover with code
+            {t("signin.recoveryStep.recoverStartCta")}
           </Button>
           <Button type="button" variant="outline" onClick={onSkipped}>
-            Continue without recovery
+            {t("signin.recoveryStep.skipCta")}
           </Button>
         </div>
       ) : (
@@ -146,10 +149,10 @@ export function RecoverWithCode({
           }}
         >
           <div className="grid gap-2">
-            <Label htmlFor="signin-recovery-code">Recovery code</Label>
+            <Label htmlFor="signin-recovery-code">{t("signin.recoveryStep.codeLabel")}</Label>
             <Input
               id="signin-recovery-code"
-              aria-label="recovery code"
+              aria-label={t("signin.recoveryStep.codeAria")}
               value={code}
               placeholder="ABCD-EFGH-JKLM-NPQR"
               onChange={(event) => setCode(event.target.value.toUpperCase())}
@@ -158,14 +161,14 @@ export function RecoverWithCode({
           {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
           <div className="flex flex-wrap gap-2">
             <Button type="submit" disabled={busy || !code.trim()}>
-              {busy ? "Recovering..." : "Recover"}
+              {busy ? t("signin.recoveryStep.recoveringCta") : t("signin.recoveryStep.recoverCta")}
             </Button>
             {/* Disabled while a recovery is in flight. Skipping mid-request completes the
                 sign-in without the material, and then the request lands and completes it
                 again with it: two completions, and which one wins is a matter of timing. The
                 button before the form is not gated, because nothing is in flight there. */}
             <Button type="button" variant="outline" disabled={busy} onClick={onSkipped}>
-              Continue without recovery
+              {t("signin.recoveryStep.skipCta")}
             </Button>
           </div>
         </form>

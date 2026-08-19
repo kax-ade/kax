@@ -1,8 +1,10 @@
 import { useRef, useState } from "react";
+import { Trans } from "react-i18next";
 import { parseServerInvite } from "../../relay/invite.js";
 import { probeRelay, type RelayProbe } from "../../relay/version.js";
 import { BUILD_VERSION } from "../../platform/buildVersion.js";
 import { OFFICIAL_RELAY_URL, hasOfficialRelay } from "../../platform/officialRelay.js";
+import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -42,6 +44,7 @@ export function RelayStep({
    */
   officialRelayUrl?: string;
 }) {
+  const t = useT();
   const officialUrl = officialRelayUrl ?? OFFICIAL_RELAY_URL;
   const official = officialRelayUrl !== undefined ? officialUrl.trim() !== "" : hasOfficialRelay();
   const [choice, setChoice] = useState<"official" | "custom">(official && !initialUrl ? "official" : "custom");
@@ -110,7 +113,7 @@ export function RelayStep({
       }
       // The parsed origin, not the raw box: an invite link's `host` is `join`, and naming that in
       // a failure sentence would point the reader at a host that does not exist.
-      setProblem(explain(result, invite.relayUrl));
+      setProblem(explain(t, result, invite.relayUrl));
     } finally {
       setChecking(false);
     }
@@ -144,7 +147,7 @@ export function RelayStep({
         return;
       }
       setInsecure(null);
-      setProblem(explain(result, accepted.url));
+      setProblem(explain(t, result, accepted.url));
     } finally {
       setChecking(false);
     }
@@ -159,13 +162,13 @@ export function RelayStep({
       }}
     >
       <fieldset className="grid gap-3">
-        <legend className="sr-only">Which server</legend>
+        <legend className="sr-only">{t("signin.relayStep.legend")}</legend>
         {official ? (
           <label className="flex items-start gap-3 rounded-md border border-border p-3 text-sm">
             <input
               type="radio"
               name="relay-choice"
-              aria-label="join the public server"
+              aria-label={t("signin.relayStep.officialAria")}
               className="mt-1"
               checked={choice === "official"}
               onChange={() => {
@@ -174,7 +177,7 @@ export function RelayStep({
               }}
             />
             <span>
-              <span className="font-medium">Join the public server</span>
+              <span className="font-medium">{t("signin.relayStep.officialLabel")}</span>
               <span className="mt-0.5 block break-all font-mono text-xs text-muted-foreground">
                 {officialUrl}
               </span>
@@ -186,7 +189,7 @@ export function RelayStep({
           <input
             type="radio"
             name="relay-choice"
-            aria-label="enter an invite link or address"
+            aria-label={t("signin.relayStep.customAria")}
             className="mt-1"
             checked={choice === "custom"}
             onChange={() => {
@@ -195,11 +198,11 @@ export function RelayStep({
             }}
           />
           <span className="grid flex-1 gap-2">
-            <span className="font-medium">Paste an invite link or address</span>
+            <span className="font-medium">{t("signin.relayStep.customLabel")}</span>
             <Input
               id="signin-relay-url"
-              aria-label="invite link or address"
-              placeholder="cadre://join?relay=... or relay.example.com"
+              aria-label={t("signin.relayStep.urlAria")}
+              placeholder={t("signin.relayStep.urlPlaceholder")}
               value={url}
               // Guarded, unlike the radios: focusing the box the warning already came from must
               // not snatch "Continue anyway" away from the hand reaching for it. Only a real
@@ -229,23 +232,34 @@ export function RelayStep({
           className="grid gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm"
           role="alert"
         >
-          <p className="font-medium">This connection is not encrypted</p>
+          <p className="font-medium">{t("signin.relayStep.insecureTitle")}</p>
           <p className="text-muted-foreground">
-            <span className="break-all font-mono">{insecure.host}</span> was reached over{" "}
-            <span className="font-mono">http://</span>, so everything sent to it — your password
-            included — travels in the clear. Anyone between you and it can read or change it.
-            Only continue if you trust this address and this network.
+            {/* `Trans`, not three `t()` calls around two mono spans: the warning has to stay one
+                translatable unit, and where the host and the scheme fall inside it is the
+                translator's decision rather than this file's. */}
+            <Trans
+              i18nKey="signin.relayStep.insecureBody"
+              values={{ host: insecure.host }}
+              components={{
+                host: <span className="break-all font-mono" />,
+                scheme: <span className="font-mono" />,
+              }}
+            />
           </p>
           <div>
             <Button type="button" variant="destructive" disabled={checking} onClick={() => void continueInsecure()}>
-              {checking ? "Checking..." : "Continue anyway"}
+              {checking ? t("signin.relayStep.checking") : t("signin.relayStep.continueAnyway")}
             </Button>
           </div>
         </div>
       ) : null}
 
       <Button type="submit" disabled={checking || target.trim() === ""}>
-        {checking ? "Checking..." : insecure ? "Use a different address" : "Continue"}
+        {checking
+          ? t("signin.relayStep.checking")
+          : insecure
+            ? t("signin.relayStep.differentAddress")
+            : t("signin.relayStep.submitCta")}
       </Button>
     </form>
   );
@@ -257,7 +271,11 @@ export function RelayStep({
  * The distinctions exist because the remedies differ: a typo, someone else's server, and an
  * out-of-date app are three different problems and only one of them is worth retrying.
  */
-function explain(result: Exclude<RelayProbe, { kind: "ok" }>, target: string): string {
+function explain(
+  t: ReturnType<typeof useT>,
+  result: Exclude<RelayProbe, { kind: "ok" }>,
+  target: string,
+): string {
   const host = hostOf(target);
   switch (result.kind) {
     case "malformed":
@@ -265,13 +283,17 @@ function explain(result: Exclude<RelayProbe, { kind: "ok" }>, target: string): s
     // Reached only from `continueInsecure`, where the user has already said yes and the probe
     // refused anyway -- which under `allowInsecure` means the origin changed under it.
     case "insecure":
-      return `${host} would be contacted over an unencrypted connection.`;
+      return t("signin.relayStep.errorInsecure", { host });
     case "unreachable":
-      return `Couldn't reach ${host}. Check the address and your network connection.`;
+      return t("signin.relayStep.errorUnreachable", { host });
     case "not-cadre":
-      return `${host} answered, but it isn't a CADRE relay.`;
+      return t("signin.relayStep.errorNotCadre", { host });
     case "incompatible":
-      return `${host} needs a newer version of CADRE. This is ${BUILD_VERSION}; it needs at least ${result.minClientVersion}.`;
+      return t("signin.relayStep.errorIncompatible", {
+        host,
+        version: BUILD_VERSION,
+        minimum: result.minClientVersion,
+      });
   }
 }
 
