@@ -21,14 +21,20 @@ import { gotoScenario } from "./_ready";
  * can see -- and the English screenshot and e2e runs are unaffected, so the harness is left alone
  * and those scenarios simply are not captured in Chinese.
  */
-const SCENARIOS = [
-  "settings-appearance",
-  "settings-connection",
-  "settings-about",
-  "session-transcript",
-  "spawn-interface-chat",
-  "shell-terminal",
-];
+/*
+ * Three, not six, and the cut is about the runner rather than the coverage.
+ *
+ * This job is memory-starved: the CI box reports 4,917 MiB total, and the run that prompted this
+ * trim recorded free memory collapsing to ~115 MiB while three *other* specs (`app-boot`, and
+ * `csp` twice) timed out waiting for a scenario to become ready. Nothing in this file failed, but
+ * six Chromium pages of load on a job already at its ceiling is a cost worth not adding.
+ *
+ * The three kept are the ones that assert something distinct: the Language selector and CJK
+ * glyph rendering; the session pane, whose standing banner was the one string that shipped
+ * English into a Chinese UI; and a `<Trans>` surface with interpolation. The three dropped were
+ * confirming the same machinery on another screen.
+ */
+const SCENARIOS = ["settings-appearance", "session-transcript", "spawn-interface-chat"];
 
 test.beforeAll(() => {
   mkdirSync("screenshots", { recursive: true });
