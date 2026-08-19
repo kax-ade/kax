@@ -36,6 +36,48 @@ test("submitting composer text records session input", async ({ page }) => {
   );
 });
 
+/**
+ * Dropping a file, in a browser that has a real drag-and-drop implementation.
+ *
+ * jsdom has neither `DataTransfer` nor `DragEvent`, so the unit tests dispatch a hand-built event
+ * with the one field the library reads defined onto it - which proves the wiring and cannot prove
+ * that a real drag reaches it. This does: the transfer is built in the page, kept as a handle
+ * across two evaluations so the same object carries both events, and dispatched as the events
+ * Chromium itself would send.
+ *
+ * Tauri's native drag-drop is off (`dragDropEnabled: false`, set in 277a4986 because it suppressed
+ * in-webview HTML5 DnD and broke the dockview tab drag), so this HTML5 path is the only one there
+ * is in the desktop app as well as in browser mode.
+ */
+test("dropping a file onto the composer stages it as an attachment", async ({ page }) => {
+  await gotoScenario(page, "session-transcript");
+
+  const transfer = await page.evaluateHandle(() => {
+    const data = new DataTransfer();
+    data.items.add(new File(["a log line\n"], "cadred.log", { type: "text/plain" }));
+    return data;
+  });
+
+  const fire = (kind: string) =>
+    page.evaluate(
+      ({ kind, data }) => {
+        const field = document.querySelector("textarea[aria-label='Message']");
+        if (field === null) throw new Error("the composer has no message field");
+        field.dispatchEvent(new DragEvent(kind, { bubbles: true, cancelable: true, dataTransfer: data }));
+      },
+      { kind, data: transfer },
+    );
+
+  // Held over the composer: the zone says so, which is the only feedback there is that letting go
+  // will do anything at all.
+  await fire("dragenter");
+  await expect(page.locator("[data-dragging='true']")).toBeVisible();
+
+  await fire("drop");
+  await expect(page.getByText("cadred.log")).toBeVisible();
+  await expect(page.locator("[data-dragging='true']")).toHaveCount(0);
+});
+
 test("opens settings from the rail and changes theme mode", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
 

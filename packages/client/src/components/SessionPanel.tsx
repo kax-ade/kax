@@ -4,6 +4,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
 import { TERMINAL_GATED_NOTE, terminalAvailability } from "./SpawnModeChoice.js";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
+import { createStagingAttachmentAdapter } from "./transcript/attachmentAdapter.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { permissionBarState } from "./permissionBar.js";
 import { LeaseCountdown } from "./LeaseCountdown.js";
@@ -32,6 +33,21 @@ const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex"
  * and "the session is over" is the one that tells them not to go looking for a role change.
  * `undefined` when there is nothing to explain - a sendable composer needs no note.
  */
+/**
+ * Can a path under this working directory be put in a message and still come back whole?
+ *
+ * Empty is the ordinary case - a daemon that has not reported one yet. A line break is the
+ * pathological one: the staged path travels as its own line of the message text, so a `cwd`
+ * carrying one would arrive as two lines, and the agent would be handed a path that stops
+ * halfway. POSIX allows it in a directory name, nothing else here would notice, and the failure
+ * would look like the file was never written. Spaces are fine and deliberately allowed - the
+ * reader is an agent that quotes its own shell arguments, and half the home directories on
+ * Windows contain one.
+ */
+function placeable(cwd: string): boolean {
+  return cwd !== "" && !/[\r\n]/.test(cwd);
+}
+
 function composerReason(status: string | undefined, isObserver: boolean): string | undefined {
   if (status !== "running") return "This session is no longer running, so it accepts no more input.";
   if (isObserver) return "You are an observer in this session. An owner can make you a collaborator if you need to send.";
@@ -597,9 +613,60 @@ export function SessionPanel({
    * list arrives over the socket, so by the time there is a session to attach to, the socket is open.
    */
   const known = session !== undefined;
+  /**
+   * Why the last attachment did not happen, held here because nothing else can hold it.
+   *
+   * The adapter below is what discovers the failure, and the library gives it nowhere to throw to:
+   * paste, drop and the paperclip each swallow whatever `addAttachment` throws, and a rejected send
+   * surfaces as an unhandled rejection above the click. So the report travels by callback, from the
+   * adapter through this state to the composer's `problem` prop.
+   */
+  const [attachProblem, setAttachProblem] = useState<string | undefined>(undefined);
   // Stable across renders so the runtime adapter (and with it assistant-ui's conversion cache)
   // is not rebuilt on every store update.
-  const sendInput = useCallback((text: string) => controller.sendInput(sessionId, text), [controller, sessionId]);
+  const sendInput = useCallback(
+    (text: string) => {
+      // A message that went out retires the failure that was holding it back. The adapter clears
+      // this too, on the next accepted file, but someone who gave up on the attachment and sent the
+      // text by itself never reaches that path and should not be left with the red line.
+      setAttachProblem(undefined);
+      controller.sendInput(sessionId, text);
+    },
+    [controller, sessionId],
+  );
+
+  const attachMachineId = session?.machineId;
+  const attachCwd = session?.cwd;
+  const attachPathStyle = machine?.pathStyle;
+  /**
+   * Somewhere for a pasted screenshot to land.
+   *
+   * `undefined` for a session this pane cannot place - no machine row, or a daemon that reported no
+   * working directory - and that absence is the feature switch rather than a special case:
+   * `capabilities.attachments` is exactly `!!adapters.attachments`, so the composer degrades to
+   * today's text-only one instead of offering a paperclip that could only fail.
+   *
+   * Keyed on the three strings and not on `session`, which is a fresh row on every status update.
+   * Rebuilding the adapter would throw away the staging directory it has already prepared and reset
+   * the counter that keeps two files pasted within the same second from colliding.
+   */
+  const attachments = useMemo(
+    () =>
+      attachMachineId === undefined || attachCwd === undefined || !placeable(attachCwd)
+        ? undefined
+        : createStagingAttachmentAdapter({
+            machineId: attachMachineId,
+            cwd: attachCwd,
+            pathStyle: attachPathStyle,
+            // Wrapped rather than handed over by reference: these are methods on the controller
+            // object, and a bare `controller.writeFile` would be a hostage to the day one of them
+            // starts reading `this`.
+            makeDir: (id, path) => controller.makeDir(id, path),
+            writeFile: (id, path, bytes, opts) => controller.writeFile(id, path, bytes, opts),
+            onProblem: setAttachProblem,
+          }),
+    [attachMachineId, attachCwd, attachPathStyle, controller],
+  );
   useEffect(() => {
     if (!known) return;
     controller.attach(sessionId);
@@ -1048,6 +1115,7 @@ export function SessionPanel({
         sessionId={sessionId}
         onSend={sendInput}
         disabled={status !== "running" || isObserver}
+        attachments={attachments}
         viewerUserId={userId}
         ownsUnattributed={typedHere}
       >
@@ -1153,7 +1221,7 @@ export function SessionPanel({
             field that would not accept typing and no way to find out why. Both reasons are
             enforceable elsewhere (`disabled` above), so this only has to *say* which one applies.
           */
-          <TranscriptComposer reason={composerReason(status, isObserver)} />
+          <TranscriptComposer reason={composerReason(status, isObserver)} problem={attachProblem} />
         )}
       </TranscriptRuntimeProvider>
     </div>

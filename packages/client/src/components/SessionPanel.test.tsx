@@ -53,6 +53,8 @@ function noop(): Controller {
     openReview: vi.fn(),
     browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
     browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
+    makeDir: vi.fn(async () => {}),
+    writeFile: vi.fn(async () => {}),
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
     joinWorkspace: vi.fn(async () => {}),
@@ -1405,5 +1407,100 @@ describe("focus around the take-the-keyboard confirmation", () => {
     act(() => { withHolder(store, store.getState().userId, "You"); });
     expect(document.activeElement).toBe(opener);
     expect(document.activeElement?.textContent).toBe("Release");
+  });
+});
+
+/**
+ * A pasted file, all the way to the machine.
+ *
+ * This is the join the adapter's own suite cannot make: that the panel builds the adapter from
+ * *this* session's machine and working directory, that the bytes travel over the controller's fs
+ * methods, and that the path handed back is the one the daemon is told about. `seed` puts the
+ * session in `/x`, so everything below is relative to that.
+ */
+describe("attaching a file to a session", () => {
+  function pasteOf(files: File[]): Event {
+    // jsdom builds no `ClipboardEvent` carrying a file list, so the field the library reads is
+    // defined onto a plain event. The library's own dropzone suite does the same.
+    const event = new Event("paste", { bubbles: true, cancelable: true });
+    Object.defineProperty(event, "clipboardData", { value: { files }, configurable: true });
+    return event;
+  }
+
+  function livePanel(controller: Controller, extra: Partial<SessionSummary> = {}): HTMLElement {
+    const store = createSessionStore(); seed(store, "alive", extra);
+    render(<AppProvider value={{ store, controller }}><SessionPanel sessionId="s-1" /></AppProvider>);
+    return screen.getByPlaceholderText("Type a message...");
+  }
+
+  it("writes the bytes under the session's own working directory and sends the path", async () => {
+    const controller = noop();
+    const box = livePanel(controller);
+    fireEvent(box, pasteOf([new File(["png bytes"], "shot.png", { type: "image/png" })]));
+    await waitFor(() => expect(screen.getByText("shot.png")).toBeDefined());
+
+    fireEvent.change(box, { target: { value: "why is this red" } });
+    fireEvent.click(screen.getByRole("button", { name: "Send message" }));
+    await waitFor(() => expect(controller.sendInput).toHaveBeenCalled());
+
+    const sent = String(vi.mocked(controller.sendInput).mock.calls[0]?.[1]);
+    const [typed, path] = sent.split("\n\n");
+    expect(typed).toBe("why is this red");
+    expect(path).toMatch(/^\/x\/\.cadre\/attachments\/\d{8}-\d{6}-\d+[a-z0-9]{5}-shot\.png$/);
+
+    // The directory first, then its `.gitignore`, then the file the message names - all on the
+    // machine the session runs on. Asserted as a whole list, because the claim worth making is
+    // that nothing else was written anywhere else.
+    expect(controller.makeDir).toHaveBeenCalledWith("local", "/x/.cadre/attachments");
+    const writes = vi.mocked(controller.writeFile).mock.calls;
+    expect(writes.map((call) => [call[0], call[1]])).toEqual([
+      ["local", "/x/.cadre/attachments/.gitignore"],
+      ["local", path],
+    ]);
+    // Decoded rather than matched by type: `expect.any(Uint8Array)` compares constructors across
+    // realms and jsdom's is not Node's, and "a typed array arrived" is a weaker claim than "the
+    // file's contents did".
+    expect(new TextDecoder().decode(writes[1]?.[2])).toBe("png bytes");
+  });
+
+  /**
+   * A file the composer refused has to say so, and must not quietly become a message.
+   *
+   * The refusal is thrown out of the adapter's `add`, and the library catches and discards it -
+   * paste, drop and the paperclip all do - so the alert this asserts on is the only thing left
+   * that knows. The size is faked rather than allocated: the check reads `File.size` and nothing
+   * else, and a real 33 MB buffer would cost the suite time to prove the same point.
+   */
+  it("says why a file was refused, and sends nothing", async () => {
+    const controller = noop();
+    const box = livePanel(controller);
+    const huge = new File(["x"], "core.dmp", { type: "application/octet-stream" });
+    Object.defineProperty(huge, "size", { value: 40 * 1024 * 1024 });
+    fireEvent(box, pasteOf([huge]));
+
+    await waitFor(() => expect(screen.getByRole("alert").textContent).toMatch(/core\.dmp/));
+    expect(screen.getByRole("alert").textContent).toMatch(/limited to 32 MB/);
+    // Reachable from the field, not merely printed near it.
+    const ids = (box.getAttribute("aria-describedby") ?? "").split(" ");
+    expect(ids).toContain(screen.getByRole("alert").id);
+    expect(controller.writeFile).not.toHaveBeenCalled();
+    expect(controller.sendInput).not.toHaveBeenCalled();
+  });
+
+  /**
+   * A working directory whose name contains a line break gets no attachments at all.
+   *
+   * The staged path travels as its own line of the message text, so a `cwd` carrying a newline
+   * would reach the agent as two lines and a path that stops halfway - and the failure would look
+   * exactly like a file that was never written, because everything up to the send succeeded.
+   * POSIX permits the name, so here is the only place it can be noticed. The pane degrades to the
+   * text-only composer it had before this feature, which is what it already does for a session
+   * whose working directory the daemon has not reported.
+   */
+  it("will not place a file under a working directory with a line break in its name", () => {
+    const controller = noop();
+    livePanel(controller, { cwd: "/x/two\nlines" });
+
+    expect(screen.queryByRole("button", { name: "Attach a file" })).toBeNull();
   });
 });
