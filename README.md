@@ -70,6 +70,26 @@ plain browser where no Rust process exists in the page: `@cadre/protocol` (the Z
 webview). They are frontend support libraries, not daemon leftovers — deleting them would
 break browser mode.
 
+## Supported platforms
+
+| Surface | Floor | Why this one |
+| --- | --- | --- |
+| macOS desktop | **macOS 13 Ventura** | The Tauri webview *is* the system WebKit, and Ventura is the oldest release whose **shipped** Safari (16.1) can execute the bundle without the user updating anything. |
+| Windows desktop | **Windows 10 1809** | WebView2 is evergreen and installs as far back as Windows 7, so the engine is never the constraint here; 1809 is simply the oldest build Microsoft still services. |
+| Linux desktop | **WebKitGTK 2.38+** (Ubuntu 22.04+, Debian 12+, Fedora 36+) | Tauri 2 links `webkit2gtk-4.1`, which rules out Debian 11 and Ubuntu 20.04; 2.38 is the WebKitGTK contemporaneous with Safari 16. |
+| Browser / web build | **Safari 16, Chrome 110, Edge 110, Firefox 110** | What `build.target` transpiles to. Chrome/Edge/Firefox 110 are Safari 16's contemporaries, so the two floors describe one era. |
+
+**This cuts off macOS 12 Monterey and earlier.** Safari 16 *was* offered to Monterey and Big
+Sur as an update, so some macOS 12 machines have a webview new enough — but an un-updated one
+does not, and an installer can only gate on the OS version. Refusing to install is the point:
+a bundle whose webview cannot run it installs happily and then shows a blank window.
+
+The decision, and the full WebKit-vs-macOS argument behind it, lives in
+[`packages/client/src/platform/supported.ts`](./packages/client/src/platform/supported.ts) —
+`vite.config.ts` imports the build target from there and `src-tauri/tauri.conf.json` carries
+the macOS floor, with `supported.test.ts` holding the two consistent. Nobody here has a macOS
+13 machine, so "runs on Ventura" is reasoned from the WebKit version rather than measured.
+
 ## Packages
 
 Two workspaces. A pnpm monorepo — seven TypeScript packages in `packages/*` plus the Go

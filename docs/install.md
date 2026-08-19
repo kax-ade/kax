@@ -41,6 +41,7 @@ in ways that look unrelated. See
 | Node.js | **≥ 22** | Verified on 26.2.0. `engines.node` enforces the floor. |
 | pnpm | **11.5.2** | Pinned by `packageManager` in `package.json`. |
 | Git | any | |
+| Operating system | **macOS 13+, Windows 10 1809+, or WebKitGTK 2.38+** (Ubuntu 22.04+, Debian 12+, Fedora 36+) | The desktop app's floor, not the build's. The macOS one is enforced: `bundle.macOS.minimumSystemVersion` is 13.0, so a `.dmg` **declines to install on macOS 12 and earlier** rather than installing an app whose WebKit cannot run it. See [supported platforms](../README.md#supported-platforms). |
 | Tauri's prerequisites | per platform | **Only** for the native desktop window — a Rust toolchain plus whatever else your OS needs (on Windows, the MSVC build tools and WebView2). See <https://tauri.app/start/prerequisites/>. The CLI, the daemon and the browser-served GUI need none of it. Verified: `cargo 1.96.0` here built the release window and both Windows installers ([§5a](#5a-building-an-installer)). |
 
 > **`crates/` is not part of this install.** The repository also holds a Cargo workspace —
