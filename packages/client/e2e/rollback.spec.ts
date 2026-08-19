@@ -28,6 +28,43 @@ import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
 import { gotoScenario, reloadWorkbench } from "./_ready";
 
+/**
+ * **This file's cases run one at a time, opting out of `fullyParallel` for this file only.**
+ *
+ * Every case here is a *sequence* of whole-workbench boots rather than one: seed a workbench, walk
+ * away to a neutral page, rewrite VS Code's editor memento in IndexedDB, boot again, and in two of
+ * them boot a third time to prove the next run recovers. That is 1.8 boots per case against at most
+ * 1.0 in every other spec in this directory, and it is the only file above 1.0 — so when
+ * `fullyParallel` (#305) let a file's own cases run at once, this is the file where the concurrent
+ * weight landed.
+ *
+ * **The three runs that identify the cause, rather than a guess about it.**
+ *
+ * | run | mode | workers | result |
+ * |---|---|---|---|
+ * | before #305 | file-parallel | 3 | green, 5.9m — these five ran serially in one worker |
+ * | 32167594443 | `fullyParallel` | 3 | the **three** cases that rewrite the memento failed |
+ * | 32229004891 | `fullyParallel` | 2 | the **two** of those three that are adjacent failed |
+ *
+ * The failures are positional, which is what makes them diagnosable. Under `fullyParallel` each
+ * case is its own job and the jobs are dispatched in declaration order, so N workers run N adjacent
+ * cases; at three workers all three memento-rewriting cases were in flight together and all three
+ * timed out, and at two workers the adjacent pair did while the third — which then ran beside
+ * another file — passed. The two failures were reported 0.48s apart (08:30:28.44 and 08:30:28.92),
+ * i.e. they were the same 30 seconds.
+ *
+ * The remedy is therefore the arrangement that was green: this file's cases serialised, while
+ * `fullyParallel` keeps working for every other file. `mode: "default"` rather than `"serial"`
+ * deliberately — `"serial"` would *skip* the remaining cases after a failure, which is exactly the
+ * evidence a future recurrence needs.
+ *
+ * **What this does not claim.** It cannot make a case here immune to a heavy case in another file
+ * landing on the other worker; nothing short of one worker could. It does not need to: the
+ * pre-#305 baseline had precisely that arrangement at a *higher* worker count and was green, so
+ * cross-file company is a load these cases demonstrably survive and their own company is not.
+ */
+test.describe.configure({ mode: "default" });
+
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
 const SESSION_TYPE_ID = "cadre.sessionEditor";
 const EDITOR_MEMENTO_KEY = "memento/workbench.parts.editor";
