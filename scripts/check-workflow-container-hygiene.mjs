@@ -132,21 +132,44 @@ function stepsOf(source) {
 }
 
 /**
- * Container names a step starts, and the `--name` values it could not resolve to a literal.
+ * A step's text with whole-line comments dropped and line continuations joined.
  *
- * Line continuations are joined first: `docker run -d --name cadre-api --network host \` keeps the
- * name on the command's first line today, but a reflow that moved it to the next one must not turn
- * a checked container into an invisible one.
+ * The comment strip is not tidiness, it is the same defect `check-test-env-gates.mjs` documents in
+ * its own header: that check once accepted a **comment** mentioning `NAME=1` as proof a workflow
+ * set it. The steps in `services-image.yml` carry long prose blocks that name these containers and
+ * quote the `docker run` that failed, so without this a comment saying the containers *used to* be
+ * removed would satisfy {@link removesAll}, and a comment quoting a `docker run --name` would
+ * invent a container that no step starts. Neither line executes, so neither may count.
+ *
+ * A whole-line `#` is a comment in YAML and in shell alike, so dropping those is exact. Trailing
+ * comments are left in place here and stripped only by {@link removesAll}, where cutting too much
+ * can only make the check refuse to believe in a removal - never invent one.
+ *
+ * Continuations are joined because `docker run -d --name cadre-api --network host \` keeps the name
+ * on the command's first line today, and a reflow that moved it to the next one must not turn a
+ * checked container into an invisible one.
+ *
+ * @param {string} text
+ */
+function executable(text) {
+  return text
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*#/.test(line))
+    .join("\n")
+    .replace(/\\\r?\n\s*/g, " ");
+}
+
+/**
+ * Container names a step starts, and the `--name` values it could not resolve to a literal.
  *
  * @param {string} text
  */
 function startedBy(text) {
-  const joined = text.replace(/\\\r?\n\s*/g, " ");
   /** @type {string[]} */
   const names = [];
   /** @type {string[]} */
   const unresolved = [];
-  for (const line of joined.split(/\r?\n/)) {
+  for (const line of executable(text).split(/\r?\n/)) {
     if (!/\bdocker\s+(?:run|create)\b/.test(line)) continue;
     for (const match of line.matchAll(RUN_NAME)) {
       const value = match[1] ?? match[2] ?? match[3] ?? "";
@@ -159,7 +182,10 @@ function startedBy(text) {
 
 /** Whether a step removes every one of `names` with `docker rm`. */
 function removesAll(text, names) {
-  const joined = text.replace(/\\\r?\n\s*/g, " ");
+  const joined = executable(text)
+    .split(/\r?\n/)
+    .map((line) => line.replace(/\s#.*$/, ""))
+    .join("\n");
   if (!/\bdocker\s+rm\b/.test(joined)) return false;
   // The names may be listed on the `docker rm` line, or driven by a `for name in ...` loop above
   // it. Both really do remove them, so the whole step's text is the haystack.
@@ -222,7 +248,10 @@ for (const file of files) {
   const teardowns = steps.flatMap((step, index) =>
     index > last && removesAll(step.text, names) ? [{ step, index }] : [],
   );
-  const unconditional = teardowns.find(({ step }) => step.if !== null && /^always\(\)$/.test(step.if));
+  // `if: always()` and `if: ${{ always() }}` are the same condition; both are spelled in the wild.
+  const unconditional = teardowns.find(
+    ({ step }) => step.if !== null && /^(?:\$\{\{\s*always\(\)\s*\}\}|always\(\))$/.test(step.if),
+  );
   if (unconditional === undefined) {
     const near = teardowns.map(({ step }) => `"${step.name}" (if: ${step.if ?? "none"})`).join(", ");
     problems.push(
