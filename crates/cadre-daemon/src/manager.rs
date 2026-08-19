@@ -825,9 +825,45 @@ impl SessionManager {
     ///
     /// A revoked user and an unknown one are deliberately indistinguishable here: both are "no
     /// role", and D2's deny-by-default wants one answer, not two.
+    ///
+    /// **Ownership outranks the share map**, which is why it is consulted first rather than as a
+    /// fallback. See [`Self::set_machine_owner`].
     #[must_use]
     pub fn machine_role_for(&self, user_id: &str) -> Option<Role> {
-        self.inner.with_state(|state| state.default_roles.get(user_id).copied().flatten())
+        self.inner.with_state(|state| {
+            if state.machine_owner.as_deref() == Some(user_id) {
+                return Some(Role::Owner);
+            }
+            state.default_roles.get(user_id).copied().flatten()
+        })
+    }
+
+    /// 3R: this machine's owner, as the relay reports it — the forwarder's `GET
+    /// /machines/{id}/owner`, applied on connect and again on every `refresh_grantees`.
+    ///
+    /// # Why this is not a `set_default_role` call
+    ///
+    /// `ShareRole` is `collaborator | observer` and has no `owner` variant, by design: the relay
+    /// cannot mint a share that says "owner", and `ManagerHost` widens the two it can into `Role`
+    /// in one place so that fact stays stated once. Ownership therefore needs its own door.
+    ///
+    /// # Why it is checked before the share map
+    ///
+    /// The relay declines to write a `Share` row for the owner precisely because the lattice reads
+    /// shares before ownership, so one would silently demote them on their own machine
+    /// (`services/api/internal/relay/shares.go`). Checking ownership first here makes that
+    /// guarantee local: it holds even if a future relay, or a hand-written row, disagrees, and it
+    /// means a revocation cannot strip the owner — the same rule the forwarder's `revoke` guard
+    /// already enforces on the key-grant side, now enforced on the role side too.
+    ///
+    /// Without this, an owner reaching their own machine **over the relay** resolved to no role at
+    /// all — `local_owner_role_resolver` short-circuits to `owner` only for loopback connections —
+    /// so `fs.roots` answered an empty scoped root list and every listing was denied `no-role`.
+    /// Terminals are gated on the same answer.
+    pub fn set_machine_owner(&self, user_id: &str) {
+        self.inner.with_state(|state| {
+            state.machine_owner = Some(user_id.to_string());
+        });
     }
 
     /// 0c: relay-merged presence injected by the forwarder; rebroadcast to local clients.

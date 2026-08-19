@@ -55,6 +55,7 @@ use std::time::Duration;
 use base64::Engine as _;
 use cadre_archive::{HttpRequest, HttpResponse, HttpTransport, SessionKeyStore};
 use cadre_crypto::{generate_signing_key_pair, SigningKeyPairB64};
+use cadre_daemon::{AdapterRegistry, Deps, SessionManager};
 use cadre_forwarder::host::ForwarderHost;
 use cadre_forwarder::{MachineIdentity, RelayForwarder, RelayForwarderOptions};
 use cadre_protocol::generated::{FrameScope, KeyGrant, RelayFrame, SessionListResult};
@@ -630,6 +631,13 @@ async fn a_machine_and_a_user_exchange_sealed_traffic_through_the_real_relay() {
 /// whose text **and bulk** directions both reach the uplink and both address the same principal.
 struct FsHost {
     fs: cadre_fs::FsManager,
+    /// Where `set_machine_owner` lands, for the case that has one.
+    ///
+    /// `None` in the collaborator case below, which pins its role with a closure and has no manager
+    /// to consult -- and whose point is precisely that a *share* is what grants access there. The
+    /// owner case wires the real `SessionManager`, because the fact under test is that the relay's
+    /// answer to `GET /machines/{id}/owner` reaches it and becomes a role.
+    roles: Option<SessionManager>,
 }
 
 /// The owned reply context. `cadred::fs::RelayFsContext`, in twelve lines.
@@ -678,6 +686,15 @@ fn fs_context(caller: &cadre_forwarder::Caller) -> Arc<dyn cadre_fs::ReplyContex
 impl ForwarderHost for FsHost {
     fn list_sessions(&self) -> Vec<cadre_protocol::generated::SessionSummary> {
         vec![summary(SESSION)]
+    }
+
+    /// The production wrapper chain (`RelayFsHost` -> `SharedMachineHost` -> `ManagerHost`) does
+    /// exactly this at its innermost hop. Forwarding it is not optional: the trait's default body is
+    /// a no-op, so a host that omits this compiles, connects, and denies the owner their own disk.
+    fn set_machine_owner(&self, user_id: &str) {
+        if let Some(roles) = self.roles.as_ref() {
+            roles.set_machine_owner(user_id);
+        }
     }
 
     /// No broadcast: every `fs.*` answer here goes back down the requesting caller's channel, and
@@ -813,7 +830,7 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
             public_key: machine.public_key.clone(),
             secret_key: machine.secret_key.clone(),
         },
-        Arc::new(FsHost { fs }) as Arc<dyn ForwarderHost>,
+        Arc::new(FsHost { fs, roles: None }) as Arc<dyn ForwarderHost>,
         Arc::new(LiveRest {
             key: relay.key.clone(),
             kid: relay.kid.clone(),
@@ -993,6 +1010,184 @@ async fn a_relay_collaborator_reads_and_writes_a_granted_file_through_the_real_r
         std::fs::read(&target).expect("the file the relay caller wrote"),
         b"hello relay",
         "the bytes on disk are the ones that crossed the relay"
+    );
+
+    forwarder.stop().await;
+    user.close().await;
+    cadre_archive::revoke_writer_lease(MACHINE);
+}
+
+/// **The machine's own owner browsing it over the real relay** -- the empty Browse dialog, fenced.
+///
+/// # What this covers that the unit tests cannot
+///
+/// The unit tests establish the rule (`cadre-daemon/tests/roles.rs`) and that the wrapper chain
+/// forwards it (`cadred::fs`, `cadred::daemon`). Neither can establish the *premise*: that the
+/// forwarder asks the relay who the owner is, that the answer arrives as a role before any frame
+/// does, and that the id it carries is the same id the **relay stamps** on an inbound frame. Those
+/// three are one fact, and it is only true across two independent implementations -- so it is only
+/// testable against the real Go relay.
+///
+/// The setup is the production one, deliberately impoverished:
+///
+/// - **no grants at all.** `FsRootSources` is empty, exactly as a freshly enrolled machine is. A
+///   granted project would hide the bug, because a scoped root list is non-empty then.
+/// - **no shares.** `LiveRest` answers `GET /machines/{id}/shares` with `[]`, which is what the real
+///   relay answers for a machine nobody has shared -- `computeMachineShares` skips the owner on
+///   purpose (`services/api/internal/relay/shares.go:88`), so this is not a gap in the fake.
+///
+/// The one thing that makes the owner an owner, therefore, is `GET /machines/{id}/owner`.
+#[tokio::test]
+async fn the_machines_owner_browses_it_over_the_real_relay() {
+    let binary = relay_or_skip!("the_machines_owner_browses_it_over_the_real_relay");
+    let relay = Relay::start(&binary, "live-owner-fs").await;
+
+    // A directory that is granted to nobody. Listing it is the assertion: a scoped caller cannot,
+    // and an owner does not need a grant to read their own disk.
+    let mine = common::TempDir::new_public("live-owner-mine");
+    std::fs::write(mine.0.join("mine.txt"), b"my own file").expect("write the fixture");
+
+    let manager = SessionManager::new(Deps::new(Arc::new(AdapterRegistry::new())));
+    let fs = {
+        let roles = manager.clone();
+        cadre_fs::FsManager::builder()
+            .authorizer(Arc::new(cadre_fs::FsAuthorizer::new(
+                cadre_fs::FsRootSources::new().build(),
+                // The production resolver, not a test double. Over a relay connection it consults
+                // `machine_role_for` and nothing else, which is why an owner with no share was
+                // indistinguishable from a stranger.
+                cadre_fs::local_owner_role_resolver(move |user_id| roles.machine_role_for(user_id)),
+            )))
+            .build()
+    };
+
+    // ---- the human's side. The relay stamps this id on every frame it forwards.
+    let owner = generate_signing_key_pair();
+    let (user, principal, mut user_events) = RelayClient::connect(
+        RelayClientOptions::new(relay.ws_url()),
+        StaticToken(token(&relay.key, &relay.kid, "user", OWNER)),
+    )
+    .await
+    .expect("the user connects to the real relay");
+    assert_eq!(principal.id, OWNER);
+    assert!(user.join_machine(MACHINE).await.expect("the room request is acked"));
+
+    // ---- the machine's side.
+    assert_eq!(
+        manager.machine_role_for(OWNER),
+        None,
+        "before the uplink runs, nothing on this machine has any reason to know who owns it"
+    );
+
+    let machine = generate_signing_key_pair();
+    let fence_dir = common::TempDir::new_public("live-owner-fence");
+    let keys = Arc::new(SessionKeyStore::new());
+    let mut options = RelayForwarderOptions::new(
+        relay.http_url(),
+        "binding-live-owner",
+        MachineIdentity {
+            machine_id: MACHINE.to_owned(),
+            public_key: machine.public_key.clone(),
+            secret_key: machine.secret_key.clone(),
+        },
+        Arc::new(FsHost { fs, roles: Some(manager.clone()) }) as Arc<dyn ForwarderHost>,
+        Arc::new(LiveRest {
+            key: relay.key.clone(),
+            kid: relay.kid.clone(),
+            machine: MACHINE.to_owned(),
+            machine_public_key: machine.public_key.clone(),
+            owner: SigningKeyPairB64 {
+                public_key: owner.public_key.clone(),
+                secret_key: owner.secret_key.clone(),
+            },
+            second_device: None,
+        }) as Arc<dyn HttpTransport>,
+        Arc::clone(&keys),
+    );
+    options.fence = Some(cadre_archive::ClaimOptions {
+        path: Some(fence_dir.0.join("fence-counter")),
+        writer_id: Some("w-live-owner".to_owned()),
+    });
+    options.log = Some(Arc::new(|line: &str| eprintln!("forwarder: {line}")));
+    let forwarder = RelayForwarder::new(options);
+    forwarder.start().await.expect("the uplink starts against the real relay");
+
+    assert_eq!(
+        manager.machine_role_for(OWNER),
+        Some(cadre_protocol::generated::Role::Owner),
+        "starting the uplink is what teaches the machine who owns it -- and it learned it from the \
+         relay, over the same REST surface the key sealing already used"
+    );
+
+    let machine_key = next_matching(&mut user_events, "the machine key grant", |event| {
+        let RelayEvent::Event { name, data } = event else { return None };
+        if name != "key.grant" {
+            return None;
+        }
+        let grant: KeyGrant = serde_json::from_value(data.clone()?.get("grant")?.clone()).ok()?;
+        (grant.scope == FrameScope::Machine)
+            .then(|| common::open_grant(&grant, &owner.secret_key))
+            .flatten()
+    })
+    .await;
+
+    // ---- 1. `fs.roots`: the call the Browse dialog makes first, and the one that came back empty.
+    send_command(
+        &user,
+        &machine_key,
+        serde_json::json!({
+            "type": "fs.roots",
+            "requestId": "r-roots",
+            "machineId": MACHINE,
+        }),
+    );
+    let roots = next_matching(&mut user_events, "the fs.roots result", |event| {
+        let RelayEvent::Frame(frame) = event else { return None };
+        let body = open_body(frame, &machine_key);
+        (body["type"] == "fs.roots.result").then_some(body)
+    })
+    .await;
+
+    assert_eq!(roots["error"], serde_json::Value::Null, "the roots call failed: {roots}");
+    assert_eq!(
+        roots["scoped"],
+        serde_json::Value::Null,
+        "`scoped` is the flag the picker reads as 'you may only see what was shared with you', and \
+         the owner of the machine is not such a caller: {roots}"
+    );
+    assert!(
+        roots["roots"].as_array().is_some_and(|list| !list.is_empty()),
+        "the empty list behind the empty Browse dialog: {roots}"
+    );
+    assert!(
+        roots["home"].as_str().is_some_and(|home| !home.is_empty()),
+        "the picker opens on `home`, so an absent one is an empty dialog even with roots: {roots}"
+    );
+
+    // ---- 2. `fs.listDir` of a directory nobody granted. Roots alone would not prove this: a root
+    // list is a menu, and the bug was that every entry behind it answered `no-role`.
+    send_command(
+        &user,
+        &machine_key,
+        serde_json::json!({
+            "type": "fs.listDir",
+            "requestId": "r-list",
+            "machineId": MACHINE,
+            "path": mine.0.to_string_lossy(),
+        }),
+    );
+    let listed = next_matching(&mut user_events, "the fs.listDir result", |event| {
+        let RelayEvent::Frame(frame) = event else { return None };
+        let body = open_body(frame, &machine_key);
+        (body["type"] == "fs.listDir.result").then_some(body)
+    })
+    .await;
+    assert_eq!(listed["error"], serde_json::Value::Null, "the listing was refused: {listed}");
+    assert!(
+        listed["entries"]
+            .as_array()
+            .is_some_and(|entries| entries.iter().any(|entry| entry["name"] == "mine.txt")),
+        "the owner listed their own directory and did not see what is in it: {listed}"
     );
 
     forwarder.stop().await;

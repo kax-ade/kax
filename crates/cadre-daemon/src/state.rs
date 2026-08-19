@@ -322,6 +322,19 @@ pub(crate) struct State {
     /// [`Self::effective_role`] fall through to its `collaborator` default and *promote* a revoked
     /// observer.
     pub default_roles: HashMap<String, Option<Role>>,
+    /// 3R: the relay's answer to `GET /machines/{id}/owner` — the one user whose access to this
+    /// machine comes from **owning** it rather than from a share.
+    ///
+    /// Separate from [`Self::default_roles`] because that map is the share snapshot and the relay
+    /// never issues a self-share: `computeMachineShares` skips the owner deliberately, since the
+    /// lattice consults shares before ownership and a workspace member maps to `collaborator`, so a
+    /// self-share would *demote* them on their own machine. The consequence was that the owner
+    /// reaching their own machine over the relay resolved to no role at all, and every `fs.*`
+    /// request was denied `no-role` — an empty Browse dialog on your own filesystem.
+    ///
+    /// A plain `Option<String>`, not a set: a machine has one owner, and re-reading it on every
+    /// `refresh_grantees` means a transfer takes effect on the next refresh.
+    pub machine_owner: Option<String>,
 
     pub conversation_of: HashMap<String, LiveConversation>,
     /// Sessions whose agent is being torn down for a rebind.
@@ -428,6 +441,7 @@ impl State {
             connections: OrderedMap::default(),
             roles: HashMap::new(),
             default_roles: HashMap::new(),
+            machine_owner: None,
             conversation_of: HashMap::new(),
             rebinding: HashSet::new(),
             rebind_active: HashSet::new(),

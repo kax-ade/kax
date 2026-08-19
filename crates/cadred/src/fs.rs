@@ -417,6 +417,10 @@ impl ForwarderHost for RelayFsHost {
         self.inner.set_default_role(user_id, role);
     }
 
+    fn set_machine_owner(&self, user_id: &str) {
+        self.inner.set_machine_owner(user_id);
+    }
+
     fn revoke_default_role(&self, user_id: &str) {
         self.inner.revoke_default_role(user_id);
     }
@@ -698,6 +702,30 @@ mod tests {
             )
         }
 
+        fn roots_result(&self) -> cadre_protocol::generated::FsRootsResult {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|e| match e {
+                    DaemonEvent::FsRootsResult(r) => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("an fs.roots.result")
+        }
+
+        fn list_result(&self) -> cadre_protocol::generated::FsListDirResult {
+            self.events
+                .lock()
+                .unwrap()
+                .iter()
+                .find_map(|e| match e {
+                    DaemonEvent::FsListDirResult(r) => Some(r.clone()),
+                    _ => None,
+                })
+                .expect("an fs.listDir.result")
+        }
+
         fn read_result(&self) -> cadre_protocol::generated::FsReadFileResult {
             self.events
                 .lock()
@@ -723,6 +751,9 @@ mod tests {
         binary: bool,
         /// How many times the wrapper passed a broadcast subscription through. See issue #177.
         subscribed: Mutex<usize>,
+        /// Whatever `set_machine_owner` was told, so the wrapper's delegation is observable rather
+        /// than inferred from behaviour three layers away.
+        owner: Mutex<Option<String>>,
     }
 
     impl ForwarderHost for InnerHost {
@@ -767,6 +798,10 @@ mod tests {
                 self.bulk.lock().unwrap().push(frame.header.r#type.clone());
             })
         }
+
+        fn set_machine_owner(&self, user_id: &str) {
+            *self.owner.lock().unwrap() = Some(user_id.to_string());
+        }
     }
 
     /// One granted directory and a manager scoped to a single relay collaborator.
@@ -786,6 +821,29 @@ mod tests {
                 }),
             )))
             .build()
+    }
+
+    fn roots_cmd(request_id: &str) -> cadre_protocol::generated::ClientCommand {
+        cadre_protocol::generated::ClientCommand::FsRootsCmd(cadre_protocol::generated::FsRootsCmd {
+            r#type: cadre_protocol::generated::FsRootsCmd::TYPE.to_string(),
+            request_id: request_id.to_string(),
+            machine_id: "m1".to_string(),
+        })
+    }
+
+    fn list_dir_cmd(
+        path: &std::path::Path,
+        request_id: &str,
+    ) -> cadre_protocol::generated::ClientCommand {
+        cadre_protocol::generated::ClientCommand::FsListDirCmd(
+            cadre_protocol::generated::FsListDirCmd {
+                r#type: cadre_protocol::generated::FsListDirCmd::TYPE.to_string(),
+                request_id: request_id.to_string(),
+                machine_id: "m1".to_string(),
+                path: path.to_string_lossy().into_owned(),
+                stat: None,
+            },
+        )
     }
 
     fn read_cmd(path: &std::path::Path, request_id: &str) -> cadre_protocol::generated::ClientCommand {
@@ -911,6 +969,115 @@ mod tests {
             "a shared relay principal reads inside the grant"
         );
         assert_eq!(shared.payload(), b"hi");
+    }
+
+    /// **This machine's owner, reaching it over the relay, holds their own filesystem.**
+    ///
+    /// The reported symptom was an empty Browse dialog on your own disk, and it came from two
+    /// individually correct decisions composing into a third nobody made. `local_owner_role_resolver`
+    /// hands `owner` to a *loopback* connection and to nobody else; and the relay deliberately never
+    /// issues the owner a share, because a self-share would put a `Share` row on them and the lattice
+    /// reads shares before ownership, so it would silently demote them on their own machine. Between
+    /// them the owner arrived over the relay carrying no role at all -- and the desktop app takes the
+    /// relay path even for a machine sitting on the same desk.
+    ///
+    /// Both halves are asserted on one host, because the "before" is a **successful-looking** reply:
+    /// a result frame with no error, `scoped: true` and zero roots. A test that only checked the
+    /// "after" would pass just as happily against a resolver that handed `owner` to every relay
+    /// caller alive, which is the mistake with the larger blast radius.
+    #[tokio::test]
+    async fn the_machines_owner_browses_it_over_the_relay() {
+        let granted = tempdir("relay-owner-granted");
+        let elsewhere = tempdir("relay-owner-elsewhere");
+        std::fs::write(elsewhere.join("mine.txt"), b"hi").expect("write");
+        let manager = manager();
+
+        let root = granted.to_string_lossy().into_owned();
+        let fs = {
+            let roots = FsRootSources::new()
+                .projects(move || vec![RootSource::new("p1", root.clone())])
+                .build();
+            let manager = manager.clone();
+            FsManager::builder()
+                .authorizer(Arc::new(FsAuthorizer::new(
+                    roots,
+                    local_owner_role_resolver(move |u| manager.machine_role_for(u)),
+                )))
+                .build()
+        };
+        let host = RelayFsHost::new(Arc::new(InnerHost::default()) as Arc<dyn ForwarderHost>, fs);
+
+        // Before: the machine has not been told who owns it, which is the state every daemon was in.
+        let before = Arc::new(RelayWire::default());
+        host.handle(roots_cmd("r1"), &before.caller("u-owner")).await;
+        let empty = before.roots_result();
+        assert_eq!(empty.scoped, Some(true));
+        assert!(
+            empty.roots.is_empty(),
+            "the picker had nothing to offer, and no error to explain it: {empty:?}"
+        );
+
+        // After: the relay's `GET /machines/:id/owner`, applied.
+        manager.set_machine_owner("u-owner");
+
+        let after = Arc::new(RelayWire::default());
+        host.handle(roots_cmd("r2"), &after.caller("u-owner")).await;
+        let listed = after.roots_result();
+        assert_eq!(listed.scoped, None, "the owner browses the machine, not a set of grants");
+        assert!(!listed.roots.is_empty(), "the owner is offered the machine's roots");
+        assert!(!listed.home.is_empty(), "...and their own home, which a scoped caller is not told");
+
+        // And browsing really works, outside the one granted project: that directory is what the
+        // picker exists to reach, since a path has to be reachable before it can become a checkout.
+        let dir = Arc::new(RelayWire::default());
+        host.handle(list_dir_cmd(&elsewhere, "r3"), &dir.caller("u-owner")).await;
+        let entries = dir.list_result();
+        assert!(entries.error.is_none(), "the owner lists an ungranted directory: {entries:?}");
+        assert!(entries.entries.iter().any(|e| e.name == "mine.txt"));
+
+        // A share cannot demote the owner of the machine it is on. The relay declines to mint one
+        // for exactly this reason; asserting it here means the guarantee survives a relay that stops
+        // agreeing, and a revocation that arrives carrying the wrong user id.
+        manager.set_default_role("u-owner", Role::Observer);
+        manager.revoke_default_role("u-owner");
+        let still = Arc::new(RelayWire::default());
+        host.handle(list_dir_cmd(&elsewhere, "r4"), &still.caller("u-owner")).await;
+        assert!(
+            still.list_result().error.is_none(),
+            "ownership outranks the share map, including an explicit revocation"
+        );
+
+        // The negative, on the same host: all of the above must still fail for everybody else.
+        let stranger = Arc::new(RelayWire::default());
+        host.handle(list_dir_cmd(&elsewhere, "r5"), &stranger.caller("u-other")).await;
+        assert_eq!(
+            stranger
+                .list_result()
+                .error_detail
+                .and_then(|e| e.denied)
+                .as_ref()
+                .map(cadre_protocol::generated::FsDenialReason::as_str),
+            Some("no-role"),
+            "naming an owner must widen nothing for anybody else"
+        );
+    }
+
+    /// `RelayFsHost` passes `set_machine_owner` down.
+    ///
+    /// Worth its own test because the trait method has a **default no-op body** -- needed so hosts
+    /// with no manager behind them are unaffected -- and this crate stacks two decorators in front of
+    /// `ManagerHost` (`RelayFsHost` over `SharedMachineHost`). A hop that inherits the no-op instead
+    /// of forwarding compiles, says nothing, and reproduces the empty Browse dialog exactly.
+    #[tokio::test]
+    async fn the_machine_owner_is_passed_down_to_the_inner_host() {
+        let dir = tempdir("relay-owner-delegation");
+        let inner = Arc::new(InnerHost::default());
+        let host =
+            RelayFsHost::new(Arc::clone(&inner) as Arc<dyn ForwarderHost>, relay_fs(&dir, "u"));
+
+        host.set_machine_owner("u-owner");
+
+        assert_eq!(inner.owner.lock().unwrap().as_deref(), Some("u-owner"));
     }
 
     /// A command this host does not own is handed to the inner one **unmoved**.
