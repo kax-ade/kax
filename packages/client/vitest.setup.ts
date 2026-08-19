@@ -44,3 +44,22 @@ if (typeof Element !== "undefined") {
     Element.prototype.scrollTo = () => {};
   }
 }
+
+/**
+ * `Blob.arrayBuffer` (and so `File.arrayBuffer`), which jsdom 24 still does not implement.
+ *
+ * Every real target has it - it is how the composer's attachment adapter reads a pasted screenshot
+ * before staging it on the session's machine - so without this the code under test throws
+ * "arrayBuffer is not a function" in jsdom and nowhere else. `FileReader` is implemented, so the
+ * shim is the standard method expressed in terms of the older one.
+ */
+if (typeof Blob !== "undefined" && !Blob.prototype.arrayBuffer) {
+  Blob.prototype.arrayBuffer = function arrayBuffer(this: Blob): Promise<ArrayBuffer> {
+    return new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result as ArrayBuffer);
+      reader.onerror = () => reject(reader.error ?? new Error("could not read the blob"));
+      reader.readAsArrayBuffer(this);
+    });
+  };
+}

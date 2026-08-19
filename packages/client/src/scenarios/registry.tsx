@@ -677,6 +677,60 @@ function seedActiveTranscript(store: StoreApi<SessionState>, sessionId = "sessio
 }
 
 /**
+ * The composer holding a pasted image and a dragged file.
+ *
+ * Staged by dispatching a real paste at the real field, because an attachment chip is composer
+ * *state* - there is no prop to seed it with, and a hand-built row of chips would be a picture of
+ * markup nobody ships. The event is assembled by hand for the same reason the unit tests assemble
+ * one: `clipboardData` is not settable through `ClipboardEvent`'s constructor everywhere, and the
+ * library reads exactly one field off it.
+ *
+ * The `data-scenario-loading` sentinel is what keeps the shot honest. `markReady` waits for it to
+ * go, and the chips arrive a microtask after the paste, so without it the screenshot is of an empty
+ * composer taken a frame too early - the same trap `ScenarioTerminal` documents above.
+ */
+function ScenarioComposerAttachment({ sessionId }: { sessionId: string }) {
+  const [staged, setStaged] = useState(false);
+  const pasted = useRef(false);
+
+  useEffect(() => {
+    if (staged) return;
+    let cancelled = false;
+    const poll = (): void => {
+      if (cancelled) return;
+      const box = document.querySelector<HTMLTextAreaElement>("textarea[aria-label='Message']");
+      if (box && !pasted.current) {
+        pasted.current = true;
+        const event = new Event("paste", { bubbles: true, cancelable: true });
+        Object.defineProperty(event, "clipboardData", {
+          value: {
+            files: [
+              new File(["fake png bytes"], "Screenshot 2026-08-19 at 14.05.png", { type: "image/png" }),
+              new File(["fake log bytes"], "cadred.log", { type: "text/plain" }),
+            ],
+          },
+        });
+        box.dispatchEvent(event);
+      }
+      if (document.body.textContent?.includes("cadred.log")) {
+        setStaged(true);
+        return;
+      }
+      requestAnimationFrame(poll);
+    };
+    requestAnimationFrame(poll);
+    return () => { cancelled = true; };
+  }, [staged]);
+
+  return (
+    <>
+      {staged ? null : <span data-scenario-loading hidden />}
+      <SessionPanel sessionId={sessionId} />
+    </>
+  );
+}
+
+/**
  * A session running in a terminal, with real bytes coming down the real channel.
  *
  * The frames go out through `MockSessionTransport`, so they travel the production path -
@@ -3278,6 +3332,19 @@ export const SCENARIOS: Scenario[] = [
         draft: "rebase onto main and rerun the transport tests",
       });
       return renderComponent(store, controller, <SessionPanel sessionId={sessionId} />);
+    },
+  },
+  {
+    id: "session-composer-attachment",
+    title: "Session - a pasted image and a dragged file",
+    description:
+      "Two attachments waiting in the composer. `session.input` carries a string and nothing else, "
+      + "so on send the bytes go up the fs channel to `<cwd>/.cadre/attachments/` and the message "
+      + "carries the paths - which is why the chips name files rather than showing thumbnails.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      const sessionId = seedActiveTranscript(store);
+      return renderComponent(store, controller, <ScenarioComposerAttachment sessionId={sessionId} />);
     },
   },
   {
