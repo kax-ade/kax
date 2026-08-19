@@ -122,6 +122,73 @@ async fn machine_role_for_reports_absence_rather_than_a_default() {
     assert_eq!(h.manager.machine_role_for("u-obs"), Some(Role::Observer));
 }
 
+/// **A machine's owner holds `owner` on it, and no share can take that away.**
+///
+/// `default_roles` is the relay's share snapshot, and the relay deliberately never puts the owner in
+/// it: a self-share would be a `Share` row on the owner, and since the lattice consults shares before
+/// ownership it would *demote* them on their own machine (`services/api/internal/relay/shares.go`).
+/// So ownership arrives by its own door and is read before the map rather than after it.
+///
+/// What that fixes: `local_owner_role_resolver` short-circuits to `owner` only for **loopback**
+/// connections, so before this the machine's owner reaching it over the relay was indistinguishable
+/// from a stranger — `None`, and `FsAuthorizer` denies by default. The desktop app takes the relay
+/// path even for the machine it is running on, so this was every self-hosted user's Browse dialog.
+#[tokio::test]
+async fn the_machine_owner_holds_owner_and_no_share_can_lower_it() {
+    let h = owned().await;
+    assert_eq!(h.manager.machine_role_for("u-owner"), None, "until the relay says so");
+
+    h.manager.set_machine_owner("u-owner");
+    assert_eq!(h.manager.machine_role_for("u-owner"), Some(Role::Owner));
+    assert_eq!(h.manager.machine_role_for("u-other"), None, "and nobody else is promoted with them");
+
+    // Ordering, which is the whole reason the check is not a fallback: a share that named the owner
+    // -- one the relay will not mint, but a hand-written row or a future relay could -- must not
+    // demote them, and neither must a revocation aimed at them.
+    h.manager.set_default_role("u-owner", Role::Observer);
+    assert_eq!(h.manager.machine_role_for("u-owner"), Some(Role::Owner));
+    h.manager.revoke_default_role("u-owner");
+    assert_eq!(h.manager.machine_role_for("u-owner"), Some(Role::Owner));
+
+    // ...while the revocation path still works for everyone it is actually for (issue #103).
+    h.manager.set_default_role("u-obs", Role::Observer);
+    h.manager.revoke_default_role("u-obs");
+    assert_eq!(h.manager.machine_role_for("u-obs"), None);
+}
+
+/// **A transfer moves the role; it does not add one.**
+///
+/// Ownership is checked before the share map and outranks everything in it, so the one thing that
+/// must still be able to take it away is a later answer from the relay naming somebody else. The
+/// field is a single `Option<String>` rather than a set precisely so that this is a replacement, and
+/// `refresh_grantees` re-reads `GET /machines/{id}/owner` every time it runs -- but a claim in a doc
+/// comment is not a test, and nothing else here would fail if `set_machine_owner` accumulated.
+///
+/// The second half is the part that is easy to get wrong. Having *been* the owner must leave no
+/// residue: the moment the relay says the machine is someone else's, the previous owner is worth
+/// exactly what the share snapshot says they are worth -- which is `observer` here, and would be
+/// nothing at all if the new owner had also unshared them.
+#[tokio::test]
+async fn transferring_the_machine_demotes_the_previous_owner_to_whatever_their_share_says() {
+    let h = owned().await;
+    h.manager.set_default_role("u-was-owner", Role::Observer);
+    h.manager.set_machine_owner("u-was-owner");
+    assert_eq!(h.manager.machine_role_for("u-was-owner"), Some(Role::Owner));
+
+    h.manager.set_machine_owner("u-new-owner");
+
+    assert_eq!(h.manager.machine_role_for("u-new-owner"), Some(Role::Owner));
+    assert_eq!(
+        h.manager.machine_role_for("u-was-owner"),
+        Some(Role::Observer),
+        "the previous owner falls back to their share, rather than keeping a role the relay moved"
+    );
+
+    // And with the share gone too, they are nobody -- the state a real transfer-then-unshare leaves.
+    h.manager.revoke_default_role("u-was-owner");
+    assert_eq!(h.manager.machine_role_for("u-was-owner"), None);
+}
+
 /// **Revoking a machine-level role must not *promote* the user** (issue #103, the daemon half of
 /// #148's S1).
 ///

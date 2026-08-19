@@ -580,6 +580,10 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
     /// A withdrawn share takes the terminals too, for the reason a *changed* one does — more so:
     /// this principal holds no role here at all now, and a ring cleared only on close would hand
     /// back the pre-revocation screen if they ever regained access.
+    fn set_machine_owner(&self, user_id: &str) {
+        self.inner.set_machine_owner(user_id);
+    }
+
     fn revoke_default_role(&self, user_id: &str) {
         self.inner.revoke_default_role(user_id);
         self.shells.revoke(user_id);
@@ -838,5 +842,43 @@ mod tests {
             viewers: Vec::new(),
         });
         assert_eq!(heard.lock().expect("heard").len(), 1, "the subscription outlived its handle");
+    }
+
+    /// The relay's answer to "who owns this machine" reaches the manager through **both** wrappers.
+    ///
+    /// The same hazard as the test above, and a worse one: `set_machine_owner` has a default no-op
+    /// body on `ForwarderHost` — it must, so hosts with no manager behind them are unaffected — so a
+    /// wrapper that forgets to forward it compiles, warns about nothing, and leaves the owner of this
+    /// machine holding no filesystem role at all when they arrive over the relay. That is an empty
+    /// Browse dialog on your own disk, which is how the defect was found. Asserted on the chain
+    /// `start_forwarders` really builds rather than on `ManagerHost` alone, because `ManagerHost` was
+    /// never the layer that dropped it.
+    #[test]
+    fn the_relays_machine_owner_reaches_the_manager_through_both_wrappers() {
+        use cadre_forwarder::ForwarderHost;
+
+        let manager = SessionManager::new(Deps::new(Arc::new(create_adapter_registry())));
+        let shells = ShellManager::builder(
+            Arc::new(|_| None),
+            Arc::new(|_| unreachable!("no terminal is opened in this test")),
+        )
+        .build();
+        let host = SharedMachineHost {
+            inner: cadre_forwarder::ManagerHost::new(manager.clone(), "b1"),
+            shells: Arc::new(shells),
+        };
+        let host = crate::fs::RelayFsHost::new(Arc::new(host), cadre_fs::FsManager::builder().build());
+
+        assert_eq!(manager.machine_role_for("u-owner"), None, "nobody holds a role yet");
+
+        host.set_machine_owner("u-owner");
+
+        assert_eq!(
+            manager.machine_role_for("u-owner"),
+            Some(cadre_protocol::generated::Role::Owner),
+            "some layer of the host chain swallowed the machine owner"
+        );
+        // Naming an owner grants nothing to anyone else.
+        assert_eq!(manager.machine_role_for("u-other"), None);
     }
 }

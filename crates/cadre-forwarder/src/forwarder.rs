@@ -572,6 +572,10 @@ impl RelayForwarder {
 
         let owner = self.inner.rest.owner(&token).await?;
         self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+        // `Grantees` is about *keys*: it decides who a registry snapshot is sealed to. The host
+        // needs the same fact as a *role*, because the relay never shares a machine with its own
+        // owner and so nothing else would ever tell the daemon that this user may read its disk.
+        self.inner.host.set_machine_owner(&owner.user_id);
 
         *self.inner.machine_key.lock().expect("machine key mutex poisoned") =
             generate_symmetric_key();
@@ -1371,7 +1375,11 @@ impl RelayForwarder {
         let token = self.token();
         if let Ok(owner) = self.inner.rest.owner(&token).await {
             self.inner.grantees.lock().expect("grantees mutex poisoned").set_owner(&owner);
+            self.inner.host.set_machine_owner(&owner.user_id);
         }
+        // Inside the `Ok`, so a failed lookup leaves the last known owner in place rather than
+        // clearing it: a relay that is briefly unreachable must not lock the owner out of their own
+        // machine, which is the failure this whole path exists to prevent.
         // Opened *before* the request goes out, so every live event that could race the answer is
         // seen. See `Inner::live_share_changes`.
         let watch = self.begin_share_watch();

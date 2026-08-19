@@ -134,6 +134,23 @@ pub trait ForwarderHost: Send + Sync {
         let _ = (user_id, role);
     }
 
+    /// 3R: who **owns** this machine, from `GET /machines/:id/owner`.
+    ///
+    /// Separate from [`Self::set_default_role`] because [`ShareRole`] cannot say `owner` — see the
+    /// note on the `ManagerHost` implementation — and because the relay deliberately never issues
+    /// the owner a share. Without this the owner reaching their own machine over the relay holds no
+    /// role at all, and `fs.*` denies them their own filesystem.
+    ///
+    /// Idempotent, and called again on every grantee refresh, so an ownership transfer lands on the
+    /// next one.
+    ///
+    /// The default body is a no-op so that hosts with no manager behind them are unaffected — but a
+    /// host that *wraps* another one must forward this, as `cadred`'s two decorators do. Inheriting
+    /// the no-op in a wrapper is silent and reproduces exactly the bug this method was added for.
+    fn set_machine_owner(&self, user_id: &str) {
+        let _ = user_id;
+    }
+
     /// Issue #103: this user holds **no** machine-level role here any more — the relay's
     /// `share.revoked`.
     ///
@@ -279,6 +296,12 @@ impl ForwarderHost for ManagerHost {
 
     fn revoke_default_role(&self, user_id: &str) {
         self.manager.revoke_default_role(user_id);
+    }
+
+    fn set_machine_owner(&self, user_id: &str) {
+        // No widening to do, and that asymmetry with `set_default_role` above is the point: this
+        // role is not a `ShareRole` at all, which is why it needs a method of its own.
+        self.manager.set_machine_owner(user_id);
     }
 
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
