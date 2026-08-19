@@ -70,6 +70,28 @@ plain browser where no Rust process exists in the page: `@cadre/protocol` (the Z
 webview). They are frontend support libraries, not daemon leftovers — deleting them would
 break browser mode.
 
+## Supported platforms
+
+| Surface | Floor | Why this one |
+| --- | --- | --- |
+| macOS desktop | **macOS 13 Ventura** | The Tauri webview *is* the system WebKit, and Ventura is the oldest release whose **shipped** Safari (16.1) can execute the bundle without the user updating anything. |
+| Windows desktop | **Windows 10 1809** | WebView2 is evergreen on Windows 10+, so the engine is not the constraint; 1809 is the oldest build Microsoft still services (via LTSC 2019). Below Windows 10, WebView2 is frozen at 109 — under the Chrome floor anyway. |
+| Linux desktop | **WebKitGTK 2.38+** — a fully updated Ubuntu 22.04+, Debian 12+ or current Fedora | Tauri 2 links `webkit2gtk-4.1` (WebKitGTK 2.32+), which rules out Debian 11 and Ubuntu 20.04; 2.38 is the WebKitGTK contemporaneous with Safari 16. Ubuntu 22.04 *shipped* 2.36 and reaches 2.38+ only via updates. |
+| Browser / web build | **Safari 16, Chrome 110, Edge 110, Firefox 110** | The floor `build.target` transpiles **syntax** to — not a measurement of the app running there. Only Safari is coupled to an OS floor; the other three update themselves everywhere, so 110 (Feb 2023) is set a few months past Safari 16.1 (Oct 2022) rather than alongside it. |
+
+**This cuts off macOS 12 Monterey and earlier.** Safari 16 *was* offered to Monterey and Big
+Sur as an update, so some macOS 12 machines have a webview new enough — but an un-updated one
+does not, and a bundle can only declare a floor in terms of the OS version. Failing loudly is
+the point: `minimumSystemVersion` becomes `LSMinimumSystemVersion`, so macOS refuses to launch
+the app with "requires macOS 13.0 or later" instead of opening a blank window. (The `.dmg` is a
+disk image and does not itself gate — the `.app` can be copied off it and then will not start.)
+
+The decision, and the full WebKit-vs-macOS argument behind it, lives in
+[`packages/client/src/platform/supported.ts`](./packages/client/src/platform/supported.ts) —
+`vite.config.ts` imports the build target from there and `src-tauri/tauri.conf.json` carries
+the macOS floor, with `supported.test.ts` holding the two consistent. Nobody here has a macOS
+13 machine, so "runs on Ventura" is reasoned from the WebKit version rather than measured.
+
 ## Packages
 
 Two workspaces. A pnpm monorepo — seven TypeScript packages in `packages/*` plus the Go
