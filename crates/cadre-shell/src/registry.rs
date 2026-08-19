@@ -35,6 +35,8 @@ pub struct ShellProcessRecord {
 pub type ReadFile = Arc<dyn Fn(&Path) -> std::io::Result<String> + Send + Sync>;
 pub type WriteFile = Arc<dyn Fn(&Path, &str) -> std::io::Result<()> + Send + Sync>;
 pub type ImageProbe = Arc<dyn Fn(u32, &str) -> bool + Send + Sync>;
+/// Is the process now holding this pid the one a record was written for? See [`start_matches`].
+pub type StartProbe = Arc<dyn Fn(u32, &str) -> bool + Send + Sync>;
 
 /// The probes [`ShellProcessRegistry`] performs against the real machine, each injectable because
 /// each of them is a place a test would otherwise have to create a process to exercise.
@@ -45,6 +47,8 @@ pub struct ShellProcessRegistryDeps {
     pub is_alive: Arc<dyn Fn(u32) -> bool + Send + Sync>,
     /// Does the live process with this pid look like the shell we recorded? See [`image_matches`].
     pub matches_image: ImageProbe,
+    /// Identity, as opposed to [`Self::matches_image`]'s "runs a program of the same name".
+    pub matches_start: StartProbe,
     pub kill: Arc<dyn Fn(u32) + Send + Sync>,
     pub booted_at: Arc<dyn Fn() -> i64 + Send + Sync>,
 }
@@ -67,6 +71,7 @@ impl Default for ShellProcessRegistryDeps {
             }),
             is_alive: Arc::new(default_is_alive),
             matches_image: Arc::new(image_matches),
+            matches_start: Arc::new(start_matches),
             // SIGKILL, forced. This runs at startup against a process from a *previous* boot of
             // this daemon: there is nobody left to be polite on behalf of, and the escalation timer
             // that makes a graceful kill honest belongs to a live `ShellHandle`.
@@ -197,6 +202,91 @@ fn parse_net_statistics_since(text: &str) -> Option<i64> {
 /// by a process with the same image — a second `cmd.exe` inheriting the number. Removing that needs
 /// a durable OS-level ownership marker (a job object on Windows, a cgroup on Linux), which is a
 /// larger mechanism than the leak it would close.
+/// How far a live process's start may sit from the record's before it is a different process.
+///
+/// The record is written immediately after the spawn, so the honest delta is sub-second; this is
+/// slack for `ps` reporting whole seconds and for a clock that moved. Kept **tight on purpose**: it
+/// is the window in which a recycled pid can still be mistaken for the original, and the cost of
+/// being too tight is a leaked shell rather than somebody else's process group.
+pub const START_TOLERANCE_MS: i64 = 10_000;
+
+/// Is a live process's start time the one the record claims?
+///
+/// Pure, so the comparison can be tested without a process to point it at. `None` - the probe could
+/// not answer - is **false**: an unverifiable pid is not killed.
+#[must_use]
+pub fn started_at_matches(recorded: &str, actual_ms: Option<i64>) -> bool {
+    let Some(actual) = actual_ms else {
+        return false;
+    };
+    let Ok(parsed) = chrono::DateTime::parse_from_rfc3339(recorded) else {
+        // An unparseable record cannot be checked, so it cannot be trusted either.
+        return false;
+    };
+    (parsed.timestamp_millis() - actual).abs() <= START_TOLERANCE_MS
+}
+
+/// The identity half of the reconcile guard, and the one place the platform difference lives.
+///
+/// **POSIX only, and that is a statement about blast radius rather than about effort.** The kill this
+/// gates spells itself `kill -<signal> -<pid>` there, so a mis-identified pid takes an entire process
+/// group with it. On Windows the same call is `taskkill /T`, which walks the pid's real parent chain:
+/// a mis-identified pid loses that process and its children, which is the blast radius the image
+/// check already accepted, and no unrelated job can be caught in it. So Windows keeps the two guards
+/// it had rather than gaining a probe that would have to shell out to WMI once per record.
+#[cfg(not(windows))]
+#[must_use]
+pub fn start_matches(pid: u32, recorded: &str) -> bool {
+    started_at_matches(recorded, process_started_ms(pid))
+}
+
+#[cfg(windows)]
+#[must_use]
+pub fn start_matches(_pid: u32, _recorded: &str) -> bool {
+    true
+}
+
+/// Epoch ms at which the process holding this pid started, via its elapsed time.
+///
+/// `ps -o etime=` rather than `lstart`, because `etime` is a fixed `[[dd-]hh:]mm:ss` and `lstart` is
+/// a locale-formatted date - a parser for the second one would be a different bug on a machine whose
+/// locale is not the developer's.
+#[cfg(not(windows))]
+fn process_started_ms(pid: u32) -> Option<i64> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "etime=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let elapsed = parse_etime(String::from_utf8_lossy(&out.stdout).trim())?;
+    Some(chrono::Utc::now().timestamp_millis() - elapsed * 1_000)
+}
+
+/// `[[dd-]hh:]mm:ss` into seconds. `None` for anything that is not exactly that.
+#[cfg(not(windows))]
+fn parse_etime(text: &str) -> Option<i64> {
+    let (days, clock) = match text.split_once('-') {
+        Some((d, rest)) => (d.trim().parse::<i64>().ok()?, rest),
+        None => (0, text),
+    };
+    let mut parts = clock.split(':').rev();
+    let seconds: i64 = parts.next()?.trim().parse().ok()?;
+    let minutes: i64 = parts.next()?.trim().parse().ok()?;
+    let hours: i64 = match parts.next() {
+        Some(value) => value.trim().parse().ok()?,
+        None => 0,
+    };
+    // A fourth field is not this format, and guessing at it would be the `lstart` mistake again.
+    if parts.next().is_some() {
+        return None;
+    }
+    Some(((days * 24 + hours) * 60 + minutes) * 60 + seconds)
+}
+
 #[must_use]
 pub fn image_matches(pid: u32, image: &str) -> bool {
     let wanted = basename_of(image).to_lowercase();
@@ -362,6 +452,23 @@ impl ShellProcessRegistry {
             if !(self.deps.matches_image)(record.pid, &record.image) {
                 continue;
             }
+            /*
+             * **A name is not an identity, and this is the guard that says so.**
+             *
+             * `matches_image` compares a lowercased basename, so a record whose image is `bash`
+             * matches *any* live `bash`. Combined with a pid recycled inside one boot - easy, since
+             * `pid_max` is commonly 32768 and a test run spawns thousands of processes - the three
+             * guards above admit a process this daemon never started, and `kill` then signals its
+             * **process group**. That is how a CI runner's own job shell was killed: same boot, alive,
+             * and `bash` matched `bash`.
+             *
+             * Refusing on an unanswerable probe is deliberate. The two failures are not comparable:
+             * declining to kill leaks a shell, and killing wrongly takes down an unrelated process
+             * group.
+             */
+            if !(self.deps.matches_start)(record.pid, &record.started_at) {
+                continue;
+            }
             (self.deps.kill)(record.pid);
             killed.push(record);
         }
@@ -396,6 +503,37 @@ mod tests {
         killed: Arc<Mutex<Vec<u32>>>,
     }
 
+    /// A registry whose identity probe answers `start_ok`, with the other two guards satisfied.
+    ///
+    /// Separate from [`harness`] so the incident this exists for reads as one case rather than as a
+    /// fourth boolean threaded through every other test.
+    fn harness_with_identity(start_ok: bool, seed: &str) -> Harness {
+        let file = Arc::new(Mutex::new(Some(seed.to_string())));
+        let killed = Arc::new(Mutex::new(Vec::new()));
+        let read = Arc::clone(&file);
+        let write = Arc::clone(&file);
+        let record_kill = Arc::clone(&killed);
+        let deps = ShellProcessRegistryDeps {
+            read_file: Arc::new(move |_| {
+                read.lock().unwrap().clone().ok_or_else(|| std::io::Error::from(std::io::ErrorKind::NotFound))
+            }),
+            write_file: Arc::new(move |_, contents| {
+                *write.lock().unwrap() = Some(contents.to_string());
+                Ok(())
+            }),
+            is_alive: Arc::new(|_| true),
+            matches_image: Arc::new(|_, _| true),
+            matches_start: Arc::new(move |_, _| start_ok),
+            kill: Arc::new(move |pid| record_kill.lock().unwrap().push(pid)),
+            booted_at: Arc::new(|| 1_000),
+        };
+        Harness {
+            registry: ShellProcessRegistry::with_deps(PathBuf::from("shells.json"), deps),
+            file,
+            killed,
+        }
+    }
+
     fn harness(
         alive: bool,
         image_ok: bool,
@@ -420,6 +558,9 @@ mod tests {
             }),
             is_alive: Arc::new(move |_| alive),
             matches_image: Arc::new(move |_, _| image_ok),
+            // Identity satisfied by default, so the cases below still exercise what they were
+            // written for; the start guard has its own tests.
+            matches_start: Arc::new(|_, _| true),
             kill: Arc::new(move |pid| record_kill.lock().unwrap().push(pid)),
             booted_at: Arc::new(move || booted_at.load(Ordering::SeqCst)),
         };
@@ -584,4 +725,66 @@ mod tests {
         assert!(parse_net_statistics_since("Statistics since 14. August 2026 09:15").is_none());
         assert!(parse_net_statistics_since("no such line").is_none());
     }
+
+    /// **The CI incident, as a test.**
+    ///
+    /// Three runner VMs were SIGKILLed mid-`pnpm test`. The record said pid P ran `bash`; P had been
+    /// recycled inside the same boot and now belonged to the runner's own job shell - also `bash`. So
+    /// same boot passed, alive passed, and the basename matched, after which the kill signalled P's
+    /// **process group** and took the runner with it. Identity is the guard that was missing.
+    #[test]
+    fn a_recycled_pid_matching_only_by_name_is_not_killed() {
+        let seed = r#"[{"terminalId":"t-1","pid":4242,"image":"bash","bootedAt":1000,"startedAt":"2026-08-15T00:00:00.000Z"}]"#;
+
+        let stale = harness_with_identity(false, seed);
+        assert!(
+            stale.registry.reconcile().is_empty(),
+            "a pid whose start time is not the record's must not be killed"
+        );
+        assert!(stale.killed.lock().unwrap().is_empty(), "nothing may be signalled");
+
+        // And the guard is not simply refusing everything: the same record with a matching start is
+        // still reaped, which is what the reconciler is for.
+        let ours = harness_with_identity(true, seed);
+        assert_eq!(ours.registry.reconcile().len(), 1);
+        assert_eq!(*ours.killed.lock().unwrap(), vec![4242]);
+    }
+
+    /// `None` is "the probe could not answer", and it must read as *do not kill*. Leaking a shell is
+    /// recoverable; killing an unrelated process group is not.
+    #[test]
+    fn an_unverifiable_start_is_not_treated_as_a_match() {
+        assert!(!started_at_matches("2026-08-15T00:00:00.000Z", None));
+        // Nor is a record this build cannot parse.
+        assert!(!started_at_matches("not a timestamp", Some(1_755_216_000_000)));
+        assert!(!started_at_matches("", None));
+    }
+
+    #[test]
+    fn a_start_time_matches_only_within_the_tolerance() {
+        let recorded = "2026-08-15T00:00:00.000Z";
+        let at = chrono::DateTime::parse_from_rfc3339(recorded).unwrap().timestamp_millis();
+        assert!(started_at_matches(recorded, Some(at)), "the same instant matches");
+        assert!(started_at_matches(recorded, Some(at + START_TOLERANCE_MS)), "the edge matches");
+        assert!(started_at_matches(recorded, Some(at - START_TOLERANCE_MS)), "and on the other side");
+        // A pid recycled a minute later is a different process, whatever it is running.
+        assert!(!started_at_matches(recorded, Some(at + 60_000)));
+        assert!(!started_at_matches(recorded, Some(at - 60_000)));
+    }
+
+    /// `[[dd-]hh:]mm:ss`, and nothing else. A format this does not recognise answers `None`, which
+    /// the caller reads as unverifiable rather than as zero.
+    #[cfg(not(windows))]
+    #[test]
+    fn etime_is_parsed_in_every_shape_ps_writes_and_no_others() {
+        assert_eq!(parse_etime("05"), None, "seconds alone is not a shape ps writes");
+        assert_eq!(parse_etime("01:05"), Some(65));
+        assert_eq!(parse_etime("02:01:05"), Some(2 * 3600 + 65));
+        assert_eq!(parse_etime("3-02:01:05"), Some(3 * 86_400 + 2 * 3600 + 65));
+        assert_eq!(parse_etime("  01:05  "), Some(65), "ps pads its column");
+        for bad in ["", "abc", "1:2:3:4", "-01:05", "01:xx"] {
+            assert_eq!(parse_etime(bad), None, "{bad} is not a valid etime");
+        }
+    }
+
 }
