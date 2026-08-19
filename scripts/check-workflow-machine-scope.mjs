@@ -204,12 +204,21 @@ function executable(text) {
  * root has no YAML dependency and this check runs in the `node` job before `pnpm install` would
  * help.
  *
+ * **A form this scanner cannot read is reported, not skipped.** YAML lets a service be a flow
+ * mapping — `postgres: { image: postgres:17, ports: ['5432:5432'] }`, or an inline
+ * `services: {...}` — and a line-oriented scanner does not see the `ports:` inside one. Nothing in
+ * this repository is written that way and the answer is not a more elaborate parser; it is to say
+ * so, because the alternative is a fixed host port that this check reports as clean. Raised by the
+ * Codex pass on the #341 PR.
+ *
  * @param {string} source
- * @returns {{ job: string, service: string, entry: string }[]}
+ * @returns {{ entries: { job: string, service: string, entry: string }[], unreadable: string[] }}
  */
 function servicePortsOf(source) {
   /** @type {{ job: string, service: string, entry: string }[]} */
   const entries = [];
+  /** @type {string[]} */
+  const unreadable = [];
   let job = "(unknown job)";
   let servicesIndent = -1;
   let serviceIndent = -1;
@@ -245,6 +254,13 @@ function servicePortsOf(source) {
     if (servicesIndent === -1) {
       const jobId = /^ {2}([\w.-]+):/.exec(line);
       if (jobId !== null) job = jobId[1];
+      if (/^\s*services:\s*\S/.test(line) && indent >= 4) {
+        unreadable.push(
+          `job "${job}" writes its \`services:\` as an inline mapping, which this line-oriented ` +
+            `scanner cannot read - so it cannot tell whether a service in it publishes a fixed ` +
+            `host port. Write it as a block mapping.`,
+        );
+      }
       if (/^\s*services:\s*$/.test(line) && indent >= 4) {
         servicesIndent = indent;
         serviceIndent = -1;
@@ -258,6 +274,14 @@ function servicePortsOf(source) {
     if (indent <= serviceIndent) {
       const id = /^\s*([\w.-]+):\s*$/.exec(line);
       service = id === null ? "(unnamed service)" : id[1];
+      if (id === null) {
+        const named = /^\s*([\w.-]+):\s*\S/.exec(line);
+        unreadable.push(
+          `job "${job}" declares service "${named?.[1] ?? line.trim()}" on one line, which this ` +
+            `line-oriented scanner cannot read - so it cannot tell whether that service publishes ` +
+            `a fixed host port. Write it as a block mapping.`,
+        );
+      }
       inPorts = false;
       continue;
     }
@@ -279,7 +303,7 @@ function servicePortsOf(source) {
     }
     inPorts = false;
   }
-  return entries;
+  return { entries, unreadable };
 }
 
 /**
@@ -391,11 +415,26 @@ function runBody(text) {
 const unquoted = (word) => word.replace(/^["']+|["']+$/g, "");
 
 /**
+ * A path *rooted at* `$RUNNER_TEMP`, in either spelling.
+ *
+ * The `$` and the trailing `/` are both load-bearing, and this was a plain substring test until
+ * the Codex pass on the #341 PR pointed out that `/opt/shared/RUNNER_TEMP/bin/pip` satisfied it.
+ * It does not write anywhere the runner empties.
+ */
+const UNDER_RUNNER_TEMP = /\$\{?RUNNER_TEMP\}?\//;
+
+/**
  * Every Python package install a shell body performs, and whether it is scoped to this job.
  *
- * Fragments are split on the separators a shell splits on, leading keywords, wrappers and
- * `VAR=value` prefixes are dropped, and only the word that lands in command position counts — so
- * `echo pip install x` is prose rather than an install.
+ * Fragments are split on the separators a shell splits on, leading keywords, wrappers, `VAR=value`
+ * prefixes **and the options those wrappers take** are dropped, and only the word that lands in
+ * command position counts — so `echo pip install x` is prose rather than an install.
+ *
+ * Dropping the options is what makes `sudo -E pip install`, `env -i pip install` and
+ * `command -- pip install` count. Without it the scanner skipped `sudo`, landed on `-E`, decided
+ * that was not `pip`, and moved on — the header claimed installs behind `sudo` were caught and
+ * only the option-free spelling was. Also from the Codex pass on #341. A fragment that opens with
+ * an option and never reaches a command word simply has no command, which is harmless.
  *
  * @param {string} body
  * @returns {{ command: string, scoped: boolean }[]}
@@ -406,7 +445,11 @@ function pythonInstalls(body) {
   for (const fragment of body.split(/[\n;&|()`]/)) {
     const words = fragment.trim().split(/\s+/).filter(Boolean);
     let index = 0;
-    while (index < words.length && NOT_A_COMMAND.test(unquoted(words[index] ?? ""))) index += 1;
+    while (index < words.length) {
+      const word = unquoted(words[index] ?? "");
+      if (!NOT_A_COMMAND.test(word) && !word.startsWith("-")) break;
+      index += 1;
+    }
     const command = unquoted(words[index] ?? "");
     if (command === "") continue;
     const rest = words.slice(index + 1).map(unquoted);
@@ -416,8 +459,8 @@ function pythonInstalls(body) {
       PYTHON.test(command) && rest[0] === "-m" && rest[1] === "pip" && rest[2] === "install";
     if (!viaPip && !viaModule) continue;
 
-    const target = /--(?:target|prefix|root)[= ]\s*\S*RUNNER_TEMP/.test(fragment);
-    found.push({ command: fragment.trim(), scoped: command.includes("RUNNER_TEMP") || target });
+    const target = /--(?:target|prefix|root)[= ]\s*["']?\$\{?RUNNER_TEMP\}?\//.test(fragment);
+    found.push({ command: fragment.trim(), scoped: UNDER_RUNNER_TEMP.test(command) || target });
   }
   return found;
 }
@@ -440,7 +483,9 @@ for (const file of files) {
   const source = readFileSync(file, "utf8");
 
   // Rule 1: a service container may not claim a host port by number.
-  for (const { job, service, entry } of servicePortsOf(source)) {
+  const services = servicePortsOf(source);
+  for (const complaint of services.unreadable) problems.push(`${where}: ${complaint}`);
+  for (const { job, service, entry } of services.entries) {
     portsScanned += 1;
     if (!entry.includes(":")) continue;
     const container = entry.split(":").pop();
