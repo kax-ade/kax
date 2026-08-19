@@ -75,14 +75,16 @@ break browser mode.
 | Surface | Floor | Why this one |
 | --- | --- | --- |
 | macOS desktop | **macOS 13 Ventura** | The Tauri webview *is* the system WebKit, and Ventura is the oldest release whose **shipped** Safari (16.1) can execute the bundle without the user updating anything. |
-| Windows desktop | **Windows 10 1809** | WebView2 is evergreen and installs as far back as Windows 7, so the engine is never the constraint here; 1809 is simply the oldest build Microsoft still services. |
-| Linux desktop | **WebKitGTK 2.38+** (Ubuntu 22.04+, Debian 12+, Fedora 36+) | Tauri 2 links `webkit2gtk-4.1`, which rules out Debian 11 and Ubuntu 20.04; 2.38 is the WebKitGTK contemporaneous with Safari 16. |
-| Browser / web build | **Safari 16, Chrome 110, Edge 110, Firefox 110** | What `build.target` transpiles to. Chrome/Edge/Firefox 110 are Safari 16's contemporaries, so the two floors describe one era. |
+| Windows desktop | **Windows 10 1809** | WebView2 is evergreen on Windows 10+, so the engine is not the constraint; 1809 is the oldest build Microsoft still services (via LTSC 2019). Below Windows 10, WebView2 is frozen at 109 — under the Chrome floor anyway. |
+| Linux desktop | **WebKitGTK 2.38+** (Ubuntu 22.04+, Debian 12+, Fedora 36+) | Tauri 2 links `webkit2gtk-4.1` (WebKitGTK 2.32+), which rules out Debian 11 and Ubuntu 20.04; 2.38 is the WebKitGTK contemporaneous with Safari 16. |
+| Browser / web build | **Safari 16, Chrome 110, Edge 110, Firefox 110** | The floor `build.target` transpiles **syntax** to — not a measurement of the app running there. Chrome/Edge/Firefox 110 are Safari 16's contemporaries, so the two floors describe one era. |
 
 **This cuts off macOS 12 Monterey and earlier.** Safari 16 *was* offered to Monterey and Big
 Sur as an update, so some macOS 12 machines have a webview new enough — but an un-updated one
-does not, and an installer can only gate on the OS version. Refusing to install is the point:
-a bundle whose webview cannot run it installs happily and then shows a blank window.
+does not, and a bundle can only declare a floor in terms of the OS version. Failing loudly is
+the point: `minimumSystemVersion` becomes `LSMinimumSystemVersion`, so macOS refuses to launch
+the app with "requires macOS 13.0 or later" instead of opening a blank window. (The `.dmg` is a
+disk image and does not itself gate — the `.app` can be copied off it and then will not start.)
 
 The decision, and the full WebKit-vs-macOS argument behind it, lives in
 [`packages/client/src/platform/supported.ts`](./packages/client/src/platform/supported.ts) —

@@ -6,10 +6,11 @@ import { resolveConfig } from "vite";
 import { describe, expect, it } from "vitest";
 import {
   BUILD_TARGET,
-  MACOS_BUNDLED_SAFARI,
   MACOS_MINIMUM_SYSTEM_VERSION,
-  macOsMajor,
-  safariTargetMajor,
+  bundledSafari,
+  compareVersions,
+  parseVersion,
+  safariTargetVersion,
 } from "./supported.js";
 
 /**
@@ -18,8 +19,8 @@ import {
  * **The failure this exists for.** On macOS the webview *is* the system WebKit, and Safari is not
  * separately installable, so the OS version decides the engine version. Raise `build.target` to
  * `safari17` and leave `minimumSystemVersion` at 13.0 and nothing anywhere complains: the bundle
- * builds, the installer accepts a Ventura machine, and the app comes up blank on it. Nothing in a
- * build or a typecheck can notice, because both halves are individually valid.
+ * builds, a Ventura machine takes the app, and it refuses to launch or comes up blank on it.
+ * Nothing in a build or a typecheck can notice, because both halves are individually valid.
  *
  * So the invariant is a comparison across the two files, in the shape this repo already uses for
  * exactly this class of drift -- `e2e/csp.spec.ts` pins the CSP to tauri.conf.json,
@@ -41,11 +42,8 @@ interface TauriConf {
 
 const tauriConf = (): TauriConf => JSON.parse(readFileSync(TAURI_CONF, "utf8")) as TauriConf;
 
-/**
- * The lowest macOS Tauri 2 supports at all, so that a floor *below* the bundler's own is caught
- * as the nonsense it is rather than accepted because it happens to satisfy the Safari comparison.
- */
-const TAURI_FLOOR_MAJOR = 10;
+/** The lowest macOS Tauri 2 supports at all, so a floor below the bundler's own is caught too. */
+const TAURI_FLOOR = "10.15";
 
 describe("the supported-platform baseline", () => {
   it("is the value tauri.conf.json actually bundles", () => {
@@ -61,46 +59,68 @@ describe("the supported-platform baseline", () => {
   });
 
   /**
-   * The anti-vacuity guard, and the reason the check below cannot pass by doing nothing.
+   * The one row of the table restated as a literal, which is the only thing standing between this
+   * guard and self-certification.
    *
-   * Every input the comparison needs can go missing quietly: a `build.target` with no `safariNN`
-   * entry makes `safariTargetMajor` return undefined, a `minimumSystemVersion` outside
-   * MACOS_BUNDLED_SAFARI makes the lookup undefined, and either one would let a `<=` written
-   * defensively pass while comparing nothing. All three are asserted present here, so adding a
-   * macOS major the table does not know fails loudly instead of disabling the guard.
+   * Every other assertion here reads the mapping from the module, so raising the Safari target
+   * *and* editing the table to match keeps them all green while quietly moving the real floor
+   * above what Ventura ships. That is the edit this catches: the fact "macOS 13 ships Safari 16.1"
+   * is about the world, not about this codebase, and a guard whose every input is editable is a
+   * guard against typos only. Duplicated on purpose -- if this ever has to change, the change is
+   * Apple shipping a different Safari with Ventura, which has already happened and cannot again.
+   */
+  it("agrees with what Ventura actually shipped", () => {
+    expect(bundledSafari("13.0")?.safari, "macOS 13 Ventura shipped Safari 16.1 (both 2022-10-24)").toBe("16.1");
+    expect(bundledSafari("12.0")?.safari, "macOS 12 Monterey shipped Safari 15.1").toBe("15.1");
+  });
+
+  /**
+   * The anti-vacuity guard, and the reason the comparison below cannot pass by doing nothing.
+   *
+   * Every input it needs can go missing quietly: a `build.target` naming no `safariNN` makes
+   * `safariTargetVersion` undefined, and a `minimumSystemVersion` the table cannot answer for
+   * makes `bundledSafari` undefined -- either of which would let a defensively written comparison
+   * pass while comparing nothing. Both are asserted present here, so a floor moved to a macOS the
+   * table does not know fails loudly instead of disabling the guard.
    */
   it("has every input the comparison needs", async () => {
     const target = await resolvedTarget();
     expect(target.length, "build.target resolved to nothing").toBeGreaterThan(0);
     expect(
-      safariTargetMajor(target),
+      safariTargetVersion(target),
       `build.target ${JSON.stringify(target)} names no safari version, so the macOS floor constrains nothing`,
     ).toBeDefined();
 
-    const major = macOsMajor(MACOS_MINIMUM_SYSTEM_VERSION);
-    expect(major, `MACOS_MINIMUM_SYSTEM_VERSION "${MACOS_MINIMUM_SYSTEM_VERSION}" is not a version`).toBeDefined();
+    const floor = parseVersion(MACOS_MINIMUM_SYSTEM_VERSION);
+    expect(floor, `MACOS_MINIMUM_SYSTEM_VERSION "${MACOS_MINIMUM_SYSTEM_VERSION}" is not a version`).toBeDefined();
     expect(
-      MACOS_BUNDLED_SAFARI[major as number],
-      `no entry in MACOS_BUNDLED_SAFARI for macOS ${major}; add the Safari major that release ships`,
+      bundledSafari(MACOS_MINIMUM_SYSTEM_VERSION),
+      `MACOS_BUNDLED_SAFARI has no row for macOS ${MACOS_MINIMUM_SYSTEM_VERSION}; add the Safari version it ships`,
     ).toBeDefined();
-    expect(major as number, "the macOS floor is below Tauri 2's own minimum of 10.15").toBeGreaterThanOrEqual(
-      TAURI_FLOOR_MAJOR,
-    );
+    expect(
+      compareVersions(floor as number[], parseVersion(TAURI_FLOOR) as number[]),
+      `the macOS floor is below Tauri 2's own minimum of ${TAURI_FLOOR}`,
+    ).toBeGreaterThanOrEqual(0);
   });
 
   it("never targets a Safari newer than the declared minimum macOS ships", async () => {
-    const target = await resolvedTarget();
-    const wanted = safariTargetMajor(target) as number;
-    const major = macOsMajor(MACOS_MINIMUM_SYSTEM_VERSION) as number;
-    const shipped = MACOS_BUNDLED_SAFARI[major] as number;
+    const wanted = safariTargetVersion(await resolvedTarget());
+    const row = bundledSafari(MACOS_MINIMUM_SYSTEM_VERSION);
+    // Restated here rather than left to the case above, so a missing input fails with a sentence
+    // instead of a TypeError from the dereference two lines down.
+    expect(wanted, "build.target names no safari version").toBeDefined();
+    expect(row, `MACOS_BUNDLED_SAFARI has no row for macOS ${MACOS_MINIMUM_SYSTEM_VERSION}`).toBeDefined();
+    const ships = row as NonNullable<typeof row>;
+    const asked = wanted as number[];
+    const shipped = parseVersion(ships.safari) as number[];
 
     expect(
-      wanted,
-      `build.target asks for safari${wanted}, but macOS ${MACOS_MINIMUM_SYSTEM_VERSION} ships Safari ${shipped}. ` +
-        "On macOS the webview is the system WebKit, so such a bundle installs on the declared floor " +
-        "and then shows a blank window. Either lower the browser target or raise " +
+      compareVersions(asked, shipped),
+      `build.target asks for safari${asked.join(".")}, but macOS ${MACOS_MINIMUM_SYSTEM_VERSION} (${ships.name}) ` +
+        `ships Safari ${ships.safari}. On macOS the webview is the system WebKit, so such a bundle reaches the ` +
+        "declared floor and cannot run there. Either lower the browser target or raise " +
         "bundle.macOS.minimumSystemVersion (and MACOS_MINIMUM_SYSTEM_VERSION with it).",
-    ).toBeLessThanOrEqual(shipped);
+    ).toBeLessThanOrEqual(0);
   });
 
   it("is what vite resolves, not just what the module says", async () => {
