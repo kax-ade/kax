@@ -130,6 +130,28 @@ describe("confirming the password on the register tab", () => {
     await waitFor(() => expect(createButton()).toHaveProperty("disabled", false));
   });
 
+  it("keeps the mismatch description mounted and referenced while the two still agree", () => {
+    renderStep({ initialMode: "register" });
+    fillRegister();
+    const confirm = screen.getByLabelText("confirm password");
+    const describedBy = confirm.getAttribute("aria-describedby");
+    expect(describedBy).toBe("signin-confirm-password-problem");
+
+    /*
+     * Present and empty rather than absent, which is the whole point of the empty paragraph.
+     *
+     * A description attached to a field that already has focus is not re-read by most screen
+     * readers, and a live region that arrives at the same moment as its text is commonly treated
+     * as new content rather than as a change to watch. A mismatch first appearing while the user
+     * is still typing in this box -- the ordinary case -- would then be announced by neither.
+     * So the region has to exist before there is anything to put in it.
+     */
+    const description = document.getElementById(String(describedBy));
+    expect(description).not.toBeNull();
+    expect(description?.textContent).toBe("");
+    expect(description?.getAttribute("aria-live")).toBe("polite");
+  });
+
   it("registers with the confirmed password, and sends it once", async () => {
     const { onAuthenticated, sent } = renderStep({ initialMode: "register" });
     fillRegister();
@@ -138,10 +160,62 @@ describe("confirming the password on the register tab", () => {
     fireEvent.click(createButton());
 
     await waitFor(() => expect(onAuthenticated).toHaveBeenCalled());
-    const registered = sent.find((body) => body.path === "/auth/register");
-    expect(registered).toMatchObject({ email: "ada@example.com", password: "correct-horse" });
-    // The confirmation is this client's check, not the relay's: it must not appear on the wire.
-    expect(registered).not.toHaveProperty("confirmation");
-    expect(Object.keys(registered ?? {})).not.toContain("confirmPassword");
+    /*
+     * Every request, matched exactly rather than field by field.
+     *
+     * The confirmation is this client's own rule -- the relay is not told about it and has no
+     * field for it -- so what has to be proved is that it appears *nowhere*, and a `toMatchObject`
+     * plus a couple of guessed key names cannot prove that: it would pass just as happily against
+     * a body carrying `passwordConfirmation`, or against a leak into the login that follows. So
+     * these are whole-value equalities over the whole list, which fail on any key nobody named.
+     */
+    expect(sent).toEqual([
+      {
+        path: "/auth/register",
+        email: "ada@example.com",
+        password: "correct-horse",
+        displayName: "Ada Lovelace",
+      },
+      { path: "/auth/login", email: "ada@example.com", password: "correct-horse" },
+    ]);
+  });
+
+  /**
+   * Editing the *first* box after the second one matched has to un-confirm the password.
+   *
+   * The comparison is between two current values and not a latch, but nothing above would notice
+   * if it became one: every case types the password first and the confirmation second, so an
+   * implementation that remembered "these matched once" would pass all of them and then let
+   * somebody create an account with a password whose last keystrokes were never confirmed.
+   */
+  it("un-confirms the password when the first box is edited afterwards", async () => {
+    renderStep({ initialMode: "register" });
+    fillRegister();
+    fireEvent.change(screen.getByLabelText("confirm password"), { target: { value: "correct-horse" } });
+    await waitFor(() => expect(createButton()).toHaveProperty("disabled", false));
+
+    fireEvent.change(screen.getByLabelText("password"), { target: { value: "correct-horse-battery" } });
+    expect(createButton()).toHaveProperty("disabled", true);
+    expect(screen.getByText("The two passwords don't match.")).toBeDefined();
+  });
+
+  /**
+   * A confirmation left behind by the register tab must not gate signing in.
+   *
+   * The state is shared across the tabs -- one component, one `confirmation` -- and the sign-in tab
+   * has no box to correct it with. If `canSubmit` consulted it in both modes, starting to register,
+   * mistyping the second box and then switching to sign in would leave the button dead with
+   * nothing on screen explaining why, and no way to revive it but a reload.
+   */
+  it("does not let a mismatch left on the register tab gate signing in", async () => {
+    renderStep({ initialMode: "register" });
+    fillRegister();
+    fireEvent.change(screen.getByLabelText("confirm password"), { target: { value: "correct-hors" } });
+    await proofSettled();
+    expect(createButton()).toHaveProperty("disabled", true);
+
+    fireEvent.click(screen.getByRole("tab", { name: "Sign in" }));
+    const signIn = screen.getByRole("button", { name: "Sign in" });
+    expect(signIn).toHaveProperty("disabled", false);
   });
 });
