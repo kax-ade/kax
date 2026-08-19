@@ -48,6 +48,7 @@ export function CredentialsStep({
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [confirmation, setConfirmation] = useState("");
   const [displayName, setDisplayName] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
   const [problem, setProblem] = useState("");
@@ -68,6 +69,16 @@ export function CredentialsStep({
     mode === "register" ? relayUrl : null,
     altchaDeps,
   );
+
+  /*
+   * Whether the two boxes disagree -- and only once there is something to disagree with.
+   *
+   * An empty confirmation is not a mismatch. Treating it as one would put an error under a field
+   * the user has not reached yet, and then re-render it on every keystroke of a password they are
+   * typing perfectly well. So this gates the *message*; the button is gated by `canSubmit`, which
+   * refuses an empty confirmation too because an unconfirmed password is not a confirmed one.
+   */
+  const mismatch = mode === "register" && confirmation !== "" && confirmation !== password;
 
   const proofPending = mode === "register" && (altcha.status === "loading" || altcha.status === "solving");
   const proofBroken = mode === "register" && (altcha.status === "failed" || altcha.status === "stale");
@@ -231,6 +242,36 @@ export function CredentialsStep({
           ) : null}
         </div>
 
+        {/*
+          * Register only. There is nothing to confirm when signing in: a typo there is answered by
+          * the relay in one round trip, whereas a typo on the way *in* to a new account locks
+          * somebody out of a password only they ever saw -- and this is the one screen where that
+          * mistake cannot be corrected afterwards, because the account is created with it.
+          *
+          * Announced through `aria-describedby` rather than `role="alert"`: an alert would
+          * interrupt a screen reader on every keystroke of the comparison.
+          */}
+        {mode === "register" ? (
+          <div className="grid gap-2">
+            <Label htmlFor="signin-confirm-password">Confirm password</Label>
+            <Input
+              id="signin-confirm-password"
+              type="password"
+              aria-label="confirm password"
+              autoComplete="new-password"
+              aria-invalid={mismatch || undefined}
+              aria-describedby={mismatch ? "signin-confirm-password-problem" : undefined}
+              value={confirmation}
+              onChange={(event) => setConfirmation(event.target.value)}
+            />
+            {mismatch ? (
+              <p id="signin-confirm-password-problem" className="text-xs text-destructive">
+                The two passwords don&apos;t match.
+              </p>
+            ) : null}
+          </div>
+        ) : null}
+
         {mode === "register" ? <AltchaNotice state={altcha} onRetry={refreshAltcha} /> : null}
 
         {problem ? (
@@ -239,7 +280,10 @@ export function CredentialsStep({
           </p>
         ) : null}
 
-        <Button type="submit" disabled={busy || proofPending || proofBroken || !canSubmit(mode, email, password, displayName)}>
+        <Button
+          type="submit"
+          disabled={busy || proofPending || proofBroken || !canSubmit(mode, email, password, displayName, confirmation)}
+        >
           {busy ? "Working..." : mode === "signin" ? "Sign in" : "Create account"}
         </Button>
       </form>
@@ -247,11 +291,18 @@ export function CredentialsStep({
   );
 }
 
-function canSubmit(mode: Mode, email: string, password: string, displayName: string): boolean {
+function canSubmit(
+  mode: Mode,
+  email: string,
+  password: string,
+  displayName: string,
+  confirmation: string,
+): boolean {
   if (email.trim() === "" || password === "") return false;
   // The relay's own rule, checked here only to keep the button honest: min 8 on register, any
-  // non-empty password on sign-in so that one set under an older policy still works.
-  if (mode === "register") return displayName.trim() !== "" && password.length >= 8;
+  // non-empty password on sign-in so that one set under an older policy still works. The
+  // confirmation is this client's own rule -- the relay neither receives it nor knows about it.
+  if (mode === "register") return displayName.trim() !== "" && password.length >= 8 && confirmation === password;
   return true;
 }
 
