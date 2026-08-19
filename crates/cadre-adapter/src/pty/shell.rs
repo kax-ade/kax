@@ -254,10 +254,98 @@ pub const SHELL_KILL_GRACE_MS: u64 = 2_000;
 /// **`kill(1)` rather than `libc::kill`.** This crate is `#![forbid(unsafe_code)]` (see
 /// `Cargo.toml`), and the Windows half already shells out. One shape for both platforms is worth
 /// more than saving a `fork` on a path that runs once per terminal close.
-pub fn kill_process_tree(pid: u32, force: bool) {
-    if pid == 0 {
-        return;
+/// What a tree kill is allowed to signal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KillTarget {
+    /// The whole process group (`-pid`), because this pid leads it.
+    Group,
+    /// This process alone, because it leads no group - so `-pid` would name a group that is either
+    /// absent or **somebody else's**.
+    ProcessOnly,
+    /// Nothing at all.
+    Nothing,
+}
+
+/// Decide what a pid may be signalled with, given the process group it reports.
+///
+/// **A pid is not a licence to signal a group, and that assumption cost three CI runners.** This
+/// used to escalate unconditionally: `kill -KILL -<pid>` with `pid == 0` as the only guard, on the
+/// reasoning that a pty child is a session leader and therefore leads its own group. That holds for
+/// a live child this process just spawned. It does not hold for a **stale** pid, and
+/// `ShellProcessRegistry::reconcile` hands over exactly those - pids read back from a state file and
+/// matched only by program *name*. Once a pid has been recycled (easy inside one boot: `pid_max` is
+/// commonly 32768 and a test run spawns thousands of processes), `-<pid>` names whatever group now
+/// owns that id. A recycled interactive `bash` is normally a group leader, so the signal took its
+/// whole job - which on a CI runner is the runner.
+///
+/// So the group is signalled only where the kernel confirms this pid *is* the leader. Everything
+/// else falls back to the single process, which is the smallest thing that can be wrong.
+///
+/// `0` and `1` are refused outright: to `kill(2)` those mean "my own process group" and "every
+/// process I am permitted to signal". Neither can ever be a pty child, and both are unrecoverable
+/// when a stale record reaches here - `1` would take the whole machine's worth of the user's
+/// processes with it.
+#[must_use]
+pub fn kill_target(pid: u32, pgid: Option<u32>) -> KillTarget {
+    if pid == 0 || pid == 1 {
+        return KillTarget::Nothing;
     }
+    match pgid {
+        // The kernel says this pid leads its group, so the group is ours to end.
+        Some(group) if group == pid => KillTarget::Group,
+        // It leads no group. The descendants this was reaching for are in somebody else's group, and
+        // leaking a child is the lesser failure by a wide margin.
+        Some(_) => KillTarget::ProcessOnly,
+        // Unanswerable - the process is already gone, or `ps` is missing. Not an invitation to guess:
+        // a group kill on an unverified pid is the exact move being retired here.
+        None => KillTarget::ProcessOnly,
+    }
+}
+
+/// Windows has no process groups in this sense, so `taskkill /T` walks the parent chain instead and
+/// the only decision left is whether the pid is one we may touch at all.
+#[must_use]
+fn windows_kill_target(pid: u32) -> KillTarget {
+    if pid == 0 || pid == 1 {
+        KillTarget::Nothing
+    } else {
+        KillTarget::Group
+    }
+}
+
+/// The process group a pid belongs to, or `None` when that cannot be established.
+///
+/// `ps` rather than `libc::getpgid` for the reason the kill itself shells out: this crate is
+/// `#![forbid(unsafe_code)]` and links no libc. One extra `fork` on a path that runs once per
+/// terminal close is worth the guarantee it buys.
+///
+/// A blank or unparseable answer is `None`, which the caller reads as "do not signal a group".
+#[cfg(not(windows))]
+fn pgid_of(pid: u32) -> Option<u32> {
+    let out = std::process::Command::new("ps")
+        .args(["-o", "pgid=", "-p", &pid.to_string()])
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).trim().lines().next()?.trim().parse().ok()
+}
+
+#[cfg(windows)]
+fn pgid_of(_pid: u32) -> Option<u32> {
+    None
+}
+
+pub fn kill_process_tree(pid: u32, force: bool) {
+    let target = if cfg!(windows) { windows_kill_target(pid) } else { kill_target(pid, pgid_of(pid)) };
+    let signal_group = match target {
+        KillTarget::Nothing => return,
+        KillTarget::Group => true,
+        KillTarget::ProcessOnly => false,
+    };
     let mut command = if cfg!(windows) {
         let mut c = std::process::Command::new("taskkill");
         c.arg("/pid").arg(pid.to_string()).arg("/T");
@@ -268,8 +356,8 @@ pub fn kill_process_tree(pid: u32, force: bool) {
     } else {
         let mut c = std::process::Command::new("kill");
         c.arg(if force { "-KILL" } else { "-TERM" });
-        // The negative pid names the group.
-        c.arg(format!("-{pid}"));
+        // The negative pid names the group - **only when this pid leads one.** See `kill_target`.
+        c.arg(if signal_group { format!("-{pid}") } else { pid.to_string() });
         c
     };
     // Output discarded, status ignored: "the group is already gone" is the outcome asked for, and a
@@ -391,6 +479,58 @@ mod tests {
 
     fn env_of(pairs: &[(&str, &str)]) -> std::collections::BTreeMap<String, String> {
         pairs.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect()
+    }
+
+    /// **The boundary that took out three CI runners.**
+    ///
+    /// A tree kill used to spell itself `kill -KILL -<pid>` for any pid but `0`, on the reasoning
+    /// that a pty child leads its own group. `reconcile` then handed it pids recovered from a state
+    /// file and matched only by program name, so a recycled `bash` - a group leader, and on a CI box
+    /// the runner's own job - was signalled as a group and took everything with it.
+    #[test]
+    fn only_a_group_leader_may_be_signalled_as_a_group() {
+        // The kernel confirms the pid leads its group: this is the case the escalation was written
+        // for, and it stays.
+        assert_eq!(kill_target(4242, Some(4242)), KillTarget::Group);
+        // Alive, but somebody else leads its group. The descendants are not ours to end.
+        assert_eq!(kill_target(4242, Some(1)), KillTarget::ProcessOnly);
+        assert_eq!(kill_target(4242, Some(4200)), KillTarget::ProcessOnly);
+        // Unanswerable. Not a licence to guess - guessing is what this replaces.
+        assert_eq!(kill_target(4242, None), KillTarget::ProcessOnly);
+    }
+
+    /// `0` is "my own process group" and `1` is "every process I may signal" (`kill(2)`). Neither can
+    /// be a pty child, and either would be unrecoverable from a stale record.
+    #[test]
+    fn the_two_pids_that_mean_everything_are_refused_outright() {
+        for pgid in [None, Some(0), Some(1), Some(4242)] {
+            assert_eq!(kill_target(0, pgid), KillTarget::Nothing, "pid 0 with pgid {pgid:?}");
+            assert_eq!(kill_target(1, pgid), KillTarget::Nothing, "pid 1 with pgid {pgid:?}");
+        }
+    }
+
+    /// The real machine, as a sanity check on `pgid_of`: this test process is signalable and its
+    /// reported group is a real one, so a *live* pid still resolves rather than silently degrading
+    /// every kill to `ProcessOnly`.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_live_pid_reports_a_group() {
+        let me = std::process::id();
+        let group = pgid_of(me).expect("ps reports a process group for a live pid");
+        assert!(group > 0, "a real pgid is positive, got {group}");
+        // And the decision is coherent with it either way: leader -> Group, otherwise ProcessOnly.
+        let expected =
+            if group == me { KillTarget::Group } else { KillTarget::ProcessOnly };
+        assert_eq!(kill_target(me, Some(group)), expected);
+    }
+
+    /// A pid that cannot exist reports no group, so nothing is escalated on its behalf.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_dead_pid_reports_no_group_and_is_not_escalated() {
+        // Above `pid_max` on every configuration, so it can never be live.
+        assert_eq!(pgid_of(u32::MAX), None);
+        assert_eq!(kill_target(u32::MAX, None), KillTarget::ProcessOnly);
     }
 
     #[test]
