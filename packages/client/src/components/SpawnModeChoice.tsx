@@ -8,7 +8,6 @@ import {
 import { Trans } from "react-i18next";
 import { RadioRow } from "./RadioRow.js";
 import { useT, type MessageKey } from "../i18n/index.js";
-import { spawn as enSpawn } from "../i18n/catalogs/en/spawn.js";
 
 /**
  * Which interface a session is **born** with - the choice `SpawnArgs.mode` has always accepted and no
@@ -279,7 +278,7 @@ export function terminalAvailability(
     No PTY adapter for this vendor anywhere, and no machine claimed otherwise - so nothing about the
     CLI can change the answer. Since D9 this is the arm **every** vendor takes, because
     `TERMINAL_CAPABLE_VENDORS` derives from a table with no `pty` row left in it; see
-    {@link TERMINAL_GATED_NOTE} for what it says and why.
+    `spawn.spawnModeChoice.terminalGated` for what it says and why.
   */
   if (!vendorCould) return { supported: false, reason: "vendor" };
   // Not advertised: fall back to the constant, exactly as this surface answered before the field
@@ -425,18 +424,18 @@ const UNAVAILABLE_LABEL_KEYS = {
  * separate reason recorded on `VENDOR_MODES` against the gate lifting. A client sentence that
  * reintroduced the distinction would be the second spelling of one fact that both files warn about.
  */
-/**
- * **The English catalog entry, read directly.** The sentence itself now lives at
- * `spawn.spawnModeChoice.terminalGated`, and this constant is the same value under the name two
- * other surfaces already import it by (`SessionPanel`, `terminal/TerminalView`). Aliasing rather
- * than copying keeps the "one sentence, in one place" rule the docblock above rests on: a second
- * spelling here is exactly the drift it exists to prevent.
+/*
+ * The sentence lives at `spawn.spawnModeChoice.terminalGated` and every surface reads it through
+ * `t()`. There is no `TERMINAL_GATED_NOTE` constant any more.
  *
- * A `t()` call is impossible at module scope - it would freeze the language at import - so this is
- * English even in a Chinese UI. The component below renders the *translated* one; the two callers
- * outside this file still take the constant, and moving them onto the key is their own change.
+ * There was one, briefly, aliasing the English catalog entry so that `SessionPanel` and
+ * `terminal/TerminalView` could keep importing the name they already used. It rendered English into
+ * a Chinese UI -- visibly, as the standing banner across the top of the session pane -- because a
+ * `t()` call at module scope would freeze the language at import, so the constant could only ever
+ * hold one language. Both callers now translate at render, which is the only place the locale is
+ * known, and the "one sentence, in one place" rule is kept by the catalog key rather than by a
+ * shared constant.
  */
-export const TERMINAL_GATED_NOTE = enSpawn.spawnModeChoice.terminalGated;
 
 /**
  * Ties the disabled Terminal option to the sentence that explains it.
@@ -593,7 +592,7 @@ export function SpawnModeChoice({
               The product-wide gate (D9), and the arm every vendor reaches while it stands. It used to
               read "Only Claude can run in a terminal. {vendor} gives CADRE no way to tie its CLI to a
               known conversation" - a per-vendor sentence that is now false of the only vendor it
-              exempted, which is why the copy moved to {@link TERMINAL_GATED_NOTE} rather than being
+              exempted, which is why the copy moved to the shared catalog key rather than being
               re-pointed at a different vendor.
             */
             /* The *translated* sentence. `TERMINAL_GATED_NOTE` above is the same copy frozen in

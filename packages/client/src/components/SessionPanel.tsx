@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import { Crown, Eye, Key } from "lucide-react";
 import { useShallow } from "zustand/react/shallow";
 import type { SessionEventMsg } from "@cadre/protocol";
-import { TERMINAL_GATED_NOTE, terminalAvailability } from "./SpawnModeChoice.js";
+import { terminalAvailability } from "./SpawnModeChoice.js";
 import { TranscriptComposer, TranscriptRuntimeProvider, TranscriptThread } from "./transcript/Transcript.js";
 import { PROMPT_SCOPE_ATTR, PermissionPrompt } from "./PermissionPrompt.js";
 import { permissionBarState } from "./permissionBar.js";
@@ -487,7 +487,7 @@ export function SessionPanel({
 
     Stated as a limitation rather than as an absence: "no terminal adapter" alone reads as a broken
     install, and a reader who reads breakage retries, moves machines and files a bug - three things
-    that cannot work for the gated case. The gate's own sentence is `TERMINAL_GATED_NOTE`, spelled in
+    that cannot work for the gated case. The gate's own sentence is the shared catalog key, spelled in
     `SpawnModeChoice` and shared, because this pane and that dialog and the terminal view all say it.
 
     `detail` is the daemon's own resolution failure, used verbatim: it names the executable it looked
@@ -501,7 +501,9 @@ export function SessionPanel({
       + (terminal.detail ?? t("session.sessionPanel.cliMissingDetail", { vendor: vendorName }))
     : terminal.reason === "no-pty-adapter"
       ? t("session.sessionPanel.noPtyAdapter", { vendor: vendorName })
-      : TERMINAL_GATED_NOTE;
+      // The translated sentence, not the English `TERMINAL_GATED_NOTE` constant: this banner is
+      // rendered to the user, and the constant exists only because a module-scope `t()` cannot work.
+      : t("spawn.spawnModeChoice.terminalGated");
   const terminalNote: { why: string; takeover: boolean } | undefined =
     status !== "running" || isPty || canEnterPty
       ? undefined
