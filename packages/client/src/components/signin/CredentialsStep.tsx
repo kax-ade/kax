@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { useAltcha, type AltchaDeps } from "../../altcha/useAltcha.js";
 import { login, register } from "../../relay/accounts.js";
+import { isInsecureRelayUrl } from "../../relay/version.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -50,6 +51,17 @@ export function CredentialsStep({
   const [displayName, setDisplayName] = useState("");
   const [phase, setPhase] = useState<Phase>({ kind: "form" });
   const [problem, setProblem] = useState("");
+
+  /*
+   * Repeated here, one step after it was consented to, and that repetition is the point.
+   *
+   * `RelayStep` asks once and then hands an origin on; if the warning stopped there, the screen
+   * that actually collects the password would look identical whether the wire is encrypted or
+   * not. Derived from the URL rather than passed down, so it is also true for the paths that
+   * never went through step one -- re-authenticating a server joined earlier, or a scenario
+   * rendering this step on its own.
+   */
+  const overCleartext = isInsecureRelayUrl(relayUrl);
 
   // Only fetched for the register tab; signing in needs no proof.
   const { state: altcha, refresh: refreshAltcha } = useAltcha(
@@ -157,6 +169,13 @@ export function CredentialsStep({
 
   return (
     <div className="grid gap-4">
+      {overCleartext ? (
+        <p className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm" role="alert">
+          <span className="font-medium">Not encrypted.</span> This password will be sent to{" "}
+          <span className="break-all font-mono">{relayUrl}</span> in the clear.
+        </p>
+      ) : null}
+
       <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label="sign in or create an account">
         <TabButton selected={mode === "signin"} onClick={() => setMode("signin")}>
           Sign in

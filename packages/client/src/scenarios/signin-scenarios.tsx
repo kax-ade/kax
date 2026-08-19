@@ -115,8 +115,21 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
   ),
   "signin-relay-unreachable": <PreFailedRelayStep detail={{}} url="https://nowhere.test" />,
 
+  /*
+   * The one refusal that is now a question. It has a scenario because the wording is the whole
+   * of the feature: a user who reads it has to be able to decide, and "unencrypted connection"
+   * is not something most people can price. What is on screen is the consequence.
+   */
+  "signin-relay-insecure": (
+    <PreFailedRelayStep detail={{ "/version": { body: CADRE_VERSION } }} url="http://relay.internal" />
+  ),
+
   "signin-credentials": (
     <CredentialsStep relayUrl="https://relay.test" onAuthenticated={() => {}} fetchImpl={routedFetch({})} />
+  ),
+  /* The warning outliving the click that accepted it: same form, one step later. */
+  "signin-credentials-insecure": (
+    <CredentialsStep relayUrl="http://relay.internal" onAuthenticated={() => {}} fetchImpl={routedFetch({})} />
   ),
   "signin-register-solving": (
     <CredentialsStep
@@ -200,7 +213,9 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-relay-step-dev-default": "Sign in 1 - the official relay this build actually carries",
   "signin-relay-not-cadre": "Sign in 1 - not a CADRE relay",
   "signin-relay-unreachable": "Sign in 1 - unreachable",
+  "signin-relay-insecure": "Sign in 1 - http, joinable with a warning",
   "signin-credentials": "Sign in 2 - email and password",
+  "signin-credentials-insecure": "Sign in 2 - password over a cleartext relay",
   "signin-register-solving": "Register - proof of work running",
   "signin-register-verified": "Register - proof of work done",
   "signin-register-no-proof": "Register - relay asks for no proof",
@@ -217,7 +232,11 @@ export const signInScenarioDescriptions: Record<string, string> = {
     "No prop, so this is the build-time define: a dev server offers its own proxied origin.",
   "signin-relay-not-cadre": "Something answered and it was not a relay - a different sentence from 'unreachable'.",
   "signin-relay-unreachable": "Nothing answered. The remedy is the address or the network, not the app.",
+  "signin-relay-insecure":
+    "A LAN or staging relay with no certificate: no longer a dead end, but continuing takes a second click.",
   "signin-credentials": "Email and password, with the create-account tab alongside.",
+  "signin-credentials-insecure":
+    "Derived from the URL, so it is also true for a cleartext server joined in an earlier session.",
   "signin-register-solving": "The proof of work mid-search. There is nothing for a human to solve.",
   "signin-register-verified": "Solved, and the button is live.",
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
