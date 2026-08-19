@@ -231,6 +231,16 @@ jobs:
       - name: Self-hosted jobs only use tools the self-hosted fleet has
         run: pnpm check:workflow-runner-tools
 
+      # The third and fourth resources of the same #298 fallout, and the two the container guard
+      # names as out of its own scope. `/tmp` is shared by every job that ever lands on a machine
+      # the runner no longer throws away, so a health document a step failed to write is answered
+      # by the previous run's copy and a bind-mounted JWKS can carry another run's keys (#322);
+      # and the e2e job's vite binds one port under `--strictPort`, so a server that outlives its
+      # job wedges every later e2e run on that machine (#318). Both are invisible in a `runs-on`
+      # diff, which is what makes them a mechanism's job rather than a reviewer's.
+      - name: Workflows scope the machine state they claim to one run
+        run: pnpm check:workflow-shared-state
+
       # `pnpm test` is `pnpm -r --workspace-concurrency=1 test`, and the
       # concurrency bound is load-bearing rather than cosmetic.
       #
