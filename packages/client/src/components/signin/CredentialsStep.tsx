@@ -270,6 +270,38 @@ export function CredentialsStep({
           </div>
         ) : null}
 
+        {/*
+          * The eight-character minimum, said to a screen reader as well as painted beside the box.
+          *
+          * `canSubmit` refuses a shorter password on register, so a user who cannot see the hint
+          * gets a dead button and no reason for it. The existing paragraph is given an `id` and
+          * referenced rather than duplicated into a visually-hidden twin: one sentence, one
+          * catalog key, and no way for the two copies to drift.
+          *
+          * A **static description, not a live region**, and the difference is the point. The
+          * confirmation's message becomes true *while* focus is already inside the field, which is
+          * the case `aria-describedby` alone does not cover -- hence the always-mounted polite
+          * region there. This rule is true before the first keystroke, so it is read when the field
+          * takes focus, which is exactly when it is useful. A live region would add nothing that
+          * focus does not already deliver, and it invites the failure it cannot protect against:
+          * the moment somebody makes the sentence responsive -- "5 more characters" -- the region
+          * re-announces on every keystroke of a password. The mismatch escapes that only because
+          * its sentence is identical for every mismatched keystroke.
+          *
+          * Register-only, in both halves. The hint is only rendered on that tab -- because sign-in
+          * deliberately accepts any non-empty password, so that credentials set under an older
+          * policy still work -- so the reference has to be withdrawn with it. Left unconditional it
+          * would dangle at a missing element on the sign-in tab, and claim a minimum that mode does
+          * not enforce.
+          *
+          * No `minLength={8}`, for the reason `required` was rejected in the block above and one
+          * more. It would block no submission: the button is disabled until `canSubmit` agrees, so
+          * no submit event fires and the browser's validation UI never runs. What it would do is
+          * set `tooShort` and match `:invalid` -- and worse than `required` does, because a
+          * half-typed password is "too short" the whole way to being valid, on an `Input` shared by
+          * every form in the app. The rule is stated in the accessibility tree instead, which
+          * changes no CSS state and no `ValidityState`.
+          */}
         <div className="grid gap-2">
           <Label htmlFor="signin-password">{t("signin.credentialsStep.passwordLabel")}</Label>
           <Input
@@ -277,12 +309,15 @@ export function CredentialsStep({
             type="password"
             aria-label={t("signin.credentialsStep.passwordAria")}
             aria-required
+            aria-describedby={mode === "register" ? "signin-password-hint" : undefined}
             autoComplete={mode === "register" ? "new-password" : "current-password"}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
           {mode === "register" ? (
-            <p className="text-xs text-muted-foreground">{t("signin.credentialsStep.passwordHint")}</p>
+            <p id="signin-password-hint" className="text-xs text-muted-foreground">
+              {t("signin.credentialsStep.passwordHint")}
+            </p>
           ) : null}
         </div>
 
