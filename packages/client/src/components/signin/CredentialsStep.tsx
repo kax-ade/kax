@@ -324,7 +324,7 @@ export function CredentialsStep({
               className="text-xs text-destructive empty:hidden"
               aria-live="polite"
             >
-              {mismatch ? "The two passwords don't match." : ""}
+              {mismatch ? t("signin.credentialsStep.mismatch") : ""}
             </p>
           </div>
         ) : null}

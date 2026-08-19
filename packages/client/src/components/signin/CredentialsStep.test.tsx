@@ -1,6 +1,8 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { AltchaDeps } from "../../altcha/useAltcha.js";
+import { changeLocale } from "../../i18n/index.js";
+import { DEFAULT_LOCALE } from "../../i18n/locale.js";
 import { CredentialsStep } from "./CredentialsStep.js";
 
 /**
@@ -299,3 +301,40 @@ describe("marking the required fields", () => {
     expect(confirm.getAttribute("aria-invalid")).toBe("true");
   });
 });
+
+/**
+ * The one sentence in this component that is *generated* rather than labelled.
+ *
+ * Every other string here goes through `t`, and the catalogs declare
+ * `signin.credentialsStep.mismatch` in both languages -- but the component was still rendering the
+ * English literal, so nothing referenced the key. Neither i18n catalog test can see that: one
+ * compares English against Chinese and the other looks for orphaned *Chinese* keys, and this key is
+ * orphaned in both catalogs at once. Hence a rendering assertion in a second locale, which is the
+ * only place the wiring is observable.
+ *
+ * Safe to switch the locale here because `pool: "forks"` gives each test file its own process, so
+ * this cannot leak into the ~158 assertions on literal English elsewhere in the suite. Restored
+ * anyway, for the cases below it in this file.
+ */
+describe("the mismatch message in another language", () => {
+  afterEach(async () => {
+    await changeLocale(DEFAULT_LOCALE);
+  });
+
+  it("translates rather than falling back to English", async () => {
+    await changeLocale("zh-CN");
+    renderStep({ initialMode: "register" });
+    fillRegisterZh();
+    fireEvent.change(screen.getByLabelText("确认密码"), { target: { value: "correct-hors" } });
+
+    expect(screen.getByText("两次输入的密码不一致。")).toBeDefined();
+    expect(screen.queryByText("The two passwords don't match.")).toBeNull();
+  });
+});
+
+/** `fillRegister`, against the Chinese labels. */
+function fillRegisterZh(): void {
+  fireEvent.change(screen.getByLabelText("邮箱"), { target: { value: "ada@example.com" } });
+  fireEvent.change(screen.getByLabelText("显示名称"), { target: { value: "Ada Lovelace" } });
+  fireEvent.change(screen.getByLabelText("密码"), { target: { value: "correct-horse" } });
+}
