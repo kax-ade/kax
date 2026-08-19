@@ -42,13 +42,17 @@
  * Rule 1 reads the `ports:` entries of every `services:` block in every workflow, in either YAML
  * spelling (a flow sequence `ports: ['5432/tcp']` and a block sequence of `- 5432/tcp`). An entry
  * is a violation when, after an optional `/tcp` or `/udp` suffix, it still contains a `:` — that
- * colon *is* the host side of the mapping. `5432`, `5432/tcp` and `5432/udp` pass.
+ * colon *is* the host side of the mapping. `5432`, `5432/tcp` and `5432/udp` pass. A service
+ * written as a **flow mapping** on one line is reported as *unreadable* rather than skipped: this
+ * scanner cannot see the `ports:` inside one, and "I cannot see this" must not print the same as
+ * "this is fine".
  *
  * Rule 2 reads a step's **`run:` body only**, and only the word in **command position**: `echo pip
  * install` is prose, and a step *named* "Install the compiler" is not one that installs anything.
- * `pip`, `pip3`, `/usr/bin/pip` and `python -m pip` all count, and so does any of them behind
- * `sudo`. An install passes when the interpreter it runs is under `$RUNNER_TEMP`, or when it is
- * given `--target`/`--prefix` under `$RUNNER_TEMP`.
+ * `pip`, `pip3`, `/usr/bin/pip` and `python -m pip` all count, and so does any of them behind a
+ * wrapper with options (`sudo -E`, `env -i`, `command --`). An install passes when the interpreter
+ * it runs is **rooted at** `$RUNNER_TEMP/` or `${RUNNER_TEMP}/`, or when `--target`/`--prefix`/
+ * `--root` is. A path that merely *contains* the letters `RUNNER_TEMP` does not count.
  *
  * **Comments are stripped before every match, whole-line and trailing**, and **folded scalars
  * (`run: >`) are joined**. Neither is tidiness. This repository has already shipped a check that
