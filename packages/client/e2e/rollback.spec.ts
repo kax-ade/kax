@@ -28,6 +28,47 @@ import { test, expect } from "./_fixtures.js";
 import type { Page } from "@playwright/test";
 import { gotoScenario, reloadWorkbench } from "./_ready";
 
+/**
+ * **This file's cases run one at a time, opting out of `fullyParallel` for this file only.**
+ *
+ * Every case here is a *sequence* of whole-workbench boots rather than one: seed a workbench, walk
+ * away to a neutral page, rewrite VS Code's editor memento in IndexedDB, boot again, and in two of
+ * them boot a third time to prove the next run recovers. That is 1.8 boots per case against at most
+ * 1.05 in every other spec in this directory, and it is the only file near that — so when
+ * `fullyParallel` (#305) let a file's own cases run at once, this is the file where the concurrent
+ * weight landed.
+ *
+ * **The three runs that identify the cause, rather than a guess about it.**
+ *
+ * | run | mode | workers | result |
+ * |---|---|---|---|
+ * | before #305 | file-parallel | 3 | green, 5.9m — these five ran serially in one worker |
+ * | 32167594443 | `fullyParallel` | 3 | the **three** cases that rewrite the memento failed |
+ * | 32229004891 | `fullyParallel` | 2 | the **two** of those three that are adjacent failed |
+ *
+ * The failures are positional, which is what makes them diagnosable. Under `fullyParallel` each case
+ * is its own job, and the jobs were *observed* to go out in declaration order, so N workers ran N
+ * adjacent cases: at three workers all three memento-rewriting cases were in flight together and all
+ * three timed out, and at two workers the adjacent pair did while the third — which then ran beside
+ * another file — passed. The two failures were reported 0.48s apart (08:30:28.44 and 08:30:28.92),
+ * i.e. they were the same 30 seconds. Locally, `--workers=3` puts these five cases on three
+ * different workers before this line and on one after it, which is the mechanism confirmed directly.
+ *
+ * The remedy is therefore the arrangement that was green: this file's cases serialised, while
+ * `fullyParallel` keeps working for every other file. `mode: "default"` rather than `"serial"`
+ * deliberately — `"serial"` would *skip* the remaining cases after a failure, which is exactly the
+ * evidence a future recurrence needs.
+ *
+ * **What this does not claim, stated precisely.** It removes one specific cause — two cases *of this
+ * file* running at once — and it does not make a case here immune to a heavy case in another file
+ * landing on the other worker; nothing short of one worker could. The pre-#305 baseline shows these
+ * cases surviving cross-file company at a *higher* worker count, which is why that residual risk is
+ * judged acceptable, but it shows they survived the schedules that run produced rather than every
+ * schedule possible. If this file times out again while its own cases are serialised, that is the
+ * evidence that the load is general rather than same-file, and the next lever is the worker count.
+ */
+test.describe.configure({ mode: "default" });
+
 const SAMPLE = "C:/work/cadre/packages/client/src/sample.ts";
 const SESSION_TYPE_ID = "cadre.sessionEditor";
 const EDITOR_MEMENTO_KEY = "memento/workbench.parts.editor";
