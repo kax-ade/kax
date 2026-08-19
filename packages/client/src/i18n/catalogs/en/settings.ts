@@ -30,4 +30,44 @@ export const settings = {
     language: "Language",
     languageAria: "language",
   },
+  modal: {
+    title: "Settings",
+    navAria: "settings sections",
+    closeAria: "close settings",
+    appearance: "Appearance",
+    connection: "Connection",
+    keybindings: "Keybindings",
+    about: "About",
+  },
+  connection: {
+    daemonUrl: "Daemon URL",
+    daemonUrlAria: "daemon url",
+    applyOnNextConnect: "Changes apply on next connect.",
+    displayName: "Display name",
+    displayNameAria: "display name",
+    // Trailing colon included in the value, and the space that follows it left in the JSX, so the
+    // rendered run stays byte-identical to the literal it replaced.
+    status: "Status:",
+    transport: "Transport:",
+    // Transport modes. "P2P" is an acronym and stays; the other two are ordinary words a reader
+    // is meant to understand, so they translate.
+    transportP2p: "P2P",
+    transportRelay: "Relay",
+    transportDirect: "Direct",
+    transportUnknown: "-",
+  },
+  about: {
+    tagline: "Multi-agent, multi-machine, multi-human control plane for Claude Code / Codex.",
+    version: "Version",
+    connection: "Connection",
+  },
+  keybindings: {
+    navBack: "Navigate back",
+    navForward: "Navigate forward",
+    rejection: "That key types text. Add Ctrl, Alt or Meta - a bare key would be taken away from every text field.",
+    listeningAria: "press the keys for {{label}}",
+    rebindAria: "rebind {{label}}, currently {{combo}}",
+    pressKeys: "Press keys...",
+    resetDefaults: "Reset to defaults",
+  },
 };

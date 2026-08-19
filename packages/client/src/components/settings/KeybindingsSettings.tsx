@@ -3,18 +3,22 @@ import { useSessionState } from "../../react/context.js";
 import { eventToCombo, isBindableCombo } from "../../hooks/useKeybindings.js";
 import { DEFAULT_KEYBINDINGS, type KeyBindings } from "../../store/store.js";
 import { Button } from "../ui/button.js";
+import { useT } from "../../i18n/index.js";
 
-const ROWS: { key: keyof KeyBindings; label: string }[] = [
-  { key: "navBack", label: "Navigate back" },
-  { key: "navForward", label: "Navigate forward" },
+/** Keys, not labels: this is module scope, so a resolved string would freeze at import. */
+const ROWS: { key: keyof KeyBindings; labelKey: string }[] = [
+  { key: "navBack", labelKey: "settings.keybindings.navBack" },
+  { key: "navForward", labelKey: "settings.keybindings.navForward" },
 ];
 
 const MODIFIERS = new Set(["Control", "Alt", "Shift", "Meta"]);
 
-/** What a rejected keystroke is told. Says what would happen, not just that it was refused. */
-const REJECTION = "That key types text. Add Ctrl, Alt or Meta - a bare key would be taken away from every text field.";
+/** What a rejected keystroke is told. Says what would happen, not just that it was refused.
+ * The text now lives in the catalog under `settings.keybindings.rejection`. */
+const REJECTION_KEY = "settings.keybindings.rejection";
 
 export function KeybindingsSettings() {
+  const t = useT();
   const keybindings = useSessionState((s) => s.keybindings);
   const setKeybindings = useSessionState((s) => s.setKeybindings);
   const [listening, setListening] = useState<keyof KeyBindings | null>(null);
@@ -38,7 +42,7 @@ export function KeybindingsSettings() {
      * first place, and says so instead of silently doing nothing.
      */
     if (!isBindableCombo(e.nativeEvent)) {
-      setRejected(REJECTION);
+      setRejected(t(REJECTION_KEY));
       return; // keep listening: the next keystroke can be a valid one
     }
     setRejected(undefined);
@@ -49,7 +53,9 @@ export function KeybindingsSettings() {
   return (
     <div className="flex flex-col gap-4 text-sm">
       <div className="flex flex-col gap-2">
-        {ROWS.map(({ key, label }) => (
+        {ROWS.map(({ key, labelKey }) => {
+          const label = t(labelKey);
+          return (
           <div key={key} className="flex items-center justify-between gap-2">
             <span className="text-xs text-muted-foreground">{label}</span>
             {/*
@@ -62,20 +68,23 @@ export function KeybindingsSettings() {
               variant="outline"
               size="sm"
               aria-label={
-                listening === key ? `press the keys for ${label}` : `rebind ${label}, currently ${keybindings[key]}`
+                listening === key
+                  ? t("settings.keybindings.listeningAria", { label })
+                  : t("settings.keybindings.rebindAria", { label, combo: keybindings[key] })
               }
               className="min-w-[120px] font-mono"
               onClick={() => { setListening(key); setRejected(undefined); }}
               onKeyDown={(e) => { if (listening === key) capture(e, key); }}
             >
-              {listening === key ? "Press keys..." : keybindings[key]}
+              {listening === key ? t("settings.keybindings.pressKeys") : keybindings[key]}
             </Button>
           </div>
-        ))}
+          );
+        })}
         {rejected ? <p role="alert" className="text-xs text-destructive">{rejected}</p> : null}
       </div>
       <div>
-        <Button variant="outline" size="sm" onClick={() => setKeybindings(DEFAULT_KEYBINDINGS)}>Reset to defaults</Button>
+        <Button variant="outline" size="sm" onClick={() => setKeybindings(DEFAULT_KEYBINDINGS)}>{t("settings.keybindings.resetDefaults")}</Button>
       </div>
     </div>
   );

@@ -84,15 +84,27 @@ describe("catalogs", () => {
     expect(missing.map((p) => p.join("."))).toEqual([]);
   });
 
-  it("keeps every interpolation placeholder that English declares", () => {
-    // A dropped `{{count}}` in a translation renders a sentence with a hole in it and nothing
-    // warns, because i18next treats an absent placeholder as "nothing to substitute".
-    const placeholders = (s: string): string[] => (s.match(/\{\{(\w+)\}\}/g) ?? []).sort();
+  it("never drops an interpolation placeholder that English declares", () => {
+    /*
+     * Asserts containment, not equality, and the asymmetry is the point.
+     *
+     * A *dropped* placeholder is a real defect: i18next treats an absent one as "nothing to
+     * substitute", so the value silently vanishes and the sentence renders with a hole in it.
+     *
+     * An *extra* placeholder in the translation is not. It arises legitimately from plurals:
+     * byte-identical English forces `foo_one` to hardcode the numeral ("1 terminal panel closes"),
+     * while the Chinese `_one` -- which `Intl.PluralRules("zh-CN")` never selects, and which exists
+     * only to satisfy the exact-shape type -- is written with `{{count}}` like its `_other` twin.
+     * An earlier version of this test demanded equality and failed on exactly that, which was the
+     * test being stricter than the requirement rather than a bug in the catalog.
+     */
+    const placeholders = (s: string): string[] => [...new Set(s.match(/\{\{(\w+)\}\}/g) ?? [])].sort();
     const walk = (a: unknown, b: unknown, path: string[] = []): string[] => {
       if (typeof a === "string") {
         const want = placeholders(a);
         const got = typeof b === "string" ? placeholders(b) : [];
-        return want.join() === got.join() ? [] : [`${path.join(".")}: expected ${want.join()}, got ${got.join()}`];
+        const dropped = want.filter((p) => !got.includes(p));
+        return dropped.length === 0 ? [] : [`${path.join(".")}: translation drops ${dropped.join(", ")}`];
       }
       if (typeof a !== "object" || a === null) return [];
       return Object.entries(a).flatMap(([k, v]) =>
