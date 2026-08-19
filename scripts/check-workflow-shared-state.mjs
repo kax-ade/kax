@@ -48,13 +48,20 @@
  *
  *   1. **A per-run port.** A step before it writes `CADRE_E2E_PORT` into `$GITHUB_ENV` from a
  *      value that is *computed* — a literal there would be one fixed port again, which is the bug.
+ *      A bare `$var` counts only where the same step assigns it, so a single-quoted
+ *      `'CADRE_E2E_PORT=$fixed'` — a literal wearing a `$` — does not pass.
  *   2. **A pre-flight reap**, before it, that kills processes scoped to `$RUNNER_WORKSPACE`. This
  *      is the half that recovers a machine already holding a leaked server; a teardown added today
  *      does nothing about a vite that has been listening since yesterday, and `if: always()` never
  *      runs at all when the runner itself dies.
  *   3. **A teardown after it**, carrying `if: always()`, that kills matched on `CADRE_E2E_PORT`.
- *      Matching on the port is what makes the kill provably this run's own server rather than
- *      whatever a shared machine happens to be listening with.
+ *      Matching on the port is what keeps the kill off whatever else a shared machine is
+ *      listening with; the workflow narrows it further with a cwd check this script does not
+ *      require.
+ *
+ * Rule 2 reads a step's **`run:` body only** — not its `name:`, `env:` or `with:`. A step *called*
+ * "Run playwright test" is not a step that runs it, and an `env:` value containing the word `kill`
+ * is not cleanup. `kill` counts only in **command position**: `echo kill "$pid"` is prose.
  *
  * **Comments are stripped before every match, whole-line and trailing.** That is not tidiness, it
  * is the defect `check-test-env-gates.mjs` records in its own header — that check once accepted a
@@ -76,14 +83,25 @@
  *     recognising "this command is a server" is not something a scanner can do. Rule 2 knows one
  *     shape — the Playwright suite this repository actually runs — and says so rather than
  *     implying it covers the class.
- *   - **Paths a lexical scan cannot see**: a path in a variable, in a script the workflow calls,
- *     or inside a container image's own filesystem (`/tmp` *inside* a container is that
- *     container's, and is not shared with anything).
+ *   - **Paths a lexical scan cannot see**: a path in a variable, or in a script the workflow calls.
  *   - **Everything the siblings own**: containers, and tools the fleet does not have.
+ *
+ * And two places it knowingly over-approximates, because a guard should fail in that direction:
+ *
+ *   - **A `/tmp` that belongs to a *container* is reported too** — `docker exec … cat /tmp/x`, or
+ *     a mount destination like `-v "$RUNNER_TEMP/x:/tmp/x"`. That path is the container's own and
+ *     is shared with nothing, but telling the two apart needs to know which side of a `:` or which
+ *     process a word belongs to. No such case exists in this repository today; when one does, the
+ *     answer is a narrow exemption argued in the diff rather than a looser regex.
+ *   - **Rule 2 checks structure, not behaviour.** It can tell that a step before the suite runs
+ *     `kill` against something scoped to `$RUNNER_WORKSPACE`; it cannot tell that the kill selects
+ *     the right processes, and an author determined to satisfy it with a step that reaps nothing
+ *     can. That is true of every lexical guard here — the target is the ordinary regression, where
+ *     a step is deleted, renamed, or reduced to the comment describing it.
  *
  * So the claim is: *no step names a shared temp path, and the one long-lived server this
  * repository's CI starts has a per-run port with cleanup on both sides.* It is **not**: *no
- * workflow in this repository can leave state on a runner.*
+ * workflow in this repository can leave state on a runner*, and it is not *the cleanup works*.
  *
  * Run it: `pnpm check:workflow-shared-state`, or the `node` job's step of the same name.
  */
@@ -93,14 +111,21 @@ import { join, relative, resolve } from "node:path";
 const ROOT = resolve(import.meta.dirname, "..");
 const WORKFLOWS = join(ROOT, ".github", "workflows");
 
-/** An absolute path under a directory every job on the machine shares. */
-const SHARED_TEMP = /(?<![\w$/.-])\/(?:var\/)?tmp(?:\/[\w.${}/-]*)?/;
+/**
+ * An absolute path under a directory every job on the machine shares.
+ *
+ * `tmp` must end the component - `(?![\w.-])` - or `/tmpfile` and `/temporary` would be reported
+ * as shared paths, which is a check that cries wolf and then gets deleted.
+ */
+const SHARED_TEMP = /(?<![\w$/.-])\/(?:var\/)?tmp(?![\w.-])(?:\/[\w.${}/-]*)?/;
 /** The e2e suite, in either spelling a workflow could invoke it with. */
 const E2E_SUITE = /\btest:e2e\b|\bplaywright\s+test\b/;
 /** `CADRE_E2E_PORT=<value>` on its way into `$GITHUB_ENV`. */
 const PORT_EXPORT = /CADRE_E2E_PORT=([^\s"']*)[^\n]*>>\s*"?\$(?:\{)?GITHUB_ENV/;
-/** A kill at command position: `kill`, `kill -9`, `pkill`, and the `/bin/` spellings. */
-const KILL = /(?:^|[\s;&|(])(?:\/\S*\/)?p?kill\b/;
+/** `kill`, `pkill`, and their `/bin/` spellings, as the first word of a command. */
+const KILL_WORD = /^(?:\/\S*\/)?p?kill$/;
+/** Shell words that precede a command without being one, and `VAR=value` prefixes. */
+const NOT_A_COMMAND = /^(?:!|if|then|elif|else|while|until|do|done|case|esac|in|\{|\}|sudo|env|command|exec|nohup|time|timeout|xargs)$|^[A-Za-z_]\w*=/;
 
 /**
  * Steps of every job in one workflow, tagged with the job they belong to.
@@ -186,12 +211,45 @@ function stepsOf(source) {
 }
 
 /**
+ * Everything before an unquoted `#` that opens a comment.
+ *
+ * The quote tracking is `check-workflow-runner-tools.mjs`'s, and it is here for the reason that
+ * script gives: a naive strip loses the real command in `echo "see # below"; kill -9 "$pid"`, and
+ * a rule that silently stops seeing half a line is a rule that passes for the wrong reason.
+ *
+ * @param {string} line
+ */
+function withoutComment(line) {
+  /** @type {string | null} */
+  let quote = null;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === "\\") {
+      index += 1;
+      continue;
+    }
+    if (character === "#" && (index === 0 || /\s/.test(line[index - 1] ?? " "))) {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
+/**
  * A step's text as a shell would see it: comments gone, folded scalars joined, continuations
  * joined.
  *
- * A whole-line `#` is a comment in YAML and in shell alike. A trailing `#` is stripped only when
- * whitespace precedes it, which is the shell's own rule, and it is stripped *after* the fold so a
- * comment cannot swallow the line a folded block was joined onto.
+ * A whole-line `#` is a comment in YAML and in shell alike. A trailing `#` opens one only outside
+ * quotes, and both are stripped *after* the fold so a comment cannot swallow the line a folded
+ * block was joined onto.
  *
  * @param {string} text
  */
@@ -222,8 +280,66 @@ function executable(text) {
     .join("\n")
     .replace(/\\\r?\n\s*/g, " ")
     .split(/\r?\n/)
-    .map((line) => line.replace(/(^|\s)#.*$/, "$1"))
+    .map((line) => withoutComment(line))
     .join("\n");
+}
+
+/**
+ * The shell a step actually runs: the body of its `run:` key and nothing else.
+ *
+ * Rule 2 asks what a step *does*, so it must not read what a step is *called*. Matching the whole
+ * step let a step named "Run playwright test" count as running the suite and an `env:` value
+ * mentioning `kill` count as cleanup - the guard would then be satisfied by naming, which is trap
+ * #1 (a step deleted and described) wearing a different hat. Rule 1 deliberately keeps the whole
+ * step: a `/tmp` path is just as shared when it arrives through `env:` or `with:`.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function runBody(text) {
+  const lines = executable(text).split(/\r?\n/);
+  /** @type {string[]} */
+  const out = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const run = /^(\s*)(?:-\s+)?run:\s*(.*)$/.exec(line);
+    if (run === null) continue;
+    const column = line.indexOf("run:");
+    const head = run[2].trim();
+    if (!/^[|>][-+]?$/.test(head)) {
+      out.push(head);
+      continue;
+    }
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1] ?? "";
+      if (next.trim() !== "" && next.length - next.trimStart().length <= column) break;
+      out.push(next);
+      index += 1;
+    }
+  }
+  return out.join("\n");
+}
+
+/**
+ * Whether a shell body invokes `kill` **as a command** rather than merely containing the word.
+ *
+ * `echo kill` is not cleanup. Fragments are split on the separators a shell splits on, leading
+ * keywords, wrappers and `VAR=value` prefixes are dropped, and only the word that lands in command
+ * position counts.
+ *
+ * @param {string} body
+ */
+function kills(body) {
+  for (const fragment of body.split(/[\n;&|()`]/)) {
+    const words = fragment.trim().split(/\s+/).filter(Boolean);
+    for (const word of words) {
+      const bare = word.replace(/^["']+|["']+$/g, "");
+      if (NOT_A_COMMAND.test(bare)) continue;
+      if (KILL_WORD.test(bare)) return true;
+      break;
+    }
+  }
+  return false;
 }
 
 const files = readdirSync(WORKFLOWS, { withFileTypes: true })
@@ -255,10 +371,10 @@ for (const file of files) {
       problems.push(
         `${where}: step "${step.name}" names \`${match[0]}\`, a path every job on this machine ` +
           `shares.\n` +
-          `    Since #298 the runner is not destroyed between jobs, so a file left there is read ` +
-          `by the next run - a health document a step failed to write is answered by the previous ` +
-          `run's copy, and a stale JWKS gives a relay another run's key set. Use ` +
-          `\`"$RUNNER_TEMP/..."\`, which the runner empties for every job.`,
+          `    Since #298 the runner is not destroyed between jobs, so the file outlives the run ` +
+          `that wrote it and two runs that ever do land together overwrite each other - which for ` +
+          `a JWKS bind-mounted into a service means one run's relay verifying another run's keys. ` +
+          `Use \`"$RUNNER_TEMP/..."\`, which the runner empties for every job.`,
       );
     }
   }
@@ -266,16 +382,32 @@ for (const file of files) {
   // Rule 2: the scenarios server has a per-run port and cleanup on both sides.
   for (const job of [...new Set(all.map((step) => step.job))]) {
     const steps = all.filter((step) => step.job === job);
-    const suite = steps.flatMap((step, index) => (E2E_SUITE.test(executable(step.text)) ? [index] : []));
+    const suite = steps.flatMap((step, index) => (E2E_SUITE.test(runBody(step.text)) ? [index] : []));
     if (suite.length === 0) continue;
     suiteSteps += suite.length;
     const first = Math.min(...suite);
     const last = Math.max(...suite);
 
+    /**
+     * A value counts as computed when it is not a literal *and* the step works something out.
+     * `$port` qualifies only where the same body assigns `port=`, which is what stops a
+     * single-quoted `'CADRE_E2E_PORT=$fixed'` - a literal wearing a `$` - from passing. Anything
+     * more elaborate than a bare variable (an arithmetic expansion, a command substitution) is
+     * taken at face value; recognising *which* arithmetic yields a per-run port is not a job for a
+     * scanner, and this check's claim is only that the port is not one constant for every run.
+     */
+    const computed = (value, body) => {
+      if (!value.includes("$")) return false;
+      const variable = /^\$\{?(\w+)\}?$/.exec(value);
+      if (variable === null) return true;
+      return new RegExp(`(?:^|[\\s;&|(])${variable[1]}=`, "m").test(body);
+    };
+
     const exported = steps.flatMap((step, index) => {
       if (index >= first) return [];
-      const match = PORT_EXPORT.exec(executable(step.text));
-      return match === null ? [] : [{ step, value: match[1] ?? "" }];
+      const body = runBody(step.text);
+      const match = PORT_EXPORT.exec(body);
+      return match === null ? [] : [{ step, value: match[1] ?? "", body }];
     });
     if (exported.length === 0) {
       problems.push(
@@ -284,19 +416,20 @@ for (const file of files) {
           `    Without it \`playwright.config.ts\` falls back to 3100 for every run on the fleet, ` +
           `and \`--strictPort\` turns one leaked server into a permanent failure for that machine.`,
       );
-    } else if (!exported.some(({ value }) => value.includes("$"))) {
+    } else if (!exported.some(({ value, body }) => computed(value, body))) {
       problems.push(
         `${where}: "${exported[0]?.step.name}" exports \`CADRE_E2E_PORT=${exported[0]?.value}\`, ` +
-          `a literal.\n` +
-          `    A literal is one fixed port for every run on the machine, which is the bug in a new ` +
-          `spelling. Compute it - from \`GITHUB_RUN_ID\`, and probe that nothing holds it.`,
+          `which is a constant for every run on this machine as far as this check can tell.\n` +
+          `    One fixed port is the bug in a new spelling. Compute it - from \`GITHUB_RUN_ID\` in ` +
+          `that same step, and probe that nothing holds it.`,
       );
     }
 
-    const reaper = steps.findIndex(
-      (step, index) =>
-        index < first && KILL.test(executable(step.text)) && executable(step.text).includes("RUNNER_WORKSPACE"),
-    );
+    const reaper = steps.findIndex((step, index) => {
+      if (index >= first) return false;
+      const body = runBody(step.text);
+      return kills(body) && body.includes("RUNNER_WORKSPACE");
+    });
     if (reaper === -1) {
       problems.push(
         `${where}: "${steps[first]?.name}" runs the e2e suite and no step before it reaps servers ` +
@@ -310,8 +443,8 @@ for (const file of files) {
 
     const teardown = steps.find((step, index) => {
       if (index <= last) return false;
-      const text = executable(step.text);
-      return KILL.test(text) && text.includes("CADRE_E2E_PORT");
+      const body = runBody(step.text);
+      return kills(body) && body.includes("CADRE_E2E_PORT");
     });
     if (teardown === undefined) {
       problems.push(

@@ -215,15 +215,19 @@ jobs:
       # since #320 sampled it - it is no longer the two `hnd` runners:
       #
       #   - 300 workflow runs, 1,078 jobs, 541 of them on `[self-hosted, ...]`, spread over five
-      #     agents: `fuji-runner-01/02/03` and `hnd-runner-01/02`.
-      #   - Zero pairs overlap in time on a single agent (520 pairs compared) - the one-job-at-a-time
-      #     property of the runner software, confirmed rather than assumed.
-      #   - One agent per machine: 30 job logs, six per agent, each reporting a distinct
+      #     agents: `fuji-runner-01/02/03` and `hnd-runner-01/02`. 525 of the 541 had both a runner
+      #     and two timestamps (the rest were still running), giving 520 same-agent pairs.
+      #   - Zero of those 520 pairs overlap in time - the one-job-at-a-time property of the runner
+      #     software, confirmed rather than assumed.
+      #   - **One agent per machine**, which is the load-bearing half and the half the fleet's
+      #     growth could have changed: 30 job logs, six per agent, each reporting a distinct
       #     `Machine name` - `gh-runner-fuji-01/02/03`, `gh-runner-hnd-01/02`. Two agents sharing a
       #     host would report one name twice, and none does.
-      #   - Independently, the container conflicts of 2026-08-18 name disjoint container ids per
-      #     agent (`5cf6760a366d` only ever on `hnd-runner-02`, `de2b4b6f4c76` and `32730e091c43`
-      #     only on `hnd-runner-01`), so those two do not share a docker daemon either.
+      #   - Corroborating, for the two that predate the `fuji` boxes: while this workflow was
+      #     wedged on 2026-08-18/19 *nothing removed these containers at all*, and in that window
+      #     `hnd-runner-01` reported `/cadre-api` held by `de2b4b6f4c76` and later `32730e091c43`
+      #     while `hnd-runner-02` reported it held by `5cf6760a366d`. One daemon can only give the
+      #     name `/cadre-api` to one container, so two live holders of it is two daemons.
       #
       # The `concurrency` group above keys on `github.ref`, so two *refs* can build at once - they
       # land on two different machines and share no docker daemon and no port space.
@@ -275,10 +279,16 @@ jobs:
       #
       # `$RUNNER_TEMP` rather than `/tmp`, here and in every step below, and the reason is #322
       # rather than taste. `/tmp` is one directory shared by every job that ever runs on this
-      # machine, and since #298 that machine is not destroyed between them: a health document
-      # this step fails to write is answered by the one the *previous* run left at the same path,
-      # so the assertion two steps down passes on stale evidence. `$RUNNER_TEMP` is emptied by
-      # the runner for each job, so a file that is not written is a file that is not there.
+      # machine, and since #298 that machine is not destroyed between them, so these documents
+      # outlive the run that wrote them and two runs that ever do land together overwrite each
+      # other's.
+      #
+      # Being precise about what is and is not broken today: the loop below only reads the file
+      # after a 200, and curl truncates what it writes, so with *this* shell a stale document is
+      # not reachable — the exposure is a second run on the same machine, and the fleet's
+      # one-agent-per-machine property is currently all that prevents it. That is a fleet
+      # property holding up a file path, which is a strange thing to depend on when
+      # `$RUNNER_TEMP` is per-job and free. The JWKS below is the case where it bites for real.
       - name: Wait for cadre-api GET /health
         run: |
           for _ in $(seq 1 60); do
@@ -314,9 +324,11 @@ jobs:
       # gets caught before a deploy.
       #
       # This is the sharpest of the `/tmp` paths #322 names, because the directory is bind-mounted
-      # into `cadre-relay` below: a shared `/tmp/jwks/jwks.json` hands this run's relay whatever
-      # key set the last run on this machine wrote, and a relay verifying tokens against another
-      # run's API fails as though the signing code were broken. `$RUNNER_TEMP` is per job.
+      # into `cadre-relay` below rather than merely read by a step. A shared `/tmp/jwks` is a
+      # directory two runs write and one long-lived container reads: run B overwriting
+      # `jwks.json` while run A's relay holds the mount hands A's relay B's key set, and a relay
+      # verifying tokens against another run's API fails as though the signing code were broken.
+      # `$RUNNER_TEMP` is per job, so the mount cannot be shared with anything.
       #
       # The two `chmod`s are the permission defect compose already paid for — `cadre-relay` runs
       # as `USER cadre`, and `jwks-init` copies the document with `chmod 0644` because the relay

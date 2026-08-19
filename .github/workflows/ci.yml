@@ -367,8 +367,11 @@ jobs:
     # `services:` block rather than of the machine — this fleet is persistent since #298, and the
     # sentence here used to say "on a disposable runner", which is the assumption that wedged
     # `services-image.yml` (#320) written down as fact. These two containers are safe for a
-    # different reason: the runner names them itself, labels them, and removes them in its own
-    # post-job hook, so nothing about them is shared with the next job on this machine.
+    # different reason: the runner names them itself and removes them in its own post-job hook,
+    # so the name conflict that wedged that workflow cannot happen here. That hook is not a
+    # guarantee either — a runner that dies mid-job runs no hook, and the survivor would hold
+    # 5432 and 6379 against the next job on this machine — but recovering from that is the
+    # runner's business rather than something a step in this file can do.
     #
     #   - `pg_isready -h 127.0.0.1` and not the default: on first boot the image's entrypoint
     #     runs a temporary server with `listen_addresses=''` to apply initdb, which answers on
@@ -959,12 +962,20 @@ jobs:
       # comment here, which until now asserted the collision "cannot happen here".
       #
       # **The scope is what makes killing safe, not any property of the fleet.** A runner agent
-      # runs one job at a time and `$RUNNER_WORKSPACE` is that agent's own checkout, so a vite
-      # whose cwd is inside it belongs to an *earlier job of this agent* and to nothing running
-      # now — not to a job on another agent (a different workspace), and not to a human on a
-      # machine someone shares. That is the reason this does not ask "who holds port 3100" and
-      # kill the answer: on a shared machine the answer can be a developer's own server or another
-      # repository's job, and #318 was left unfixed by #320 for precisely that reason.
+      # runs one job at a time, and `$RUNNER_WORKSPACE` is that agent's checkout of *this*
+      # repository — `…/_work/gear-cadre`, one level above `GITHUB_WORKSPACE`, verified in run
+      # 32298351759's log. So a vite whose cwd is inside it was started by an earlier job of this
+      # agent on this repository: not a job on another agent (another machine, another workspace),
+      # not another repository's job (`…/_work/<that-repo>`), and nothing this job has started
+      # yet, because Playwright has not run. That is the reason this does not ask "who holds port
+      # 3100" and kill the answer: on a shared machine the answer can be a developer's own server,
+      # and #318 was left unfixed by #320 for precisely that reason.
+      #
+      # It is a *scope*, not a proof of ownership: a human running vite out of the runner's own
+      # checkout would be caught by it, and so would a process this job left behind if it ever
+      # started one before this step. Both are strictly narrower than killing whoever holds a port.
+      # The empty-variable check is not paranoia either - with `RUNNER_WORKSPACE` unset the second
+      # pattern below degrades to `/*` and the step would kill every vite on the machine.
       #
       # **This is the load-bearing half.** It recovers a machine that is *already* holding a
       # leaked server, which the teardown at the bottom of the job cannot: cleanup added today
@@ -972,6 +983,10 @@ jobs:
       # not run when the runner itself dies.
       - name: Reap scenario servers earlier jobs left on this runner
         run: |
+          if [ -z "${RUNNER_WORKSPACE:-}" ]; then
+            echo "::error::RUNNER_WORKSPACE is empty, so this step cannot tell its own processes from the machine's"
+            exit 1
+          fi
           reaped=0
           for entry in /proc/[0-9]*; do
             pid=${entry#/proc/}
@@ -989,12 +1004,17 @@ jobs:
       # turns a shared port into a hard failure, and a leaked server on a *unique* port wedges
       # nothing — it is garbage the step above collects, not a wedge the next run trips over.
       #
-      # 20000-29999 sits below Linux's ephemeral range (32768-60999), so the kernel cannot hand
-      # this port to an outgoing connection between the probe and vite's bind, and clear of both
-      # 3100 (a developer's own scenarios server) and the service ports `services-image.yml`
-      # holds. The run id picks the start so two runs do not walk the same candidates in step;
-      # the probe is what makes it true rather than likely, and 50 tries then failing loudly is
-      # better than a silent fallback to a port something else owns.
+      # 20000-29999 sits below the default `ip_local_port_range` (32768-60999), so the kernel does
+      # not hand this port to an outgoing connection between the probe and vite's bind, and it is
+      # clear of both 3100 (a developer's own scenarios server) and the service ports
+      # `services-image.yml` holds.
+      #
+      # Collision-resistant rather than unique, and the difference is worth stating: `run_id`
+      # modulo 10,000 repeats, the probe is a check rather than a reservation, and nothing stops
+      # something taking the port in the moment between the two. All three failure modes end in
+      # `--strictPort` refusing to start and the job saying so, which is the direction this is
+      # allowed to be wrong in. 50 candidates then failing loudly beats falling back to a port
+      # something else owns.
       - name: Pick this run's scenarios-server port
         run: |
           base=$(( GITHUB_RUN_ID % 10000 ))
@@ -1054,9 +1074,16 @@ jobs:
       # the one that failed or was cancelled — and it still does not cover a runner that dies
       # mid-suite, which is why the reaper above exists and is the half that recovers.
       #
-      # Matched on this run's own port, so what it kills is provably the server this job started:
-      # the pattern is the command line Playwright gave vite (`--port 20123 --strictPort`), and
-      # the trailing space is what stops a port of 2012 matching a server on 20123.
+      # Two conditions, both of which this run controls: the command line Playwright gave vite
+      # (`--port <this run's port> --strictPort`, with the trailing space so a port of 2012 cannot
+      # match a server on 20123) *and* a cwd inside this agent's workspace, the same scope the
+      # reaper uses. Neither is a proof of ownership on its own — a port can be reused by
+      # something else, and a cwd is shared with every job this agent ran — but a process matching
+      # both is one this job started barring a coincidence nothing here can produce.
+      #
+      # The pattern tracks `playwright.config.ts`'s `webServer.command`. Rewrite that as
+      # `--port=<n>` and this stops matching; the reaper is then what collects the leak, one run
+      # later.
       - name: Stop this run's scenarios server
         if: always()
         run: |
@@ -1064,11 +1091,17 @@ jobs:
             echo "no port was claimed, so no server was started from here"
             exit 0
           fi
+          if [ -z "${RUNNER_WORKSPACE:-}" ]; then
+            echo "::warning::RUNNER_WORKSPACE is empty; leaving port $CADRE_E2E_PORT to the next run's reaper"
+            exit 0
+          fi
           killed=0
           for entry in /proc/[0-9]*; do
             pid=${entry#/proc/}
             cmd=$(tr '\0' ' ' < "$entry/cmdline" 2>/dev/null) || continue
             case "$cmd" in *"vite.js --port $CADRE_E2E_PORT "*) ;; *) continue ;; esac
+            cwd=$(readlink "$entry/cwd" 2>/dev/null) || continue
+            case "$cwd" in "$RUNNER_WORKSPACE"|"$RUNNER_WORKSPACE"/*) ;; *) continue ;; esac
             echo "killing pid $pid, this run's scenarios server on $CADRE_E2E_PORT"
             kill -9 "$pid" 2>/dev/null || true
             killed=$((killed + 1))
