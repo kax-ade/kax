@@ -148,6 +148,11 @@ function answer(
       return json({ provisioned: false, recoveryPublicKey: null, devicesMissingWrap: [] });
     case "POST /auth/recovery/provision":
       return json({});
+    // Rotation, so the Account section is exercisable in a preview rather than answering 404 from the
+    // default branch. Accepted and discarded: the wrap is opaque even to a real relay, and this one
+    // stores nothing, so there is nothing here to be wrong about.
+    case "PUT /auth/recovery/code-wrap":
+      return json({}, 204);
 
     default:
       return json({ error: `the virtual relay does not answer ${route}` }, 404);

@@ -4,15 +4,17 @@ import { cn } from "../lib/utils.js";
 import { AppearanceSettings } from "./settings/AppearanceSettings.js";
 import { ConnectionSettings } from "./settings/ConnectionSettings.js";
 import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
+import { AccountSettings } from "./settings/AccountSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { Button } from "./ui/button.js";
 
-export type SettingsSection = "appearance" | "connection" | "keybindings" | "about";
+export type SettingsSection = "appearance" | "connection" | "keybindings" | "account" | "about";
 
 const SECTIONS: { id: SettingsSection; label: string }[] = [
   { id: "appearance", label: "Appearance" },
   { id: "connection", label: "Connection" },
   { id: "keybindings", label: "Keybindings" },
+  { id: "account", label: "Account" },
   { id: "about", label: "About" },
 ];
 
@@ -88,6 +90,7 @@ export function SettingsModal({
             {section === "appearance" ? <AppearanceSettings /> : null}
             {section === "connection" ? <ConnectionSettings /> : null}
             {section === "keybindings" ? <KeybindingsSettings /> : null}
+            {section === "account" ? <AccountSettings /> : null}
             {section === "about" ? <AboutSettings /> : null}
           </div>
         </div>

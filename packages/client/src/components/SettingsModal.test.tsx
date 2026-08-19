@@ -77,6 +77,14 @@ describe("SettingsModal", () => {
     expect(shownSection()).toBe("Connection");
   });
 
+  it("reaches the Account section, which is where recovery lives", () => {
+    // The section's own behaviour is AccountSettings.test.tsx's; what this owns is that the nav entry
+    // exists and renders it, because a section unreachable from the rail is a feature nobody can use.
+    renderModal(true);
+    fireEvent.click(screen.getByRole("button", { name: "Account" }));
+    expect(screen.getByText(/No servers joined/)).toBeDefined();
+  });
+
   it("invokes onClose from the close button", () => {
     const { onClose } = renderModal(true);
     fireEvent.click(screen.getByLabelText("close settings"));

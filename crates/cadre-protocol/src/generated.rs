@@ -3554,6 +3554,15 @@ pub enum RebindTier {
     T3,
 }
 
+/// `#/$defs/RecoveryCodeWrapReplaceRequest`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct RecoveryCodeWrapReplaceRequest {
+    #[serde(rename = "recoveryCodeWrap")]
+    pub recovery_code_wrap: String,
+}
+
 /// `#/$defs/RecoveryCodeWrapResponse`
 ///
 /// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.

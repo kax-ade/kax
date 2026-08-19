@@ -208,9 +208,11 @@ Then `ShowRecoveryCode` (`signin/RecoveryStep.tsx:27`) is reused verbatim except
 - **Scenarios + screenshots** — `settings-account`, `settings-account-regenerate-consent`,
   `settings-account-regenerate-code`, `settings-account-no-usk`, so the warning copy is reviewable
   as rendered rather than as source.
-- **e2e** — the new dialog joins the table in `e2e/dialog-focus.spec.ts:37-38`. The virtual relay
-  (`scenarios/virtual-relay.ts:107-150`) gains the `PUT` route, and a spec rotates end to end
-  against real argon2 and real signatures.
+- **e2e** — the virtual relay (`scenarios/virtual-relay.ts:107-150`) gains the `PUT` route so the
+  flow is exercisable in a preview. **Not** an entry in `e2e/dialog-focus.spec.ts`: that table is
+  about focus returning to whatever opened a *dialog*, and the consent step is rendered inline in
+  the section rather than as one, so it has no opener to return focus to. The settings modal that
+  contains it is already in that table.
 - **Falsification** — each new test must be watched failing before the code that satisfies it
   lands. Specifically: break the `WHERE` guard and see the un-provisioned 404 test go red; return
   the code before awaiting the `PUT` and see the ordering test go red.

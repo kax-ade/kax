@@ -238,6 +238,63 @@ func (s *Session) SetUserRecoveryKey(ctx context.Context, userID, recoveryPublic
 	return nil
 }
 
+// ReplaceUserRecoveryCodeWrap re-seals an already-provisioned account's recovery secret under a
+// new code: it replaces `recoveryCodeWrap` and **nothing else**. ErrNotFound when the account has
+// no recovery key to re-wrap, which is the 404 on `PUT /auth/recovery/code-wrap`.
+//
+// # Why `recoveryPublicKey` is not in this statement, and must never be
+//
+// Rotating the *code* is a re-wrap of the same secret; rotating the *key* is a different and much
+// larger operation. Every archive epoch key is sealed to `recoveryPublicKey`, every other device's
+// `UserRecoveryWrap` carries the same secret, and every guardian `RecoveryShare` splits it -- so
+// writing a new public key beside a new wrap orphans all of it, silently and unrecoverably. The
+// route's body has no field that could carry one (`RecoveryCodeWrapReplaceRequest`), and this
+// statement has no column for one either. Both halves of that are deliberate: the mistake is
+// unrepresentable rather than guarded against. SetUserRecoveryKey above is the only writer of
+// `recoveryPublicKey`, and provisioning is the only thing that calls it.
+//
+// # No FOR UPDATE, deliberately -- unlike HasRecoveryKey
+//
+// The provisioned test is in the `WHERE` clause rather than in a preceding read, so this is one
+// statement and there is no read-then-write window for a lock to close: Postgres evaluates the
+// predicate against the row it is already locking to update. HasRecoveryKey needs `FOR UPDATE`
+// because `provision` *decides between* an insert and a 409 across two statements, which is a
+// check-then-act; a single conditional UPDATE is not.
+//
+// Two concurrent rotations therefore both commit and the last one wins, leaving the loser holding
+// a code that does not work. Accepted on the record (design §2, "Idempotency"): a lock would not
+// fix the real race, which is two people having written down two codes, and the loss is repaired
+// by rotating again from either device.
+//
+// # Why this one reports RowsAffected and SetUserRecoveryKey does not
+//
+// Not an inconsistency. SetUserRecoveryKey reproduces a relay route that answers `{ok:true}`
+// whatever its `updateMany` matched, so inventing a 404 there would be a client-visible
+// divergence. This route is new, its predicate is a real precondition -- an un-provisioned account
+// has no secret to re-seal -- and answering 204 to a request that changed nothing would tell a
+// user their old code is dead when it is not.
+func (s *Session) ReplaceUserRecoveryCodeWrap(ctx context.Context, userID, recoveryCodeWrap string) error {
+	result, err := s.tx.ExecContext(ctx,
+		`UPDATE public."User"
+		    SET "recoveryCodeWrap" = $2
+		  WHERE "id" = $1 AND `+userKeyProvisioned,
+		userID, recoveryCodeWrap)
+	if err != nil {
+		return fmt.Errorf("recovery: replacing a user recovery code wrap: %w", err)
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("recovery: replacing a user recovery code wrap: %w", err)
+	}
+	if affected == 0 {
+		// No such user, or a user with no recovery key -- including the half-provisioned row
+		// userKeyProvisioned defines as un-provisioned. The route does not distinguish them, and
+		// neither does `GET /auth/recovery/code-wrap`'s 404 on the same path.
+		return fmt.Errorf("%w: no recovery key to re-wrap", ErrNotFound)
+	}
+	return nil
+}
+
 // UpsertUserRecoveryWrap writes one device's wrap, replacing any existing one.
 //
 // `ON CONFLICT ("userId","deviceId") DO UPDATE` is Prisma's `upsert` on the composite primary

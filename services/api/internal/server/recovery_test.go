@@ -66,7 +66,7 @@ type recoveryHarness struct {
 }
 
 // newRecoveryHarness builds the read-only wiring: no writer configured, which is the shape the
-// six mutating routes must answer 501 in. See newWritableHarness for the other one.
+// seven mutating routes must answer 501 in. See newWritableHarness for the other one.
 func newRecoveryHarness(t *testing.T, name string) *recoveryHarness {
 	t.Helper()
 	return newHarness(t, name, false)
@@ -695,7 +695,7 @@ func TestEveryRecoveryRouteRejectsAMachineToken(t *testing.T) {
 
 // --- the routes this slice deliberately does not serve --------------------------------------
 
-// The six mutating routes answer 501 with a body no client could read as success, and the
+// The seven mutating routes answer 501 with a body no client could read as success, and the
 // relay keeps serving them. 501 rather than 404, because 404 on `/auth/recovery/shares` is a
 // meaningful answer on the *read* side of the same path and would be indistinguishable from
 // "you have no shares".
@@ -708,6 +708,10 @@ func TestMutatingRecoveryRoutesAreNotServedHere(t *testing.T) {
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/auth/recovery/provision"},
+		// The PUT matters most here of the seven: 404 is what the *GET* on this same path answers
+		// for an un-provisioned account, so a deployment that left this route unregistered would be
+		// telling a client "you have no recovery key" when it meant "this service does not write".
+		{http.MethodPut, "/auth/recovery/code-wrap"},
 		{http.MethodPost, "/auth/recovery/wrap"},
 		{http.MethodPost, "/auth/recovery/shares"},
 		{http.MethodDelete, "/auth/recovery/shares"},
@@ -739,6 +743,21 @@ func TestTheUnservedRoutesWriteNothing(t *testing.T) {
 	dbtest.SeedWorkspace(t, h.dsn, "w-1", "Core")
 	dbtest.SeedWorkspaceMember(t, h.dsn, "w-1", "u-1", "owner")
 	token := h.token(t, tokens.KindUser, "u-1")
+
+	// A provisioned account, so the refused rotation below has a wrap it could damage. The other
+	// three routes are checked from an empty state, where "nothing was written" is the absence of a
+	// row; this one is only meaningful against a row that already exists.
+	dbtest.SeedUser(t, h.dsn, "u-prov", "Provisioned", "")
+	dbtest.SetUserRecoveryKey(t, h.dsn, "u-prov", "UPK", "WRAP-original")
+	provisionedToken := h.token(t, tokens.KindUser, "u-prov")
+	h.send(t, http.MethodPut, "/auth/recovery/code-wrap", provisionedToken,
+		map[string]any{"recoveryCodeWrap": "WRAP-rotated"})
+	if got := decode[map[string]string](t,
+		h.get(t, "/auth/recovery/code-wrap", provisionedToken), 200); got["recoveryCodeWrap"] != "WRAP-original" {
+		t.Errorf("recoveryCodeWrap is %q: a PUT to a route this service does not serve rotated a "+
+			"recovery code, so the user's old code is dead and the new one was never shown to them",
+			got["recoveryCodeWrap"])
+	}
 
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPost, "/auth/recovery/provision"},
