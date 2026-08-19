@@ -160,6 +160,29 @@ export interface Controller {
   openReview(worktreeId: string): void;
   browseRoots(machineId: string, opts?: { signal?: AbortSignal }): Promise<{ home: string; roots: { name: string; path: string }[]; separator: string; scoped?: boolean }>;
   browseDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<{ machineId: string; path: string; parent: string | null; entries: { name: string; path: string; isDir: boolean }[]; truncated?: boolean }>;
+  /**
+   * Create a directory on a machine, parents included.
+   *
+   * Beside the two `browse` methods rather than folded into them because it is the first
+   * *write* on this surface: browsing needs `observer`, and this needs `collaborator` or
+   * better (`cadre-fs/src/authorizer.rs`). Recursive is not a parameter - every caller so far
+   * wants the mkdir -p semantics, and a non-recursive variant would only be a way to fail
+   * halfway.
+   */
+  makeDir(machineId: string, path: string, opts?: { signal?: AbortSignal }): Promise<void>;
+  /**
+   * Write a whole file to a machine, as bytes.
+   *
+   * `Uint8Array`, never a string: the content this exists for is images, and base64 in a JSON
+   * frame costs about 2.6x what the binary `FS_WRITE_CHUNK` path costs (measured at 10 MiB).
+   * `DaemonFsClient` does the chunking; the ceiling is the daemon's 64 MiB.
+   */
+  writeFile(
+    machineId: string,
+    path: string,
+    bytes: Uint8Array,
+    opts?: { signal?: AbortSignal; create?: boolean; overwrite?: boolean },
+  ): Promise<void>;
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
@@ -1795,6 +1818,12 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // `stat: false`: a directory picker shows names, and asking the daemon to stat every entry of
       // a directory nobody will read is the N+1 in reverse - paid for nothing.
       return fsClient.listDir(machineId, path, { ...opts, stat: false });
+    },
+    makeDir(machineId, path, opts = {}) {
+      return fsClient.mkdir(machineId, path, { ...opts, recursive: true });
+    },
+    writeFile(machineId, path, bytes, opts = {}) {
+      return fsClient.writeFile(machineId, path, bytes, opts);
     },
     addDaemonProject(machineId, path) {
       return new Promise((resolve, reject) => {

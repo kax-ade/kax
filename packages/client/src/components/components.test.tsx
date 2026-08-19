@@ -100,6 +100,8 @@ function noopController(): Controller {
     openReview: vi.fn(),
     browseRoots: vi.fn(async () => ({ home: "", roots: [], separator: "/" })),
     browseDir: vi.fn(async () => ({ machineId: "", path: "", parent: null, entries: [] })),
+    makeDir: vi.fn(async () => {}),
+    writeFile: vi.fn(async () => {}),
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
     joinWorkspace: vi.fn(async () => {}),
