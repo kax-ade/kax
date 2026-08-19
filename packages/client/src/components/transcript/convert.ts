@@ -48,9 +48,14 @@ export type ConverterMessage = ThreadMessageLike | ToolResultMessage;
  * `approval_resolved` have no first-class assistant-ui concept, so each becomes an inert data part
  * the renderer can style. The library strips the `data-` prefix, so a renderer matches on the
  * remainder (e.g. `cadre-status`).
+ *
+ * `thinking` is the one entry that is not a kind off the wire: it is a *run* of thinking statuses
+ * gathered into one message (see {@link CadreThinkingData}), because assistant-ui renders per
+ * message and no part component can join two of them.
  */
 export const DATA_PART = {
   status: "data-cadre-status",
+  thinking: "data-cadre-thinking",
   transcriptLine: "data-cadre-transcript-line",
   error: "data-cadre-error",
   permissionRequest: "data-cadre-permission-request",
@@ -70,6 +75,23 @@ export const DATA_PART = {
  * life of the session, with a perfectly healthy terminal beside it. The reason is the whole message.
  */
 export type CadreStatusData = { phase: string; detail?: unknown; structured?: boolean; reason?: string };
+
+/**
+ * One contiguous run of a model's reasoning, as a single message.
+ *
+ * Thinking is not a kind of its own: both mirror normalizers turn a `thinking` content block into
+ * `status { phase: "thinking", detail: <the text> }`, and a turn emits a dozen of them. One message
+ * per event put a dozen `[status] thinking …` rows between two sentences of conversation, so the
+ * reasoning buried the thing it was reasoning about.
+ *
+ * `segments` rather than one joined string because the joins are the renderer's business, and
+ * because the count is the honest thing to put on the collapsed row. `startedAt`/`endedAt` are the
+ * `ts` of the run's first and last event *in transcript order* - the span the reasoning is stamped
+ * with, which is all that can be claimed: nothing on the wire says when the model started or
+ * stopped thinking. An out-of-order insert can therefore leave `startedAt` after `endedAt`, and the
+ * renderer omits a duration it cannot make sense of rather than printing a negative one.
+ */
+export type CadreThinkingData = { segments: string[]; startedAt: string; endedAt: string };
 export type CadreTranscriptLineData = { text: string; parsed?: unknown };
 export type CadreErrorData = { message: string };
 /** Informational only - the interactive approval lives in the pinned `PermissionPrompt` (§8.2). */
@@ -103,9 +125,9 @@ export type CadreUnknownData = { kind: string; data: unknown };
 /**
  * The `status.phase` reasoning is filed under.
  *
- * Named because two paths have to agree on it: `claude_tail`/`codex_tail` have emitted
- * `status { phase: "thinking", detail }` for a thinking block since the mirror shipped, and the
- * `agent_thought_chunk` case below deliberately produces the same thing.
+ * Named because it is the wire value `thinkingPiece` matches on: `claude_tail`/`codex_tail` have
+ * emitted `status { phase: "thinking", detail }` for a thinking block since the mirror shipped,
+ * and that status is what folds into the collapsible block `agent_thought_chunk` also feeds.
  */
 export const THINKING_PHASE = "thinking";
 
@@ -244,6 +266,47 @@ function planEntries(value: readonly unknown[]): CadrePlanEntry[] {
   });
 }
 
+/** One event's contribution to a thinking run: its text, and whether it continues the step before. */
+interface ThinkingPiece {
+  text: string;
+  /** True for a streamed fragment, which belongs to the step already open rather than starting one. */
+  continues: boolean;
+}
+
+/**
+ * The reasoning this event contributes to a thinking run, or `undefined` if it contributes none.
+ *
+ * **Both paths arrive here**, which is the point. `claude_tail`/`codex_tail` have emitted
+ * `status { phase: "thinking", detail }` for a whole thinking block since the mirror shipped, and
+ * the SDK emits `agent_thought_chunk`; folding only the first would have drawn one kind of content
+ * two ways depending on how CADRE happened to be watching the agent. They differ in *granularity*
+ * only, and `continues` is that difference: a tail status is a finished thought and becomes a step
+ * of its own, while a chunk is a fragment of one and is appended to the step already open. A
+ * streaming turn emits dozens of chunks, and a step each would shred one paragraph into a column
+ * of them. Zero-length chunks are appended like any other, deliberately: an emitter that opens a
+ * stream with an empty chunk should still get a row.
+ *
+ * Two statuses that say `thinking` are deliberately *not* folded in:
+ *
+ * - one carrying `structured` *at all*, because that is the degradation notice (defect #93) and it
+ *   has to keep reaching `StructureNotice` rather than disappearing into a collapsed block. The
+ *   test is presence, not `typeof === "boolean"`: the status branch below narrows a non-boolean
+ *   `structured` away, so a version-skewed one renders as a plain `[status] thinking` row - which
+ *   is a visible loss of the notice, where folding it into a collapsed block is a silent one;
+ * - one with no usable detail, because `[status] thinking` with nothing behind it is a marker, and
+ *   a block promising reasoning it does not have is worse than the bare line.
+ */
+function thinkingPiece(
+  kind: SessionEventMsg["event"]["kind"],
+  d: Record<string, unknown>,
+): ThinkingPiece | undefined {
+  if (kind === "agent_thought_chunk") return { text: str(d.text), continues: true };
+  if (kind !== "status" || d.phase !== THINKING_PHASE || d.structured !== undefined) return undefined;
+  return typeof d.detail === "string" && d.detail.trim().length > 0
+    ? { text: d.detail, continues: false }
+    : undefined;
+}
+
 function assistantMessage(id: string, content: ThreadMessageLike["content"]): ThreadMessageLike {
   return { role: "assistant", id, content };
 }
@@ -300,10 +363,9 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
    * for the same reason: every message here is built fresh inside this call, so nothing a previous
    * call (or `createMessageMemo`) is still holding can be reached from here.
    *
-   * Reasoning accumulates (a chunk is a fragment of one block); a plan and a usage report replace
-   * (each is complete on its own). Hence one appends to `detail` and the other two overwrite.
+   * A plan and a usage report replace rather than accumulate - each is complete on its own - so
+   * both of these overwrite. Reasoning accumulates instead, and does it in `thinkingRun` above.
    */
-  let openThought: CadreStatusData | undefined;
   let openPlan: CadrePlanData | undefined;
   let openUsage: CadreStatusData | undefined;
 
@@ -329,15 +391,60 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
     return record;
   };
 
+  /**
+   * The thinking run currently open, or `undefined` between runs.
+   *
+   * Contiguous only: **anything** that is not another thinking status closes it, so reasoning that
+   * resumes after a tool call becomes a second block rather than being spliced onto the first
+   * across the work it was reasoning about.
+   *
+   * The run's message is pushed when it opens and then *mutated* as segments arrive, which is safe
+   * for exactly one reason: `eventsToMessages` allocates every object it returns on every call, so
+   * nothing `createMessageMemo` is still holding from the previous call is aliased by this. The
+   * message keeps the **first** event's id, so a run growing mid-stream does not churn it - the one
+   * thing that moves it is a late, lower-`seq` thinking event inserted at the head of the run,
+   * which is the same caveat `makeId` records for the library's chunking.
+   *
+   * A *continuing* event emits no message but still takes an id, which is thrown away. That looks
+   * like waste and is the opposite: `makeId` disambiguates two events sharing a `seq` by the order
+   * they consume ids, so a run that stopped consuming them would make its own boundaries visible in
+   * *other* messages' ids. Given `[thought(0), thought(2), compacting(2)]` the notice is `:2:0`;
+   * insert any non-thinking event at `seq 1` and the second thought becomes a run head, takes
+   * `:2:0` for itself and renumbers the untouched notice to `:2:1`, dropping its cached state for a
+   * reason that has nothing to do with it. Reserving the slot keeps every non-thinking message on
+   * exactly the id it would have had if this gathering did not exist.
+   */
+  let thinkingRun: CadreThinkingData | undefined;
+
   events.forEach((event, index) => {
     const { kind } = event.event;
     const d = dataOf(event);
     const id = (): string => makeId(sessionId, event.seq, usedIds);
 
-    // Anything at all closes the open reasoning block: text, a tool call, a status, the next turn.
-    // Reasoning resumed after the agent did something is a *second* thought, and gluing it onto the
-    // first would produce a paragraph the model never wrote in one piece.
-    if (kind !== "agent_thought_chunk") openThought = undefined;
+    // Anything at all closes the open reasoning block: text, a tool call, another status, the next
+    // turn. Reasoning resumed after the agent did something is a *second* thought, and gluing it
+    // onto the first would produce a paragraph the model never wrote in one piece.
+    //
+    // The run keeps its *first* member's id - what the library itself does to a chunked message,
+    // and what stops every arriving token from re-keying the row under the reader. A folded row's
+    // id therefore follows the earliest event in the fold, so a late, lower-`seq` member re-keys it
+    // (one remount of one row, on out-of-order delivery only). Accepted rather than overlooked: it
+    // is inherent to folding, `tool_result` folding onto its call has the same property, and the
+    // alternative - keying on the newest member - would re-key on *every* streamed chunk instead.
+    const piece = thinkingPiece(kind, d);
+    if (piece === undefined) {
+      thinkingRun = undefined;
+    } else if (thinkingRun) {
+      id();
+      if (piece.continues) thinkingRun.segments[thinkingRun.segments.length - 1] += piece.text;
+      else thinkingRun.segments.push(piece.text);
+      thinkingRun.endedAt = event.ts;
+      return;
+    } else {
+      thinkingRun = { segments: [piece.text], startedAt: event.ts, endedAt: event.ts };
+      out.push(dataMessage(id(), DATA_PART.thinking, thinkingRun));
+      return;
+    }
 
     switch (kind) {
       case "assistant_text": {
@@ -535,52 +642,6 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         break;
       }
 
-      case "agent_thought_chunk": {
-        // A status line rather than assistant text, and #236 put the reason better than an earlier
-        // draft of this comment did, so it is kept verbatim: the text *is* the model's own
-        // reasoning, and pushing it through `assistantMessage` would render it as the answer - a
-        // reader scrolling back could not tell what the agent concluded from what it merely
-        // considered, which is a worse failure than showing it plainly.
-        //
-        // Which status: the one that already renders reasoning. `claude_tail` and `codex_tail` have
-        // emitted `status { phase: "thinking", detail }` for a thinking block since the mirror
-        // shipped, so this emits exactly that and the two paths become indistinguishable on screen.
-        // That is the point rather than a saving: the SDK path used to *discard* reasoning and the
-        // transcript path *disguised* it, so a part of its own would draw one kind of content two
-        // ways depending on how CADRE happened to be watching the agent.
-        //
-        // `detail` is the **bare string**, not #236's `{ text }` wrapper. `StatusPart` renders a
-        // string detail as prose (inline when short, in a disclosure when long) and anything else
-        // through `prettyJson`, so the wrapper renders a thought as `{"text": "…"}` in a code block.
-        // The wrapper was the safer shape for a change that added no renderer; with the rendering
-        // decided, the string is what makes SDK reasoning look like tail reasoning.
-        //
-        // **A contiguous run of chunks is one entry.** The event is a *chunk*: a streaming turn
-        // emits dozens, and one scrollback row each would shred a paragraph across a column of
-        // `[status] thinking` markers - measured on `origin/main`, where four chunks produce four
-        // rows. Appending to the open run keeps the block whole, and the run keeps its *first*
-        // chunk's id - what the library itself does to a chunked message, and what stops every
-        // arriving token from re-keying the row under the reader.
-        //
-        // The id of a folded row therefore follows the *earliest* event in the fold, so a late,
-        // lower-`seq` member re-keys it (one remount of one row, on out-of-order delivery only).
-        // Accepted rather than overlooked: it is inherent to folding, `tool_result` folding onto its
-        // call has the same property, and the alternative - keying on the newest member - would
-        // re-key the row on *every* streamed chunk instead of on a rare insertion.
-        //
-        // Zero-length chunks are appended like any other, deliberately: an emitter that opens a
-        // stream with an empty chunk should still get a row, because the alternative is a thought
-        // that appears only once its second chunk lands.
-        const text = str(d.text);
-        if (openThought) {
-          openThought.detail = `${str(openThought.detail)}${text}`;
-          break;
-        }
-        openThought = { phase: THINKING_PHASE, detail: text };
-        out.push(dataMessage(id(), DATA_PART.status, openThought));
-        break;
-      }
-
       case "plan": {
         // The first-class checklist that updates in place, which #236 named as the right rendering
         // and deferred. Its other judgement is kept: **the count is the summary**, because "how much
@@ -683,6 +744,13 @@ export function eventsToMessages(events: readonly SessionEventMsg[], sessionId: 
         // event that does not exist; it is the deliberate decision that the scrollback is not that
         // surface, and it keeps the `never` below a build fence so a first-class event cannot
         // degrade to `unknown`. See `crates/cadre-protocol/src/lifecycle.rs`.
+        break;
+      }
+
+      case "agent_thought_chunk": {
+        // Unreachable: the thinking fold above returns on every chunk, folded or not. Named anyway,
+        // so the `never` fence below keeps covering every kind and a chunk that somehow reached the
+        // switch degrades to nothing rather than to an `unknown` part.
         break;
       }
 
