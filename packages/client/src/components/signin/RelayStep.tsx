@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { parseServerInvite } from "../../relay/invite.js";
 import { probeRelay, type RelayProbe } from "../../relay/version.js";
 import { BUILD_VERSION } from "../../platform/buildVersion.js";
@@ -48,12 +48,40 @@ export function RelayStep({
   const [url, setUrl] = useState(initialUrl ?? "");
   const [checking, setChecking] = useState(false);
   const [problem, setProblem] = useState("");
+  /**
+   * A cleartext relay that answered, waiting on the user rather than refused outright.
+   *
+   * Held as the *landed* origin the probe reported, not the raw box, because that is the one
+   * the second probe has to be aimed at and the one the warning has to name -- an `http://`
+   * address that redirected somewhere else has already stopped being what was typed.
+   */
+  const [insecure, setInsecure] = useState<{ url: string; host: string } | null>(null);
+
+  /*
+   * Which probe is allowed to speak. Bumped by every probe *and* by every edit to the address.
+   *
+   * Consent has to be about the address on screen, and without this it is not. A probe of
+   * `http://a.test` that lands after the box has been retyped to `b.test` would otherwise raise
+   * its warning anyway, and "Continue anyway" would then join `a.test` -- an address the user
+   * changed their mind about, behind a warning naming a host the form no longer shows. Bumping
+   * on edit means an answer to a question nobody is asking any more is dropped rather than
+   * displayed, which is the only safe direction for a control whose whole job is a decision.
+   */
+  const attempt = useRef(0);
 
   const target = choice === "official" ? officialUrl : url;
 
+  /** Retract a standing warning and disown any probe still running. See `attempt`. */
+  function retract(): void {
+    attempt.current += 1;
+    setInsecure(null);
+  }
+
   async function check(): Promise<void> {
+    const id = (attempt.current += 1);
     setChecking(true);
     setProblem("");
+    setInsecure(null);
     try {
       // The invite link is unwrapped before the probe, not after: `probeRelay` refuses a query or a
       // fragment outright (a base url with either is not a base url), so `cadre://join?relay=...`
@@ -64,13 +92,59 @@ export function RelayStep({
         return;
       }
       const result = await probeRelay(invite.relayUrl, { fetchImpl, clientVersion: BUILD_VERSION });
+      if (attempt.current !== id) return;
       if (result.kind === "ok") {
         onResolved(result.url);
+        return;
+      }
+      /*
+       * Cleartext is the one refusal with a way past it, and it is a question rather than a
+       * sentence: self-hosted relays on a LAN, a box behind a VPN, a staging deployment with
+       * no certificate yet are all real, and refusing them outright only taught people to
+       * give up. What it is *not* is a thing to wave through -- so the address moves to a
+       * warning that says what is actually at risk, and continuing takes a second click.
+       */
+      if (result.kind === "insecure") {
+        setInsecure({ url: result.url, host: hostOf(result.url) });
         return;
       }
       // The parsed origin, not the raw box: an invite link's `host` is `join`, and naming that in
       // a failure sentence would point the reader at a host that does not exist.
       setProblem(explain(result, invite.relayUrl));
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  /**
+   * The second probe: same origin, with the user's answer attached.
+   *
+   * Re-probed rather than resolved straight from the warning, because the first probe stopped
+   * at the cleartext check and never read the body -- so nothing yet knows whether the thing
+   * on the other end is a CADRE relay at all. Everything else it refuses, it still refuses.
+   */
+  async function continueInsecure(): Promise<void> {
+    const accepted = insecure;
+    if (!accepted) return;
+    const id = (attempt.current += 1);
+    setChecking(true);
+    setProblem("");
+    try {
+      const result = await probeRelay(accepted.url, {
+        fetchImpl,
+        clientVersion: BUILD_VERSION,
+        allowInsecure: true,
+      });
+      // Retyping the address mid-probe withdraws the consent that started it, so this one
+      // joins nothing -- same rule as `check`, and it matters more here because the call it
+      // is holding back is the one that hands over an origin.
+      if (attempt.current !== id) return;
+      if (result.kind === "ok") {
+        onResolved(result.url);
+        return;
+      }
+      setInsecure(null);
+      setProblem(explain(result, accepted.url));
     } finally {
       setChecking(false);
     }
@@ -94,7 +168,10 @@ export function RelayStep({
               aria-label="join the public server"
               className="mt-1"
               checked={choice === "official"}
-              onChange={() => setChoice("official")}
+              onChange={() => {
+                setChoice("official");
+                retract();
+              }}
             />
             <span>
               <span className="font-medium">Join the public server</span>
@@ -112,7 +189,10 @@ export function RelayStep({
             aria-label="enter an invite link or address"
             className="mt-1"
             checked={choice === "custom"}
-            onChange={() => setChoice("custom")}
+            onChange={() => {
+              setChoice("custom");
+              retract();
+            }}
           />
           <span className="grid flex-1 gap-2">
             <span className="font-medium">Paste an invite link or address</span>
@@ -121,8 +201,18 @@ export function RelayStep({
               aria-label="invite link or address"
               placeholder="cadre://join?relay=... or relay.example.com"
               value={url}
-              onFocus={() => setChoice("custom")}
-              onChange={(event) => setUrl(event.target.value)}
+              // Guarded, unlike the radios: focusing the box the warning already came from must
+              // not snatch "Continue anyway" away from the hand reaching for it. Only a real
+              // change of which address `target` means retracts.
+              onFocus={() => {
+                if (choice === "custom") return;
+                setChoice("custom");
+                retract();
+              }}
+              onChange={(event) => {
+                setUrl(event.target.value);
+                retract();
+              }}
             />
           </span>
         </label>
@@ -134,8 +224,28 @@ export function RelayStep({
         </p>
       ) : null}
 
+      {insecure ? (
+        <div
+          className="grid gap-2 rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm"
+          role="alert"
+        >
+          <p className="font-medium">This connection is not encrypted</p>
+          <p className="text-muted-foreground">
+            <span className="break-all font-mono">{insecure.host}</span> was reached over{" "}
+            <span className="font-mono">http://</span>, so everything sent to it — your password
+            included — travels in the clear. Anyone between you and it can read or change it.
+            Only continue if you trust this address and this network.
+          </p>
+          <div>
+            <Button type="button" variant="destructive" disabled={checking} onClick={() => void continueInsecure()}>
+              {checking ? "Checking..." : "Continue anyway"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+
       <Button type="submit" disabled={checking || target.trim() === ""}>
-        {checking ? "Checking..." : "Continue"}
+        {checking ? "Checking..." : insecure ? "Use a different address" : "Continue"}
       </Button>
     </form>
   );
@@ -152,8 +262,10 @@ function explain(result: Exclude<RelayProbe, { kind: "ok" }>, target: string): s
   switch (result.kind) {
     case "malformed":
       return result.detail;
+    // Reached only from `continueInsecure`, where the user has already said yes and the probe
+    // refused anyway -- which under `allowInsecure` means the origin changed under it.
     case "insecure":
-      return `${host} would be contacted over an unencrypted connection. Use https://.`;
+      return `${host} would be contacted over an unencrypted connection.`;
     case "unreachable":
       return `Couldn't reach ${host}. Check the address and your network connection.`;
     case "not-cadre":

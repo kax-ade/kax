@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { probeRelay } from "./version.js";
+import { isInsecureRelayUrl, probeRelay } from "./version.js";
 
 /** A `fetch` that answers one canned response and records where it was called. */
 function stubFetch(
@@ -34,6 +34,7 @@ describe("probeRelay", () => {
       url: "https://relay.example.com",
       apiVersion: "0.1.0",
       minClientVersion: "0.1.0",
+      insecure: false,
     });
     expect(calls).toEqual(["https://relay.example.com/version"]);
   });
@@ -123,7 +124,7 @@ describe("probeRelay", () => {
     it("refuses a remote http relay under the production default", async () => {
       const { fetch } = stubFetch(() => ({ body: cadreBody }));
       const result = await probeRelay("http://relay.example.com", { fetchImpl: fetch, clientVersion: "0.1.0" });
-      expect(result.kind).toBe("insecure");
+      expect(result).toEqual({ kind: "insecure", url: "http://relay.example.com" });
     });
 
     it("refuses a relay that redirects http to more http", async () => {
@@ -139,7 +140,7 @@ describe("probeRelay", () => {
         clientVersion: "0.1.0",
         allowUpgrade: false,
       });
-      expect(result.kind).toBe("insecure");
+      expect(result).toEqual({ kind: "insecure", url: "http://relay.example.com" });
       expect(calls).toEqual([]);
     });
 
@@ -174,5 +175,100 @@ describe("probeRelay", () => {
       const { fetch } = stubFetch(() => ({ body: cadreBody }));
       expect((await probeRelay("   ", { fetchImpl: fetch, clientVersion: "0.1.0" })).kind).toBe("malformed");
     });
+  });
+
+  /*
+   * `allowInsecure` is a user's answer to the warning above, not a relaxation of the probe. So
+   * every case here is about what it does *not* change: it lets cleartext through and leaves
+   * the rest of the refusals standing, and it never lets the fact go unrecorded.
+   */
+  describe("continuing over cleartext on purpose", () => {
+    it("blesses a remote http relay, and says on the way out that it is cleartext", async () => {
+      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const result = await probeRelay("http://relay.example.com", {
+        fetchImpl: fetch,
+        clientVersion: "0.1.0",
+        allowInsecure: true,
+      });
+      expect(result).toEqual({
+        kind: "ok",
+        url: "http://relay.example.com",
+        apiVersion: "0.1.0",
+        minClientVersion: "0.1.0",
+        insecure: true,
+      });
+      expect(calls).toEqual(["http://relay.example.com/version"]);
+    });
+
+    // The whole reason the click-through re-probes instead of resolving the URL it was already
+    // holding: the refusal happens before the body is read, so at the moment the warning is on
+    // screen nothing has established that the origin is a relay at all.
+    it("still refuses an origin that is not a CADRE relay", async () => {
+      const { fetch } = stubFetch(() => ({ body: { hello: "world" } }));
+      const result = await probeRelay("http://impostor.example.com", {
+        fetchImpl: fetch,
+        clientVersion: "0.1.0",
+        allowInsecure: true,
+      });
+      expect(result.kind).toBe("not-cadre");
+    });
+
+    it("still refuses a cross-origin redirect", async () => {
+      const { fetch } = stubFetch(() => ({ body: cadreBody, finalUrl: "http://elsewhere.example.com/version" }));
+      const result = await probeRelay("http://relay.example.com", {
+        fetchImpl: fetch,
+        clientVersion: "0.1.0",
+        allowInsecure: true,
+      });
+      expect(result.kind).toBe("not-cadre");
+    });
+
+    it("still refuses a malformed address, without reaching the network", async () => {
+      const { fetch, calls } = stubFetch(() => ({ body: cadreBody }));
+      const result = await probeRelay("http://relay.example.com?next=evil", {
+        fetchImpl: fetch,
+        clientVersion: "0.1.0",
+        allowInsecure: true,
+      });
+      expect(result.kind).toBe("malformed");
+      expect(calls).toEqual([]);
+    });
+
+    it("still refuses a client too old for the relay", async () => {
+      const { fetch } = stubFetch(() => ({ body: { ...cadreBody, minClientVersion: "9.0.0" } }));
+      const result = await probeRelay("http://relay.example.com", {
+        fetchImpl: fetch,
+        clientVersion: "0.1.0",
+        allowInsecure: true,
+      });
+      expect(result.kind).toBe("incompatible");
+    });
+
+    // An origin that turned out to be https after all is not "insecurely joined" merely
+    // because the user was willing. The flag reports the wire, not the intent.
+    it("does not stamp an https relay as insecure just because it was allowed", async () => {
+      const { fetch } = stubFetch(() => ({ body: cadreBody, finalUrl: "https://relay.example.com/version" }));
+      const result = await probeRelay("http://relay.example.com", {
+        fetchImpl: fetch,
+        clientVersion: "0.1.0",
+        allowInsecure: true,
+      });
+      expect(result).toMatchObject({ kind: "ok", url: "https://relay.example.com", insecure: false });
+    });
+  });
+});
+
+describe("isInsecureRelayUrl", () => {
+  it("is true only for cleartext to a host that is not loopback", () => {
+    expect(isInsecureRelayUrl("http://relay.example.com")).toBe(true);
+    expect(isInsecureRelayUrl("http://192.168.1.9:7878")).toBe(true);
+    expect(isInsecureRelayUrl("https://relay.example.com")).toBe(false);
+    for (const loopback of ["http://localhost:7878", "http://127.0.0.1:7878", "http://[::1]:7878"]) {
+      expect(isInsecureRelayUrl(loopback), loopback).toBe(false);
+    }
+  });
+
+  it("says nothing about an address it cannot parse", () => {
+    expect(isInsecureRelayUrl("not a url")).toBe(false);
   });
 });
