@@ -31,8 +31,10 @@
  * There was a third view, `cadre.projects`, holding a project / worktree /
  * session tree. It is gone: every kind of browsing it offered was duplicated -
  * its sessions by the chat list, its projects by the switcher above it - and its
- * actions (spawn, share, reconnect, "new workspace", "add checkout") moved to
- * the project switcher rather than being dropped.
+ * actions (spawn, share, reconnect, "new workspace") moved to the project
+ * switcher rather than being dropped. Spawn then moved again, onto each machine
+ * row in the chat list; "Add checkout" is the one that *was* dropped, because
+ * the spawn dialog writes the checkout it needs.
  *
  * The activity bar is **not** mounted: the rail is ours because it carries
  * sign-in, daemon and connection state that no VS Code contribution models. It

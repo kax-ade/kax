@@ -1221,7 +1221,7 @@ describe("superseded connection attempts", () => {
  * `engine.transportInfo()` answered - and all three transports answer with a fresh object literal.
  * So a streamed token published two zustand notifications, the second of them carrying a
  * `transportMode` identity nothing had changed, which re-rendered every selector reading it
- * (`ConnectionBar` among them) on every token.
+ * (the transport chip among them) on every token.
  */
 describe("store notifications per inbound event", () => {
   it("publishes once per session.event, not once per write", () => {

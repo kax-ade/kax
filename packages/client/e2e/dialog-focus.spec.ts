@@ -2,9 +2,10 @@
  * **Where focus goes when a dialog closes**, driven rather than read off the markup.
  *
  * Measured before the fix, on all three of Settings, the spawn dialog and the sign-in dialog: open,
- * press `Escape`, and at +150 ms `document.activeElement === document.body`. The next `Tab` landed
- * on **Disconnect** - the first stop in the document - so a keyboard user who dismissed a dialog was
- * thrown to the top of the app, nowhere near the control they had opened it from.
+ * press `Escape`, and at +150 ms `document.activeElement === document.body`. The next `Tab` landed on
+ * whatever the first stop in the document was - **Disconnect**, in the header that has since been
+ * retired - so a keyboard user who dismissed a dialog was thrown to the top of the app, nowhere near
+ * the control they had opened it from.
  *
  * The cause was one shared component (`ui/dialog.tsx`) and is fixed there, so these tests deliberately
  * drive three *different* dialogs opened from three different controls: a per-caller fix would pass
@@ -36,7 +37,7 @@ async function focusAfterClose(page: Page): Promise<{ label: string | null; text
 
 for (const [what, scenario, opener, dialogShows] of [
   ["settings", "connected-empty", "open settings", "Settings"],
-  ["the spawn dialog", "sidebar-default", "new session in cadre", "Spawn in cadre"],
+  ["the spawn dialog", "sidebar-default", "new session on Studio Workstation", "Spawn in cadre"],
   ["the workspace dialog", "sidebar-default", "add workspace", "Add a workspace"],
 ] as const) {
   test(`${what} hands focus back to the control that opened it`, async ({ page }) => {
@@ -80,7 +81,9 @@ test("the close button restores focus as well as Escape does", async ({ page }) 
 /**
  * The consequence, stated as the user experiences it: the first `Tab` after closing goes on from
  * where they were, instead of restarting at the top of the app. This is the assertion the original
- * report was really about - the old behaviour put the next `Tab` on **Disconnect**.
+ * report was really about - the old behaviour put the next `Tab` on the header's **Disconnect**.
+ * Written against "the first control in the document" rather than that button, so deleting the header
+ * (which has since happened) leaves the claim intact.
  */
 test("the next Tab continues from the opener rather than the top of the app", async ({ page }) => {
   await gotoScenario(page, "connected-empty");
@@ -116,7 +119,7 @@ test("the next Tab continues from the opener rather than the top of the app", as
 test.describe("a dialog opened from a menu item that unmounts", () => {
   test("returns focus to the menu's trigger rather than to the body", async ({ page }) => {
     await gotoScenario(page, "local-boot");
-    await page.getByRole("button", { name: "active project" }).click();
+    await page.getByRole("button", { name: "active workspace" }).click();
     await page.getByRole("menuitem", { name: "add project" }).click();
     await expect(page.getByRole("dialog")).toBeVisible();
 
@@ -124,6 +127,6 @@ test.describe("a dialog opened from a menu item that unmounts", () => {
     const focused = await focusAfterClose(page);
 
     expect(focused.tag, `focus landed on <${focused.tag}>`).not.toBe("BODY");
-    expect(focused.label).toBe("active project");
+    expect(focused.label).toBe("active workspace");
   });
 });

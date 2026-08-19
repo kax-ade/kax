@@ -16,7 +16,7 @@
  * unreachable. Every terminal gate but this file and `terminal-entry.spec.ts` boots
  * `scenarios/main.tsx` over a **seeded** store - they write `mode: "pty"` into the store by hand and
  * then check that a terminal appears, which cannot fail when the daemon is never asked. And the surface
- * under test here is the one a user actually reaches: `ProjectSwitcher` -> `SpawnButton` -> `SpawnFlow`,
+ * under test here is the one a user actually reaches: the `+` on a machine row -> `SpawnFlow`,
  * which is now the *only* spawn surface in the client.
  *
  * So this drives the **shipping entry** (`src/main.tsx`, from the built bundle) against a **real
@@ -211,9 +211,9 @@ test.afterEach(async () => {
   for (const path of scratch.splice(0)) rmSync(path, { recursive: true, force: true, maxRetries: 3 });
 });
 
-/** Open the spawn dialog the way a user does: the `+` beside the project switcher. */
+/** Open the spawn dialog the way a user does: the `+` on the machine row under the project. */
 async function openSpawnDialog(page: Page): Promise<void> {
-  await page.getByRole("button", { name: "new session in cadre" }).click();
+  await page.getByRole("button", { name: /^new session on / }).click();
   await expect(page.getByText(/Spawn in cadre/)).toBeVisible({ timeout: 15_000 });
 }
 

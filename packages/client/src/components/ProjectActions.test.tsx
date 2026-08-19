@@ -9,6 +9,7 @@ import { createSessionStore } from "../store/store.js";
 import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
+import { ChatList } from "./ChatList.js";
 
 /**
  * Every action the retired Projects pane owned, in its new home.
@@ -129,32 +130,92 @@ function relayStore(): ReturnType<typeof createSessionStore> {
 beforeEach(() => localStorage.clear());
 
 describe("spawn", () => {
-  it("opens the spawn flow for the selected project from the switcher row", async () => {
+  /**
+   * The `+` is per machine now, so these render the chat list rather than the switcher: a project is
+   * a name, and the machine row is the first place on screen that can say where a session should run.
+   */
+  function renderChats(store = createSessionStore(), controller = stubController()) {
+    render(
+      <PlatformProvider value={webPlatform}>
+        <AppProvider value={{ store, controller }}>
+          <ChatList onOpenSession={vi.fn()} />
+        </AppProvider>
+      </PlatformProvider>,
+    );
+    return { store, controller };
+  }
+
+  it("opens the spawn flow for the machine whose + was clicked", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
-    renderSwitcher(store);
+    renderChats(store);
 
-    await user.click(screen.getByLabelText("new session in cadre"));
+    await user.click(screen.getByLabelText("new session on Studio"));
 
     expect(screen.getByText("Spawn in cadre")).toBeDefined();
   });
 
-  // One org project on two machines: the pane drew a `+` per checkout, so the switcher's single
-  // button has to ask rather than pick. Spawning on whichever machine sorted first is the kind of
-  // mistake only noticed after the agent has written files.
-  it("asks which machine when the project is checked out on several", async () => {
-    const user = userEvent.setup();
-    renderSwitcher(relayStore());
-
-    await user.click(screen.getByLabelText("new session in cadre"));
+  // One org project on two machines: the pane drew a `+` per checkout and the switcher had to ask
+  // which one. Neither is needed now - the row the reader clicked *is* the answer.
+  it("gives each machine the project can run on its own +", () => {
+    renderChats(relayStore());
 
     expect(screen.getByLabelText("new session on Studio")).toBeDefined();
     expect(screen.getByLabelText("new session on Laptop")).toBeDefined();
   });
 
-  it("is disabled for a directory nobody registered", () => {
+  /**
+   * The mistake the old single button could make: spawning on whichever checkout sorted first is only
+   * noticed after the agent has written files. The machine clicked is the machine spawned on, and the
+   * checkout that travels with the spawn is that machine's.
+   */
+  it("spawns on the machine that was clicked, with that machine's checkout", async () => {
+    const user = userEvent.setup();
+    const { controller } = renderChats(relayStore());
+
+    await user.click(screen.getByLabelText("new session on Laptop"));
+    // Laptop enumerated codex and not claude, so the vendor has to move with the target - the dialog
+    // refuses the pair, not the machine.
+    await user.click(screen.getByLabelText(/vendor/i));
+    await user.click(await screen.findByText("codex"));
+    await user.click(screen.getByRole("button", { name: /^spawn$/i }));
+
+    expect(controller.spawnTo).toHaveBeenCalledWith(
+      { kind: "worktree.new", projectId: "p-2", base: "main" },
+      "codex",
+      { checkoutId: "co-2", orgProjectId: "org-1" },
+      "m-2",
+    );
+  });
+
+  /**
+   * A relay project can be checked out somewhere new, but only on a machine that exists as far as the
+   * relay is concerned. A `machineId` only a session names gets a synthetic "Unknown machine" row so
+   * the session is visible - and that row has no capabilities, no owner to ask and no route to
+   * register a directory, so the `+` on it is refused rather than aiming a spawn at an id nothing can
+   * confirm.
+   */
+  it("refuses the + on a machine only a session names", () => {
+    const store = relayStore();
+    store.getState().applyEvent({
+      type: "session.list.result",
+      sessions: [{
+        sessionId: "s-ghost", machineId: "m-gone", vendor: "claude", cwd: "C:/work/cadre", name: "",
+        status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
+      }],
+    });
+    renderChats(store);
+
+    // The real machines still offer it; this one says why it cannot.
+    expect((screen.getByLabelText("new session on Studio") as HTMLButtonElement).disabled).toBe(false);
+    const ghost = screen.getByLabelText("new session on Unknown machine") as HTMLButtonElement;
+    expect(ghost.disabled).toBe(true);
+    expect(ghost.title).toBe("cadre is not registered on Unknown machine");
+  });
+
+  it("is disabled, and says why, for a directory nobody registered", () => {
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({
@@ -164,9 +225,12 @@ describe("spawn", () => {
         status: "running", startedAt: "2026-06-15T09:00:00.000Z", lastSeq: -1, state: "alive" as const,
       }],
     });
-    renderSwitcher(store);
+    renderChats(store);
 
-    expect(screen.getByLabelText("new session").hasAttribute("disabled")).toBe(true);
+    const button = screen.getByLabelText("new session on Studio");
+    expect(button.hasAttribute("disabled")).toBe(true);
+    // Offered, refused and explained: a control that is simply dead is indistinguishable from a bug.
+    expect(button.getAttribute("title")).toBe("api is not registered on Studio");
   });
 });
 
@@ -175,7 +239,7 @@ describe("share", () => {
     const user = userEvent.setup();
     renderSwitcher(relayStore());
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
 
     expect(screen.getByLabelText("share Studio")).toBeDefined();
     expect(screen.getByLabelText("share Laptop")).toBeDefined();
@@ -188,7 +252,7 @@ describe("share", () => {
     const user = userEvent.setup();
     renderSwitcher(relayStore());
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
     await user.click(screen.getByLabelText("share Laptop"));
 
     expect(screen.queryByLabelText("share Laptop")).toBeNull();
@@ -204,7 +268,7 @@ describe("share", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
     renderSwitcher(store);
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
 
     expect(screen.queryByLabelText(/^share/)).toBeNull();
   });
@@ -222,7 +286,7 @@ describe("health", () => {
     await user.click(reconnect);
     expect(controller.reconnectProject).toHaveBeenCalledWith("p-1");
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
     expect(within(screen.getByLabelText("select project cadre")).getByText("offline")).toBeDefined();
   });
 
@@ -246,46 +310,50 @@ describe("health", () => {
 });
 
 describe("org creation", () => {
-  it("offers add checkout and new workspace in a writable relay workspace", async () => {
+  it("offers new workspace in a writable relay workspace", async () => {
     const user = userEvent.setup();
     renderSwitcher(relayStore());
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
 
-    expect(screen.getByLabelText("add checkout")).toBeDefined();
     expect(screen.getByLabelText("new workspace")).toBeDefined();
   });
 
-  it("offers neither in a local context, where there is no workspace to create one in", async () => {
+  /**
+   * "Add checkout…" used to sit beside it, and made the same two writes the spawn dialog makes: a
+   * daemon project and a checkout record. A path is chosen per session now, so registering one on its
+   * own is a checkout nobody asked for - and that dialog never asked whose machine it was writing to,
+   * which is the gate the spawn flow applies. Removed rather than left as a second route.
+   */
+  it("no longer offers a way to add a checkout on its own", async () => {
+    const user = userEvent.setup();
+    renderSwitcher(relayStore());
+
+    await user.click(screen.getByLabelText("active workspace"));
+
+    expect(screen.queryByLabelText("add checkout")).toBeNull();
+    expect(screen.queryByText(/Add checkout/)).toBeNull();
+  });
+
+  it("offers no workspace creation in a local context, where there is no workspace to create one in", async () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     machines(store);
     store.getState().applyEvent({ type: "project.list.result", projects: [project()] });
     renderSwitcher(store);
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
 
-    expect(screen.queryByLabelText("add checkout")).toBeNull();
     expect(screen.queryByLabelText("new workspace")).toBeNull();
     // "Add project" is the local flow and stays exactly where it was.
     expect(screen.getByLabelText("add project")).toBeDefined();
-  });
-
-  it("opens the add-checkout dialog on the project the user pointed at", async () => {
-    const user = userEvent.setup();
-    renderSwitcher(relayStore());
-
-    await user.click(screen.getByLabelText("active project"));
-    await user.click(screen.getByLabelText("add checkout"));
-
-    expect(screen.getByLabelText("checkout path")).toBeDefined();
   });
 
   it("opens the new-workspace dialog", async () => {
     const user = userEvent.setup();
     renderSwitcher(relayStore());
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
     await user.click(screen.getByLabelText("new workspace"));
 
     expect(screen.getByLabelText("workspace name")).toBeDefined();
@@ -293,8 +361,8 @@ describe("org creation", () => {
 
   /**
    * The user who needs "New workspace" most is the one with no writable workspace to hang it off.
-   * Gating it on the same verdict as "Add checkout" - which does need one - made the *first*
-   * workspace impossible to create from the GUI, and the switcher itself unopenable with it.
+   * Gating it on `useAddProjectTarget`'s writable-workspace verdict - which "Add project" does need -
+   * made the *first* workspace impossible to create from the GUI, and the switcher itself unopenable.
    */
   it("still offers new workspace to a relay user with no writable workspace", async () => {
     const user = userEvent.setup();
@@ -305,13 +373,12 @@ describe("org creation", () => {
     store.getState().setOrgTree({ workspaces: [] }, SERVER_ID);
     renderSwitcher(store);
 
-    const trigger = screen.getByLabelText("active project");
+    const trigger = screen.getByLabelText("active workspace");
     expect(trigger.hasAttribute("disabled")).toBe(false);
     await user.click(trigger);
 
     expect(screen.getByLabelText("new workspace")).toBeDefined();
-    // "Add checkout" and "Add project" genuinely need a workspace, so they stay absent.
-    expect(screen.queryByLabelText("add checkout")).toBeNull();
+    // "Add project" genuinely needs a workspace, so it stays absent.
     expect(screen.queryByLabelText("add project")).toBeNull();
   });
 });

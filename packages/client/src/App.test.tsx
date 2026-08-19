@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 /**
  * Which settings panels were ever *mounted*, in order - the evidence behind "with no frame of
@@ -92,6 +92,12 @@ function noopController(): Controller {
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
     joinWorkspace: vi.fn(async () => {}),
+    renameWorkspace: vi.fn(async () => {}),
+    createWorkspaceInvite: vi.fn(async () => ({ code: "", workspaceId: "", role: "member" as const, expiresAt: "" })),
+    listWorkspaceMembers: vi.fn(async () => []),
+    addWorkspaceMember: vi.fn(async () => {}),
+    setWorkspaceMemberRole: vi.fn(async () => {}),
+    removeWorkspaceMember: vi.fn(async () => {}),
     createOrgProject: vi.fn(async () => ({ projectId: "", workspaceId: "", name: "", createdAt: "", checkouts: [] })),
     createCheckout: vi.fn(async () => ({ checkoutId: "", projectId: "", machineId: "", path: "", daemonProjectId: null, createdAt: "" })),
     deleteCheckout: vi.fn(async () => {}),
@@ -131,11 +137,13 @@ describe("App mount", () => {
    * actually filled is asserted in `e2e/workbench.spec.ts`, which is the only
    * place that can see pixels.
    */
-  it("renders the shell with the connection bar and both workbench part slots", () => {
+  it("renders the shell with the workspace switcher and both workbench part slots", () => {
     const { container } = render(
       <AppProvider value={{ store: createSessionStore(), controller: noopController() }}><App /></AppProvider>,
     );
-    expect(screen.getByText("Connect")).toBeDefined();
+    // The switcher, not a Connect button: the header that carried one was deleted, and connecting is
+    // a page of `WorkspaceSettingsModal` now. This asserts the shell still has chrome of its own.
+    expect(screen.getByLabelText("active workspace")).toBeDefined();
     expect(container.querySelector("[data-workbench-part='sidebar']")).not.toBeNull();
     expect(container.querySelector("[data-workbench-part='editor']")).not.toBeNull();
   });
@@ -148,9 +156,12 @@ describe("App mount", () => {
     });
     store.getState().setActiveSession("m-1");
     render(<AppProvider value={{ store, controller: noopController() }}><App /></AppProvider>);
-    // The switcher stays ours and stays above the sidebar part - which is now the
-    // only place a checkout path is shown at all.
-    expect(screen.getAllByText("/proj").length).toBeGreaterThan(0);
+    // The switcher stays ours and stays above the sidebar part. The project name is on it; the path
+    // moved into that line's tooltip when the workspace took the title, and the switcher is still the
+    // only place either is shown at all.
+    const trigger = screen.getByLabelText("active workspace");
+    expect(trigger.textContent).toContain("proj");
+    expect(within(trigger).getByTitle("/proj")).toBeDefined();
   });
 
   /**

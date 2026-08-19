@@ -8,6 +8,7 @@ import type {
   OrgProjectNode,
   OrgWorkspaceNode,
   ProjectInfo,
+  RedeemableRole,
   PtyOutputMsg,
   PtySnapshotMsg,
   Role,
@@ -15,6 +16,9 @@ import type {
   ShellSnapshotMsg,
   SpawnTargetMsg,
   Vendor,
+  WorkspaceInviteResponse,
+  WorkspaceMemberInfo,
+  WorkspaceRole,
 } from "@cadre/protocol";
 import { MultiMachineTransport, RelayTransportClient, createBrowserPeer } from "@cadre/transport/client";
 import type { Engine } from "../engine/engine.js";
@@ -22,12 +26,18 @@ import { createDaemonFsClient, type DaemonFsClient } from "../fs/daemonClient.js
 import type { SendFailure, SessionState } from "./store.js";
 import { selectActiveServer, type ActiveScope } from "./context.js";
 import {
+  addWorkspaceMember as addRelayWorkspaceMember,
   createCheckout as createRelayCheckout,
   createOrgProject as createRelayOrgProject,
   createOrgWorkspace as createRelayOrgWorkspace,
+  createWorkspaceInvite as createRelayWorkspaceInvite,
   consumeWorkspaceInvite,
   deleteCheckout as deleteRelayCheckout,
   fetchOrgTree,
+  listWorkspaceMembers as listRelayWorkspaceMembers,
+  removeWorkspaceMember as removeRelayWorkspaceMember,
+  renameWorkspace as renameRelayWorkspace,
+  setWorkspaceMemberRole as setRelayWorkspaceMemberRole,
 } from "../relay/org.js";
 
 export interface Controller {
@@ -38,7 +48,8 @@ export interface Controller {
    * Dial **the context that is active**, in whatever shape that context connects.
    *
    * What a Connect button means. `connect()` is the *local* dial specifically, and
-   * `ConnectionBar` called it from every context - so pressing Connect in a relay workspace
+   * the retired `ConnectionBar` header called it from every context - so pressing Connect in a relay
+   * workspace
    * opened a socket to `daemonUrl`, let the relay pool go, and left the relay context reporting
    * "connected" over a local daemon's sessions (§7.2 of the local-mode UX spec).
    *
@@ -186,6 +197,18 @@ export interface Controller {
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
+  renameWorkspace(workspaceId: string, name: string): Promise<void>;
+  /**
+   * Mint a single-use invite. **Does not refresh the org tree**, unlike every other write here: an
+   * invite creates no workspace, project or membership, so a refetch would cost a round trip to
+   * learn nothing - and the code is in the response, not in the tree.
+   */
+  createWorkspaceInvite(workspaceId: string, role: RedeemableRole): Promise<WorkspaceInviteResponse>;
+  /** A read, so it refreshes nothing: a settings pane calling this on render must not loop. */
+  listWorkspaceMembers(workspaceId: string): Promise<WorkspaceMemberInfo[]>;
+  addWorkspaceMember(workspaceId: string, userId: string, role: WorkspaceRole): Promise<void>;
+  setWorkspaceMemberRole(workspaceId: string, userId: string, role: WorkspaceRole): Promise<void>;
+  removeWorkspaceMember(workspaceId: string, userId: string): Promise<void>;
   createOrgProject(workspaceId: string, name: string): Promise<OrgProjectNode>;
   createCheckout(projectId: string, body: CheckoutCreateRequest): Promise<OrgCheckoutInfo>;
   deleteCheckout(checkoutId: string): Promise<void>;
@@ -1476,7 +1499,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * The relay shape is the fan-out pool rather than `connectRelayMachine`, for the same reason
    * `switchContext` picks it: it is what a relay context connects as by default, and it is the only
    * shape that can be dialled from cold - a single-machine relay connection is a choice made in
-   * `RelayControls`, and reproducing it here would need a machine id nobody has asked for.
+   * `MachinesSection`, and reproducing it here would need a machine id nobody has asked for.
    */
   async function connectActive(): Promise<void> {
     const state = store.getState();
@@ -1842,6 +1865,35 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     async joinWorkspace(code) {
       const server = requireActiveServer();
       await consumeWorkspaceInvite(server, code, fetchImpl);
+      await refreshOrgTree();
+    },
+    async renameWorkspace(workspaceId, name) {
+      const server = requireActiveServer();
+      await renameRelayWorkspace(server, workspaceId, name, fetchImpl);
+      await refreshOrgTree();
+    },
+    // No `refreshOrgTree`: see the interface. The tree does not carry invites.
+    async createWorkspaceInvite(workspaceId, role) {
+      const server = requireActiveServer();
+      return createRelayWorkspaceInvite(server, workspaceId, role, fetchImpl);
+    },
+    async listWorkspaceMembers(workspaceId) {
+      const server = requireActiveServer();
+      return listRelayWorkspaceMembers(server, workspaceId, fetchImpl);
+    },
+    async addWorkspaceMember(workspaceId, userId, role) {
+      const server = requireActiveServer();
+      await addRelayWorkspaceMember(server, workspaceId, { userId, role }, fetchImpl);
+      await refreshOrgTree();
+    },
+    async setWorkspaceMemberRole(workspaceId, userId, role) {
+      const server = requireActiveServer();
+      await setRelayWorkspaceMemberRole(server, workspaceId, userId, role, fetchImpl);
+      await refreshOrgTree();
+    },
+    async removeWorkspaceMember(workspaceId, userId) {
+      const server = requireActiveServer();
+      await removeRelayWorkspaceMember(server, workspaceId, userId, fetchImpl);
       await refreshOrgTree();
     },
     async createOrgProject(workspaceId, name) {
