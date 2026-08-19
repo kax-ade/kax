@@ -4,14 +4,14 @@ import { LocalDaemonSettings } from "../DaemonControls.js";
 import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
-import { useT } from "../../i18n/index.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
 
 /** Keys, not labels: resolving at module scope would freeze these in the launch language. */
-const TRANSPORT_LABEL_KEYS: Record<string, string> = {
+const TRANSPORT_LABEL_KEYS = {
   p2p: "settings.connection.transportP2p",
   relay: "settings.connection.transportRelay",
   direct: "settings.connection.transportDirect",
-};
+} as const satisfies Record<string, MessageKey>;
 
 export function ConnectionSettings() {
   const t = useT();
@@ -22,7 +22,7 @@ export function ConnectionSettings() {
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
   const transportLabel = transportMode
-    ? t(TRANSPORT_LABEL_KEYS[transportMode.mode] ?? "settings.connection.transportDirect")
+    ? t(TRANSPORT_LABEL_KEYS[transportMode.mode as keyof typeof TRANSPORT_LABEL_KEYS] ?? "settings.connection.transportDirect")
     : t("settings.connection.transportUnknown");
 
   return (

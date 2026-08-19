@@ -1,4 +1,4 @@
-import i18next, { type TFunction } from "i18next";
+import i18next, { type ParseKeys, type TFunction } from "i18next";
 import { initReactI18next, useTranslation } from "react-i18next";
 import { en, type Catalog } from "./catalogs/en/index.js";
 import { DEFAULT_LOCALE, type Locale } from "./locale.js";
@@ -70,6 +70,19 @@ export async function changeLocale(locale: Locale): Promise<void> {
 
 export { i18next };
 export const t = i18next.t.bind(i18next);
+
+/**
+ * Every valid key, as a union of string literals.
+ *
+ * Needed because the `CustomTypeOptions` augmentation makes `t` reject a plain `string` -- which is
+ * the whole point, but it means the repeated `Record<Enum, label>` idiom cannot simply hold keys:
+ * annotate such a map `Record<K, string>` and its values widen, so `t(MAP[k])` stops compiling.
+ *
+ * Declare those maps `as const satisfies Record<K, MessageKey>` instead. `as const` keeps each value
+ * a literal so `t` accepts it; `satisfies` still checks every entry names a real key, so a typo is
+ * caught at the map rather than at the call site.
+ */
+export type MessageKey = ParseKeys<"translation">;
 
 /**
  * The hook every component must use, re-exported from here rather than imported from

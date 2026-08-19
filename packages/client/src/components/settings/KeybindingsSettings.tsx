@@ -3,19 +3,19 @@ import { useSessionState } from "../../react/context.js";
 import { eventToCombo, isBindableCombo } from "../../hooks/useKeybindings.js";
 import { DEFAULT_KEYBINDINGS, type KeyBindings } from "../../store/store.js";
 import { Button } from "../ui/button.js";
-import { useT } from "../../i18n/index.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
 
 /** Keys, not labels: this is module scope, so a resolved string would freeze at import. */
-const ROWS: { key: keyof KeyBindings; labelKey: string }[] = [
+const ROWS = [
   { key: "navBack", labelKey: "settings.keybindings.navBack" },
   { key: "navForward", labelKey: "settings.keybindings.navForward" },
-];
+] as const satisfies readonly { key: keyof KeyBindings; labelKey: MessageKey }[];
 
 const MODIFIERS = new Set(["Control", "Alt", "Shift", "Meta"]);
 
 /** What a rejected keystroke is told. Says what would happen, not just that it was refused.
  * The text now lives in the catalog under `settings.keybindings.rejection`. */
-const REJECTION_KEY = "settings.keybindings.rejection";
+const REJECTION_KEY = "settings.keybindings.rejection" satisfies MessageKey;
 
 export function KeybindingsSettings() {
   const t = useT();

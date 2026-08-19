@@ -6,7 +6,7 @@ import { ConnectionSettings } from "./settings/ConnectionSettings.js";
 import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { Button } from "./ui/button.js";
-import { useT } from "../i18n/index.js";
+import { useT, type MessageKey } from "../i18n/index.js";
 
 export type SettingsSection = "appearance" | "connection" | "keybindings" | "about";
 
@@ -14,12 +14,12 @@ export type SettingsSection = "appearance" | "connection" | "keybindings" | "abo
  * Holds keys, not labels. The array is module scope, so resolving the text here would translate it
  * once at import and leave the navigation in the launch language for the rest of the process.
  */
-const SECTIONS: { id: SettingsSection; labelKey: string }[] = [
+const SECTIONS = [
   { id: "appearance", labelKey: "settings.modal.appearance" },
   { id: "connection", labelKey: "settings.modal.connection" },
   { id: "keybindings", labelKey: "settings.modal.keybindings" },
   { id: "about", labelKey: "settings.modal.about" },
-];
+] as const satisfies readonly { id: SettingsSection; labelKey: MessageKey }[];
 
 export function SettingsModal({
   open,

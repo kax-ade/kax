@@ -66,7 +66,7 @@ import { isWorkbenchStarted } from "./host.js";
 import { isEditorLayoutEnforced, onEditorLayoutEnforcedChange } from "./layoutPolicy.js";
 import { addPortal, type PortalHandle } from "./portals.js";
 import { reportWorkbenchProblem } from "./problems.js";
-import { useT } from "../i18n/index.js";
+import { useT, type MessageKey } from "../i18n/index.js";
 
 /** Stable across releases: it is persisted inside the editor-part layout. */
 export const MARKDOWN_EDITOR_TYPE_ID = "cadre.markdownPreview";
@@ -142,11 +142,11 @@ export function deriveViewMode(halves: { preview: boolean; source: boolean }): M
  * Keys rather than labels: this is module scope, so a resolved string would be fixed at import and
  * the mode switch would keep the launch language for the life of the process.
  */
-export const MARKDOWN_MODE_LABEL_KEYS: Readonly<Record<MarkdownViewMode, string>> = {
+export const MARKDOWN_MODE_LABEL_KEYS = {
   source: "workbench.markdownPane.modeSource",
   preview: "workbench.markdownPane.modePreview",
   sideBySide: "workbench.markdownPane.modeSideBySide",
-};
+} as const satisfies Readonly<Record<MarkdownViewMode, MessageKey>>;
 
 /**
  * Why Side by side can be missing, said in the words the reader needs.

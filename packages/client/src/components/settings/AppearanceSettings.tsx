@@ -3,7 +3,7 @@ import { useSessionState } from "../../react/context.js";
 import { usePlatform } from "../../platform/context.js";
 import type { ThemeMode } from "../../theme/schema.js";
 import { AVAILABLE_FONTS } from "../../theme/fonts.js";
-import { useT } from "../../i18n/index.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
 import { LOCALES, LOCALE_LABELS, type LocaleSetting } from "../../i18n/locale.js";
 import { Button } from "../ui/button.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
@@ -20,7 +20,7 @@ const MODE_KEYS = {
   light: "settings.appearance.modeLight",
   dark: "settings.appearance.modeDark",
   system: "settings.appearance.modeSystem",
-} as const satisfies Record<ThemeMode, string>;
+} as const satisfies Record<ThemeMode, MessageKey>;
 
 const FONT_ROLE_KEYS = {
   display: "settings.appearance.fontDisplay",
