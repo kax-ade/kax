@@ -30,6 +30,9 @@ test("a virtual server can be joined from the corner, and the rail fills", async
   await page.getByLabel("email").fill("ada@example.com");
   await page.getByLabel("display name").fill("Ada Lovelace");
   await page.getByLabel("password", { exact: true }).fill("preview-password");
+  // The register tab asks twice. Without the second box the button stays disabled, so this line is
+  // load-bearing rather than thorough.
+  await page.getByLabel("confirm password").fill("preview-password");
   await page.getByRole("button", { name: "Create account" }).click();
 
   await expect(page.getByRole("heading", { name: "Save your recovery code" })).toBeVisible({ timeout: 60_000 });

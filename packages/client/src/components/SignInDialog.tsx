@@ -94,7 +94,23 @@ export function SignInDialog({
    * dialog and walked away. Without it, cancelling still adds the server and switches context.
    */
   const live = useRef(true);
-  useEffect(() => () => { live.current = false; }, []);
+  /*
+   * Re-armed on mount, not merely cleared on unmount, and the asymmetry is the whole bug.
+   *
+   * StrictMode mounts every component twice in development -- effect, cleanup, effect -- so a
+   * hook that only ever writes `false` writes it during that rehearsal and never writes `true`
+   * again. `useRef(true)` looks like it covers the second mount and does not: the ref survives
+   * the replay, which is exactly what makes it useful here and exactly what makes it stale.
+   *
+   * The symptom is silent, which is why it stood: `enrol` returns at its first line, before it
+   * sets the "Setting up this device..." step, so a correct sign-in leaves the credentials form
+   * spinning with no error, no step change and no server added. Reported from a real session --
+   * `POST /auth/login` answered 200 and no `POST /auth/devices` ever followed it.
+   */
+  useEffect(() => {
+    live.current = true;
+    return () => { live.current = false; };
+  }, []);
 
   async function enrol(relayUrl: string, credentials: Credentials): Promise<void> {
     // The credential request that got us here is itself async, so it can resolve after the

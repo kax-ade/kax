@@ -131,6 +131,29 @@ export const signInScenarioNodes: Record<string, ReactNode> = {
   "signin-credentials-insecure": (
     <CredentialsStep relayUrl="http://relay.internal" onAuthenticated={() => {}} fetchImpl={routedFetch({})} />
   ),
+  /*
+   * The two boxes disagreeing. It has a scenario because the message is the only thing standing
+   * between a typo and an account created with it -- a user who cannot see why the button is dead
+   * will conclude the form is broken, so what is on screen has to say which field is at fault.
+   */
+  "signin-register-mismatch": (
+    <AutoFill
+      values={{
+        email: "ada@example.com",
+        "display name": "Ada Lovelace",
+        password: "correct-horse",
+        "confirm password": "correct-hors",
+      }}
+    >
+      <CredentialsStep
+        relayUrl="https://relay.test"
+        initialMode="register"
+        altchaDeps={altchaAt("ready")}
+        onAuthenticated={() => {}}
+        fetchImpl={routedFetch({})}
+      />
+    </AutoFill>
+  ),
   "signin-register-solving": (
     <CredentialsStep
       relayUrl="https://relay.test"
@@ -191,6 +214,37 @@ function PreFailedRelayStep({ detail, url }: { detail: Record<string, { status?:
   );
 }
 
+/**
+ * Types into fields by `aria-label` after mount, so a state that needs input can be photographed.
+ *
+ * The value goes in through `HTMLInputElement.prototype`'s own setter rather than by assignment:
+ * React caches the last value it wrote on the node, so a direct `field.value = x` looks like no
+ * change to it and the `input` event that follows is swallowed. Done here rather than by giving
+ * `CredentialsStep` initial-value props, because a production prop that exists only for a
+ * screenshot is a production prop somebody will eventually pass in earnest.
+ */
+function AutoFill({ values, children }: { values: Record<string, string>; children: ReactNode }) {
+  return (
+    <div
+      ref={(node) => {
+        if (!node) return;
+        setTimeout(() => {
+          const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
+          if (!setter) return;
+          for (const [label, value] of Object.entries(values)) {
+            const field = node.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`);
+            if (!field) continue;
+            setter.call(field, value);
+            field.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }, 0);
+      }}
+    >
+      {children}
+    </div>
+  );
+}
+
 /** Clicks the one submit button after mount, so the screenshot is of the result. */
 function AutoSubmit({ children }: { children: ReactNode }) {
   return (
@@ -216,6 +270,7 @@ export const signInScenarioTitles: Record<string, string> = {
   "signin-relay-insecure": "Sign in 1 - http, joinable with a warning",
   "signin-credentials": "Sign in 2 - email and password",
   "signin-credentials-insecure": "Sign in 2 - password over a cleartext relay",
+  "signin-register-mismatch": "Register - the two passwords disagree",
   "signin-register-solving": "Register - proof of work running",
   "signin-register-verified": "Register - proof of work done",
   "signin-register-no-proof": "Register - relay asks for no proof",
@@ -237,6 +292,8 @@ export const signInScenarioDescriptions: Record<string, string> = {
   "signin-credentials": "Email and password, with the create-account tab alongside.",
   "signin-credentials-insecure":
     "Derived from the URL, so it is also true for a cleartext server joined in an earlier session.",
+  "signin-register-mismatch":
+    "The confirmation is the client's own check - the relay never sees it, and the button stays dead until they match.",
   "signin-register-solving": "The proof of work mid-search. There is nothing for a human to solve.",
   "signin-register-verified": "Solved, and the button is live.",
   "signin-register-no-proof": "ALTCHA_HMAC_KEY unset on this relay: no proof, and nothing on screen about one.",
