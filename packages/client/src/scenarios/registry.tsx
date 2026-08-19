@@ -107,14 +107,19 @@ declare global {
     /** Every `cadre daemon <verb>` a daemon scenario's stub was asked to run. */
     __cadreDaemonCalls?: string[];
     /**
-     * The nonce the last `stop` carried, or `""` for a stop that named none.
+     * The nonce every `stop` carried, in order; `""` for one that named none.
      *
      * "`stop` was called" is *not* the claim D3 needs. `cadre daemon stop` is unrestricted when no
      * nonce is named (§7.5, right for a person in a terminal), so a stop the app sends without one
      * is a stop that has opted out of the gate - and it is indistinguishable, in the call list,
      * from the stop that is allowed. This records the argument so a test can tell them apart.
+     *
+     * **A list rather than the latest**, so an ungated stop cannot be hidden by a gated one issued
+     * after it: the assertion is then "these are all the stops, and each named the boot" rather
+     * than "the last one did". The type makes an omitted nonce inexpressible, so `""` covers only
+     * the empty string it cannot exclude and a plain-JS caller that passes nothing.
      */
-    __cadreDaemonStopNonce?: string;
+    __cadreDaemonStopNonces?: string[];
     /**
      * Every URL the scenario platform was asked to open externally, in order.
      *
@@ -2559,7 +2564,15 @@ const DAEMON_LOG_TAIL = [
  */
 const DAEMON_NONCE = "boot-4f2a91";
 
-/** A running `daemon.info.result`, as the probe reports it (bundled-daemon 7.3). */
+/**
+ * A running `daemon.info.result`, as the probe reports it (bundled-daemon 7.3).
+ *
+ * **`canStop: true` here is a render-only shortcut**: the engine answers a *poll* with `false` even
+ * for a daemon this session started, and the app only has `true` because it re-asserts a right it
+ * earned at start (`adoptStopRights`). Handing it straight to a scenario draws the right panel and
+ * proves nothing about who owns the daemon, so a scenario whose test **clicks** Stop must start the
+ * daemon instead - see `daemon-app-started`, and #340 for what happens when it does not.
+ */
 function daemonRunning(
   startedBy: "app" | "cli" | "foreground",
   canStop: boolean,
@@ -2606,6 +2619,16 @@ function recordDaemonCall(verb: string): void {
 }
 
 /**
+ * Note a `stop` and the boot it named, which the verb alone does not say (see
+ * {@link Window.__cadreDaemonStopNonces}). `?? ""` for the caller the type cannot reach: this stub
+ * is handed to a webview, and JavaScript can still call `stop(port)` where TypeScript cannot.
+ */
+function recordDaemonStop(nonce: string): void {
+  recordDaemonCall("stop");
+  window.__cadreDaemonStopNonces = [...(window.__cadreDaemonStopNonces ?? []), nonce ?? ""];
+}
+
+/**
  * A stand-in for `platform.localDaemon` - the same six methods, answering from a fixture instead of
  * shelling out to the engine. Every call is recorded so an interaction test can prove the UI never
  * asked for something it must not (a stop for an adopted daemon).
@@ -2623,9 +2646,8 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
     status: () => answer("status"),
     start: () => answer("start"),
     async stop(_port, nonce) {
-      recordDaemonCall("stop");
       // The gate lives in this argument, so the fixture keeps it rather than dropping it (§7.5).
-      window.__cadreDaemonStopNonce = nonce;
+      recordDaemonStop(nonce);
       return { state: "stopped", url: DAEMON_URL, canStart: true };
     },
     async logs() {
@@ -5769,8 +5791,7 @@ export const SCENARIOS: Scenario[] = [
         // Overridden only to make the stop stick: without it the next poll reports the daemon
         // running again, and "the panel says stopped" would be a claim about the poll's timing.
         stop: async (_port, nonce) => {
-          recordDaemonCall("stop");
-          window.__cadreDaemonStopNonce = nonce;
+          recordDaemonStop(nonce);
           booted = false;
           return stopped;
         },

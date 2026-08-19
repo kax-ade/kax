@@ -162,8 +162,14 @@ test("Stop is sent only for a daemon this app started", async ({ page }) => {
    * is unrestricted when no nonce is named (§7.5 - right for a person in a terminal), so a stop the
    * app sends without one is a stop that has opted out of D3 and would kill an adopted daemon just
    * as happily. The nonce is the app's claim of authorship, so asserting it is asserting the gate.
+   *
+   * Every stop, not the last one: an ungated stop followed by a gated one must not read as a pass.
+   *
+   * The literal is `DAEMON_NONCE` in `src/scenarios/registry.tsx`, spelled out here rather than
+   * imported: a spec that pulled the registry in would load the whole scenario module into the
+   * runner's process for one string.
    */
-  expect(await page.evaluate(() => window.__cadreDaemonStopNonce)).toBe("boot-4f2a91");
+  expect(await page.evaluate(() => window.__cadreDaemonStopNonces ?? [])).toEqual(["boot-4f2a91"]);
   await expect(page.getByLabel("daemon state")).toContainText("stopped");
 });
 
