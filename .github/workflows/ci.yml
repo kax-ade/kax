@@ -213,6 +213,16 @@ jobs:
       - name: Env gates in test files are declared
         run: pnpm check:env-gates
 
+      # Every fixed-name container a workflow starts is removed before it starts it and again on the
+      # way out. `services-image.yml` started three and removed none, which cost nothing while it ran
+      # on `ubuntu-latest` - a hosted runner is destroyed after the job - and wedged every run of the
+      # workflow the day #298 moved it to the persistent self-hosted fleet. The defect was a one-word
+      # `runs-on` diff invalidating an assumption made somewhere else in the file, which is not a
+      # thing review reliably catches, so it is checked instead. Same shape and same second as the
+      # gate check above.
+      - name: Workflows clean up the containers they start
+        run: pnpm check:workflow-containers
+
       # `pnpm test` is `pnpm -r --workspace-concurrency=1 test`, and the
       # concurrency bound is load-bearing rather than cosmetic.
       #

@@ -191,6 +191,42 @@ jobs:
           cache-from: type=gha,scope=cadre-web
           cache-to: type=gha,mode=max,scope=cadre-web
 
+      # The three containers below are started by **fixed name** on a **persistent** runner, and the
+      # combination is what wedged this job for a day. `runs-on` was `ubuntu-latest` until #298, and
+      # a GitHub-hosted runner is thrown away after every job, so a container nothing removed could
+      # not survive to meet the next run. On `[self-hosted, Linux, X64, build]` it does: the first
+      # run leaves `cadre-api`, `cadre-relay` and `cadre-web` behind, and every later run on that
+      # machine dies at the first `docker run` with
+      #
+      #     Conflict. The container name "/cadre-api" is already in use by container "5cf6760a..."
+      #
+      # This step is the half that actually recovers a machine already in that state, and it is the
+      # load-bearing half: the teardown at the bottom of the job stops the *next* one from happening
+      # but does nothing about a container that is already sitting there. `if: always()` also does
+      # not cover a run the runner kills or an operator cancels - both appear in this workflow's
+      # history - so a job that is only ever cleaned up on the way out is one lost runner away from
+      # being wedged again. Removing on the way *in* is what makes the job idempotent.
+      #
+      # Removing another run's containers mid-flight would be the obvious hazard here, and it is not
+      # reachable on this fleet: a self-hosted runner agent takes one job at a time, and each of the
+      # two machines (`gh-runner-hnd-01`, `gh-runner-hnd-02`) registers one agent. 136 self-hosted
+      # jobs sampled from the run history contain zero pairs that overlap in time on a single runner
+      # - the closest was 4 seconds apart, consecutive rather than concurrent. The `concurrency`
+      # group above keys on `github.ref`, so two *refs* can build at once, but they land on the two
+      # different machines and share no docker daemon and no port space.
+      #
+      # That is a property of the fleet, not of this file. Registering a second agent on either
+      # machine would break it - and would equally break the fixed host ports below, which is the
+      # more fundamental reason renaming per-run was not the fix. See the note on the teardown step.
+      - name: Remove containers an earlier run left on this runner
+        run: |
+          for name in cadre-api cadre-relay cadre-web; do
+            if [ -n "$(docker ps -aq -f "name=^${name}$")" ]; then
+              echo "removing $name, left behind by an earlier run on this runner"
+              docker rm -f "$name"
+            fi
+          done
+
       # `--network host` so the containers reach the service containers on the runner's published
       # ports. Service containers sit on a network only a *job* container can join, and this job
       # runs on the runner itself, so there is no shared bridge to attach to; host networking is
@@ -365,3 +401,22 @@ jobs:
             echo "===== $name ====="
             docker logs "$name" 2>&1 || true
           done
+
+      # After `Logs`, and the order is the point: this removes the containers that step reads, so
+      # running it first would dump three "No such container" lines instead of the output that
+      # explains the failure.
+      #
+      # `if: always()` because the run that most needs cleaning up is the one that failed - it is
+      # the only kind this job had for a day. What `always()` does *not* cover is a runner that dies
+      # or an operator who cancels, which is why the pre-flight removal above exists and is the half
+      # that recovers a wedged machine. This step is the half that stops the wedging.
+      #
+      # Renaming per-run (`cadre-api-${{ github.run_id }}`) was considered and rejected: it dodges
+      # the name conflict and leaves the real one, because `--network host` means these containers
+      # hold the runner's ports 8788, 8790 and 8080. `cadre-web` is never stopped by any step, so a
+      # leftover one holds 8080 forever, and a uniquely-named replacement would fail to bind rather
+      # than fail to start - the same outage reported as a different error. Removing by name fixes
+      # both, and it keeps the names greppable in `docker ps` on a runner someone is debugging.
+      - name: Remove the boot containers
+        if: always()
+        run: docker rm -f cadre-api cadre-relay cadre-web >/dev/null 2>&1 || true
