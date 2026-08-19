@@ -248,8 +248,15 @@ export function CredentialsStep({
           * somebody out of a password only they ever saw -- and this is the one screen where that
           * mistake cannot be corrected afterwards, because the account is created with it.
           *
-          * Announced through `aria-describedby` rather than `role="alert"`: an alert would
-          * interrupt a screen reader on every keystroke of the comparison.
+          * Announced through a live region rather than `role="alert"`: an alert would interrupt a
+          * screen reader on every keystroke of the comparison. The region is mounted whether or
+          * not it has anything in it, and `aria-describedby` points at it unconditionally, because
+          * both of the alternatives are silent in practice -- a description added while focus is
+          * already inside the field is never read by most screen readers, and a live region that
+          * appears at the same moment as its text is commonly treated as new content rather than
+          * as a change to watch. Empty it collapses (`empty:hidden`), so it costs no grid row, and
+          * it does not chatter: the sentence is the same for every mismatched keystroke, so it is
+          * announced when the mismatch begins and not again until it ends.
           */}
         {mode === "register" ? (
           <div className="grid gap-2">
@@ -260,15 +267,17 @@ export function CredentialsStep({
               aria-label="confirm password"
               autoComplete="new-password"
               aria-invalid={mismatch || undefined}
-              aria-describedby={mismatch ? "signin-confirm-password-problem" : undefined}
+              aria-describedby="signin-confirm-password-problem"
               value={confirmation}
               onChange={(event) => setConfirmation(event.target.value)}
             />
-            {mismatch ? (
-              <p id="signin-confirm-password-problem" className="text-xs text-destructive">
-                The two passwords don&apos;t match.
-              </p>
-            ) : null}
+            <p
+              id="signin-confirm-password-problem"
+              className="text-xs text-destructive empty:hidden"
+              aria-live="polite"
+            >
+              {mismatch ? "The two passwords don't match." : ""}
+            </p>
           </div>
         ) : null}
 
