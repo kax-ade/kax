@@ -75,20 +75,61 @@ describe("transcript rendering", () => {
   });
 
   /**
-   * The mirror normalizers put a model's thinking, a compaction summary and a local command's
-   * stdout in `status.detail`. Rendering only `phase` dropped every one of them - present on the
-   * wire, invisible on screen - which reads as the transcript having lost the reasoning.
+   * The mirror normalizers put a compaction summary and a local command's stdout in
+   * `status.detail`. Rendering only `phase` dropped every one of them - present on the wire,
+   * invisible on screen - which reads as the transcript having lost them.
+   *
+   * A model's *thinking* arrives the same way and is deliberately not the example here: it is
+   * gathered into a block of its own (below), and these two are about every other detail.
    */
   it("renders a status detail rather than dropping it", () => {
-    mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })]);
+    mount([evt(0, "status", { phase: "compacting", detail: "weighing two designs" })]);
     expect(screen.getByText(/weighing two designs/)).toBeDefined();
   });
 
   it("folds a long status detail into a disclosure instead of flooding the log", () => {
     const long = "x".repeat(400);
-    const { container } = mount([evt(0, "status", { phase: "thinking", detail: long })]);
+    const { container } = mount([evt(0, "status", { phase: "compacting", detail: long })]);
     expect(container.querySelector("details")).not.toBeNull();
-    expect(screen.getByText(/\[status\] thinking/)).toBeDefined();
+    expect(screen.getByText(/\[status\] compacting/)).toBeDefined();
+  });
+
+  /**
+   * A turn's reasoning arrives as one thinking status per block, and one row per status buried the
+   * conversation it belonged to. The run is one collapsed aside instead - closed, because putting
+   * the wall of text back on screen is the thing being fixed.
+   */
+  it("gathers a run of thinking into one collapsed block", () => {
+    const { container } = mount([
+      evt(0, "status", { phase: "thinking", detail: "weighing two designs" }),
+      evt(1, "status", { phase: "thinking", detail: "the second one is cheaper" }),
+      evt(2, "status", { phase: "thinking", detail: "going with it" }),
+    ]);
+
+    const blocks = container.querySelectorAll("details");
+    expect(blocks).toHaveLength(1);
+    expect(blocks[0]!.open).toBe(false);
+    expect(screen.getByText(/Thinking process · 3 steps/)).toBeDefined();
+    // Behind the arrow, in order, and not a `[status] thinking` row in sight.
+    expect(blocks[0]!.textContent).toContain("weighing two designs");
+    expect(blocks[0]!.textContent).toContain("going with it");
+    expect(screen.queryByText(/\[status\] thinking/)).toBeNull();
+  });
+
+  /**
+   * The click is also the whole of the streaming story. `Disclosure` is given no `open` prop here,
+   * so React never writes the attribute and no re-render for a newly arrived segment can shut a
+   * block the reader opened. That end of it cannot be driven through the component - assistant-ui's
+   * external store does not pick up a re-rendered `events` prop under Testing Library, as the
+   * windowing and announcer tests both record - so what gets pinned is the absence of the attribute
+   * React would otherwise be fighting the reader over.
+   */
+  it("opens the thinking block when its summary is clicked, and then owns the state itself", () => {
+    const { container } = mount([evt(0, "status", { phase: "thinking", detail: "weighing two designs" })]);
+    const block = container.querySelector("details")!;
+    expect(block.hasAttribute("open")).toBe(false);
+    fireEvent.click(block.querySelector("summary")!);
+    expect(block.open).toBe(true);
   });
 
   it("still renders a status with no detail", () => {
@@ -146,8 +187,9 @@ describe("transcript rendering", () => {
 
   /**
    * ACP reasoning (#231) renders as the reasoning the mirror already renders: `agent_thought_chunk`
-   * becomes the `status { phase: "thinking" }` part above, so the SDK path and the transcript path
-   * are indistinguishable on screen instead of drawing the same thought two ways.
+   * folds into the same thinking block a run of `status { phase: "thinking" }` does, so the SDK
+   * path and the transcript path are indistinguishable on screen instead of drawing the same
+   * thought two ways.
    */
   it("renders a streamed thought as one thinking block rather than one row per chunk", () => {
     mount([
@@ -155,8 +197,12 @@ describe("transcript rendering", () => {
       evt(1, "agent_thought_chunk", { text: "and the second is cheaper" }),
     ]);
     expect(screen.getByText(/two designs, and the second is cheaper/)).toBeDefined();
-    // One marker, not one per chunk.
-    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(1);
+    // One block, and one *step* inside it. A chunk is a fragment of a thought rather than a thought,
+    // so the summary must not offer a step count: "2 steps" would report one sentence as two.
+    expect(screen.queryAllByText(/Thinking process/)).toHaveLength(1);
+    expect(screen.queryAllByText(/steps/)).toHaveLength(0);
+    // And no bare marker survives beside it.
+    expect(screen.queryAllByText(/\[status\] thinking/)).toHaveLength(0);
   });
 
   /**
