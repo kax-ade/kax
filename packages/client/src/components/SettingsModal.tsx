@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Modal } from "./Modal.js";
 import { cn } from "../lib/utils.js";
 import { AppearanceSettings } from "./settings/AppearanceSettings.js";
@@ -26,9 +26,34 @@ export function SettingsModal({
   initialSection?: SettingsSection;
 }) {
   const [section, setSection] = useState<SettingsSection>(initialSection);
-  useEffect(() => {
+  /**
+   * Follow the section a caller opens on **during render**, not in an effect.
+   *
+   * This component stays mounted while the dialog is closed, so `useState(initialSection)` only
+   * ever reads the section the *app started* with. Opening on another one - which is what
+   * `AppShell` does for the daemon routes, `openSettings("connection")` - therefore arrives as a
+   * prop change on an already-mounted component, and an effect can only correct it *after* the
+   * render it missed has been committed. The dialog was painted once on Appearance and then
+   * swapped to Connection, in the one flow where the app opens Settings by itself rather than
+   * because a user asked for a section.
+   *
+   * That flash was also a CI-only test failure, which is how it was found: `App.test.tsx` awaits
+   * the close button and then reads the local-daemon block synchronously, and between those two
+   * DOM states sat the Appearance commit. Testing Library's `findBy*` resolves on a
+   * MutationObserver callback, so *which* of the two it lands on depends on how the runtime
+   * orders one more macrotask - deterministic here, evidently not on the runner.
+   *
+   * The render-phase update is React's documented answer for exactly this ("adjusting state when
+   * a prop changes"): the stale output is thrown away and this component re-rendered before
+   * anything is committed, so the wrong section never reaches the DOM at all. `route` mirrors the
+   * effect's dependency list, and the `open` guard mirrors its body: a section chosen from the
+   * rail must survive re-renders while the dialog stays open.
+   */
+  const [route, setRoute] = useState({ open, initialSection });
+  if (route.open !== open || route.initialSection !== initialSection) {
+    setRoute({ open, initialSection });
     if (open) setSection(initialSection);
-  }, [open, initialSection]);
+  }
 
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
 

@@ -156,6 +156,52 @@ describe("App mount", () => {
   });
 
   /**
+   * The dialog the app opens for itself arrives **on Connection**, with no frame of anything else.
+   *
+   * `SettingsModal` stays mounted while it is closed, so the section a caller asks for reaches it as
+   * a prop change; corrected in an effect, that committed Appearance first and swapped a beat later.
+   * A flash nobody complained about - and a CI failure that looked like a mystery. The test above
+   * awaits the close button and then reads the daemon block synchronously, and between those two
+   * DOM states sat the Appearance commit: `findBy*` resolves on a MutationObserver callback, so
+   * which of the two it lands on is decided by one more turn of the host's event loop. It landed on
+   * the wrong one once, on a self-hosted runner (CI run 32226315816), and never here.
+   *
+   * So the guarantee is asserted where the ambiguity was, over the mutation record rather than the
+   * settled DOM: the settled DOM is right either way, and the frame in between is the whole subject.
+   */
+  it("opens settings straight on Connection, with no frame of another section", async () => {
+    const store = createSessionStore();
+    store.getState().setConnection("error");
+    // A control unique to each section's panel, so a panel reaching the document is observable.
+    const APPEARANCE = "[aria-label='theme']";
+    const CONNECTION = "[aria-label='local daemon']";
+    const committed: string[] = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of Array.from(record.addedNodes)) {
+          if (!(node instanceof HTMLElement)) continue;
+          if (node.matches(APPEARANCE) || node.querySelector(APPEARANCE) !== null) committed.push("appearance");
+          if (node.matches(CONNECTION) || node.querySelector(CONNECTION) !== null) committed.push("connection");
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+
+    render(
+      <AppProvider value={{ store, controller: noopController() }}>
+        <LocalDaemonProvider daemon={stoppedDaemon()}><App /></LocalDaemonProvider>
+      </AppProvider>,
+    );
+    await screen.findByLabelText("local daemon");
+    // One turn of the loop, so every queued MutationObserver callback has been delivered.
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    observer.disconnect();
+
+    expect(committed).toContain("connection");
+    expect(committed).not.toContain("appearance");
+  });
+
+  /**
    * The one state the dialog must not cover: a probe that came back with a diagnosis. The panel is
    * then reporting the engine's own reason, its log tail and (for `port-in-use`) a Change-port
    * button, and Settings would repeat none of it while hiding all of it.
