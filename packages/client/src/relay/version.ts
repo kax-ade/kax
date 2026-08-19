@@ -13,11 +13,28 @@
 
 /** What a probe concluded. Each variant is a different sentence to put in front of a user. */
 export type RelayProbe =
-  | { kind: "ok"; url: string; apiVersion: string; minClientVersion: string }
+  /**
+   * A relay this client will talk to. `insecure` is true when it will do so in cleartext,
+   * which only happens after a caller passed `allowInsecure` — see `ProbeOptions`.
+   *
+   * It is on the *success* variant so that blessing an origin and admitting what is wrong with
+   * it are one answer rather than two. Note it is not the channel by which later screens learn
+   * this: they are handed a URL, not a probe result, so they call `isInsecureRelayUrl` — which
+   * is the same predicate over the same `url`, and would disagree with this field only if one
+   * of them were wrong.
+   */
+  | { kind: "ok"; url: string; apiVersion: string; minClientVersion: string; insecure: boolean }
   /** Not a URL this client will send a password to. See `normalise`. */
   | { kind: "malformed"; detail: string }
-  /** Cleartext to a host that is not loopback. */
-  | { kind: "insecure" }
+  /**
+   * Cleartext to a host that is not loopback, and no caller had said that was acceptable.
+   *
+   * Not a dead end any more: `url` is the origin that would be contacted, so the caller can
+   * name it in a warning and re-probe it with `allowInsecure` if the user insists. That
+   * second probe is the user's decision being recorded, which is why it is a separate call
+   * rather than a flag the first one could have set for itself.
+   */
+  | { kind: "insecure"; url: string }
   /** Nothing answered, or the answer was an outage. */
   | { kind: "unreachable"; detail: string }
   /** Something answered and it was not a CADRE relay — including a redirect elsewhere. */
@@ -33,6 +50,16 @@ export interface ProbeOptions {
    * the tests set it false to assert the refusal directly.
    */
   allowUpgrade?: boolean;
+  /**
+   * Proceed with a cleartext origin instead of refusing it.
+   *
+   * Only ever set from a click on the warning this refusal produces, never as a default and
+   * never inferred from the address. It suppresses the refusal and nothing else: the origin
+   * still has to answer `/version` as a CADRE relay, still may not be reached by a
+   * cross-origin redirect, and the `ok` it produces is stamped `insecure: true` rather than
+   * being allowed to look like an ordinary success.
+   */
+  allowInsecure?: boolean;
 }
 
 /** Loopback is the one place cleartext is normal: every dev relay is `http://localhost`. */
@@ -115,6 +142,7 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
   const doFetch = options.fetchImpl ?? fetch;
   const clientVersion = options.clientVersion ?? "dev";
   const allowUpgrade = options.allowUpgrade ?? true;
+  const allowInsecure = options.allowInsecure ?? false;
 
   const parsed = normalise(raw);
   if ("error" in parsed) return { kind: "malformed", detail: parsed.error };
@@ -126,8 +154,8 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
   // `!allowUpgrade` meant the production default accepted an origin that answered `/version`
   // over http without redirecting, and the password went out in cleartext to a host this
   // function had just called ok. The final-origin check below is what actually enforces it.
-  if (url.protocol === "http:" && !isLoopback(url.hostname) && !allowUpgrade) {
-    return { kind: "insecure" };
+  if (url.protocol === "http:" && !isLoopback(url.hostname) && !allowUpgrade && !allowInsecure) {
+    return { kind: "insecure", url: originOf(url) };
   }
 
   const origin = originOf(url);
@@ -164,9 +192,15 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
   // password can be sent to. A remote host that answers `/version` over http without ever
   // redirecting reaches here with `landed === origin`, so the check above passes it -- this is
   // the one that stops it.
+  //
+  // `allowInsecure` is the one thing that lets it through, and it does not make the origin
+  // safe -- it records that a human was shown what is wrong with it and chose to continue.
+  // So the fact is carried rather than dropped: it rides out on the `ok` below, and the
+  // screens after this one re-derive it from the same URL via `isInsecureRelayUrl`.
   const landedUrl = new URL(landed);
-  if (landedUrl.protocol !== "https:" && !isLoopback(landedUrl.hostname)) {
-    return { kind: "insecure" };
+  const insecure = landedUrl.protocol !== "https:" && !isLoopback(landedUrl.hostname);
+  if (insecure && !allowInsecure) {
+    return { kind: "insecure", url: landed };
   }
 
   let body: VersionBody;
@@ -185,5 +219,22 @@ export async function probeRelay(raw: string, options: ProbeOptions = {}): Promi
     return { kind: "incompatible", minClientVersion };
   }
 
-  return { kind: "ok", url: landed, apiVersion, minClientVersion };
+  return { kind: "ok", url: landed, apiVersion, minClientVersion, insecure };
+}
+
+/**
+ * Whether an address the app has already joined is one it talks to in cleartext.
+ *
+ * Derived from the URL rather than remembered, because the screens that need it -- the password
+ * form, and anything else that later shows a joined server -- are handed a relay URL and not a
+ * probe result. Same rule as the probe's own final check, deliberately: loopback is not a
+ * warning, every other `http://` is.
+ */
+export function isInsecureRelayUrl(relayUrl: string): boolean {
+  try {
+    const url = new URL(relayUrl);
+    return url.protocol === "http:" && !isLoopback(url.hostname);
+  } catch {
+    return false;
+  }
 }
