@@ -493,12 +493,23 @@ fn spawn_detached(
     {
         use std::os::windows::process::CommandExt as _;
         command.creation_flags(WINDOWS_DETACHED_FLAGS | CREATE_BREAKAWAY_FROM_JOB);
-        // Breakaway first, then without it. See the header: a job that forbids breakaway fails the
-        // spawn, and a daemon confined to that job beats no daemon.
-        if let Ok(child) = without_inheritable_stdio(|| command.spawn()) {
-            return Ok(child);
+        match without_inheritable_stdio(|| command.spawn()) {
+            Ok(child) => return Ok(child),
+            // **Only the job's refusal is retried.** A job without `BREAKAWAY_OK` rejects the flag
+            // with `ERROR_ACCESS_DENIED`, and a daemon confined to that job beats no daemon. Any
+            // other failure is retried by nobody: dropping it would silently downgrade a spawn that
+            // could have broken away - losing D3 for a reason unrelated to jobs - and would report
+            // the second error for a first-attempt problem.
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                command.creation_flags(WINDOWS_DETACHED_FLAGS);
+            }
+            Err(err) => {
+                return Err(Failure::start(
+                    DaemonErrorKind::EngineMissing,
+                    format!("could not run the daemon ({}): {err}", exe.display()),
+                ))
+            }
         }
-        command.creation_flags(WINDOWS_DETACHED_FLAGS);
     }
     without_inheritable_stdio(|| command.spawn()).map_err(|err| {
         Failure::start(
@@ -519,6 +530,11 @@ pub const WINDOWS_DETACHED_FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
 /// close cannot take the daemon with it.
 #[cfg(windows)]
 pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+/// What a job lacking `JOB_OBJECT_LIMIT_BREAKAWAY_OK` answers the flag above with. The one failure
+/// that means "retry without breakaway" rather than "this spawn is broken".
+#[cfg(windows)]
+const ERROR_ACCESS_DENIED: i32 = 5;
 
 /// Run `spawn` with this process's standard handles temporarily marked non-inheritable.
 ///

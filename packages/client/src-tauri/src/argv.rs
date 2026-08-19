@@ -49,6 +49,16 @@ const TOKEN_FLAGS: [&str; 1] = ["--nonce"];
 /// through the value slot.
 const MAX_TOKEN_LEN: usize = 128;
 
+/// Verbs this boundary will not pass without an authorship claim.
+///
+/// **Allowing `--nonce` is not the same as requiring it, and only requiring it closes the hole.**
+/// `cadre daemon stop` is unrestricted when no nonce is named (§7.5, which is right for a person in a
+/// terminal), so a webview that simply omits the flag reaches exactly the unrestricted stop this
+/// change exists to end - and it does so *through the validated path*, which makes the guard in
+/// `useLocalDaemon` decoration rather than defence. A terminal does not come through here, so
+/// requiring it costs the CLI nothing.
+const NONCE_REQUIRED: [&str; 2] = ["stop", "restart"];
+
 fn valid_token(value: &str) -> bool {
     // A leading dash is refused before the charset, because `-` is *in* the charset: without this,
     // `--nonce --force` reads as a nonce whose text is `--force`. Harmless in itself - the value is
@@ -106,6 +116,7 @@ pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
     // constrained because it buys nothing: `clap` accepts the positional on either side of `--json`
     // too, and a rule here that the CLI does not share would refuse argv that works in a terminal.
     let mut positional_taken = false;
+    let mut nonce_seen = false;
     let mut rest = args[2..].iter();
     while let Some(arg) = rest.next() {
         if let Some((_, reason)) = REJECTED_WITH_REASON.iter().find(|(flag, _)| flag == arg) {
@@ -133,11 +144,17 @@ pub fn validate_engine_args(args: &[String]) -> Result<Vec<String>, String> {
             if !valid_token(value) {
                 return Err(format!("`{arg}` takes a short opaque token, got `{value}`"));
             }
+            nonce_seen = true;
             continue;
         }
         // Unreachable while `flags_for` only names flags from the three tables, and a hard error
         // rather than a silent pass-through if that ever stops being true.
         return Err(format!("`{arg}` is not classified as a flag"));
+    }
+    if NONCE_REQUIRED.contains(&verb) && !nonce_seen {
+        return Err(format!(
+            "`daemon {verb}` needs --nonce here: without it the engine stops any daemon, including one this app did not start"
+        ));
     }
     Ok(args.to_vec())
 }
@@ -167,11 +184,20 @@ mod tests {
 
     #[test]
     fn accepts_the_six_daemon_subcommands() {
-        for verb in ["start", "stop", "restart", "status", "logs", "mirror"] {
+        for verb in ["start", "status", "logs", "mirror"] {
             accepts(&["daemon", verb, "--json"]);
         }
+        // `stop` and `restart` are the two that now need an authorship claim, so they are asserted
+        // both ways rather than swept into the loop above.
+        for verb in ["stop", "restart"] {
+            accepts(&["daemon", verb, "--nonce", "boot-1", "--json"]);
+            rejects(&["daemon", verb, "--json"]);
+        }
         accepts(&["daemon", "start", "--port", "7878", "--wait", "15000", "--json"]);
-        accepts(&["daemon", "stop", "--timeout", "10000", "--force", "--json"]);
+        // Was `accepts`: a nonce-less stop is now refused at the boundary, because the engine
+        // treats "no nonce" as an unrestricted order.
+        accepts(&["daemon", "stop", "--timeout", "10000", "--force", "--json", "--nonce", "b-1"]);
+        rejects(&["daemon", "stop", "--timeout", "10000", "--force", "--json"]);
         // The nonce the app opts into the stop gate with (§7.5). A value slot the webview controls,
         // so the shape is checked here rather than left to the CLI.
         accepts(&["daemon", "stop", "--nonce", "boot-1_2:3", "--json"]);

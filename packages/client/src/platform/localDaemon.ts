@@ -89,11 +89,12 @@ export interface LocalDaemon {
    * verb - so §7.5's other half, "the adopt-never-kill gate binds the app", bound nothing. Passing
    * the nonce opts into the gate, and the engine refuses any other boot.
    *
-   * Omitting it therefore means "unrestricted", which no app path should want. It stays optional so
-   * that a caller with no recorded nonce - there is nothing it is allowed to stop - is a type error
-   * at the call site rather than a silent unrestricted stop.
+   * **Required**, because omitting it means "unrestricted" and no app path should want that. An
+   * earlier draft left it optional with a comment claiming omission would be a type error; it was
+   * not, and `daemon.stop(port)` compiled into a silent unrestricted stop. A caller with no recorded
+   * nonce has nothing it is allowed to stop, and now cannot express the attempt.
    */
-  stop(port?: number, nonce?: string): Promise<DaemonStatus>;
+  stop(port: number | undefined, nonce: string): Promise<DaemonStatus>;
   logs(lines?: number): Promise<string[]>;
   /** Open the state dir (or a file inside it) in the OS file manager. Refused for other paths. */
   reveal(path: string): Promise<void>;
@@ -148,6 +149,9 @@ export function createTauriLocalDaemon(): LocalDaemon {
   const portArgs = (port?: number) => (port === undefined ? [] : ["--port", String(port)]);
 
   // Every verb is asked for --json; the human-readable form exists for the terminal, not for us.
+  // An empty nonce would drop the flag and reach the unrestricted path, so it is refused rather than
+  // silently omitted - the type makes the argument mandatory, and this covers the empty string it
+  // cannot exclude.
   const nonceArgs = (nonce?: string) => (nonce === undefined || nonce === "" ? [] : ["--nonce", nonce]);
 
   const statusLike = async (
