@@ -309,7 +309,7 @@ test.afterEach(async () => {
 
 /** Spawn a terminal-backed session the way a user does, and return the daemon's own summary. */
 async function spawnTerminalSession(page: Page): Promise<Record<string, unknown>> {
-  await page.getByRole("button", { name: /^new session in / }).click();
+  await page.getByRole("button", { name: /^new session on / }).click();
   await expect(page.getByText(/Spawn in /)).toBeVisible({ timeout: 30_000 });
   await page.getByRole("radio", { name: "Terminal + chat" }).click();
   await page.getByRole("button", { name: /^Spawn/ }).click();

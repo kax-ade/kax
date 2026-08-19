@@ -17,14 +17,34 @@ function bubbleOf(text: Locator): Locator {
 }
 
 /**
- * The connection bar, reached through the one accessible name it carries.
+ * The connection state and its endpoint, reached through the one accessible name they carry.
  *
  * Scoped rather than asserted page-wide: "the page contains `ws://127.0.0.1:7878` somewhere" is a
- * different claim from "the header names it", and the daemon url is also drawn by the
- * daemon-unavailable panel and the settings dialog.
+ * different claim from "the connection page names it", and the daemon url is also drawn by the
+ * daemon-unavailable panel and the app settings dialog.
  */
 function connectionBar(page: Page): Locator {
   return page.getByRole("status", { name: "connection state" }).locator("xpath=..");
+}
+
+/**
+ * Open Workspace settings on its Connection page, and hand back the block that names the endpoint.
+ *
+ * This used to be a header strip, read without asking. It is a page now, which is the point of the
+ * restructure - but the claims below are unchanged, and they are the ones worth keeping: the endpoint
+ * on screen is the one the active context would dial, and a context whose server is gone says so.
+ * Driven through the dropdown rather than by rendering the modal directly, because "can a user get to
+ * it" is half of what moving it risked.
+ */
+async function openConnectionPage(page: Page): Promise<Locator> {
+  await page.getByLabel("active workspace").click();
+  await page.getByRole("menuitem", { name: "workspace settings" }).click();
+  await page
+    .getByRole("navigation", { name: "workspace sections" })
+    .getByRole("button", { name: "Connection" })
+    .click();
+  await expect(page.getByRole("status", { name: "connection state" })).toBeVisible();
+  return connectionBar(page);
 }
 
 async function expandDetails(details: Locator): Promise<void> {
@@ -55,7 +75,7 @@ test("a refused spawn is reported in the shell, under the switcher that raised i
 
   // Above the chat list and below the switcher: the answer belongs beside the Spawn button that
   // asked the question, not in a corner of the editor.
-  const switcher = page.getByLabel("active project");
+  const switcher = page.getByLabel("active workspace");
   const [noticeBox, switcherBox] = [await notice.boundingBox(), await switcher.boundingBox()];
   expect(noticeBox!.y).toBeGreaterThan(switcherBox!.y);
 
@@ -106,8 +126,12 @@ test("sidebar chat list groups by host, dates rows and keeps paths off them", as
   const longTitle = chats.getByText("Why does the relay drop frames after a reconnect?");
   expect(await longTitle.evaluate((el) => el.scrollWidth > el.clientWidth)).toBe(true);
 
-  // The complaint this redesign fixes: the checkout path belongs to the project title only.
-  await expect(page.getByLabel("active project")).toContainText("C:/work/cadre");
+  // The complaint this redesign fixes: the checkout path belongs to the switcher and to nothing
+  // else. The switcher now leads with the workspace, so the path rides along as the project line's
+  // tooltip - still the one place it is available, one level quieter.
+  const switcher = page.getByLabel("active workspace");
+  await expect(switcher).toContainText("cadre");
+  await expect(switcher.getByTitle("C:/work/cadre")).toBeVisible();
   await expect(chats.getByText("C:/work/cadre")).toHaveCount(0);
 
   // A session with neither a name nor a user message still reads.
@@ -125,7 +149,7 @@ test("the rail carries no section toggles", async ({ page }) => {
   await expect(page.getByRole("button", { name: "toggle projects" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "toggle explorer" })).toHaveCount(0);
   // The switcher is not one of the panes; it sits above them and stays.
-  await expect(page.getByLabel("active project")).toBeVisible();
+  await expect(page.getByLabel("active workspace")).toBeVisible();
 });
 
 // One entry point for adding a project, plus a pointer to it. An empty sidebar that says nothing
@@ -141,37 +165,43 @@ test("an empty sidebar points at the project menu rather than offering a second 
   await expect(chats.getByRole("button", { name: /add project/i })).toHaveCount(0);
 
   // The entry point it names is really there.
-  await page.getByLabel("active project").click();
+  await page.getByLabel("active workspace").click();
   await expect(page.getByRole("menuitem", { name: "add project" })).toBeVisible();
 });
 
 /**
  * Every action the Projects pane owned has a new home, and this is the half that
- * landed on the switcher. Merge and discard are the other half; they are on
+ * landed on the sidebar. Merge and discard are the other half; they are on
  * `SessionHeader`, on the session that holds a worktree.
+ *
+ * Spawn moved once more: a project is a name now, so the `+` sits on each machine row under it
+ * rather than beside the project, which is the first surface on screen that can say where a
+ * session should run.
  */
-test("the switcher carries spawn, and marks a project whose VCS cannot be reached", async ({ page }) => {
+test("the sidebar carries spawn per machine, and marks a project whose VCS cannot be reached", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
 
-  // Spawn: one click from the switcher row, scoped to the selected project.
-  await page.getByRole("button", { name: "new session in cadre" }).click();
+  // Spawn: one click from the machine row, scoped to the selected project and that machine.
+  await page.getByRole("button", { name: "new session on Studio Workstation" }).click();
   await expect(page.getByText("Spawn in cadre")).toBeVisible();
   await page.keyboard.press("Escape");
 
   await gotoScenario(page, "sidebar-project-unhealthy");
   await expect(page.getByRole("button", { name: "reconnect cadre" })).toBeVisible();
-  await page.getByLabel("active project").click();
+  await page.getByLabel("active workspace").click();
   await expect(page.getByRole("menuitem", { name: "select project cadre" })).toContainText("offline");
 });
 
-test("the switcher carries share, add checkout and new workspace in a relay workspace", async ({ page }) => {
+test("the switcher carries share and new workspace in a relay workspace", async ({ page }) => {
   await gotoScenario(page, "sidebar-org-project-menu");
 
   // One org project checked out on two machines, so sharing names the machine rather than guessing.
   await expect(page.getByRole("menuitem", { name: "share Studio Workstation" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "share Travel Laptop" })).toBeVisible();
-  await expect(page.getByRole("menuitem", { name: "add checkout" })).toBeVisible();
   await expect(page.getByRole("menuitem", { name: "new workspace" })).toBeVisible();
+  // "Add checkout..." is gone: the path is chosen per session now, so a checkout with no session to
+  // run in it is a registration nobody asked for. See `OrgDialogs.tsx`.
+  await expect(page.getByRole("menuitem", { name: "add checkout" })).toHaveCount(0);
 });
 
 test("project switcher offers registered, inferred and pathless projects", async ({ page }) => {
@@ -188,7 +218,7 @@ test("one org project spanning two machines is one entry with both hosts under i
   await gotoScenario(page, "sidebar-org-project");
 
   // One entry, not one per checkout - and the sessions of both checkouts under it.
-  await expect(page.getByLabel("active project")).toContainText("cadre");
+  await expect(page.getByLabel("active workspace")).toContainText("cadre");
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats.getByText("Studio Workstation")).toBeVisible();
   await expect(chats.getByText("Travel Laptop")).toBeVisible();
@@ -205,7 +235,11 @@ test("one org project spanning two machines is one entry with both hosts under i
 test("an unregistered directory scopes the window like a project", async ({ page }) => {
   await gotoScenario(page, "sidebar-unregistered-project");
 
-  await expect(page.getByLabel("active project")).toContainText("D:/scratch/api");
+  // Scoped to the directory even though no project registers it: the switcher's project line names
+  // it, and its path is that line's tooltip.
+  const trigger = page.getByLabel("active workspace");
+  await expect(trigger).toContainText("api");
+  await expect(trigger.getByTitle("D:/scratch/api")).toBeVisible();
   const chats = page.getByRole("region", { name: "chats" });
   await expect(chats.getByText("Sketch the ingest endpoint")).toBeVisible();
   await expect(chats.getByText("Fix the transport race")).toHaveCount(0);
@@ -213,6 +247,7 @@ test("an unregistered directory scopes the window like a project", async ({ page
 
 test("transport p2p scenario shows privacy indicator", async ({ page }) => {
   await gotoScenario(page, "transport-p2p");
+  await openConnectionPage(page);
   await expect(page.getByLabel("transport")).toContainText("P2P");
   await expect(page.getByText("relay-only")).toBeVisible();
 });
@@ -414,9 +449,9 @@ test("relay picker shows machine capability chips", async ({ page }) => {
 // #40: with no *active* server this popover used to render a relay-URL / invite-code /
 // display-name join form that POSTed to `/enroll/user` - a route the relay does not serve, so the
 // only reachable outcome was `enroll failed (404)`. Asserted in a real browser because the form's
-// absence is the fix, and the state is reachable in the shipping app: `ConnectionBar` mounts
-// `RelayControls` whenever any server is joined, so a user on one who is viewing the local context
-// sees exactly this.
+// absence is the fix, and the state is reachable in the shipping app: the Machines page of workspace
+// settings is offered in every context, so a user on a server who is viewing the local one sees
+// exactly this.
 test("relay controls name the working path instead of offering a dead join form", async ({ page }) => {
   await gotoScenario(page, "relay-controls-no-workspace");
 
@@ -512,7 +547,7 @@ test("switching servers swaps the rail to that server's workspaces", async ({ pa
   await expect(rail.getByRole("button", { name: "Acme" })).toHaveCount(0);
   // The window went with it: switching server lands on that membership's own pinned workspace, so
   // the scope the rest of the shell reads has moved too.
-  await expect(page.getByLabel("active project")).toContainText("Side Project");
+  await expect(page.getByLabel("active workspace")).toContainText("Side Project");
 });
 
 /**
@@ -793,50 +828,48 @@ test("local boot is usable with no server joined and no login gate", async ({ pa
   // The complaint this redesign fixes: a row shows a title, never the working directory.
   await expect(chats.getByText(/C:[\\/]/)).toHaveCount(0);
 
-  await expect(page.getByLabel("transport")).toContainText("Direct");
-
-  // The popover that acts on a server is absent, because there is no server to act on. The two ways
-  // *onto* one are not: the corner and `+` both render at zero servers, which is the defect this
-  // round started from - they used to appear only once you had arrived, so nobody could.
-  await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
+  // The two ways *onto* a server both render at zero servers, which is the defect this round started
+  // from - they used to appear only once you had arrived, so nobody could.
   await expect(page.getByRole("button", { name: "sign in" })).toHaveCount(0);
   await expect(page.getByRole("button", { name: "servers" })).toBeVisible();
   await expect(page.getByRole("button", { name: "add workspace" })).toBeVisible();
 
-  // §7.2: local mode's endpoint is the daemon, and the bar keeps naming it.
-  await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toBeVisible();
-  // Nor does the bar call the local context unjoined: there is nothing to join to run it.
-  await expect(connectionBar(page).getByText("not joined", { exact: true })).toHaveCount(0);
+  const bar = await openConnectionPage(page);
+  await expect(page.getByLabel("transport")).toContainText("Direct");
+  // §7.2: local mode's endpoint is the daemon, and the connection page keeps naming it.
+  await expect(bar.getByText("ws://127.0.0.1:7878", { exact: true })).toBeVisible();
+  // Nor does it call the local context unjoined: there is nothing to join to run it.
+  await expect(bar.getByText("not joined", { exact: true })).toHaveCount(0);
 });
 
 /**
- * §7.2's label half, in the shell. The bar read `daemonUrl` from every context, so this header
- * named a local daemon above a chat list grouped by two *remote* machines - the first thing read
- * when a connection is wrong, pointing at a process that is not the one that failed.
+ * §7.2's label half, in the shell. This read `daemonUrl` from every context, so it named a local
+ * daemon beside a chat list grouped by two *remote* machines - the first thing read when a connection
+ * is wrong, pointing at a process that is not the one that failed.
  */
-test("a relay workspace's bar names the relay, not the local daemon", async ({ page }) => {
+test("a relay workspace's connection page names the relay, not the local daemon", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
+  const bar = await openConnectionPage(page);
 
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
-  await expect(connectionBar(page).getByText("http://relay.test", { exact: true })).toBeVisible();
-  await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
+  await expect(bar.getByText("http://relay.test", { exact: true })).toBeVisible();
+  await expect(bar.getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
   // The server is joined here - the relay was simply never dialled - so nothing says otherwise.
-  await expect(connectionBar(page).getByText("not joined", { exact: true })).toHaveCount(0);
+  await expect(bar.getByText("not joined", { exact: true })).toHaveCount(0);
 });
 
 /**
- * Leaving a server leaves its context behind (`removeServer` drops the membership and its pins,
- * not the context), and this bar is outside the login gate. Naming the daemon here would be the
- * original bug; naming the relay alone would read as a relay that is down.
+ * Leaving a server leaves its context behind (`removeServer` drops the membership and its pins, not
+ * the context), and this page is reachable outside the login gate. Naming the daemon here would be
+ * the original bug; naming the relay alone would read as a relay that is down.
  */
 test("a relay context whose server is gone names the relay and says not joined", async ({ page }) => {
   await gotoScenario(page, "relay-signed-out");
+  const bar = await openConnectionPage(page);
 
-  await expect(connectionBar(page).getByText("http://relay.test", { exact: true })).toBeVisible();
-  await expect(connectionBar(page).getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
-  await expect(connectionBar(page).getByText("not joined", { exact: true })).toBeVisible();
-  // The relay popover is gone with the membership (D5), so the bar carries the whole diagnosis.
-  await expect(page.getByRole("button", { name: "Relay" })).toHaveCount(0);
+  await expect(bar.getByText("http://relay.test", { exact: true })).toBeVisible();
+  await expect(bar.getByText("ws://127.0.0.1:7878", { exact: true })).toHaveCount(0);
+  await expect(bar.getByText("not joined", { exact: true })).toBeVisible();
 });
 
 /**

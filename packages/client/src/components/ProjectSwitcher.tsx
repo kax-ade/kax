@@ -1,21 +1,31 @@
 import { useEffect, useRef, useState } from "react";
-import { Check, ChevronsUpDown, Plus } from "lucide-react";
+import { Check, ChevronsUpDown, Plus, Settings, UserPlus } from "lucide-react";
 import { useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { AddProjectDialog, useAddProjectTarget, type AddProjectTarget } from "./AddProjectDialog.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import { useChatListModel } from "./use-chat-list.js";
-import { AddCheckoutDialog, NewWorkspaceDialog } from "./OrgDialogs.js";
-import { ProjectActions, ProjectHealthAction, SpawnButton } from "./ProjectActions.js";
+import { NewWorkspaceDialog } from "./OrgDialogs.js";
+import { ProjectActions, ProjectHealthAction } from "./ProjectActions.js";
 import { ShareDialog } from "./ShareDialog.js";
+import { useActiveWorkspace } from "./use-active-workspace.js";
+import { WorkspaceSettingsModal, type WorkspaceSection } from "./workspace/WorkspaceSettingsModal.js";
 import type { ProjectEntry } from "./session-list.js";
 
 /**
- * The window's scope selector, and **the home of every project-level action**.
+ * The window's scope selector, and **the home of every project- and workspace-level action**.
  *
- * It is also the only place a path is shown. A session row that repeats the checkout path for every
- * one of its rows says the same thing twenty-five times and buries the thing that differs, so the
- * path lives here, in the title, and the rows below carry names.
+ * ## Why the workspace is the title
+ *
+ * This is the only surface that names the scope you are in, and the scope has two levels: the
+ * workspace decides who else can see any of this and where invites come from, the project decides
+ * which sessions are listed. The workspace used to be named nowhere at all - the trigger showed the
+ * project and the retired header showed an endpoint - so it is the title now, and the project is the
+ * subtitle beneath it.
+ *
+ * The path is still shown, and still only here: in the subtitle's tooltip, and on each row inside the
+ * menu. A session row that repeats the checkout path for every one of its rows says the same thing
+ * twenty-five times and buries the thing that differs, so the rows below carry names.
  *
  * ## Why the actions are here
  *
@@ -25,12 +35,15 @@ import type { ProjectEntry } from "./session-list.js";
  *
  * | action | where it is now |
  * |---|---|
- * | spawn (`+`) | the button beside the trigger, scoped to the selected project |
+ * | spawn (`+`) | one per machine row in the chat list, since a project is a name and has no machine of its own |
  * | share | `Share…` in this menu, one item per machine when a project spans several |
  * | health / reconnect | a badge on every entry, and the action on the selected one |
  * | new workspace | `New workspace…` in this menu, in a relay context |
  * | new project | `Add project…`, which already lived here |
- * | add checkout | `Add checkout…` in this menu, for an org project the user may write to |
+ *
+ * The retired `ConnectionBar` header arrived the same way and for the same reason: connect,
+ * disconnect, the machine roster and per-machine sharing had no other home, so they became pages of
+ * `WorkspaceSettingsModal`, opened from `Workspace settings…` below.
  *
  * Merge and discard did **not** come here: they act on a worktree, not on a project, and
  * `SessionHeader` offers both on the session that holds one.
@@ -44,6 +57,7 @@ export function ProjectSwitcher() {
   const connection = useSessionState((s) => s.connection);
   const addTarget = useAddProjectTarget();
   const org = useSessionState((s) => s.org);
+  const workspace = useActiveWorkspace();
   // Snapshotted when the item is chosen, not read live while the dialog is open. The org tree
   // arrives from the relay and can change under an open dialog: read live, a tree landing mid-edit
   // would swap the form under the user's hands, re-point a submit at another workspace, or - when
@@ -53,12 +67,12 @@ export function ProjectSwitcher() {
   // that replaced it, and so reopening always gets fresh form state rather than the last attempt's.
   const [pending, setPending] = useState<{ id: number; target: AddProjectTarget } | undefined>();
   const [workspaceOpen, setWorkspaceOpen] = useState(false);
-  // Snapshotted for the same reason as `pending`: the org project the user pointed at, not
-  // whatever the tree says is selected by the time they press Add.
-  const [checkoutFor, setCheckoutFor] = useState<ProjectEntry["orgProject"]>();
+  // Which page the settings modal opens on, and `undefined` for closed - one piece of state rather
+  // than two, so "is it open" and "which page" cannot disagree.
+  const [settingsSection, setSettingsSection] = useState<WorkspaceSection | undefined>();
   // Held here rather than in `ProjectActions`, which renders *inside* the menu content: Radix
   // unmounts that content the moment an item is selected, so state owned there is destroyed in
-  // the same tick it is set and the dialog never appears.
+  // the same tick it is set and the dialog never appears. Same for the two above.
   const [shareMachine, setShareMachine] = useState<string | undefined>();
   const openings = useRef(0);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -82,37 +96,40 @@ export function ProjectSwitcher() {
   }, [pending]);
 
   /**
-   * The two org gates, which are deliberately **not** the same condition.
-   *
-   * "Add checkout" attaches to a project inside a workspace, so it needs a workspace this user may
-   * write to - exactly `useAddProjectTarget`'s `org` verdict.
-   *
    * "New workspace" needs only a relay context with a tree, because a user whose every workspace is
-   * read-only (or who has none at all) is *precisely* the user who needs to create one. Gating both
-   * on the writable-workspace verdict would have made the first workspace impossible to create from
-   * the GUI - the retired pane drew its `+` whenever a tree existed, and that behaviour has to
-   * survive the move.
+   * read-only (or who has none at all) is *precisely* the user who needs to create one. Gating it on
+   * the writable-workspace verdict `useAddProjectTarget` returns would have made the first workspace
+   * impossible to create from the GUI - the retired pane drew its `+` whenever a tree existed, and
+   * that behaviour has to survive the move.
+   *
+   * There used to be a second gate beside it, for "Add checkout", on exactly that verdict. Both the
+   * item and the dialog are gone: a checkout is made by starting a session in a path now, so the
+   * menu no longer offers a way to register one on its own. See `OrgDialogs`.
    */
-  const canAddCheckout = addTarget.kind === "org";
   const canCreateWorkspace = org !== undefined;
+  // Not "can manage": a member opens the same pages and finds the management controls disabled, which
+  // is how they learn the capability exists and whom to ask. Only the local context has no workspace
+  // to invite anybody to, and there the modal drops the workspace pages itself.
+  const canInvite = !workspace.local;
 
   return (
     <div className="p-2">
       <div className="flex min-w-0 items-center gap-1">
         <DropdownMenu>
-          {/* Open whenever there is anything in it. It used to be disabled on an empty project list;
-              "Add project" lives in this menu now, so that would leave a user with nothing registered
-              no way to register anything. It closes again only when the menu would be truly empty. */}
+          {/* Never disabled. It used to close when there was no project, then when there was nothing
+              to add either; it now always holds `Workspace settings…`, so a disabled trigger would be
+              the one state that hides the page explaining why the rest is empty. */}
           <DropdownMenuTrigger
             ref={triggerRef}
-            aria-label="active project"
-            disabled={entries.length === 0 && addTarget.kind === "none" && !canCreateWorkspace}
+            aria-label="active workspace"
             className="flex min-w-0 flex-1 items-center gap-2 rounded-md bg-background px-2 py-1.5 text-left hover:bg-accent disabled:opacity-60"
           >
             <span className="min-w-0 flex-1">
-              <span className="block truncate text-sm font-medium">{active?.name ?? "No project"}</span>
+              <span className="block truncate text-sm font-medium">{workspace.name}</span>
+              {/* The project, with the path as its tooltip. Falls back to the emptiness the connection
+                  can actually account for. */}
               <span className="block truncate text-[10px] text-muted-foreground" title={active?.path}>
-                {active?.path ?? (connection === "connected" ? "Nothing running yet" : "Not connected")}
+                {active?.name ?? (connection === "connected" ? "Nothing running yet" : "Not connected")}
               </span>
             </span>
             <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -140,9 +157,20 @@ export function ProjectSwitcher() {
               </DropdownMenuItem>
             ))}
             {active ? <ProjectActions entry={active} onShare={setShareMachine} /> : null}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem aria-label="workspace settings" onSelect={() => setSettingsSection("general")}>
+              <Settings className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span className="text-sm">Workspace settings…</span>
+            </DropdownMenuItem>
+            {canInvite ? (
+              <DropdownMenuItem aria-label="invite people" onSelect={() => setSettingsSection("invite")}>
+                <UserPlus className="h-3.5 w-3.5 shrink-0" aria-hidden />
+                <span className="text-sm">Invite people…</span>
+              </DropdownMenuItem>
+            ) : null}
             {addTarget.kind === "none" && !canCreateWorkspace ? null : (
               <>
-                {entries.length > 0 ? <DropdownMenuSeparator /> : null}
+                <DropdownMenuSeparator />
                 {/* Offered but inert while the workspace tree is outstanding: which operation "add"
                     means is only knowable from the tree, and guessing dispatches the wrong one. */}
                 {addTarget.kind === "none" ? null : (
@@ -158,14 +186,6 @@ export function ProjectSwitcher() {
                     ) : null}
                   </DropdownMenuItem>
                 )}
-                {canAddCheckout && active?.orgProject ? (
-                  <DropdownMenuItem
-                    aria-label="add checkout"
-                    onSelect={() => setCheckoutFor(active.orgProject)}
-                  >
-                    <span className="text-sm">Add checkout…</span>
-                  </DropdownMenuItem>
-                ) : null}
                 {canCreateWorkspace ? (
                   <DropdownMenuItem aria-label="new workspace" onSelect={() => setWorkspaceOpen(true)}>
                     <span className="text-sm">New workspace…</span>
@@ -175,9 +195,6 @@ export function ProjectSwitcher() {
             )}
           </DropdownMenuContent>
         </DropdownMenu>
-        {/* Outside the menu: starting a conversation in the selected project is the sidebar's most
-            frequent action, and one behind a dropdown is one too many. */}
-        <SpawnButton entry={active} />
       </div>
       {active ? <ProjectHealthAction entry={active} /> : null}
       {/* Outside the menu: the menu unmounts its content when an item is selected, which would take
@@ -190,7 +207,13 @@ export function ProjectSwitcher() {
         />
       ) : null}
       {workspaceOpen ? <NewWorkspaceDialog onClose={() => setWorkspaceOpen(false)} /> : null}
-      {checkoutFor ? <AddCheckoutDialog project={checkoutFor} onClose={() => setCheckoutFor(undefined)} /> : null}
+      {settingsSection ? (
+        <WorkspaceSettingsModal
+          open
+          initialSection={settingsSection}
+          onClose={() => setSettingsSection(undefined)}
+        />
+      ) : null}
       {shareMachine ? <ShareDialog machineId={shareMachine} onClose={() => setShareMachine(undefined)} /> : null}
     </div>
   );

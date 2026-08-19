@@ -8,6 +8,7 @@ import type {
   SessionSummary,
   VendorUnavailable,
   Viewer,
+  WorkspaceRole,
   WorktreeInfo,
   WorktreeStatus,
 } from "@cadre/protocol";
@@ -275,7 +276,8 @@ export interface ActiveEndpoint {
 /**
  * The endpoint the **active** context talks to, which is the only endpoint worth naming on screen.
  *
- * `ConnectionBar` labelled itself with `daemonUrl` from every context, so a relay workspace whose
+ * The retired `ConnectionBar` header labelled itself with `daemonUrl` from every context, so a relay
+ * workspace whose
  * connection had dropped reported the address of a local daemon that had nothing to do with it -
  * sending a reader to check a process that was not the thing that failed (§7.2 of the local-mode UX
  * spec). The active context decides, exactly as it decides which dial `connectActive` takes.
@@ -286,7 +288,7 @@ export interface ActiveEndpoint {
  *
  * - **a relay context whose server was left.** `removeServer` drops the membership and its pins but
  *   leaves the context, so a relay context can outlive the membership behind it (the case
- *   `selectRequiresRelayAuth` and `RelayControls` also defend). The endpoint is still that relay -
+ *   `selectRequiresRelayAuth` and `MachinesSection` also defend). The endpoint is still that relay -
  *   read off `RelayContext.relayUrl`, which the context keeps for exactly this moment, since the
  *   context id is a `serverId` and not an address - but the reason it will not connect is the
  *   missing membership, so `notJoined` says so rather than letting the relay take the blame;
@@ -338,6 +340,68 @@ export function selectActiveRelayUrl(state: {
   if (context?.kind !== "relay") return undefined;
   const server = state.servers.find((candidate) => candidate.serverId === state.active.contextId);
   return server?.relayUrl ?? context.relayUrl;
+}
+
+/** The scope the window is in, named. See {@link selectActiveWorkspace}. */
+export interface ActiveWorkspace {
+  /** Absent in a local context, and in a relay context with nothing to name yet. */
+  workspaceId?: string;
+  /** Always a word to show: the workspace's name, `"Local"`, an id, or `"No workspace"`. */
+  name: string;
+  /** The caller's effective role, from the org tree. Absent when the tree has not landed. */
+  role?: WorkspaceRole;
+  /** ISO, from the org tree. Absent for `Local` and for the pinned fallback. */
+  createdAt?: string;
+  /** True for the direct-daemon context, which has no workspace and therefore nothing to manage. */
+  local: boolean;
+}
+
+/**
+ * The workspace the window is in - the thing the sidebar's dropdown is titled with, and the scope
+ * every management control in `WorkspaceSettingsModal` acts on.
+ *
+ * The `find(workspaceId) ?? workspaces[0]` fallback is **deliberately the same rule** `indexOrg`
+ * (`components/session-list.ts`) resolves the active workspace by. Two rules would let the sidebar
+ * name one workspace while the chat list below it listed another's projects, and the settings modal
+ * would then rename or invite into whichever of the two it happened to read.
+ *
+ * `role` is the caller's *effective* role as the relay computed it (`OrgWorkspaceNode.role`), so the
+ * management gate derived from it agrees with `org.CanManage` on the server rather than guessing.
+ * When the tree has not arrived there is no role, which reads as "cannot manage" - the safe answer,
+ * and the one the relay's concealed 401 would give anyway.
+ *
+ * Falls back to the pins for a known-but-disconnected server, named by id, for the reason
+ * `workspacesOn` in `WorkspaceRail` gives: a blank title is indistinguishable from a server with no
+ * workspaces at all.
+ */
+export function selectActiveWorkspace(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  pinnedWorkspaces: PinnedWorkspace[];
+}): ActiveWorkspace {
+  const context = state.contexts.get(state.active.contextId);
+  if (context?.kind !== "relay") return { name: "Local", local: true };
+
+  const workspaces = context.org?.workspaces;
+  if (workspaces && workspaces.length > 0) {
+    const node =
+      workspaces.find((candidate) => candidate.workspaceId === state.active.workspaceId) ?? workspaces[0];
+    return {
+      workspaceId: node.workspaceId,
+      name: node.name,
+      role: node.role,
+      createdAt: node.createdAt,
+      local: false,
+    };
+  }
+
+  const pin =
+    state.pinnedWorkspaces.find(
+      (candidate) =>
+        candidate.serverId === state.active.contextId && candidate.workspaceId === state.active.workspaceId,
+    ) ?? state.pinnedWorkspaces.find((candidate) => candidate.serverId === state.active.contextId);
+  if (pin) return { workspaceId: pin.workspaceId, name: pin.workspaceId, local: false };
+  return { name: "No workspace", local: false };
 }
 
 export function selectActiveServer(state: {

@@ -593,7 +593,7 @@ for (const mode of MODES) {
      * Escape closes the menu the click opened - which would otherwise sit over the editor in the
      * crop below - and Radix returns focus to the trigger, so focus stays out of the editor.
      */
-    await page.getByLabel("active project").click();
+    await page.getByLabel("active workspace").click();
     await page.keyboard.press("Escape");
     await expect(page.locator(".monaco-editor.focused")).toHaveCount(0);
     await expect(selection).toBeVisible();

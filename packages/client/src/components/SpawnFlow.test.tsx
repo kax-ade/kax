@@ -1,13 +1,16 @@
 import { PTY_GATED } from "../test-support/pty-gate.js";
 import { fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ProjectInfo, WorktreeInfo } from "@cadre/protocol";
+import { b64, generateSigningKeyPair } from "@cadre/crypto";
 import { AppProvider } from "../react/context.js";
-import type { MachineRow } from "../store/context.js";
+import type { JoinedServer, MachineRow } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
 import { SpawnFlow } from "./SpawnFlow.js";
+import { pathOption } from "./session-list.js";
+import { resetMachineOwnershipCache } from "./use-machine-ownership.js";
 
 function makeController(): Controller {
   return {
@@ -60,11 +63,19 @@ function makeController(): Controller {
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
     joinWorkspace: vi.fn(async () => {}),
+    renameWorkspace: vi.fn(async () => {}),
+    createWorkspaceInvite: vi.fn(async () => ({ code: "", workspaceId: "", role: "member" as const, expiresAt: "" })),
+    listWorkspaceMembers: vi.fn(async () => []),
+    addWorkspaceMember: vi.fn(async () => {}),
+    setWorkspaceMemberRole: vi.fn(async () => {}),
+    removeWorkspaceMember: vi.fn(async () => {}),
     createOrgProject: vi.fn(async () => ({ projectId: "", workspaceId: "", name: "", createdAt: "", checkouts: [] })),
     createCheckout: vi.fn(async () => ({ checkoutId: "", projectId: "", machineId: "", path: "", daemonProjectId: null, createdAt: "" })),
     deleteCheckout: vi.fn(async () => {}),
   };
 }
+
+const kp = generateSigningKeyPair();
 
 const gitProject: ProjectInfo = {
   projectId: "p-1",
@@ -119,13 +130,35 @@ const wt: WorktreeInfo = {
   lastActivityAt: "2026-06-24T08:00:00Z",
 };
 
+/**
+ * The machine this GUI is attached to, advertised in the "local" context.
+ *
+ * Present in the org cases below because ownership is what unlocks "New path...", and the local
+ * machine is the one answer to it that costs no request - see `useMachineOwnership`. Without it a
+ * relay project would render the select and nothing else, which is the correct behaviour for
+ * somebody else's machine and the wrong fixture for these.
+ */
+const localRow: MachineRow = {
+  machineId: "m-1", name: "Studio Workstation", online: true,
+  lastSeenAt: "2026-06-24T08:00:00Z", capabilities: [],
+};
+
+const orgProject = {
+  projectId: "org-p-9", workspaceId: "w-1", name: "notes",
+  createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
+};
+
+beforeEach(() => {
+  resetMachineOwnershipCache();
+});
+
 describe("SpawnFlow (VCS project)", () => {
   it("spawns into a new worktree from the project's defaultRef by default", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
     store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [wt] });
     const controller = makeController();
-    render(<AppProvider value={{ store, controller }}><SpawnFlow project={gitProject} onClose={vi.fn()} /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><SpawnFlow machineId="m-1" entryName="cadre" paths={[pathOption(gitProject)]} onClose={vi.fn()} /></AppProvider>);
 
     fireEvent.click(screen.getByRole("button", { name: /spawn/i }));
     expect(controller.spawnTo).toHaveBeenCalledWith(
@@ -142,7 +175,7 @@ describe("SpawnFlow (VCS project)", () => {
     store.getState().applyEvent({ type: "project.list.result", projects: [gitProject] });
     store.getState().applyEvent({ type: "worktree.list.result", projectId: "p-1", worktrees: [wt] });
     const controller = makeController();
-    render(<AppProvider value={{ store, controller }}><SpawnFlow project={gitProject} onClose={vi.fn()} /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><SpawnFlow machineId="m-1" entryName="cadre" paths={[pathOption(gitProject)]} onClose={vi.fn()} /></AppProvider>);
 
     await user.click(screen.getByLabelText(/run in/i));
     await user.click(await screen.findByText("main (primary)"));
@@ -156,7 +189,7 @@ describe("SpawnFlow (plain project)", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
     const controller = makeController();
-    render(<AppProvider value={{ store, controller }}><SpawnFlow project={plainProject} onClose={vi.fn()} /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><SpawnFlow machineId="m-1" entryName="notes" paths={[pathOption(plainProject)]} onClose={vi.fn()} /></AppProvider>);
 
     expect(screen.queryByLabelText(/run in/i)).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: /spawn/i }));
@@ -170,14 +203,14 @@ describe("SpawnFlow (plain project)", () => {
  * `SpawnArgs.mode` and `cols`/`rows` existed in the protocol and `SessionManager.spawn` resolved the
  * adapter by mode, but no spawn surface ever set one - so every session was born `sdk`, a mode with no
  * terminal, and the only way to one was a T1 rebind that restarts the agent. This dialog is the surface
- * a user actually reaches (`ProjectSwitcher` -> `SpawnButton` -> here), which is why the choice has to
+ * a user actually reaches (the `+` on a machine row -> here), which is why the choice has to
  * work *here* and not only in the sidebar.
  */
 describe("SpawnFlow (interface choice)", () => {
   function renderFlow(controller = makeController()) {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
-    render(<AppProvider value={{ store, controller }}><SpawnFlow project={plainProject} onClose={vi.fn()} /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><SpawnFlow machineId="m-1" entryName="notes" paths={[pathOption(plainProject)]} onClose={vi.fn()} /></AppProvider>);
     return controller;
   }
 
@@ -251,7 +284,12 @@ describe("SpawnFlow (interface choice)", () => {
     };
     render(
       <AppProvider value={{ store, controller }}>
-        <SpawnFlow project={plainProject} checkout={checkout} onClose={vi.fn()} />
+        <SpawnFlow
+          machineId="m-remote"
+          entryName="notes"
+          paths={[pathOption(plainProject, checkout)]}
+          onClose={vi.fn()}
+        />
       </AppProvider>,
     );
 
@@ -268,7 +306,7 @@ describe("SpawnFlow (interface choice)", () => {
   });
 
   /**
-   * The third merge site: "Browse new path…", which registers a daemon project and a checkout and *then*
+   * The third merge site: "New path…", which registers a daemon project and a checkout and *then*
    * spawns. Its own test because it is a different call site with its own object literal, and the review
    * point applies to it identically.
    */
@@ -276,6 +314,7 @@ describe("SpawnFlow (interface choice)", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    store.getState().setMachines([localRow]);
     const controller = makeController();
     (controller.addDaemonProject as ReturnType<typeof vi.fn>).mockResolvedValue({ projectId: "p-new", path: "/picked" });
     (controller.browseRoots as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -288,18 +327,20 @@ describe("SpawnFlow (interface choice)", () => {
       checkoutId: "c-new", projectId: "org-p-9", machineId: "m-1", path: "/picked",
       daemonProjectId: "p-new", createdAt: "2026-08-10T00:00:00.000Z",
     });
-    const orgProject = {
-      projectId: "org-p-9", workspaceId: "w-1", name: "notes",
-      createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
-    };
     render(
       <AppProvider value={{ store, controller }}>
-        <SpawnFlow project={plainProject} orgProject={orgProject} onClose={vi.fn()} />
+        <SpawnFlow
+          machineId="m-1"
+          entryName="notes"
+          paths={[pathOption(plainProject)]}
+          orgProject={orgProject}
+          onClose={vi.fn()}
+        />
       </AppProvider>,
     );
 
     await user.click(screen.getByRole("radio", { name: "Terminal + chat" }));
-    await user.click(screen.getByRole("button", { name: /Browse new path/ }));
+    await user.click(screen.getByRole("button", { name: /New path/ }));
     /*
       Driven through `PathPicker`'s own Select button rather than by calling the handler: this branch only
       runs after the picker resolves, and a test that skipped the picker would not be exercising the path
@@ -307,6 +348,16 @@ describe("SpawnFlow (interface choice)", () => {
     */
     const select = await screen.findByRole("button", { name: "Select" });
     await user.click(select);
+
+    /*
+      The picker no longer spawns on its own. What it returns becomes the selected path, and the two
+      registration writes happen on Spawn - so the vendor and the interface that are sent are the
+      ones on screen when the reader agreed to them, rather than whatever the dialog happened to be
+      showing when a directory was double-clicked.
+    */
+    expect(screen.getByLabelText("path").textContent).toContain("/picked");
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+    await user.click(screen.getByRole("button", { name: /Spawn in a terminal/ }));
 
     await vi.waitFor(() => {
       expect(controller.spawnTo).toHaveBeenCalledWith(
@@ -339,7 +390,7 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
     store.getState().setMachines([machine]);
-    render(<AppProvider value={{ store, controller }}><SpawnFlow project={plainProject} onClose={vi.fn()} /></AppProvider>);
+    render(<AppProvider value={{ store, controller }}><SpawnFlow machineId="m-1" entryName="notes" paths={[pathOption(plainProject)]} onClose={vi.fn()} /></AppProvider>);
     return controller;
   }
 
@@ -500,7 +551,7 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
   });
 
   /**
-   * The other button that spawns. "Browse new path…" registers a daemon project and a checkout and
+   * The other button that spawns. "New path…" registers a daemon project and a checkout and
    * *then* calls `spawnTo`, so leaving it live would reach the same refusal after two writes that
    * cannot be undone - and it is a separate `disabled` expression, which is exactly how the Spawn
    * gate came to be missing in the first place.
@@ -512,17 +563,16 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
     render(
       <AppProvider value={{ store, controller: makeController() }}>
         <SpawnFlow
-          project={plainProject}
-          orgProject={{
-            projectId: "org-p-9", workspaceId: "w-1", name: "notes",
-            createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
-          }}
+          machineId="m-1"
+          entryName="notes"
+          paths={[pathOption(plainProject)]}
+          orgProject={orgProject}
           onClose={vi.fn()}
         />
       </AppProvider>,
     );
 
-    const browse = screen.getByRole("button", { name: /Browse new path/ }) as HTMLButtonElement;
+    const browse = screen.getByRole("button", { name: /New path/ }) as HTMLButtonElement;
     expect(browse.disabled).toBe(true);
     // Described as well as disabled - the same association the Spawn button gets, because a screen
     // reader that lands here does not get the other button's description for free.
@@ -533,10 +583,11 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
   /**
    * **The picker outlives the click that opened it**, and this path writes before it spawns.
    *
-   * Disabling the button that opens it is not the whole gate: `addCheckoutAndSpawn` registers a
-   * daemon project and creates a checkout - neither undone by the refusal that follows - and the
-   * roster can move in between. A machine reconnecting, or a `daemon.info.result` landing on a row
-   * that had said nothing yet, both arrive as ordinary state updates while the picker is open.
+   * Disabling the button that opens it is not the whole gate: what the picker returns leads to
+   * `spawn()` registering a daemon project and creating a checkout - neither undone by the refusal
+   * that follows - and the roster can move in between. A machine reconnecting, or a
+   * `daemon.info.result` landing on a row that had said nothing yet, both arrive as ordinary state
+   * updates while the picker is open.
    *
    * Found by review, not by use: the first version of this fix checked availability in render only,
    * so a picker opened one frame earlier still had a live Select.
@@ -557,17 +608,16 @@ describe("SpawnFlow (vendor unavailable on the target machine)", () => {
     render(
       <AppProvider value={{ store, controller }}>
         <SpawnFlow
-          project={plainProject}
-          orgProject={{
-            projectId: "org-p-9", workspaceId: "w-1", name: "notes",
-            createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
-          }}
+          machineId="m-1"
+          entryName="notes"
+          paths={[pathOption(plainProject)]}
+          orgProject={orgProject}
           onClose={vi.fn()}
         />
       </AppProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: /Browse new path/ }));
+    await user.click(screen.getByRole("button", { name: /New path/ }));
     expect(await screen.findByRole("button", { name: "Select" })).toBeDefined();
 
     // ...and now the daemon answers.
@@ -619,7 +669,12 @@ describe("SpawnFlow (no permission mode)", () => {
     const controller = makeController();
     render(
       <AppProvider value={{ store, controller }}>
-        <SpawnFlow project={plainProject} checkout={checkout} onClose={vi.fn()} />
+        <SpawnFlow
+          machineId="m-remote"
+          entryName="notes"
+          paths={[pathOption(plainProject, checkout)]}
+          onClose={vi.fn()}
+        />
       </AppProvider>,
     );
     return controller;
@@ -648,6 +703,7 @@ describe("SpawnFlow (no permission mode)", () => {
     const user = userEvent.setup();
     const store = createSessionStore();
     store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    store.getState().setMachines([localRow]);
     const controller = makeController();
     (controller.addDaemonProject as ReturnType<typeof vi.fn>).mockResolvedValue({ projectId: "p-new", path: "/picked" });
     (controller.browseRoots as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -663,18 +719,18 @@ describe("SpawnFlow (no permission mode)", () => {
     render(
       <AppProvider value={{ store, controller }}>
         <SpawnFlow
-          project={plainProject}
-          orgProject={{
-            projectId: "org-p-9", workspaceId: "w-1", name: "notes",
-            createdAt: "2026-08-10T00:00:00.000Z", checkouts: [],
-          }}
+          machineId="m-1"
+          entryName="notes"
+          paths={[pathOption(plainProject)]}
+          orgProject={orgProject}
           onClose={vi.fn()}
         />
       </AppProvider>,
     );
 
-    await user.click(screen.getByRole("button", { name: /Browse new path/ }));
+    await user.click(screen.getByRole("button", { name: /New path/ }));
     await user.click(await screen.findByRole("button", { name: "Select" }));
+    await user.click(screen.getByRole("button", { name: /^spawn$/i }));
 
     await vi.waitFor(() => {
       expect(controller.spawnTo).toHaveBeenCalledWith(
@@ -684,5 +740,233 @@ describe("SpawnFlow (no permission mode)", () => {
         "m-1",
       );
     });
+  });
+});
+
+/**
+ * **The path is a property of the session, not of the project.**
+ *
+ * A relay project is a name (`createOrgProject` takes no path), so the dialog is where a directory is
+ * chosen: from what the target machine already holds, and - on a machine this user owns - from the
+ * filesystem. The spawn then registers whatever is missing on the way, which is why these cases
+ * assert on the *writes* as much as on the spawn: a checkout that a machine has never registered
+ * needs a daemon project and must not acquire a second checkout record.
+ */
+describe("SpawnFlow (path chosen per session)", () => {
+  const registered = {
+    checkoutId: "c-a", projectId: "org-p-9", machineId: "m-1", path: "/notes",
+    daemonProjectId: "p-2", createdAt: "2026-08-10T00:00:00.000Z",
+  };
+  /** Named by the relay, never registered on the machine - so it has no `ProjectInfo` behind it. */
+  const unregistered = {
+    checkoutId: "c-b", projectId: "org-p-9", machineId: "m-1", path: "/second",
+    daemonProjectId: null, createdAt: "2026-08-10T00:00:00.000Z",
+  };
+
+  function renderPaths(controller = makeController()): Controller {
+    const store = createSessionStore();
+    store.getState().applyEvent({ type: "project.list.result", projects: [plainProject] });
+    store.getState().setMachines([localRow]);
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SpawnFlow
+          machineId="m-1"
+          entryName="notes"
+          paths={[pathOption(plainProject, registered), { path: "/second", checkout: unregistered }]}
+          orgProject={orgProject}
+          onClose={vi.fn()}
+        />
+      </AppProvider>,
+    );
+    return controller;
+  }
+
+  it("spawns into the first path with no writes, because nothing is missing there", () => {
+    const controller = renderPaths();
+
+    expect(screen.getByLabelText("path").textContent).toContain("/notes");
+    fireEvent.click(screen.getByRole("button", { name: /^spawn$/i }));
+
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+    expect(controller.createCheckout).not.toHaveBeenCalled();
+    expect(controller.spawnTo).toHaveBeenCalledWith(
+      { kind: "project", projectId: "p-2" },
+      "claude",
+      { checkoutId: "c-a", orgProjectId: "org-p-9" },
+      "m-1",
+    );
+  });
+
+  /**
+   * The gap `indexOrg` leaves: it attaches a checkout to a project entry only when the checkout has a
+   * `daemonProjectId` *and* the machine reported that project, so a checkout the relay knows about and
+   * the machine has not registered reaches this dialog with no `ProjectInfo`. It is still a path a
+   * session can run in - it just needs registering first, and it keeps the checkout it already has.
+   */
+  it("registers the daemon project for a checkout the machine never reported, and reuses the checkout", async () => {
+    const user = userEvent.setup();
+    const controller = makeController();
+    (controller.addDaemonProject as ReturnType<typeof vi.fn>).mockResolvedValue({ projectId: "p-new", path: "/second" });
+    renderPaths(controller);
+
+    await user.click(screen.getByLabelText("path"));
+    await user.click(await screen.findByText("/second"));
+    // No daemon project behind this path, so there are no vcs capabilities to ask about a worktree.
+    expect(screen.queryByLabelText(/run in/i)).toBeNull();
+    await user.click(screen.getByRole("button", { name: /^spawn$/i }));
+
+    await vi.waitFor(() => {
+      expect(controller.spawnTo).toHaveBeenCalledWith(
+        { kind: "project", projectId: "p-new" },
+        "claude",
+        { checkoutId: "c-b", orgProjectId: "org-p-9" },
+        "m-1",
+      );
+    });
+    expect(controller.addDaemonProject).toHaveBeenCalledWith("m-1", "/second");
+    expect(controller.createCheckout).not.toHaveBeenCalled();
+  });
+
+  /**
+   * Browsing to a directory that is already on the list is an ordinary way to arrive at it - the
+   * picker opens *at* the chosen path - so it selects that entry rather than adding a second one.
+   * Appending it anyway put two items with the same value in the select, and the one the reader then
+   * picked was the registered checkout while the dialog believed it was holding a brand-new path.
+   */
+  it("selects a listed path the picker lands on again instead of offering it twice", async () => {
+    const user = userEvent.setup();
+    const controller = makeController();
+    (controller.browseRoots as ReturnType<typeof vi.fn>).mockResolvedValue({
+      home: "/notes", roots: [{ name: "notes", path: "/notes" }], separator: "/",
+    });
+    (controller.browseDir as ReturnType<typeof vi.fn>).mockResolvedValue({
+      machineId: "m-1", path: "/notes", parent: null, entries: [],
+    });
+    renderPaths(controller);
+
+    await user.click(screen.getByRole("button", { name: /New path/ }));
+    await user.click(await screen.findByRole("button", { name: "Select" }));
+
+    await user.click(screen.getByLabelText("path"));
+    expect(screen.getAllByRole("option").map((option) => option.textContent)).toEqual(["/notes", "/second"]);
+    await user.keyboard("{Escape}");
+
+    // And it is still the *registered* path, so the spawn writes nothing.
+    await user.click(screen.getByRole("button", { name: /^spawn$/i }));
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+    expect(controller.createCheckout).not.toHaveBeenCalled();
+    expect(controller.spawnTo).toHaveBeenCalledWith(
+      { kind: "project", projectId: "p-2" },
+      "claude",
+      { checkoutId: "c-a", orgProjectId: "org-p-9" },
+      "m-1",
+    );
+  });
+
+  /**
+   * The registering write is gated at the *write*, not only at the control that leads to it.
+   *
+   * A path with neither a checkout nor a daemon project behind it is one only the picker produces, and
+   * the picker is offered on machines this user owns. Ownership is asked of the relay, so the answer
+   * can arrive - or change - after the option is in hand; a dialog holding such a path on a machine
+   * that is not this user's must not register a directory there whatever route the option took.
+   */
+  it("will not register a path nobody knows about on a machine this user does not own", async () => {
+    const store = createSessionStore();
+    const server: JoinedServer = {
+      serverId: "http://relay.test#u-1", relayUrl: "http://relay.test", userId: "u-1",
+      publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Owner",
+    };
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().setMachines([{ ...localRow, machineId: "m-remote", name: "Ada's Laptop" }], server.serverId);
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/challenge")) {
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+      }
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+      return { ok: false, status: 401, json: async () => ({}), text: async () => "" };
+    }) as unknown as typeof fetch;
+    const controller = makeController();
+
+    render(
+      <AppProvider value={{ store, controller }}>
+        <SpawnFlow
+          machineId="m-remote"
+          entryName="notes"
+          paths={[{ path: "/orphan" }]}
+          orgProject={orgProject}
+          onClose={vi.fn()}
+          fetchImpl={fetchImpl}
+        />
+      </AppProvider>,
+    );
+
+    // The path is selectable - it is on the list this dialog was handed - and spawning it is not.
+    expect(screen.getByLabelText("path").textContent).toContain("/orphan");
+    await vi.waitFor(() => {
+      expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(true);
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^spawn$/i }));
+    expect(controller.addDaemonProject).not.toHaveBeenCalled();
+    expect(controller.spawnTo).not.toHaveBeenCalled();
+  });
+
+  /** Requirement 4: on your own machine the filesystem is offered beside the list. */
+  it("offers a new path on a machine this user owns", () => {
+    const store = createSessionStore();
+    store.getState().setMachines([localRow]);
+    render(
+      <AppProvider value={{ store, controller: makeController() }}>
+        <SpawnFlow machineId="m-1" entryName="notes" paths={[]} orgProject={orgProject} onClose={vi.fn()} />
+      </AppProvider>,
+    );
+
+    expect(screen.getByRole("button", { name: /New path/ })).toBeDefined();
+    expect(screen.getByText(/Nothing is checked out on Studio Workstation/)).toBeDefined();
+    // Nothing to spawn into *yet* - the offer above is what changes that.
+    expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  /**
+   * The other half of requirement 4, and the one that has to fail closed: on somebody else's machine
+   * the list is the whole offer. The relay conceals "not yours" as a 401, so this is what that reads
+   * as - and it says which of the two reasons it is rather than showing a dead button.
+   */
+  it("says only the owner can add a path on a machine this user does not own", async () => {
+    const store = createSessionStore();
+    const server: JoinedServer = {
+      serverId: "http://relay.test#u-1", relayUrl: "http://relay.test", userId: "u-1",
+      publicKey: kp.publicKey, secretKey: kp.secretKey, displayName: "Owner",
+    };
+    store.getState().addServer(server);
+    store.getState().ensureContextForServer(server);
+    store.getState().setActiveScope({ contextId: server.serverId });
+    store.getState().setMachines([{ ...localRow, machineId: "m-remote", name: "Ada's Laptop" }], server.serverId);
+    const fetchImpl = vi.fn(async (url: string) => {
+      if (url.endsWith("/auth/challenge")) {
+        return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+      }
+      if (url.endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "tok-1" }) };
+      return { ok: false, status: 401, json: async () => ({}), text: async () => "" };
+    }) as unknown as typeof fetch;
+
+    render(
+      <AppProvider value={{ store, controller: makeController() }}>
+        <SpawnFlow
+          machineId="m-remote"
+          entryName="notes"
+          paths={[]}
+          orgProject={orgProject}
+          onClose={vi.fn()}
+          fetchImpl={fetchImpl}
+        />
+      </AppProvider>,
+    );
+
+    await screen.findByText(/only that machine's owner can add a path there/);
+    expect(screen.queryByRole("button", { name: /New path/ })).toBeNull();
+    expect((screen.getByRole("button", { name: /^spawn$/i }) as HTMLButtonElement).disabled).toBe(true);
   });
 });

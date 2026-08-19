@@ -10,6 +10,11 @@
  * If a server-level token ever exists, it belongs here: the return type grows a field, the
  * dialog carries it into enrolment, and the accepted shapes below stay as they are.
  *
+ * The *workspace* invite reader lives here too - {@link parseWorkspaceInvite} and
+ * {@link workspaceInviteLink} - because both halves of one link belong in one file: the page that
+ * mints `cadre://join?code=&relay=` and the box that reads it cannot be allowed to drift, and
+ * `readJoinLink` is the single definition of what a join link is that both parsers share.
+ *
  * Deliberately pure and `fetch`-free. Whether that origin is a CADRE relay is `probeRelay`'s
  * question, asked immediately afterwards and before any password is typed.
  */
@@ -32,28 +37,10 @@ export function parseServerInvite(raw: string): ServerInvite {
   const trimmed = raw.trim();
   if (trimmed === "") return { problem: "Paste an invite link or a server address." };
 
-  if (/^cadre:/i.test(trimmed)) {
-    let link: URL;
-    try {
-      link = new URL(trimmed);
-    } catch {
-      return { problem: "That invite link is not readable." };
-    }
-    /*
-     * `cadre://join`, not any `cadre:` link that happens to carry a `relay=`.
-     *
-     * The app owns this scheme and will grow other links in it, so accepting every one of them here
-     * would let an unrelated deep link - `cadre://open?relay=...` - be pasted into this box and
-     * silently read as an invitation to a server. Nothing mints these links yet, so this is where
-     * the shape is defined rather than a rule imposed on existing ones.
-     *
-     * Both spellings count: `cadre://join?relay=` puts the word in the host and `cadre:join?relay=`
-     * puts it in the path (a non-special scheme with no `//` has no authority at all), and someone
-     * pasting a link cannot be expected to know which one they were handed.
-     */
-    const target = (link.hostname !== "" ? link.hostname : link.pathname.replace(/^\/+/, "")).toLowerCase();
-    if (target !== "join") return { problem: "That is not an invite link to a server." };
-    const relay = link.searchParams.get("relay")?.trim() ?? "";
+  if (isJoinLinkAttempt(trimmed)) {
+    const link = readJoinLink(trimmed, "That is not an invite link to a server.");
+    if ("problem" in link) return link;
+    const relay = link.params.get("relay")?.trim() ?? "";
     // A link with no `relay` is not a link to somewhere: there is nothing else in it that names a
     // server, and guessing an origin from the app's own scheme would guess wrong silently.
     if (relay === "") return { problem: "That invite link does not name a server." };
@@ -61,6 +48,100 @@ export function parseServerInvite(raw: string): ServerInvite {
   }
 
   return originOf(trimmed);
+}
+
+/**
+ * An invite to a **workspace**: the `code` the relay minted, and the server it is good on.
+ *
+ * `relayUrl` is optional because the thing a person is most often handed is the bare code - it is
+ * what `POST /workspaces/:id/invites` returns and what fits in a chat message - and a bare code is
+ * good on the server you are already signed in to. A `cadre://join` link carries both, which is what
+ * lets a reader notice they are about to redeem it on the wrong server.
+ */
+export type WorkspaceInvite = { code: string; relayUrl?: string } | { problem: string };
+
+/**
+ * Read whatever was pasted into the "invite code" box.
+ *
+ * Two shapes, and the second is why this exists: a `cadre://join?relay=<url>&code=<code>` link is
+ * what the invite page hands out, and before this the box took only the raw code - so the link the
+ * app itself generated was the one thing it could not accept. Anything that is not a `cadre:` link
+ * is returned verbatim as a code, deliberately: invite codes are opaque relay-minted strings, and a
+ * client that tried to validate their shape would start refusing codes the relay considers valid.
+ *
+ * Pure, like {@link parseServerInvite}. Whether the code is live, unexpired and unredeemed is
+ * `POST /invites/workspace/consume`'s answer and nothing this side can know.
+ */
+export function parseWorkspaceInvite(raw: string): WorkspaceInvite {
+  const trimmed = raw.trim();
+  if (trimmed === "") return { problem: "Paste an invite code or link." };
+
+  if (!isJoinLinkAttempt(trimmed)) return { code: trimmed };
+
+  const link = readJoinLink(trimmed, "That is not an invite link.");
+  if ("problem" in link) return link;
+  const code = link.params.get("code")?.trim() ?? "";
+  // A `cadre://join` link with a relay and no code is a *server* invite - `parseServerInvite`'s job,
+  // and reached from "Join a server" rather than from this box. Saying so beats redeeming "".
+  if (code === "") return { problem: "That link does not carry an invite code." };
+  const relay = link.params.get("relay")?.trim() ?? "";
+  if (relay === "") return { code };
+  const origin = originOf(relay);
+  if ("problem" in origin) return origin;
+  return { code, relayUrl: origin.relayUrl };
+}
+
+/**
+ * Is this even trying to be one of the app's links?
+ *
+ * Split from the reading so that a bare invite code is never mistaken for a malformed link: a code
+ * containing a colon would otherwise be reported as "not readable" rather than tried as a code.
+ */
+function isJoinLinkAttempt(trimmed: string): boolean {
+  return /^cadre:/i.test(trimmed);
+}
+
+/**
+ * `cadre://join`, not any `cadre:` link that happens to carry the parameters we want.
+ *
+ * The app owns this scheme and will grow other links in it, so accepting every one of them here
+ * would let an unrelated deep link - `cadre://open?relay=...` - be pasted into one of these boxes
+ * and silently read as an invitation. This is where the shape is defined rather than a rule imposed
+ * on existing ones.
+ *
+ * Both spellings count: `cadre://join?relay=` puts the word in the host and `cadre:join?relay=` puts
+ * it in the path (a non-special scheme with no `//` has no authority at all), and someone pasting a
+ * link cannot be expected to know which one they were handed.
+ *
+ * Shared by both parsers so the two can never come to disagree about what a join link is. What a
+ * *wrong* link is told, though, is the caller's: the two boxes are reached from different questions
+ * ("which server?" and "which workspace?"), so each supplies the sentence that answers its own.
+ */
+function readJoinLink(
+  trimmed: string,
+  notJoin: string,
+): { params: URLSearchParams } | { problem: string } {
+  let link: URL;
+  try {
+    link = new URL(trimmed);
+  } catch {
+    return { problem: "That invite link is not readable." };
+  }
+  const target = (link.hostname !== "" ? link.hostname : link.pathname.replace(/^\/+/, "")).toLowerCase();
+  if (target !== "join") return { problem: notJoin };
+  return { params: link.searchParams };
+}
+
+/**
+ * The link the invite page hands out, and the only place its shape is written down.
+ *
+ * `code` first so the eye lands on the part that is secret and single-use; `relay` follows because
+ * it is the part a reader can sanity-check against the server they are on. Both encoded, since a
+ * relay url carries `:` and `/` and an invite code is whatever the relay minted.
+ */
+export function workspaceInviteLink(relayUrl: string, code: string): string {
+  const params = new URLSearchParams({ code, relay: relayUrl });
+  return `cadre://join?${params.toString()}`;
 }
 
 function originOf(raw: string): ServerInvite {

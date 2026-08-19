@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef } from "react";
-import { ConnectionBar } from "./ConnectionBar.js";
 import { WorkspaceRail } from "./WorkspaceRail.js";
 import { ProjectSwitcher } from "./ProjectSwitcher.js";
 import { SettingsModal, type SettingsSection } from "./SettingsModal.js";
@@ -307,7 +306,6 @@ export function AppShell() {
     // time, and a stylesheet that reads it cannot get into the state where two modes' rules both
     // apply. Written on the shell root so the workbench, which mounts below it, is in scope.
     <div className="flex h-full min-h-0 flex-col bg-background text-foreground" data-layout-mode={layoutMode}>
-      <ConnectionBar />
       {/*
         §3's panel gaps: 6px between the three columns and 6px around them, with the app
         background showing through. The radius is on `.cadre-part-host` (styles.css) and

@@ -688,7 +688,7 @@ async function selectProject(page: Page, name: string): Promise<void> {
   // during that window - so a second switch in one test silently opens nothing and the item wait
   // times out with the menu closed.
   await expect(page.locator("[role='menu']")).toHaveCount(0);
-  await page.getByLabel("active project").click();
+  await page.getByLabel("active workspace").click();
   await page.getByLabel(`select project ${name}`).click();
 }
 
