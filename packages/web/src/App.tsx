@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { useT } from "./i18n.js";
 import { Device } from "./pages/Device.js";
 import { Login } from "./pages/Login.js";
 import { Register } from "./pages/Register.js";
@@ -28,14 +29,15 @@ function usePathname(): string {
 }
 
 function Welcome(): JSX.Element {
+  const t = useT();
   return (
     <main className="shell">
       <section className="panel">
-        <h1>cadre</h1>
-        <p>Sign in to approve devices or manage your relay account.</p>
+        <h1>{t("app.title")}</h1>
+        <p>{t("app.tagline")}</p>
         <div className="actions">
-          <button type="button" onClick={() => navigate("/login")}>Log in</button>
-          <button type="button" onClick={() => navigate("/register")}>Register</button>
+          <button type="button" onClick={() => navigate("/login")}>{t("app.logIn")}</button>
+          <button type="button" onClick={() => navigate("/register")}>{t("app.register")}</button>
         </div>
       </section>
     </main>
