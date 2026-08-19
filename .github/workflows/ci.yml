@@ -370,7 +370,6 @@ jobs:
     # different reason: the runner names them itself, labels them, and removes them in its own
     # post-job hook, so nothing about them is shared with the next job on this machine.
     #
-    #
     #   - `pg_isready -h 127.0.0.1` and not the default: on first boot the image's entrypoint
     #     runs a temporary server with `listen_addresses=''` to apply initdb, which answers on
     #     the unix socket. A socket-mode probe reports ready while TCP — the only thing the

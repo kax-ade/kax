@@ -344,9 +344,12 @@ if (problems.length === 0 && (stepsScanned === 0 || suiteSteps === 0)) {
   );
 }
 
-if (problems.length > 0) {
-  console.error(`shared machine state in workflows, ${problems.length} problem(s):\n`);
-  for (const problem of problems) console.error(`  - ${problem}\n`);
+// Deduplicated: one step can name the same shared path on several lines, and three copies of one
+// sentence is three chances to skim past it.
+const reported = [...new Set(problems)];
+if (reported.length > 0) {
+  console.error(`shared machine state in workflows, ${reported.length} problem(s):\n`);
+  for (const problem of reported) console.error(`  - ${problem}\n`);
   process.exit(1);
 }
 
