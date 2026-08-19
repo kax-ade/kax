@@ -2,6 +2,7 @@ import { useState } from "react";
 import { useSessionState } from "../react/context.js";
 import { Button } from "./ui/button.js";
 import { PathPicker } from "./PathPicker.js";
+import { useT } from "../i18n/index.js";
 
 /**
  * What the file previewer shows before there is a file in it.
@@ -69,6 +70,7 @@ const workbenchOpen: PreviewOpen = {
 };
 
 export function PreviewEmpty({ open = workbenchOpen }: { open?: PreviewOpen }) {
+  const t = useT();
   const session = useSessionState((state) =>
     state.activeSessionId === undefined ? undefined : state.sessions.get(state.activeSessionId),
   );
@@ -104,9 +106,9 @@ export function PreviewEmpty({ open = workbenchOpen }: { open?: PreviewOpen }) {
       data-cadre-preview-empty
       className="flex h-full w-full flex-col items-center justify-center gap-3 p-6 text-center"
     >
-      <p className="text-sm text-foreground">No file open</p>
+      <p className="text-sm text-foreground">{t("misc.previewEmpty.noFileOpen")}</p>
       <p className="max-w-[36ch] text-xs text-muted-foreground">
-        Files you open from a chat appear here.
+        {t("misc.previewEmpty.filesAppearHere")}
       </p>
       <Button
         variant="outline"
@@ -116,10 +118,10 @@ export function PreviewEmpty({ open = workbenchOpen }: { open?: PreviewOpen }) {
           setPicking(machineId === undefined ? undefined : { machineId, ...(session?.cwd ? { cwd: session.cwd } : {}) })
         }
       >
-        Choose a file...
+        {t("misc.previewEmpty.chooseFile")}
       </Button>
       {machineId === undefined ? (
-        <p className="text-[10px] text-muted-foreground">Open a chat first, so there is a machine to browse.</p>
+        <p className="text-[10px] text-muted-foreground">{t("misc.previewEmpty.needChat")}</p>
       ) : null}
       {error ? (
         <p role="alert" className="max-w-[36ch] text-[10px] text-destructive">
