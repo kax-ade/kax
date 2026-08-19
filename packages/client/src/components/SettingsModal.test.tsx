@@ -54,18 +54,26 @@ describe("SettingsModal", () => {
   it("follows a section change while it is already open, and otherwise keeps the rail's choice", () => {
     const store = createSessionStore();
     store.getState().setAvailableThemes(BUILTIN_THEMES);
-    const view = (section: SettingsSection) => (
+    const view = (open: boolean, section: SettingsSection) => (
       <AppProvider value={{ store, controller: noop() }}>
-        <SettingsModal open initialSection={section} onClose={vi.fn()} />
+        <SettingsModal open={open} initialSection={section} onClose={vi.fn()} />
       </AppProvider>
     );
-    const { rerender } = render(view("appearance"));
+    const { rerender } = render(view(true, "appearance"));
     fireEvent.click(screen.getByRole("button", { name: "About" }));
     expect(shownSection()).toBe("About");
     // A re-render that changes nothing must not drag the user back to `initialSection`.
-    rerender(view("appearance"));
+    rerender(view(true, "appearance"));
     expect(shownSection()).toBe("About");
-    rerender(view("connection"));
+    rerender(view(true, "connection"));
+    expect(shownSection()).toBe("Connection");
+
+    // And a reopen starts where the caller asked *even when it asks for the same section as last
+    // time*: it is `open` changing that re-arms this, which is why both halves are remembered.
+    fireEvent.click(screen.getByRole("button", { name: "About" }));
+    rerender(view(false, "connection"));
+    expect(shownSection()).toBeNull();
+    rerender(view(true, "connection"));
     expect(shownSection()).toBe("Connection");
   });
 

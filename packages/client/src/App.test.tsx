@@ -1,6 +1,39 @@
 import { describe, it, expect, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 
+/**
+ * Which settings panels were ever *mounted*, in order - the evidence behind "with no frame of
+ * another section" below.
+ *
+ * The two panels are wrapped rather than replaced, so every other test in this file (and the
+ * dialog itself) still renders the real thing; all the wrapper adds is a mount effect. React
+ * discards a render aborted by a render-phase update before it reaches the children, so a panel
+ * that is corrected away never renders at all and a panel that was committed cannot be un-recorded.
+ */
+const sectionsMounted = vi.hoisted(() => [] as string[]);
+
+vi.mock("./components/settings/AppearanceSettings.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/settings/AppearanceSettings.js")>();
+  const { createElement, useEffect } = await import("react");
+  return {
+    AppearanceSettings: () => {
+      useEffect(() => { sectionsMounted.push("appearance"); }, []);
+      return createElement(actual.AppearanceSettings);
+    },
+  };
+});
+
+vi.mock("./components/settings/ConnectionSettings.js", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("./components/settings/ConnectionSettings.js")>();
+  const { createElement, useEffect } = await import("react");
+  return {
+    ConnectionSettings: () => {
+      useEffect(() => { sectionsMounted.push("connection"); }, []);
+      return createElement(actual.ConnectionSettings);
+    },
+  };
+});
+
 import { App } from "./App.js";
 import { AppProvider } from "./react/context.js";
 import { LocalDaemonProvider } from "./daemon/context.js";
@@ -166,26 +199,16 @@ describe("App mount", () => {
    * which of the two it lands on is decided by one more turn of the host's event loop. It landed on
    * the wrong one once, on a self-hosted runner (CI run 32226315816), and never here.
    *
-   * So the guarantee is asserted where the ambiguity was, over the mutation record rather than the
-   * settled DOM: the settled DOM is right either way, and the frame in between is the whole subject.
+   * So the guarantee is asserted where the ambiguity was, and asserted on the panels' **own mount
+   * effects** rather than on the DOM. A mount effect runs once, after the commit that mounted it,
+   * and nothing later can take it back - whereas any reading of the document is a reading of
+   * whatever the document holds *now*, which is the settled state that was never in doubt. A test
+   * for a scheduling bug may not itself depend on the schedule.
    */
   it("opens settings straight on Connection, with no frame of another section", async () => {
     const store = createSessionStore();
     store.getState().setConnection("error");
-    // A control unique to each section's panel, so a panel reaching the document is observable.
-    const APPEARANCE = "[aria-label='theme']";
-    const CONNECTION = "[aria-label='local daemon']";
-    const committed: string[] = [];
-    const observer = new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of Array.from(record.addedNodes)) {
-          if (!(node instanceof HTMLElement)) continue;
-          if (node.matches(APPEARANCE) || node.querySelector(APPEARANCE) !== null) committed.push("appearance");
-          if (node.matches(CONNECTION) || node.querySelector(CONNECTION) !== null) committed.push("connection");
-        }
-      }
-    });
-    observer.observe(document.body, { childList: true, subtree: true });
+    sectionsMounted.length = 0;
 
     render(
       <AppProvider value={{ store, controller: noopController() }}>
@@ -193,12 +216,8 @@ describe("App mount", () => {
       </AppProvider>,
     );
     await screen.findByLabelText("local daemon");
-    // One turn of the loop, so every queued MutationObserver callback has been delivered.
-    await new Promise((resolve) => { setTimeout(resolve, 0); });
-    observer.disconnect();
 
-    expect(committed).toContain("connection");
-    expect(committed).not.toContain("appearance");
+    expect(sectionsMounted).toEqual(["connection"]);
   });
 
   /**
