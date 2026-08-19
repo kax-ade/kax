@@ -413,6 +413,20 @@ fn settle(status: DaemonStatus, child_pid: Option<u32>) -> StartResult {
 /// - **Windows** `DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW`, which is what
 ///   Node's `detached: true` + `windowsHide: true` sets. Not `CREATE_NEW_CONSOLE`: detached and
 ///   hidden gives a windowless, console-free child with no flash.
+///
+///   **Plus `CREATE_BREAKAWAY_FROM_JOB`, without which the other three do not deliver D3.** Those
+///   flags detach a *console*; none of them removes the child from the parent's **job object**, and
+///   job membership is inherited. A job carrying `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` terminates
+///   every process in it when its last handle closes - so a daemon spawned from a GUI that lives in
+///   such a job dies when the GUI exits, detached or not, and reparenting does not save it because
+///   the job is not the parent. That is the shape of "the daemon stops when the app is closed", and
+///   nothing above prevents it. Node's `detached: true` does not set this flag either, so inheriting
+///   its flag list is what left the gap.
+///
+///   Breakaway is refused when the job lacks `JOB_OBJECT_LIMIT_BREAKAWAY_OK`, and the spawn then
+///   fails outright rather than falling back - so this is attempted first and retried without it, in
+///   that order. Retrying is not a formality: the flag is useless in a job that permits nothing, and
+///   a daemon inside a restrictive job is still better than no daemon at all.
 /// - **Unix** `process_group(0)`, which is the safe half of Node's `setsid()`. The difference is
 ///   real and worth naming: a new *process group* stops the terminal's `SIGINT`/`SIGQUIT` reaching
 ///   the daemon, and a new *session* would additionally detach the controlling terminal. `setsid`
@@ -470,18 +484,32 @@ fn spawn_detached(
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt as _;
-        const DETACHED_PROCESS: u32 = 0x0000_0008;
-        const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        command.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
-    }
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt as _;
         command.process_group(0);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        command.creation_flags(WINDOWS_DETACHED_FLAGS | CREATE_BREAKAWAY_FROM_JOB);
+        match without_inheritable_stdio(|| command.spawn()) {
+            Ok(child) => return Ok(child),
+            // **Only the job's refusal is retried.** A job without `BREAKAWAY_OK` rejects the flag
+            // with `ERROR_ACCESS_DENIED`, and a daemon confined to that job beats no daemon. Any
+            // other failure is retried by nobody: dropping it would silently downgrade a spawn that
+            // could have broken away - losing D3 for a reason unrelated to jobs - and would report
+            // the second error for a first-attempt problem.
+            Err(err) if err.raw_os_error() == Some(ERROR_ACCESS_DENIED) => {
+                command.creation_flags(WINDOWS_DETACHED_FLAGS);
+            }
+            Err(err) => {
+                return Err(Failure::start(
+                    DaemonErrorKind::EngineMissing,
+                    format!("could not run the daemon ({}): {err}", exe.display()),
+                ))
+            }
+        }
     }
     without_inheritable_stdio(|| command.spawn()).map_err(|err| {
         Failure::start(
@@ -490,6 +518,23 @@ fn spawn_detached(
         )
     })
 }
+
+/// The console-detaching half of the Windows flags: what Node's `detached` + `windowsHide` sets.
+///
+/// Separate from the breakaway bit because the two are tried in different combinations - see
+/// [`spawn_detached`] - and a single constant would hide which one the retry drops.
+#[cfg(windows)]
+pub const WINDOWS_DETACHED_FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+
+/// `CREATE_BREAKAWAY_FROM_JOB`: leave the parent's job object, so a job that kills its members on
+/// close cannot take the daemon with it.
+#[cfg(windows)]
+pub const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+
+/// What a job lacking `JOB_OBJECT_LIMIT_BREAKAWAY_OK` answers the flag above with. The one failure
+/// that means "retry without breakaway" rather than "this spawn is broken".
+#[cfg(windows)]
+const ERROR_ACCESS_DENIED: i32 = 5;
 
 /// Run `spawn` with this process's standard handles temporarily marked non-inheritable.
 ///
