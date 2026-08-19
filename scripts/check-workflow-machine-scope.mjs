@@ -1,0 +1,505 @@
+#!/usr/bin/env node
+/**
+ * No workflow claims a **fixed host port** for a service container, and no step installs a Python
+ * package into the **machine's** interpreter. Or this fails.
+ *
+ * # The failure mode it exists to end
+ *
+ * The fifth and sixth instalments of one defect, and the last two of the audit filed as #341.
+ * `runs-on: ubuntu-latest` gave every workflow a machine destroyed after the job, so anything it
+ * claimed from that machine — a name, a port, a package root — was claimed from nobody. #298
+ * changed that one line to `[self-hosted, Linux, X64, build]`, five machines that are not
+ * destroyed, and each workflow became latently broken in whichever guarantee it happened to use.
+ * Three siblings already guard three of those resources:
+ *
+ *   - `check-workflow-container-hygiene.mjs` (#320) — containers started by fixed name;
+ *   - `check-workflow-runner-tools.mjs` (#323) — binaries only a hosted image ships;
+ *   - `check-workflow-shared-state.mjs` (#318, #322) — `/tmp` paths, and the e2e server's port.
+ *
+ * This one covers the two #341 found that a *file* can fix.
+ *
+ * **Rule 1 — a service container may not publish a fixed host port.** The container guard puts
+ * `services:` containers out of *its* scope, correctly: the runner names them itself and removes
+ * them in its post-job hook, so the name conflict that wedged `services-image.yml` cannot happen.
+ * The **port** is the unguarded half of the same statement. That hook does not run when the runner
+ * *dies*, and #330 measured exactly that on **15 of 40 jobs** on the `fuji-*` machines — every
+ * death on the `Test` step, annotated "the self-hosted runner lost communication with the server".
+ * The surviving Postgres then holds 5432, and the next job on that machine dies at "Initialize
+ * containers" with `Bind for 0.0.0.0:5432 failed: port is already allocated` — **before its first
+ * step**, so no amount of pre-flight cleanup inside that job can recover it. The fix is not to
+ * claim the port: name only the container port (`5432/tcp`) and read the one Docker chose from
+ * `job.services.<id>.ports['5432']`. A stranded container then holds a port nothing asks for
+ * again.
+ *
+ * **Rule 2 — `pip install` goes into a venv under `$RUNNER_TEMP`.** `agent-context` installed
+ * `apm-cli` into whatever interpreter `setup-python` selected, which on this fleet is a tool cache
+ * *on the machine*: shared with every later job on that agent, and with every other repository it
+ * serves. `--user` and `pipx` are not fixes — `~/.local` is as shared as the tool cache. Only a
+ * prefix the runner empties per job is scoped to the job, and `$RUNNER_TEMP` is that prefix.
+ *
+ * # Exactly what it checks, and exactly what it does not
+ *
+ * Rule 1 reads the `ports:` entries of every `services:` block in every workflow, in either YAML
+ * spelling (a flow sequence `ports: ['5432/tcp']` and a block sequence of `- 5432/tcp`). An entry
+ * is a violation when, after an optional `/tcp` or `/udp` suffix, it still contains a `:` — that
+ * colon *is* the host side of the mapping. `5432`, `5432/tcp` and `5432/udp` pass.
+ *
+ * Rule 2 reads a step's **`run:` body only**, and only the word in **command position**: `echo pip
+ * install` is prose, and a step *named* "Install the compiler" is not one that installs anything.
+ * `pip`, `pip3`, `/usr/bin/pip` and `python -m pip` all count, and so does any of them behind
+ * `sudo`. An install passes when the interpreter it runs is under `$RUNNER_TEMP`, or when it is
+ * given `--target`/`--prefix` under `$RUNNER_TEMP`.
+ *
+ * **Comments are stripped before every match, whole-line and trailing**, and **folded scalars
+ * (`run: >`) are joined**. Neither is tidiness. This repository has already shipped a check that
+ * accepted a *comment* mentioning `NAME=1` as proof a workflow set it (see
+ * `check-test-env-gates.mjs`), and a probe workflow that hid two of three `docker run`s from the
+ * container guard purely by being folded across lines. Both files this script guards now carry
+ * comments naming `5432:5432` and `pip install` **on purpose**, so a regression in the strip fails
+ * this script on the repository's own workflows rather than waiting to be noticed.
+ *
+ * **Not checked, deliberately:**
+ *
+ *   - **Fixed host ports a *step* binds.** `services-image.yml` runs three containers with
+ *     `--network host`, which holds 8788, 8790 and 8080. Whether that is safe is a property of the
+ *     fleet rather than of any file: one runner agent per machine makes it so, two would not.
+ *     Re-measured 2026-08-20 — five agents, five distinct `Machine name`s, and the single
+ *     apparently-overlapping pair on `fuji-runner-03` is a #330 death whose `completed_at` is the
+ *     *server* giving up ten minutes after the agent went quiet. Recorded in that workflow's
+ *     pre-flight comment. A lexical check can see none of that.
+ *   - **Everything that is provisioning.** `RUNNER_TOOL_CACHE`, `~/.cargo`, `~/.rustup` and
+ *     `crates/target` grow across every run and every repository an agent serves (#341's fourth
+ *     item). A workflow step must **not** police them: a cleanup step here would delete a cache
+ *     another repository's job is mid-way through using, which is worse than the disk it frees.
+ *     That belongs to whoever owns the machines.
+ *   - **`npm i -g`, `cargo install`, `go install`.** The same shape as rule 2, and absent from
+ *     this repository today. They arrive through *actions* (`setup-node`, `rust-toolchain`) whose
+ *     install roots are the provisioning concern above, so a rule about them would be a rule about
+ *     one spelling of something already out of scope. Add one when a `run:` body wants it.
+ *   - **Whether the port a job resolves is the one it then uses.** Rule 1 checks that no port is
+ *     claimed; it cannot check that `job.services.<id>.ports` is read correctly afterwards. The
+ *     workflows fail loudly on an empty value for that half.
+ *
+ * So the claim is: *no service container in this repository binds a port by number, and no step
+ * installs Python packages where the next job would inherit them.* It is **not**: *nothing this
+ * repository runs can wedge a machine.*
+ *
+ * Run it: `pnpm check:workflow-machine-scope`, or the `node` job's step of the same name.
+ */
+import { readdirSync, readFileSync } from "node:fs";
+import { join, relative, resolve } from "node:path";
+
+const ROOT = resolve(import.meta.dirname, "..");
+const WORKFLOWS = join(ROOT, ".github", "workflows");
+
+/**
+ * `pip`, `pip3`, and any path ending in one.
+ *
+ * The path prefix is `\S*\/` rather than `\/\S*\/` on purpose: the *compliant* spelling this rule
+ * asks for is `"$RUNNER_TEMP/apm-venv/bin/pip"`, which starts with a variable rather than a slash.
+ * Requiring a leading `/` made rule 2 see zero installs in a repository that performs one - a
+ * guard that cannot fail, which is the bug this family exists to prevent.
+ */
+const PIP = /^(?:\S*\/)?pip[\d.]*$/;
+/** `python`, `python3`, `python3.12`, and any path ending in one. */
+const PYTHON = /^(?:\S*\/)?python[\d.]*$/;
+/** Shell words that precede a command without being one, and `VAR=value` prefixes. */
+const NOT_A_COMMAND =
+  /^(?:!|if|then|elif|else|fi|while|until|do|done|case|esac|in|\{|\}|sudo|env|command|exec|nohup|time|timeout|xargs|nice|setsid)$|^[A-Za-z_]\w*=/;
+
+/**
+ * Everything before an unquoted `#` that opens a comment.
+ *
+ * The quote tracking is `check-workflow-runner-tools.mjs`'s, and it is here for the reason that
+ * script gives: a naive strip loses the real command in `echo "see # below"; pip install x`, and a
+ * rule that silently stops seeing half a line is a rule that passes for the wrong reason. Its own
+ * copy rather than a shared import, like every guard in this family, so a change to one script's
+ * parsing cannot quietly move another script's verdict.
+ *
+ * @param {string} line
+ */
+function withoutComment(line) {
+  /** @type {string | null} */
+  let quote = null;
+  for (let index = 0; index < line.length; index += 1) {
+    const character = line[index];
+    if (quote !== null) {
+      if (character === quote) quote = null;
+      continue;
+    }
+    if (character === '"' || character === "'") {
+      quote = character;
+      continue;
+    }
+    if (character === "\\") {
+      index += 1;
+      continue;
+    }
+    if (character === "#" && (index === 0 || /\s/.test(line[index - 1] ?? " "))) {
+      return line.slice(0, index);
+    }
+  }
+  return line;
+}
+
+/**
+ * A workflow's text as a shell would see it: whole-line comments gone, folded scalars joined,
+ * line continuations joined, trailing comments stripped.
+ *
+ * The trailing strip runs *after* the fold so a comment cannot swallow the line a folded block was
+ * joined onto.
+ *
+ * @param {string} text
+ */
+function executable(text) {
+  const lines = text.split(/\r?\n/).filter((line) => !/^\s*#/.test(line));
+  /** @type {string[]} */
+  const out = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const folded = /^(\s*)(?:-\s+)?[\w.-]+:\s*>[-+]?\s*$/.exec(line);
+    if (folded === null) {
+      out.push(line);
+      continue;
+    }
+    const owner = folded[1].length;
+    /** @type {string[]} */
+    const parts = [];
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1] ?? "";
+      const deeper = next.trim() === "" || next.length - next.trimStart().length > owner;
+      if (!deeper) break;
+      parts.push(next.trim());
+      index += 1;
+    }
+    out.push(`${" ".repeat(owner)}${parts.join(" ")}`);
+  }
+  return out
+    .join("\n")
+    .replace(/\\\r?\n\s*/g, " ")
+    .split(/\r?\n/)
+    .map((line) => withoutComment(line))
+    .join("\n");
+}
+
+/**
+ * Every `ports:` entry of every `services:` block, tagged with the job and the service it belongs
+ * to.
+ *
+ * Indentation-relative rather than hard-coded columns: the block starts at whatever column
+ * `services:` sits on, service ids are the first level under it, and `ports:` is anything deeper.
+ * `indent >= 4` is what stops `services-image.yml`'s *job* — which is called `services` — from
+ * being read as a service block; a job id sits at column 2 and a job's keys at column 4.
+ *
+ * A hand-rolled scanner, like all three siblings carry, for the reason they give: the repository
+ * root has no YAML dependency and this check runs in the `node` job before `pnpm install` would
+ * help.
+ *
+ * @param {string} source
+ * @returns {{ job: string, service: string, entry: string }[]}
+ */
+function servicePortsOf(source) {
+  /** @type {{ job: string, service: string, entry: string }[]} */
+  const entries = [];
+  let job = "(unknown job)";
+  let servicesIndent = -1;
+  let serviceIndent = -1;
+  let service = "(unnamed service)";
+  let portsIndent = -1;
+  let inPorts = false;
+
+  /** @param {string} raw */
+  const push = (raw) => {
+    const bare = raw
+      .trim()
+      .replace(/^["']|["']$/g, "")
+      .trim()
+      .replace(/\/(?:tcp|udp)$/i, "");
+    if (bare === "") return;
+    entries.push({ job, service, entry: bare });
+  };
+
+  /** @param {string} inline */
+  const pushFlow = (inline) => {
+    for (const part of inline.replace(/^\[/, "").replace(/\]$/, "").split(",")) push(part);
+  };
+
+  for (const line of executable(source).split(/\r?\n/)) {
+    if (line.trim() === "") continue;
+    const indent = line.length - line.trimStart().length;
+
+    if (servicesIndent !== -1 && indent <= servicesIndent) {
+      servicesIndent = -1;
+      serviceIndent = -1;
+      inPorts = false;
+    }
+    if (servicesIndent === -1) {
+      const jobId = /^ {2}([\w.-]+):/.exec(line);
+      if (jobId !== null) job = jobId[1];
+      if (/^\s*services:\s*$/.test(line) && indent >= 4) {
+        servicesIndent = indent;
+        serviceIndent = -1;
+        service = "(unnamed service)";
+        inPorts = false;
+      }
+      continue;
+    }
+
+    if (serviceIndent === -1) serviceIndent = indent;
+    if (indent <= serviceIndent) {
+      const id = /^\s*([\w.-]+):\s*$/.exec(line);
+      service = id === null ? "(unnamed service)" : id[1];
+      inPorts = false;
+      continue;
+    }
+
+    const ports = /^\s*ports:\s*(.*)$/.exec(line);
+    if (ports !== null) {
+      const inline = (ports[1] ?? "").trim();
+      inPorts = inline === "";
+      portsIndent = indent;
+      if (!inPorts) pushFlow(inline);
+      continue;
+    }
+    if (inPorts && indent > portsIndent) {
+      const item = /^\s*-\s*(.+?)\s*$/.exec(line);
+      if (item !== null) {
+        push(item[1] ?? "");
+        continue;
+      }
+    }
+    inPorts = false;
+  }
+  return entries;
+}
+
+/**
+ * Steps of every job in one workflow, tagged with the job they belong to.
+ *
+ * The scanner `check-workflow-shared-state.mjs` carries, and its own copy for the same reason.
+ *
+ * @param {string} source
+ * @returns {{ job: number, name: string, text: string }[]}
+ */
+function stepsOf(source) {
+  const lines = source.split(/\r?\n/);
+  /** @type {{ job: number, name: string, text: string }[]} */
+  const steps = [];
+  let inSteps = false;
+  let stepIndent = -1;
+  let job = -1;
+  /** @type {string[] | null} */
+  let current = null;
+
+  const flush = () => {
+    if (current === null) return;
+    const text = current.join("\n");
+    const first = current[0] ?? "";
+    const marker = /^(\s*)-(\s+)/.exec(first);
+    const keyIndent = marker === null ? -1 : marker[1].length + 1 + marker[2].length;
+    /** @param {string} want */
+    const key = (want) => {
+      if (keyIndent < 0) return null;
+      const onFirst = new RegExp(`^\\s*-\\s+${want}:[ \\t]*(.*?)\\s*$`).exec(first);
+      if (onFirst !== null) return onFirst[1] ?? null;
+      const later = new RegExp(`^[ ]{${keyIndent}}${want}:[ \\t]*(.*?)\\s*$`, "m").exec(text);
+      return later?.[1] ?? null;
+    };
+    const name = key("name") ?? key("uses") ?? "(unnamed step)";
+    steps.push({ job, name: name.replace(/^["']|["']$/g, ""), text });
+    current = null;
+  };
+
+  for (const line of lines) {
+    if (/^\s*#/.test(line) || line.trim() === "") {
+      if (current !== null) current.push(line);
+      continue;
+    }
+    const indent = line.length - line.trimStart().length;
+
+    if (/^\s*steps:\s*$/.test(line) && (stepIndent === -1 || indent < stepIndent)) {
+      flush();
+      inSteps = true;
+      stepIndent = -1;
+      job += 1;
+      continue;
+    }
+    if (!inSteps) continue;
+
+    const item = /^(\s*)- /.exec(line);
+    if (item !== null && (stepIndent === -1 || indent === stepIndent)) {
+      flush();
+      stepIndent = indent;
+      current = [line];
+      continue;
+    }
+    if (stepIndent !== -1 && indent < stepIndent) {
+      flush();
+      inSteps = false;
+      continue;
+    }
+    if (current !== null) current.push(line);
+  }
+  flush();
+  return steps;
+}
+
+/**
+ * The shell a step actually runs: the body of its `run:` key and nothing else.
+ *
+ * Rule 2 asks what a step *does*, so it must not read what a step is *called* or what its `env:`
+ * says. A step named "Install the compiler" is not a step that installs one — that is the
+ * deleted-step-left-as-prose trap wearing a different hat.
+ *
+ * @param {string} text
+ * @returns {string}
+ */
+function runBody(text) {
+  const lines = executable(text).split(/\r?\n/);
+  /** @type {string[]} */
+  const out = [];
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index] ?? "";
+    const run = /^(\s*)(?:-\s+)?run:\s*(.*)$/.exec(line);
+    if (run === null) continue;
+    const column = line.indexOf("run:");
+    const head = (run[2] ?? "").trim();
+    if (!/^[|>][-+]?$/.test(head)) {
+      out.push(head);
+      continue;
+    }
+    while (index + 1 < lines.length) {
+      const next = lines[index + 1] ?? "";
+      if (next.trim() !== "" && next.length - next.trimStart().length <= column) break;
+      out.push(next);
+      index += 1;
+    }
+  }
+  return out.join("\n");
+}
+
+/** `"pip"` and `'/usr/bin/pip'` are both `/usr/bin/pip`. */
+const unquoted = (word) => word.replace(/^["']+|["']+$/g, "");
+
+/**
+ * Every Python package install a shell body performs, and whether it is scoped to this job.
+ *
+ * Fragments are split on the separators a shell splits on, leading keywords, wrappers and
+ * `VAR=value` prefixes are dropped, and only the word that lands in command position counts — so
+ * `echo pip install x` is prose rather than an install.
+ *
+ * @param {string} body
+ * @returns {{ command: string, scoped: boolean }[]}
+ */
+function pythonInstalls(body) {
+  /** @type {{ command: string, scoped: boolean }[]} */
+  const found = [];
+  for (const fragment of body.split(/[\n;&|()`]/)) {
+    const words = fragment.trim().split(/\s+/).filter(Boolean);
+    let index = 0;
+    while (index < words.length && NOT_A_COMMAND.test(unquoted(words[index] ?? ""))) index += 1;
+    const command = unquoted(words[index] ?? "");
+    if (command === "") continue;
+    const rest = words.slice(index + 1).map(unquoted);
+
+    const viaPip = PIP.test(command) && rest[0] === "install";
+    const viaModule =
+      PYTHON.test(command) && rest[0] === "-m" && rest[1] === "pip" && rest[2] === "install";
+    if (!viaPip && !viaModule) continue;
+
+    const target = /--(?:target|prefix|root)[= ]\s*\S*RUNNER_TEMP/.test(fragment);
+    found.push({ command: fragment.trim(), scoped: command.includes("RUNNER_TEMP") || target });
+  }
+  return found;
+}
+
+const files = readdirSync(WORKFLOWS, { withFileTypes: true })
+  .filter((entry) => entry.isFile() && /\.ya?ml$/.test(entry.name))
+  .map((entry) => join(WORKFLOWS, entry.name))
+  .sort();
+
+/** @type {string[]} */
+const problems = [];
+if (files.length === 0) problems.push("no workflow files were found - .github/workflows moved");
+
+let portsScanned = 0;
+let installsScanned = 0;
+let stepsScanned = 0;
+
+for (const file of files) {
+  const where = relative(ROOT, file).replaceAll("\\", "/");
+  const source = readFileSync(file, "utf8");
+
+  // Rule 1: a service container may not claim a host port by number.
+  for (const { job, service, entry } of servicePortsOf(source)) {
+    portsScanned += 1;
+    if (!entry.includes(":")) continue;
+    const container = entry.split(":").pop();
+    problems.push(
+      `${where}: job "${job}" publishes service "${service}" on the fixed host port ` +
+        `\`${entry}\`.\n` +
+        `    Since #298 the runner is not destroyed between jobs, and a runner that dies mid-job ` +
+        `runs no post-job hook - #330 measured that on 15 of 40 jobs on the \`fuji-*\` machines. ` +
+        `The surviving container then holds that port, and the next job on the machine fails at ` +
+        `"Initialize containers", before any step of its own can reclaim anything.\n` +
+        `    Name only the container port (\`${container}/tcp\`) and read the one Docker chose ` +
+        `from \`job.services.${service}.ports['${container}']\` in a step, where the \`job\` ` +
+        `context is available.`,
+    );
+  }
+
+  // Rule 2: a Python package install may not write into the machine's interpreter.
+  const steps = stepsOf(source);
+  if (steps.length === 0) {
+    problems.push(`${where}: no steps were parsed - the scanner in this script has stopped matching`);
+    continue;
+  }
+  stepsScanned += steps.length;
+  for (const step of steps) {
+    for (const { command, scoped } of pythonInstalls(runBody(step.text))) {
+      installsScanned += 1;
+      if (scoped) continue;
+      problems.push(
+        `${where}: step "${step.name}" runs \`${command}\`, which installs into the machine's ` +
+          `Python.\n` +
+          `    On this fleet that is a tool cache on a persistent box, shared with every later ` +
+          `job on the agent and with every other repository it serves. \`--user\` and \`pipx\` ` +
+          `are not fixes - \`~/.local\` is as shared as the tool cache.\n` +
+          `    Build a venv under \`"$RUNNER_TEMP"\`, install into it, and put its \`bin\` on ` +
+          `\`$GITHUB_PATH\`; the runner empties \`$RUNNER_TEMP\` for every job.`,
+      );
+    }
+  }
+}
+
+// A check that finds nothing to check passes for free, which is this script's own version of the
+// bug it exists to catch. Two service blocks and one `pip install` exist today; if either count
+// reaches zero it is either a real change - in which case the rule and its `pnpm` entry want
+// revisiting - or the scanner has quietly stopped matching, which is the case worth shouting about.
+if (problems.length === 0 && (portsScanned === 0 || installsScanned === 0 || stepsScanned === 0)) {
+  problems.push(
+    `nothing was scanned (${stepsScanned} step(s), ${portsScanned} service port(s), ` +
+      `${installsScanned} python install(s)), so this check proved nothing.\n` +
+      "    Either the scanner has stopped matching `services:` / `ports:` / `run:`, or the thing\n" +
+      "    a rule guards is gone from this repository - in which case delete that rule and say so\n" +
+      "    in the header rather than leaving it here to pass for free.",
+  );
+}
+
+const reported = [...new Set(problems)];
+if (reported.length > 0) {
+  console.error(`machine-scoped claims in workflows, ${reported.length} problem(s):\n`);
+  for (const problem of reported) console.error(`  - ${problem}\n`);
+  process.exit(1);
+}
+
+console.log(
+  `workflow machine scope: ${portsScanned} service port(s) in ${files.length} workflow(s) name ` +
+    `only a container port, and the ${installsScanned} python install(s) across ` +
+    `${stepsScanned} step(s) each write into a \`$RUNNER_TEMP\` venv.`,
+);
+console.log(
+  "Out of scope, by design: ports a step binds itself (a fleet property, not a file one), tool " +
+    "caches and toolchain roots (provisioning - a cleanup step here would delete a cache another " +
+    "repository's job is using), and everything the three sibling guards own. See the header.",
+);

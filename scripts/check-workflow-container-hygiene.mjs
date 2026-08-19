@@ -45,6 +45,10 @@
  *   - **Runner-managed `services:` containers.** The runner names those itself
  *     (`8ec3083f..._postgres17alpine_4e86cb`), labels them, and removes them in its own post-job
  *     hook. They are not a `docker run` and they are not this script's business.
+ *
+ *     That is true of the *name* only, and #341 found the other half: the hook does not run when
+ *     the runner dies, so a service that published a **fixed host port** strands it against the
+ *     next job on that machine. `check-workflow-machine-scope.mjs` owns that rule.
  *   - **Containers started without `--name`.** Docker assigns a random name, so they cannot
  *     collide; they still leak, but they leak invisibly rather than wedging the next run, and
  *     catching that needs a docker daemon rather than a parser.

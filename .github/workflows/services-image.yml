@@ -101,8 +101,14 @@ jobs:
           POSTGRES_USER: cadre
           POSTGRES_PASSWORD: cadre
           POSTGRES_DB: cadre
+        # Container port only, so Docker publishes it on whatever host port is free and
+        # `job.services.postgres.ports['5432']` reports which (#341). `5432:5432` claimed a fixed
+        # port on a persistent machine, and a runner that dies mid-job runs no post-job hook - the
+        # survivor then held 5432 and the next job on that machine failed at "Initialize
+        # containers", before any step existed to clean anything up. #330 measured that death on
+        # 15 of 40 jobs on the `fuji-*` machines, so it is routine rather than hypothetical.
         ports:
-          - 5432:5432
+          - 5432/tcp
         # `-h 127.0.0.1` is load-bearing and the reason is copied from the compose file rather than
         # rediscovered here: on a first boot the image's entrypoint runs a temporary server with
         # `listen_addresses=''` to apply initdb, which answers on the unix socket. A socket-mode
@@ -115,8 +121,9 @@ jobs:
           --health-retries 12
       redis:
         image: redis:7-alpine
+        # Container port only, for the reason the postgres service above gives.
         ports:
-          - 6379:6379
+          - 6379/tcp
         # The reply is checked, not just the exit code, for the reason compose records: `redis-cli
         # ping` exits 0 on an error reply, so a server answering "NOAUTH Authentication required"
         # reads as healthy.
@@ -139,12 +146,38 @@ jobs:
       # base64 of the literal `ci-only-not-a-secret-32-bytes!!!` - exactly 32 bytes, which the
       # Ed25519 seed loader requires and refuses to round.
       CADRE_API_SIGNING_KEY: Y2ktb25seS1ub3QtYS1zZWNyZXQtMzItYnl0ZXMhISE=
-      DATABASE_URL: postgresql://cadre:cadre@127.0.0.1:5432/cadre
-      CADRE_RELAY_REDIS_URL: redis://127.0.0.1:6379
+      # `DATABASE_URL` and `CADRE_RELAY_REDIS_URL` are **not** here any more. They named 5432 and
+      # 6379, which are now whatever Docker had free, and the port is only knowable through the
+      # `job` context - which a job-level `env:` block cannot read (it is limited to `github`,
+      # `needs`, `strategy`, `matrix`, `vars` and `inputs`; using `job` here is a workflow
+      # validation error that fails every job in the file). "Resolve the host ports the runner
+      # published" below writes both into `$GITHUB_ENV` instead, before anything reads them.
       WEB_BASE_URL: http://127.0.0.1:8788
 
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      # The DSNs the boot steps hand to `cadre-api` and `cadre-relay`, built from the host ports
+      # the runner published for the two services above. `--network host` means the containers
+      # share the runner's network namespace, so 127.0.0.1 plus that port is what they must dial.
+      #
+      # First step in the job on purpose: this is the one thing that fails if the `job.services`
+      # context is not what this file assumes, and finding that out before two image builds is
+      # cheaper than finding it out after. No fallback to 5432/6379 - a fallback would restore the
+      # fixed port on exactly the runs where the context is broken, which is the bug wearing a
+      # safety net.
+      - name: Resolve the host ports the runner published
+        env:
+          POSTGRES_HOST_PORT: "${{ job.services.postgres.ports['5432'] }}"
+          REDIS_HOST_PORT: "${{ job.services.redis.ports['6379'] }}"
+        run: |
+          if [ -z "${POSTGRES_HOST_PORT:-}" ] || [ -z "${REDIS_HOST_PORT:-}" ]; then
+            echo "::error::the services context published no host port (postgres='${POSTGRES_HOST_PORT:-}', redis='${REDIS_HOST_PORT:-}')"
+            exit 1
+          fi
+          echo "postgres answers on 127.0.0.1:$POSTGRES_HOST_PORT, redis on 127.0.0.1:$REDIS_HOST_PORT"
+          echo "DATABASE_URL=postgresql://cadre:cadre@127.0.0.1:$POSTGRES_HOST_PORT/cadre" >> "$GITHUB_ENV"
+          echo "CADRE_RELAY_REDIS_URL=redis://127.0.0.1:$REDIS_HOST_PORT" >> "$GITHUB_ENV"
 
       # buildx rather than the stock builder, for the cache alone: `type=gha` needs the
       # docker-container driver.
