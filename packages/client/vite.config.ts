@@ -298,6 +298,22 @@ export default defineConfig(({ mode, command }) => {
     },
     build: {
       assetsInlineLimit,
+      /*
+       * Stated rather than defaulted, because the default is *older than the compiler's*.
+       *
+       * Vite's `modules` floor is es2020, tsconfig.base.json has said ES2022 all along, and
+       * nothing reconciled the two -- so `tsc` accepted a top-level `await` and esbuild then
+       * refused to transpile it, which is a build that fails on syntax the typechecker had
+       * already blessed. `main.tsx` acquired one and the packaged build has been red since.
+       *
+       * Only `vite build` reads this. The dev server transpiles at esnext, which is why the
+       * gap survived: nothing you can see while developing depends on this line.
+       *
+       * The cost is the web build's floor -- Chrome 89, Safari 15, Firefox 89, all mid-2021.
+       * There is no support matrix to contradict; buildTarget.test.ts holds the invariant that
+       * actually matters, which is that this never drops below the TypeScript target again.
+       */
+      target: "es2022",
       ...(isWeb ? { outDir: "dist/web", emptyOutDir: true } : {}),
       rollupOptions: {
         input: {
