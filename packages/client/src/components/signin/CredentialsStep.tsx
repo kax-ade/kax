@@ -212,6 +212,31 @@ export function CredentialsStep({
         </TabButton>
       </div>
 
+      {/*
+        * Every box in here is mandatory, and `aria-required` on each of them is the only place that
+        * is written down for a screen reader.
+        *
+        * `canSubmit` is the authority on what may be submitted, and it requires all four: email and
+        * password in either mode, plus the display name and a matching confirmation on register. A
+        * user who cannot see the form has no way to derive that from a disabled button -- it reports
+        * that *something* is missing without naming a field -- so each field says so itself.
+        *
+        * `aria-required` and not native `required`, for three measured reasons. The submit button is
+        * disabled until `canSubmit` agrees, and a disabled button fires no submit event, so native
+        * constraint validation can never run here and `required` would buy no enforcement. Nothing
+        * renders at all without JavaScript in a Tauri webview, so its other advantage is moot too.
+        * And it is not inert: `required` makes an untouched empty field match `:invalid` from first
+        * paint, and this `Input` is shared by every form in the app -- the day one `invalid:` utility
+        * lands on that primitive, a freshly opened sign-in dialog would come up pre-reddened. There
+        * is no `:invalid` rule in the codebase today, which is exactly why nobody would connect the
+        * two. `aria-required` states the same fact in the accessibility tree and changes no CSS
+        * state, no validity state and no `form.checkValidity()` result.
+        *
+        * There is no `mode` test on any of them, and that is not an oversight: the two register-only
+        * fields are only rendered on that tab, so the conditional rendering already says it. A
+        * `mode === "register"` guard inside a register-only branch would be dead code that reads
+        * like a real condition.
+        */}
       <form
         className="grid gap-4"
         onSubmit={(event) => {
@@ -225,6 +250,7 @@ export function CredentialsStep({
             id="signin-email"
             type="email"
             aria-label={t("signin.credentialsStep.emailAria")}
+            aria-required
             autoComplete="username"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
@@ -237,6 +263,7 @@ export function CredentialsStep({
             <Input
               id="signin-display-name"
               aria-label={t("signin.credentialsStep.displayNameAria")}
+              aria-required
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
             />
@@ -249,6 +276,7 @@ export function CredentialsStep({
             id="signin-password"
             type="password"
             aria-label={t("signin.credentialsStep.passwordAria")}
+            aria-required
             autoComplete={mode === "register" ? "new-password" : "current-password"}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
@@ -281,7 +309,11 @@ export function CredentialsStep({
               id="signin-confirm-password"
               type="password"
               aria-label={t("signin.credentialsStep.confirmAria")}
+              aria-required
               autoComplete="new-password"
+              /* Required and empty is not the same as wrong, so this stays off until the two values
+                 actually disagree: a field that announced as invalid the moment the tab opened would
+                 make "required" mean "you have already got this wrong". */
               aria-invalid={mismatch || undefined}
               aria-describedby="signin-confirm-password-problem"
               value={confirmation}
@@ -292,7 +324,7 @@ export function CredentialsStep({
               className="text-xs text-destructive empty:hidden"
               aria-live="polite"
             >
-              {mismatch ? "The two passwords don't match." : ""}
+              {mismatch ? t("signin.credentialsStep.mismatch") : ""}
             </p>
           </div>
         ) : null}
