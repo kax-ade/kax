@@ -1,0 +1,106 @@
+/** spawn strings, Simplified Chinese. Shape is enforced against `en` by catalogs/zh-CN/index.ts. */
+export const spawn = {
+  spawnFlow: {
+    title: "在 {{name}} 中启动",
+    vendorLabel: "供应商",
+    vendorAria: "供应商",
+    interfaceLabel: "界面",
+    runInLabel: "运行位置",
+    runInAria: "运行位置",
+    newWorktree: "从 {{base}} 新建{{refKind}}",
+    defaultRef: "默认",
+    worktreePrimary: "{{ref}}（主）",
+    browseNewPath: "浏览新路径...",
+    pathOnMachine: "{{machine}} 上的路径",
+    pathAria: "路径",
+    pathPlaceholder: "尚未选择路径",
+    newPath: "新建路径...",
+    spawnCta: "启动",
+    spawnTerminalCta: "在终端中启动",
+  },
+
+  spawnModeChoice: {
+    interfaceAria: "界面",
+    optionChat: "对话",
+    optionTerminal: "终端 + 对话",
+    unavailableVendorAria: "终端不可用，没有适配器",
+    unavailableCliAria: "终端不可用，没有可用的命令行工具",
+    unavailableMachineAria: "该机器上终端不可用",
+    cliMissingLead: "这台机器根本无法运行 {{vendor}}——终端里不行，对话里也不行。",
+    noPtyAdapter:
+      "这台机器可以运行 {{vendor}}，但无法在终端中运行：它的守护进程没有公布任何 {{vendor}} 终端适配器——通常是因为 <mono>node-pty</mono> 在那里加载失败。别的机器可能仍然提供终端。",
+    terminalGated:
+      "终端（pty）绑定在 CADRE 预览版中已被关闭，因此这个会话只能以对话方式运行。"
+      + "终端适配器是被保留而非删除的——之所以按下不发，是因为它的审批闸门可能失效放行——"
+      + "所以这是产品决策，而不是这个会话出了问题，运行同一版本的其他机器也不会有区别。",
+    costsAria: "终端模式的代价",
+    costBothViews: "对话和终端从一开始就都可用，在两者之间切换不需要任何代价——同一个代理进程同时驱动两者。",
+    costChatLag:
+      "只有在一个完整片段结束时对话才会更新——要么是一条消息，要么是一次工具调用，绝不会只更新其中一部分——所以它可能比终端慢上片段本身所需的时间。终端则是边输出边流式显示。",
+    costApprovalDeadline:
+      "会写入、执行命令或访问网络的工具调用会在这里等待“允许 / 拒绝”，最长十分钟。无人应答即视为拒绝，因此无人看管的会话会停下来，而不是继续运行。",
+    costApprovalSettings: "审批设置来自命令行工具自己的配置，而不是来自 CADRE。",
+    chatOnly: "这里是逐字流式的对话，带“允许 / 拒绝”提示，但没有终端。之后再加终端会重启代理。",
+  },
+
+  vendorCli: {
+    fallback:
+      "CADRE 在这台机器上没有找到可用的 <exe>{{exe}}</exe> 可执行文件：请在那里安装 {{vendor}}，或者把 <env>{{env}}</env> 指向该可执行文件。",
+    pathVariable: "路径变量",
+  },
+
+  vendorUnavailableNote: {
+    ariaLabel: "无法启动，没有可用的命令行工具",
+    thisMachine: "这台机器",
+    lead: "{{machine}}无法运行 {{vendor}}，因此这次启动会被拒绝。",
+  },
+
+  spawnFailureNotice: {
+    ariaLabel: "启动失败",
+    noSession: "没有启动任何会话：{{reason}}",
+    dismiss: "关闭",
+  },
+
+  sendFailureNotice: {
+    ariaLabel: "未发送",
+    withReason: "{{what}}：{{reason}}",
+    noConnection: "{{what}}——当前没有到守护进程的连接。请重新连接后再发送一次。",
+    dismiss: "关闭",
+  },
+
+  shareDialog: {
+    title: "共享机器 {{machineId}}",
+    closeAria: "关闭共享",
+    userLabel: "共享给用户",
+    userAria: "共享给用户",
+    roleLabel: "角色",
+    roleAria: "共享角色",
+    shareCta: "共享",
+    failed: "共享失败：{{status}}",
+  },
+
+  sharePanel: {
+    notOwner: "只有这台机器的所有者才能管理共享",
+    loadError: "无法加载这台机器的共享列表：{{error}}",
+    retry: "重试",
+    loading: "加载中...",
+    shareRow: "{{name}} - {{role}}",
+    noOtherUsers: "没有其他已注册的用户可以共享",
+    shareWithLabel: "共享给",
+    userOnline: "在线 - {{name}}",
+    userOffline: "离线 - {{name}}",
+    roleLabel: "角色",
+    shareCta: "共享",
+  },
+
+  permissionPrompt: {
+    title: "权限请求",
+    body: "请求权限：{{tool}}",
+    approvedBy: "已由 {{name}} 批准",
+    deniedBy: "已由 {{name}} 拒绝",
+    withdrawn: "已撤回——{{reason}}",
+    sending: "发送中…",
+    allow: "允许",
+    deny: "拒绝",
+  },
+};

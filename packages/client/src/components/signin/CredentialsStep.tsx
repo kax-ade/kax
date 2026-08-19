@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { Trans } from "react-i18next";
 import { useAltcha, type AltchaDeps } from "../../altcha/useAltcha.js";
 import { login, register } from "../../relay/accounts.js";
 import { isInsecureRelayUrl } from "../../relay/version.js";
+import { useT } from "../../i18n/index.js";
 import { Button } from "../ui/button.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
@@ -45,6 +47,7 @@ export function CredentialsStep({
   altchaDeps?: AltchaDeps;
   initialMode?: Mode;
 }) {
+  const t = useT();
   const [mode, setMode] = useState<Mode>(initialMode);
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -125,7 +128,7 @@ export function CredentialsStep({
       // let them press the button again rather than showing it as a validation failure.
       if (err && typeof err === "object" && "altchaStale" in err) {
         refreshAltcha();
-        setProblem("The verification check expired. It is being redone; try again in a moment.");
+        setProblem(t("signin.credentialsStep.proofExpiredRetry"));
       } else {
         setProblem(err instanceof Error ? err.message : String(err));
       }
@@ -137,10 +140,15 @@ export function CredentialsStep({
     return (
       <div className="grid gap-4" role="status">
         <div>
-          <h3 className="text-sm font-semibold">Check your email</h3>
+          <h3 className="text-sm font-semibold">{t("signin.credentialsStep.checkEmailTitle")}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            This relay needs you to confirm <span className="font-medium">{phase.email}</span> before you can
-            sign in. Open the link it just sent, then come back.
+            {/* One key for the whole sentence, through `Trans`: the emphasised address sits inside
+                it, and splitting it would hand a translator "before you can sign in" on its own. */}
+            <Trans
+              i18nKey="signin.credentialsStep.checkEmailBody"
+              values={{ email: phase.email }}
+              components={{ addr: <span className="font-medium" /> }}
+            />
           </p>
         </div>
         <Button
@@ -150,7 +158,7 @@ export function CredentialsStep({
             setPhase({ kind: "form" });
           }}
         >
-          I&apos;ve confirmed it &mdash; sign in
+          {t("signin.credentialsStep.checkEmailCta")}
         </Button>
       </div>
     );
@@ -160,9 +168,9 @@ export function CredentialsStep({
     return (
       <div className="grid gap-4" role="status">
         <div>
-          <h3 className="text-sm font-semibold">Account created</h3>
+          <h3 className="text-sm font-semibold">{t("signin.credentialsStep.createdTitle")}</h3>
           <p className="mt-1 text-sm text-muted-foreground">
-            {phase.email} was registered, but signing in straight afterwards didn&apos;t work: {phase.detail}
+            {t("signin.credentialsStep.createdBody", { email: phase.email, detail: phase.detail })}
           </p>
         </div>
         <Button
@@ -172,7 +180,7 @@ export function CredentialsStep({
             setPhase({ kind: "form" });
           }}
         >
-          Sign in
+          {t("signin.credentialsStep.createdCta")}
         </Button>
       </div>
     );
@@ -182,17 +190,25 @@ export function CredentialsStep({
     <div className="grid gap-4">
       {overCleartext ? (
         <p className="rounded-md border border-destructive/50 bg-destructive/10 p-3 text-sm" role="alert">
-          <span className="font-medium">Not encrypted.</span> This password will be sent to{" "}
-          <span className="break-all font-mono">{relayUrl}</span> in the clear.
+          {/* One key, through `Trans`: the lead-in and the mono address are one warning, and where
+              the address falls inside it belongs to the language. */}
+          <Trans
+            i18nKey="signin.credentialsStep.cleartextWarning"
+            values={{ relayUrl }}
+            components={{
+              emph: <span className="font-medium" />,
+              url: <span className="break-all font-mono" />,
+            }}
+          />
         </p>
       ) : null}
 
-      <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label="sign in or create an account">
+      <div className="flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label={t("signin.credentialsStep.tabsAria")}>
         <TabButton selected={mode === "signin"} onClick={() => setMode("signin")}>
-          Sign in
+          {t("signin.credentialsStep.signInTab")}
         </TabButton>
         <TabButton selected={mode === "register"} onClick={() => setMode("register")}>
-          Create account
+          {t("signin.credentialsStep.registerTab")}
         </TabButton>
       </div>
 
@@ -204,11 +220,11 @@ export function CredentialsStep({
         }}
       >
         <div className="grid gap-2">
-          <Label htmlFor="signin-email">Email</Label>
+          <Label htmlFor="signin-email">{t("signin.credentialsStep.emailLabel")}</Label>
           <Input
             id="signin-email"
             type="email"
-            aria-label="email"
+            aria-label={t("signin.credentialsStep.emailAria")}
             autoComplete="username"
             value={email}
             onChange={(event) => setEmail(event.target.value)}
@@ -217,10 +233,10 @@ export function CredentialsStep({
 
         {mode === "register" ? (
           <div className="grid gap-2">
-            <Label htmlFor="signin-display-name">Display name</Label>
+            <Label htmlFor="signin-display-name">{t("signin.credentialsStep.displayNameLabel")}</Label>
             <Input
               id="signin-display-name"
-              aria-label="display name"
+              aria-label={t("signin.credentialsStep.displayNameAria")}
               value={displayName}
               onChange={(event) => setDisplayName(event.target.value)}
             />
@@ -228,17 +244,17 @@ export function CredentialsStep({
         ) : null}
 
         <div className="grid gap-2">
-          <Label htmlFor="signin-password">Password</Label>
+          <Label htmlFor="signin-password">{t("signin.credentialsStep.passwordLabel")}</Label>
           <Input
             id="signin-password"
             type="password"
-            aria-label="password"
+            aria-label={t("signin.credentialsStep.passwordAria")}
             autoComplete={mode === "register" ? "new-password" : "current-password"}
             value={password}
             onChange={(event) => setPassword(event.target.value)}
           />
           {mode === "register" ? (
-            <p className="text-xs text-muted-foreground">At least 8 characters.</p>
+            <p className="text-xs text-muted-foreground">{t("signin.credentialsStep.passwordHint")}</p>
           ) : null}
         </div>
 
@@ -260,11 +276,11 @@ export function CredentialsStep({
           */}
         {mode === "register" ? (
           <div className="grid gap-2">
-            <Label htmlFor="signin-confirm-password">Confirm password</Label>
+            <Label htmlFor="signin-confirm-password">{t("signin.credentialsStep.confirmLabel")}</Label>
             <Input
               id="signin-confirm-password"
               type="password"
-              aria-label="confirm password"
+              aria-label={t("signin.credentialsStep.confirmAria")}
               autoComplete="new-password"
               aria-invalid={mismatch || undefined}
               aria-describedby="signin-confirm-password-problem"
@@ -293,7 +309,11 @@ export function CredentialsStep({
           type="submit"
           disabled={busy || proofPending || proofBroken || !canSubmit(mode, email, password, displayName, confirmation)}
         >
-          {busy ? "Working..." : mode === "signin" ? "Sign in" : "Create account"}
+          {busy
+            ? t("signin.credentialsStep.busyCta")
+            : mode === "signin"
+              ? t("signin.credentialsStep.signInCta")
+              : t("signin.credentialsStep.registerCta")}
         </Button>
       </form>
     </div>
@@ -328,16 +348,19 @@ function AltchaNotice({
   state: ReturnType<typeof useAltcha>["state"];
   onRetry: () => void;
 }) {
+  const t = useT();
   if (state.status === "disabled") return null;
 
   if (state.status === "stale" || state.status === "failed") {
     return (
       <div className="flex items-center justify-between gap-3 rounded-md border border-border px-3 py-2 text-sm">
         <span className="text-muted-foreground">
-          {state.status === "stale" ? "The verification check expired." : "The verification check failed."}
+          {state.status === "stale"
+            ? t("signin.credentialsStep.proofStale")
+            : t("signin.credentialsStep.proofFailed")}
         </span>
         <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-          Retry
+          {t("signin.credentialsStep.proofRetry")}
         </Button>
       </div>
     );
@@ -347,7 +370,12 @@ function AltchaNotice({
   return (
     <div className="grid gap-1.5" aria-live="polite" data-testid="altcha-status">
       <div className="flex items-center justify-between text-xs text-muted-foreground">
-        <span>{state.status === "ready" ? "Verified" : "Verifying you're not a bot"}</span>
+        <span>
+          {state.status === "ready"
+            ? t("signin.credentialsStep.proofVerified")
+            : t("signin.credentialsStep.proofVerifying")}
+        </span>
+        {/* The percentage is a number glued to a sign, with no prose around it: nothing to key. */}
         <span>{Math.round(progress * 100)}%</span>
       </div>
       <div className="h-1 overflow-hidden rounded-full bg-muted">

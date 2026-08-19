@@ -2,6 +2,7 @@ import { useShallow } from "zustand/react/shallow";
 import type { FileEntryStatus } from "@cadre/protocol";
 import { cn } from "../lib/utils.js";
 import { useSessionState } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 
 const STATUS_LETTER: Record<FileEntryStatus, string> = {
   modified: "M",
@@ -34,23 +35,23 @@ const STATUS_CLASS: Record<FileEntryStatus, string> = {
  * yet.
  */
 export function DiffSummary({ worktreeId }: { worktreeId: string }) {
+  const t = useT();
   const files = useSessionState(useShallow((s) => s.worktreeFiles.get(worktreeId)));
   if (files === undefined) {
     return (
-      <div aria-label="file status unknown" className="p-3 text-xs text-muted-foreground">
-        No file status for this worktree yet. The daemon reports it when the worktree changes; until
-        it does, this tab cannot say whether there are changes.
+      <div aria-label={t("misc.diffSummary.unknownAria")} className="p-3 text-xs text-muted-foreground">
+        {t("misc.diffSummary.unknown")}
       </div>
     );
   }
   if (files.length === 0) {
-    return <div className="p-3 text-xs text-muted-foreground">No changes - worktree is clean.</div>;
+    return <div className="p-3 text-xs text-muted-foreground">{t("misc.diffSummary.clean")}</div>;
   }
   return (
     <ul className="overflow-y-auto p-2 font-mono text-xs">
       {files.map((entry) => (
         <li key={entry.path} className="flex items-center gap-2 px-1 py-0.5">
-          <span aria-label={`${entry.status} ${entry.path}`} className={cn("w-4", STATUS_CLASS[entry.status])}>
+          <span aria-label={t("misc.diffSummary.entryAria", { status: entry.status, path: entry.path })} className={cn("w-4", STATUS_CLASS[entry.status])}>
             {STATUS_LETTER[entry.status]}
           </span>
           <span className="truncate">{entry.path}</span>

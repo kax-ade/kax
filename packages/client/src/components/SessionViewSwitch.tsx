@@ -1,10 +1,16 @@
 import type { SessionViewKind } from "../workbench/sessionEditorInput.js";
+import { useT, type MessageKey } from "../i18n/index.js";
 
-const LABELS: Record<SessionViewKind, string> = {
-  chat: "Chat",
-  terminal: "Terminal",
-  diff: "Diff",
-};
+/**
+ * Keys, not labels. A `Record<SessionViewKind, string>` of *text* at module scope resolves once, at
+ * import time, and would keep showing the language that happened to be loaded then; the lookup has
+ * to happen inside the render.
+ */
+const LABEL_KEYS = {
+  chat: "session.sessionViewSwitch.chat",
+  terminal: "session.sessionViewSwitch.terminal",
+  diff: "session.sessionViewSwitch.diff",
+} as const satisfies Record<SessionViewKind, MessageKey>;
 
 /**
  * `chat | terminal | diff`, for one session.
@@ -30,8 +36,9 @@ export function SessionViewSwitch({
   kinds: readonly SessionViewKind[];
   onOpenView: (kind: SessionViewKind) => void;
 }) {
+  const t = useT();
   return (
-    <div role="group" aria-label="session views" className="flex gap-0.5">
+    <div role="group" aria-label={t("session.sessionViewSwitch.groupAria")} className="flex gap-0.5">
       {kinds.map((kind) => {
         const active = kind === current;
         return (
@@ -48,7 +55,7 @@ export function SessionViewSwitch({
             }
             onClick={() => onOpenView(kind)}
           >
-            {LABELS[kind]}
+            {t(LABEL_KEYS[kind])}
           </button>
         );
       })}

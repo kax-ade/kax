@@ -4,29 +4,38 @@ import { LocalDaemonSettings } from "../DaemonControls.js";
 import { RelayOnlySwitch } from "../RelayOnlySwitch.js";
 import { Input } from "../ui/input.js";
 import { Label } from "../ui/label.js";
+import { useT, type MessageKey } from "../../i18n/index.js";
 
-const TRANSPORT_LABEL: Record<string, string> = { p2p: "P2P", relay: "Relay", direct: "Direct" };
+/** Keys, not labels: resolving at module scope would freeze these in the launch language. */
+const TRANSPORT_LABEL_KEYS = {
+  p2p: "settings.connection.transportP2p",
+  relay: "settings.connection.transportRelay",
+  direct: "settings.connection.transportDirect",
+} as const satisfies Record<string, MessageKey>;
 
 export function ConnectionSettings() {
+  const t = useT();
   const daemonUrl = useSessionState((s) => s.daemonUrl);
   const setDaemonUrl = useSessionState((s) => s.setDaemonUrl);
   const name = useSessionState((s) => s.name);
   const setName = useSessionState((s) => s.setName);
   const connection = useSessionState((s) => s.connection);
   const transportMode = useSessionState((s) => s.transportMode);
-  const transportLabel = transportMode ? (TRANSPORT_LABEL[transportMode.mode] ?? "Direct") : "-";
+  const transportLabel = transportMode
+    ? t(TRANSPORT_LABEL_KEYS[transportMode.mode as keyof typeof TRANSPORT_LABEL_KEYS] ?? "settings.connection.transportDirect")
+    : t("settings.connection.transportUnknown");
 
   return (
     <div className="flex flex-col gap-4 text-sm">
       <div className="flex flex-col gap-1">
-        <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">Daemon URL</Label>
-        <Input id="settings-daemon-url" aria-label="daemon url" value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
-        {connection === "connected" ? <span className="text-[10px] text-muted-foreground">Changes apply on next connect.</span> : null}
+        <Label htmlFor="settings-daemon-url" className="text-xs font-medium text-muted-foreground">{t("settings.connection.daemonUrl")}</Label>
+        <Input id="settings-daemon-url" aria-label={t("settings.connection.daemonUrlAria")} value={daemonUrl} onChange={(e) => setDaemonUrl(e.target.value)} />
+        {connection === "connected" ? <span className="text-[10px] text-muted-foreground">{t("settings.connection.applyOnNextConnect")}</span> : null}
       </div>
 
       <div className="flex flex-col gap-1">
-        <Label htmlFor="settings-display-name" className="text-xs font-medium text-muted-foreground">Display name</Label>
-        <Input id="settings-display-name" aria-label="display name" value={name} onChange={(e) => setName(e.target.value)} />
+        <Label htmlFor="settings-display-name" className="text-xs font-medium text-muted-foreground">{t("settings.connection.displayName")}</Label>
+        <Input id="settings-display-name" aria-label={t("settings.connection.displayNameAria")} value={name} onChange={(e) => setName(e.target.value)} />
       </div>
 
       {/* The bundled-daemon spec's running-daemon surface: origin, versions and the Stop it only
@@ -44,7 +53,7 @@ export function ConnectionSettings() {
       <RelayOnlySwitch id="settings-relay-only" />
 
       <div className="text-xs text-muted-foreground">
-        Status: <span className="text-foreground">{connection}</span> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> Transport: <span className="text-foreground">{transportLabel}</span>
+        {t("settings.connection.status")} <span className="text-foreground">{connection}</span> <Dot className="inline h-4 w-4 align-middle" aria-hidden /> {t("settings.connection.transport")} <span className="text-foreground">{transportLabel}</span>
       </div>
     </div>
   );

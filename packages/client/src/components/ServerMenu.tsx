@@ -3,6 +3,7 @@ import { useState } from "react";
 import { usePlatform } from "../platform/context.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { useController, useSessionState } from "../react/context.js";
+import { t as translate, useT } from "../i18n/index.js";
 import { selectActiveServer, selectScopeForServer, type JoinedServer } from "../store/context.js";
 import { SignInDialog } from "./SignInDialog.js";
 import {
@@ -36,6 +37,7 @@ import {
  * and the destructive one sat one keystroke from a row you meant to select.
  */
 export function ServerMenu() {
+  const t = useT();
   const platform = usePlatform();
   const controller = useController();
   const servers = useSessionState((s) => s.servers);
@@ -88,10 +90,10 @@ export function ServerMenu() {
             type="button"
             // "servers", not "accounts": the corner switches servers, and there is no account in
             // this model to name. Three unit tests, a rail test and an e2e reach it by this name.
-            aria-label="servers"
+            aria-label={t("connection.serverMenu.triggerAria")}
             title={activeServer
               ? `${relayLabel(activeServer.relayUrl)} · ${activeServer.displayName}`
-              : "Servers"}
+              : t("connection.serverMenu.triggerTitleNone")}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             {/* The active server's initial, so the corner names where you are without being opened.
@@ -109,12 +111,12 @@ export function ServerMenu() {
             // A label, not a disabled row: nothing here is unavailable - there is simply nothing
             // joined yet, and the one thing to press is right below the separator.
             <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-              No servers yet
+              {t("connection.serverMenu.noServers")}
             </DropdownMenuLabel>
           ) : (
             <>
               <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
-                Servers
+                {t("connection.serverMenu.serversLabel")}
               </DropdownMenuLabel>
               <DropdownMenuRadioGroup value={active.contextId} onValueChange={switchTo}>
                 {servers.map((server) => {
@@ -141,14 +143,14 @@ export function ServerMenu() {
                       // Both halves, in the name as well as on screen: with two identities on one
                       // server the host does not identify a row, and with one identity per server
                       // the display name might still be the same person's name twice over.
-                      aria-label={`switch to ${host} (as ${who})`}
+                      aria-label={t("connection.serverMenu.switchAria", { host, who })}
                     >
                       <span className="min-w-0">
                         {/* Host first, because the row names a server. Who you are on it is the
                             qualifier - which is the other way round from #194, where the row named
                             an account and the host qualified it. */}
                         <span className="block truncate">{host}</span>
-                        <span className="block truncate text-xs text-muted-foreground">as {who}</span>
+                        <span className="block truncate text-xs text-muted-foreground">{t("connection.serverMenu.rowWho", { who })}</span>
                       </span>
                     </DropdownMenuRadioItem>
                   );
@@ -157,33 +159,38 @@ export function ServerMenu() {
             </>
           )}
           <DropdownMenuSeparator />
-          <DropdownMenuItem aria-label="join a server" onSelect={() => setJoining(true)}>
+          <DropdownMenuItem aria-label={t("connection.serverMenu.joinAria")} onSelect={() => setJoining(true)}>
             <Plus aria-hidden />
-            Join a server...
+            {t("connection.serverMenu.join")}
           </DropdownMenuItem>
           {activeServer ? (
             <>
               <DropdownMenuItem
-                aria-label={`open web dashboard ${relayLabel(activeServer.relayUrl)}`}
+                aria-label={t("connection.serverMenu.dashboardAria", { host: relayLabel(activeServer.relayUrl) })}
                 // Reported rather than dropped: the browser hop is silently ignored in a packaged
                 // window unless it goes through the host process (#47).
                 onSelect={() => {
                   void Promise.resolve(platform.openExternal(activeServer.relayUrl)).catch(
                     (error: unknown) => {
-                      reportWorkbenchProblem(`Could not open ${activeServer.relayUrl}`, error);
+                      // `translate`, not the hook's `t`: this fires long after render, and the
+                      // message should read in whatever language is current when it fails.
+                      reportWorkbenchProblem(
+                        translate("connection.serverMenu.openFailed", { url: activeServer.relayUrl }),
+                        error,
+                      );
                     },
                   );
                 }}
               >
                 <ExternalLink aria-hidden />
-                Open web dashboard
+                {t("connection.serverMenu.dashboard")}
               </DropdownMenuItem>
               <DropdownMenuItem
-                aria-label={`sign out of ${relayLabel(activeServer.relayUrl)}`}
+                aria-label={t("connection.serverMenu.signOutAria", { host: relayLabel(activeServer.relayUrl) })}
                 onSelect={() => { void signOut(activeServer.serverId); }}
               >
                 <LogOut aria-hidden />
-                Sign out
+                {t("connection.serverMenu.signOut")}
               </DropdownMenuItem>
             </>
           ) : null}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { formatLeaseRemaining } from "./turn.js";
 import { useSessionState } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 
 /**
  * How often the countdown re-reads the clock.
@@ -38,6 +39,7 @@ const TICK_MS = 1_000;
  * re-attach (`Manager.attach`), and the countdown comes back with it.
  */
 export function LeaseCountdown({ expiresAt }: { expiresAt: string }) {
+  const t = useT();
   const live = useSessionState((s) => s.connection === "connected");
   const [now, setNow] = useState(() => Date.now());
   /**
@@ -92,5 +94,7 @@ export function LeaseCountdown({ expiresAt }: { expiresAt: string }) {
   if (!live) return null;
   const text = formatLeaseRemaining(expiresAt, now);
   if (text === undefined) return null;
-  return <span aria-label="turn lease"> - {text}</span>;
+  // The separator is punctuation joining this to the holder's name in `SessionPanel`, not a phrase,
+  // so it stays in the markup rather than becoming a key nobody could translate meaningfully.
+  return <span aria-label={t("session.leaseCountdown.aria")}> - {text}</span>;
 }

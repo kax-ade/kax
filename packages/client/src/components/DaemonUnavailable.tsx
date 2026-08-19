@@ -1,4 +1,6 @@
 import type { ReactElement, ReactNode } from "react";
+import { Trans } from "react-i18next";
+import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 
 /**
@@ -49,25 +51,33 @@ export function DaemonUnavailable({
    */
   diagnosed?: boolean;
 }): ReactElement {
+  const t = useT();
   const noDaemon = variant === "no-daemon" && diagnosed !== true;
 
   return (
     <section
-      aria-label="daemon unavailable"
+      aria-label={t("connection.daemonUnavailable.sectionAria")}
       className="mx-auto flex h-full max-w-xl flex-col justify-center px-6 py-10"
     >
       <div className="rounded-md bg-card p-6 shadow-lg">
         <h1 className="font-display text-xl font-semibold tracking-tight">
-          {noDaemon ? "No daemon reachable" : "Couldn't connect to the daemon"}
+          {noDaemon
+            ? t("connection.daemonUnavailable.titleNoDaemon")
+            : t("connection.daemonUnavailable.titleFailed")}
         </h1>
 
         {noDaemon ? (
           <p className="mt-2 text-sm text-muted-foreground">
-            CADRE drives agents through a <span className="font-mono">cadred</span> daemon on this
-            machine. Nothing answered at:
+            {/* `Trans` rather than two `t()` calls either side of the mono span: the sentence has to
+                stay one translatable unit, and where `cadred` falls inside it is the translator's
+                decision, not this file's. */}
+            <Trans
+              i18nKey="connection.daemonUnavailable.noDaemonBody"
+              components={{ mono: <span className="font-mono" /> }}
+            />
           </p>
         ) : (
-          <p className="mt-2 text-sm text-muted-foreground">Tried to connect to:</p>
+          <p className="mt-2 text-sm text-muted-foreground">{t("connection.daemonUnavailable.failedLead")}</p>
         )}
 
         <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">
@@ -76,14 +86,13 @@ export function DaemonUnavailable({
 
         {noDaemon && canManageDaemon === true ? (
           <p className="mt-4 text-sm text-muted-foreground">
-            This app can run one for you. Start it below, or manage it in Settings under
-            Connection.
+            {t("connection.daemonUnavailable.manageHint")}
           </p>
         ) : null}
 
         {noDaemon && canManageDaemon !== true ? (
           <div className="mt-4">
-            <p className="text-sm text-muted-foreground">Start one in a terminal:</p>
+            <p className="text-sm text-muted-foreground">{t("connection.daemonUnavailable.terminalHint")}</p>
             <p className="mt-2 select-all rounded-md bg-background px-3 py-2 font-mono text-sm">
               cadre up
             </p>
@@ -95,12 +104,12 @@ export function DaemonUnavailable({
         ) : null}
 
         <div className="mt-5 flex flex-wrap gap-2">
-          <Button type="button" aria-label="retry daemon connection" onClick={onRetry}>
-            Retry
+          <Button type="button" aria-label={t("connection.daemonUnavailable.retryAria")} onClick={onRetry}>
+            {t("connection.daemonUnavailable.retry")}
           </Button>
           {noDaemon && canManageDaemon === true && onOpenSettings !== undefined ? (
-            <Button type="button" variant="outline" aria-label="open daemon settings" onClick={onOpenSettings}>
-              Open settings
+            <Button type="button" variant="outline" aria-label={t("connection.daemonUnavailable.openSettingsAria")} onClick={onOpenSettings}>
+              {t("connection.daemonUnavailable.openSettings")}
             </Button>
           ) : null}
           {actions}

@@ -16,5 +16,9 @@
     "react-dom": "^18",
     "typescript": "^5.6",
     "vite": "^5"
+  },
+  "dependencies": {
+    "i18next": "^26.3.6",
+    "react-i18next": "^17.0.11"
   }
 }

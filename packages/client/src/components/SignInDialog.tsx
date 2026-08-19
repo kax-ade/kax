@@ -5,6 +5,7 @@ import { useSessionState } from "../react/context.js";
 import { enrolDevice, type EnrolmentDeps } from "../relay/enrolment.js";
 import type { AltchaDeps } from "../altcha/useAltcha.js";
 import type { JoinedServer } from "../store/context.js";
+import { useT, type MessageKey } from "../i18n/index.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { CredentialsStep, type Credentials } from "./signin/CredentialsStep.js";
 import { RelayStep } from "./signin/RelayStep.js";
@@ -61,6 +62,7 @@ export function SignInDialog({
    */
   officialRelayUrl?: string;
 }) {
+  const t = useT();
   const [step, setStep] = useState<Step>({ kind: "relay" });
   const knownServers = useSessionState((s) => s.servers);
   const addServer = useSessionState((s) => s.addServer);
@@ -197,9 +199,9 @@ export function SignInDialog({
 
   return (
     <Dialog open onOpenChange={(open) => { if (!open) onClose(); }}>
-      <DialogContent className="max-h-[90vh] overflow-y-auto" aria-label="join a server">
+      <DialogContent className="max-h-[90vh] overflow-y-auto" aria-label={t("signin.dialog.aria")}>
         <DialogHeader>
-          <DialogTitle>{titleFor(step)}</DialogTitle>
+          <DialogTitle>{t(TITLE_KEYS[step.kind])}</DialogTitle>
         </DialogHeader>
 
         {step.kind === "relay" ? (
@@ -223,7 +225,7 @@ export function SignInDialog({
         {step.kind === "enrolling" ? (
           <div className="flex items-center gap-3 py-6" role="status">
             <span className="h-2 w-2 animate-pulse rounded-full bg-primary" aria-hidden />
-            <span className="text-sm text-muted-foreground">Setting up this device...</span>
+            <span className="text-sm text-muted-foreground">{t("signin.dialog.enrolling")}</span>
           </div>
         ) : null}
 
@@ -253,7 +255,7 @@ export function SignInDialog({
               className="text-sm underline underline-offset-4"
               onClick={() => setStep({ kind: "relay" })}
             >
-              Start again
+              {t("signin.dialog.startAgain")}
             </button>
           </div>
         ) : null}
@@ -262,19 +264,18 @@ export function SignInDialog({
   );
 }
 
-function titleFor(step: Step): string {
-  switch (step.kind) {
-    case "relay":
-      return "Join a server";
-    case "credentials":
-      return "Sign in";
-    case "enrolling":
-      return "Setting up";
-    case "show-code":
-      return "Save your recovery code";
-    case "recover":
-      return "Recover this device";
-    case "failed":
-      return "Something went wrong";
-  }
-}
+/**
+ * Keys, not titles, and `as const` so each stays a literal the `t` overloads accept.
+ *
+ * Resolving in this map would be resolving at whatever language was current when the module was
+ * imported; the header reads it through `t` at render time instead, so it follows a language
+ * change like everything else on screen.
+ */
+const TITLE_KEYS = {
+  relay: "signin.dialog.titleRelay",
+  credentials: "signin.dialog.titleCredentials",
+  enrolling: "signin.dialog.titleEnrolling",
+  "show-code": "signin.dialog.titleShowCode",
+  recover: "signin.dialog.titleRecover",
+  failed: "signin.dialog.titleFailed",
+} as const satisfies Record<Step["kind"], MessageKey>;

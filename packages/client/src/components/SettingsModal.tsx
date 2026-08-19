@@ -7,16 +7,21 @@ import { KeybindingsSettings } from "./settings/KeybindingsSettings.js";
 import { AccountSettings } from "./settings/AccountSettings.js";
 import { AboutSettings } from "./settings/AboutSettings.js";
 import { Button } from "./ui/button.js";
+import { useT, type MessageKey } from "../i18n/index.js";
 
 export type SettingsSection = "appearance" | "connection" | "keybindings" | "account" | "about";
 
-const SECTIONS: { id: SettingsSection; label: string }[] = [
-  { id: "appearance", label: "Appearance" },
-  { id: "connection", label: "Connection" },
-  { id: "keybindings", label: "Keybindings" },
-  { id: "account", label: "Account" },
-  { id: "about", label: "About" },
-];
+/**
+ * Holds keys, not labels. The array is module scope, so resolving the text here would translate it
+ * once at import and leave the navigation in the launch language for the rest of the process.
+ */
+const SECTIONS = [
+  { id: "appearance", labelKey: "settings.modal.appearance" },
+  { id: "connection", labelKey: "settings.modal.connection" },
+  { id: "keybindings", labelKey: "settings.modal.keybindings" },
+  { id: "account", labelKey: "settings.modal.account" },
+  { id: "about", labelKey: "settings.modal.about" },
+] as const satisfies readonly { id: SettingsSection; labelKey: MessageKey }[];
 
 export function SettingsModal({
   open,
@@ -27,6 +32,7 @@ export function SettingsModal({
   onClose: () => void;
   initialSection?: SettingsSection;
 }) {
+  const t = useT();
   const [section, setSection] = useState<SettingsSection>(initialSection);
   /**
    * Follow the section a caller opens on **during render**, not in an effect.
@@ -60,14 +66,14 @@ export function SettingsModal({
   const current = SECTIONS.find((s) => s.id === section) ?? SECTIONS[0];
 
   return (
-    <Modal open={open} title="Settings" onClose={onClose}>
+    <Modal open={open} title={t("settings.modal.title")} onClose={onClose}>
       <div className="flex h-[560px] max-h-[80vh] w-[820px] max-w-[90vw]">
         {/* `bg-accent`, not the `bg-background/40` this used to carry beside its rule: the dialog
             is `bg-background`, so a 40% wash of that token over itself is the same pixels, and with
             the rule gone the navigation had nothing left to separate it from the section it opens.
             The translucent accent is the one token that steps in from a dialog surface. */}
-        <nav aria-label="settings sections" className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
-          <div className="px-2 pb-2 text-sm font-semibold">Settings</div>
+        <nav aria-label={t("settings.modal.navAria")} className="scrollbar-monaco w-44 shrink-0 overflow-y-auto bg-accent p-2">
+          <div className="px-2 pb-2 text-sm font-semibold">{t("settings.modal.title")}</div>
           {SECTIONS.map((s) => (
             <button
               key={s.id}
@@ -75,14 +81,14 @@ export function SettingsModal({
               className={cn("w-full rounded-md px-2 py-1 text-left text-xs", s.id === section ? "bg-accent font-medium" : "hover:bg-accent")}
               onClick={() => setSection(s.id)}
             >
-              {s.label}
+              {t(s.labelKey)}
             </button>
           ))}
         </nav>
         <div className="flex min-w-0 flex-1 flex-col">
           <div className="flex items-center justify-between px-4 py-2">
-            <span className="text-sm font-medium">{current.label}</span>
-            <Button variant="ghost" size="icon" aria-label="close settings" onClick={onClose}>
+            <span className="text-sm font-medium">{t(current.labelKey)}</span>
+            <Button variant="ghost" size="icon" aria-label={t("settings.modal.closeAria")} onClick={onClose}>
               <span aria-hidden>&times;</span>
             </Button>
           </div>

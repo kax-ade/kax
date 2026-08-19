@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { Ban, Check, X } from "lucide-react";
 import { isTypingTarget } from "../hooks/useKeybindings.js";
+import { useT } from "../i18n/index.js";
 
 /**
  * How long **Allow** stays inert after a request appears.
@@ -62,6 +63,7 @@ export function PermissionPrompt({
    */
   withdrawal?: { reason: string };
 }) {
+  const t = useT();
   const container = useRef<HTMLDivElement>(null);
   const denyButton = useRef<HTMLButtonElement>(null);
   /** Where focus was when this became actionable, so a decision hands it straight back. */
@@ -171,19 +173,27 @@ export function PermissionPrompt({
       }}
     >
       <span className="sr-only" id={titleId}>
-        Permission request
+        {t("spawn.permissionPrompt.title")}
       </span>
-      <span id={bodyId}>Permission requested: {tool}</span>
+      <span id={bodyId}>{t("spawn.permissionPrompt.body", { tool })}</span>
       <span className="ml-auto flex gap-2">
         {resolution ? (
+          /*
+            The decision and the decider are one key rather than "Approved" beside a hand-written
+            " by ": the word order of "X by Y" is not universal, and a translator handed "Approved"
+            alone cannot see what follows it. The icon stays outside, which is what keeps the space
+            in front of the sentence exactly where it was.
+          */
           <span className="text-muted-foreground">
-            {resolution.decision === "allow" ? <><Check className="inline h-3 w-3" aria-hidden /> Approved</> : <><X className="inline h-3 w-3" aria-hidden /> Denied</>} by {resolution.name}
+            {resolution.decision === "allow"
+              ? <><Check className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.approvedBy", { name: resolution.name })}</>
+              : <><X className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.deniedBy", { name: resolution.name })}</>}
           </span>
         ) : withdrawal ? (
           // "Withdrawn", never "Denied by …": the reason travels verbatim from whoever withdrew it,
           // and no name goes on a line nobody signed.
           <span className="text-muted-foreground">
-            <Ban className="inline h-3 w-3" aria-hidden /> Withdrawn - {withdrawal.reason}
+            <Ban className="inline h-3 w-3" aria-hidden /> {t("spawn.permissionPrompt.withdrawn", { reason: withdrawal.reason })}
           </span>
         ) : (
           <>
@@ -198,7 +208,7 @@ export function PermissionPrompt({
               disabled={decided || !armed}
               onClick={() => { setSentFor(requestId); onDecide(requestId, "allow"); }}
             >
-              {decided ? "Sending…" : "Allow"}
+              {decided ? t("spawn.permissionPrompt.sending") : t("spawn.permissionPrompt.allow")}
             </button>
             {/*
               **Deny is never delayed and never gated on `armed`.** It is the conservative answer, and
@@ -211,7 +221,7 @@ export function PermissionPrompt({
               disabled={decided}
               onClick={() => { setSentFor(requestId); onDecide(requestId, "deny"); }}
             >
-              {decided ? "Sending…" : "Deny"}
+              {decided ? t("spawn.permissionPrompt.sending") : t("spawn.permissionPrompt.deny")}
             </button>
           </>
         )}

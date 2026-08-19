@@ -5,6 +5,7 @@ import { buildGuardianShares, buildOrgShares } from "../crypto/shamir.js";
 import { provisionGuardianShares, deleteGuardianShares } from "../relay/recovery-shares.js";
 import { provisionOrgRecovery, deleteOrgRecovery } from "../relay/org-recovery.js";
 import { updateWorkspaceArchiveSettings } from "../relay/archive-settings.js";
+import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Input } from "./ui/input.js";
 import { Label } from "./ui/label.js";
@@ -47,6 +48,7 @@ export function RecoveryConfigPanel({
   fetchImpl = fetch,
   onSaved,
 }: RecoveryConfigPanelProps) {
+  const t = useT();
   const [mode, setMode] = useState<RecoveryMode>(initialMode);
   const [selectedGuardianIds, setSelectedGuardianIds] = useState(() => guardianDevices.slice(0, 3).map((device) => device.deviceId));
   const [selectedAdminIds, setSelectedAdminIds] = useState(() => adminDevices.slice(0, 5).map((device) => device.deviceId));
@@ -104,7 +106,7 @@ export function RecoveryConfigPanel({
           shares,
         }, fetchImpl);
       }
-      setStatus("Saved");
+      setStatus(t("signin.recoveryConfig.saved"));
       onSaved?.(mode);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
@@ -116,22 +118,24 @@ export function RecoveryConfigPanel({
   return (
     <section className="flex w-full max-w-2xl flex-col gap-4 p-4 text-sm">
       <div className="flex items-center justify-between gap-3">
-        <h2 className="text-base font-semibold">Workspace recovery</h2>
+        <h2 className="text-base font-semibold">{t("signin.recoveryConfig.title")}</h2>
         <select
-          aria-label="recovery mode"
+          aria-label={t("signin.recoveryConfig.modeAria")}
           className="h-9 rounded-md bg-accent px-3 text-sm"
           value={mode}
           onChange={(event) => setMode(event.target.value as RecoveryMode)}
         >
-          <option value="none">none</option>
-          <option value="guardians">guardians</option>
-          <option value="org-key">org-key</option>
+          {/* The `value` is the wire mode and never moves; only the label is translated. */}
+          <option value="none">{t("signin.recoveryConfig.modeNone")}</option>
+          <option value="guardians">{t("signin.recoveryConfig.modeGuardians")}</option>
+          <option value="org-key">{t("signin.recoveryConfig.modeOrgKey")}</option>
         </select>
       </div>
 
       {mode === "guardians" ? (
         <DeviceChooser
-          label="Guardian devices"
+          idPrefix="guardian"
+          label={t("signin.recoveryConfig.guardianDevices")}
           devices={guardianDevices}
           selectedIds={selectedGuardianIds}
           threshold={guardianThreshold}
@@ -143,7 +147,8 @@ export function RecoveryConfigPanel({
 
       {mode === "org-key" ? (
         <DeviceChooser
-          label="Admin devices"
+          idPrefix="admin"
+          label={t("signin.recoveryConfig.adminDevices")}
           devices={adminDevices}
           selectedIds={selectedAdminIds}
           threshold={orgThreshold}
@@ -156,7 +161,7 @@ export function RecoveryConfigPanel({
       <div className="flex items-center gap-2">
         <Button type="button" onClick={() => void submit()} disabled={busy || (mode === "guardians" && selectedGuardians.length < 2) || (mode === "org-key" && selectedAdmins.length < 2)}>
           {mode === "none" ? <RotateCcw aria-hidden /> : mode === "guardians" ? <ShieldCheck aria-hidden /> : <KeyRound aria-hidden />}
-          {busy ? "Saving" : "Save"}
+          {busy ? t("signin.recoveryConfig.savingCta") : t("signin.recoveryConfig.saveCta")}
         </Button>
         {status ? <span className="text-xs text-muted-foreground">{status}</span> : null}
         {error ? <span className="text-xs text-destructive">{error}</span> : null}
@@ -166,6 +171,7 @@ export function RecoveryConfigPanel({
 }
 
 function DeviceChooser({
+  idPrefix,
   label,
   devices,
   selectedIds,
@@ -174,6 +180,8 @@ function DeviceChooser({
   onToggle,
   onThreshold,
 }: {
+  /** DOM ids, kept ASCII and stable: `label` is translated, and an id is not a place for prose. */
+  idPrefix: string;
   label: string;
   devices: RecoveryDeviceOption[];
   selectedIds: string[];
@@ -182,6 +190,7 @@ function DeviceChooser({
   onToggle: (deviceId: string) => void;
   onThreshold: (value: number) => void;
 }) {
+  const t = useT();
   const max = Math.max(2, selectedIds.length);
   return (
     <div className="flex flex-col gap-3">
@@ -189,7 +198,7 @@ function DeviceChooser({
         {devices.map((device) => (
           <label key={device.deviceId} className="flex min-h-12 items-center gap-2 rounded-md bg-accent px-3 py-2">
             <input
-              aria-label={`${label} ${device.name}`}
+              aria-label={t("signin.recoveryConfig.deviceAria", { label, name: device.name })}
               type="checkbox"
               checked={selectedIds.includes(device.deviceId)}
               onChange={() => onToggle(device.deviceId)}
@@ -199,10 +208,10 @@ function DeviceChooser({
         ))}
       </div>
       <div className="flex max-w-xs flex-col gap-1.5">
-        <Label htmlFor={`${label}-threshold`} className="text-xs">Threshold</Label>
+        <Label htmlFor={`${idPrefix}-threshold`} className="text-xs">{t("signin.recoveryConfig.thresholdLabel")}</Label>
         <Input
-          id={`${label}-threshold`}
-          aria-label={`${label} threshold`}
+          id={`${idPrefix}-threshold`}
+          aria-label={t("signin.recoveryConfig.thresholdAria", { label })}
           type="number"
           min={2}
           max={max}

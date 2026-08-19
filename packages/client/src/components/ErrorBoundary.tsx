@@ -19,6 +19,9 @@
  * equivalent, and there is still no way to write a boundary as a function component.
  */
 import { Component, type ErrorInfo, type ReactNode } from "react";
+// A class component, so the bound standalone `t` rather than the `useT` hook. An error boundary
+// that does not re-render on a language change is an acceptable trade for one that cannot use hooks.
+import { t } from "../i18n/index.js";
 
 export interface ErrorBoundaryProps {
   children: ReactNode;
@@ -74,14 +77,14 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
   override render(): ReactNode {
     const { failed, error } = this.state;
     if (!failed) return this.props.children;
-    const label = this.props.label ?? "the app";
+    const label = this.props.label ?? t("misc.errorBoundary.defaultLabel");
     return (
       <div
         role="alert"
-        aria-label={`${label} failed to render`}
+        aria-label={t("misc.errorBoundary.failedAria", { label })}
         className="flex h-full min-h-0 min-w-0 flex-col items-center justify-center gap-3 bg-background px-6 py-8 text-center"
       >
-        <p className="text-sm font-medium text-foreground">Something in {label} failed to render.</p>
+        <p className="text-sm font-medium text-foreground">{t("misc.errorBoundary.failed", { label })}</p>
         {/*
           The reason, verbatim. A boundary that says only "something went wrong" is a boundary that
           costs a bug report its one piece of evidence.
@@ -93,7 +96,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
             className="h-control rounded-md px-3 text-sm hover:bg-accent"
             onClick={this.retry}
           >
-            Try again
+            {t("misc.errorBoundary.tryAgain")}
           </button>
           {this.props.offerReload ? (
             <button
@@ -101,7 +104,7 @@ export class ErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundarySt
               className="h-control rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground hover:opacity-90"
               onClick={() => window.location.reload()}
             >
-              Reload
+              {t("misc.errorBoundary.reload")}
             </button>
           ) : null}
         </div>

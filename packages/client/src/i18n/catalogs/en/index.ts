@@ -1,0 +1,34 @@
+/**
+ * The English catalog, and the source of truth for both the key space and the *type* of every
+ * other locale (see ../zh-CN/index.ts).
+ *
+ * One file per area rather than one big object, because the areas are edited independently and a
+ * single file would serialise every change to it. The area list is fixed here; adding a key means
+ * editing one area file and nothing else.
+ */
+import { common } from "./common.js";
+import { connection } from "./connection.js";
+import { misc } from "./misc.js";
+import { project } from "./project.js";
+import { session } from "./session.js";
+import { settings } from "./settings.js";
+import { shell } from "./shell.js";
+import { signin } from "./signin.js";
+import { spawn } from "./spawn.js";
+import { workbench } from "./workbench.js";
+
+export const en = {
+  common,
+  connection,
+  misc,
+  project,
+  session,
+  settings,
+  shell,
+  signin,
+  spawn,
+  workbench,
+};
+
+/** The shape every other locale must satisfy exactly. */
+export type Catalog = typeof en;

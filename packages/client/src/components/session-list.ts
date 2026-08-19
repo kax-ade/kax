@@ -9,6 +9,7 @@ import type {
   VcsHealth,
 } from "@cadre/protocol";
 import { NO_DIRECTORY_KEY, groupSessionsByMachine, normalizePath, type ProjectGroup } from "./machine-overview.js";
+import { t } from "../i18n/index.js";
 
 /**
  * The chat list's model: one project at a time, its sessions grouped by the machine they run on.
@@ -246,8 +247,21 @@ function time(iso: string): number {
 
 const TITLE_LIMIT = 64;
 
-/** Fallback title for a session with no name and nothing a human said in it yet. */
+/**
+ * Fallback title for a session with no name and nothing a human said in it yet.
+ *
+ * The **English** text, deliberately: what {@link sessionTitle} renders comes from
+ * `session.sessionList.untitled` and follows the active locale, but a module-scope constant cannot
+ * -- it would freeze whatever language was loaded when this file was first imported. Kept because
+ * the placeholder is one string in one place either way, and naming it is what makes the two call
+ * sites below obviously the same fallback.
+ */
 export const UNTITLED_SESSION = "Untitled session";
+
+/** The localized form of {@link UNTITLED_SESSION}, resolved per call rather than per load. */
+function untitledSession(): string {
+  return t("session.sessionList.untitled");
+}
 
 /**
  * Titles already derived, keyed on the **event array's identity**.
@@ -261,8 +275,13 @@ export const UNTITLED_SESSION = "Untitled session";
  * Identity is a sound key because `transcripts` hands out a new array exactly when it changes -
  * `insertBySeq` copies rather than pushing, deliberately, so that React and the conversion memo see
  * a change. A `WeakMap` so a closed session's transcript is not held alive by its title.
+ *
+ * `title: undefined` means "this transcript yielded no title of its own", not "not cached": the
+ * placeholder is localized, so caching the *resolved* fallback would hand a Chinese reader the
+ * English one (or the reverse) for the life of the transcript. The walk is what is memoized; the
+ * word is looked up per call.
  */
-const titleCache = new WeakMap<SessionEventMsg[], { name: string; title: string }>();
+const titleCache = new WeakMap<SessionEventMsg[], { name: string; title: string | undefined }>();
 
 /**
  * What to call a session: its name, else the first thing the human asked it - the same rule the
@@ -274,13 +293,13 @@ export function sessionTitle(session: SessionSummary, transcripts: Map<string, S
   if (named) return named;
 
   const events = transcripts.get(session.sessionId);
-  if (events === undefined) return UNTITLED_SESSION;
+  if (events === undefined) return untitledSession();
   // `name` is part of the key as well as the array: a rename to blank falls back to the transcript,
   // and caching on the array alone would keep answering with the title derived under the old name.
   const cached = titleCache.get(events);
-  if (cached !== undefined && cached.name === named) return cached.title;
+  if (cached !== undefined && cached.name === named) return cached.title ?? untitledSession();
 
-  let title = UNTITLED_SESSION;
+  let title: string | undefined;
   for (const event of events) {
     if (event.event.kind !== "user_message") continue;
     const data = event.event.data as { text?: unknown } | null;
@@ -291,22 +310,33 @@ export function sessionTitle(session: SessionSummary, transcripts: Map<string, S
     }
   }
   titleCache.set(events, { name: named, title });
-  return title;
+  return title ?? untitledSession();
 }
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const DAY = 24 * HOUR;
 
-/** "2m ago" - short enough to sit on the row beside a title that still has room to read. */
+/**
+ * "2m ago" - short enough to sit on the row beside a title that still has room to read.
+ *
+ * Deliberately **not** `Intl.RelativeTimeFormat`. It is the obvious tool and it is the wrong one
+ * here: its `narrow` style still renders "5 min. ago" in English, which is half again as wide as
+ * the column this has to fit and a change to text the sidebar's tests pin. The unit letters are
+ * catalog values instead, so a locale that needs a different abbreviation gets one without the
+ * width being decided by the formatter.
+ *
+ * The last branch stays on `toLocaleDateString` untouched: past a week the row shows a date, and a
+ * date is exactly what the platform formatter is right about.
+ */
 export function relativeTime(iso: string, now: number = Date.now()): string {
   const at = time(iso);
   if (at === 0) return "";
   const elapsed = now - at;
-  if (elapsed < MINUTE) return "just now";
-  if (elapsed < HOUR) return `${Math.floor(elapsed / MINUTE)}m ago`;
-  if (elapsed < DAY) return `${Math.floor(elapsed / HOUR)}h ago`;
-  if (elapsed < 7 * DAY) return `${Math.floor(elapsed / DAY)}d ago`;
+  if (elapsed < MINUTE) return t("session.sessionList.justNow");
+  if (elapsed < HOUR) return t("session.sessionList.minutesAgo", { count: Math.floor(elapsed / MINUTE) });
+  if (elapsed < DAY) return t("session.sessionList.hoursAgo", { count: Math.floor(elapsed / HOUR) });
+  if (elapsed < 7 * DAY) return t("session.sessionList.daysAgo", { count: Math.floor(elapsed / DAY) });
   return new Date(at).toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
@@ -592,7 +622,7 @@ export function buildChatListModel(input: ChatListInput): ChatListModel {
           registered.set(project.projectId, entry);
         }
       } else if (project.key === NO_DIRECTORY_KEY) {
-        none ??= entryFor(NO_PROJECT_KEY, "Not in project", undefined, "none");
+        none ??= entryFor(NO_PROJECT_KEY, t("session.sessionList.noProject"), undefined, "none");
         entry = none;
       } else if (byPath.has(project.key.slice(NO_DIRECTORY_KEY.length))) {
         entry = byPath.get(project.key.slice(NO_DIRECTORY_KEY.length))!;
