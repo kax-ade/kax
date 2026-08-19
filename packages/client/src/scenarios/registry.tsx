@@ -10,7 +10,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -25,14 +25,15 @@ import type { Platform } from "../platform/types.js";
 import { BUILD_VERSION } from "../platform/buildVersion.js";
 import type { RoutableSession } from "../workbench/services.js";
 import { explorerRoots, explorerScope, type WorkspaceRootSpec } from "../workbench/roots.js";
-import { buildChatListModel } from "../components/session-list.js";
+import { buildChatListModel, pathOption } from "../components/session-list.js";
 import { detectWindows } from "../workbench/fsProvider.js";
 import { setFileDecorations, worktreeFileDecorations } from "../workbench/fileDecorations.js";
 import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
-import { RelayControls } from "../components/RelayControls.js";
+import { MachinesSection } from "../components/workspace/MachinesSection.js";
+import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
 import { SignInDialog } from "../components/SignInDialog.js";
 import { signInScenarioNodes, signInScenarioTitles, signInScenarioDescriptions } from "./signin-scenarios.js";
@@ -992,7 +993,7 @@ function seedDiffableWorktree(store: StoreApi<SessionState>, sessionId: string):
  *
  * Driven rather than posed: the radio is **clicked**, so a screenshot of the terminal variant is
  * evidence that choosing it really reveals the costs and the size picker - not that a plausible-looking
- * control exists. `SpawnFlow` is reached through `ProjectSwitcher` -> `SpawnButton` in the app; rendered
+ * control exists. `SpawnFlow` is reached through the `+` on a machine row in the chat list; rendered
  * directly here because the dialog is what the shot is of.
  */
 function OpenSpawnFlow({ chosen }: { chosen: "chat" | "terminal" }) {
@@ -1034,7 +1035,16 @@ function OpenSpawnFlow({ chosen }: { chosen: "chat" | "terminal" }) {
     };
   }, [chosen]);
 
-  return <SpawnFlow project={SIDEBAR_PROJECT} onClose={() => {}} />;
+  // One known path on one machine, which is the local-project shape: no `orgProject`, so the Path
+  // select stays out of the way and these shots keep framing the choice they are about.
+  return (
+    <SpawnFlow
+      machineId={SIDEBAR_PROJECT.machineId}
+      entryName={SIDEBAR_PROJECT.name}
+      paths={[pathOption(SIDEBAR_PROJECT)]}
+      onClose={() => {}}
+    />
+  );
 }
 
 /**
@@ -1088,18 +1098,25 @@ function ScenarioPtyActivity({
   return <SessionPanel sessionId={sessionId} kind="chat" onOpenView={() => {}} />;
 }
 
-function OpenRelayControls({ fetchImpl }: { fetchImpl?: typeof fetch }) {
-  const host = useRef<HTMLDivElement>(null);
-
+/**
+ * Clicks one control after mount, so a scenario can photograph a state that only exists *after* a
+ * press - a generated invite code being the case that needs it.
+ *
+ * A layout effect rather than an event in the spec, because a scenario is a screenshot target: the
+ * page has to arrive already in the state, not reach it once something drives it.
+ *
+ * Searched from `document` and not from a wrapper node, which is the whole reason this comment is
+ * here: a `Modal` renders through a Radix portal onto `document.body`, so its button is nowhere
+ * inside the children this component wraps, and a scoped `querySelector` finds nothing and reports
+ * nothing - the scenario photographs the *un*pressed state and looks merely disappointing rather
+ * than broken. The label is the control's accessible name and unique on the page.
+ */
+function AutoPress({ label, children }: { label: string; children: ReactNode }) {
   useLayoutEffect(() => {
-    host.current?.querySelector("button")?.click();
-  }, []);
+    document.querySelector<HTMLButtonElement>(`[aria-label="${label}"]`)?.click();
+  }, [label]);
 
-  return (
-    <div ref={host} className="relative flex justify-end">
-      <RelayControls fetchImpl={fetchImpl} />
-    </div>
-  );
+  return <div className="h-full">{children}</div>;
 }
 
 function sleep(ms: number): Promise<void> {
@@ -2209,6 +2226,30 @@ function seedSidebar(store: StoreApi<SessionState>): void {
  * two identically named projects, each scoped to a single host. The org tree is what says the two
  * checkouts are one project - and only then can the chat list group its sessions by host.
  */
+/**
+ * A relay context holding one workspace, with the caller in it at `role`.
+ *
+ * The role is the argument because it is the only thing the workspace-settings scenarios differ by:
+ * every management control on that page is gated on it, so a fixture that hard-coded `owner` could
+ * only ever photograph half the page.
+ */
+function seedManagedWorkspace(store: StoreApi<SessionState>, role: WorkspaceRole): void {
+  activateServer(store);
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  store.getState().setOrgTree({
+    workspaces: [
+      {
+        workspaceId: "workspace-core",
+        name: "Core",
+        role,
+        createdAt: "2026-06-25T00:00:00.000Z",
+        projects: [],
+      },
+    ],
+  }, RELAY_USER.serverId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+}
+
 function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
   // After the server, not before: everything below has to land in the relay context this scopes to.
   activateServer(store);
@@ -2276,6 +2317,71 @@ function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
   seedSession(store, claudeSession("chat-org-side", "C:/work/side-quest", {
     machineId: "machine-studio", projectId: "daemon-side", name: "Side quest", startedAt: minutesAgo(15),
   }));
+}
+
+/**
+ * A relay project with **no** checkout anywhere - the state a project is created in.
+ *
+ * The thing to look at is that it is not a dead end: `createOrgProject` never took a path, so a
+ * brand-new project has nothing registered under it, and the sidebar used to answer that by listing
+ * no machines and disabling the one `+`. Every machine in the workspace is listed instead, each with
+ * its own `+`, because the machine is what a spawn has to name and the path is asked for after it.
+ */
+function seedOrgVirtualProject(store: StoreApi<SessionState>): void {
+  activateServer(store);
+  seedMachines(store, [MACHINES[0], MACHINES[1]]);
+  store.getState().setOrgTree({
+    workspaces: [{
+      workspaceId: "workspace-core",
+      name: "Core",
+      role: "owner",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [{
+        projectId: "org-project-fresh",
+        workspaceId: "workspace-core",
+        name: "ingest-rewrite",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        checkouts: [],
+      }],
+    }],
+  }, RELAY_USER.serverId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+  store.getState().setActiveProjectKey("org:org-project-fresh");
+}
+
+/** The org project the per-session path picker is shot against: two checkouts, both on one machine. */
+const SPAWN_ORG_PROJECT: OrgProjectNode = {
+  projectId: "org-project-cadre",
+  workspaceId: "workspace-core",
+  name: "cadre",
+  createdAt: "2026-06-25T00:00:00.000Z",
+  checkouts: [
+    { checkoutId: "co-studio", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre", daemonProjectId: "project-cadre", createdAt: "2026-06-25T00:00:00.000Z" },
+    // No `daemonProjectId`: a path a teammate registered on this machine that this daemon has not
+    // been told about. Choosing it registers it on the way to the spawn, which is why the dialog can
+    // offer paths it holds no `ProjectInfo` for.
+    { checkoutId: "co-review", projectId: "org-project-cadre", machineId: "machine-studio", path: "C:/work/cadre-review", daemonProjectId: null, createdAt: "2026-06-25T00:00:00.000Z" },
+  ],
+};
+
+/**
+ * `/machines/{id}/owner` answering 200, through the `fetchImpl` seam the hook takes.
+ *
+ * A screenshot cannot wait on a relay, and ownership is what decides whether "New path" is offered
+ * at all - so the two-step login and the probe are answered here rather than mocked at the module
+ * boundary. 401 is the interesting *other* answer and it is a different scenario.
+ */
+function ownedMachineFetch(): typeof fetch {
+  return (async (url: string) => {
+    if (String(url).endsWith("/auth/challenge")) {
+      return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+    }
+    if (String(url).endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "scenario-token" }) };
+    if (String(url).includes("/owner")) {
+      return { ok: true, status: 200, json: async () => ({ userId: RELAY_USER.userId, publicKey: RELAY_USER.publicKey }) };
+    }
+    throw new Error(`ownedMachineFetch: unexpected ${String(url)}`);
+  }) as unknown as typeof fetch;
 }
 
 /**
@@ -3255,10 +3361,10 @@ export const SCENARIOS: Scenario[] = [
      * The relay context that outlived its server.
      *
      * `removeServer` drops the server and its pinned workspaces but leaves the context in
-     * place, and `ConnectionBar` sits outside `AppShell`'s login gate - so this is a state a user
-     * can be looking at. The endpoint is still that relay, which is why the bar names it, but the
-     * connection cannot come up until someone signs in again: without the `signed out` marker the
-     * header would read as a relay that is simply down.
+     * place - so this is a state a user can be looking at, and the sidebar still names the
+     * workspace it was scoped to. The endpoint is still that relay, which is why the Connection
+     * page names it, but the connection cannot come up until someone signs in again: without the
+     * `signed out` marker that page would read as a relay that is simply down.
      */
     id: "relay-signed-out",
     title: "Relay Workspace - signed out",
@@ -3591,6 +3697,70 @@ export const SCENARIOS: Scenario[] = [
       store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
       store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
       return renderComponent(store, controller, <OpenSpawnFlow chosen="chat" />);
+    },
+  },
+  {
+    id: "spawn-path-per-session",
+    title: "Spawn - the path is chosen when the session is",
+    description:
+      "The control at the top is the change: the project no longer carries a path, so the dialog asks "
+      + "for one. Both of this machine's known checkouts are offered - including `cadre-review`, which "
+      + "this daemon has never been told about (no `daemonProjectId`), registered on the way to the "
+      + "spawn rather than beforehand. `New path` is offered because the probe of "
+      + "`/machines/{id}/owner` came back 200; on a machine you do not own the list is all there is.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      seedMachines(store, [MACHINES[0]]);
+      store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+      store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+      return renderComponent(store, controller, (
+        <SpawnFlow
+          machineId="machine-studio"
+          entryName="cadre"
+          orgProject={SPAWN_ORG_PROJECT}
+          paths={[
+            pathOption(SIDEBAR_PROJECT, SPAWN_ORG_PROJECT.checkouts[0]),
+            { path: "C:/work/cadre-review", checkout: SPAWN_ORG_PROJECT.checkouts[1]! },
+          ]}
+          fetchImpl={ownedMachineFetch()}
+          onClose={() => {}}
+        />
+      ));
+    },
+  },
+  {
+    id: "spawn-path-none-not-yours",
+    title: "Spawn - nowhere to run, on somebody else's machine",
+    description:
+      "The refusal that has to be legible rather than absent. The project is checked out nowhere on "
+      + "this machine and the owner probe is not this user, so there is no path to offer and no way to "
+      + "add one - `New path` is gone rather than disabled, and the sentence says whose machine and who "
+      + "could fix it. Registering a directory on a machine is an owner-only write, so \"unknown\" is "
+      + "read as \"not yours\" here: an unreachable relay must not unlock a write path.",
+    render() {
+      const { store, controller } = createScenarioContext();
+      activateServer(store);
+      // A machine that *can* run the vendor, so the only refusal on screen is the one this shot is
+      // about - `MACHINES[1]` advertises codex only, and two refusals at once teach neither.
+      seedMachines(store, [machine("machine-peer", "Peer Desktop", true, ["claude", "codex"], "posix")]);
+      const conceal = (async (url: string) => {
+        if (String(url).endsWith("/auth/challenge")) {
+          return { ok: true, status: 200, json: async () => ({ challengeId: "c-1", nonce: b64(new Uint8Array(32)) }) };
+        }
+        if (String(url).endsWith("/auth/verify")) return { ok: true, status: 200, json: async () => ({ token: "scenario-token" }) };
+        return { ok: false, status: 401, json: async () => ({}), text: async () => "" };
+      }) as unknown as typeof fetch;
+      return renderComponent(store, controller, (
+        <SpawnFlow
+          machineId="machine-peer"
+          entryName="ingest-rewrite"
+          orgProject={{ ...SPAWN_ORG_PROJECT, projectId: "org-project-fresh", name: "ingest-rewrite", checkouts: [] }}
+          paths={[]}
+          fetchImpl={conceal}
+          onClose={() => {}}
+        />
+      ));
     },
   },
   {
@@ -4111,8 +4281,8 @@ export const SCENARIOS: Scenario[] = [
   */
   {
     id: "relay-picker",
-    title: "Relay Picker",
-    description: "Relay machine picker open with online status and capability chips.",
+    title: "Workspace Settings — machines",
+    description: "The machine roster in workspace settings: online status, capability chips, fan-out connect.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       activateServer(store);
@@ -4121,24 +4291,24 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <div className="h-full p-4">
-          <OpenRelayControls />
+          <MachinesSection />
         </div>,
       );
     },
   },
   /*
-    The same popover with no *active* relay server - the state that used to render a
+    The same section with no *active* relay server - the state that used to render a
     relay-URL / invite-code / display-name join form POSTing to `/enroll/user`, a route the relay
     does not serve, so it could only ever answer `enroll failed (404)` (#40). Two scenarios because
     the state has two causes needing different advice, and the wrong one would be a fresh lie:
-    `relay-controls-no-workspace` is the reachable one in the shipping app - `ConnectionBar` mounts
-    `RelayControls` whenever any server is joined, so a user on one who is viewing the local context
-    lands here and must be told to switch workspaces, not to join a server they are already on.
+    `relay-controls-no-workspace` is the reachable one in the shipping app - workspace settings opens
+    from the sidebar in every context, so a user on a server who is viewing the local context lands
+    here and must be told to switch workspaces, not to join a server they are already on.
   */
   {
     id: "relay-controls-no-workspace",
-    title: "Relay Controls — no relay workspace",
-    description: "Popover for a user on a server whose active workspace is local: points at the sidebar, no join form.",
+    title: "Machines — no relay workspace",
+    description: "Machines for a user on a server whose active workspace is local: points at the sidebar, no join form.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       // Server persisted but never made active: the active context stays "local".
@@ -4147,23 +4317,102 @@ export const SCENARIOS: Scenario[] = [
         store,
         controller,
         <div className="h-full p-4">
-          <OpenRelayControls />
+          <MachinesSection />
         </div>,
       );
     },
   },
   {
     id: "relay-controls-signed-out",
-    title: "Relay Controls — no server joined",
-    description: "Popover with no server joined at all: names the rail's corner, no join form.",
+    title: "Machines — no server joined",
+    description: "Machines with no server joined at all: names the rail's corner, no join form.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "light" });
       return renderComponent(
         store,
         controller,
         <div className="h-full p-4">
-          <OpenRelayControls />
+          <MachinesSection />
         </div>,
+      );
+    },
+  },
+  /*
+    Workspace settings, the home the shell grew when the `ConnectionBar` header was deleted.
+
+    Three shots because the page is *role-dependent* and that is the whole point of it: an owner sees
+    live controls, a member sees the same controls disabled with a reason, and the invite page has a
+    before and an after. A screenshot of the owner alone would prove nothing about the gate, which is
+    the part a relay 401 would otherwise be the first to tell anybody about.
+  */
+  {
+    id: "workspace-settings-owner",
+    title: "Workspace Settings — owner",
+    description: "General page for a workspace owner: rename enabled, role explained, created date.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      return renderComponent(store, controller, <WorkspaceSettingsModal open onClose={() => {}} />);
+    },
+  },
+  {
+    id: "workspace-settings-member",
+    title: "Workspace Settings — member",
+    description: "The same page for a plain member: rename disabled, with the reason on the control.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "member");
+      return renderComponent(store, controller, <WorkspaceSettingsModal open onClose={() => {}} />);
+    },
+  },
+  {
+    id: "workspace-settings-members",
+    title: "Workspace Settings — members",
+    description: "The roster: an owner row that cannot be edited, two rows that can, and the add picker.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      return renderComponent(
+        store,
+        // The roster is a relay read, and a scenario has no relay. Stubbed on the controller rather
+        // than through `fetchImpl`, because `listWorkspaceMembers` is a controller method: the
+        // directory beside it is the one part that *is* a fetch, and `shareFetch` already serves it.
+        {
+          ...controller,
+          listWorkspaceMembers: async () => [
+            { userId: "gui-scenario", displayName: "Scenario User", role: "owner" as const, createdAt: "2026-06-25T00:00:00.000Z" },
+            { userId: "user-bea", displayName: "Bea", role: "admin" as const, createdAt: "2026-07-02T00:00:00.000Z" },
+            { userId: "user-cal", displayName: "Cal", role: "viewer" as const, createdAt: "2026-08-01T00:00:00.000Z" },
+          ],
+        },
+        <WorkspaceSettingsModal open initialSection="members" onClose={() => {}} fetchImpl={shareFetch} />,
+      );
+    },
+  },
+  {
+    id: "workspace-invite-code",
+    title: "Workspace Invite — generated",
+    description: "A minted single-use invite: the code, the cadre://join link, and the expiry.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedManagedWorkspace(store, "owner");
+      // Relative to now, not a fixed stamp: the line under the code is a *countdown*, and a 2026
+      // literal would photograph as "expired" the moment the fixture aged past it.
+      const expiresAt = new Date(Date.now() + 15 * 60_000).toISOString();
+      return renderComponent(
+        store,
+        {
+          ...controller,
+          createWorkspaceInvite: async () => ({
+            code: "wsinv_7Q2K4M9XA3TB",
+            workspaceId: "workspace-core",
+            role: "member" as const,
+            expiresAt,
+          }),
+        },
+        <AutoPress label="create invite">
+          <WorkspaceSettingsModal open initialSection="invite" onClose={() => {}} />
+        </AutoPress>,
       );
     },
   },
@@ -5464,7 +5713,7 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedSidebar(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active project">{sidebarFrame()}</AutoOpenMenu>);
+      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
     },
   },
   {
@@ -5495,7 +5744,22 @@ export const SCENARIOS: Scenario[] = [
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgSpannedProject(store);
-      return renderComponent(store, controller, <AutoOpenMenu label="active project">{sidebarFrame()}</AutoOpenMenu>);
+      return renderComponent(store, controller, <AutoOpenMenu label="active workspace">{sidebarFrame()}</AutoOpenMenu>);
+    },
+  },
+  {
+    id: "sidebar-org-virtual-project",
+    title: "Sidebar Org Project With No Checkout",
+    description:
+      "A relay project is a name, so a freshly created one is checked out nowhere - and this is the "
+      + "shot that it is still usable. Every machine in the workspace is listed under it, each with its "
+      + "own `+`; the project row has none, because a project has no machine to aim a spawn at. Before "
+      + "this the list was empty and the single project-level `+` was disabled, which made a new "
+      + "project a dead end.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgVirtualProject(store);
+      return renderComponent(store, controller, sidebarFrame());
     },
   },
   {

@@ -244,7 +244,8 @@ describe("controller reconnect", () => {
   /**
    * The Connect button's dial, pressed after a drop, must **not** be a context switch.
    *
-   * `ConnectionBar`'s Connect now routes through `connectActive` so a relay workspace stops being
+   * The Connect button (now `workspace/ConnectionSection`) routes through `connectActive` so a relay
+   * workspace stops being
    * answered with a local socket (local-mode UX spec §7.2). The spec suggests
    * `switchContext(active)` for that, and a switch disconnects first - `teardownConnection` clears
    * `pendingResume`, the pty resume set and the shell panels. Those sets are populated by the drop

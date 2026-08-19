@@ -198,10 +198,14 @@ test("choosing a project re-scopes the chat list and persists the selection", as
   await gotoScenario(page, "sidebar-default");
   await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toBeVisible();
 
-  await page.getByLabel("active project").click();
+  await page.getByLabel("active workspace").click();
   await page.getByRole("menuitem", { name: "select project api" }).click();
 
-  await expect(page.getByLabel("active project")).toContainText("D:/scratch/api");
+  // The switcher's title line is the workspace, so the project it moved to is the second line and
+  // the path is that line's tooltip.
+  const trigger = page.getByLabel("active workspace");
+  await expect(trigger).toContainText("api");
+  await expect(trigger.getByTitle("D:/scratch/api")).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" }).getByText("Sketch the ingest endpoint")).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toHaveCount(0);
   const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").activeProjectKey);
@@ -214,7 +218,7 @@ test("choosing a project re-scopes the chat list and persists the selection", as
 // nothing here can pass because the test itself clicked into the right place.
 test("Add project in the switcher opens a usable dialog and sends project.add", async ({ page }) => {
   await gotoScenario(page, "sidebar-default");
-  const trigger = page.getByLabel("active project");
+  const trigger = page.getByLabel("active workspace");
 
   await trigger.click();
   await page.getByRole("menuitem", { name: "add project" }).click();
@@ -257,8 +261,8 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
 /**
  * Connect, in the whole app, in a relay workspace: **which transport it builds**.
  *
- * `ConnectionBar` called `controller.connect()` - the *local* dial - from every context, so this
- * press opened a socket to `daemonUrl` and let the relay pool go (local-mode UX spec §7.2). The
+ * The retired `ConnectionBar` called `controller.connect()` - the *local* dial - from every context,
+ * so this press opened a socket to `daemonUrl` and let the relay pool go (local-mode UX spec §7.2). The
  * transport badge is what tells the two apart: the relay pool reports `Relay`, and the old
  * behaviour could only ever produce `Direct` - or, with nothing listening on the daemon port, a
  * connection failure.
@@ -270,9 +274,17 @@ test("Add project in the switcher opens a usable dialog and sends project.add", 
  */
 test("Connect in a relay workspace builds the relay transport, not a local socket", async ({ page }) => {
   await gotoScenario(page, "relay-disconnected");
+  // The pair lives on the Connection page of workspace settings now, reached the way a user reaches
+  // it: through the sidebar dropdown that names the workspace.
+  await page.getByLabel("active workspace").click();
+  await page.getByRole("menuitem", { name: "workspace settings" }).click();
+  await page
+    .getByRole("navigation", { name: "workspace sections" })
+    .getByRole("button", { name: "Connection" })
+    .click();
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Disconnected");
 
-  await page.getByRole("button", { name: "Connect" }).click();
+  await page.getByRole("button", { name: "Connect", exact: true }).click();
 
   await expect(page.getByRole("status", { name: "connection state" })).toHaveText("Connected");
   await expect(page.getByLabel("transport", { exact: true })).toContainText("Relay");

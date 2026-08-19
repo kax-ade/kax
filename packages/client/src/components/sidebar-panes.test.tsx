@@ -179,7 +179,7 @@ describe("project switcher", () => {
     store.getState().applyEvent({ type: "session.list.result", sessions: [session("s-4", { cwd: "" })] });
     renderSidebar(store);
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
     expect(screen.getByLabelText("select project cadre")).toBeDefined();
     const api = screen.getByLabelText("select project api");
     expect(within(api).getByText("unregistered")).toBeDefined();
@@ -195,7 +195,7 @@ describe("project switcher", () => {
     const chats = screen.getByLabelText("chats");
     expect(within(chats).getByText("Fix the transport race")).toBeDefined();
 
-    await user.click(screen.getByLabelText("active project"));
+    await user.click(screen.getByLabelText("active workspace"));
     await user.click(screen.getByLabelText("select project api"));
 
     expect(store.getState().activeProjectKey).toBe("cwd:d:/scratch/api");
@@ -215,8 +215,8 @@ describe("project switcher", () => {
     const chats = screen.getByLabelText("chats");
     expect(within(chats).queryByText(/no projects yet/i)).toBeNull();
     expect(within(chats).getByLabelText(/chats unavailable/i).textContent).toMatch(/not connected/i);
-    expect(screen.getByLabelText("active project").textContent).toContain("Not connected");
-    expect(screen.getByLabelText("active project").textContent).not.toContain("Nothing running yet");
+    expect(screen.getByLabelText("active workspace").textContent).toContain("Not connected");
+    expect(screen.getByLabelText("active workspace").textContent).not.toContain("Nothing running yet");
   });
 
   it("connected with nothing registered: points at the project menu", () => {
@@ -225,15 +225,26 @@ describe("project switcher", () => {
     renderSidebar(store);
 
     expect(within(screen.getByLabelText("chats")).getByText(/no projects yet/i)).toBeDefined();
-    expect(screen.getByLabelText("active project").textContent).toContain("Nothing running yet");
+    expect(screen.getByLabelText("active workspace").textContent).toContain("Nothing running yet");
   });
 
-  it("shows the path once, in the project title, and never on a session row", () => {
+  /**
+   * The trigger names the two scopes and nothing else: the workspace on top, the project under it.
+   *
+   * The path moved into the subtitle's tooltip when the workspace took the title line, so it is still
+   * shown exactly once in the sidebar - and still never per session row, which is the thing this test
+   * has always been guarding. A row that repeats the checkout path buries what differs between rows.
+   */
+  it("names the workspace and project, keeping the path in the tooltip and off every session row", () => {
     const store = createSessionStore();
     seed(store);
     renderSidebar(store);
 
-    expect(screen.getByLabelText("active project").textContent).toContain("C:/work/cadre");
+    const trigger = screen.getByLabelText("active workspace");
+    expect(trigger.textContent).toContain("Local");
+    expect(trigger.textContent).toContain("cadre");
+    expect(trigger.textContent).not.toContain("C:/work/cadre");
+    expect(within(trigger).getByTitle("C:/work/cadre")).toBeDefined();
     expect(within(screen.getByLabelText("chats")).queryByText(/C:\/work\/cadre/)).toBeNull();
   });
 });

@@ -932,7 +932,7 @@ export function createSessionStore(options: {
       const target = contextId ?? get().active.contextId;
       // Written after **every** inbound event (`controller.ts`, `engine.onEvent`), and all three
       // transports answer `transportInfo()` with a fresh object literal - so without this every
-      // streamed token published a new `transportMode` identity and re-rendered `ConnectionBar`.
+      // streamed token published a new `transportMode` identity and re-rendered every reader of it.
       // Comparing the value rather than the reference is what makes the write idempotent.
       if (sameTransportInfo(get().contexts.get(target)?.transportMode, transportMode)) return;
       get().patchContext(target, (ctx) => {
