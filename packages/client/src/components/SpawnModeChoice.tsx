@@ -5,7 +5,10 @@ import {
   type Vendor,
   type VendorUnavailable,
 } from "@cadre/protocol";
+import { Trans } from "react-i18next";
 import { RadioRow } from "./RadioRow.js";
+import { useT, type MessageKey } from "../i18n/index.js";
+import { spawn as enSpawn } from "../i18n/catalogs/en/spawn.js";
 
 /**
  * Which interface a session is **born** with - the choice `SpawnArgs.mode` has always accepted and no
@@ -334,6 +337,11 @@ export function spawnModeArgs(
   return { mode: "pty" };
 }
 
+/**
+ * Proper nouns, and therefore **not** catalog entries: "Claude" and "Codex" are the products'
+ * names in every language. (`SessionPanel` holds an identical copy; deduplicating the two is a
+ * separate change, and this one deliberately leaves both alone.)
+ */
 const VENDOR_LABELS: Record<string, string> = { claude: "Claude", codex: "Codex" };
 
 /**
@@ -370,12 +378,17 @@ const VENDOR_CLI: Record<string, { exe: string; env: string }> = {
  * longer exists - and it collided with `getByLabelText(/vendor/i)`, which is how the *vendor select*
  * on the same dialog is found, so a note that suddenly renders for `claude` made that query
  * ambiguous. "no adapter" stays true whether the gate stands or lifts.
+ *
+ * **Keys, not labels.** This is module scope, so a resolved string would be fixed at import and the
+ * three notes would keep their launch-time language for the life of the process. `as const
+ * satisfies Record<…, MessageKey>` keeps each value a literal (which is what `t` accepts) while
+ * still checking that every one of them names a real catalog entry.
  */
-const UNAVAILABLE_LABELS: Record<TerminalUnavailableReason, string> = {
-  vendor: "terminal unavailable, no adapter",
-  "cli-missing": "terminal unavailable, no usable cli",
-  "no-pty-adapter": "terminal unavailable on machine",
-};
+const UNAVAILABLE_LABEL_KEYS = {
+  vendor: "spawn.spawnModeChoice.unavailableVendorAria",
+  "cli-missing": "spawn.spawnModeChoice.unavailableCliAria",
+  "no-pty-adapter": "spawn.spawnModeChoice.unavailableMachineAria",
+} as const satisfies Record<TerminalUnavailableReason, MessageKey>;
 
 /**
  * What every surface says when the terminal is gated out of the product rather than missing from a
@@ -412,11 +425,18 @@ const UNAVAILABLE_LABELS: Record<TerminalUnavailableReason, string> = {
  * separate reason recorded on `VENDOR_MODES` against the gate lifting. A client sentence that
  * reintroduced the distinction would be the second spelling of one fact that both files warn about.
  */
-export const TERMINAL_GATED_NOTE =
-  "Terminal (pty) bindings are gated off for the CADRE Preview, so this conversation can only run as "
-  + "a chat binding. The terminal adapter is retained rather than removed - it is held back because "
-  + "its approval gate can fail open - so this is a product decision rather than a fault of this "
-  + "session, and no other machine running this build will differ.";
+/**
+ * **The English catalog entry, read directly.** The sentence itself now lives at
+ * `spawn.spawnModeChoice.terminalGated`, and this constant is the same value under the name two
+ * other surfaces already import it by (`SessionPanel`, `terminal/TerminalView`). Aliasing rather
+ * than copying keeps the "one sentence, in one place" rule the docblock above rests on: a second
+ * spelling here is exactly the drift it exists to prevent.
+ *
+ * A `t()` call is impossible at module scope - it would freeze the language at import - so this is
+ * English even in a Chinese UI. The component below renders the *translated* one; the two callers
+ * outside this file still take the constant, and moving them onto the key is their own change.
+ */
+export const TERMINAL_GATED_NOTE = enSpawn.spawnModeChoice.terminalGated;
 
 /**
  * Ties the disabled Terminal option to the sentence that explains it.
@@ -472,18 +492,19 @@ export function SpawnModeChoice({
   const availability = terminalAvailability(machine, vendor);
   const supported = availability.supported;
   const selected = value === "terminal" && supported;
+  const t = useT();
   const vendorName = VENDOR_LABELS[vendor] ?? vendor;
   const cli = VENDOR_CLI[vendor];
   return (
     <div className="flex flex-col gap-1">
       <RadioRow
-        label="interface"
+        label={t("spawn.spawnModeChoice.interfaceAria")}
         onSelect={(id) => onChange(id === "terminal" ? "terminal" : "chat")}
         options={[
-          { id: "chat", label: "Chat", selected: !selected, className: optionClass(!selected) },
+          { id: "chat", label: t("spawn.spawnModeChoice.optionChat"), selected: !selected, className: optionClass(!selected) },
           {
             id: "terminal",
-            label: "Terminal + chat",
+            label: t("spawn.spawnModeChoice.optionTerminal"),
             selected,
             /*
               `disabled`, and the sentence below says why. A control that is simply absent for a reason
@@ -517,7 +538,7 @@ export function SpawnModeChoice({
         <p
           id={UNSUPPORTED_NOTE_ID}
           role="note"
-          aria-label={UNAVAILABLE_LABELS[availability.reason ?? "vendor"]}
+          aria-label={t(UNAVAILABLE_LABEL_KEYS[availability.reason ?? "vendor"])}
           className="text-[11px] text-muted-foreground"
         >
           {availability.reason === "cli-missing" ? (
@@ -536,13 +557,19 @@ export function SpawnModeChoice({
               client guessing at a search it did not perform.
             */
             <>
-              This machine cannot run {vendorName} at all - not in a terminal, and not in a chat.{" "}
+              {t("spawn.spawnModeChoice.cliMissingLead", { vendor: vendorName })}{" "}
               {availability.detail ?? (
-                <>
-                  CADRE found no usable <code>{cli?.exe ?? vendor}</code> executable on it: install{" "}
-                  {vendorName} there, or point <code>{cli?.env ?? "the path variable"}</code> at the
-                  executable.
-                </>
+                /* `Trans`, not three `t()` calls: the executable and the path variable sit inside
+                   the sentence, and where they fall is the translator's decision. */
+                <Trans
+                  i18nKey="spawn.vendorCli.fallback"
+                  values={{
+                    exe: cli?.exe ?? vendor,
+                    vendor: vendorName,
+                    env: cli?.env ?? t("spawn.vendorCli.pathVariable"),
+                  }}
+                  components={{ exe: <code />, env: <code /> }}
+                />
               )}
             </>
           ) : availability.reason === "no-pty-adapter" ? (
@@ -556,11 +583,11 @@ export function SpawnModeChoice({
               branch is reached only when the machine listed the vendor in `capabilities`, so the CLI
               really is there and the missing adapter really is the local one.
             */
-            <>
-              This machine can run {vendorName}, but not in a terminal: its daemon advertises no{" "}
-              {vendorName} terminal adapter - usually because <code>node-pty</code> failed to load
-              there. Another machine may still offer one.
-            </>
+            <Trans
+              i18nKey="spawn.spawnModeChoice.noPtyAdapter"
+              values={{ vendor: vendorName }}
+              components={{ mono: <code /> }}
+            />
           ) : (
             /*
               The product-wide gate (D9), and the arm every vendor reaches while it stands. It used to
@@ -569,16 +596,15 @@ export function SpawnModeChoice({
               exempted, which is why the copy moved to {@link TERMINAL_GATED_NOTE} rather than being
               re-pointed at a different vendor.
             */
-            <>{TERMINAL_GATED_NOTE}</>
+            /* The *translated* sentence. `TERMINAL_GATED_NOTE` above is the same copy frozen in
+                English for the two callers outside this file that still import the constant. */
+            <>{t("spawn.spawnModeChoice.terminalGated")}</>
           )}
         </p>
       ) : selected ? (
         <div className="flex flex-col gap-1">
-          <ul aria-label="terminal mode costs" className="list-disc space-y-0.5 pl-5 text-[11px] text-muted-foreground">
-            <li>
-              Chat and Terminal are both available from the start, and switching between them costs
-              nothing - one agent process feeds both.
-            </li>
+          <ul aria-label={t("spawn.spawnModeChoice.costsAria")} className="list-disc space-y-0.5 pl-5 text-[11px] text-muted-foreground">
+            <li>{t("spawn.spawnModeChoice.costBothViews")}</li>
             {/*
               §3.2, corrected **twice** - once for being too pessimistic and once for the correction being
               too optimistic. Both are worth recording, because the honest claim is narrower than either.
@@ -598,10 +624,7 @@ export function SpawnModeChoice({
               So the claim is exactly this: the unit is a finished block, and the wait is however long the
               block takes. What is lost against `sdk` is token-level streaming.
             */}
-            <li>
-              Chat updates only when a whole block finishes - a message or a tool call, never part of one -
-              so it can trail the terminal by however long that takes. The terminal streams as it types.
-            </li>
+            <li>{t("spawn.spawnModeChoice.costChatLag")}</li>
             {/*
               **This bullet said the opposite until remote approvals landed, and the history matters.**
 
@@ -628,11 +651,7 @@ export function SpawnModeChoice({
               not `Read`/`Glob`/`Grep` — `PreToolUse` fires for those too, and gating them would put
               a remote round trip in front of every file the agent opens.
             */}
-            <li>
-              Tool calls that write, run commands or reach the network wait for an Allow / Deny here,
-              for up to ten minutes. Nobody answering means the call is refused, so a session left
-              alone stops rather than carrying on.
-            </li>
+            <li>{t("spawn.spawnModeChoice.costApprovalDeadline")}</li>
             {/*
               Stated about the *terminal*, not about a control - and that phrasing has survived two
               rewrites of the surrounding surface. It used to read "The Permissions setting above no
@@ -645,14 +664,11 @@ export function SpawnModeChoice({
               dropped and the CLI's own configuration decides. Saying that says everything a reader needs
               without asserting anything about a widget that may not be there.
             */}
-            <li>Approval settings come from the CLI&apos;s own configuration, not from CADRE.</li>
+            <li>{t("spawn.spawnModeChoice.costApprovalSettings")}</li>
           </ul>
         </div>
       ) : (
-        <p className="text-[11px] text-muted-foreground">
-          Token-by-token chat with Allow / Deny prompts here, and no terminal. Adding one later
-          restarts the agent.
-        </p>
+        <p className="text-[11px] text-muted-foreground">{t("spawn.spawnModeChoice.chatOnly")}</p>
       )}
     </div>
   );

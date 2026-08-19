@@ -3,9 +3,11 @@ import type { ShareRole } from "@cadre/protocol";
 import { useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { NotOwnerError, createShare, listShares, listUsers, type RelayUserInfo, type ShareInfo } from "../relay/shares.js";
+import { useT } from "../i18n/index.js";
 
 /** Owner-side share management for one machine (3R GUI). fetchImpl is a test seam. */
 export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchImpl?: typeof fetch }) {
+  const t = useT();
   const server = useSessionState(selectActiveServer);
   const [shares, setShares] = useState<ShareInfo[]>();
   const [users, setUsers] = useState<RelayUserInfo[]>([]);
@@ -46,7 +48,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
   }
 
   if (!server) return null;
-  if (notOwner) return <p className="px-2 py-1 text-xs text-muted-foreground">only this machine's owner can manage shares</p>;
+  if (notOwner) return <p className="px-2 py-1 text-xs text-muted-foreground">{t("spawn.sharePanel.notOwner")}</p>;
   /**
    * The failure is checked *before* the pending state, and that order is the whole fix.
    *
@@ -58,7 +60,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
   if (error !== undefined && !shares) {
     return (
       <div className="flex flex-col items-start gap-1 px-2 py-1 text-xs">
-        <p className="text-destructive">Could not load the shares for this machine: {error}</p>
+        <p className="text-destructive">{t("spawn.sharePanel.loadError", { error })}</p>
         <button
           type="button"
           className="rounded-md px-2 py-0.5 hover:bg-accent"
@@ -67,22 +69,22 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
             void reload();
           }}
         >
-          Try again
+          {t("spawn.sharePanel.retry")}
         </button>
       </div>
     );
   }
-  if (!shares) return <p className="px-2 py-1 text-xs text-muted-foreground">loading...</p>;
+  if (!shares) return <p className="px-2 py-1 text-xs text-muted-foreground">{t("spawn.sharePanel.loading")}</p>;
 
   return (
     <div className="ml-4 flex flex-col gap-1 py-1 pl-2">
       {shares.map((s) => (
         <span key={s.userId} className="text-xs text-muted-foreground">
-          {s.displayName} - {s.role}
+          {t("spawn.sharePanel.shareRow", { name: s.displayName, role: s.role })}
         </span>
       ))}
       {users.length === 0 ? (
-        <span className="text-xs text-muted-foreground">no other enrolled users to share with</span>
+        <span className="text-xs text-muted-foreground">{t("spawn.sharePanel.noOtherUsers")}</span>
       ) : (
         <form
           className="flex flex-col gap-1"
@@ -92,7 +94,7 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
           }}
         >
           <label className="text-xs text-muted-foreground">
-            share with
+            {t("spawn.sharePanel.shareWithLabel")}
             <select
               className="ml-1 rounded-md bg-accent px-1 py-0.5 text-xs"
               value={userId}
@@ -100,24 +102,28 @@ export function SharePanel({ machineId, fetchImpl }: { machineId: string; fetchI
             >
               {users.map((user) => (
                 <option key={user.userId} value={user.userId}>
-                  {user.online ? "online" : "offline"} - {user.displayName}
+                  {user.online
+                    ? t("spawn.sharePanel.userOnline", { name: user.displayName })
+                    : t("spawn.sharePanel.userOffline", { name: user.displayName })}
                 </option>
               ))}
             </select>
           </label>
           <label className="text-xs text-muted-foreground">
-            role
+            {t("spawn.sharePanel.roleLabel")}
             <select
               className="ml-1 rounded-md bg-accent px-1 py-0.5 text-xs"
               value={role}
               onChange={(event) => setRole(event.target.value as ShareRole)}
             >
+              {/* The `ShareRole` values as they travel; the rows above print the relay's own copy
+                  of them, so only one spelling can exist. See `catalogs/en/spawn.ts`. */}
               <option value="collaborator">collaborator</option>
               <option value="observer">observer</option>
             </select>
           </label>
           <button type="submit" className="self-start rounded-md bg-primary px-2 py-0.5 text-xs text-primary-foreground hover:opacity-90">
-            share
+            {t("spawn.sharePanel.shareCta")}
           </button>
         </form>
       )}

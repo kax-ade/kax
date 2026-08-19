@@ -7,6 +7,7 @@ import { Button } from "./ui/button.js";
 import { Label } from "./ui/label.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
 import { PathPicker } from "./PathPicker.js";
+import { useT } from "../i18n/index.js";
 import {
   SPAWN_UNAVAILABLE_NOTE_ID,
   SpawnModeChoice,
@@ -74,6 +75,7 @@ export function SpawnFlow({
   orgProject?: OrgProjectNode;
   onClose: () => void;
 }) {
+  const t = useT();
   const controller = useController();
   const worktrees = useSessionState(useShallow((s) => s.worktrees.get(project.projectId) ?? []));
   const hasIsolation = project.vcs.capabilities.isolation !== "none";
@@ -235,12 +237,14 @@ export function SpawnFlow({
     <>
       <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
         <DialogContent showCloseButton={false} className="max-w-sm">
-          <DialogHeader><DialogTitle className="text-sm">Spawn in {project.name}</DialogTitle></DialogHeader>
+          <DialogHeader><DialogTitle className="text-sm">{t("spawn.spawnFlow.title", { name: project.name })}</DialogTitle></DialogHeader>
           <div className="flex flex-col gap-2 text-sm">
-            <Label className="text-xs">Vendor</Label>
+            <Label className="text-xs">{t("spawn.spawnFlow.vendorLabel")}</Label>
             <Select value={vendor} onValueChange={(v) => setVendor(v as Vendor)}>
-              <SelectTrigger aria-label="vendor"><SelectValue /></SelectTrigger>
+              <SelectTrigger aria-label={t("spawn.spawnFlow.vendorAria")}><SelectValue /></SelectTrigger>
               <SelectContent>
+                {/* The `Vendor` ids as they travel on the wire - proper nouns, and the value the
+                    spawn is sent with. Neither is translated. */}
                 <SelectItem value="claude">claude</SelectItem>
                 <SelectItem value="codex">codex</SelectItem>
               </SelectContent>
@@ -251,7 +255,7 @@ export function SpawnFlow({
               the CLI's own approval configuration rather than CADRE's - is stated by
               `SpawnModeChoice`, where the choice is made and the only place a reader would look.
             */}
-            <Label className="text-xs">Interface</Label>
+            <Label className="text-xs">{t("spawn.spawnFlow.interfaceLabel")}</Label>
             <SpawnModeChoice
               vendor={vendor}
               machine={machine}
@@ -260,14 +264,23 @@ export function SpawnFlow({
             />
             {hasIsolation ? (
               <>
-                <Label className="text-xs">Run in</Label>
+                <Label className="text-xs">{t("spawn.spawnFlow.runInLabel")}</Label>
                 <Select value={runIn} onValueChange={setRunIn}>
-                  <SelectTrigger aria-label="run in"><SelectValue /></SelectTrigger>
+                  <SelectTrigger aria-label={t("spawn.spawnFlow.runInAria")}><SelectValue /></SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="worktree.new">new {project.vcs.refKind} from {project.defaultRef ?? "default"}</SelectItem>
+                    <SelectItem value="worktree.new">
+                      {t("spawn.spawnFlow.newWorktree", {
+                        refKind: project.vcs.refKind,
+                        base: project.defaultRef ?? t("spawn.spawnFlow.defaultRef"),
+                      })}
+                    </SelectItem>
+                    {/*
+                      Two renderings rather than a key with an optional tail: a worktree that is not
+                      primary shows its ref and nothing else, so there is no sentence to translate.
+                    */}
                     {worktrees.map((w) => (
                       <SelectItem key={w.worktreeId} value={`worktree.existing:${w.worktreeId}`}>
-                        {w.ref}{w.isPrimary ? " (primary)" : ""}
+                        {w.isPrimary ? t("spawn.spawnFlow.worktreePrimary", { ref: w.ref }) : w.ref}
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -287,7 +300,7 @@ export function SpawnFlow({
                 {...(describedBy === undefined ? {} : { "aria-describedby": describedBy })}
                 onClick={() => setBrowseOpen(true)}
               >
-                Browse new path...
+                {t("spawn.spawnFlow.browseNewPath")}
               </Button>
             ) : null}
             {error ? <p className="text-[10px] text-destructive">{error}</p> : null}
@@ -330,8 +343,8 @@ export function SpawnFlow({
               onClick={spawnCurrent}
             >
               {effectiveSpawnInterface(vendor, spawnInterface, machine) === "terminal"
-                ? "Spawn in a terminal"
-                : "Spawn"}
+                ? t("spawn.spawnFlow.spawnTerminalCta")
+                : t("spawn.spawnFlow.spawnCta")}
             </Button>
           </div>
         </DialogContent>
