@@ -4,5 +4,154 @@
  *
  * No `as const`: values must widen to `string`, or the `zh-CN` mirror could never be assigned
  * `typeof` this object (see catalogs/zh-CN/index.ts).
+ *
+ * Several subjects carry an `...Aria` twin of a visible label whose capitalisation differs -- the
+ * switcher's `add project` beside its `Add project…`, the rail's `open settings` beside `Settings`.
+ * They are two different strings in the DOM today and tests select on both, so collapsing either
+ * pair into one key would break a test and change what a screen reader announces.
  */
-export const project = {};
+export const project = {
+  addProjectDialog: {
+    // NewOrgProjectDialog: a name, and nothing else.
+    newProjectTitle: "New project",
+    nameLabel: "Name",
+    nameAria: "project name",
+    // One aria-label for all four failure lines, exactly as the component had it.
+    errorAria: "add project error",
+    cancel: "Cancel",
+    createCta: "Create",
+    // NewLocalProjectDialog: pick the machine, name the directory.
+    addProjectTitle: "Add project",
+    machineLabel: "Machine",
+    machineAria: "project machine",
+    machinePlaceholder: "No machine available",
+    pathLabel: "Path",
+    pathAria: "project path",
+    machineGone: "{{machine}} is no longer connected. Pick another machine.",
+    noMachine: "No machine is connected, so there is nowhere to add a project.",
+    addCta: "Add",
+  },
+
+  orgDialogs: {
+    // NewWorkspaceDialog.
+    newWorkspaceTitle: "New workspace",
+    nameLabel: "Name",
+    nameAria: "workspace name",
+    errorAria: "new workspace error",
+    cancel: "Cancel",
+    createCta: "Create",
+    // AddCheckoutDialog.
+    addCheckoutTitle: "Add checkout",
+    machineLabel: "Machine",
+    machineAria: "checkout machine",
+    machinePlaceholder: "Select machine",
+    pathLabel: "Path",
+    pathAria: "checkout path",
+    browseCta: "Browse",
+    checkoutErrorAria: "add checkout error",
+    addCta: "Add",
+  },
+
+  workspaceDialog: {
+    title: "Add a workspace",
+    // A whole line, not the word "on": the host is interpolated so the preposition can move.
+    onHost: "on {{host}}",
+    noServer: "Workspaces live on a server. Join one, and this is where you add workspaces to it.",
+    joinServerCta: "Join a server",
+    tabsAria: "create or join",
+    createTab: "Create",
+    joinTab: "Join",
+    nameLabel: "Name",
+    nameAria: "new workspace name",
+    // Curly quotes, because the component renders `&ldquo;`/`&rdquo;` and `virtual-server.spec.ts`
+    // asserts the alert's text exactly.
+    duplicateName: "“{{name}}” is already a workspace on this server.",
+    createCta: "Create workspace",
+    inviteLabel: "Invite code",
+    inviteAria: "invite code",
+    inviteHint: "Someone with access to the workspace can generate one for you.",
+    joinCta: "Join workspace",
+  },
+
+  workspaceRail: {
+    navAria: "workspaces",
+    localAria: "local workspace",
+    localTitle: "Local",
+    addWorkspaceAria: "add workspace",
+    addWorkspaceTitle: "Add a workspace",
+    settingsAria: "open settings",
+    settingsTitle: "Settings",
+  },
+
+  projectSwitcher: {
+    triggerAria: "active project",
+    noProject: "No project",
+    nothingRunning: "Nothing running yet",
+    notConnected: "Not connected",
+    selectProjectAria: "select project {{name}}",
+    addProjectAria: "add project",
+    addProject: "Add project…",
+    loadingWorkspaces: "Loading workspaces…",
+    addCheckoutAria: "add checkout",
+    addCheckout: "Add checkout…",
+    newWorkspaceAria: "new workspace",
+    newWorkspace: "New workspace…",
+    noPathBadge: "no path",
+    unregisteredBadge: "unregistered",
+    healthAria: "{{name}} needs attention",
+    signInBadge: "sign in",
+    offlineBadge: "offline",
+  },
+
+  projectActions: {
+    newSessionAria: "new session",
+    notRegisteredTitle: "{{name}} is not a registered project",
+    noProjectSelectedTitle: "No project selected",
+    newSessionInAria: "new session in {{name}}",
+    newSessionInTitle: "New session in {{name}}",
+    newSessionOnAria: "new session on {{machine}}",
+
+    /*
+     * Share, and reconnect below it, are plurals whose two branches say *different things* rather
+     * than differing by an "s": with one checkout the project is the unambiguous subject and the
+     * item names it, with several the machine is what tells them apart and the item names that.
+     * Both placeholders are always supplied; each branch uses the one it needs.
+     */
+    shareAria_one: "share {{project}}",
+    shareAria_other: "share {{machine}}",
+    shareLabel_one: "Share…",
+    shareLabel_other: "Share {{machine}}…",
+
+    reconnectAria_one: "reconnect {{project}}",
+    reconnectAria_other: "reconnect {{project}} on {{machine}}",
+    // The machine suffix is inside the sentence rather than a fragment concatenated after it, so a
+    // translation can put it where it belongs. U+00B7, the separator the button already drew.
+    reconnectLabel_one: "Reconnect",
+    reconnectLabel_other: "Reconnect · {{machine}}",
+    signInLabel_one: "Sign in",
+    signInLabel_other: "Sign in · {{machine}}",
+  },
+
+  pathPicker: {
+    title: "Browse {{machine}}",
+    closeAria: "close path picker",
+    rootAria: "root",
+    dotfilesAria: "show dotfiles",
+    dotfilesLabel: "dotfiles",
+    entriesAria: "directory entries",
+    listing: "Listing this folder...",
+    nothingListed: "Nothing is listed.",
+    dotfilesOnly_one: "Nothing here but dotfiles ({{count}} hidden). Tick \"dotfiles\" to show them.",
+    dotfilesOnly_other: "Nothing here but dotfiles ({{count}} hidden). Tick \"dotfiles\" to show them.",
+    empty: "This folder is empty.",
+    truncated: "... truncated",
+    // Three whole sentences rather than a stem plus a " Still showing …" fragment: the trailing
+    // clause only ever appears with the path failure, and a lone fragment cannot be translated.
+    errorPath: "Could not open {{path}}: {{message}}.",
+    errorPathStillShowing: "Could not open {{path}}: {{message}}. Still showing {{shown}}.",
+    errorMachine: "Could not browse this machine: {{message}}.",
+    cancel: "Cancel",
+    up: "Up",
+    select: "Select",
+  },
+};

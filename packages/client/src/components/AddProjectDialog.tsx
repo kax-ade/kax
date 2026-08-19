@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
+import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Label } from "./ui/label.js";
@@ -88,6 +89,7 @@ function useAliveRef() {
  * are attached afterwards, because one org project spans several machines.
  */
 export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWorkspaceNode; onClose: () => void }) {
+  const t = useT();
   const controller = useController();
   const [name, setName] = useState("");
   const [busy, setBusy] = useState(false);
@@ -115,20 +117,20 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">New project</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.newProjectTitle")}</DialogTitle></DialogHeader>
         <div className="flex flex-col gap-2">
-          <Label className="text-xs" htmlFor="new-org-project-name">Name</Label>
+          <Label className="text-xs" htmlFor="new-org-project-name">{t("project.addProjectDialog.nameLabel")}</Label>
           <input
             id="new-org-project-name"
-            aria-label="project name"
+            aria-label={t("project.addProjectDialog.nameAria")}
             className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
             value={name}
             onChange={(event) => setName(event.target.value)}
           />
-          {error ? <p aria-label="add project error" className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button disabled={busy || !name.trim()} onClick={() => void submit()}>Create</Button>
+            <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
+            <Button disabled={busy || !name.trim()} onClick={() => void submit()}>{t("project.addProjectDialog.createCta")}</Button>
           </div>
         </div>
       </DialogContent>
@@ -143,6 +145,7 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
  * now, which cannot expand into a form in place - with the row's silent machine fallback removed.
  */
 export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const controller = useController();
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   const [path, setPath] = useState("");
@@ -177,15 +180,15 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
   return (
     <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
       <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">Add project</DialogTitle></DialogHeader>
+        <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.addProjectTitle")}</DialogTitle></DialogHeader>
         <div className="flex flex-col gap-2">
-          <Label className="text-xs" htmlFor="new-project-machine">Machine</Label>
+          <Label className="text-xs" htmlFor="new-project-machine">{t("project.addProjectDialog.machineLabel")}</Label>
           <Select
             value={selected?.id ?? ""}
             onValueChange={(id) => setSelected({ id, name: machines.find((m) => m.machineId === id)?.name ?? id })}
           >
-            <SelectTrigger id="new-project-machine" aria-label="project machine" className="w-full text-xs">
-              <SelectValue placeholder="No machine available" />
+            <SelectTrigger id="new-project-machine" aria-label={t("project.addProjectDialog.machineAria")} className="w-full text-xs">
+              <SelectValue placeholder={t("project.addProjectDialog.machinePlaceholder")} />
             </SelectTrigger>
             <SelectContent>
               {machines.map((machine) => (
@@ -195,29 +198,30 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
               ))}
             </SelectContent>
           </Select>
-          <Label className="text-xs" htmlFor="new-project-path">Path</Label>
+          <Label className="text-xs" htmlFor="new-project-path">{t("project.addProjectDialog.pathLabel")}</Label>
           <input
             id="new-project-path"
-            aria-label="project path"
+            aria-label={t("project.addProjectDialog.pathAria")}
             className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
+            // Not a key: a path shape, not a sentence, and it reads the same in every language.
             placeholder="/absolute/path"
             value={path}
             onChange={(event) => setPath(event.target.value)}
           />
           {gone ? (
-            <p aria-label="add project error" className="text-[10px] text-destructive">
-              {selected!.name} is no longer connected. Pick another machine.
+            <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+              {t("project.addProjectDialog.machineGone", { machine: selected!.name })}
             </p>
           ) : null}
           {!selected ? (
-            <p aria-label="add project error" className="text-[10px] text-destructive">
-              No machine is connected, so there is nowhere to add a project.
+            <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+              {t("project.addProjectDialog.noMachine")}
             </p>
           ) : null}
-          {error ? <p aria-label="add project error" className="text-[10px] text-destructive">{error}</p> : null}
+          {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
           <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>Cancel</Button>
-            <Button disabled={blocked} onClick={submit}>Add</Button>
+            <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
+            <Button disabled={blocked} onClick={submit}>{t("project.addProjectDialog.addCta")}</Button>
           </div>
         </div>
       </DialogContent>

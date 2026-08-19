@@ -3,6 +3,7 @@ import { Plus } from "lucide-react";
 import type { MachineInfo } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
+import { useT } from "../i18n/index.js";
 import { SpawnFlow } from "./SpawnFlow.js";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSeparator, DropdownMenuTrigger } from "./ui/dropdown-menu.js";
 import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
@@ -26,6 +27,7 @@ import type { ProjectCheckout, ProjectEntry } from "./session-list.js";
 
 /** Start a session in the selected project. */
 export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
+  const t = useT();
   const [spawnIn, setSpawnIn] = useState<ProjectCheckout | undefined>();
   const machines = useSessionState((s) => s.machines);
   const checkouts = entry?.checkouts ?? [];
@@ -37,8 +39,10 @@ export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
     return (
       <button
         type="button"
-        aria-label="new session"
-        title={entry ? `${entry.name} is not a registered project` : "No project selected"}
+        aria-label={t("project.projectActions.newSessionAria")}
+        title={entry
+          ? t("project.projectActions.notRegisteredTitle", { name: entry.name })
+          : t("project.projectActions.noProjectSelectedTitle")}
         disabled
         className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-50"
       >
@@ -54,8 +58,8 @@ export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
       {only ? (
         <button
           type="button"
-          aria-label={`new session in ${entry!.name}`}
-          title={`New session in ${entry!.name}`}
+          aria-label={t("project.projectActions.newSessionInAria", { name: entry!.name })}
+          title={t("project.projectActions.newSessionInTitle", { name: entry!.name })}
           className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           onClick={() => setSpawnIn(only)}
         >
@@ -64,7 +68,7 @@ export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
       ) : (
         <DropdownMenu>
           <DropdownMenuTrigger
-            aria-label={`new session in ${entry!.name}`}
+            aria-label={t("project.projectActions.newSessionInAria", { name: entry!.name })}
             className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <Plus className="h-4 w-4" aria-hidden />
@@ -73,7 +77,7 @@ export function SpawnButton({ entry }: { entry?: ProjectEntry }) {
             {checkouts.map((checkout) => (
               <DropdownMenuItem
                 key={checkoutKey(checkout)}
-                aria-label={`new session on ${label(checkout)}`}
+                aria-label={t("project.projectActions.newSessionOnAria", { machine: label(checkout) })}
                 className="items-start gap-2"
                 onSelect={() => setSpawnIn(checkout)}
               >
@@ -115,6 +119,7 @@ export function ProjectActions({
   entry: ProjectEntry;
   onShare: (machineId: string) => void;
 }) {
+  const t = useT();
   const machines = useSessionState((s) => s.machines);
   const activeServer = useSessionState(selectActiveServer);
 
@@ -130,17 +135,25 @@ export function ProjectActions({
   return (
     <>
       <DropdownMenuSeparator />
-      {shareable.map((machineId) => (
-        <DropdownMenuItem
-          key={machineId}
-          aria-label={shareable.length === 1 ? `share ${entry.name}` : `share ${machines.get(machineId)?.name ?? machineId}`}
-          onSelect={() => onShare(machineId)}
-        >
-          <span className="text-sm">
-            {shareable.length === 1 ? "Share…" : `Share ${machines.get(machineId)?.name ?? machineId}…`}
-          </span>
-        </DropdownMenuItem>
-      ))}
+      {shareable.map((machineId) => {
+        /*
+         * One checkout or several is a plural, so it is `count` and two key variants rather than a
+         * ternary per string. The branches do not differ by an "s": with one machine the project is
+         * the unambiguous subject and the item names *it* ("Share…", "share cadre"), with several
+         * the machine is what tells the items apart and the item names *that* ("Share Laptop…",
+         * "share Laptop"). Both values go in every time; each variant uses the one it needs.
+         */
+        const vars = { count: shareable.length, project: entry.name, machine: machines.get(machineId)?.name ?? machineId };
+        return (
+          <DropdownMenuItem
+            key={machineId}
+            aria-label={t("project.projectActions.shareAria", vars)}
+            onSelect={() => onShare(machineId)}
+          >
+            <span className="text-sm">{t("project.projectActions.shareLabel", vars)}</span>
+          </DropdownMenuItem>
+        );
+      })}
     </>
   );
 }
@@ -153,6 +166,7 @@ export function ProjectActions({
  * machine and not on another and a single button would silently address one of them.
  */
 export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
+  const t = useT();
   const controller = useController();
   const machines = useSessionState((s) => s.machines);
   const broken = entry.checkouts.filter((checkout) => checkout.project.health !== "ok");
@@ -160,18 +174,25 @@ export function ProjectHealthAction({ entry }: { entry: ProjectEntry }) {
 
   return (
     <div className="mt-1 flex flex-wrap gap-1">
-      {broken.map((checkout) => (
-        <button
-          key={checkoutKey(checkout)}
-          type="button"
-          aria-label={`reconnect ${entry.name}${broken.length > 1 ? ` on ${machineName(machines, checkout)}` : ""}`}
-          className="rounded bg-destructive/10 px-2 py-0.5 text-[10px] text-destructive hover:opacity-90"
-          onClick={() => controller.reconnectProject(checkout.project.projectId)}
-        >
-          {checkout.project.health === "unauthenticated" ? "Sign in" : "Reconnect"}
-          {broken.length > 1 ? ` · ${machineName(machines, checkout)}` : ""}
-        </button>
-      ))}
+      {broken.map((checkout) => {
+        // The same plural shape as share above: one broken checkout needs no machine to be told
+        // apart, several do, and the machine belongs *inside* the sentence rather than concatenated
+        // after it so a translation can put it where it belongs.
+        const vars = { count: broken.length, project: entry.name, machine: machineName(machines, checkout) };
+        return (
+          <button
+            key={checkoutKey(checkout)}
+            type="button"
+            aria-label={t("project.projectActions.reconnectAria", vars)}
+            className="rounded bg-destructive/10 px-2 py-0.5 text-[10px] text-destructive hover:opacity-90"
+            onClick={() => controller.reconnectProject(checkout.project.projectId)}
+          >
+            {checkout.project.health === "unauthenticated"
+              ? t("project.projectActions.signInLabel", vars)
+              : t("project.projectActions.reconnectLabel", vars)}
+          </button>
+        );
+      })}
     </div>
   );
 }

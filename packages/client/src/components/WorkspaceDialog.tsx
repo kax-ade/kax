@@ -2,6 +2,7 @@ import type { OrgWorkspaceNode } from "@cadre/protocol";
 import { useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer, type JoinedServer } from "../store/context.js";
+import { useT } from "../i18n/index.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Input } from "./ui/input.js";
@@ -24,6 +25,7 @@ import { SignInDialog } from "./SignInDialog.js";
  * join flow the corner opens, arrived at from the button someone pressed expecting a workspace.
  */
 export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
+  const t = useT();
   const servers = useSessionState((s) => s.servers);
   const active = useSessionState((s) => s.active);
   const contexts = useSessionState((s) => s.contexts);
@@ -66,11 +68,11 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
           heading a screen reader actually announced. */}
       <DialogContent className="max-h-[90vh] gap-0 overflow-hidden p-0 sm:max-w-md">
         <DialogHeader className="border-b border-border px-5 py-4">
-          <DialogTitle>Add a workspace</DialogTitle>
+          <DialogTitle>{t("project.workspaceDialog.title")}</DialogTitle>
           {target ? (
             // Which server this lands on, said once, where the action is: the corner names it too,
             // but the corner is not on screen while a modal is.
-            <p className="text-xs text-muted-foreground">on {hostOf(target.relayUrl)}</p>
+            <p className="text-xs text-muted-foreground">{t("project.workspaceDialog.onHost", { host: hostOf(target.relayUrl) })}</p>
           ) : null}
         </DialogHeader>
 
@@ -79,10 +81,10 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
         ) : (
           <div className="grid justify-items-center gap-3 p-8 text-center">
             <p className="max-w-xs text-sm text-muted-foreground">
-              Workspaces live on a server. Join one, and this is where you add workspaces to it.
+              {t("project.workspaceDialog.noServer")}
             </p>
             <Button type="button" onClick={() => setJoiningServer(true)}>
-              Join a server
+              {t("project.workspaceDialog.joinServerCta")}
             </Button>
           </div>
         )}
@@ -98,6 +100,7 @@ function CreateJoinTabs({
   server: JoinedServer;
   onDone: () => void;
 }) {
+  const t = useT();
   const controller = useController();
   const pinWorkspace = useSessionState((s) => s.pinWorkspace);
   // The roster the server says you have, which is also what the rail lists. `undefined` while the
@@ -138,12 +141,12 @@ function CreateJoinTabs({
 
   return (
     <div className="overflow-y-auto p-5">
-      <div className="mb-4 flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label="create or join">
+      <div className="mb-4 flex gap-1 rounded-md bg-muted p-1" role="tablist" aria-label={t("project.workspaceDialog.tabsAria")}>
         <TabButton selected={tab === "create"} onClick={() => setTab("create")}>
-          Create
+          {t("project.workspaceDialog.createTab")}
         </TabButton>
         <TabButton selected={tab === "join"} onClick={() => setTab("join")}>
-          Join
+          {t("project.workspaceDialog.joinTab")}
         </TabButton>
       </div>
 
@@ -165,10 +168,10 @@ function CreateJoinTabs({
           }}
         >
           <div className="grid gap-2">
-            <Label htmlFor="workspace-name">Name</Label>
+            <Label htmlFor="workspace-name">{t("project.workspaceDialog.nameLabel")}</Label>
             <Input
               id="workspace-name"
-              aria-label="new workspace name"
+              aria-label={t("project.workspaceDialog.nameAria")}
               value={name}
               onChange={(event) => setName(event.target.value)}
             />
@@ -177,12 +180,12 @@ function CreateJoinTabs({
             // Said while typing rather than after Create is pressed: the point is to stop the
             // duplicate being made, and a message that arrives afterwards has not done that.
             <p className="text-sm text-destructive" role="alert">
-              &ldquo;{clash.name}&rdquo; is already a workspace on this server.
+              {t("project.workspaceDialog.duplicateName", { name: clash.name })}
             </p>
           ) : null}
           {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
           <Button type="submit" disabled={busy || !name.trim() || clash !== undefined}>
-            Create workspace
+            {t("project.workspaceDialog.createCta")}
           </Button>
         </form>
       ) : (
@@ -194,20 +197,20 @@ function CreateJoinTabs({
           }}
         >
           <div className="grid gap-2">
-            <Label htmlFor="workspace-invite">Invite code</Label>
+            <Label htmlFor="workspace-invite">{t("project.workspaceDialog.inviteLabel")}</Label>
             <Input
               id="workspace-invite"
-              aria-label="invite code"
+              aria-label={t("project.workspaceDialog.inviteAria")}
               value={inviteCode}
               onChange={(event) => setInviteCode(event.target.value)}
             />
             <p className="text-xs text-muted-foreground">
-              Someone with access to the workspace can generate one for you.
+              {t("project.workspaceDialog.inviteHint")}
             </p>
           </div>
           {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
           <Button type="submit" disabled={busy || !inviteCode.trim()}>
-            Join workspace
+            {t("project.workspaceDialog.joinCta")}
           </Button>
         </form>
       )}
