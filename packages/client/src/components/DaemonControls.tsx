@@ -179,7 +179,7 @@ export function DaemonActions({ onOpenSettings }: { onOpenSettings?: () => void 
       {failure !== undefined ? <FailureDetails error={failure} lines={tail} /> : null}
       {origin !== null ? <Note label={tr("connection.daemonControls.originAria")} tone="warning">{origin}</Note> : null}
       {skew !== undefined ? (
-        <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew, canOfferStop(status))}</Note>
+        <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew)}</Note>
       ) : null}
       {daemon.actionError !== null ? (
         <Note label={tr("connection.daemonControls.actionErrorAria")} tone="warning">{daemon.actionError}</Note>
@@ -204,8 +204,8 @@ export function mirrorStatus(
   pending: boolean,
   running: boolean,
   /**
-   * Whether this app session started the daemon that is running - `canOfferStop`, the same gate
-   * that decides whether Stop and Restart may be offered at all.
+   * Whether this app session started the daemon that is running - the engine's `canStop`, which is
+   * the only thing that still answers that question now that Stop is offered for any daemon.
    *
    * It is what separates a sentence about a *process* from a sentence about a *file*. For a daemon
    * this app started, the value it booted with is known: this app started it, with no `--no-mirror`
@@ -266,7 +266,12 @@ function MirrorSwitch({ daemon }: { daemon: LocalDaemonControls }): ReactElement
     setting.enabled,
     daemon.mirrorPending,
     daemon.status?.state === "running",
-    canOfferStop(daemon.status),
+    // **Authorship, not stop rights.** These parted company when the app became free to stop any
+    // daemon: `canOfferStop` now answers "is one running", and this argument asks the different
+    // question of whether *this session* started it - the only case where the value it booted with is
+    // known. Passing the new `canOfferStop` here would have claimed knowledge of a foreign daemon's
+    // mirror setting, which is exactly what the parameter's own doc says cannot be claimed.
+    daemon.status?.canStop === true,
   );
   return (
     <div className="flex flex-col gap-1">
@@ -375,7 +380,7 @@ export function LocalDaemonSettings(): ReactElement | null {
 
       {origin !== null ? <Note label={tr("connection.daemonControls.originAria")} tone="warning">{origin}</Note> : null}
       {skew !== undefined ? (
-        <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew, stoppable)}</Note>
+        <Note label={tr("connection.daemonControls.skewAria")} tone="warning">{skewNote(skew)}</Note>
       ) : null}
       {failure !== undefined ? <FailureDetails error={failure} lines={daemon.logLines ?? failure.logTail ?? null} /> : null}
       {daemon.actionError !== null ? (

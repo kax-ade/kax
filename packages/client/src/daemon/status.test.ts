@@ -3,7 +3,6 @@ import { PROTOCOL_VERSION } from "@cadre/protocol";
 import type { DaemonStatus } from "../platform/localDaemon.js";
 import {
   DAEMON_POLL_INTERVAL_MS,
-  adoptStopRights,
   canOfferStart,
   canOfferStop,
   daemonOriginNote,
@@ -157,88 +156,91 @@ describe("daemon status helpers", () => {
       expect(canOfferStart(null)).toBe(false);
     });
 
-    it("offers Stop only for a running daemon this session started (D3)", () => {
+    /** Running is the whole condition now; who started it is covered under "who the app may stop". */
+    it("offers Stop for a running daemon and nothing else", () => {
       expect(canOfferStop(running({}, true))).toBe(true);
-      expect(canOfferStop(running({ startedBy: "foreground" }, false))).toBe(false);
-      // Absent means "not granted": the app never guesses its way into a stop.
-      expect(canOfferStop({ state: "running", url: URL })).toBe(false);
+      expect(canOfferStop(running({ startedBy: "foreground" }, false))).toBe(true);
+      // `canStop` absent no longer means "not granted" - the field is not read.
+      expect(canOfferStop({ state: "running", url: URL })).toBe(true);
       expect(canOfferStop({ state: "stopped", url: URL, canStart: true })).toBe(false);
       expect(canOfferStop(null)).toBe(false);
     });
   });
 
-  describe("stop rights the engine forgets between processes", () => {
-    const OURS = "49eb288d80e6422d90b7e47b6e6402dc";
-
+  describe("who the app may stop", () => {
     /**
-     * The measured behaviour this exists for: `daemon start` answers `canStop: true`, and a status
-     * poll moments later answers `false` for the very same daemon, because the engine's
-     * `startedHere` set lives in a one-shot process. Without re-assertion the Stop and Restart
-     * buttons appear on start and vanish at the next poll.
+     * **Any running daemon**, which is the withdrawal of D3's adopt-never-kill rule.
+     *
+     * The old rule read `canStop`, i.e. "the engine says this session started it", and produced the
+     * dead end this replaced: a daemon that outlives the app can never be stopped from a later app,
+     * because authorship cannot survive the process that had it. `cadre daemon stop` has always
+     * stopped any daemon whose token it can read, and the app reads the same token as the same user.
      */
-    it("restores Stop for a daemon this session started but the poll reports as not ours", () => {
-      const polled = running({ startedBy: "cli", nonce: OURS }, false);
-      expect(canOfferStop(polled)).toBe(false);
-      expect(canOfferStop(adoptStopRights(polled, OURS))).toBe(true);
-    });
-
-    it("leaves a daemon this session never started alone", () => {
-      const theirs = running({ startedBy: "cli", nonce: "somebody-else" }, false);
-      expect(adoptStopRights(theirs, OURS)).toBe(theirs);
-      // And an empty set is the state of a session that has started nothing.
-      expect(adoptStopRights(running({ nonce: OURS }, false), null)).toHaveProperty(
-        "canStop",
-        false,
-      );
-    });
-
-    /**
-     * A supervised daemon reports an origin this union does not name (`login`). Matching the nonce
-     * must not be enough: an OS supervisor puts that daemon straight back, so offering Stop would
-     * promise something that does not hold.
-     */
-    it("never grants rights over a foreground or supervised daemon", () => {
-      for (const startedBy of ["foreground", "login"] as const) {
-        const supervised = running({ startedBy, nonce: OURS } as never, false);
-        expect(adoptStopRights(supervised, OURS), startedBy).toBe(supervised);
+    it("offers Stop for a daemon it did not start", () => {
+      for (const startedBy of ["app", "cli", "foreground", "login"] as const) {
+        expect(canOfferStop(running({ startedBy, nonce: "somebody-else" } as never, false)), startedBy)
+          .toBe(true);
       }
     });
 
-    it("does not invent rights for a daemon that is not running, or one with no nonce", () => {
-      const stopped: DaemonStatus = { state: "stopped", url: URL, canStart: true };
-      expect(adoptStopRights(stopped, OURS)).toBe(stopped);
-      const anonymous = running({ startedBy: "cli" }, false);
-      expect(adoptStopRights(anonymous, OURS)).toBe(anonymous);
+    it("still offers nothing for a daemon that is not running", () => {
+      expect(canOfferStop({ state: "stopped", url: URL, canStart: true })).toBe(false);
+      expect(canOfferStop(null)).toBe(false);
     });
 
-    /** An empty nonce is not an identity, and must not match an equally empty owned one. */
-    it("treats an empty nonce as no identity on either side", () => {
-      const blank = running({ startedBy: "cli", nonce: "" }, false);
-      expect(adoptStopRights(blank, "")).toBe(blank);
-      expect(adoptStopRights(blank, OURS)).toBe(blank);
-      expect(adoptStopRights(running({ startedBy: "cli", nonce: OURS }, false), "")).toHaveProperty(
-        "canStop",
-        false,
-      );
+    /**
+     * The origin note is what is left of the old gate, and it is now information rather than an
+     * instruction: it used to end in "stop it there" because the app would not do it.
+     */
+    it("names where a daemon it did not start came from", () => {
+      expect(daemonOriginNote(running({ startedBy: "cli", pid: 87408 }, false)))
+        .toBe("This daemon was started from a terminal (cadre daemon start, pid 87408).");
+      expect(daemonOriginNote(running({ startedBy: "app", pid: 61176 }, false)))
+        .toBe("This daemon was started by an earlier CADRE session, pid 61176.");
+      // No instruction to go elsewhere, because there is nowhere else to go now.
+      for (const startedBy of ["cli", "app", "foreground"] as const) {
+        expect(daemonOriginNote(running({ startedBy, pid: 1 }, false)), startedBy)
+          .not.toMatch(/stop it there/);
+      }
+    });
+
+    /**
+     * The one case where stopping is not the whole story, and the reason this note still exists: a
+     * supervisor puts a `login` daemon straight back, so a Stop that looks like it worked and is
+     * undone seconds later has to be predicted rather than explained afterwards.
+     */
+    it("warns that a supervised daemon comes back", () => {
+      const note = daemonOriginNote(running({ startedBy: "login", pid: 4242 } as never, false));
+      expect(note).toMatch(/will not keep it stopped/);
+      expect(note).toMatch(/cadre daemon disable/);
+    });
+
+    it("stays quiet for a daemon this session started", () => {
+      expect(daemonOriginNote(running({ startedBy: "app" }, true))).toBeNull();
     });
   });
 
   describe("origin copy", () => {
-    it("names the terminal for a hand-run cadre up and says to stop it there", () => {
+    /*
+     * These used to assert the words "stop it there", and that instruction is withdrawn with the gate
+     * that made it necessary. The origin is still named - a reader deciding whether to stop a daemon
+     * wants to know a terminal is watching it - but the app no longer sends them elsewhere to do it.
+     */
+    it("names the terminal for a hand-run cadre up, and says it is being watched", () => {
       const note = daemonOriginNote(running({ startedBy: "foreground" }, false));
-      expect(note).toBe("This daemon was started from a terminal (cadre up, pid 61176) - stop it there.");
+      expect(note).toBe("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
     });
 
     it("names the CLI verb for a cadre daemon start", () => {
       const note = daemonOriginNote(running({ startedBy: "cli" }, false));
       expect(note).toContain("cadre daemon start, pid 61176");
-      expect(note).toContain("stop it there");
+      expect(note).not.toContain("stop it there");
     });
 
     it("explains an app-started daemon from an earlier session", () => {
       const note = daemonOriginNote(running({ startedBy: "app" }, false));
       expect(note).toContain("earlier CADRE session");
-      expect(note).toContain("cadre daemon stop");
+      expect(note).not.toContain("cadre daemon stop");
     });
 
     it("says nothing about origin when this session owns the daemon", () => {

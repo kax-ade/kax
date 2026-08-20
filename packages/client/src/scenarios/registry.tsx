@@ -119,7 +119,6 @@ declare global {
      * than "the last one did". The type makes an omitted nonce inexpressible, so `""` covers only
      * the empty string it cannot exclude and a plain-JS caller that passes nothing.
      */
-    __cadreDaemonStopNonces?: string[];
     /**
      * Every URL the scenario platform was asked to open externally, in order.
      *
@@ -2618,15 +2617,6 @@ function recordDaemonCall(verb: string): void {
   window.__cadreDaemonCalls = [...(window.__cadreDaemonCalls ?? []), verb];
 }
 
-/**
- * Note a `stop` and the boot it named, which the verb alone does not say (see
- * {@link Window.__cadreDaemonStopNonces}). `?? ""` for the caller the type cannot reach: this stub
- * is handed to a webview, and JavaScript can still call `stop(port)` where TypeScript cannot.
- */
-function recordDaemonStop(nonce: string): void {
-  recordDaemonCall("stop");
-  window.__cadreDaemonStopNonces = [...(window.__cadreDaemonStopNonces ?? []), nonce ?? ""];
-}
 
 /**
  * A stand-in for `platform.localDaemon` - the same six methods, answering from a fixture instead of
@@ -2645,9 +2635,8 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
     },
     status: () => answer("status"),
     start: () => answer("start"),
-    async stop(_port, nonce) {
-      // The gate lives in this argument, so the fixture keeps it rather than dropping it (§7.5).
-      recordDaemonStop(nonce);
+    async stop() {
+      recordDaemonCall("stop");
       return { state: "stopped", url: DAEMON_URL, canStart: true };
     },
     async logs() {
@@ -5790,8 +5779,8 @@ export const SCENARIOS: Scenario[] = [
         },
         // Overridden only to make the stop stick: without it the next poll reports the daemon
         // running again, and "the panel says stopped" would be a claim about the poll's timing.
-        stop: async (_port, nonce) => {
-          recordDaemonStop(nonce);
+        stop: async () => {
+          recordDaemonCall("stop");
           booted = false;
           return stopped;
         },
