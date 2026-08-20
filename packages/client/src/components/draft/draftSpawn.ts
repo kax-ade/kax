@@ -38,14 +38,24 @@ export type DraftBlocker = "unavailable" | "folder" | "provider" | "model" | "te
 
 export function draftBlocker(
   draft: DraftChat | undefined,
-  options: { folder: SpawnPathOption | undefined; vendorAvailable: boolean; text: string },
+  options: {
+    /**
+     * The **resolved** selections, never the stored ones. A draft is durable and everything it names
+     * can go away underneath it - a project unregistered, a worktree merged, a model that belonged to
+     * the other vendor - so reading `draft.path`/`draft.model` here is what let Send stay live over a
+     * strip that was showing a placeholder. `undefined` is the honest answer for all of them: not
+     * chosen, so say which control to touch.
+     */
+    folder: SpawnPathOption | undefined;
+    model: string | undefined;
+    vendorAvailable: boolean;
+    text: string;
+  },
 ): DraftBlocker | undefined {
   if (draft?.vendor !== undefined && !options.vendorAvailable) return "unavailable";
-  // The *resolved* folder, not `draft.path`: a remembered path whose project has since been
-  // unregistered is a selection with nothing behind it, and Send would have nowhere to run.
   if (options.folder === undefined) return "folder";
   if (draft?.vendor === undefined) return "provider";
-  if (draft.model === undefined) return "model";
+  if (options.model === undefined) return "model";
   if (options.text.trim() === "") return "text";
   return undefined;
 }
@@ -129,9 +139,43 @@ export function draftTarget(
   return { kind: "worktree.existing", worktreeId };
 }
 
-/** How a worktree option reads in the dropup. Not translated: `ref` is user data. */
+/** The `runIn` value that names a worktree. */
 export function worktreeRunIn(worktree: WorktreeInfo): string {
   return `worktree.existing:${worktree.worktreeId}`;
+}
+
+/**
+ * The `runIn` a draft *effectively* has, given the worktrees that exist now.
+ *
+ * A draft is durable, and a worktree is not: `worktree.existing:w-9` outlives the worktree it names,
+ * whether it was merged, discarded or belongs to a project the reader has since re-pointed the draft
+ * away from. Left unresolved, that value was one more way for the strip and Send to disagree -- Radix
+ * matched no item and drew the placeholder, while `draftTarget` happily sent the dead id and the
+ * daemon refused it after the click.
+ *
+ * So both read this instead, and both land on `"worktree.new"`, which is the one answer that is always
+ * available for a folder that can isolate at all.
+ */
+export function resolveRunIn(runIn: string | undefined, worktrees: readonly WorktreeInfo[]): string {
+  if (runIn === undefined || runIn === "worktree.new") return "worktree.new";
+  return worktrees.some((worktree) => worktreeRunIn(worktree) === runIn) ? runIn : "worktree.new";
+}
+
+/**
+ * The model a draft *effectively* has, given what the machine offers for the chosen vendor.
+ *
+ * The same problem as {@link resolveRunIn} and a sharper consequence: switching provider leaves the
+ * previous vendor's model id in the draft, and `"claude-opus-4-6"` is not a thing codex can be asked
+ * for. The strip showed its placeholder while Send stayed live and passed the id through to the wrong
+ * vendor, to be refused by a process rather than by the control that chose it.
+ *
+ * `undefined` means "no model is chosen", which is what makes Send report `model` as the blocker
+ * instead of sending a lie -- so an unrecognised id degrades to *unset* rather than to a default the
+ * reader did not pick.
+ */
+export function resolveModel(model: string | undefined, models: readonly { id: string }[]): string | undefined {
+  if (model === undefined) return undefined;
+  return models.some((option) => option.id === model) ? model : undefined;
 }
 
 /**
@@ -181,13 +225,31 @@ export async function sendDraft(params: {
   machineId: string;
   draft: DraftChat;
   folder: SpawnPathOption;
+  /** Resolved by the caller against what exists now. See {@link resolveModel}, {@link resolveRunIn}. */
+  model: string;
+  runIn: string;
   orgProject: OrgProjectNode | undefined;
   text: string;
   controller: DraftSpawnController;
 }): Promise<void> {
-  const { machineId, draft, folder, orgProject, text, controller } = params;
+  const { machineId, draft, folder, model, runIn, orgProject, text, controller } = params;
   if (draft.vendor === undefined) return;
-  const orgProjectId = orgProject?.projectId ?? folder.checkout?.projectId;
+  /**
+   * **The folder's own checkout outranks the active project**, which is the reverse of the order
+   * `SpawnFlow` used, and the reversal is the point.
+   *
+   * The dialog could take them in either order because it was keyed on `entry.key`: a change of
+   * selected project gave a *fresh* dialog, so its `orgProject` and its path list always came from
+   * the same entry. A draft has no such key - it is durable, per machine, and the switcher can move
+   * under it - so with the old precedence, composing in project A and switching to B before pressing
+   * Send sent `checkoutId` from A beside `orgProjectId` from B: a spawn attributed to a project that
+   * does not hold the checkout it names. Taking the checkout's own project makes the pair internally
+   * consistent whatever the switcher is showing.
+   *
+   * `orgProject` still decides where a folder with *no* checkout is filed, because a path nothing has
+   * registered has no project of its own to name.
+   */
+  const orgProjectId = folder.checkout?.projectId ?? orgProject?.projectId;
   // `?? undefined`: a checkout's `daemonProjectId` is nullable on the wire, and `null` here would
   // read as "already registered" and skip the write that registers it.
   let projectId = folder.project?.projectId ?? folder.checkout?.daemonProjectId ?? undefined;
@@ -208,13 +270,7 @@ export async function sendDraft(params: {
 
   const args = {
     ...(checkoutId !== undefined && orgProjectId !== undefined ? { checkoutId, orgProjectId } : {}),
-    ...modelArgs(draft.model),
+    ...modelArgs(model),
   };
-  controller.spawnTo(
-    draftTarget(projectId, folder.project, draft.runIn),
-    draft.vendor,
-    args,
-    machineId,
-    text,
-  );
+  controller.spawnTo(draftTarget(projectId, folder.project, runIn), draft.vendor, args, machineId, text);
 }

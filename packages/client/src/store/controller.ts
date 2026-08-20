@@ -1295,21 +1295,29 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       /**
        * The draft's message, delivered into the session it was written for.
        *
-       * Deliberately **after** `openSession` above, so the pane is already mounted and attached when
-       * the input goes out - the same order a person typing into an open chat produces, which is what
-       * keeps the optimistic echo and the daemon's own turn from arriving in the other order.
+       * Deliberately **after** `openSession` above, which is what puts `session.attach` on the wire
+       * for this session - so the connection is subscribed before the input goes out, the order a
+       * person typing into an open chat produces. (The *pane* is a React effect away and is not
+       * waited for; nothing about transcript delivery depends on it, because delivery is per
+       * connection rather than per pane.)
        *
-       * `alreadyKnown` disqualifies it for the reason it disqualifies the wait: a repeat `created`
-       * for an id is an awakening, and a draft's message must not be replayed into a conversation
-       * that has been running for an hour. Retiring the draft is the last step and is what removes
-       * the placeholder row - the real session's own row is already in the roster by now, so the
-       * swap happens in one render rather than as a gap.
+       * **The entry is retired whenever its request is answered, and only *sent* when the answer is
+       * a spawn landing.** `alreadyKnown` names a repeat `created` for an id - an awakening - and a
+       * draft's message must not be replayed into a conversation that has been running for an hour;
+       * but the entry has still been answered, and leaving it in the map on that branch would keep
+       * it for the life of the connection.
+       *
+       * Retiring the draft is the last step and is what removes the placeholder row - the real
+       * session's own row is already in the roster by now, so the swap happens in one render rather
+       * than as a gap.
        */
       const first = event.requestId === undefined ? undefined : pendingFirstMessages.get(event.requestId);
-      if (first !== undefined && event.requestId !== undefined && !alreadyKnown) {
+      if (first !== undefined && event.requestId !== undefined) {
         pendingFirstMessages.delete(event.requestId);
-        sendInput(event.sessionId, first.text);
-        if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
+        if (!alreadyKnown) {
+          sendInput(event.sessionId, first.text);
+          if (first.machineId !== undefined) store.getState().discardDraft(first.machineId);
+        }
       }
     }
     // The connection has proved it can route these sessions - see `pendingResume`. Under fan-out

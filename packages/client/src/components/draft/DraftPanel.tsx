@@ -11,9 +11,10 @@ import { addFolder } from "../addFolder.js";
 import type { FolderClaim } from "../folderClaims.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { useChatListModel } from "../use-chat-list.js";
+import { useAvailableModels } from "../useAvailableModels.js";
 import { closeDraftPane } from "../../workbench/openDraft.js";
 import { DraftStrip } from "./DraftStrip.js";
-import { draftBlocker, folderOptions, selectedFolder, sendDraft } from "./draftSpawn.js";
+import { draftBlocker, folderOptions, resolveModel, resolveRunIn, selectedFolder, sendDraft } from "./draftSpawn.js";
 
 /**
  * A chat before it exists.
@@ -111,11 +112,29 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     if (finished && draft === undefined) void closeDraftPane(machineId);
   }, [finished, draft, machineId]);
 
+  /**
+   * The draft's selections, **resolved against what exists right now**, in one place.
+   *
+   * This is the pane's most load-bearing paragraph. A draft is durable and everything it names can go
+   * away underneath it: a project unregistered, a worktree merged, a model that belonged to the vendor
+   * the reader has since switched away from. Resolved in two places, the strip and Send disagree - the
+   * control draws its placeholder because Radix matched no item, while Send stays live and passes the
+   * dead value to the daemon, which refuses it seconds after the click. That defect existed once per
+   * control (folder, model, worktree) and this is the single answer to all three: resolve here, hand
+   * the resolved values *down* to the strip and *across* to `sendDraft`, and neither can drift.
+   */
   const text = draft?.text ?? "";
   const folder = selectedFolder(folders, draft?.path);
+  const worktrees = useSessionState(
+    useShallow((s) => s.worktrees.get(folder?.project?.projectId ?? "") ?? []),
+  );
+  const models = useAvailableModels(machineId, draft?.vendor);
+  const model = resolveModel(draft?.model, models);
+  const runIn = resolveRunIn(draft?.runIn, worktrees);
   const availability = vendorAvailability(machine, draft?.vendor ?? "claude");
   const blocker = draftBlocker(draft, {
     folder,
+    model,
     vendorAvailable: draft?.vendor === undefined || availability.available,
     text,
   });
@@ -129,10 +148,31 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const reason = blocker === undefined || blocker === "unavailable"
     ? undefined
     : t(REASONS[blocker]);
-  const sendable = !busy && blocker === undefined && draft !== undefined && folder !== undefined;
+  /**
+   * Whether a send is in flight, in the sense that matters: **one draft may produce one spawn.**
+   *
+   * `busy` alone was not that. It clears the moment `sendDraft` returns, which is when the spawn is on
+   * the wire and not when it is answered - so across a relay's latency Send re-armed itself over a
+   * draft that was already spawning, and a second click produced a second session with a second copy
+   * of the same message. `finished` is what closes it: it is set before anything is awaited, and only
+   * un-set by a failure.
+   */
+  const inFlight = busy || finished;
+  const sendable = !inFlight && blocker === undefined && draft !== undefined && folder !== undefined && model !== undefined;
 
   async function send() {
-    if (draft === undefined || folder === undefined || blocker !== undefined) return;
+    if (draft === undefined || folder === undefined || model === undefined || blocker !== undefined) return;
+    /**
+     * `finished` **before the await**, and that ordering is the whole fix.
+     *
+     * Setting it after `sendDraft` resolved was a race with the store: `engine.send` dispatches
+     * synchronously on a direct daemon connection, so `created` can arrive - and the controller can
+     * retire the draft - *inside* `spawnTo`, before this function's continuation runs. React was then
+     * free to commit a render with the draft gone and `finished` still false, at which point the mint
+     * effect above put an empty draft back and a placeholder row with it, one render after the real
+     * session appeared. Committing first makes the window impossible rather than unlikely.
+     */
+    setFinished(true);
     setBusy(true);
     setError(undefined);
     try {
@@ -140,18 +180,18 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         machineId,
         draft,
         folder,
+        model,
+        runIn,
         orgProject: active?.orgProject,
         text: text.trim(),
         controller,
       });
-      // The spawn is on the wire and nothing threw, so this pane is done with the draft even though
-      // the draft is still here: the controller retires it when the `created` arrives. Setting the
-      // flag now is what stops the mint effect above resurrecting it a render later.
-      setFinished(true);
     } catch (err) {
-      // Left on screen with the draft untouched. The person's message is still in the field, which
-      // is the point: `addDaemonProject` can succeed and `createCheckout` fail, and a composer that
-      // had cleared itself optimistically would have thrown the message away in that window.
+      // Left on screen with the draft untouched, and the pane re-armed. The person's message is still
+      // in the field, which is the point: `addDaemonProject` can succeed and `createCheckout` fail,
+      // and a composer that had cleared itself optimistically would have thrown it away in that
+      // window. `finished` goes back too, or Send would stay dead and the retry be impossible.
+      setFinished(false);
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);
@@ -209,9 +249,21 @@ export function DraftPanel({ machineId }: { machineId: string }) {
       <div className="shrink-0 border-t border-border">
         {draft !== undefined ? (
           <DraftStrip
-            machineId={machineId}
             draft={draft}
             folders={folders}
+            worktrees={worktrees}
+            models={models}
+            model={model}
+            runIn={runIn}
+            machine={machine}
+            /*
+              Frozen while a send is in flight, and that is a correctness gate rather than polish.
+              `sendDraft` closed over *this* render's folder, model and text, so a selection changed
+              mid-flight would be a strip showing one thing while a spawn carrying another is on the
+              wire - and the `created` that lands retires the draft by machine id regardless, taking
+              the newer selections with it.
+            */
+            disabled={inFlight}
             onPatch={(patch) => setDraft(machineId, patch)}
             onAddFolder={() => setBrowseOpen(true)}
           />
@@ -238,6 +290,10 @@ export function DraftPanel({ machineId }: { machineId: string }) {
               .join(" ") || undefined}
             placeholder={t("spawn.draft.placeholder")}
             value={text}
+            // Frozen while the spawn this text belongs to is in flight, for the reason the strip is:
+            // `sendDraft` carries the text from the render Send was pressed in, so a keystroke after
+            // that would be a field showing something the session will never receive.
+            disabled={inFlight}
             onChange={(event) => setDraft(machineId, { text: event.target.value })}
             onKeyDown={(event) => {
               // Enter sends, Shift+Enter breaks the line - `submitMode="enter"`, the same contract
@@ -292,10 +348,16 @@ export function DraftPanel({ machineId }: { machineId: string }) {
           {/*
             The way out. A draft is durable, so without this the only way to be rid of one is to send
             it - and the placeholder row would sit under the machine forever.
+
+            **Not offered once a send is in flight**, because by then there is nothing left to
+            discard: the message is queued against the spawn's `requestId` inside the controller and
+            will be delivered when the `created` arrives, whatever this store entry says. A button
+            that appeared to cancel a message it cannot cancel is worse than no button.
           */}
           <button
             type="button"
             aria-label={t("spawn.draft.discardAria")}
+            disabled={inFlight}
             onClick={() => {
               // The flag first: `discardDraft` publishes synchronously, so setting it afterwards
               // would leave one render in which the mint effect sees an absent draft and no reason

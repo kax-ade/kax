@@ -1,12 +1,10 @@
 import { FolderOpen } from "lucide-react";
-import { useShallow } from "zustand/react/shallow";
-import type { Vendor } from "@cadre/protocol";
-import { useSessionState } from "../../react/context.js";
+import type { Vendor, WorktreeInfo } from "@cadre/protocol";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "../ui/select.js";
-import { useAvailableModels } from "../useAvailableModels.js";
-import { vendorAvailability } from "../SpawnModeChoice.js";
+import type { ModelOption } from "../useAvailableModels.js";
+import { vendorAvailability, type MachineAdvertisement } from "../SpawnModeChoice.js";
 import type { SpawnPathOption } from "../session-list.js";
 import type { DraftChat } from "../../store/drafts.js";
 import { DRAFT_VENDORS, folderHasIsolation, selectedFolder, worktreeRunIn } from "./draftSpawn.js";
@@ -38,32 +36,43 @@ export const ADD_FOLDER_VALUE = "draft:add-folder";
  * the gate rather than living here as a radio pair that cannot move.
  */
 export function DraftStrip({
-  machineId,
   draft,
   folders,
+  worktrees,
+  models,
+  model,
+  runIn,
+  machine,
+  disabled = false,
   onPatch,
   onAddFolder,
 }: {
-  machineId: string;
   draft: DraftChat;
   /** Every folder a session could start in on this machine. See `folderOptions`. */
   folders: readonly SpawnPathOption[];
+  /** The chosen folder's worktrees, if it has a daemon project that can hold any. */
+  worktrees: readonly WorktreeInfo[];
+  models: readonly ModelOption[];
+  /**
+   * The **resolved** model and run-in, and the reason they are props rather than derived here.
+   *
+   * A draft is durable and everything it names can go away underneath it. Resolving in two places is
+   * how the strip and Send came to disagree - the control drew its placeholder because Radix matched
+   * no item, while Send stayed live and passed the dead value on - so `DraftPanel` resolves once and
+   * both halves read the same answer. See its own comment.
+   */
+  model: string | undefined;
+  runIn: string;
+  machine: MachineAdvertisement | undefined;
+  /** True while a send is in flight: the spawn carries the render it was pressed in. */
+  disabled?: boolean;
   onPatch: (patch: Partial<DraftChat>) => void;
   /** Opens the route that registers a folder. See `DraftPanel` for where that goes and why. */
   onAddFolder: () => void;
 }) {
   const t = useT();
-  const machine = useSessionState(useShallow((s) => s.machines.get(machineId)));
-  const models = useAvailableModels(machineId, draft.vendor);
-  /*
-    `selectedFolder`, not an `===` on `draft.path`, and the same resolution `DraftPanel` uses for the
-    same reason: a persisted path can be spelt `C:\Repo\` where the daemon now reports `C:/Repo`. With
-    two resolutions the trigger showed "Folder" -- unset -- over a draft Send was perfectly happy to
-    spawn, which is the strip and the button disagreeing about what is chosen.
-  */
   const selected = selectedFolder(folders, draft.path);
   const project = selected?.project;
-  const worktrees = useSessionState(useShallow((s) => s.worktrees.get(project?.projectId ?? "") ?? []));
   const showWorktree = folderHasIsolation(selected);
 
   return (
@@ -76,8 +85,9 @@ export function DraftStrip({
     >
       <Select
         // The *resolved* option's path, so the trigger reads back the option it selected rather than
-        // the string that was stored. See `selected` above.
+        // the string that was stored. See `selectedFolder`.
         value={selected?.path ?? ""}
+        disabled={disabled}
         onValueChange={(next) => {
           if (next === ADD_FOLDER_VALUE) onAddFolder();
           // The worktree choice belongs to the *folder*: a `worktree.existing:<id>` remembered for
@@ -100,7 +110,18 @@ export function DraftStrip({
         </SelectContent>
       </Select>
 
-      <Select value={draft.vendor ?? ""} onValueChange={(next) => onPatch({ vendor: next as Vendor })}>
+      <Select
+        value={draft.vendor ?? ""}
+        disabled={disabled}
+        /*
+          **The model goes with the provider.** `claude-opus-4-6` is not something codex can be asked
+          for, so keeping the previous vendor's id would leave a model chosen that the new provider
+          does not offer - which `resolveModel` would then read as unset anyway. Clearing it says so at
+          the moment of the switch, where the reader can see the model control go blank and pick again,
+          rather than one control silently invalidating another.
+        */
+        onValueChange={(next) => onPatch({ vendor: next as Vendor, model: undefined })}
+      >
         <SelectTrigger aria-label={t("spawn.draft.providerAria")} className={TRIGGER}>
           <SelectValue placeholder={t("spawn.draft.providerPlaceholder")} />
         </SelectTrigger>
@@ -121,11 +142,14 @@ export function DraftStrip({
       </Select>
 
       <Select
-        value={draft.model ?? ""}
+        // The resolved id, so a model this provider does not offer reads as *unset* rather than as a
+        // trigger showing a placeholder over a value Send would have passed on. See the props.
+        value={model ?? ""}
         onValueChange={(next) => onPatch({ model: next })}
-        // Not "no models exist": a provider that has not been chosen has nothing to list, and a
-        // dead trigger says that better than an empty menu the reader has to open to find out.
-        disabled={models.length === 0}
+        // `models.length === 0` is not "no models exist": a provider that has not been chosen has
+        // nothing to list, and a dead trigger says that better than an empty menu the reader has to
+        // open to find out.
+        disabled={disabled || models.length === 0}
       >
         <SelectTrigger aria-label={t("spawn.draft.modelAria")} className={TRIGGER}>
           <SelectValue placeholder={t("spawn.draft.modelPlaceholder")} />
@@ -146,7 +170,9 @@ export function DraftStrip({
         this decision exists to avoid.
       */}
       {showWorktree && project ? (
-        <Select value={draft.runIn ?? "worktree.new"} onValueChange={(next) => onPatch({ runIn: next })}>
+        // The resolved value, so a `worktree.existing:<id>` naming a worktree that has since been
+        // merged or discarded reads as "new worktree" here *and* at the spawn. See the props.
+        <Select value={runIn} disabled={disabled} onValueChange={(next) => onPatch({ runIn: next })}>
           <SelectTrigger aria-label={t("spawn.draft.worktreeAria")} className={TRIGGER}>
             <SelectValue />
           </SelectTrigger>

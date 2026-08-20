@@ -188,6 +188,42 @@ describe("send", () => {
     );
   });
 
+  /**
+   * **One draft, one spawn.**
+   *
+   * `busy` alone did not give that: it clears when `sendDraft` returns, which is when the spawn is on
+   * the wire and not when it is answered, so across a relay's latency Send re-armed itself over a
+   * draft that was already spawning. Two clicks meant two sessions, each handed a copy of the same
+   * message - which is the one duplicate a person cannot undo, because an agent has already started
+   * on it twice.
+   */
+  it("cannot be sent twice while the spawn it started is unanswered", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    store.getState().setMachines([STUDIO]);
+    store.getState().applyEvent({ type: "project.list.result", projects: [PROJECT] });
+    store.getState().setDraft("m-1", {
+      path: PROJECT.path, vendor: "claude", model: "default", text: "once",
+    });
+    const controller = stubController();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <DraftPanel machineId="m-1" />
+      </AppProvider>,
+    );
+
+    await user.click(send());
+    // The draft is deliberately still in the store: the controller retires it on the `created`, which
+    // has not arrived. So this is exactly the window a second click used to fall into.
+    expect(store.getState().drafts["m-1"]).toBeDefined();
+    expect(send().disabled).toBe(true);
+
+    await user.click(send());
+    await user.type(message(), "{Enter}");
+
+    expect(controller.spawnTo).toHaveBeenCalledTimes(1);
+  });
+
   /** Enter sends, which is the contract a live session's composer gives (`submitMode="enter"`). */
   it("sends on Enter and breaks the line on Shift+Enter", async () => {
     const user = userEvent.setup();

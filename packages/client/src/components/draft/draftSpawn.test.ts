@@ -8,6 +8,8 @@ import {
   folderHasIsolation,
   folderOptions,
   modelArgs,
+  resolveModel,
+  resolveRunIn,
   selectedFolder,
   sendDraft,
 } from "./draftSpawn.js";
@@ -73,7 +75,7 @@ function stub() {
 
 describe("draftBlocker", () => {
   it("names the strip's controls left to right, then the message", () => {
-    const base = { folder: undefined, vendorAvailable: true, text: "" };
+    const base = { folder: undefined, model: undefined, vendorAvailable: true, text: "" };
     expect(draftBlocker(draft(), base)).toBe("folder");
     expect(draftBlocker(draft({ path: gitProject.path }), { ...base, folder: pathOption(gitProject) }))
       .toBe("provider");
@@ -83,14 +85,27 @@ describe("draftBlocker", () => {
     )).toBe("model");
     expect(draftBlocker(
       draft({ path: gitProject.path, vendor: "claude", model: "default" }),
-      { ...base, folder: pathOption(gitProject) },
+      { ...base, folder: pathOption(gitProject), model: "default" },
     )).toBe("text");
+  });
+
+  /**
+   * The **resolved** model, not `draft.model`, and this is the case that proves it matters: a draft
+   * that names a model the chosen provider does not offer is a control the strip draws as unset, so
+   * Send has to agree. Reading `draft.model` left Send live over a blank control and passed the other
+   * vendor's id straight through.
+   */
+  it("reports a model the provider does not offer as no model", () => {
+    expect(draftBlocker(
+      draft({ path: gitProject.path, vendor: "codex", model: "claude-opus-4-6" }),
+      { folder: pathOption(gitProject), model: undefined, vendorAvailable: true, text: "go" },
+    )).toBe("model");
   });
 
   it("is undefined - Send live - only once all four exist", () => {
     expect(draftBlocker(
       draft({ path: gitProject.path, vendor: "claude", model: "default" }),
-      { folder: pathOption(gitProject), vendorAvailable: true, text: "do the thing" },
+      { folder: pathOption(gitProject), model: "default", vendorAvailable: true, text: "do the thing" },
     )).toBeUndefined();
   });
 
@@ -98,7 +113,7 @@ describe("draftBlocker", () => {
   it("treats blank text as no text", () => {
     expect(draftBlocker(
       draft({ path: gitProject.path, vendor: "claude", model: "default" }),
-      { folder: pathOption(gitProject), vendorAvailable: true, text: "  \n " },
+      { folder: pathOption(gitProject), model: "default", vendorAvailable: true, text: "  \n " },
     )).toBe("text");
   });
 
@@ -108,13 +123,13 @@ describe("draftBlocker", () => {
    * wasted step.
    */
   it("reports an unrunnable provider before anything else", () => {
-    expect(draftBlocker(draft({ vendor: "claude" }), { folder: undefined, vendorAvailable: false, text: "" }))
+    expect(draftBlocker(draft({ vendor: "claude" }), { folder: undefined, model: undefined, vendorAvailable: false, text: "" }))
       .toBe("unavailable");
   });
 
   /** No vendor chosen is not an unavailable vendor: there is nothing yet for the machine to refuse. */
   it("does not report unavailable before a provider is chosen", () => {
-    expect(draftBlocker(draft(), { folder: undefined, vendorAvailable: false, text: "" })).toBe("folder");
+    expect(draftBlocker(draft(), { folder: undefined, model: undefined, vendorAvailable: false, text: "" })).toBe("folder");
   });
 
   /**
@@ -124,7 +139,7 @@ describe("draftBlocker", () => {
   it("reports a folder whose project has gone as no folder", () => {
     expect(draftBlocker(
       draft({ path: "C:/gone", vendor: "claude", model: "default" }),
-      { folder: undefined, vendorAvailable: true, text: "hi" },
+      { folder: undefined, model: "default", vendorAvailable: true, text: "hi" },
     )).toBe("folder");
   });
 });
@@ -192,6 +207,54 @@ describe("draftTarget", () => {
 });
 
 /**
+ * The two resolvers that keep the strip and Send from disagreeing.
+ *
+ * A draft is durable and everything it names can go away underneath it. Both answer "unset" rather
+ * than "the stored value" for something that no longer exists, because unset is what the control is
+ * already showing - and a Send that disagreed with the control sent a dead id to be refused by a
+ * process rather than by the control that chose it.
+ */
+describe("resolveRunIn", () => {
+  const worktree: WorktreeInfo = {
+    worktreeId: "w-1", projectId: "p-1", ref: "main", path: "C:/work/cadre", isPrimary: true,
+    status: { state: "clean", changedFiles: 0 }, lastActivityAt: "2026-08-10T00:00:00.000Z",
+  };
+
+  it("keeps a worktree that still exists", () => {
+    expect(resolveRunIn("worktree.existing:w-1", [worktree])).toBe("worktree.existing:w-1");
+  });
+
+  it("falls back to a new worktree for one that has been merged or discarded", () => {
+    expect(resolveRunIn("worktree.existing:w-gone", [worktree])).toBe("worktree.new");
+    expect(resolveRunIn("worktree.existing:w-1", [])).toBe("worktree.new");
+  });
+
+  it("answers `worktree.new` for an unset choice", () => {
+    expect(resolveRunIn(undefined, [worktree])).toBe("worktree.new");
+    expect(resolveRunIn("worktree.new", [])).toBe("worktree.new");
+  });
+});
+
+describe("resolveModel", () => {
+  const models = [{ id: "default" }, { id: "claude-opus-4-6" }];
+
+  it("keeps a model the provider offers", () => {
+    expect(resolveModel("claude-opus-4-6", models)).toBe("claude-opus-4-6");
+  });
+
+  /**
+   * Degrades to **unset**, not to the default. Switching provider leaves the previous vendor's id in
+   * the draft, and quietly substituting a model the reader did not pick would send a spawn nobody
+   * asked for - where unset makes Send say "Choose a model." and stop.
+   */
+  it("reports a model the provider does not offer as unset", () => {
+    expect(resolveModel("claude-opus-4-6", [{ id: "default" }])).toBeUndefined();
+    expect(resolveModel("default", [])).toBeUndefined();
+    expect(resolveModel(undefined, models)).toBeUndefined();
+  });
+});
+
+/**
  * `"default"` is claude's own id for its default entry, not a model name every adapter accepts - and
  * the spawn every surface sent before this control existed carried no `model` key at all. Sending the
  * literal string would change what "Default" means from "the vendor decides" to "pass `default`".
@@ -215,6 +278,8 @@ describe("sendDraft", () => {
       machineId: "m-1",
       draft: draft({ path: gitProject.path, vendor: "claude", model: "default" }),
       folder: pathOption(gitProject),
+      model: "default",
+      runIn: "worktree.new",
       orgProject: undefined,
       text: "start here",
       controller,
@@ -236,6 +301,8 @@ describe("sendDraft", () => {
       machineId: "m-1",
       draft: draft({ path: checkout.path, vendor: "codex", model: "gpt-5.6-sol" }),
       folder: { path: checkout.path, checkout },
+      model: "gpt-5.6-sol",
+      runIn: "worktree.new",
       orgProject,
       text: "go",
       controller,
@@ -253,12 +320,46 @@ describe("sendDraft", () => {
     );
   });
 
+  /**
+   * **The folder's own checkout outranks whatever project the switcher is showing.**
+   *
+   * `SpawnFlow` took them the other way round and could: it was keyed on `entry.key`, so its
+   * `orgProject` and its path list always came from the same entry. A draft is durable and the
+   * switcher moves under it, so the old precedence sent `checkoutId` from the project the folder
+   * belongs to beside `orgProjectId` from the one that happened to be selected at Send - a spawn
+   * attributed to a project that does not hold the checkout it names.
+   */
+  it("attributes the spawn to the project the checkout belongs to, not the active one", async () => {
+    const controller = stub();
+    await sendDraft({
+      machineId: "m-1",
+      draft: draft({ path: checkout.path, vendor: "claude", model: "default" }),
+      folder: { path: checkout.path, checkout: { ...checkout, daemonProjectId: "p-1" } },
+      model: "default",
+      runIn: "worktree.new",
+      // The switcher has moved on to a different project since this draft was composed.
+      orgProject: { ...orgProject, projectId: "org-elsewhere", name: "elsewhere" },
+      text: "go",
+      controller,
+    });
+
+    expect(controller.spawnTo).toHaveBeenCalledWith(
+      { kind: "project", projectId: "p-1" },
+      "claude",
+      { checkoutId: "co-1", orgProjectId: "org-1" },
+      "m-1",
+      "go",
+    );
+  });
+
   it("registers both a daemon project and an org checkout for a folder nothing knows about", async () => {
     const controller = stub();
     await sendDraft({
       machineId: "m-1",
       draft: draft({ path: "C:/picked", vendor: "claude", model: "default" }),
       folder: { path: "C:/picked" },
+      model: "default",
+      runIn: "worktree.new",
       orgProject: { ...orgProject, checkouts: [] },
       text: "go",
       controller,
@@ -290,6 +391,8 @@ describe("sendDraft", () => {
       machineId: "m-1",
       draft: draft({ path: "C:/picked", vendor: "claude", model: "default" }),
       folder: { path: "C:/picked" },
+      model: "default",
+      runIn: "worktree.new",
       orgProject: { ...orgProject, checkouts: [] },
       text: "words worth keeping",
       controller,
