@@ -205,6 +205,8 @@ fn cadre_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, Str
         .map_err(|err| format!("cannot resolve the app config directory: {err}"))?
         .join("themes");
     config::import_legacy_themes(Path::new(&state_dir), &legacy)
+}
+
 /// Enrol this machine on a relay so its own hardware shows up in the workspace roster, with no key
 /// ever shown to anyone (#51). `auth_key`, when the user pasted one an admin gave them, goes to the CLI
 /// on **stdin**: it is a bearer credential for the workspace, and a command line is readable by every
