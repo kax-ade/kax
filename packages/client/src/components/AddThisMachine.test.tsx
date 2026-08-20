@@ -5,6 +5,7 @@ import type { OrgTree } from "@cadre/protocol";
 import { AppProvider } from "../react/context.js";
 import { PlatformProvider } from "../platform/context.js";
 import type { Platform } from "../platform/types.js";
+import { createLocalConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
@@ -50,6 +51,9 @@ const desktopPlatform: Platform = {
   hasLocalDaemon: true,
   localDaemon: null,
   credentials: emptyCredentialStore,
+  // #350 unified settings, selection memory and themes onto one `ConfigStore`; `localStorage` is the
+  // one every other component test gets, and nothing here reads it.
+  config: createLocalConfigStore(),
   async getAppVersion() { return "test"; },
   themeReader() { return null; },
   async exportTheme() {},
