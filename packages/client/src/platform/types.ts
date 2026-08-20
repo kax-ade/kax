@@ -1,4 +1,5 @@
 import type { ThemeFileReader } from "../theme/tauriThemes.js";
+import type { ConfigStore } from "../store/configStore.js";
 import type { CredentialStore } from "../store/credentials.js";
 import type { LocalDaemon } from "./localDaemon.js";
 
@@ -20,6 +21,12 @@ export interface Platform {
    * the split is permanent rather than a migration in progress.
    */
   credentials: CredentialStore;
+  /**
+   * Where this target keeps the config CADRE owns - settings, scope selection memory, user themes.
+   * `~/.cadre/gui/` on the desktop, `localStorage` in a browser tab. See {@link ConfigStore} for what
+   * this unified and why credentials are deliberately not part of it.
+   */
+  config: ConfigStore;
   getAppVersion(): Promise<string>;
   themeReader(): ThemeFileReader | null;
   exportTheme(name: string, json: string): Promise<void>;

@@ -2,6 +2,7 @@
 
 mod argv;
 mod browser;
+mod config;
 mod credentials;
 mod exec;
 mod paths;
@@ -13,8 +14,15 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
-// The whole boundary between the webview and the host is these eight commands. Deliberately
+// The whole boundary between the webview and the host is these twelve commands. Deliberately
 // small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
+//
+// The four `cadre_config_*` commands are the GUI's config store, added when settings, scope
+// selection memory and user themes were unified into `~/.cadre/gui/`. They **shrank** this boundary
+// rather than widening it: they replaced `tauri-plugin-fs` and its `fs:scope` grant over
+// `$APPCONFIG/themes`, which was arbitrary read and write of any path the page could name in that
+// tree. The page now names a *document* and `config::resolve` decides where it lands. See
+// `config.rs`.
 //
 // The three `cadre_credentials_*` commands are the app's credential store, added when the relay
 // secrets moved out of webview `localStorage` and into `~/.cadre`. They do not widen `cadre_exec`:
@@ -144,6 +152,38 @@ fn cadre_credentials_sign_out(
     credentials::sign_out(&native_cli(&app)?, &relay_url, &user_id)
 }
 
+/// One GUI config document under `~/.cadre/gui/`, or `null` when it does not exist yet.
+///
+/// These four commands **replace** the `fs:*` permissions the capability used to grant for
+/// `$APPCONFIG/themes`: the webview names a *document*, never a path, and `config::resolve` decides
+/// where it lands. Deliberately not routed through the `cadre` sidecar the way the credential
+/// commands above are - nothing outside the GUI reads these, so shelling out would buy no agreement
+/// with the CLI and would make a forgotten theme one more casualty of a missing binary. See
+/// `config.rs`.
+#[tauri::command]
+fn cadre_config_read(app: tauri::AppHandle, name: String) -> Result<Option<String>, String> {
+    config::read(Path::new(&resolve_paths(&app)?.state_dir), &name)
+}
+
+/// Replace one document. The body is the client's own JSON and is opaque here; `config` checks only
+/// that the name is allowlisted, that the body parses, and that it is not absurdly large.
+#[tauri::command]
+fn cadre_config_write(app: tauri::AppHandle, name: String, body: String) -> Result<(), String> {
+    config::write(Path::new(&resolve_paths(&app)?.state_dir), &name, &body)
+}
+
+/// Every document under one prefix, as `[name, contents]` pairs - the themes list, which is the one
+/// config that is a set rather than a single document.
+#[tauri::command]
+fn cadre_config_list(app: tauri::AppHandle, prefix: String) -> Result<Vec<(String, String)>, String> {
+    config::list(Path::new(&resolve_paths(&app)?.state_dir), &prefix)
+}
+
+#[tauri::command]
+fn cadre_config_remove(app: tauri::AppHandle, name: String) -> Result<(), String> {
+    config::remove(Path::new(&resolve_paths(&app)?.state_dir), &name)
+}
+
 #[tauri::command]
 fn reveal_path(app: tauri::AppHandle, path: String) -> Result<(), String> {
     let state_dir = PathBuf::from(resolve_paths(&app)?.state_dir);
@@ -175,7 +215,9 @@ fn save_recovery_kit(
 
 fn main() {
     tauri::Builder::default()
-        .plugin(tauri_plugin_fs::init())
+        // `tauri_plugin_fs` used to be registered here, for the theme files. It is gone: themes are
+        // config documents now (`config.rs`), so the page has no filesystem plugin and the
+        // capability grants no `fs:` permission at all.
         // Registered, unlike `tauri_plugin_opener` below, because `DialogExt::dialog()` reads the
         // plugin's managed state and so cannot work as a bare library call. `capabilities/default.json`
         // grants no `dialog:` permission, so the plugin's own `save`/`open`/`message` commands stay
@@ -190,6 +232,10 @@ fn main() {
             cadre_credentials_list,
             cadre_credentials_upsert,
             cadre_credentials_sign_out,
+            cadre_config_read,
+            cadre_config_write,
+            cadre_config_list,
+            cadre_config_remove,
             reveal_path,
             open_external_url,
             save_recovery_kit

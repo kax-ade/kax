@@ -1,3 +1,4 @@
+import { emptyConfigStore } from "../store/configStore.js";
 import { emptyCredentialStore } from "../store/credentials.js";
 import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -25,6 +26,7 @@ const webPlatform: Platform = {
   hasLocalDaemon: false,
   localDaemon: null,
   credentials: emptyCredentialStore,
+  config: emptyConfigStore,
   async getAppVersion() { return "test"; },
   themeReader() { return null; },
   async exportTheme() {},

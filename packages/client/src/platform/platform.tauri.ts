@@ -1,7 +1,8 @@
 import type { Theme } from "../theme/schema.js";
 import { BUILD_VERSION } from "./buildVersion.js";
-import { exportTheme as exportTauriTheme, tauriThemeReader } from "../theme/tauriThemes.js";
+import { exportThemeTo, themeReaderFor } from "../theme/tauriThemes.js";
 import { createTauriLocalDaemon } from "./localDaemon.js";
+import { createLocalConfigStore, createTauriConfigStore } from "../store/configStore.js";
 import { createLocalCredentialStore, createTauriCredentialStore } from "../store/credentials.js";
 import { readPersistedServers } from "../store/store.js";
 import type { Platform } from "./types.js";
@@ -15,6 +16,10 @@ export const tauriPlatform: Platform = {
   // harness and jsdom all run this same bundle - for the reason `getAppVersion` below splits on the
   // same check.
   credentials: createTauriCredentialStore(createLocalCredentialStore(readPersistedServers)),
+  // `~/.cadre/gui/`, beside the accounts - so settings, selection memory and themes are on the
+  // machine rather than in a webview profile, and there is one config root instead of three. Falls
+  // back to `localStorage` where there is no IPC (`pnpm dev`, scenarios, jsdom).
+  config: createTauriConfigStore(createLocalConfigStore()),
   async getAppVersion() {
     // `pnpm dev`, the scenario harness and jsdom run this same bundle with no Tauri IPC behind it,
     // and `getVersion()` there can only throw - which is how the About panel came to show "dev"
@@ -28,11 +33,13 @@ export const tauriPlatform: Platform = {
     const { getVersion } = await import("@tauri-apps/api/app");
     return getVersion();
   },
+  // Both go through the same config store as the settings document, so a theme is a document under
+  // `~/.cadre/gui/themes/` rather than a file the page opens with a path it built itself.
   themeReader() {
-    return tauriThemeReader();
+    return themeReaderFor(this.config);
   },
   async exportTheme(_name, json) {
-    await exportTauriTheme(JSON.parse(json) as Theme);
+    await exportThemeTo(this.config, JSON.parse(json) as Theme);
   },
   /**
    * The browser hop, through the host process rather than the webview.

@@ -45,6 +45,7 @@ import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
 // mode's per-session memory (I4) but knows nothing about editor groups.
 import type { BuddyReferenceMemory } from "../workbench/buddyLayout.js";
 import type { CredentialStore, ResolvedCredentials } from "./credentials.js";
+import { SETTINGS_DOC, type ConfigStore } from "./configStore.js";
 
 export type { ConnectionState } from "./context.js";
 
@@ -484,9 +485,16 @@ function isRelayUser(value: unknown): value is RelayUser {
     && (candidate.relayOnly === undefined || typeof candidate.relayOnly === "boolean");
 }
 
-function loadSettings(): PersistedSettings {
+/**
+ * What a launch with nothing stored starts from.
+ *
+ * Computed per call rather than held as a constant because `userId` is random: two callers that
+ * both fall back must not be handed the *same* generated id, and a module constant would also be
+ * shared mutable state across the tests that construct a store each.
+ */
+function defaultSettings(): PersistedSettings {
   const userId = `gui-${Math.random().toString(36).slice(2, 8)}`;
-  const fallback: PersistedSettings = {
+  return {
     daemonUrl: "ws://127.0.0.1:7878",
     userId,
     name: userId,
@@ -500,10 +508,24 @@ function loadSettings(): PersistedSettings {
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
   };
-  if (typeof localStorage === "undefined") return fallback;
+}
+
+/**
+ * Parse and upgrade one stored settings blob, whoever stored it.
+ *
+ * Split out of `loadSettings` when config moved to `~/.cadre`, so that **both** sources go through
+ * the same parser: every legacy upgrade below (`relayUser`, `accountId`, relay-url-keyed pins and
+ * `lastContextId`, and the single global `activeProjectKey`) has to apply to a blob read out of a
+ * file exactly as it did to one read out of `localStorage`. Two parsers would mean a desktop install
+ * that upgraded once in the browser era and then never again.
+ *
+ * `upgraded` is the caller's cue to write the result back; this function never writes, because the
+ * two callers write to different places.
+ */
+function parseSettings(raw: string | null | undefined): { settings: PersistedSettings; upgraded: boolean } {
+  const fallback = defaultSettings();
+  if (!raw) return { settings: fallback, upgraded: false };
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<Omit<PersistedSettings, "servers" | "pinnedWorkspaces">> & {
       pinnedWorkspaces?: unknown;
       servers?: unknown;
@@ -701,13 +723,33 @@ function loadSettings(): PersistedSettings {
      * and be re-derived on every launch - harmless while the derivation is pure, but it would go
      * wrong the moment ids stop being derivable (a backend-issued id, a `userId` that changes).
      */
-    if (upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser")) {
-      saveSettings(settings);
-    }
-    return settings;
+    return {
+      settings,
+      upgraded: upgraded || Object.prototype.hasOwnProperty.call(parsed, "relayUser"),
+    };
   } catch {
-    return fallback;
+    return { settings: fallback, upgraded: false };
   }
+}
+
+/**
+ * The settings this launch starts from when nobody has handed them over: the `localStorage` copy.
+ *
+ * Still the whole story for the web target, and for the desktop target it is the **migration
+ * source** and the fallback for a machine read that failed. `resolveSettings` is what boot calls.
+ */
+function loadSettings(): PersistedSettings {
+  if (typeof localStorage === "undefined") return defaultSettings();
+  const { settings, upgraded } = parseSettings(localStorage.getItem(STORAGE_KEY));
+  // Written back only when something was actually upgraded, so a boot that changed nothing does not
+  // touch storage. See the note above `parseSettings` for why the write is the caller's job.
+  if (upgraded) saveSettings(settings);
+  return settings;
+}
+
+/** One config document's contents, parsed and upgraded. Exported for tests and `resolveSettings`. */
+export function settingsFromDocument(raw: string | undefined): PersistedSettings {
+  return parseSettings(raw).settings;
 }
 
 /**
@@ -722,13 +764,134 @@ export function readPersistedServers(): JoinedServer[] {
   return loadSettings().servers;
 }
 
+/**
+ * The machine's config store once boot has confirmed it answered, or `undefined` on the
+ * `localStorage` path.
+ *
+ * Module-level for the same reason {@link credentialsAreExternal} is: `saveSettings` is a free
+ * function, and this is a property of the *target* decided once at boot rather than of a session.
+ */
+let externalConfig: ConfigStore | undefined;
+
+/**
+ * Serialised, not merely fired.
+ *
+ * `saveSettings` is synchronous - it is called from React event handlers - while a file write is an
+ * `invoke` away. Two writes started independently can land in either order, and for a
+ * whole-document write that means an *older* settings blob can be the last one on disk. Chaining
+ * makes the last write the last intent. The same discipline, and the same reasoning, as the
+ * credential `writeThrough` below.
+ */
+let pendingConfigWrite: Promise<unknown> = Promise.resolve();
+
 function saveSettings(s: PersistedSettings): void {
+  const body = JSON.stringify(s);
+  if (externalConfig) {
+    const store = externalConfig;
+    pendingConfigWrite = pendingConfigWrite
+      .then(() => store.write(SETTINGS_DOC, body))
+      // Not thrown: the in-memory state is already correct and the caller - a click - cannot act on
+      // the failure. It surfaces as a preference that did not survive a restart, which is worth a
+      // log line rather than a broken interaction.
+      .catch((error: unknown) => {
+        console.error("[cadre] settings could not be written to the machine config store", error);
+      });
+    return;
+  }
   if (typeof localStorage === "undefined") return;
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(s));
+    localStorage.setItem(STORAGE_KEY, body);
   } catch {
     /* ignore quota / disabled storage */
   }
+}
+
+/** What {@link resolveSettings} settled on, and whether the machine's copy answered. */
+export interface ResolvedSettings {
+  settings: PersistedSettings;
+  /**
+   * `true` only when the machine store was reached **successfully**. Everything else keys off this,
+   * so the app stops writing `localStorage` only once something else is known to hold the config.
+   */
+  external: boolean;
+  /** Why the machine store was not used, when it was meant to be. Logged, not thrown. */
+  problem?: string;
+}
+
+/**
+ * Decide where this launch's config comes from.
+ *
+ * # The failure mode is the design
+ *
+ * The same shape as `resolveCredentials`, and for the same reason: a packaged window has the IPC
+ * bridge but the read can still fail. Throwing would refuse to start over a theme preference;
+ * treating the machine as authoritative anyway would *discard* the `localStorage` copy that is still
+ * the only one. So a failure falls back to the local copy with `external: false` - the behaviour
+ * that shipped before this existed - and reports the problem for a log line.
+ *
+ * # Migration is "the document does not exist"
+ *
+ * Not "the document is empty", which is the distinction {@link ConfigStore.read} exists to preserve:
+ * a machine that has written config before must never have a stale webview blob adopted over the top
+ * of it. And the migration deliberately does **not** write here - `persistSettingsNow` does, after
+ * `adoptCredentials` has run, so the first external write is already redacted of `servers`. Writing
+ * it here would copy the device secret key and the `usk` into the config file, which is precisely
+ * what moving credentials to `~/.cadre/accounts` was for.
+ */
+export async function resolveSettings(config: ConfigStore): Promise<ResolvedSettings> {
+  if (!config.external) return { settings: loadSettings(), external: false };
+  try {
+    const raw = await config.read(SETTINGS_DOC);
+    if (raw !== undefined) return { settings: settingsFromDocument(raw), external: true };
+    return { settings: loadSettings(), external: true };
+  } catch (error) {
+    return {
+      settings: loadSettings(),
+      external: false,
+      problem: error instanceof Error ? error.message : String(error),
+    };
+  }
+}
+
+/**
+ * Record where config lives, and hand back the settings to start from.
+ *
+ * Called once, from `main.tsx`, before the store exists - the same contract `adoptCredentials` has,
+ * and for the same reason: `createSessionStore` is synchronous and 400-odd call sites depend on it
+ * staying that way, so the async read is hoisted out rather than pushed in.
+ */
+export function adoptConfig(resolved: ResolvedSettings, config: ConfigStore): PersistedSettings {
+  if (resolved.external) externalConfig = config;
+  if (resolved.problem) {
+    // Not thrown: the fallback already kept the app usable, and a launch that works with a warning
+    // beats one that refuses to start. Worth seeing, though - it means config will not persist to
+    // the machine and this window is running on the webview copy.
+    console.warn(`[cadre] the machine config store could not be used (${resolved.problem}) -- falling back to localStorage`);
+  }
+  return resolved.settings;
+}
+
+/**
+ * Drop the `localStorage` copy, once the machine holds the real one.
+ *
+ * The migration is only finished when the old copy is gone - the same rule the credential move
+ * follows. Called after `persistSettingsNow`, never before: clearing first and then failing to write
+ * would lose the config outright.
+ */
+export function forgetLocalSettings(): void {
+  if (typeof localStorage === "undefined") return;
+  localStorage.removeItem(STORAGE_KEY);
+}
+
+/** Test seam: forget what {@link adoptConfig} recorded. */
+export function resetConfigLocationForTests(): void {
+  externalConfig = undefined;
+  pendingConfigWrite = Promise.resolve();
+}
+
+/** Test seam: await the serialised config writes, which are fire-and-forget in production. */
+export async function flushConfigWritesForTests(): Promise<void> {
+  await pendingConfigWrite;
 }
 
 /**
@@ -952,8 +1115,18 @@ function reproject(
 export function createSessionStore(options: {
   servers?: JoinedServer[];
   credentials?: CredentialStore;
+  /**
+   * The settings this launch starts from, already read and upgraded by `resolveSettings`.
+   *
+   * Passed in rather than read here because on the desktop they come out of a **file**, which is an
+   * `invoke` away, and this function is synchronous by contract - 433 call sites across 56 files
+   * depend on that, and `bootConnect` reads `servers` immediately, so a store that hydrated later
+   * would race it. Omitted, the `localStorage` copy is read exactly as it always was, which is what
+   * keeps every one of those callers working unchanged.
+   */
+  settings?: PersistedSettings;
 } = {}): StoreApi<SessionState> {
-  const initial = loadSettings();
+  const initial = options.settings ?? loadSettings();
   if (options.servers) initial.servers = options.servers;
   const credentials = options.credentials;
   /**
