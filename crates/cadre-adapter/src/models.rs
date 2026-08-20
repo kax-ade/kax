@@ -1,0 +1,434 @@
+//! "Which models can this machine start this vendor with?" — harvested from sessions, never probed.
+//!
+//! # Why this is a memo and not a probe
+//!
+//! [`crate::version`] is the shape this module copies, and its header carries most of the
+//! reasoning: lazily on the first session that touches an executable, memoised on the pair
+//! (path, [`Stamp`]) rather than the path alone because `claude` **updates itself in place**, and
+//! never fatal. What differs is where the answer comes from, and the difference is the point.
+//!
+//! `--version` needs a process. A model list does not:
+//!
+//! - **claude** answers `control_request/initialize` with a `models[]` array carrying `value`,
+//!   `resolvedModel`, `displayName`, `description` and the effort flags — and
+//!   [`cadre_claude_sdk::Session::spawn`] already sends that handshake on every session, before
+//!   `system/init`, with no credential required. CADRE has been receiving this list since the SDK
+//!   crate was written and reading none of it.
+//! - **codex** answers `model/list`, which is one round trip on a connection the driver has already
+//!   opened.
+//!
+//! So the whole harvest is free of any *extra* process, and the design decision it buys is stated
+//! plainly: **nothing here is on a critical path, and nothing probes eagerly.** A machine that has
+//! never launched claude advertises no claude models. That is not a degraded state to be fixed by
+//! probing at daemon start — a boot probe pays for vendors the user may never spawn and, worse,
+//! caches an answer from before the upgrade they performed at lunch (the same argument
+//! [`crate::version`] makes). The consequence is real and is documented on the wire:
+//! `cadre_protocol::generated::MachineModelsField` says absent means "unknown", so a client that
+//! finds no list offers the vendor's own `default` id rather than an empty menu.
+//!
+//! # Why a stale entry is acceptable, when a stale *capability* would not be
+//!
+//! `crate::contract` argues against advertisements that can disagree with the running process, and
+//! is the reason `set_model` is not a `SessionCapability`. That rule governs **capability gates**,
+//! where a boolean claims a method will work and the method then does something else — a silent,
+//! structural failure. A model list is a menu. A stale entry produces a vendor-side error the
+//! moment a turn runs, which is precisely what typing an unknown id does today: measured on claude
+//! 2.1.218, `set_model("no-such-model-xyz")` answers `{"subtype":"success"}` and only the turn
+//! fails (`cadre_claude_sdk::Session::set_model` records the measurement). So the worst a stale
+//! entry costs is the error the user would have had anyway. Stated here as well as on the schema
+//! because this is where the harvest lives, and a reviewer arriving at either one should not have
+//! to work it out alone.
+
+use std::collections::HashMap;
+use std::sync::Mutex;
+
+use cadre_protocol::generated::{MachineModel, ModelSource, Vendor};
+use serde_json::Value;
+
+pub use crate::version::Stamp;
+
+/// The most models one vendor's list may contribute.
+///
+/// A bound rather than trust: this list is copied onto every `daemon.info` answer and every
+/// `uplink.hello`, so a vendor that one day returns a thousand rows would inflate a message every
+/// client parses on connect. Generous against what either vendor ships (claude listed six at
+/// 2.1.218, codex a similar handful) and small enough that the cap is never the interesting
+/// failure.
+pub const MAX_MODELS_PER_VENDOR: usize = 64;
+
+/// Read claude's `models[]` out of an `initialize` response.
+///
+/// Tolerant by construction, and every branch of that tolerance is deliberate: this parses a vendor
+/// payload nothing versions, so an entry it cannot read must cost that entry and not the list.
+/// A missing `models` key, a `models` that is not an array, an element that is not an object, an
+/// element with no `value` — each is skipped. The alternative, refusing the whole reply, would turn
+/// one renamed field into "this machine can run no models", which reads as a machine problem rather
+/// than as a vendor change.
+///
+/// `displayName` becomes the label and the id is the fallback, so a picker never renders a blank
+/// row. `description` is carried when present because claude's is genuinely useful — it names the
+/// resolved model and the price — and dropped when it is empty rather than shown as a blank line.
+#[must_use]
+pub fn claude_models_from_initialize(response: &Value) -> Vec<MachineModel> {
+    let mut out = Vec::new();
+    let Some(entries) = response.get("models").and_then(Value::as_array) else {
+        return out;
+    };
+    for entry in entries {
+        let Some(id) = entry.get("value").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let label = entry
+            .get("displayName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        out.push(MachineModel {
+            vendor: Vendor::Claude,
+            id: id.to_string(),
+            label: label.to_string(),
+            description: entry
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            source: ModelSource::Vendor,
+        });
+        if out.len() == MAX_MODELS_PER_VENDOR {
+            break;
+        }
+    }
+    out
+}
+
+/// Read codex's `data[]` out of a `model/list` result.
+///
+/// Same tolerance as [`claude_models_from_initialize`], over the schema recorded at
+/// `codex-cli 0.147.0`: `data` is an array of `Model`, whose `id`, `displayName` and `description`
+/// are all required there. They are still read defensively, because "required in the schema we
+/// recorded" is a statement about one build.
+///
+/// **`hidden` entries are dropped.** The vendor's own field says they are "hidden from the default
+/// picker list", and CADRE's list *is* a picker. A user who wants one can add it as a custom id,
+/// which is exactly the escape hatch the `models` config section exists for.
+#[must_use]
+pub fn codex_models_from_list(result: &Value) -> Vec<MachineModel> {
+    let mut out = Vec::new();
+    let Some(entries) = result.get("data").and_then(Value::as_array) else {
+        return out;
+    };
+    for entry in entries {
+        if entry.get("hidden").and_then(Value::as_bool) == Some(true) {
+            continue;
+        }
+        let Some(id) = entry.get("id").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let label = entry
+            .get("displayName")
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(id);
+        out.push(MachineModel {
+            vendor: Vendor::Codex,
+            id: id.to_string(),
+            label: label.to_string(),
+            description: entry
+                .get("description")
+                .and_then(Value::as_str)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string),
+            source: ModelSource::Vendor,
+        });
+        if out.len() == MAX_MODELS_PER_VENDOR {
+            break;
+        }
+    }
+    out
+}
+
+/// Take the on-disk identity of a path. `None` for a bare name the OS resolves through `PATH`.
+type TakeStamp = Box<dyn Fn(&str) -> Option<Stamp> + Send + Sync>;
+
+/// The process-wide harvest. One entry per (vendor, executable path).
+///
+/// Keyed on the vendor *as well as* the path because one executable is not one vendor's worth of
+/// answer: `CADRE_CLAUDE_PATH` and `CADRE_CODEX_PATH` can name the same wrapper script, and two
+/// adapters for one vendor (the `sdk` and `pty` claude drivers) must share one entry rather than
+/// racing to overwrite each other's.
+pub struct ModelCatalog {
+    stamp: TakeStamp,
+    memo: Mutex<HashMap<(Vendor, String), (Option<Stamp>, Vec<MachineModel>)>>,
+}
+
+impl std::fmt::Debug for ModelCatalog {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModelCatalog")
+            .field("vendors", &self.memo.lock().map(|m| m.len()).unwrap_or(0))
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for ModelCatalog {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ModelCatalog {
+    #[must_use]
+    pub fn new() -> Self {
+        Self { stamp: Box::new(host_stamp), memo: Mutex::new(HashMap::new()) }
+    }
+
+    /// Test seam: substitute the `stat`.
+    #[must_use]
+    pub fn with_stamp(stamp: impl Fn(&str) -> Option<Stamp> + Send + Sync + 'static) -> Self {
+        Self { stamp: Box::new(stamp), memo: Mutex::new(HashMap::new()) }
+    }
+
+    /// File what a session learned, replacing whatever was there for this (vendor, executable).
+    ///
+    /// **An empty list is not recorded**, and that asymmetry is the one judgement call in this type.
+    /// [`crate::version`] memoises its failures, because "what did we run against" is asked only
+    /// after a spawn resolved the path and a stale answer costs one status event. Here an empty
+    /// harvest is indistinguishable from a handshake that was slow, and recording it would replace
+    /// a *good* list with nothing for the rest of the daemon's life — a session started while the
+    /// machine was under load would empty the menu for every client. So a failed harvest leaves the
+    /// previous answer standing, and a machine that has never succeeded stays at "unknown", which
+    /// is the state the wire is designed to carry.
+    ///
+    /// The stamp is re-taken here rather than passed in, so the recorded identity is the file as it
+    /// was when the answer arrived.
+    pub fn record(&self, vendor: Vendor, executable: &str, models: Vec<MachineModel>) {
+        if models.is_empty() {
+            return;
+        }
+        let stamp = (self.stamp)(executable);
+        self.memo
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert((vendor, executable.to_string()), (stamp, models));
+    }
+
+    /// What was harvested for this (vendor, executable), if it is still current.
+    ///
+    /// **A changed [`Stamp`] drops the entry** rather than returning it, for the reason
+    /// [`crate::version::VersionProbe::of`] gives: `claude` upgrades itself in place, so a
+    /// path-keyed memo would keep advertising the pre-upgrade model list — including models the new
+    /// build has retired — for as long as the daemon runs. The entry is *removed* rather than merely
+    /// skipped, so the answer does not come back if the file is later restored to its old size.
+    ///
+    /// A path with **no** stamp keeps its entry. `codex`'s resolver may hand back a bare `codex`
+    /// for the OS to find, whose `fs::metadata` never resolves, so there is no stamp and never will
+    /// be; discarding on that basis would mean the harvest never survived the session that made it.
+    /// The cost is a list that outlives an in-place upgrade on machines where the executable cannot
+    /// be stat'ed at all, and the next session of that vendor replaces it.
+    #[must_use]
+    pub fn get(&self, vendor: Vendor, executable: &str) -> Vec<MachineModel> {
+        let key = (vendor, executable.to_string());
+        let mut memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((seen, models)) = memo.get(&key) else { return Vec::new() };
+        if seen.is_none() {
+            return models.clone();
+        }
+        let now = (self.stamp)(executable);
+        if now == *seen {
+            return models.clone();
+        }
+        memo.remove(&key);
+        Vec::new()
+    }
+
+    /// Everything harvested for one vendor, across every executable, sorted by id.
+    ///
+    /// The form an advertisement needs: the registry asks per vendor and does not know which path a
+    /// past session resolved. Sorted and de-duplicated by id so two adapters for one vendor over
+    /// two paths cannot make the advertisement depend on map iteration order — the same stability
+    /// rule `AdapterRegistry::advertisement` applies to `adapters`.
+    #[must_use]
+    pub fn for_vendor(&self, vendor: Vendor) -> Vec<MachineModel> {
+        let paths: Vec<String> = {
+            let memo = self.memo.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            memo.keys().filter(|(v, _)| *v == vendor).map(|(_, path)| path.clone()).collect()
+        };
+        let mut out: Vec<MachineModel> = Vec::new();
+        for path in paths {
+            for model in self.get(vendor, &path) {
+                if !out.iter().any(|seen| seen.id == model.id) {
+                    out.push(model);
+                }
+            }
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
+}
+
+fn host_stamp(path: &str) -> Option<Stamp> {
+    let meta = std::fs::metadata(path).ok()?;
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_millis() as i128);
+    Some(Stamp { len: meta.len(), modified_ms: modified })
+}
+
+/// The process-wide catalog. Shared, so two adapters driving one binary see one harvest.
+///
+/// Handed out as an `Arc` rather than a `&'static`, unlike [`crate::version::version_probe`], for a
+/// reason that is not stylistic: the harvest is filed by a **detached task** that outlives the
+/// `start()` call which spawned it, so the writer needs an owned handle. Returning a reference
+/// would have every caller wrap it in an `Arc` of its own, and the moment one of them wrapped a
+/// *fresh* catalog instead — which is the easy mistake, and the one this signature removes — the
+/// registry would read a catalog nothing ever writes to.
+#[must_use]
+pub fn model_catalog() -> std::sync::Arc<ModelCatalog> {
+    static CATALOG: std::sync::OnceLock<std::sync::Arc<ModelCatalog>> = std::sync::OnceLock::new();
+    std::sync::Arc::clone(CATALOG.get_or_init(|| std::sync::Arc::new(ModelCatalog::new())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn stamped(len: u64) -> impl Fn(&str) -> Option<Stamp> + Send + Sync + 'static {
+        move |_| Some(Stamp { len, modified_ms: 0 })
+    }
+
+    #[test]
+    fn claude_models_come_out_of_the_handshake_verbatim() {
+        // The shape recorded at claude 2.1.218
+        // (`tests/fixtures/recorded/01-basic-turn.jsonl`): `value` is the id a spawn sends,
+        // `displayName` is what a picker shows, and the first entry is literally `"default"` —
+        // which is why the client's fallback id is the vendor's convention rather than ours.
+        let response = json!({
+            "models": [
+                { "value": "default", "resolvedModel": "claude-opus-4-8[1m]",
+                  "displayName": "Default (recommended)", "description": "Use the default model" },
+                { "value": "sonnet", "displayName": "Sonnet", "description": "Sonnet 5" },
+            ],
+        });
+        let models = claude_models_from_initialize(&response);
+        assert_eq!(models.len(), 2);
+        assert_eq!(models[0].id, "default");
+        assert_eq!(models[0].label, "Default (recommended)");
+        assert_eq!(models[0].source, ModelSource::Vendor);
+        assert_eq!(models[0].vendor, Vendor::Claude);
+        assert_eq!(models[1].description.as_deref(), Some("Sonnet 5"));
+    }
+
+    #[test]
+    fn an_unreadable_entry_costs_that_entry_and_not_the_list() {
+        // The failure mode worth choosing between: refusing the whole reply would turn one renamed
+        // field into "this machine can run no models", which reads as a machine problem.
+        let response = json!({
+            "models": [
+                { "renamed": "opus" },
+                { "value": "" },
+                "not an object",
+                { "value": "sonnet" },
+            ],
+        });
+        let models = claude_models_from_initialize(&response);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "sonnet");
+        // A label is always present, so no picker renders a blank row.
+        assert_eq!(models[0].label, "sonnet");
+    }
+
+    #[test]
+    fn a_response_with_no_models_key_is_an_empty_list_and_not_an_error() {
+        assert!(claude_models_from_initialize(&json!({ "commands": [] })).is_empty());
+        assert!(claude_models_from_initialize(&json!({ "models": "all of them" })).is_empty());
+        assert!(claude_models_from_initialize(&Value::Null).is_empty());
+    }
+
+    #[test]
+    fn codex_hidden_models_are_dropped_and_the_rest_are_kept() {
+        // `hidden` is the vendor's own "not in the default picker list", and this list *is* a
+        // picker. A user who wants one adds it as a custom id.
+        let result = json!({
+            "data": [
+                { "id": "gpt-5.6-sol", "displayName": "Sol", "description": "the default",
+                  "hidden": false, "isDefault": true },
+                { "id": "internal-eval", "displayName": "Eval", "hidden": true },
+            ],
+        });
+        let models = codex_models_from_list(&result);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].id, "gpt-5.6-sol");
+        assert_eq!(models[0].vendor, Vendor::Codex);
+    }
+
+    #[test]
+    fn a_vendor_list_longer_than_the_cap_is_truncated() {
+        let entries: Vec<Value> =
+            (0..MAX_MODELS_PER_VENDOR + 10).map(|i| json!({ "value": format!("m{i}") })).collect();
+        let models = claude_models_from_initialize(&json!({ "models": entries }));
+        assert_eq!(models.len(), MAX_MODELS_PER_VENDOR);
+    }
+
+    fn model(id: &str) -> MachineModel {
+        MachineModel {
+            vendor: Vendor::Claude,
+            id: id.to_string(),
+            label: id.to_string(),
+            description: None,
+            source: ModelSource::Vendor,
+        }
+    }
+
+    #[test]
+    fn a_harvest_survives_until_the_executable_changes() {
+        // `claude` updates itself in place, so the path is identical across an upgrade and a
+        // path-keyed memo would keep advertising models the new build may have retired.
+        let size = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(10));
+        let on_disk = std::sync::Arc::clone(&size);
+        let catalog = ModelCatalog::with_stamp(move |_| {
+            Some(Stamp { len: on_disk.load(std::sync::atomic::Ordering::SeqCst), modified_ms: 0 })
+        });
+        catalog.record(Vendor::Claude, "/usr/bin/claude", vec![model("opus")]);
+        assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1);
+        size.store(11, std::sync::atomic::Ordering::SeqCst);
+        assert!(
+            catalog.get(Vendor::Claude, "/usr/bin/claude").is_empty(),
+            "an in-place upgrade must drop the harvest"
+        );
+    }
+
+    #[test]
+    fn an_unstampable_path_keeps_its_harvest() {
+        // The codex resolver's last resort is a bare `codex` for the OS to find, whose
+        // `fs::metadata` never resolves. Discarding on that basis would mean the harvest never
+        // survived the session that made it.
+        let catalog = ModelCatalog::with_stamp(|_| None);
+        catalog.record(Vendor::Codex, "codex", vec![model("gpt")]);
+        assert_eq!(catalog.get(Vendor::Codex, "codex").len(), 1);
+    }
+
+    #[test]
+    fn an_empty_harvest_does_not_erase_a_good_one() {
+        // A slow handshake and a vendor with no models look identical from here, and replacing a
+        // working list with nothing would empty every client's menu for the daemon's whole life.
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        catalog.record(Vendor::Claude, "/usr/bin/claude", vec![model("opus")]);
+        catalog.record(Vendor::Claude, "/usr/bin/claude", Vec::new());
+        assert_eq!(catalog.get(Vendor::Claude, "/usr/bin/claude").len(), 1);
+    }
+
+    #[test]
+    fn a_vendors_models_are_deduplicated_and_ordered() {
+        // Two adapters for one vendor may resolve two paths; the advertisement must not depend on
+        // which the map iterated first.
+        let catalog = ModelCatalog::with_stamp(stamped(1));
+        catalog.record(Vendor::Claude, "/a/claude", vec![model("sonnet"), model("opus")]);
+        catalog.record(Vendor::Claude, "/b/claude", vec![model("opus")]);
+        let ids: Vec<String> =
+            catalog.for_vendor(Vendor::Claude).into_iter().map(|m| m.id).collect();
+        assert_eq!(ids, vec!["opus".to_string(), "sonnet".to_string()]);
+        assert!(catalog.for_vendor(Vendor::Codex).is_empty(), "vendors do not bleed into each other");
+    }
+}

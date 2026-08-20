@@ -78,6 +78,22 @@ pub struct AdapterAdvertisement {
     pub adapters: Vec<MachineCapability>,
     /// Supported vendors this machine cannot launch, with the reason — `daemon.info` only.
     pub unavailable: Vec<VendorUnavailable>,
+    /// What each launchable vendor can be started with, as far as a past session of it has learned.
+    ///
+    /// **A fourth field rather than a widening of `adapters`**, because the two answer different
+    /// questions and one of them is knowable at boot while the other is not: `adapters` comes from a
+    /// probe and is complete the moment the daemon starts, while this is *harvested from sessions*
+    /// and is empty until the machine has run one. Folding a lazily-filled list into an
+    /// eagerly-known one would make `adapters` mean "as much as we have found out so far", which is
+    /// exactly the ambiguity the `supported`/`available` split in this file's header exists to stop.
+    ///
+    /// **Only launchable vendors contribute.** Offering a model for a vendor that is in
+    /// `unavailable` would put a choice in a picker whose every use ends in the spawn failure the
+    /// `unavailable` list is there to pre-empt.
+    ///
+    /// Empty is meaningful and must reach the wire as *absent*: see the two send sites, which omit
+    /// the field rather than send `[]`.
+    pub models: Vec<cadre_protocol::generated::MachineModel>,
 }
 
 /// Registration order is preserved, and it is not cosmetic: [`AdapterRegistry::resolve_for_mode`]
@@ -131,6 +147,11 @@ impl AdapterRegistry {
         // has ever probed available can never fall back to unavailable within one pass.
         let mut reasons_by_vendor: Vec<(Vendor, Option<Vec<String>>)> = Vec::new();
         let mut modes: BTreeMap<String, MachineCapability> = BTreeMap::new();
+        // Keyed by `(vendor, id)` so two adapters for one vendor contribute one entry per model
+        // rather than two, and so the order is the map's rather than registration's — a client
+        // diffing machine records must not see a change because an adapter was registered earlier.
+        let mut models: BTreeMap<(String, String), cadre_protocol::generated::MachineModel> =
+            BTreeMap::new();
         for (_, adapter) in &self.by_id {
             let availability = adapter.probe().unwrap_or(AdapterAvailability::Available);
             let vendor = adapter.vendor();
@@ -149,6 +170,15 @@ impl AdapterRegistry {
                         format!("{}:{}", vendor_str(entry.vendor), mode_str(entry.mode)),
                         entry,
                     );
+                    // Collected in the `Available` arm alone, so an uninstalled vendor's leftover
+                    // harvest — a `claude` that was uninstalled after a session ran — cannot go on
+                    // being offered in a picker.
+                    for model in adapter.models() {
+                        models.insert(
+                            (vendor_str(model.vendor).to_string(), model.id.clone()),
+                            model,
+                        );
+                    }
                 }
                 AdapterAvailability::Unavailable(reason) => {
                     // De-duplicated: a vendor's adapters usually fail for the *same* reason (both
@@ -179,6 +209,7 @@ impl AdapterRegistry {
             capabilities,
             adapters: sort_capabilities(modes.into_values().collect()),
             unavailable,
+            models: models.into_values().collect(),
         }
     }
 

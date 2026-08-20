@@ -49,11 +49,13 @@ pub struct CodexAppServerAdapter {
     /// The executable a scripted session should report on. `Connect::Spawn` learns it from the
     /// resolution instead, so production never has to be told.
     version_of: Option<String>,
+    /// Test seam. `None` uses the process-wide [`crate::models::model_catalog`].
+    models: Option<Arc<crate::models::ModelCatalog>>,
 }
 
 impl Default for CodexAppServerAdapter {
     fn default() -> Self {
-        Self { connect: Connect::Spawn, versions: None, version_of: None }
+        Self { connect: Connect::Spawn, versions: None, version_of: None, models: None }
     }
 }
 
@@ -74,6 +76,20 @@ impl CodexAppServerAdapter {
         self.versions = Some(probe);
         self.version_of = Some(executable.into());
         self
+    }
+
+    /// Harvest models into `catalog` rather than into the process-wide one.
+    #[must_use]
+    pub fn with_models(mut self, catalog: Arc<crate::models::ModelCatalog>) -> Self {
+        self.models = Some(catalog);
+        self
+    }
+
+    fn catalog(&self) -> Arc<crate::models::ModelCatalog> {
+        match &self.models {
+            Some(catalog) => Arc::clone(catalog),
+            None => crate::models::model_catalog(),
+        }
     }
 
     /// The one channel the version fact travels on. `await`ed inline at session start rather than
@@ -111,6 +127,12 @@ impl AgentAdapter for CodexAppServerAdapter {
         Some(codex_availability().check())
     }
 
+    /// Whatever the last codex session on this machine learned from `model/list`. Never a probe —
+    /// see [`crate::models`].
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        self.catalog().for_vendor(Vendor::Codex)
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,
@@ -125,12 +147,20 @@ impl AgentAdapter for CodexAppServerAdapter {
         let client = JsonRpcClient::new(transport);
         let (sink, events) = queue::channel();
 
+        // The executable this session is driving, resolved once and used twice: as the version
+        // probe's subject and as the model catalog's key. One binding of the two, so a machine
+        // cannot report a version for one `codex` and file a model list under another.
+        let executable = self.version_of.clone().or(spawned_from);
         // Before the handshake, so the first thing in a transcript is what the rest of it was
         // produced by. Never fatal: `report_version` has no failure path — an unreachable or
         // unreadable binary is a value in the event, and the session starts either way.
-        if let Some(executable) = self.version_of.clone().or(spawned_from) {
-            self.report_version(&sink, &executable).await;
+        if let Some(executable) = &executable {
+            self.report_version(&sink, executable).await;
         }
+        // A scripted transport has no path at all. `codex` is the name the resolver's own last
+        // resort uses (`codex::executable`, step 3), so the fallback is a key the harvest could
+        // legitimately have been filed under rather than an invented one.
+        let model_key = executable.unwrap_or_else(|| "codex".to_string());
 
         let approvals: Arc<Mutex<HashMap<String, PendingApproval>>> =
             Arc::new(Mutex::new(HashMap::new()));
@@ -191,8 +221,68 @@ impl AgentAdapter for CodexAppServerAdapter {
             _sink: sink,
         };
         session.init(&opts).await?;
+
+        // The model harvest, in a **detached** task and never awaited: a `model/list` is one round
+        // trip on a connection that is already open, but it is still a round trip, and nothing about
+        // starting this session needs its answer. §5.1's rule — no probe on a critical path — is
+        // about processes; the same reasoning covers a request that would delay a spawn for
+        // information the spawn does not use.
+        //
+        // After `init`, not before, so the harvest cannot delay the handshake the session does need,
+        // and so a session that failed to start files nothing.
+        {
+            let catalog = self.catalog();
+            let client = Arc::clone(&client);
+            let executable = model_key.clone();
+            tokio::spawn(async move {
+                let models = harvest_codex_models(&client).await;
+                catalog.record(Vendor::Codex, &executable, models);
+            });
+        }
+
         Ok((Box::new(session), events))
     }
+}
+
+/// How many `model/list` pages one harvest will follow.
+///
+/// The vendor's `limit` "defaults to a reasonable server-side value" and the reply carries a
+/// `nextCursor`, so a single page is not guaranteed to be the whole list. A bound rather than a
+/// `while` loop because this runs unattended against a vendor reply: a server that returned a
+/// cursor pointing at itself would otherwise spin forever in a detached task nobody is watching.
+/// Four pages is far more than either recorded list needs and small enough that the cap is never
+/// the interesting failure.
+const MODEL_LIST_PAGES: usize = 4;
+
+/// Ask `model/list`, following `nextCursor` up to [`MODEL_LIST_PAGES`] times.
+///
+/// **Every failure is an empty list, never an error.** A build that does not know the method answers
+/// a JSON-RPC error, and a session must not be worse off for having asked: `ModelCatalog::record`
+/// treats empty as "learned nothing" and leaves the previous answer standing, so an older codex
+/// simply advertises no models rather than emptying a list a newer one had filed.
+async fn harvest_codex_models(
+    client: &JsonRpcClient,
+) -> Vec<cadre_protocol::generated::MachineModel> {
+    let mut out = Vec::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MODEL_LIST_PAGES {
+        let params = match &cursor {
+            Some(cursor) => json!({ "cursor": cursor }),
+            // Every member of `ModelListParams` is optional at the recorded build, so an empty
+            // object is a complete request. Sent as `{}` rather than `null` because the object is
+            // what the schema describes, and `includeHidden` is deliberately left at its default:
+            // the vendor's own word for those is "hidden from the default picker list", and this
+            // list is a picker.
+            None => json!({}),
+        };
+        let Ok(answer) = client.request("model/list", params).await else { break };
+        out.extend(crate::models::codex_models_from_list(&answer));
+        match answer.get("nextCursor").and_then(Value::as_str).filter(|c| !c.is_empty()) {
+            Some(next) => cursor = Some(next.to_string()),
+            None => break,
+        }
+    }
+    out
 }
 
 /// `item/permissions/requestApproval` — the one approval whose reply is a permission *grant*

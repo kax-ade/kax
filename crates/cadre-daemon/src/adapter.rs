@@ -315,5 +315,28 @@ pub trait AgentAdapter: Send + Sync {
         None
     }
 
+    /// The models this adapter's vendor can be started with on this machine, as far as any past
+    /// session of it has learned.
+    ///
+    /// **Never a probe.** This is read once per `daemon.info` and once per relay reconnect, so an
+    /// implementation that starts a process here puts it on both of those paths. The driver crate
+    /// fills it from replies it already receives — claude's `initialize`, codex's `model/list` — and
+    /// this method is a memo read.
+    ///
+    /// Empty means "nothing learned yet", which the wire spells as *absent* rather than as an
+    /// advertisement of nothing (`cadre_protocol::generated::MachineModelsField`). An adapter with no
+    /// list to offer — a fake, a transcript tailer, or the ACP driver, whose SDK discards the
+    /// `availableModels` the agent sends — keeps the default, and that is a correct answer rather
+    /// than a missing one.
+    ///
+    /// **This is data, not a capability gate**, which is why it does not contradict this module's
+    /// rule that presence of a method *is* the advertisement. That rule protects against a boolean
+    /// claiming a method will work when it will not — silent, and structural. A stale model id fails
+    /// loudly, at the vendor, on the first turn, exactly as an id a user typed by hand does;
+    /// `cadre_adapter::models` carries the measurement.
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        Vec::new()
+    }
+
     async fn start(&self, opts: SpawnOptions) -> Result<StartedAgent, AgentError>;
 }

@@ -11,6 +11,7 @@
 //! | [`codex_app_server`] | `codex-app-server/` — JSON-RPC over stdio, the **default** codex driver |
 //! | [`claude`] | `claude/` — executable resolution, SDK normalization, and the `sdk`-mode adapter |
 //! | [`availability`], [`path_search`], [`queue`], [`types`] | `availability.ts`, `internal/`, `types.ts` |
+//! | [`models`] | *no TypeScript twin* -- the per-machine model advertisement, harvested from sessions rather than probed for |
 //! | [`contract`] | *no TypeScript twin* — the adapter boundary split into operations (daemon -> agent) and events (agent -> daemon), which the ACP-alignment design requires and neither tree had |
 //! | [`testing`] | `testing/fake.ts` — the scriptable double, re-expressed so a daemon in *another process* can be driven and observed |
 //!
@@ -74,6 +75,7 @@ pub mod codex_app_server;
 pub mod codex_tail;
 pub mod contract;
 pub mod mirror;
+pub mod models;
 pub mod path_search;
 pub mod pty;
 pub mod queue;
@@ -83,6 +85,7 @@ pub mod version;
 
 pub use availability::{AdapterAvailability, AvailabilityProbe};
 pub use version::{Drift, VendorVersion, VersionProbe, VersionReport};
+pub use models::{model_catalog, ModelCatalog};
 pub use queue::{EventSink, Events};
 pub use types::{
     AdapterCapabilities, AgentAdapter, AgentSession, AdapterError, ApprovalDecider, ApprovalScope,
