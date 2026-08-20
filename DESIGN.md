@@ -151,6 +151,29 @@ The argument for the port was distribution, not performance: a Node daemon oblig
 
 `crates/cadred` is the composition root and `crates/cadre-daemon` the session core; the desktop app bundles the `cadre` binary as a sidecar and starts it.
 
+### 4.1a Daemon, binding, machine — three words that are not synonyms
+
+These three are used interchangeably in conversation and they name different objects at different layers. Nothing is being renamed — the vocabulary is what it is, and a rename would touch the protocol, the schema, the CLI's verbs and every doc that references them. What follows is what the words already mean.
+
+- **daemon** (`cadred`) — a **process on a box**. It holds the port lock (§7.6), executes sessions, owns the terminals, and reads `~/.cadre`. It has **no relay identity of its own**: nothing about a daemon is registered anywhere, and the relay never sees one.
+- **binding** — a **local credential file**, `bindings/<bindingId>.json` at mode `0o600`, pairing this daemon-and-account with **one relay, one machine id and one workspace**. It carries its own keypair. A daemon may hold many, and each one is exactly one relay uplink (`crates/cadred/src/bindings.rs`). Bindings are read continuously, not at boot: writing one is how a machine comes online.
+- **machine** — a **row on the relay**. `Machine` is `id`, `publicKey`, `name`, `ownerUserId` and a nullable `workspaceId` (`services/api/migrations/00003_public_baseline.sql`), created by redeeming a workspace auth key at `POST /enroll/machine`. It is paired 1:1 with a binding by that keypair — `UNIQUE ("publicKey")` is what makes the pairing exclusive.
+
+#### A "machine" is not a computer
+
+It is **one enrolled identity of a computer, in one workspace, on one relay**. One box running one daemon can be several machines with different ids and different keys, and **the relay cannot tell they are the same box**: every enrolment mints a fresh keypair, so every enrolment is unique by construction, and no column on `Machine` identifies the host. The physical box has no identity in this model at all.
+
+That is not a curiosity, because of one asymmetry:
+
+- **Projects are daemon-scoped.** `cadred` builds one `ProjectManager` over `state_dir/state.json` with `worktree_root = state_dir/worktrees`, before any binding exists, and shares it with every uplink.
+- **Checkouts and sessions are machine-scoped.** `ProjectCheckout.machineId` and `Session.machineId` are `text NOT NULL`, and `ProjectCheckout` carries no unique index at all.
+
+So two bindings for one workspace advertise **the same local directory as two checkouts under two machine ids**, and nothing on either side can tell they are one path on one box. Which is why the rule is **one daemon, one machine, one workspace** — keyed on `(relayUrl, workspaceId, accountId)`, enforced locally at the enrolment site (`cadred::paths::binding_serves`, applied in `cadre_cli`'s `run_enroll_machine`) because the relay has no way to enforce it. `accountId` is part of the key deliberately: two humans sharing a box get separate machine rows, since collapsing them would mean sharing a private key between accounts.
+
+Enforcement is **idempotent reuse, not refusal**: enrolling again for a tuple that already has a binding hands back the ids it already has. And a binding with an empty `workspaceId` — one predating the field, or one whose key named no workspace — matches every workspace on its relay, which is the same rule the GUI applies when deciding whether to offer the "add this machine" row.
+
+Finally, note that the repo uses "machine" in the *other* sense too, meaning the box: issue #203's "hold many accounts per machine" is about one computer, not one relay row. Renaming is deliberately not being done now; reading which sense is meant is the cost of that.
+
 ### 4.2 Agent Adapter Layer ("Adapter") — the "A" in CADRE
 
 Borrowed from clay's YOKE approach — speak the protocols natively rather than scraping a wrapped CLI:
