@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import type { OrgWorkspaceNode } from "@cadre/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,9 @@ import { AppProvider } from "../react/context.js";
 import type { JoinedServer } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { LocalDaemonContext } from "../daemon/context.js";
+import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
+import type { DaemonStatus, MachineAdded } from "../platform/localDaemon.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 
 const SERVER: JoinedServer = {
@@ -34,18 +38,77 @@ function seed(roster: OrgWorkspaceNode[] | undefined) {
     createWorkspace,
     joinWorkspace: vi.fn(async () => {}),
     switchContext: vi.fn(async () => {}),
+    // Stubbed because enrolling calls it: the relay has a new machine and the roster has to be
+    // re-fetched. Absent, it throws a TypeError that the dialog reports as a failed enrolment - which
+    // looks exactly like the success path it is not.
+    connectRelayFanout: vi.fn(async () => {}),
   } as unknown as Controller;
   return { store, controller, createWorkspace };
+}
+
+/** Running, unbound to this relay, and this app may restart it - the state that produces the offer. */
+function busyDaemon(): LocalDaemonControls {
+  const added: MachineAdded = {
+    machineId: "m-this-box",
+    workspaceId: "ws-keyed",
+    bindingId: "b-new",
+    name: "dee-laptop",
+    membership: { userId: "u-a", role: "member" },
+    bindingWritten: true,
+  };
+  const status: DaemonStatus = {
+    state: "running",
+    url: "ws://127.0.0.1:7878",
+    canStop: true,
+    info: {
+      pid: 4242,
+      port: 7878,
+      stateDir: "C:/Users/dev/.cadre",
+      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      startedBy: "app",
+      cadreVersion: "0.1.0",
+      protocolVersion: "0.1.0",
+      nodeVersion: "none",
+      capabilities: ["claude"],
+      bindings: [],
+    },
+  };
+  return {
+    available: true,
+    status,
+    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false },
+    busy: null,
+    actionError: null,
+    logLines: null,
+    mirror: null,
+    mirrorPending: false,
+    start: vi.fn(),
+    stop: vi.fn(),
+    restart: vi.fn(),
+    refresh: vi.fn(),
+    loadLogs: vi.fn(),
+    revealLog: vi.fn(),
+    setMirror: vi.fn(),
+    addThisMachine: vi.fn(async () => added),
+  };
 }
 
 function createButton(): HTMLButtonElement {
   return screen.getByRole("button", { name: "Create workspace" }) as HTMLButtonElement;
 }
 
-function mount(store: ReturnType<typeof createSessionStore>, controller: Controller) {
+function mount(
+  store: ReturnType<typeof createSessionStore>,
+  controller: Controller,
+  daemon?: LocalDaemonControls,
+  onClose: () => void = () => {},
+) {
+  // No provider by default: `LocalDaemonContext` is inert without one, which is the web build and is
+  // also every case here that is not about enrolling.
+  const dialog = <WorkspaceDialog onClose={onClose} />;
   return render(
     <AppProvider value={{ store, controller }}>
-      <WorkspaceDialog onClose={() => {}} />
+      {daemon ? <LocalDaemonContext.Provider value={daemon}>{dialog}</LocalDaemonContext.Provider> : dialog}
     </AppProvider>,
   );
 }
@@ -194,5 +257,71 @@ describe("WorkspaceDialog join secrets", () => {
     const controller = await join(KEY);
 
     await waitFor(() => expect(controller.joinWorkspace).toHaveBeenCalledWith(KEY));
+  });
+
+  /*
+    A key redeemed while something was running on the daemon. `cadred` reads its bindings at boot, so
+    the machine is on the relay and still offline until it restarts - and this is the only surface that
+    can say so, because the paste happened here and the sidebar's own banner belongs to a different
+    hook instance. So the dialog stays open on purpose: closing it would leave the user with a machine
+    that is inexplicably not there.
+  */
+  it("keeps the dialog open to say the enrolled machine is waiting for a restart", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    // Connected, roster answered, one session alive: the daemon is provably *busy*, so the restart is
+    // offered rather than taken.
+    store.getState().setConnection("connected", undefined, "local");
+    store.getState().applyEvent(
+      {
+        type: "session.list.result",
+        sessions: [{
+          sessionId: "s-1",
+          machineId: "local",
+          vendor: "claude",
+          cwd: "C:/work/cadre",
+          name: "",
+          status: "running",
+          startedAt: "2026-06-15T09:00:00.000Z",
+          lastSeq: -1,
+          state: "alive",
+        }],
+      },
+      "local",
+    );
+    /*
+      A host that really unmounts on close, rather than a spy that records one - because the two are
+      not the same test. `restartPending` flips inside `enrol`, one microtask before the close would
+      run, so a spy-only assertion can be satisfied by a render that happens *before* the close and
+      passes either way. Unmounting is what production does with `onClose`, and a banner that survives
+      it is the only proof the dialog stayed.
+    */
+    function Host() {
+      const [open, setOpen] = useState(true);
+      return open ? <WorkspaceDialog onClose={() => setOpen(false)} /> : <p>closed</p>;
+    }
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonContext.Provider value={busyDaemon()}>
+          <Host />
+        </LocalDaemonContext.Provider>
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), `cadre://join?key=${KEY}`);
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    const banner = await screen.findByRole("status");
+    expect(banner.textContent).toContain("restarts");
+    expect(screen.getByRole("button", { name: "Restart now" })).toBeDefined();
+    /*
+      Then let the rest of the submit run. `restartPending` flips *inside* `enrol`, a microtask before
+      the dialog would close, so the banner is on screen either way at the line above - and asserting
+      there proves nothing. What is being asserted is that the close never comes.
+    */
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+    expect(screen.queryByText("closed")).toBeNull();
+    expect(screen.getByRole("status")).toBeDefined();
   });
 });

@@ -95,8 +95,7 @@ export const session = {
     addingThisMachine: "正在添加本机…",
     restartPending: "已添加本机。本地守护进程重启后它将加入工作区。",
     restartNow: "立即重启",
-    restartElsewhere:
-      "已添加本机。请在启动守护进程的位置重启它（`cadre daemon restart`），使其在此上线。",
+    restartElsewhere: "已添加本机。本地守护进程下次启动时它将加入工作区。",
     restartDismiss: "忽略",
   },
 

@@ -311,19 +311,35 @@ describe("useEnrolThisMachine, the restart", () => {
   });
 
   /*
-    Idle, and still not ours to stop: the app must not stop a daemon a contributor started with
-    `cadre up`. The enrolment stands and the banner has to say *where* to restart, which is why
-    `canRestart` is separate from `restartPending`.
+    Idle, and started by somebody else - `cadre up` in a terminal, say. It still gets restarted, and
+    the gate that decides is idleness rather than provenance: adopt-never-kill was withdrawn (#347) on
+    the grounds that the app runs as the same user with the same token as `cadre daemon restart`, so
+    a click here is an order from someone entitled to give it. What a restart must not do is end
+    somebody's running agent, and that is a question about sessions, not about who spawned the process.
   */
-  it("asks for a daemon it may not stop, even when idle", async () => {
+  it("restarts an idle daemon this app did not start", async () => {
     const daemon = controls({ status: running([], false) });
     const { seen } = mount(daemon, relayStore({ localConnected: true, localSessions: [] }));
 
     await act(async () => { await seen.current!.enrol(); });
 
+    expect(daemon.restart).toHaveBeenCalled();
+    expect(seen.current?.restartPending).toBe(false);
+  });
+
+  /*
+    The same foreign daemon with work on it. Provenance buys nothing here either - the running session
+    does: the enrolment stands, and the restart is offered rather than taken.
+  */
+  it("asks before interrupting a busy daemon it did not start", async () => {
+    const daemon = controls({ status: running([], false) });
+    const { seen } = mount(daemon, relayStore({ localConnected: true, localSessions: [session()] }));
+
+    await act(async () => { await seen.current!.enrol(); });
+
     expect(daemon.restart).not.toHaveBeenCalled();
     expect(seen.current?.restartPending).toBe(true);
-    expect(seen.current?.canRestart).toBe(false);
+    expect(seen.current?.canRestart).toBe(true);
   });
 
   /*

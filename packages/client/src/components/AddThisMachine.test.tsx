@@ -274,16 +274,22 @@ describe("the pending This machine row", () => {
     expect(screen.queryByRole("status")).toBeNull();
   });
 
-  // A daemon a contributor started with `cadre up` is not this app's to stop, so the banner has to say
-  // where to restart it rather than offer a button that would refuse.
-  it("says where to restart a daemon it may not stop", async () => {
+  /*
+    A daemon a contributor started with `cadre up` used to be untouchable here - §7.5's
+    adopt-never-kill, withdrawn in #347 on the grounds that this app runs as the same user with the
+    same token as `cadre daemon restart`. So provenance no longer decides; idleness does, and an idle
+    daemon is restarted whoever started it, with no banner to read.
+  */
+  it("restarts an idle daemon it did not start, without asking", async () => {
     const user = userEvent.setup();
-    const { daemon } = renderChats(controls({ status: { ...unboundDaemon(), canStop: false } }));
+    const { daemon } = renderChats(
+      controls({ status: { ...unboundDaemon(), canStop: false } }),
+      relayStore({ idleLocal: true }),
+    );
 
     await user.click(screen.getByLabelText("add this machine to the workspace"));
 
-    expect(screen.getByRole("status").textContent).toContain("cadre daemon restart");
-    expect(screen.queryByRole("button", { name: "Restart now" })).toBeNull();
-    expect(daemon.restart).not.toHaveBeenCalled();
+    expect(daemon.restart).toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

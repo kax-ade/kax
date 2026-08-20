@@ -190,9 +190,10 @@ export function ChatList({
             role="status"
             className="mx-1 mb-1 rounded border border-border bg-muted/40 px-2 py-2 text-xs text-muted-foreground"
           >
-            {/* Two sentences, because the user can act on only one of them. When this app started the
-                daemon it can restart it here; when a contributor started it with `cadre up`, §7.5
-                forbids this app stopping it, so the honest answer is where to do it instead. */}
+            {/* Two sentences, because the user can act on only one of them. A running daemon can be
+                restarted from here whoever started it (#347 withdrew adopt-never-kill); the other
+                sentence is for when there is no running daemon to restart - an unanswered probe, or a
+                port held by something else - where all that can be promised is the next start. */}
             <p>{enrolment.canRestart ? t("session.chatList.restartPending") : t("session.chatList.restartElsewhere")}</p>
             <div className="mt-1.5 flex gap-2">
               {enrolment.canRestart ? (

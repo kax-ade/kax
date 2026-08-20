@@ -123,8 +123,12 @@ export const session = {
     restartPending:
       "This machine was added. It joins the workspace when the local daemon restarts.",
     restartNow: "Restart now",
+    // Said when this app has no daemon to restart at all - a probe that has not answered, or a port
+    // held by something else. It used to say "restart it where you started it", which stopped being
+    // true when the app was allowed to stop any running daemon (#347): provenance no longer decides,
+    // so the honest sentence is about the next start rather than about whose process it is.
     restartElsewhere:
-      "This machine was added. Restart the daemon where you started it (`cadre daemon restart`) to bring it online here.",
+      "This machine was added. It joins the workspace the next time the local daemon starts.",
     restartDismiss: "Dismiss",
   },
 

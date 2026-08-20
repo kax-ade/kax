@@ -181,19 +181,30 @@ export function useEnrolThisMachine(options: {
         setRestartPending(true);
         restartDeferred = true;
       } else if (status !== null && status.state !== "running") {
-        // Nothing to stop, so `restart` would refuse (it is gated on `canOfferStop`) and report "not
-        // ours", which is both wrong and unactionable. A start is what brings the new binding up -
-        // behind the same gate the Start button uses, because a port held by a stranger is a conflict
-        // to report rather than a reason to spawn a second daemon.
+        // A restart is a stop followed by a start, and there is nothing here to stop: the stop half
+        // would fail and take the start with it. A start is what brings the new binding up - behind
+        // the same gate the Start button uses, because a port held by a stranger is a conflict to
+        // report rather than a reason to spawn a second daemon.
         if (canOfferStart(status)) daemon.start();
         else {
           setRestartPending(true);
           restartDeferred = true;
         }
       } else if (canOfferStop(status)) {
+        /*
+          Running, idle, and owed a restart - so take it. Who *started* the daemon stopped being a
+          reason to ask when adopt-never-kill was withdrawn (`status.ts`, #347): the app runs as the
+          same user with the same token as `cadre daemon restart`, so a click here is an explicit
+          order from someone entitled to give it. Idleness is still the gate, and it is the one that
+          matters: the cost of getting this wrong is somebody's running agent, not its provenance.
+        */
         daemon.restart();
       } else {
-        // Idle, but not this app's daemon to stop. Enrolment stands; the banner says where to restart.
+        /*
+          `status === null` - no probe has answered, which is where the pasted-key path arrives
+          because a paste does not wait for one. There is nothing to restart yet and no way to know
+          what a restart would interrupt, so the enrolment stands and the banner asks.
+        */
         setRestartPending(true);
         restartDeferred = true;
       }

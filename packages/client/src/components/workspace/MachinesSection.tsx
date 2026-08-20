@@ -75,7 +75,7 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
         <p role="status" className="rounded border border-border bg-muted/40 px-2 py-2 text-xs text-muted-foreground">
           {enrolment.canRestart
             ? "This machine was added. It joins the workspace when the local daemon restarts."
-            : "This machine was added. Restart the daemon where you started it (cadre daemon restart) to bring it online here."}
+            : "This machine was added. It joins the workspace the next time the local daemon starts."}
           {enrolment.canRestart ? (
             <button
               type="button"

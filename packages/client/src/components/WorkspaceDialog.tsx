@@ -125,7 +125,16 @@ function CreateJoinTabs({
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
-  async function run(work: () => Promise<void>): Promise<void> {
+  /**
+   * Runs one create/join/enrol and closes the dialog after it - unless the work says `"stay"`.
+   *
+   * The one caller that says so is the auth-key paste whose restart could not be taken. Enrolling
+   * writes a binding and `cadred` reads those at boot, so a machine added while something was running
+   * on the daemon is on the relay and still offline until it restarts. That sentence has to be read,
+   * and the banner carrying it belongs to this hook instance: closing on success would unmount it and
+   * leave the user with a machine that is inexplicably not there.
+   */
+  async function run(work: () => Promise<void | "stay">): Promise<void> {
     setBusy(true);
     setProblem("");
     try {
@@ -141,8 +150,7 @@ function CreateJoinTabs({
        * simpler than tracking whether the earlier one landed.
        */
       await controller.switchContext({ contextId: server.serverId });
-      await work();
-      onDone();
+      if (await work() !== "stay") onDone();
     } catch (err) {
       setProblem(err instanceof Error ? err.message : String(err));
     } finally {
@@ -243,13 +251,15 @@ function CreateJoinTabs({
              */
             const secret = parsed.code;
             const joinWorkspace = () => controller.joinWorkspace(secret).then(() => undefined);
-            const enrolWithKey = async () => {
+            const enrolWithKey = async (): Promise<void | "stay"> => {
               const outcome = await enrolment.enrol(secret);
               // The CLI's own sentence, carried back on the call rather than read out of the hook's
               // state - which this tick has not seen yet. It names the owner-or-admin gate, which is
               // the difference between "ask an admin for a key" and "that key is wrong".
               if (outcome === null) throw new Error("This app cannot add a machine on this platform.");
               if ("problem" in outcome) throw new Error(outcome.problem);
+              // The restart the enrolment needs and could not take. See `run`.
+              return outcome.restartDeferred ? "stay" : undefined;
             };
             if (parsed.kind !== undefined) {
               void run(parsed.kind === "authKey" ? enrolWithKey : joinWorkspace);
@@ -286,6 +296,24 @@ function CreateJoinTabs({
             </p>
           </div>
           {problem ? <p className="text-sm text-destructive">{problem}</p> : null}
+          {/* The key was redeemed; the daemon has not picked the binding up. Same two sentences the
+              sidebar banner carries, said here because this is where the paste happened and the
+              dialog deliberately did not close on it. */}
+          {enrolment.restartPending ? (
+            <div role="status" className="rounded border border-border bg-muted/40 px-2 py-2 text-xs text-muted-foreground">
+              <p>{enrolment.canRestart ? t("session.chatList.restartPending") : t("session.chatList.restartElsewhere")}</p>
+              <div className="mt-1.5 flex gap-2">
+                {enrolment.canRestart ? (
+                  <Button type="button" variant="outline" size="sm" onClick={enrolment.restartNow}>
+                    {t("session.chatList.restartNow")}
+                  </Button>
+                ) : null}
+                <Button type="button" variant="ghost" size="sm" onClick={onDone}>
+                  {t("session.chatList.restartDismiss")}
+                </Button>
+              </div>
+            </div>
+          ) : null}
           <Button type="submit" disabled={busy || !inviteCode.trim()}>
             {t("project.workspaceDialog.joinCta")}
           </Button>
