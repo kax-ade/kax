@@ -307,12 +307,27 @@ test.afterEach(async () => {
   }
 });
 
-/** Spawn a terminal-backed session the way a user does, and return the daemon's own summary. */
+/**
+ * Spawn a terminal-backed session the way a user does, and return the daemon's own summary.
+ *
+ * **There is no longer a UI control that asks for one**, and that is a decision rather than a
+ * regression: design 2026-08-21 D10 dropped the interface (chat/terminal) choice when `SpawnFlow` was
+ * replaced by the composer, because under the same Preview pty gate this suite already refuses to run
+ * under, `TERMINAL_CAPABLE_VENDORS` is empty and the control had one selectable value.
+ *
+ * So this throws rather than clicking selectors that are gone, in the style
+ * {@link requireTerminalBinding} established: whoever flips the gate reads the two things to restore
+ * instead of a timeout on a radio nobody removed by accident. `SpawnModeChoice` was kept for exactly
+ * this - it is still tested, still translated, and has no caller.
+ */
 async function spawnTerminalSession(page: Page): Promise<Record<string, unknown>> {
-  await page.getByRole("button", { name: /^new session on / }).click();
-  await expect(page.getByText(/Spawn in /)).toBeVisible({ timeout: 30_000 });
-  await page.getByRole("radio", { name: "Terminal + chat" }).click();
-  await page.getByRole("button", { name: /^Spawn/ }).click();
+  void page;
+  throw new Error(
+    "There is no spawn-time terminal choice in the client (design 2026-08-21 D10). To restore this "
+      + "suite: put `SpawnModeChoice` back into the composer strip (`components/draft/DraftStrip.tsx`) "
+      + "and have Send merge `spawnModeArgs(...)` into the args `sendDraft` builds.",
+  );
+  // eslint-disable-next-line no-unreachable
   await expect
     .poll(async () => (await ctl!.sessions()).filter((s) => s.state === "alive").length, {
       timeout: 120_000,

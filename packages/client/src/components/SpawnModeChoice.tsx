@@ -48,7 +48,7 @@ import { useT, type MessageKey } from "../i18n/index.js";
  *   meaning per vendor is not one;
  * - `permissionMode` is not in `PtyArgs` and maps to no CLI flag, so a `pty` default would put every
  *   session on the CLI's own approval configuration rather than CADRE's. (No caller sends the key any
- *   more - `SpawnFlow` explains why - but the asymmetry between the modes is unchanged.)
+ *   more - the deleted `SpawnFlow` carried the measurement - but the asymmetry is unchanged.)
  * - a daemon whose `node-pty` fails to load registers no PTY adapter at all (`cli/src/host.ts` probes
  *   and warns), so a `pty` default would make the *first spawn* fail on installs where it works today.
  *
@@ -450,6 +450,18 @@ export const UNSUPPORTED_NOTE_ID = "spawn-interface-terminal-unavailable";
 /**
  * The two options, and the consequences of each, on the surface where a session is created.
  *
+ * ## It has no caller, deliberately, and is kept rather than deleted
+ *
+ * Design 2026-08-21 **D10** dropped the interface choice when `SpawnFlow` was replaced by the
+ * composer: under the Preview pty gate `TERMINAL_CAPABLE_VENDORS` is empty, so this control had one
+ * selectable value and a radio pair that cannot move is worse than no radio pair. The gate is a
+ * *product* decision with a date on it, not a removal - so the control, its translations and its own
+ * tests stay, and `e2e/pty-live-sync.spec.ts` names the two lines that put it back on the strip.
+ *
+ * Everything else exported from this module **is** live: `vendorAvailability`, `terminalAvailability`
+ * and `VendorUnavailableNote` are what the composer, the session pane and the terminal view use to
+ * answer "can this machine run this vendor at all".
+ *
  * A radio group rather than a checkbox or a toggle: these are two ways to run the same conversation,
  * neither of them "on". Nothing is running yet, so there is no process to restart - which is why
  * this was the one terminal surface that never needed a confirmation, back when the others did.
@@ -655,7 +667,8 @@ export function SpawnModeChoice({
               Stated about the *terminal*, not about a control - and that phrasing has survived two
               rewrites of the surrounding surface. It used to read "The Permissions setting above no
               longer applies", naming a select that has since been deleted outright (it sent
-              `--permission-mode prompt`, which the CLI refuses; `SpawnFlow` carries the measurement).
+              `--permission-mode prompt`, which the CLI refuses; the deleted `SpawnFlow` carried the
+              measurement, and its doc comment is in the history of this file's sibling).
 
               The underlying fact is true and surface-independent: `PtyArgs` reads `sessionId`, `resume`,
               `forkSession`, `transcriptPath`, the executable path, `cliArgs` and `rawUnknownLines`.
@@ -690,8 +703,8 @@ export const SPAWN_UNAVAILABLE_NOTE_ID = "spawn-vendor-unavailable";
  * the CLI, present from the moment the dialog opens, and an assertive live region would interrupt a
  * screen reader mid-sentence to announce a condition that was already true.
  *
- * The machine is named when the caller knows its name, and that is not decoration - `SpawnFlow`
- * spawns onto a checkout's machine as readily as onto the local one, so "this machine" is wrong for
+ * The machine is named when the caller knows its name, and that is not decoration - a spawn goes
+ * onto a checkout's machine as readily as onto the local one, so "this machine" is wrong for
  * every relay target. (The interface note above still says "This machine"; it is #75's copy, it is
  * pinned by that PR's tests, and correcting it is a copy change for its own issue rather than a
  * rider on this one.)

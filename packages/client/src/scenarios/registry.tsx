@@ -6019,14 +6019,16 @@ export const SCENARIOS: Scenario[] = [
    * added. It joins the workspace when the local daemon restarts"*, with `[Restart now]` beside it -
    * because `cadred` read its bindings once at boot and this window could not prove a stop would not
    * kill somebody's running agent. The daemon reconciles `bindings/` while it runs, so the click ends
-   * in the dialog it was always meant to end in and there is no banner left to shoot.
+   * where it was always meant to and there is no banner left to shoot.
    */
   {
     id: "sidebar-this-machine-added",
     title: "Sidebar - This machine, just added",
     description:
-      "After the click: enrolled, and the spawn dialog open against the id the relay just gave this "
-      + "box. No restart banner, because the running daemon picks the binding up on its own.",
+      "After the click: enrolled, with a draft chat waiting under the id the relay just gave this box. "
+      + "It used to be a spawn dialog; creating a chat is a composer now (design 2026-08-21 §3.6), so "
+      + "what the click leaves behind is a row rather than a modal. No restart banner either way, "
+      + "because the running daemon picks the binding up on its own.",
     render() {
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgUnenrolledWorkspace(store);
@@ -6034,7 +6036,30 @@ export const SCENARIOS: Scenario[] = [
         store,
         withoutRelayDial(controller),
         <AutoClickByLabel label="add this machine to the workspace">{sidebarFrame()}</AutoClickByLabel>,
-        scenarioDaemon(daemonRunning("app", true, "0.1.0", [])),
+        scenarioDaemon(daemonRunning("app", true, "0.1.0", []), {
+          /*
+            The roster refresh, which the relay performs in production and which nothing here would
+            otherwise stand in for. It matters more than it used to: the pending row's own state used
+            to carry a dialog, and what the click produces now is a *row under the enrolled machine* -
+            so without the machine in the roster there is no section for that row to appear in, and
+            the scenario would photograph the click having apparently done nothing.
+          */
+          machineAdd: async (input) => {
+            recordDaemonCall("machineAdd");
+            store.getState().setMachines(
+              [machine(SCENARIO_ENROLLED_MACHINE_ID, "this-machine", true, ["claude", "codex"], "windows")],
+              RELAY_USER.serverId,
+            );
+            return {
+              machineId: SCENARIO_ENROLLED_MACHINE_ID,
+              workspaceId: input.workspaceId ?? "workspace-core",
+              bindingId: SCENARIO_ENROLLED_BINDING_ID,
+              name: input.name ?? "this-machine",
+              membership: { userId: "user-scenario", role: "member" as const },
+              bindingWritten: true,
+            };
+          },
+        }),
       );
     },
   },
