@@ -1,4 +1,5 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { act, render, screen, waitFor } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import type { OrgWorkspaceNode } from "@cadre/protocol";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -6,6 +7,9 @@ import { AppProvider } from "../react/context.js";
 import type { JoinedServer } from "../store/context.js";
 import type { Controller } from "../store/controller.js";
 import { createSessionStore } from "../store/store.js";
+import { LocalDaemonContext } from "../daemon/context.js";
+import type { LocalDaemonControls } from "../daemon/useLocalDaemon.js";
+import type { DaemonStatus, MachineAdded } from "../platform/localDaemon.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 
 const SERVER: JoinedServer = {
@@ -34,18 +38,77 @@ function seed(roster: OrgWorkspaceNode[] | undefined) {
     createWorkspace,
     joinWorkspace: vi.fn(async () => {}),
     switchContext: vi.fn(async () => {}),
+    // Stubbed because enrolling calls it: the relay has a new machine and the roster has to be
+    // re-fetched. Absent, it throws a TypeError that the dialog reports as a failed enrolment - which
+    // looks exactly like the success path it is not.
+    connectRelayFanout: vi.fn(async () => {}),
   } as unknown as Controller;
   return { store, controller, createWorkspace };
+}
+
+/** Running, unbound to this relay, and this app may restart it - the state that produces the offer. */
+function busyDaemon(): LocalDaemonControls {
+  const added: MachineAdded = {
+    machineId: "m-this-box",
+    workspaceId: "ws-keyed",
+    bindingId: "b-new",
+    name: "dee-laptop",
+    membership: { userId: "u-a", role: "member" },
+    bindingWritten: true,
+  };
+  const status: DaemonStatus = {
+    state: "running",
+    url: "ws://127.0.0.1:7878",
+    canStop: true,
+    info: {
+      pid: 4242,
+      port: 7878,
+      stateDir: "C:/Users/dev/.cadre",
+      logFile: "C:/Users/dev/.cadre/logs/daemon.log",
+      startedBy: "app",
+      cadreVersion: "0.1.0",
+      protocolVersion: "0.1.0",
+      nodeVersion: "none",
+      capabilities: ["claude"],
+      bindings: [],
+    },
+  };
+  return {
+    available: true,
+    status,
+    paths: { nativeCli: "C:/app/cadre.exe", stateDir: "C:/Users/dev/.cadre", isDev: false },
+    busy: null,
+    actionError: null,
+    logLines: null,
+    mirror: null,
+    mirrorPending: false,
+    start: vi.fn(),
+    stop: vi.fn(),
+    restart: vi.fn(),
+    refresh: vi.fn(),
+    loadLogs: vi.fn(),
+    revealLog: vi.fn(),
+    setMirror: vi.fn(),
+    addThisMachine: vi.fn(async () => added),
+  };
 }
 
 function createButton(): HTMLButtonElement {
   return screen.getByRole("button", { name: "Create workspace" }) as HTMLButtonElement;
 }
 
-function mount(store: ReturnType<typeof createSessionStore>, controller: Controller) {
+function mount(
+  store: ReturnType<typeof createSessionStore>,
+  controller: Controller,
+  daemon?: LocalDaemonControls,
+  onClose: () => void = () => {},
+) {
+  // No provider by default: `LocalDaemonContext` is inert without one, which is the web build and is
+  // also every case here that is not about enrolling.
+  const dialog = <WorkspaceDialog onClose={onClose} />;
   return render(
     <AppProvider value={{ store, controller }}>
-      <WorkspaceDialog onClose={() => {}} />
+      {daemon ? <LocalDaemonContext.Provider value={daemon}>{dialog}</LocalDaemonContext.Provider> : dialog}
     </AppProvider>,
   );
 }
@@ -145,5 +208,171 @@ describe("WorkspaceDialog duplicate names", () => {
     await user.click(screen.getByRole("button", { name: "Create workspace" }));
 
     await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Acme"));
+  });
+});
+
+/**
+ * The Join box takes an auth key as well as an invite code, and what decides which call it makes is
+ * whether *anything identified* the secret — not which of the two it resembles.
+ *
+ * A `cadre://join?key=` link says which kind it carries. A bare paste says nothing, but the two
+ * formats do not overlap (10 base32 characters against 43 of base64url), so a shape the classifier
+ * calls definite is as good as a claim: the fallback there could only ever fire when the first call
+ * failed for an unrelated reason, and its whole effect was to post the secret to a second endpoint that
+ * could not use it, where it lands in that endpoint's request logs.
+ *
+ * A paste matching **neither** format still goes to both, and that is the part deliberately kept.
+ * Relay-minted secrets are opaque here; nothing refuses a shape, so a format the relay adds tomorrow
+ * keeps working.
+ *
+ * No daemon provider in most of these on purpose: `LocalDaemonContext` defaults to inert, so the
+ * enrolment fails for certain, which is precisely the state in which a fallback would fire.
+ */
+describe("WorkspaceDialog join secrets", () => {
+  beforeEach(() => localStorage.clear());
+
+  const KEY = "k".repeat(43);
+
+  async function join(typed: string) {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    mount(store, controller);
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), typed);
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+    return controller;
+  }
+
+  it("never redeems a key the link named as one, even when enrolling fails", async () => {
+    const controller = await join(`cadre://join?key=${KEY}&relay=http://a.example`);
+
+    // The enrolment failed - that is the point of mounting without a daemon - and the message says so.
+    await waitFor(() => expect(screen.getByText(/cannot add a machine/)).toBeDefined());
+    expect(controller.joinWorkspace).not.toHaveBeenCalled();
+  });
+
+  /*
+   * **The narrowing.** A bare paste of 43 base64url characters cannot be an invite code under today's
+   * formats, so a failed enrolment is a failed enrolment - not a reason to hand a workspace bearer key
+   * to the invite-redeem endpoint. This used to fall back and this asserts that it no longer does.
+   *
+   * Delete the `shape !== "unknown"` branch in `WorkspaceDialog` and this goes red: `joinWorkspace`
+   * gets the key.
+   */
+  it("does not offer a bare auth key to the invite endpoint when the enrolment fails", async () => {
+    const controller = await join(KEY);
+
+    await waitFor(() => expect(screen.getByText(/cannot add a machine/)).toBeDefined());
+    expect(controller.joinWorkspace).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The same rule in the other direction, which the old fallback also got wrong: a 10-character
+   * base32 code cannot be an auth key, so a rejected invite must not then be redeemed as one.
+   */
+  it("does not offer a bare invite code to the enrolment endpoint when the join fails", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    (controller.joinWorkspace as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("that invite has expired"),
+    );
+    const daemon = busyDaemon();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonContext.Provider value={daemon}>
+          <WorkspaceDialog onClose={vi.fn()} />
+        </LocalDaemonContext.Provider>
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), "ABCDEFGH23");
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    await waitFor(() => expect(screen.getByText("that invite has expired")).toBeDefined());
+    expect(daemon.addThisMachine).not.toHaveBeenCalled();
+  });
+
+  /*
+   * And a paste that is neither shape still tries both, because refusing shapes is what this file is
+   * not allowed to start doing. The relay is the only party that knows what it minted.
+   */
+  it("still tries both calls for a paste matching neither format", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    (controller.joinWorkspace as ReturnType<typeof vi.fn>).mockRejectedValue(
+      new Error("no such invite"),
+    );
+    const daemon = busyDaemon();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonContext.Provider value={daemon}>
+          <WorkspaceDialog onClose={vi.fn()} />
+        </LocalDaemonContext.Provider>
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), "a-secret-of-some-other-shape");
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    await waitFor(() => expect(daemon.addThisMachine).toHaveBeenCalled());
+    expect(controller.joinWorkspace).toHaveBeenCalledWith("a-secret-of-some-other-shape");
+  });
+
+  /*
+    A key redeemed on a daemon with work on it. This used to keep the dialog open to carry a banner -
+    "the machine is on the relay and offline until the daemon restarts" - because `cadred` read its
+    bindings at boot. It reconciles them while it runs now, so a successful paste has nothing left to
+    explain and the dialog closes like every other success.
+  */
+  it("closes on a successful key paste, with no restart to explain", async () => {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    // Connected, roster answered, one session alive: provably *busy*, which is the state that used to
+    // produce the banner instead of a close.
+    store.getState().setConnection("connected", undefined, "local");
+    store.getState().applyEvent(
+      {
+        type: "session.list.result",
+        sessions: [{
+          sessionId: "s-1",
+          machineId: "local",
+          vendor: "claude",
+          cwd: "C:/work/cadre",
+          name: "",
+          status: "running",
+          startedAt: "2026-06-15T09:00:00.000Z",
+          lastSeq: -1,
+          state: "alive",
+        }],
+      },
+      "local",
+    );
+    // A host that really unmounts on close rather than a spy that records one: what is asserted is
+    // that the dialog goes away, which only an unmount shows.
+    function Host() {
+      const [open, setOpen] = useState(true);
+      return open ? <WorkspaceDialog onClose={() => setOpen(false)} /> : <p>closed</p>;
+    }
+    const daemon = busyDaemon();
+    render(
+      <AppProvider value={{ store, controller }}>
+        <LocalDaemonContext.Provider value={daemon}>
+          <Host />
+        </LocalDaemonContext.Provider>
+      </AppProvider>,
+    );
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), `cadre://join?key=${KEY}`);
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+
+    await waitFor(() => expect(screen.getByText("closed")).toBeDefined());
+    expect(daemon.addThisMachine).toHaveBeenCalled();
+    // Nothing was stopped or started on the way. The uplink comes up by itself.
+    expect(daemon.restart).not.toHaveBeenCalled();
+    expect(screen.queryByRole("status")).toBeNull();
   });
 });

@@ -244,10 +244,29 @@ async fn run_login_key(url: &str, auth_key: &str, name: &str, machine_only: bool
         config_dir,
         user_token,
         account_id,
+        // `cadre login --key` takes no `--workspace`: the key names one, and this verb never asks
+        // the relay which. So the one-machine invariant is checked *after* the redemption here --
+        // see `run_enroll_machine`, and `orphaned_machine_id` for what that costs.
+        workspace_id: None,
         http,
     })
     .await;
     match enrolled {
+        Ok(enrolled) if !enrolled.binding_written => {
+            // Already enrolled for this `(relay, workspace, account)`. A success, and the sentence
+            // says which machine it is rather than implying a new one was made.
+            println!(
+                "this machine is already {} in workspace {}; nothing was written",
+                enrolled.machine_id, enrolled.workspace_id
+            );
+            if let Some(orphan) = &enrolled.orphaned_machine_id {
+                println!(
+                    "the key created a second machine row ({orphan}) that this daemon will not \
+                     carry; remove it on the relay"
+                );
+            }
+            0
+        }
         Ok(enrolled) => {
             println!(
                 "paired as machine {} in workspace {}; config written to {}",

@@ -120,6 +120,8 @@ pub enum Command {
     Workspaces(WorkspacesArgs),
     /// List this machine's relay bindings.
     Bindings,
+    /// Add the machine you are on to a workspace, or list what it is already in.
+    Machine(MachineArgs),
     /// Read or write this machine's relay accounts. The desktop app's credential store.
     Accounts(AccountsArgs),
 }
@@ -222,6 +224,47 @@ pub struct InviteArgs {
     /// Override the relay recorded in `user.json`.
     #[arg(long)]
     pub url: Vec<String>,
+    #[arg(long)]
+    pub json: bool,
+}
+
+/// `cadre machine <verb>`.
+///
+/// A noun with one verb, deliberately: `add` is the whole feature, and putting it under `machine`
+/// leaves the obvious neighbours (`machine list`, `machine remove`) a place to land without
+/// re-spelling anything. `cadre bindings` stays where it is — it is the same list under an older
+/// name, and renaming a documented verb is a separate change from adding one.
+#[derive(Debug, Args)]
+pub struct MachineArgs {
+    #[command(subcommand)]
+    pub verb: MachineVerb,
+}
+
+#[derive(Debug, clap::Subcommand)]
+pub enum MachineVerb {
+    /// Enrol this machine into a workspace, minting the key it needs and spending it here.
+    ///
+    /// The key never reaches a command line, a file or a screen — see
+    /// [`crate::verbs::machine_verb`]. That is what lets the desktop app drive this verb while
+    /// `argv.rs` keeps refusing `login`.
+    Add(MachineAddArgs),
+}
+
+#[derive(Debug, Args)]
+pub struct MachineAddArgs {
+    /// Which relay. Omitted means the one account this machine has; on a machine with several it
+    /// also selects the identity doing the enrolling, as `--url` does elsewhere.
+    pub relay_url: Option<String>,
+    /// Workspace id or name. Omitted means the single workspace you manage on that relay.
+    #[arg(long)]
+    pub workspace: Option<String>,
+    /// The machine's display name on the relay. Defaults to this host's name.
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Read a workspace auth key from **stdin** and redeem that instead of minting one — the path
+    /// for somebody who is only a member, since minting needs owner or admin.
+    #[arg(long = "key-stdin")]
+    pub key_stdin: bool,
     #[arg(long)]
     pub json: bool,
 }
@@ -467,6 +510,9 @@ impl Command {
             // to point it elsewhere, which is what `login` — the thing that writes what this reads —
             // already honours.
             | Self::Bindings
+            // Reads and writes `~/.cadre/bindings/` through `CADRE_CONFIG_DIR`, like `login` — the
+            // verb it is a one-command shorthand for.
+            | Self::Machine(_)
             | Self::Accounts(_) => None,
             Self::Stop(args) => args.state_dir.as_ref(),
             Self::Restart(args) => args.state_dir.as_ref(),
@@ -529,6 +575,9 @@ pub async fn run(command: Command) -> u8 {
         Command::Invite(args) => crate::verbs::enroll_verb::run_invite(&args).await,
         Command::Workspaces(args) => crate::verbs::enroll_verb::run_workspaces(&args).await,
         Command::Bindings => crate::verbs::enroll_verb::run_bindings(),
+        Command::Machine(args) => match &args.verb {
+            MachineVerb::Add(add) => crate::verbs::machine_verb::run_machine_add(add).await,
+        },
         Command::Accounts(args) => crate::verbs::accounts_verb::run_accounts(&args.verb),
     }
 }

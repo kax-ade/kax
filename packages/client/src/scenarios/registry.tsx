@@ -57,7 +57,7 @@ import { MarkdownContent } from "../components/markdown/Markdown.js";
 import { ProjectSwitcher } from "../components/ProjectSwitcher.js";
 import { AppProvider, useStoreApi } from "../react/context.js";
 import { LocalDaemonProvider } from "../daemon/context.js";
-import type { DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
+import type { DaemonBinding, DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import { createEngine } from "../engine/engine.js";
 import { LOCAL_MACHINE, createController } from "../store/controller.js";
 import { DEFAULT_KEYBINDINGS, createSessionStore } from "../store/store.js";
@@ -2369,6 +2369,56 @@ function seedOrgVirtualProject(store: StoreApi<SessionState>): void {
   store.getState().setActiveProjectKey("org:org-project-fresh");
 }
 
+/**
+ * The reported symptom (#51): joined a server, joined a workspace, and the roster is **empty**.
+ *
+ * No machines, because that is the state a new member is in - signing in registered a credential, and
+ * nothing has ever enrolled this box.
+ */
+function seedOrgUnenrolledWorkspace(store: StoreApi<SessionState>): void {
+  activateServer(store);
+  seedMachines(store, []);
+  store.getState().setOrgTree({
+    workspaces: [{
+      workspaceId: "workspace-core",
+      name: "Core",
+      role: "member",
+      createdAt: "2026-06-25T00:00:00.000Z",
+      projects: [{
+        projectId: "org-project-fresh",
+        workspaceId: "workspace-core",
+        name: "ingest-rewrite",
+        createdAt: "2026-06-25T00:00:00.000Z",
+        checkouts: [],
+      }],
+    }],
+  }, RELAY_USER.serverId);
+  store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
+  store.getState().setActiveProjectKey("org:org-project-fresh");
+  /*
+    Not connected to the local daemon, which is the ordinary case and used to be the *interesting* one:
+    a restored relay context never dials it, so this client could not prove the daemon was idle and the
+    enrolment click had to offer a restart instead of taking one. Nothing turns on it now - the daemon
+    reconciles `bindings/` on its own - and the line stays because it is what a restored relay context
+    really looks like.
+  */
+  store.getState().setConnection("disconnected", undefined, "local");
+}
+
+/**
+ * The scenario controller with the relay fan-out dial removed.
+ *
+ * `connectRelayFanout` builds a **real** `MultiMachineTransport` against the seeded relay URL and hands
+ * it to the engine, replacing the `MockSessionTransport` every scenario is fixtured through. No relay
+ * answers a scenario page, so the dial fails and takes the seeded workspace and roster down with it -
+ * the sidebar then photographs "No workspace"/"No projects yet" instead of the row under test. What the
+ * call is *for* here (re-fetching a roster that would come back identical) has no observable effect, so
+ * it does nothing.
+ */
+function withoutRelayDial(controller: Controller): Controller {
+  return { ...controller, connectRelayFanout: async () => {} };
+}
+
 /** The org project the per-session path picker is shot against: two checkouts, both on one machine. */
 const SPAWN_ORG_PROJECT: OrgProjectNode = {
   projectId: "org-project-cadre",
@@ -2578,6 +2628,13 @@ function daemonRunning(
   startedBy: "app" | "cli" | "foreground",
   canStop: boolean,
   protocolVersion = "0.1.0",
+  /*
+    Absent by default, and that is the honest default: a daemon too old to report its bindings, or one
+    whose probe has not answered, is *unknown* rather than unbound - and #51's offer must not appear on
+    an unknown, because a second redemption is a second machine row on the relay for one box. Pass `[]`
+    for a daemon that has answered and carries none.
+  */
+  bindings?: DaemonBinding[],
 ): DaemonStatus {
   return {
     state: "running",
@@ -2597,6 +2654,7 @@ function daemonRunning(
       // which is how the panel's Node copy stayed wrong in every screenshot.
       nodeVersion: "none",
       capabilities: ["claude", "codex"],
+      ...(bindings === undefined ? {} : { bindings }),
     },
   };
 }
@@ -2656,9 +2714,29 @@ function scenarioDaemon(status: DaemonStatus | Error, overrides: Partial<LocalDa
       recordDaemonCall("setMirror");
       return { ...MIRROR_ON, enabled, explicit: true, changed: true };
     },
+    /**
+     * A successful enrolment (#51), recorded like every other call so a scenario can assert the click
+     * reached the host rather than only that the button moved. `bindingWritten: true` is the first-click
+     * answer; a scenario about the second click overrides it.
+     */
+    async machineAdd(input) {
+      recordDaemonCall("machineAdd");
+      return {
+        machineId: SCENARIO_ENROLLED_MACHINE_ID,
+        workspaceId: input.workspaceId ?? "ws-scenario",
+        bindingId: SCENARIO_ENROLLED_BINDING_ID,
+        name: input.name ?? "this-machine",
+        membership: { userId: "user-scenario", role: "member" },
+        bindingWritten: true,
+      };
+    },
     ...overrides,
   };
 }
+
+/** What {@link scenarioDaemon}'s enrolment answers with, so a scenario can assert against the ids. */
+export const SCENARIO_ENROLLED_MACHINE_ID = "machine-this-box";
+export const SCENARIO_ENROLLED_BINDING_ID = "binding-this-box";
 
 /** `cadre daemon mirror --json` on a machine that has never touched the setting: on, by default. */
 const MIRROR_ON: MirrorSetting = {
@@ -6057,6 +6135,88 @@ export const SCENARIOS: Scenario[] = [
       const { store, controller } = createScenarioContext({ themeMode: "dark" });
       seedOrgVirtualProject(store);
       return renderComponent(store, controller, sidebarFrame());
+    },
+  },
+  /**
+   * #51's whole point, in the state a new member actually lands in: a workspace with **no machines**,
+   * offering this box as a row you can click. Before this the sidebar simply said nothing was here, and
+   * the route to a machine was three CLI commands the GUI never mentioned.
+   */
+  {
+    id: "sidebar-this-machine",
+    title: "Sidebar - This machine, not added yet",
+    description:
+      "A joined workspace with an empty roster: the local daemon is offered as a \"This machine\" row "
+      + "whose `+` enrols this box. The dot beside it says not-added rather than offline - a pending row "
+      + "is not an unreachable machine, and the two call for opposite next moves.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgUnenrolledWorkspace(store);
+      return renderComponent(
+        store,
+        withoutRelayDial(controller),
+        sidebarFrame(),
+        // `[]` rather than absent: a daemon that has answered and carries no uplink for this relay. An
+        // absent list is "unknown" and deliberately produces no row.
+        scenarioDaemon(daemonRunning("app", true, "0.1.0", [])),
+      );
+    },
+  },
+  /**
+   * One click later: enrolled, and straight into the spawn dialog.
+   *
+   * This is the scenario the rework is visible in. It used to photograph a banner - *"This machine was
+   * added. It joins the workspace when the local daemon restarts"*, with `[Restart now]` beside it -
+   * because `cadred` read its bindings once at boot and this window could not prove a stop would not
+   * kill somebody's running agent. The daemon reconciles `bindings/` while it runs, so the click ends
+   * in the dialog it was always meant to end in and there is no banner left to shoot.
+   */
+  {
+    id: "sidebar-this-machine-added",
+    title: "Sidebar - This machine, just added",
+    description:
+      "After the click: enrolled, and the spawn dialog open against the id the relay just gave this "
+      + "box. No restart banner, because the running daemon picks the binding up on its own.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgUnenrolledWorkspace(store);
+      return renderComponent(
+        store,
+        withoutRelayDial(controller),
+        <AutoClickByLabel label="add this machine to the workspace">{sidebarFrame()}</AutoClickByLabel>,
+        scenarioDaemon(daemonRunning("app", true, "0.1.0", [])),
+      );
+    },
+  },
+  /**
+   * The refusal an ordinary member meets, in the CLI's own words.
+   *
+   * Minting a workspace auth key is an owner/admin act, so a member's click cannot enrol them - and the
+   * sentence that says so is the actionable part, because it tells them to ask for a key rather than to
+   * retry the button. The row stays, and stays clickable.
+   */
+  {
+    id: "sidebar-this-machine-refused",
+    title: "Sidebar - This machine, refused",
+    description:
+      "A member clicking Add: the relay refuses to mint a key for them, and the CLI's own sentence is "
+      + "what the sidebar shows.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "dark" });
+      seedOrgUnenrolledWorkspace(store);
+      return renderComponent(
+        store,
+        withoutRelayDial(controller),
+        <AutoClickByLabel label="add this machine to the workspace">{sidebarFrame()}</AutoClickByLabel>,
+        scenarioDaemon(daemonRunning("app", true, "0.1.0", []), {
+          // Plain text, not the `{ error }` JSON a `daemon <verb> --json` failure carries: the host
+          // command rejects with the CLI's stderr sentence, which is what the user reads.
+          machineAdd: async () => {
+            recordDaemonCall("machineAdd");
+            throw new Error("only a workspace owner or admin can add a machine to this workspace");
+          },
+        }),
+      );
     },
   },
   {

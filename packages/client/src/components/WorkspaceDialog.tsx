@@ -3,7 +3,8 @@ import { useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { selectRailServer, type JoinedServer } from "../store/context.js";
-import { parseWorkspaceInvite } from "../relay/invite.js";
+import { classifyWorkspaceSecret, parseWorkspaceInvite } from "../relay/invite.js";
+import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Input } from "./ui/input.js";
@@ -106,6 +107,14 @@ function CreateJoinTabs({
 }) {
   const t = useT();
   const controller = useController();
+  /*
+    The other thing the Join box can be given (#51). A member cannot mint an invite *or* an auth key,
+    so what an admin actually hands them is a workspace auth key - and redeeming one with the member's
+    own user token both enrols their machine and joins them to the workspace, which is the relay's
+    designed onboarding path. Accepting it here is what makes "join a workspace and click your own
+    machine" a single paste for someone who manages nothing.
+  */
+  const enrolment = useEnrolThisMachine({ label: "This machine" });
   const pinWorkspace = useSessionState((s) => s.pinWorkspace);
   // The roster the server says you have, which is also what the rail lists. `undefined` while the
   // server is not connected - see `duplicateOf` for what that costs.
@@ -116,6 +125,14 @@ function CreateJoinTabs({
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
 
+  /**
+   * Runs one create/join/enrol and closes the dialog after it.
+   *
+   * It used to be able to *not* close, for the auth-key paste whose restart could not be taken: the
+   * machine was on the relay and still offline, and the banner saying so had to survive long enough
+   * to be read. The daemon reconciles `bindings/` while it runs, so a successful paste has nothing
+   * left to explain and the dialog closes on every success again.
+   */
   async function run(work: () => Promise<void>): Promise<void> {
     setBusy(true);
     setProblem("");
@@ -215,7 +232,62 @@ function CreateJoinTabs({
               setProblem(`That invite is for ${parsed.relayUrl}. Join that server first.`);
               return;
             }
-            void run(() => controller.joinWorkspace(parsed.code).then(() => undefined));
+            /*
+             * Two kinds of secret, one box - and whether a second call is tried at all turns on
+             * whether *anything* identified this one, not on which kind it looks like.
+             *
+             * A `cadre://join` link says which it carries in its parameter, and `parsed.kind` brings
+             * that claim here. Nothing to guess, so nothing to fall back to: trying the other call
+             * anyway would hand a workspace **bearer key** to the invite-redeem endpoint on the way to
+             * reporting a failure the first call had already explained.
+             *
+             * A bare paste claims nothing, so `classifyWorkspaceSecret` guesses. **A definite guess is
+             * treated exactly like a link's claim**, and that is a deliberate narrowing of what this
+             * used to do: the two formats do not overlap - an invite code is exactly 10 characters of
+             * base32 and an auth key is 43 of base64url, by `invite.ts`'s own documentation - so a
+             * string the guess calls an `authKey` *cannot* be an invite code, and vice versa. The
+             * fallback could therefore only ever fire when the first call failed for an unrelated
+             * reason (expired, network, wrong workspace), and its whole effect was to post the secret
+             * to a second endpoint that could not use it, where it lands in that endpoint's request
+             * logs. Same relay and same operator, so low severity - and it bought nothing, in either
+             * direction.
+             *
+             * `"unknown"` still tries both, and that is the part not being narrowed. This file's
+             * standing rule is that relay-minted secrets are opaque and a client validating their shape
+             * starts refusing ones the relay accepts; nothing here *refuses* a shape. A paste that
+             * matches neither format is still sent to both endpoints, and only both failing is
+             * reported - so a format the relay adds tomorrow keeps working. The message kept is the one
+             * from the likelier shape, because that is the one whose failure is informative.
+             */
+            const secret = parsed.code;
+            const joinWorkspace = () => controller.joinWorkspace(secret).then(() => undefined);
+            const enrolWithKey = async (): Promise<void> => {
+              const outcome = await enrolment.enrol(secret);
+              // The CLI's own sentence, carried back on the call rather than read out of the hook's
+              // state - which this tick has not seen yet. It names the owner-or-admin gate, which is
+              // the difference between "ask an admin for a key" and "that key is wrong".
+              if (outcome === null) throw new Error("This app cannot add a machine on this platform.");
+              if ("problem" in outcome) throw new Error(outcome.problem);
+            };
+            const shape = parsed.kind ?? classifyWorkspaceSecret(secret);
+            if (shape !== "unknown") {
+              void run(shape === "authKey" ? enrolWithKey : joinWorkspace);
+              return;
+            }
+            void run(async () => {
+              try {
+                await joinWorkspace();
+              } catch (firstError) {
+                try {
+                  await enrolWithKey();
+                } catch {
+                  // The first failure, deliberately: it is the one about the call this paste was most
+                  // likely meant for, and reporting the fallback's would explain a call the user never
+                  // asked for.
+                  throw firstError;
+                }
+              }
+            });
           }}
         >
           <div className="grid gap-2">

@@ -759,6 +759,7 @@ dependencies = [
  "cadre-vcs",
  "chrono",
  "futures",
+ "notify",
  "rcgen",
  "rustls-pki-types",
  "serde",

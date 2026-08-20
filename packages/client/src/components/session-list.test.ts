@@ -10,6 +10,7 @@ import type {
 } from "@cadre/protocol";
 import {
   ORG_PROJECT_PREFIX,
+  PENDING_LOCAL_MACHINE_ID,
   UNTITLED_SESSION,
   buildChatListModel,
   lastActivityAt,
@@ -826,5 +827,131 @@ describe("relativeTime", () => {
     expect(relativeTime("2026-06-15T06:30:00.000Z", now)).toBe("3h ago");
     expect(relativeTime("2026-06-13T09:30:00.000Z", now)).toBe("2d ago");
     expect(relativeTime("2026-01-02T09:30:00.000Z", now)).toMatch(/Jan/);
+  });
+});
+
+/**
+ * Requirement #51: a user who joins a server and a workspace has no machine on it, because signing in
+ * registers a credential and a machine is a separate relay row. The list is where they are offered one,
+ * so these cases pin *when* the offer appears -- and, more importantly, when it must not.
+ */
+describe("buildChatListModel, the pending local machine", () => {
+  const emptyWorkspace = () => orgTree([{
+    workspaceId: "ws-core",
+    name: "Core",
+    projects: [orgProject("op-cadre", "ws-core", "cadre", [])],
+  }]);
+
+  it("offers this machine when the workspace roster is empty", () => {
+    const model = buildChatListModel({
+      machines: [],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: emptyWorkspace(),
+      workspaceId: "ws-core",
+      pendingLocalMachine: { name: "This machine" },
+    });
+
+    expect(model.hosts).toHaveLength(1);
+    expect(model.hosts[0]).toMatchObject({
+      machineId: PENDING_LOCAL_MACHINE_ID,
+      name: "This machine",
+      pending: true,
+      // The roster does not name it, and the relay has never seen it: a green dot here would claim a
+      // reachability that does not exist until the enrolment and the restart have both happened.
+      known: false,
+      online: false,
+    });
+    expect(model.hosts[0]!.paths).toEqual([]);
+  });
+
+  it("offers it beside the machines that are already there", () => {
+    const model = buildChatListModel({
+      machines: SPANNED_MACHINES,
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: emptyWorkspace(),
+      workspaceId: "ws-core",
+      pendingLocalMachine: { name: "This machine" },
+    });
+
+    expect(model.hosts.map((host) => host.name)).toEqual(["Studio", "Laptop", "This machine"]);
+    expect(model.hosts.filter((host) => host.pending)).toHaveLength(1);
+  });
+
+  /**
+   * The case the whole flow turns on. Once the daemon carries a binding for this relay the hook stops
+   * supplying `pendingLocalMachine`, and the row must be gone rather than sitting beside the real one
+   * offering to enrol a machine that is already enrolled.
+   */
+  it("is absent the moment nothing is passed, leaving only the real roster row", () => {
+    const input = {
+      machines: [machine("m-1", "Studio")],
+      sessions: [],
+      projects: [],
+      transcripts: new Map<string, SessionEventMsg[]>(),
+      org: emptyWorkspace(),
+      workspaceId: "ws-core",
+    };
+
+    expect(buildChatListModel({ ...input, pendingLocalMachine: { name: "This machine" } }).hosts)
+      .toHaveLength(2);
+    expect(buildChatListModel(input).hosts.map((host) => host.machineId)).toEqual(["m-1"]);
+  });
+
+  /**
+   * A box enrolled for a *sibling* workspace on the same relay is `"unbound"` for this one, so the
+   * hook still offers it. It is already on screen under its relay name, and drawing it twice would
+   * read as two machines -- so the ids it does hold suppress the offer.
+   */
+  it("does not offer a machine that is already listed under another workspace's binding", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: emptyWorkspace(),
+      workspaceId: "ws-core",
+      pendingLocalMachine: { name: "This machine", enrolledMachineIds: ["m-1"] },
+    });
+
+    expect(model.hosts.map((host) => host.machineId)).toEqual(["m-1"]);
+  });
+
+  /**
+   * Gated on the same `orgProject` the workspace arm uses. "Add this machine and start working" needs
+   * a project to start *in*; with only a local registered project there is nothing the offer could
+   * finish, and `MachinesSection` is where a workspace with no projects gets its button.
+   */
+  it("is not offered under a local project, which has no workspace to join", () => {
+    const model = buildChatListModel({
+      machines: [machine("m-1", "Studio")],
+      sessions: [],
+      projects: [project("daemon-a", "cadre", "C:/work/cadre", "m-1")],
+      transcripts: new Map(),
+      activeKey: "daemon-a",
+      pendingLocalMachine: { name: "This machine" },
+    });
+
+    expect(model.hosts.every((host) => host.pending === undefined)).toBe(true);
+  });
+
+  /** The fallback pass re-runs the whole model, so the offer has to survive it rather than be dropped. */
+  it("survives the re-run the model does when the persisted project key names nothing", () => {
+    const model = buildChatListModel({
+      machines: [],
+      sessions: [],
+      projects: [],
+      transcripts: new Map(),
+      org: emptyWorkspace(),
+      workspaceId: "ws-core",
+      activeKey: "a-project-that-was-removed",
+      pendingLocalMachine: { name: "This machine" },
+    });
+
+    expect(model.active?.key).toBe(`${ORG_PROJECT_PREFIX}op-cadre`);
+    expect(model.hosts.map((host) => host.machineId)).toEqual([PENDING_LOCAL_MACHINE_ID]);
   });
 });

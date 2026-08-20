@@ -93,6 +93,48 @@ pub type InfoFn = Arc<dyn Fn() -> DaemonInfoResult + Send + Sync>;
 /// recognises rather than a session it could attach to.
 pub(crate) const VCS_SESSION_ID: &str = "vcs";
 
+/// Which relay binding a session started over the **local socket** belongs to (issue #184), as a
+/// cell rather than a value.
+///
+/// It has to be shared and mutable for one reason: bindings are picked up while the daemon runs
+/// ([`crate::bindings`]), so a daemon that boots with no relay at all and is enrolled a minute later
+/// must start attributing local spawns to the binding that arrived. Left as a plain `Option<String>`
+/// read at construction, the enrolment would bring the uplink up and every session started from the
+/// app would still be recorded with **no** binding — which is precisely the state issue #184
+/// describes: `cadre ps` lists a session `cadre attach` then says does not exist.
+#[derive(Clone, Debug, Default)]
+pub struct DefaultBinding(Arc<std::sync::RwLock<Option<String>>>);
+
+impl DefaultBinding {
+    /// A daemon with no relay binding — which is a supported configuration, not a degraded one.
+    #[must_use]
+    pub fn unset() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn get(&self) -> Option<String> {
+        self.0.read().expect("default binding lock poisoned").clone()
+    }
+
+    /// Adopt `binding_id` **only if nothing has been adopted yet**, and report whether it was.
+    ///
+    /// "Only if unset" is the whole rule, and it is not laziness. A session belongs to one uplink,
+    /// and which relay a local spawn belongs to is a question `cadre spawn` does not ask — so the
+    /// answer is "the first binding this daemon had", exactly as it was when the list was read once
+    /// at boot. Letting a later binding take the slot would leave sessions recorded before it
+    /// attributed to one relay and sessions after it to another, with nothing on screen to explain
+    /// the change.
+    pub fn claim_if_unset(&self, binding_id: &str) -> bool {
+        let mut slot = self.0.write().expect("default binding lock poisoned");
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(binding_id.to_owned());
+        true
+    }
+}
+
 /// The whole daemon, as the transport sees it.
 pub struct DaemonHost {
     manager: SessionManager,
@@ -103,8 +145,9 @@ pub struct DaemonHost {
     request_shutdown: Arc<dyn Fn() + Send + Sync>,
     now: Arc<dyn Fn() -> String + Send + Sync>,
     /// Which relay binding a session started over the **local** socket belongs to. See
-    /// [`DaemonHost::with_default_binding`] — issue #184.
-    default_binding_id: Option<String>,
+    /// [`DaemonHost::with_default_binding`] — issue #184 — and [`DefaultBinding`] for why it is a
+    /// cell rather than an `Option<String>`.
+    default_binding: DefaultBinding,
 }
 
 impl std::fmt::Debug for DaemonHost {
@@ -141,7 +184,7 @@ impl DaemonHost {
             info,
             request_shutdown,
             now: Arc::new(|| chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)),
-            default_binding_id: None,
+            default_binding: DefaultBinding::unset(),
         }
     }
 
@@ -168,9 +211,26 @@ impl DaemonHost {
     /// (`crate::daemon`), so a locally spawned session and a discovered one land in the same place.
     /// With more than one binding configured the other relays still do not see it, and that is a
     /// stated limit: which relay a local spawn belongs to is a question `cadre spawn` does not ask.
+    ///
+    /// **And "the first binding" now means the first one this daemon *ever* had, not the first one
+    /// it booted with.** Bindings arrive while the daemon runs, so the answer is held in a shared
+    /// [`DefaultBinding`] that [`crate::bindings::BindingUplinks::reconcile`] fills in the moment a
+    /// daemon with no relay gains one. Take the cell with [`Self::with_default_binding_cell`] when
+    /// you have one to share; this convenience seeds a fresh cell and is what the tests use.
     #[must_use]
-    pub fn with_default_binding(mut self, binding_id: Option<String>) -> Self {
-        self.default_binding_id = binding_id;
+    pub fn with_default_binding(self, binding_id: Option<String>) -> Self {
+        let cell = DefaultBinding::unset();
+        if let Some(id) = binding_id {
+            cell.claim_if_unset(&id);
+        }
+        self.with_default_binding_cell(cell)
+    }
+
+    /// Share the daemon's own [`DefaultBinding`], so a binding picked up at runtime is attributed to
+    /// from the next command onwards.
+    #[must_use]
+    pub fn with_default_binding_cell(mut self, default_binding: DefaultBinding) -> Self {
+        self.default_binding = default_binding;
         self
     }
 
@@ -208,15 +268,19 @@ impl DaemonHost {
 /// every uplink's roster — and therefore absent from the relay registry that `cadre attach` resolves
 /// through, while `cadre ps` listed it (issue #184). It is `None` only when no binding is
 /// configured, which is a daemon with no relay at all. See [`DaemonHost::with_default_binding`].
+///
+/// Read from the cell **per command**, not captured once: a binding that arrives while the daemon
+/// runs has to be attributed to from the next command onwards, and a value snapshotted at
+/// construction could not be.
 fn daemon_context(
     ctx: &Arc<ReplyContext>,
-    default_binding_id: Option<&str>,
+    default_binding: &DefaultBinding,
 ) -> cadre_daemon::ReplyContext {
     let for_reply = Arc::clone(ctx);
     cadre_daemon::ReplyContext {
         connection_id: ctx.connection_id().to_string(),
         identity: ctx.identity().map(|id| Viewer { user_id: id.user_id, name: id.name }),
-        binding_id: default_binding_id.map(str::to_owned),
+        binding_id: default_binding.get(),
         reply: Arc::new(move |event: DaemonEvent| for_reply.reply(&event)),
     }
 }
@@ -366,7 +430,7 @@ impl SessionHost for DaemonHost {
             command
         };
         let manager = self.manager.clone();
-        let daemon_ctx = daemon_context(ctx, self.default_binding_id.as_deref());
+        let daemon_ctx = daemon_context(ctx, &self.default_binding);
         // **Detached: the `JoinHandle` is dropped, so no code path aborts this task.** The module
         // header already records the interleaving this buys and that the relay path does not share it.
         // What it does not record is the consequence one layer down, which nothing asserts anywhere
@@ -606,14 +670,26 @@ mod tests {
             Arc::clone(&channel) as Arc<dyn cadre_transport::ReplyChannel>,
         ));
 
+        let bound = DefaultBinding::unset();
+        bound.claim_if_unset("b-1");
         assert_eq!(
-            daemon_context(&ctx, Some("b-1")).binding_id.as_deref(),
+            daemon_context(&ctx, &bound).binding_id.as_deref(),
             Some("b-1"),
             "a local spawn must belong to the binding whose uplink will advertise it"
         );
         // A daemon with no relay configured has no binding to name, and inventing one would file
         // every session under a binding no forwarder answers for.
-        assert_eq!(daemon_context(&ctx, None).binding_id, None);
+        let unbound = DefaultBinding::unset();
+        assert_eq!(daemon_context(&ctx, &unbound).binding_id, None);
+
+        // And the cell is read *per command*, which is what lets a daemon enrolled at runtime start
+        // attributing without a restart. Captured once, this assertion would still say `None`.
+        unbound.claim_if_unset("b-late");
+        assert_eq!(
+            daemon_context(&ctx, &unbound).binding_id.as_deref(),
+            Some("b-late"),
+            "a binding picked up while the daemon runs must attribute the next local spawn"
+        );
     }
 
     /// The consequence the attribution buys, at the seam it is bought for: a bound session is one

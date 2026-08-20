@@ -133,6 +133,20 @@ pub struct EnrolledMachine {
     pub workspace_id: String,
     pub config_path: PathBuf,
     pub membership: Option<Membership>,
+    /// False when the one-machine invariant found a binding already covering this
+    /// `(relay, workspace, account)` and this call **reused** it. See [`run_enroll_machine`].
+    ///
+    /// "Already done" is a success, not an error: clicking "add this machine" twice has to be a
+    /// harmless no-op, so every caller gets the existing ids back rather than a refusal.
+    pub binding_written: bool,
+    /// The machine row a redemption created that this daemon then declined to carry.
+    ///
+    /// Set only on the path the pre-check cannot cover — a key that names its own workspace, redeemed
+    /// without `--workspace`, where the workspace is not known until the relay answers. By then the
+    /// row exists and there is no route to delete it (the relay serves no machine-delete), so the
+    /// honest outcome is: keep the binding that was already there, do not write a second one, and
+    /// name the orphan so an operator can remove it.
+    pub orphaned_machine_id: Option<String>,
 }
 
 pub struct EnrollMachineOptions {
@@ -149,10 +163,63 @@ pub struct EnrollMachineOptions {
     /// Empty for `--machine-only`, where by construction nobody is signed in. That is the same
     /// value an older `bindings/<id>.json` reads back as, so "owned by nobody" has one meaning.
     pub account_id: String,
+    /// The workspace **id** the caller believes this key targets, when it knows one.
+    ///
+    /// What it buys is the difference between preventing a duplicate machine row and merely
+    /// detecting one: given this, the invariant is checked before anything is minted or redeemed.
+    /// `None` is the `--key-stdin` path with no `--workspace`, where the key names the workspace and
+    /// nothing local can know which until the relay answers — see
+    /// [`EnrolledMachine::orphaned_machine_id`].
+    ///
+    /// An id, never a name: a binding records ids, so a name could not be compared against one.
+    pub workspace_id: Option<String>,
     pub http: Arc<dyn HttpTransport>,
 }
 
 /// Enrol this machine with a workspace auth key — `pair.ts:171-217`.
+///
+/// # This is the mint site, so this is where the one-machine invariant lives
+///
+/// **A daemon must end up with one machine in one workspace.** The relay cannot enforce that —
+/// `Machine` is unique by `publicKey` and every enrolment mints a fresh keypair, so every enrolment
+/// is unique by construction and no column identifies the host — so enforcement has to be local, in
+/// the config directory, which is the only place the box is known. `cadred::paths::binding_serves`
+/// is the rule and carries the full argument, including why the tuple is
+/// `(relay, workspace, account)` and what the harm is (projects are daemon-scoped while checkouts
+/// are machine-scoped, so two bindings in one workspace advertise the same directories twice).
+///
+/// It is enforced *here* rather than in `cadre machine add` or in the GUI because this function is
+/// what every route goes through — `machine add`, `cadre enroll`, `cadre login --key` — and a check
+/// in one of them leaves the others as the hole.
+///
+/// Two checks, because one is not always possible:
+///
+/// 1. **Before the redemption**, when [`EnrollMachineOptions::workspace_id`] says which workspace is
+///    being targeted. Nothing is minted and nothing is spent; the existing binding is returned with
+///    `binding_written: false`.
+/// 2. **After it**, on the key path where the workspace is not knowable until the relay answers.
+///    The machine row now exists and cannot be withdrawn, so the existing binding is kept, no second
+///    binding is written, and the new row is reported as [`EnrolledMachine::orphaned_machine_id`] for
+///    an operator to remove. Strictly better than the alternative: two bindings would mean two live
+///    uplinks publishing the same local directories as two machines' checkouts, which is the damage
+///    the invariant exists to prevent.
+///
+/// # Two limits, both stated rather than papered over
+///
+/// **It is check-then-write, not a lock.** Two enrolments racing in *separate processes* can both
+/// pass the check and both write, and nothing here prevents that. It is not fixed with a lock file
+/// in the config directory, on the grounds `paths` gives for the same choice elsewhere: a stale lock
+/// is a state nobody can clear, and the window here is the microseconds between a directory read and
+/// a file write. The two callers that can realistically double-fire are already closed on their own
+/// side — the GUI refuses a concurrent `addThisMachine` and disables the button — and the surviving
+/// case is a human running two CLIs in lockstep. (Raised by review; accepted.)
+///
+/// **A binding file that will not parse reads as absent.** [`cadred::paths::read_bindings`] skips
+/// one and keeps the rest, by the rule that a broken optional file must never stop a daemon from
+/// working, so an unreadable binding does not satisfy the invariant and this will enrol beside it.
+/// That is the right way round: a corrupt file is a box with *no* working machine in that workspace,
+/// and refusing to enrol would leave it with none. The duplicate becomes visible if the file is ever
+/// repaired, and `cadred::bindings` reports it then. (Raised by review; accepted.)
 ///
 /// # Errors
 ///
@@ -162,6 +229,18 @@ pub async fn run_enroll_machine(
     options: &EnrollMachineOptions,
 ) -> Result<EnrolledMachine, String> {
     let relay_url = strip_one_trailing_slash(&options.relay_url).to_string();
+    // (1) Before the mint. The cheapest and only complete answer: nothing has been created yet, so
+    // "already enrolled" costs no relay call and no key.
+    if let Some(workspace_id) = &options.workspace_id {
+        if let Some(existing) = cadred::paths::find_binding(
+            &options.config_dir,
+            &relay_url,
+            workspace_id,
+            &options.account_id,
+        ) {
+            return Ok(reused(&options.config_dir, existing));
+        }
+    }
     let key_pair = cadre_crypto::generate_signing_key_pair();
     let response = post_json(
         options.http.as_ref(),
@@ -212,6 +291,29 @@ pub async fn run_enroll_machine(
         }),
     };
 
+    // (2) After it, for the path (1) could not cover: a key names its own workspace, so a redemption
+    // is the first moment anything local learns which one. See the invariant note above.
+    if let Some(existing) = cadred::paths::find_binding(
+        &options.config_dir,
+        &relay_url,
+        &workspace_id,
+        &options.account_id,
+    ) {
+        eprintln!(
+            "[cadre] this machine is already {} in workspace {} for this account, so the key just \
+             redeemed created a second machine row ({machine_id}) that this daemon will not carry. \
+             One daemon holds one machine per workspace -- projects are daemon-scoped, so two would \
+             advertise the same directories twice. Remove {machine_id} on the relay.",
+            existing.machine_id, existing.workspace_id,
+        );
+        let mut reused = reused(&options.config_dir, existing);
+        reused.orphaned_machine_id = Some(machine_id);
+        // The membership the redemption *did* create is real and worth reporting even though no
+        // binding was written: it is why the person is now in the workspace.
+        reused.membership = membership;
+        return Ok(reused);
+    }
+
     let binding = Binding {
         binding_id: binding_id_for(&relay_url, &machine_id),
         relay_url,
@@ -223,7 +325,30 @@ pub async fn run_enroll_machine(
     };
     let config_path = cadred::paths::append_binding(&options.config_dir, &binding)
         .map_err(|err| err.to_string())?;
-    Ok(EnrolledMachine { machine_id, workspace_id, config_path, membership })
+    Ok(EnrolledMachine {
+        machine_id,
+        workspace_id,
+        config_path,
+        membership,
+        binding_written: true,
+        orphaned_machine_id: None,
+    })
+}
+
+/// The existing binding, as an enrolment result. Nothing was minted and nothing was written.
+///
+/// `membership: None` means *this run granted nothing*, which is the truth on the pre-check path:
+/// the membership half was settled whenever the binding was first written, and re-learning it would
+/// cost a round trip to report something that did not change.
+fn reused(config_dir: &std::path::Path, binding: Binding) -> EnrolledMachine {
+    EnrolledMachine {
+        config_path: cadred::paths::binding_path(config_dir, &binding.binding_id),
+        machine_id: binding.machine_id,
+        workspace_id: binding.workspace_id,
+        membership: None,
+        binding_written: false,
+        orphaned_machine_id: None,
+    }
 }
 
 /// `openBrowser`, and `delayMs` — the two seams `pair.test.ts` replaces.
@@ -556,6 +681,7 @@ mod tests {
             config_dir: dir.clone(),
             user_token: None,
             account_id: "acc-enroller".into(),
+            workspace_id: None,
             http: stub.clone(),
         })
         .await
@@ -615,6 +741,7 @@ mod tests {
             config_dir: dir,
             user_token: Some("tok".into()),
             account_id: String::new(),
+            workspace_id: None,
             http: stub.clone(),
         })
         .await
@@ -644,6 +771,7 @@ mod tests {
             config_dir: dir.clone(),
             user_token: None,
             account_id: String::new(),
+            workspace_id: None,
             http: stub,
         })
         .await
@@ -670,6 +798,7 @@ mod tests {
             config_dir: dir,
             user_token: None,
             account_id: String::new(),
+            workspace_id: None,
             http: Arc::new(Html),
         })
         .await
