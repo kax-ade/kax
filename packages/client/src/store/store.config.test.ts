@@ -180,6 +180,40 @@ describe("writing settings to the machine", () => {
     expect(order).toEqual(["first", "second"]);
   });
 
+  it("collapses changes queued behind an in-flight write, keeping only the newest", async () => {
+    const order: string[] = [];
+    let release: (() => void) | undefined;
+    const first = new Promise<void>((resolve) => { release = resolve; });
+    const store: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write(_name, body) {
+        const themeId = (JSON.parse(body) as { themeId: string }).themeId;
+        if (order.length === 0) await first; // hold the first write open
+        order.push(themeId);
+      },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setThemeId("held");
+    // Three more while the first is still open. The document is rewritten whole, so an intermediate
+    // body has no value once a newer one exists - and the draft composer persists per keystroke, so
+    // chaining one write per change is what made typing cost one IPC round trip per character.
+    session.getState().setThemeId("a");
+    session.getState().setThemeId("b");
+    session.getState().setThemeId("c");
+    release?.();
+    await flushConfigWritesForTests();
+
+    expect(order).toEqual(["held", "c"]);
+    // The drain has to leave the newest body on disk, not merely stop writing.
+    expect(session.getState().themeId).toBe("c");
+  });
+
   it("keeps the app running when a write fails, and says so", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const store: ConfigStore = {

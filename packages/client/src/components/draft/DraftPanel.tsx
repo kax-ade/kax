@@ -5,10 +5,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { useT } from "../../i18n/index.js";
 import { cn } from "../../lib/utils.js";
 import { FOCUS_RING, FOCUS_RING_ALWAYS } from "../ui/focus.js";
-import { PathPicker } from "../PathPicker.js";
-import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
-import { addFolder } from "../addFolder.js";
-import type { FolderClaim } from "../folderClaims.js";
+import { MachineSettingsModal } from "../machine/MachineSettingsModal.js";
 import { vendorAvailability, VendorUnavailableNote } from "../SpawnModeChoice.js";
 import { useChatListModel } from "../use-chat-list.js";
 import { useAvailableModels } from "../useAvailableModels.js";
@@ -47,8 +44,6 @@ export function DraftPanel({ machineId }: { machineId: string }) {
   const machineProjects = useSessionState(
     useShallow((s) => [...s.projects.values()].filter((project) => project.machineId === machineId)),
   );
-  const orgTree = useSessionState((s) => s.org);
-  const allProjects = useSessionState(useShallow((s) => [...s.projects.values()]));
   /*
     The active project's paths on this machine, which is the only source that carries org checkouts -
     including one whose `daemonProjectId` is still null. Read through the same model the chat list
@@ -63,19 +58,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | undefined>();
-  const [browseOpen, setBrowseOpen] = useState(false);
-  /**
-   * A claim the picked path collided with, held while the confirm is on screen. See `addFolder`.
-   *
-   * The **picked** path travels with it rather than being read back off the draft: nothing has been
-   * selected yet at this point in the sequence, so the confirm would otherwise name whichever folder
-   * happened to be chosen before the browse.
-   */
-  const [pendingMove, setPendingMove] = useState<{
-    path: string;
-    claim: FolderClaim;
-    resolve: (ok: boolean) => void;
-  }>();
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const errorId = useId();
   const reasonId = useId();
   /**
@@ -198,40 +181,6 @@ export function DraftPanel({ machineId }: { machineId: string }) {
     }
   }
 
-  /**
-   * `Add folder…`, and where it is *supposed* to go.
-   *
-   * The design routes this at machine settings (§3.4), whose "Local folders" section is the one place
-   * that lists, adds and removes them. `MachineSettingsModal` is track C of the same design and is not
-   * on this branch, so this opens `PathPicker` directly -- the same picker that section will use, with
-   * the same `select="directory"`, through the same `addFolder` claim check (§3.2). When track C
-   * lands, the body of this function becomes "open machine settings on the folders section" and
-   * nothing else here changes.
-   */
-  async function registerFolder(path: string): Promise<void> {
-    setBrowseOpen(false);
-    setBusy(true);
-    setError(undefined);
-    try {
-      const outcome = await addFolder(
-        { machineId, path, ...(active?.orgProject === undefined ? {} : { orgProject: active.orgProject }) },
-        { projects: allProjects, org: orgTree },
-        controller,
-        // Awaited in the middle of the sequence, after the claim is known and before anything is
-        // sent - which is why this is a promise a dialog resolves rather than a flag.
-        (claim) => new Promise<boolean>((resolve) => setPendingMove({ path, claim, resolve })),
-      );
-      // A cancelled move changes nothing, including the selection: the reader declined, so the
-      // folder they were looking at is still the folder they had.
-      if (outcome.kind !== "cancelled") setDraft(machineId, { path, runIn: undefined });
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      setPendingMove(undefined);
-      setBusy(false);
-    }
-  }
-
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
       {/*
@@ -265,7 +214,7 @@ export function DraftPanel({ machineId }: { machineId: string }) {
             */
             disabled={inFlight}
             onPatch={(patch) => setDraft(machineId, patch)}
-            onAddFolder={() => setBrowseOpen(true)}
+            onAddFolder={() => setSettingsOpen(true)}
           />
         ) : null}
 
@@ -375,21 +324,24 @@ export function DraftPanel({ machineId }: { machineId: string }) {
         </div>
       </div>
 
-      {browseOpen ? (
-        <PathPicker
+      {/*
+        `Add folder…` goes to machine settings, not to a picker of its own (§3.4, §3.6).
+
+        That section is the one place that lists, adds and removes this machine's folders, and it
+        already carries the browse button, the discovered-folder offers and the claim check. Opening a
+        second picker here would be a second way to do the one thing the design deliberately gave one
+        home -- and the reader arriving from an empty dropup is exactly the reader who benefits from
+        seeing what is already registered.
+
+        Chosen afterwards rather than here: adding a folder does not select it. The dropup repopulates
+        from the store, so the choice is one more click in the place the reader is already looking.
+      */}
+      {settingsOpen ? (
+        <MachineSettingsModal
+          open
           machineId={machineId}
-          select="directory"
-          {...(draft?.path === undefined ? {} : { initialPath: draft.path })}
-          onSelect={(path) => void registerFolder(path)}
-          onCancel={() => setBrowseOpen(false)}
-        />
-      ) : null}
-      {pendingMove !== undefined && pendingMove.claim.kind !== "free" ? (
-        <MoveFolderConfirm
-          path={pendingMove.path}
-          holder={pendingMove.claim.project.name}
-          onCancel={() => pendingMove.resolve(false)}
-          onConfirm={() => pendingMove.resolve(true)}
+          machineName={machine?.name ?? host?.name ?? machineId}
+          onClose={() => setSettingsOpen(false)}
         />
       ) : null}
     </div>
