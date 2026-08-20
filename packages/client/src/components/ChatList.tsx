@@ -7,6 +7,7 @@ import { cn } from "../lib/utils.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { VendorIcon } from "./VendorIcon.js";
 import { useChatListModel } from "./use-chat-list.js";
+import { MachineSection } from "./MachineSection.js";
 import { MachineSpawnButton } from "./ProjectActions.js";
 import { AddThisMachineButton } from "./AddThisMachine.js";
 import { SpawnFlow } from "./SpawnFlow.js";
@@ -129,33 +130,11 @@ export function ChatList({
           <p className="px-2 py-2 text-xs text-muted-foreground">{t("session.chatList.noSessions")}</p>
         ) : null}
         {hosts.map((host) => (
-          <div key={host.machineId} className="mb-1">
-            <h3 className="flex items-center gap-1.5 px-2 py-1 text-[10px] font-medium uppercase tracking-wide text-muted-foreground">
-              {/* `role="img"`: an `aria-label` on a bare `span` labels an element whose implicit role
-                  is `generic`, which assistive tech may ignore entirely - and this dot is the only
-                  thing that says whether the machine is reachable. `VendorIcon` already does it this
-                  way. */}
-              <span
-                role="img"
-                /* A pending row is not an offline machine, and calling it one is a lie the user would
-                   act on: "offline" says a box that belongs here is unreachable, when the truth is
-                   that this box has never been added. Same dot, different sentence. */
-                aria-label={t(
-                  host.pending
-                    ? "session.chatList.thisMachineNotAdded"
-                    : host.online ? "session.chatList.machineOnline" : "session.chatList.machineOffline",
-                )}
-                className={cn(
-                  "h-1.5 w-1.5 shrink-0 rounded-full",
-                  /* Hollow rather than grey while pending. The label already said "not on this server
-                     yet", but the dot was painted `bg-muted-foreground` - the *offline* swatch - so the
-                     row was read as an unreachable machine by anyone looking at it rather than listening
-                     to it, which is exactly how it got reported. */
-                  host.pending ? "border border-muted-foreground" : host.online ? "bg-ok" : "bg-muted-foreground",
-                )}
-              />
-              <span className="min-w-0 flex-1 truncate">{host.name}</span>
-              {host.pending ? (
+          <MachineSection
+            key={host.machineId}
+            host={host}
+            addSlot={
+              host.pending ? (
                 /* Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this
                    box and then opens the dialog against the id the relay just gave it. */
                 <AddThisMachineButton
@@ -176,21 +155,20 @@ export function ChatList({
                 /* The `+` lives here, not beside the project name: a project is a name, so it has no
                    machine to aim a spawn at, and this row is the first place on screen that does. */
                 <MachineSpawnButton host={host} entry={active} />
-              )}
-            </h3>
-            <ul>
-              {host.sessions.map((session) => (
-                <SessionRow
-                  key={session.sessionId}
-                  session={session}
-                  title={sessionTitle(session, transcripts)}
-                  when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
-                  active={session.sessionId === activeSessionId}
-                  onOpenSession={onOpenSession}
-                />
-              ))}
-            </ul>
-          </div>
+              )
+            }
+          >
+            {host.sessions.map((session) => (
+              <SessionRow
+                key={session.sessionId}
+                session={session}
+                title={sessionTitle(session, transcripts)}
+                when={relativeTime(lastActivityAt(session, transcripts, liveEventAt), now)}
+                active={session.sessionId === activeSessionId}
+                onOpenSession={onOpenSession}
+              />
+            ))}
+          </MachineSection>
         ))}
         {/* No banner between the list and the error. There used to be one carrying "this machine
             was added; it joins the workspace when the local daemon restarts", with [Restart now]
