@@ -415,6 +415,36 @@ export function selectActiveServer(state: {
 }
 
 /**
+ * The server the rail and the corner are **showing**, which is not always the server you are on.
+ *
+ * {@link selectActiveServer} answers `undefined` for a local context by construction, and that is
+ * correct for every question about *identity* - who this window is connected as, which relay signs
+ * its requests, whether the auth gate applies. It was also, wrongly, the answer the rail and the
+ * corner rendered from: stepping onto Local unchecked the account in the menu, replaced its initial
+ * with `@`, and emptied the entire workspace stack. The one machine-local place in the app was
+ * reached at the price of losing sight of the server you are a member of.
+ *
+ * So this is a separate question with a separate answer: the active server if there is one, then the
+ * last membership the window was scoped to (`lastServerId`, which unlike `lastContextId` never
+ * records `"local"` - that is the whole point of it), then any membership at all. `undefined` only
+ * when nothing has been joined, which is the one case where there genuinely is no account to show.
+ *
+ * **Never use this where the code means "who am I connected as".** Signing a request, opening the
+ * registry socket, or deciding `selectViewerUserId` with a server this window is not talking to is
+ * how a local session's authorship gets attributed to a relay identity.
+ */
+export function selectRailServer(state: {
+  active: ActiveScope;
+  contexts: Map<ContextId, RelayContext>;
+  servers: JoinedServer[];
+  lastServerId?: string;
+}): JoinedServer | undefined {
+  return selectActiveServer(state)
+    ?? state.servers.find((server) => server.serverId === state.lastServerId)
+    ?? state.servers[0];
+}
+
+/**
  * The id the *daemon* knows this client by - i.e. the one a `user_message` this client sent comes
  * back stamped with, and therefore the only id a transcript can compare an author against to
  * decide "this turn is mine".

@@ -10,6 +10,7 @@ import { ShellPanelStrip } from "./shell/ShellPanelStrip.js";
 import { DaemonActions } from "./DaemonControls.js";
 import { useLocalDaemonControls } from "../daemon/context.js";
 import { useKeybindings } from "../hooks/useKeybindings.js";
+import { useRememberedSession } from "../hooks/useRememberedSession.js";
 import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState, useStoreApi } from "../react/context.js";
 import { createRelayRegistry } from "../relay/registry.js";
@@ -122,6 +123,12 @@ export function AppShell() {
    */
   const workbenchStarted = useWorkbenchStarted();
   useKeybindings(keybindings);
+  /*
+    Puts the reader back in the chat the newly-entered workspace's project was last left on, once
+    that workspace's roster has landed. Mounted here rather than beside the chat list because it is
+    a property of the *window's* scope, and the sidebar is not the only thing that unmounts.
+  */
+  useRememberedSession();
 
   /**
    * Once per app session, and the ref is what makes that true rather than aspirational: the

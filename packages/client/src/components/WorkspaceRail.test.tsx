@@ -141,20 +141,110 @@ describe("WorkspaceRail", () => {
     expect(screen.queryByRole("button", { name: "w-b" })).toBeNull();
   });
 
-  // Local is the one daemon on this machine and has no workspaces of its own, so the stack there is
-  // Local and `+`. Notably not the pins of whichever server you last visited.
-  it("shows no workspaces on the local context", () => {
+  /**
+   * **This overturns "Local shows no workspaces", deliberately.**
+   *
+   * That rule was here on the reasoning that Local is the one daemon on this machine and has no
+   * workspaces of its own - which is true, and beside the point. The stack is not a list of the
+   * active context's children; it is the map of where you can go. Emptying it made stepping onto
+   * this machine cost you sight of the server you are a member of, and turned the trip back into a
+   * hunt through the corner's menu. Local keeps the *active marker*, which is what says where you
+   * are; the entries above it say where else there is.
+   */
+  it("keeps showing the account's workspaces while Local is the active place", () => {
     const store = createSessionStore();
     seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
-    store.getState().pinWorkspace({ serverId: ALPHA.serverId, workspaceId: "w-a" });
+    store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
     store.getState().setActiveScope({ contextId: "local" });
     const { controller } = controllerWithSpy();
 
     render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
 
-    expect(screen.queryByRole("button", { name: "Alpha Team" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "w-a" })).toBeNull();
     expect(screen.getByRole("button", { name: "local workspace" }).getAttribute("aria-current")).toBe("true");
+    // Present, and *not* marked current: two active markers in one stack would disagree about where
+    // the window is.
+    expect(screen.getByRole("button", { name: "Alpha Team" }).getAttribute("aria-current")).toBe("false");
+  });
+
+  /**
+   * The half that could not simply be rendered. The rail used to build the target scope from
+   * `active.contextId`, which on Local is `"local"` - so a click would have dispatched a local
+   * context carrying a relay workspace id, a scope nothing can connect to.
+   */
+  it("switches into the shown server, not into the local context, when a workspace is clicked from Local", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
+    store.getState().setActiveScope({ contextId: "local" });
+    const { controller, switchContext } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+    fireEvent.click(screen.getByRole("button", { name: "Alpha Team" }));
+
+    expect(switchContext).toHaveBeenCalledWith({ contextId: ALPHA.serverId, workspaceId: "w-a" });
+  });
+
+  /**
+   * Which server, when you have never been on one this session - a fresh launch that booted into
+   * Local. Any membership beats none: the alternative is an empty stack for a user who is signed in,
+   * which is the state this whole change exists to remove.
+   */
+  it("falls back to a joined server when the window has not been on one yet", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByRole("button", { name: "Alpha Team" })).toBeDefined();
+  });
+
+  // The one case where there genuinely is no account to show, and the stack is Local and `+`.
+  it("shows no workspaces when nothing has been joined", () => {
+    const store = createSessionStore();
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    const rail = screen.getByRole("navigation", { name: "workspaces" });
+    const labels = [...rail.querySelectorAll("button")].map((button) => button.getAttribute("aria-label"));
+    expect(labels).toEqual(["local workspace", "add workspace", "servers", "open settings"]);
+  });
+
+  /**
+   * Signing out is what empties the stack, and it must empty it *completely*: `lastServerId` still
+   * named the server that just left, so without clearing it the rail would have gone on offering a
+   * membership the user had removed.
+   */
+  it("drops the workspaces of a server that was signed out", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    store.getState().setActiveScope({ contextId: ALPHA.serverId, workspaceId: "w-a" });
+    store.getState().setActiveScope({ contextId: "local" });
+    store.getState().removeServer(ALPHA.serverId);
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    expect(screen.queryByRole("button", { name: "Alpha Team" })).toBeNull();
+  });
+
+  /**
+   * Two servers, and the one you were last on wins over "the first one joined" - otherwise the rail
+   * would swap to another account's workspaces the moment you stepped onto Local.
+   */
+  it("shows the server you were last on rather than the first one joined", () => {
+    const store = createSessionStore();
+    seedServer(store, ALPHA, orgWith({ workspaceId: "w-a", name: "Alpha Team" }));
+    seedServer(store, BETA, orgWith({ workspaceId: "w-b", name: "Beta Ops" }));
+    store.getState().setActiveScope({ contextId: BETA.serverId, workspaceId: "w-b" });
+    store.getState().setActiveScope({ contextId: "local" });
+    const { controller } = controllerWithSpy();
+
+    render(<AppProvider value={{ store, controller }}><WorkspaceRail onOpenSettings={vi.fn()} /></AppProvider>);
+
+    expect(screen.getByRole("button", { name: "Beta Ops" })).toBeDefined();
+    expect(screen.queryByRole("button", { name: "Alpha Team" })).toBeNull();
   });
 
   /**
