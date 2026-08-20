@@ -32,12 +32,18 @@
 //! `POST /enroll/machine` creates a **new** machine row every time; nothing about the request says
 //! "this box again". A second run would therefore leave the relay listing one laptop twice, one of
 //! them a ghost the daemon no longer forwards for — and a GUI whose button can be clicked twice
-//! would produce exactly that. So the workspace is resolved *first* and an existing binding for that
-//! `(relay, workspace)` pair short-circuits the whole thing, key and all.
+//! would produce exactly that.
+//!
+//! The rule is **one daemon, one machine, one workspace**, keyed on
+//! `(relay, workspace, account)`; it lives in [`cadred::paths::binding_serves`] and is enforced
+//! inside [`run_enroll_machine`], which is the funnel every enrolment route passes through. This
+//! verb's own job is one step earlier: resolve the workspace *before* minting, so the invariant can
+//! be checked before a key exists rather than after. Skip that and the check still holds — it just
+//! holds having spent a key.
 //!
 //! The check is by workspace **id**, so `--workspace <name>` on the `--key-stdin` path (where no
-//! workspace list is fetched, because the key names one) cannot be compared and is not: that path
-//! trusts the relay, which refuses a spent key anyway.
+//! workspace list is fetched, because the key names one) cannot be compared and is not: there the
+//! invariant is checked after the redemption, which is what `orphanedMachineId` reports.
 
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
@@ -69,13 +75,17 @@ pub struct MachineAdded {
     pub binding_id: String,
     pub name: String,
     pub membership: Option<Membership>,
-    /// False when an existing binding already covered this `(relay, workspace)` pair and nothing was
-    /// enrolled. The caller still gets the ids, because "it is already done" is a success.
+    /// False when an existing binding already covered this `(relay, workspace, account)` tuple and
+    /// nothing was enrolled. The caller still gets the ids, because "it is already done" is a
+    /// success — clicking "add this machine" twice must be a harmless no-op.
     ///
-    /// **Not** `restartRequired`. Whether the *running* daemon has picked the binding up is a
-    /// question about a process this one cannot see; the caller compares `bindingId` against
-    /// `DaemonInfoResult.bindings`, which is the only place that answer lives.
+    /// **Not** `restartRequired`, and there is no such field any more: `cadred` reconciles
+    /// `bindings/` while it runs (`cadred::bindings`), so a binding this verb writes brings its
+    /// uplink up on its own within a debounce.
     pub binding_written: bool,
+    /// A machine row the relay created that this daemon then declined to carry, from
+    /// [`EnrolledMachine::orphaned_machine_id`]. `None` on every ordinary run.
+    pub orphaned_machine_id: Option<String>,
 }
 
 impl MachineAdded {
@@ -93,6 +103,10 @@ impl MachineAdded {
                 }),
             },
             "bindingWritten": self.binding_written,
+            "orphanedMachineId": match &self.orphaned_machine_id {
+                None => serde_json::Value::Null,
+                Some(id) => serde_json::Value::String(id.clone()),
+            },
         })
     }
 }
@@ -105,6 +119,8 @@ pub struct AddOptions<'a> {
     pub name: String,
     /// `Some` for the `--key-stdin` path: redeem this instead of minting one.
     pub auth_key: Option<String>,
+    /// Which account is enrolling — part of the one-machine key, so two humans on one box get two
+    /// machine rows rather than one shared private key. See [`cadred::paths::binding_serves`].
     /// The signed-in account doing the enrolling. Required — a machine added by nobody is
     /// `cadre login --key --machine-only`'s job, and that verb still exists.
     pub account_id: String,
@@ -113,15 +129,16 @@ pub struct AddOptions<'a> {
     pub http: Arc<dyn HttpTransport>,
 }
 
-/// Two spellings of the same relay, as [`super::login_verb`] compares them.
-fn same_relay(a: &str, b: &str) -> bool {
-    a.strip_suffix('/').unwrap_or(a) == b.strip_suffix('/').unwrap_or(b)
-}
-
-fn existing_binding(config_dir: &Path, relay_url: &str, workspace_id: &str) -> Option<Binding> {
-    cadred::paths::read_bindings(config_dir).into_iter().find(|binding| {
-        same_relay(&binding.relay_url, relay_url) && binding.workspace_id == workspace_id
-    })
+/// The binding that already serves this tuple, if any — [`cadred::paths::find_binding`], which is
+/// also what [`run_enroll_machine`] enforces with. One predicate, so this verb cannot decide a
+/// second click is fine and then be overruled two functions later.
+fn existing_binding(
+    config_dir: &Path,
+    relay_url: &str,
+    workspace_id: &str,
+    account_id: &str,
+) -> Option<Binding> {
+    cadred::paths::find_binding(config_dir, relay_url, workspace_id, account_id)
 }
 
 fn already(binding: Binding, name: String) -> MachineAdded {
@@ -134,6 +151,7 @@ fn already(binding: Binding, name: String) -> MachineAdded {
         // this binding was first written, and `null` here means "this run granted nothing".
         membership: None,
         binding_written: false,
+        orphaned_machine_id: None,
     }
 }
 
@@ -151,27 +169,39 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
         http: options.http.clone(),
     };
 
+    // Resolved here and handed to `run_enroll_machine`, which is what turns the invariant from
+    // "detected afterwards" into "never created". `None` means the key names a workspace nothing
+    // local can read.
+    let mut target_workspace: Option<String> = None;
     let auth_key = match &options.auth_key {
         // The key names the workspace, so there is nothing to resolve and nothing to list. An id
         // passed alongside it is still worth honouring for the duplicate check; a name is not,
         // because a binding records ids.
         Some(key) => {
             if let Some(workspace_id) = options.workspace {
-                if let Some(binding) =
-                    existing_binding(&options.config_dir, &options.relay_url, workspace_id)
-                {
+                if let Some(binding) = existing_binding(
+                    &options.config_dir,
+                    &options.relay_url,
+                    workspace_id,
+                    &options.account_id,
+                ) {
                     return Ok(already(binding, options.name.clone()));
                 }
+                target_workspace = Some(workspace_id.to_string());
             }
             key.clone()
         }
         None => {
             let workspace = select_workspace(&list_workspaces(&session).await?, options.workspace)?;
-            if let Some(binding) =
-                existing_binding(&options.config_dir, &options.relay_url, &workspace.workspace_id)
-            {
+            if let Some(binding) = existing_binding(
+                &options.config_dir,
+                &options.relay_url,
+                &workspace.workspace_id,
+                &options.account_id,
+            ) {
                 return Ok(already(binding, options.name.clone()));
             }
+            target_workspace = Some(workspace.workspace_id.clone());
             // `mint_auth_key_for`, not `mint_auth_key`: the workspace is already resolved, and the
             // resolving variant would fetch `/workspaces` a second time and could read a different
             // answer from it than the duplicate check above was made against.
@@ -200,13 +230,15 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
         // holding it (#51).
         user_token: Some(options.user_token.clone()),
         account_id: options.account_id.clone(),
+        workspace_id: target_workspace,
         http: options.http.clone(),
     })
     .await?;
 
     Ok(MachineAdded {
         // Recomputed rather than read off `config_path`'s stem: `binding_id_for` is the definition,
-        // and the file name is downstream of it.
+        // and the file name is downstream of it. Recomputed from the machine id the enrolment
+        // *settled on*, which on the reuse path is the existing binding's rather than a new one's.
         binding_id: binding_id_for(
             options.relay_url.strip_suffix('/').unwrap_or(&options.relay_url),
             &enrolled.machine_id,
@@ -215,7 +247,8 @@ pub async fn add_this_machine(options: &AddOptions<'_>) -> Result<MachineAdded, 
         workspace_id: enrolled.workspace_id,
         name: options.name.clone(),
         membership: enrolled.membership,
-        binding_written: true,
+        binding_written: enrolled.binding_written,
+        orphaned_machine_id: enrolled.orphaned_machine_id,
     })
 }
 
@@ -299,7 +332,17 @@ pub async fn run_machine_add(args: &crate::cli::MachineAddArgs) -> u8 {
                     "added this machine as {} in workspace {}",
                     added.machine_id, added.workspace_id
                 );
-                println!("restart the daemon to bring the new uplink up: cadre daemon restart");
+                // No restart instruction, and that is the change: a running daemon watches
+                // `bindings/` and reconciles, so the uplink comes up on its own. See
+                // `cadred::bindings`.
+                println!("the local daemon picks the new uplink up on its own; no restart needed");
+            } else if let Some(orphan) = &added.orphaned_machine_id {
+                println!(
+                    "this machine is already {} in workspace {}; the key you redeemed created a \
+                     second machine row ({orphan}) that this daemon will not carry. Remove {orphan} \
+                     on the relay.",
+                    added.machine_id, added.workspace_id
+                );
             } else {
                 println!(
                     "this machine is already {} in workspace {}; nothing to do",
@@ -383,12 +426,23 @@ mod tests {
         workspace: Option<&'a str>,
         auth_key: Option<String>,
     ) -> AddOptions<'a> {
+        options_as(dir, http, workspace, auth_key, "acct-1")
+    }
+
+    /// The same, naming the enrolling account — the third leg of the one-machine key.
+    fn options_as<'a>(
+        dir: &std::path::Path,
+        http: Arc<dyn HttpTransport>,
+        workspace: Option<&'a str>,
+        auth_key: Option<String>,
+        account_id: &str,
+    ) -> AddOptions<'a> {
         AddOptions {
             relay_url: "http://relay.test".to_string(),
             workspace,
             name: "laptop".to_string(),
             auth_key,
-            account_id: "acct-1".to_string(),
+            account_id: account_id.to_string(),
             user_token: "user-token".to_string(),
             config_dir: dir.to_path_buf(),
             http,
@@ -484,6 +538,109 @@ mod tests {
         assert!(!again.binding_written, "nothing was written the second time");
         assert_eq!(second.seen.lock().unwrap().len(), 1, "resolved the workspace, then stopped");
         assert_eq!(cadred::paths::read_bindings(&dir).len(), 1);
+    }
+
+    /// **The invariant, on the path that had no guard at all.** A key names its own workspace, so
+    /// `--key-stdin` without `--workspace` cannot be pre-checked — and this is the path the desktop
+    /// app's Join box takes, because a pasted key is redeemed for a workspace the person is not in
+    /// yet. Before the post-redemption check, pasting one twice produced two machine rows for one
+    /// box; now the second redemption is reported and its row is not carried.
+    ///
+    /// Drop the second `find_binding` in `run_enroll_machine` and this goes red twice: two bindings
+    /// on disk, and no `orphaned_machine_id` to tell anybody.
+    #[tokio::test]
+    async fn a_pasted_key_redeemed_twice_leaves_one_binding_and_names_the_orphan() {
+        let dir = temp_dir("key-twice");
+        let first = Canned::new(vec![(
+            200,
+            serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" }),
+        )]);
+        let added = add_this_machine(&options(&dir, first, None, Some("handed-to-me".into())))
+            .await
+            .expect("first");
+        assert!(added.binding_written);
+
+        let second = Canned::new(vec![(
+            200,
+            serde_json::json!({
+                "machineId": "m-2",
+                "workspaceId": "w-1",
+                "membership": { "userId": "u-1", "role": "member" },
+            }),
+        )]);
+        let again = add_this_machine(&options(&dir, second, None, Some("handed-again".into())))
+            .await
+            .expect("second");
+
+        assert_eq!(again.machine_id, "m-1", "the machine this daemon carries, not the new row");
+        assert!(!again.binding_written, "no second binding");
+        assert_eq!(
+            again.orphaned_machine_id.as_deref(),
+            Some("m-2"),
+            "the row the relay minted has to be named, because nothing can delete it"
+        );
+        // The membership the redemption really created is still reported: it is why the person is
+        // now in the workspace, and it happened whether or not a binding was written.
+        assert_eq!(
+            again.membership,
+            Some(Membership { user_id: "u-1".into(), role: "member".into() })
+        );
+        let bindings = cadred::paths::read_bindings(&dir);
+        assert_eq!(bindings.len(), 1, "one daemon, one machine, one workspace");
+        assert_eq!(bindings[0].machine_id, "m-1");
+    }
+
+    /// The invariant must not **over**-collapse. A second human signed in on the same box gets their
+    /// own machine row, because the alternative is two accounts sharing one `0o600` private key —
+    /// a security regression rather than a tidy-up. `Machine.ownerUserId` is the enroller.
+    #[tokio::test]
+    async fn a_different_account_on_the_same_box_still_gets_its_own_machine() {
+        let dir = temp_dir("other-account");
+        let first = Canned::new(vec![
+            (200, workspaces("owner")),
+            (200, serde_json::json!({ "authKey": "k1", "info": {} })),
+            (200, serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" })),
+        ]);
+        add_this_machine(&options(&dir, first, None, None)).await.expect("first");
+
+        let second = Canned::new(vec![
+            (200, workspaces("owner")),
+            (200, serde_json::json!({ "authKey": "k2", "info": {} })),
+            (200, serde_json::json!({ "machineId": "m-2", "workspaceId": "w-1" })),
+        ]);
+        let added = add_this_machine(&options_as(&dir, second, None, None, "acct-2"))
+            .await
+            .expect("second account");
+
+        assert_eq!(added.machine_id, "m-2");
+        assert!(added.binding_written, "a second account is a second machine, by design");
+        assert_eq!(cadred::paths::read_bindings(&dir).len(), 2);
+    }
+
+    /// And a sibling **workspace** on the same relay is its own tuple too: one machine per
+    /// workspace, not one machine per relay.
+    #[tokio::test]
+    async fn a_sibling_workspace_still_gets_its_own_machine() {
+        let dir = temp_dir("other-workspace");
+        let first = Canned::new(vec![(
+            200,
+            serde_json::json!({ "machineId": "m-1", "workspaceId": "w-1" }),
+        )]);
+        add_this_machine(&options(&dir, first, Some("w-1"), Some("key-1".into())))
+            .await
+            .expect("first");
+
+        let second = Canned::new(vec![(
+            200,
+            serde_json::json!({ "machineId": "m-2", "workspaceId": "w-2" }),
+        )]);
+        let added = add_this_machine(&options(&dir, second, Some("w-2"), Some("key-2".into())))
+            .await
+            .expect("second workspace");
+
+        assert_eq!(added.machine_id, "m-2");
+        assert!(added.binding_written);
+        assert_eq!(cadred::paths::read_bindings(&dir).len(), 2);
     }
 
     /// A member gets the role sentence, not a bare 401 — and no machine row is created.

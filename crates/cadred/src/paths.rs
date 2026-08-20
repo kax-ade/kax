@@ -1131,6 +1131,70 @@ mod tests {
         assert_eq!(ids, vec!["aaa".to_string(), "zzz".to_string()]);
     }
 
+    /// The one-machine invariant's predicate, at each of its four edges. See [`binding_serves`] for
+    /// why the tuple is `(relay, workspace, account)` and what an empty workspace means.
+    #[test]
+    fn a_binding_serves_one_relay_one_workspace_and_one_account() {
+        let binding = |relay: &str, workspace: &str, account: &str| Binding {
+            binding_id: "b".into(),
+            relay_url: relay.into(),
+            machine_id: "m".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            workspace_id: workspace.into(),
+            account_id: account.into(),
+        };
+        let mine = binding("http://relay.test", "w-1", "acct-1");
+
+        assert!(binding_serves(&mine, "http://relay.test", "w-1", "acct-1"));
+        // One trailing slash is the same relay -- the difference that enrols a machine twice.
+        assert!(binding_serves(&mine, "http://relay.test/", "w-1", "acct-1"));
+        assert!(!binding_serves(&mine, "http://other.test", "w-1", "acct-1"), "a different relay");
+        assert!(!binding_serves(&mine, "http://relay.test", "w-2", "acct-1"), "a sibling workspace");
+        // **The account leg, which is the security-relevant one.** Two humans sharing a box get two
+        // machine rows, because collapsing them would mean sharing a `0o600` private key between
+        // accounts.
+        assert!(!binding_serves(&mine, "http://relay.test", "w-1", "acct-2"), "another account");
+
+        // An empty workspace on either side matches everything on its relay, which is the rule the
+        // GUI's `servesTarget` already applies. Documented in `binding_serves`, asserted here.
+        let unscoped = binding("http://relay.test", "", "acct-1");
+        assert!(binding_serves(&unscoped, "http://relay.test", "w-1", "acct-1"));
+        assert!(binding_serves(&mine, "http://relay.test", "", "acct-1"));
+        // An empty *account* is a value like any other -- `--machine-only`, and bindings written
+        // before accounts existed -- so two of those on one relay still collapse to one, and neither
+        // collapses into a signed-in account's.
+        let nobody = binding("http://relay.test", "w-1", "");
+        assert!(binding_serves(&nobody, "http://relay.test", "w-1", ""));
+        assert!(!binding_serves(&nobody, "http://relay.test", "w-1", "acct-1"));
+    }
+
+    #[test]
+    fn find_binding_answers_the_lowest_id_when_a_config_dir_holds_two_matches() {
+        // Two bindings for one tuple should not exist -- that is what the mint-site check is for --
+        // but a config dir written before the check did can hold them, and then the answer must be
+        // stable rather than whatever the filesystem enumerated first.
+        let dir = temp_dir("find-binding");
+        let binding = |id: &str, machine: &str| Binding {
+            binding_id: id.into(),
+            relay_url: "http://relay.test".into(),
+            machine_id: machine.into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            workspace_id: "w-1".into(),
+            account_id: "acct-1".into(),
+        };
+        append_binding(&dir, &binding("zzz", "m-z")).expect("zzz");
+        append_binding(&dir, &binding("aaa", "m-a")).expect("aaa");
+
+        assert_eq!(
+            find_binding(&dir, "http://relay.test", "w-1", "acct-1").map(|b| b.machine_id),
+            Some("m-a".to_string())
+        );
+        assert_eq!(find_binding(&dir, "http://relay.test", "w-1", "acct-9"), None);
+        assert_eq!(find_binding(&dir, "http://relay.test", "w-9", "acct-1"), None);
+    }
+
     /// `pair.test.ts`: "appends and reads bindings in stable order", including the `0o600` check
     /// it skips on Windows.
     #[test]
