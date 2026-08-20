@@ -1,4 +1,4 @@
-import type { OrgTree, ProjectInfo, SessionSummary } from "@cadre/protocol";
+import type { MachineModel, OrgTree, ProjectInfo, SessionSummary } from "@cadre/protocol";
 import { act, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
@@ -59,6 +59,8 @@ function session(over: Partial<SessionSummary> = {}): SessionSummary {
 function stubController(over: Partial<Controller> = {}): Controller {
   return {
     removeProject: vi.fn(),
+    readMachineModels: vi.fn(async () => [] as MachineModel[]),
+    writeMachineModels: vi.fn(async () => [] as MachineModel[]),
     addDaemonProject: vi.fn(async (machineId: string, path: string) => ({ projectId: "p-new", path })),
     createCheckout: vi.fn(async () => ({ checkoutId: "co-new" })),
     deleteCheckout: vi.fn(async () => {}),
@@ -73,7 +75,7 @@ function stubController(over: Partial<Controller> = {}): Controller {
   } as unknown as Controller;
 }
 
-function seed(options: { projects?: ProjectInfo[]; sessions?: SessionSummary[]; org?: OrgTree } = {}) {
+function seed(options: { projects?: ProjectInfo[]; sessions?: SessionSummary[]; org?: OrgTree; online?: boolean } = {}) {
   const store = createSessionStore();
   /*
     The roster, always. `ChatListModel.discovered` offers a folder only on a machine the roster names,
@@ -82,7 +84,7 @@ function seed(options: { projects?: ProjectInfo[]; sessions?: SessionSummary[]; 
     on a machine row, and those rows are built from the roster.
   */
   store.getState().setMachines([
-    { machineId: "m-1", name: "Studio", online: true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
+    { machineId: "m-1", name: "Studio", online: options.online ?? true, capabilities: [], lastSeenAt: "2026-08-21T00:00:00.000Z" },
   ]);
   if (options.projects) {
     store.getState().applyEvent({ type: "project.list.result", projects: options.projects });
@@ -101,6 +103,30 @@ function renderModal(store: ReturnType<typeof createSessionStore>, controller: C
     </AppProvider>,
   );
 }
+
+/** The same modal opened straight onto the Models page, which is what a caller's `initialSection` does. */
+function renderModels(store: ReturnType<typeof createSessionStore>, controller: Controller) {
+  return render(
+    <AppProvider value={{ store, controller }}>
+      <MachineSettingsModal open machineId="m-1" machineName="Studio" initialSection="models" onClose={vi.fn()} />
+    </AppProvider>,
+  );
+}
+
+function model(over: Partial<MachineModel> & Pick<MachineModel, "vendor" | "id">): MachineModel {
+  return { label: over.id, source: "vendor", ...over };
+}
+
+/**
+ * Claude with a harvested list and one id of the user's, gemini with only a custom id, codex with
+ * nothing -- the three cases the section has to say different things about, in one fixture.
+ */
+const MODELS: MachineModel[] = [
+  model({ vendor: "claude", id: "claude-opus-4", label: "Opus 4", description: "Most capable" }),
+  model({ vendor: "claude", id: "claude-sonnet-4", label: "Sonnet 4" }),
+  model({ vendor: "claude", id: "claude-next-preview", source: "custom" }),
+  model({ vendor: "gemini", id: "gemini-3-pro", source: "custom" }),
+];
 
 describe("MachineSettingsButton", () => {
   it("opens machine settings", async () => {
@@ -248,5 +274,145 @@ describe("MachineSettingsModal - local folders", () => {
     await waitFor(() => expect(screen.queryByText("Move this folder?")).toBeNull());
     expect(controller.deleteCheckout).not.toHaveBeenCalled();
     expect(controller.addDaemonProject).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * The Models section: the second page design 2026-08-21 §3.4 asks for, and the only route to a custom
+ * model id anywhere in the product.
+ *
+ * Every case below reads the list through the controller rather than off the machine roster, because
+ * that is what the component does -- the roster's copy arrives once per connection and would not move
+ * after a write, so the surface doing the editing cannot be the one reading a boot-time snapshot.
+ */
+describe("MachineSettingsModal - models", () => {
+  it("offers the Models page from the rail", async () => {
+    renderModal(seed(), stubController({ readMachineModels: vi.fn(async () => MODELS) }));
+    const rail = screen.getByLabelText("machine settings sections");
+    await userEvent.click(screen.getByText((_text, node) => node?.parentElement === rail && node.textContent === "Models"));
+    expect(await screen.findByText("The models Studio can start each agent with.")).toBeTruthy();
+  });
+
+  it("shows the vendor's list read-only and badged, beside the ids the user added", async () => {
+    renderModels(seed(), stubController({ readMachineModels: vi.fn(async () => MODELS) }));
+    expect(await screen.findByText("Opus 4")).toBeTruthy();
+    expect(screen.getByText("Most capable")).toBeTruthy();
+    // Two vendor rows for claude, each saying where it came from - and no Remove on either, because
+    // the row is the vendor's statement rather than a setting.
+    expect(screen.getAllByText("from Claude")).toHaveLength(2);
+    // *Every* vendor row, not just the first: an implementation that made the second one removable
+    // would otherwise pass a test called "read-only". (Raised by an independent review.)
+    for (const id of ["claude-opus-4", "claude-sonnet-4"]) {
+      expect(screen.queryByLabelText(`remove ${id} from Claude`)).toBeNull();
+    }
+    // The custom one is removable, and is *not* promoted to the vendor list.
+    expect(screen.getByLabelText("remove claude-next-preview from Claude")).toBeTruthy();
+  });
+
+  it("names each vendor's Add control distinctly", async () => {
+    renderModels(seed(), stubController({ readMachineModels: vi.fn(async () => MODELS) }));
+    // Three buttons all reading "Add". Without a per-vendor accessible name a screen reader's button
+    // list holds three indistinguishable controls, and nothing says which agent each one adds to.
+    const names = (await screen.findAllByText("Add")).map((node) => node.closest("button")?.getAttribute("aria-label"));
+    expect(new Set(names).size).toBe(3);
+    expect(names).toContain("add the Gemini model id");
+  });
+
+  it("says a vendor has harvested nothing yet rather than showing an empty list as a fact", async () => {
+    renderModels(seed(), stubController({ readMachineModels: vi.fn(async () => MODELS) }));
+    // Codex is in the fixture's answer not at all. Absent is "not harvested yet", never "runs no
+    // models": the list comes from a real session's `initialize` reply, so a machine that has not
+    // started codex has nothing to say about it.
+    expect(await screen.findByText(/Nothing harvested yet\. Codex reports its models/)).toBeTruthy();
+  });
+
+  it("says Gemini's list can never be read, not that it has not been read yet", async () => {
+    renderModels(seed(), stubController({ readMachineModels: vi.fn(async () => MODELS) }));
+    expect(await screen.findByText(/CADRE cannot read Gemini's model list/)).toBeTruthy();
+    // The other sentence would promise a list that will never arrive and send the reader off to start
+    // a session instead of adding an id.
+    expect(screen.queryByText(/Nothing harvested yet\. Gemini/)).toBeNull();
+    // And the custom id it does have is listed, because that is the only route to a gemini model.
+    expect(screen.getByLabelText("remove gemini-3-pro from Gemini")).toBeTruthy();
+  });
+
+  it("adds an id by sending the whole list for that vendor", async () => {
+    const controller = stubController({
+      readMachineModels: vi.fn(async () => MODELS),
+      writeMachineModels: vi.fn(async () => [...MODELS, model({ vendor: "claude", id: "claude-next-2", source: "custom" })]),
+    });
+    renderModels(seed(), controller);
+    await userEvent.type(await screen.findByLabelText("add a Claude model id"), "claude-next-2");
+    // By accessible name, not by position: all three buttons read "Add", and the label is what tells
+    // them apart for a screen reader and for this test alike.
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    // The existing custom id travels with the new one: the command replaces, so sending only the new
+    // one would delete the old.
+    await waitFor(() =>
+      expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-next-preview", "claude-next-2"]),
+    );
+    // Rendered from the daemon's answer rather than from what was sent.
+    expect(await screen.findByLabelText("remove claude-next-2 from Claude")).toBeTruthy();
+  });
+
+  it("removes an id by sending the list without it", async () => {
+    const controller = stubController({
+      readMachineModels: vi.fn(async () => [
+        ...MODELS,
+        model({ vendor: "claude", id: "claude-keep", source: "custom" }),
+      ]),
+      writeMachineModels: vi.fn(async () => MODELS),
+    });
+    renderModels(seed(), controller);
+    await userEvent.click(await screen.findByLabelText("remove claude-next-preview from Claude"));
+    await waitFor(() => expect(controller.writeMachineModels).toHaveBeenCalledWith("m-1", "claude", ["claude-keep"]));
+  });
+
+  it("says so rather than re-adding an id that is already listed", async () => {
+    const controller = stubController({ readMachineModels: vi.fn(async () => MODELS) });
+    renderModels(seed(), controller);
+    // The *vendor's* id, not the custom one: the daemon drops a custom id the vendor reported, so
+    // sending it would look like a change that silently did nothing.
+    await userEvent.type(await screen.findByLabelText("add a Claude model id"), "claude-opus-4");
+    // By accessible name, not by position: all three buttons read "Add", and the label is what tells
+    // them apart for a screen reader and for this test alike.
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
+    expect(await screen.findByText("claude-opus-4 is already listed for Claude.")).toBeTruthy();
+    expect(controller.writeMachineModels).not.toHaveBeenCalled();
+  });
+
+  it("reports a read that failed, and re-reads on retry", async () => {
+    const readMachineModels = vi
+      .fn<[string], Promise<MachineModel[]>>()
+      .mockRejectedValueOnce(new Error("machine.models.read m-1 timeout"))
+      .mockResolvedValueOnce(MODELS);
+    renderModels(seed(), stubController({ readMachineModels } as unknown as Partial<Controller>));
+    expect(await screen.findByText(/machine\.models\.read m-1 timeout/)).toBeTruthy();
+    // The hint is the likeliest cause and the one the timeout cannot distinguish itself: a daemon
+    // older than the command answers nothing at all.
+    expect(screen.getByText(/A daemon older than this feature does not answer/)).toBeTruthy();
+    await userEvent.click(screen.getByText("Try again"));
+    expect(await screen.findByText("Opus 4")).toBeTruthy();
+    expect(readMachineModels).toHaveBeenCalledTimes(2);
+  });
+
+  it("reports a write that failed and keeps the list it had", async () => {
+    const controller = stubController({
+      readMachineModels: vi.fn(async () => MODELS),
+      writeMachineModels: vi.fn(async () => { throw new Error("owner role is required"); }),
+    });
+    renderModels(seed(), controller);
+    await userEvent.click(await screen.findByLabelText("remove claude-next-preview from Claude"));
+    expect(await screen.findByText("The change was not saved: owner role is required")).toBeTruthy();
+    // Not optimistic: the row is still there, because the daemon never confirmed it was gone.
+    expect(screen.getByLabelText("remove claude-next-preview from Claude")).toBeTruthy();
+  });
+
+  it("does not read an offline machine, and says why", async () => {
+    const controller = stubController({ readMachineModels: vi.fn(async () => MODELS) });
+    renderModels(seed({ online: false }), controller);
+    expect(await screen.findByText("Studio is offline, so its model list cannot be read or changed.")).toBeTruthy();
+    // Nothing to ask and nothing to write to. A read would only spend the full timeout to say so.
+    expect(controller.readMachineModels).not.toHaveBeenCalled();
   });
 });

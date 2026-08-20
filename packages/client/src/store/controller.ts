@@ -3,6 +3,7 @@ import type {
   CheckoutCreateRequest,
   ClientCommandMsg,
   MachineInfo,
+  MachineModel,
   OrgCheckoutInfo,
   OrgEvent,
   OrgProjectNode,
@@ -213,6 +214,33 @@ export interface Controller {
     opts?: { signal?: AbortSignal; create?: boolean; overwrite?: boolean },
   ): Promise<void>;
   addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
+  /**
+   * One machine's whole model advertisement: the vendor-harvested entries and the user-added ids
+   * together, exactly as `MachineModel.source` distinguishes them.
+   *
+   * A command rather than a read of the roster, and the redundancy is deliberate -- see
+   * `MachineModelsReadCmd`. The roster's `models` is a boot-time snapshot that arrives once per
+   * connection; this is the read half of a setting somebody is editing, so it has to be askable
+   * again after a write, and it has to work over a relay where `daemon.info` is never answered.
+   *
+   * Rejects rather than hanging: a daemon older than the command drops what it cannot parse and
+   * answers nothing at all, so the only thing that distinguishes "not supported here" from "slow" is
+   * the timeout.
+   */
+  readMachineModels(machineId: string): Promise<readonly MachineModel[]>;
+  /**
+   * Replace the user-added ids for one vendor on one machine, and return the state after the write.
+   *
+   * **A whole-list replace**, because that is the command's shape and not an accident of this
+   * signature: `~/.cadre/config.json` is hand-editable, so an incremental add could only reason about
+   * a list it did not last write, and a replace is idempotent across a relay retry. A caller removing
+   * one id therefore sends the other ones back.
+   *
+   * The resolved value is the daemon's own answer rather than the caller's `ids`, so two clients
+   * editing one machine converge on what the daemon holds -- and so a vendor id the daemon dropped
+   * from the custom list (because the vendor already reported it) is not shown as custom here.
+   */
+  writeMachineModels(machineId: string, vendor: Vendor, ids: readonly string[]): Promise<readonly MachineModel[]>;
   createWorkspace(name: string): Promise<OrgWorkspaceNode>;
   joinWorkspace(code: string): Promise<void>;
   renameWorkspace(workspaceId: string, name: string): Promise<void>;
@@ -976,6 +1004,127 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     }
   }
 
+  /**
+   * The `machine.models` reads and writes in flight, by `requestId`.
+   *
+   * Its own map rather than a second use of {@link pendingAdd}, because {@link failAdds} exists: a
+   * bare `project.add` refusal with no id gives up on *every* entry of that map, and a model read
+   * parked in it would be cancelled by an unrelated folder registration failing at the same instant.
+   *
+   * Reads and writes share the map because they share an answer -- `machine.models.result` is sent
+   * for both, and a write is answered with the state after it, so the two settle identically.
+   */
+  const pendingModels = new Map<
+    string,
+    // Carries its `machineId` because the result does not: `machine.models.result` is `{requestId,
+    // models}`, so the only record of which machine answered is the request this client made.
+    Pending<readonly MachineModel[]> & { machineId: string; seq: number }
+  >();
+
+  /**
+   * Issue order for `machine.models` commands, and the newest order already written to the roster.
+   *
+   * Correlation settles each promise with its own answer, which is a different question from *which
+   * answer is newest*. A read issued before a write can resolve after it -- open the settings page,
+   * click Add before the read lands -- and its snapshot predates the write, so applying it would put
+   * the old list back and lose exactly the id that was just added.
+   *
+   * So an answer is written to the roster only when nothing newer already has been. Per machine,
+   * because two machines' lists are unrelated; the counter is global because it only ever has to be
+   * monotonic.
+   *
+   * Raised by an independent review, which was right that the first version's "a read is the freshest
+   * statement the machine has made" was unsupported.
+   */
+  let modelsIssued = 0;
+  const modelsApplied = new Map<string, number>();
+
+  /**
+   * **Correlated strictly, with no positional fallback.**
+   *
+   * A result carrying no `requestId` is not this client's answer to anything it can prove, and under
+   * fan-out one client holds a connection per machine: settling the oldest pending entry would answer
+   * a read of machine A with machine B's model list, which is worse than the timeout it avoids.
+   */
+  function settleModels(requestId: string | undefined, models: readonly MachineModel[]) {
+    if (requestId === undefined) return;
+    const entry = pendingModels.get(requestId);
+    if (!entry) return;
+    pendingModels.delete(requestId);
+    clearTimeout(entry.timer);
+    /*
+      Written onto the roster as well as handed to the caller.
+
+      The daemon answers a write with the state *after* it, so this is the advertisement, not an echo
+      of what was sent - and the roster is where `useAvailableModels` reads. Without this, a model id
+      added in machine settings stays invisible to the composer until the next connection
+      re-advertises it, which is the one thing somebody who just added it is about to try.
+
+      Guarded by issue order, not by arrival: see `modelsApplied`. The caller's promise still resolves
+      either way, because a superseded answer is a stale *roster* update and a perfectly good reply to
+      the question that was asked.
+    */
+    if ((modelsApplied.get(entry.machineId) ?? 0) < entry.seq) {
+      modelsApplied.set(entry.machineId, entry.seq);
+      store.getState().setMachineModels(entry.machineId, [...models]);
+    }
+    entry.resolve(models);
+  }
+
+  /**
+   * Send one `machine.models` command and wait for the result that echoes its id.
+   *
+   * The timeout is the only thing that distinguishes a daemon older than these commands from a slow
+   * one: the union is additive, so such a daemon drops what it cannot parse and answers nothing at
+   * all. {@link fsTimeoutMs} is reused rather than given a knob of its own -- this is the same class
+   * of round trip as a directory listing, and a second timeout constant would only be a second thing
+   * to keep in step.
+   */
+  /**
+   * A `machine.models` command the daemon **refused or failed**, which does not arrive as a result.
+   *
+   * `crates/cadred/src/models.rs` answers a refused write ("only the machine's owner can change which
+   * models it offers") and an unwritable config file with a `session.event{kind: error}` on the `vcs`
+   * sentinel, carrying the command's `requestId` -- the same channel `ProjectManager` uses, because it
+   * is the only one the protocol gives an arbitrary failure. Without this the promise would sit for
+   * the full {@link fsTimeoutMs} and then report a *timeout*, which is the one thing that failure was
+   * not: the daemon answered immediately, and answered with a sentence worth showing.
+   *
+   * Returns whether it claimed the error, so the `vcs` branch below does not also file it as a
+   * version-control failure and give up on every pending folder registration.
+   */
+  function failModels(requestId: string, reason: string): boolean {
+    const entry = pendingModels.get(requestId);
+    if (!entry) return false;
+    pendingModels.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
+  function askModels(
+    machineId: string,
+    what: string,
+    command: (requestId: string) => ClientCommandMsg,
+  ): Promise<readonly MachineModel[]> {
+    return new Promise<readonly MachineModel[]>((resolve, reject) => {
+      const requestId = nextRequestId();
+      const timer = setTimeout(() => {
+        pendingModels.delete(requestId);
+        reject(new Error(`${what} timeout`));
+      }, fsTimeoutMs);
+      pendingModels.set(requestId, { resolve, reject, timer, machineId, seq: ++modelsIssued });
+      // `send` reports whether anything carried the frame. A command that never left would otherwise
+      // sit for the full timeout before saying so, and the reason it did not leave (no connection,
+      // no route to that machine under fan-out) is knowable right now.
+      if (!engine.send(command(requestId))) {
+        pendingModels.delete(requestId);
+        clearTimeout(timer);
+        reject(new Error(`${what} was not sent: no connection to this machine`));
+      }
+    });
+  }
+
   engine.onEvent((event) => {
     const maybeOrgEvent = event as typeof event | OrgEvent;
     store.getState().applyEvent(event);
@@ -987,6 +1136,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
     if (event.type === "project.lifecycle" && event.change === "added" && event.requestId) {
       settleAdd(event.requestId, event.project);
     }
+    if (event.type === "machine.models.result") settleModels(event.requestId, event.models);
     if (event.type === "project.list.result") {
       for (const p of event.projects) requestWorktrees(p);
     }
@@ -1031,6 +1181,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * Attributed by `requestId`, never by proximity in time - an id the daemon echoed off the very
        * command it refused cannot be confused with an error that merely arrived nearby.
        */
+      /*
+        A `machine.models` refusal, claimed first and by id alone.
+
+        It lands on the same `vcs` sentinel a refused `project.add` does, so it has to be taken out of
+        the way *before* the branch below reads that id as "a version-control action failed" - which
+        would both mis-name the failure and, through `failAdds`, abandon every folder registration in
+        flight. See `failModels`.
+      */
+      const modelsRefused =
+        event.requestId !== undefined
+        && failModels(event.requestId, message === "" ? "the daemon refused the change and gave no reason" : message);
       const correlated = event.requestId === undefined ? undefined : sentText.get(event.requestId);
       // The session has to agree as well as the id. `emitError` **broadcasts** two of the refusals it
       // stamps (an unknown session, a read-only mirror), so a second tab signed in as the same user
@@ -1038,7 +1199,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // id, an error about *their* session would hand back *this* session's delivered message. The
       // id carries a per-controller token to make that collision vanishingly unlikely; this makes it
       // harmless when it happens anyway.
-      const refused = correlated?.sessionId === event.sessionId ? correlated : undefined;
+      const refused = !modelsRefused && correlated?.sessionId === event.sessionId ? correlated : undefined;
       if (refused !== undefined) {
         sentText.delete(event.requestId as string);
         if (message !== "") {
@@ -1049,7 +1210,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
             draft: refused.text,
           });
         }
-      } else if (event.sessionId === VCS_SESSION_ID) {
+      } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
         /**
          * The daemon's report of a **project or worktree** failure, which had nowhere to go.
          *
@@ -2013,6 +2174,19 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
         pendingAdd.set(requestId, { resolve: (project) => resolve({ projectId: project.projectId, path: project.path }), reject, timer });
         engine.send({ type: "project.add", machineId, path, requestId });
       });
+    },
+    readMachineModels(machineId) {
+      return askModels(machineId, `machine.models.read ${machineId}`, (requestId) => ({ type: "machine.models.read", machineId, requestId }));
+    },
+    writeMachineModels(machineId, vendor, ids) {
+      // `[...ids]`, because the command is validated as a mutable array and the caller's list is
+      // `readonly` by signature -- and because a caller must not be able to change what was sent
+      // after the frame is queued.
+      return askModels(
+        machineId,
+        `machine.models.write ${machineId}`,
+        (requestId) => ({ type: "machine.models.write", machineId, vendor, ids: [...ids], requestId }),
+      );
     },
     async createWorkspace(name) {
       const server = requireActiveServer();
