@@ -33,8 +33,10 @@ export const project = {
     machineLabel: "Machine",
     machineAria: "project machine",
     machinePlaceholder: "No machine available",
-    pathLabel: "Path",
+    pathLabel: "Folder",
     pathAria: "project path",
+    // D8: the picker, never a native dialog - so this opens `PathPicker` on the selected machine.
+    browseCta: "Browse",
     machineGone: "{{machine}} is no longer connected. Pick another machine.",
     noMachine: "No machine is connected, so there is nowhere to add a project.",
     addCta: "Add",
