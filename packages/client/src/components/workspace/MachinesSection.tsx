@@ -3,6 +3,7 @@ import { useController, useSessionState } from "../../react/context.js";
 import { selectActiveServer } from "../../store/context.js";
 import { SharePanel } from "../SharePanel.js";
 import { Button } from "../ui/button.js";
+import { useEnrolThisMachine } from "../../daemon/useEnrolThisMachine.js";
 
 /**
  * The machine roster for the **active** server, and per-machine sharing.
@@ -16,12 +17,21 @@ import { Button } from "../ui/button.js";
  * "No active server" splits in two, and the two need different advice: on a server but looking at a
  * workspace it does not cover, or on no server at all. Telling someone already on a server to join one
  * is the same species of lie as the `/enroll/user` form this component used to carry.
+ *
+ * ## Adding this machine
+ *
+ * The empty state used to read "no machines paired", which is a true sentence with nothing to do next
+ * — and it was the *first* thing a new user saw, because signing in registers a credential and never a
+ * machine (#51). It is now the offer. One click enrols this box and the running daemon brings the
+ * uplink up on its own, so the button's whole story ends with the roster refresh — there is no restart
+ * to schedule and no banner to carry it.
  */
 export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
   const server = useSessionState(selectActiveServer);
   const machines = useSessionState((s) => s.machines);
   const hasAnyServer = useSessionState((s) => s.servers.length > 0);
   const controller = useController();
+  const enrolment = useEnrolThisMachine({ label: "This machine" });
   const [sharingMachineId, setSharingMachineId] = useState<string>();
 
   if (!server) {
@@ -41,10 +51,33 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
     <div className="grid gap-3">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium">Machines</h3>
-        <Button type="button" variant="outline" size="sm" onClick={() => void controller.connectRelayFanout()}>
-          Connect
-        </Button>
+        <div className="flex items-center gap-2">
+          {/* Only when there is something to add: a box already bound to this relay must not be
+              offered a second enrolment, which would give one machine two rows. The hook decides -
+              see `bindingState`, which answers "unknown" rather than guessing. */}
+          {enrolment.pending ? (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              disabled={enrolment.busy}
+              onClick={() => void enrolment.enrol()}
+            >
+              {enrolment.busy ? "Adding…" : "Add this machine"}
+            </Button>
+          ) : null}
+          <Button type="button" variant="outline" size="sm" onClick={() => void controller.connectRelayFanout()}>
+            Connect
+          </Button>
+        </div>
       </div>
+      {enrolment.error !== null ? (
+        <p role="alert" className="text-xs text-destructive">
+          {/* The CLI's own sentence: it names the owner-or-admin gate, which is what tells a member to
+              ask for an auth key rather than retry the button. */}
+          {enrolment.error}
+        </p>
+      ) : null}
       <ul>
         {[...machines.values()].map((machine) => (
           <li key={machine.machineId}>
@@ -82,7 +115,11 @@ export function MachinesSection({ fetchImpl }: { fetchImpl?: typeof fetch }) {
           </li>
         ))}
         {machines.size === 0 ? (
-          <li className="px-2 py-1 text-xs text-muted-foreground">no machines paired</li>
+          <li className="px-2 py-1 text-xs text-muted-foreground">
+            {enrolment.pending
+              ? "No machines here yet. Add this one to start working on it."
+              : "no machines paired"}
+          </li>
         ) : null}
       </ul>
     </div>

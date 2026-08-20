@@ -1,6 +1,6 @@
 import { act, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
+import type { DaemonStatus, LocalDaemon, MachineAdded, MirrorSetting } from "../platform/localDaemon.js";
 import { useLocalDaemon, type LocalDaemonControls } from "./useLocalDaemon.js";
 
 const URL = "ws://127.0.0.1:7878";
@@ -40,6 +40,14 @@ function deferred<T>(): Deferred<T> {
 }
 
 const MIRROR_ON: MirrorSetting = { enabled: true, explicit: false, file: "C:/Users/dev/.cadre/config.json" };
+const MACHINE_ADDED: MachineAdded = {
+  machineId: "m-local",
+  workspaceId: "w-1",
+  bindingId: "b-1",
+  name: "dee-laptop",
+  membership: { userId: "u-1", role: "member" },
+  bindingWritten: true,
+};
 
 function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
   return {
@@ -51,6 +59,7 @@ function fakeDaemon(overrides: Partial<LocalDaemon> = {}): LocalDaemon {
     reveal: vi.fn(async () => {}),
     mirror: vi.fn(async () => MIRROR_ON),
     setMirror: vi.fn(async (enabled: boolean) => ({ ...MIRROR_ON, enabled, explicit: true, changed: true })),
+    machineAdd: vi.fn(async () => MACHINE_ADDED),
     ...overrides,
   };
 }
@@ -453,6 +462,71 @@ describe("useLocalDaemon", () => {
       await flush();
       expect(seen.current?.actionError).toContain("config.json");
       expect(seen.current?.mirror?.enabled).toBe(true);
+    });
+  });
+
+  describe("addThisMachine", () => {
+    it("hands back what the CLI reported, so the caller can aim a spawn at the new machine", async () => {
+      const daemon = fakeDaemon();
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      let added: MachineAdded | null = null;
+      await act(async () => {
+        added = await seen.current!.addThisMachine({ relayUrl: "https://relay.test", workspaceId: "w-1" });
+      });
+
+      expect(added).toEqual(MACHINE_ADDED);
+      expect(daemon.machineAdd).toHaveBeenCalledWith({ relayUrl: "https://relay.test", workspaceId: "w-1" });
+      expect(seen.current?.actionError).toBeNull();
+    });
+
+    /*
+      Both, and the rejection is the point. `actionError` is what the Machines section renders, but the
+      Join box has a *decision* to make with the reason - one pasted secret, tried as an auth key and as
+      an invite code - and it cannot read state this same tick set. Returning `null` here left it
+      inventing a generic sentence over the CLI's own, which is the one that names the owner-or-admin
+      gate and so the one that tells a member to go ask for a key.
+    */
+    it("rejects with the CLI's own sentence as well as recording it", async () => {
+      const daemon = fakeDaemon({
+        machineAdd: vi.fn(async () => {
+          throw new Error("only an owner or admin can mint a workspace auth key");
+        }),
+      });
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      let problem: unknown = null;
+      await act(async () => {
+        problem = await seen.current!.addThisMachine({ relayUrl: "https://relay.test" })
+          .then(() => null, (err: unknown) => err);
+      });
+
+      expect(problem).toBeInstanceOf(Error);
+      expect((problem as Error).message).toContain("owner or admin");
+      expect(seen.current?.actionError).toContain("owner or admin");
+    });
+
+    it("attempts nothing while another action is in flight, and says nothing about it", async () => {
+      // `null` is not a failure: no call was made, so there is no sentence to show and the surface
+      // should keep whatever it was already saying.
+      const held = deferred<DaemonStatus>();
+      const daemon = fakeDaemon({ start: vi.fn(async () => held.promise) });
+      const { seen } = mountHook(daemon);
+      await flush();
+
+      let added: MachineAdded | null = MACHINE_ADDED;
+      await act(async () => {
+        seen.current?.start();
+        added = await seen.current!.addThisMachine({ relayUrl: "https://relay.test" });
+      });
+
+      expect(added).toBeNull();
+      expect(daemon.machineAdd).not.toHaveBeenCalled();
+      expect(seen.current?.actionError).toBeNull();
+      held.resolve(runningStatus());
+      await flush();
     });
   });
 });

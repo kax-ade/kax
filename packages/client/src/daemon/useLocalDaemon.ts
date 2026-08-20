@@ -23,7 +23,13 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
+import type {
+  DaemonStatus,
+  LocalDaemon,
+  MachineAddInput,
+  MachineAdded,
+  MirrorSetting,
+} from "../platform/localDaemon.js";
 import {
   DAEMON_POLL_INTERVAL_MS,
   canOfferStop,
@@ -31,7 +37,7 @@ import {
   daemonStatusFromError,
 } from "./status.js";
 
-export type DaemonBusy = "start" | "stop" | "restart" | null;
+export type DaemonBusy = "start" | "stop" | "restart" | "enrol" | null;
 
 export interface DaemonPaths {
   /** The `cadre` binary the host runs. `null` means it found none, and every call will fail. */
@@ -62,6 +68,21 @@ export interface LocalDaemonControls {
   start(): void;
   stop(): void;
   restart(): void;
+  /**
+   * Enrol this machine on a relay (#51), resolving with what the CLI reported.
+   *
+   * Unlike the other actions this **returns** its outcome, because the caller has a decision to make
+   * with it: whether the running daemon already carries the new binding, and therefore whether to
+   * restart.
+   *
+   * `null` means *nothing was attempted* — no daemon on this platform, or an action already in flight.
+   * A failure **rejects**, with the CLI's own sentence as the message, and also lands in
+   * {@link actionError} where every other refused action puts it. Both, rather than only the state,
+   * because a caller that has to *branch* on the reason cannot read state it set in the same tick:
+   * `WorkspaceDialog` pastes one secret, tries the likelier redemption first, and needs the failure in
+   * hand to decide whether to try the other one and which message to keep.
+   */
+  addThisMachine(input: MachineAddInput): Promise<MachineAdded | null>;
   refresh(): void;
   loadLogs(): void;
   revealLog(): void;
@@ -80,6 +101,7 @@ export const INERT_LOCAL_DAEMON: LocalDaemonControls = {
   start: () => {},
   stop: () => {},
   restart: () => {},
+  addThisMachine: async () => null,
   refresh: () => {},
   loadLogs: () => {},
   revealLog: () => {},
@@ -343,6 +365,37 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     })();
   }, [daemon, syncMirrorPending]);
 
+  /**
+   * Enrol this machine, without going through {@link runAction}.
+   *
+   * `runAction` exists to turn an action's `DaemonStatus` into the panel's state, and enrolment
+   * produces no status: it touches the relay and the config directory, not the running process. So it
+   * borrows the busy latch and the error slot — a click must not race a second click, and a refusal
+   * belongs where every other refusal is shown — and returns its own result.
+   *
+   * Deliberately **no** probe afterwards. `cadre daemon status` reports the process, and the process
+   * has not changed; the caller decides whether to restart and the restart is what refreshes.
+   */
+  const addThisMachine = useCallback(async (input: MachineAddInput): Promise<MachineAdded | null> => {
+    if (!daemon || busyRef.current !== null) return null;
+    busyRef.current = "enrol";
+    setBusy("enrol");
+    setActionError(null);
+    try {
+      const added = await daemon.machineAdd(input);
+      return alive.current ? added : null;
+    } catch (err) {
+      const problem = err instanceof Error ? err : new Error(String(err));
+      if (alive.current) setActionError(problem.message);
+      // Both: the state is what the surface renders, and the rejection is what a caller mid-decision
+      // can actually read. See the interface note.
+      throw problem;
+    } finally {
+      busyRef.current = null;
+      if (alive.current) setBusy(null);
+    }
+  }, [daemon]);
+
   const revealLog = useCallback(() => {
     if (!daemon) return;
     // The daemon's own `logFile` when one answered; otherwise the state dir, which is the only
@@ -370,6 +423,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     start,
     stop,
     restart,
+    addThisMachine,
     refresh,
     loadLogs,
     revealLog,

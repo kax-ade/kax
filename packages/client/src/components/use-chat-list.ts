@@ -1,13 +1,19 @@
 import { useMemo } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useSessionState } from "../react/context.js";
-import { buildChatListModel, type ChatListModel } from "./session-list.js";
+import { buildChatListModel, type ChatListModel, type PendingLocalMachine } from "./session-list.js";
 
 /**
  * The one model both the project switcher and the chat list read, so the dropdown can never offer
  * a project the list below it would not fill.
+ *
+ * `pendingLocalMachine` is passed in rather than read here because it comes with actions attached:
+ * `useEnrolThisMachine` owns both the offer and the click that fulfils it, and calling that hook from
+ * this one would give the chat list and the switcher two copies of its state — so the banner in one
+ * would not know about a restart deferred by the other. The switcher reads only `entries`/`active`
+ * and passes nothing.
  */
-export function useChatListModel(): ChatListModel {
+export function useChatListModel(pendingLocalMachine?: PendingLocalMachine): ChatListModel {
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
   const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
   const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
@@ -21,7 +27,17 @@ export function useChatListModel(): ChatListModel {
   const org = useSessionState((s) => s.org);
   const workspaceId = useSessionState((s) => s.active.workspaceId);
   return useMemo(
-    () => buildChatListModel({ machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId }),
-    [machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId],
+    () => buildChatListModel({
+      machines,
+      sessions,
+      projects,
+      transcripts,
+      liveEventAt,
+      activeKey,
+      org,
+      workspaceId,
+      ...(pendingLocalMachine === undefined ? {} : { pendingLocalMachine }),
+    }),
+    [machines, sessions, projects, transcripts, liveEventAt, activeKey, org, workspaceId, pendingLocalMachine],
   );
 }

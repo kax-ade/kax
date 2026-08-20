@@ -13,6 +13,19 @@
 /** Mirrors the engine's `DaemonErrorKind`. Kept as a string union so an unknown kind still renders. */
 export type DaemonStatusState = "running" | "stopped" | "starting" | "failed";
 
+/**
+ * One relay uplink a daemon booted with: ids and URLs only, never key material (§7.3).
+ *
+ * Named rather than inline because it is a fixture shape as much as a wire shape - every surface that
+ * decides whether this machine is already enrolled builds one.
+ */
+export interface DaemonBinding {
+  bindingId: string;
+  relayUrl: string;
+  machineId: string;
+  workspaceId?: string;
+}
+
 export interface DaemonStatus {
   state: DaemonStatusState;
   url: string;
@@ -44,6 +57,19 @@ export interface DaemonStatus {
      */
     nodeVersion: string;
     capabilities: string[];
+    /**
+     * The relay uplinks this daemon **booted with**, ids and URLs only — never key material (§7.3).
+     *
+     * Optional because `cadre daemon status --json` predates the field and an adopted daemon may be
+     * older than this app; absent means "not reported", which is not the same as "none" — see
+     * `daemon/enrolment.ts`, which returns `"unknown"` for exactly that case.
+     *
+     * This, rather than the `daemon.info` socket event, is what decides whether this machine is
+     * already enrolled on a relay. The app closes its local socket while a relay context is active,
+     * so the event is absent or stale precisely when the question is asked; the status poll runs out
+     * of process and answers regardless of which context the window is in.
+     */
+    bindings?: DaemonBinding[];
   };
   error?: {
     kind: string;
@@ -76,6 +102,39 @@ export interface MirrorSetting {
   changed?: boolean;
 }
 
+/**
+ * What `cadre machine add --json` answers: this machine's new relay identity.
+ *
+ * `bindingWritten` is deliberately **not** `restartRequired`. Whether the *running* daemon has picked
+ * the binding up is a question about a process the CLI cannot see, so it reports what it did to disk
+ * and the caller compares `bindingId` against the daemon's own `bindings` — the only place that answer
+ * lives. `false` means the binding was already there, which is what a second click looks like.
+ */
+export interface MachineAdded {
+  machineId: string;
+  workspaceId: string;
+  bindingId: string;
+  name: string;
+  /** The workspace membership the redemption created or confirmed; `null` when the relay said none. */
+  membership: { userId: string; role: string } | null;
+  bindingWritten: boolean;
+}
+
+/**
+ * What the webview asks for when enrolling this machine.
+ *
+ * `authKey` is the member path: someone who cannot mint (owner-or-admin only) was handed a key and
+ * pasted it. It travels to the CLI on **stdin** and never reaches a command line — see `enroll.rs`.
+ * When it is present, `workspaceId` is redundant: the key carries the workspace the relay will use.
+ */
+export interface MachineAddInput {
+  relayUrl: string;
+  workspaceId?: string;
+  /** Defaults to this machine's hostname, which is what the CLI does when it is absent. */
+  name?: string;
+  authKey?: string;
+}
+
 export interface LocalDaemon {
   /** Where the `cadre` binary was found, and the state dir both app and CLI agree on. */
   paths(): Promise<{ nativeCli: string | null; stateDir: string; isDev: boolean }>;
@@ -89,6 +148,19 @@ export interface LocalDaemon {
   mirror(): Promise<MirrorSetting>;
   /** Write it. Rejects rather than reporting success when the engine refuses the write. */
   setMirror(enabled: boolean): Promise<MirrorSetting>;
+  /**
+   * Enrol this machine on a relay so the user's own hardware appears in the workspace roster (#51).
+   *
+   * Not a `cadre_exec` call, and it cannot be one: enrolment mints a workspace auth key and redeems
+   * it, and a key on a command line is readable by every other process on the machine. The host
+   * command runs both halves inside one `cadre` process instead. `argv.rs` is untouched by this — it
+   * still refuses `login` for anything the page asks for directly.
+   *
+   * **Rejects** rather than resolving with an error shape, unlike the status calls: there is no
+   * "failed enrolment" state worth rendering as a machine, and the CLI's own sentence (which names
+   * the role gate when the user may not mint) is what the caller should show.
+   */
+  machineAdd(input: MachineAddInput): Promise<MachineAdded>;
 }
 
 interface ExecResult {
@@ -177,6 +249,21 @@ export function createTauriLocalDaemon(): LocalDaemon {
     },
     setMirror(enabled) {
       return readMirror([enabled ? "on" : "off"]);
+    },
+    async machineAdd(input) {
+      // `invoke` rejects with the command's `Err` string, which is the CLI's own stderr sentence -- so
+      // a refusal ("you must be an owner or admin ...") surfaces as written rather than as an exit code.
+      const body = await invoke<string>("cadre_machine_add", {
+        relayUrl: input.relayUrl,
+        workspaceId: input.workspaceId ?? null,
+        name: input.name ?? null,
+        authKey: input.authKey ?? null,
+      });
+      const parsed = tryParse(body.trim());
+      if (parsed === undefined || typeof parsed !== "object" || parsed === null) {
+        throw new Error(`adding this machine produced no result: ${body.slice(0, 200)}`);
+      }
+      return parsed as MachineAdded;
     },
   };
 

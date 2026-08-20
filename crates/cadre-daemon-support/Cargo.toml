@@ -60,7 +60,7 @@ uuid = { workspace = true }
 # Pinned here rather than in the workspace, following `cadre-protocol`'s precedent with
 # `jsonschema`: no other crate watches the filesystem, and a shared pin implies a shared
 # dependency that does not exist.
-notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+notify = { workspace = true }
 rusqlite = { version = "0.37", features = ["bundled"] }
 
 # `defaultProcessProbe` is four OS questions (`process.kill(pid, 0)`, `os.uptime()`,
