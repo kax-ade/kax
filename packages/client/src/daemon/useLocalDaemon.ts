@@ -26,7 +26,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { DaemonStatus, LocalDaemon, MirrorSetting } from "../platform/localDaemon.js";
 import {
   DAEMON_POLL_INTERVAL_MS,
-  adoptStopRights,
   canOfferStop,
   daemonPortFromUrl,
   daemonStatusFromError,
@@ -87,7 +86,6 @@ export const INERT_LOCAL_DAEMON: LocalDaemonControls = {
   setMirror: () => {},
 };
 
-const NOT_OURS = "This daemon was not started by this app, so CADRE will not stop it.";
 
 /** How many lines "show the full log" asks for; the inline tail the engine sends is much shorter. */
 const FULL_LOG_LINES = 200;
@@ -118,14 +116,6 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const busyRef = useRef<DaemonBusy>(null);
   const probing = useRef(false);
   const statusRef = useRef<DaemonStatus | null>(null);
-  /**
-   * The daemon boot *this app session* started, and the engine's `startedHere` set is why it is
-   * needed: that set lives in a one-shot process and dies with it (see `adoptStopRights`). One
-   * nonce rather than a set — this hook manages one daemon, and the newest start is the only one
-   * that can still be running. Held in a ref rather than state: it feeds the next status rather
-   * than rendering, and a re-render on every start would be one nobody watches.
-   */
-  const startedHere = useRef<string | null>(null);
   const pathsRef = useRef<DaemonPaths | null>(null);
   const mirrorRef = useRef<MirrorSetting | null>(null);
   /**
@@ -184,7 +174,7 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   const applyStatus = useCallback((next: DaemonStatus) => {
     // Every status passes through here — poll, action result and error alike — so the re-assertion
     // sits here rather than at the poll, and no path can forget it.
-    const adopted = adoptStopRights(next, startedHere.current);
+    const adopted = next;
     statusRef.current = adopted;
     setStatus(adopted);
     // A fresh state invalidates a tail loaded for the previous one.
@@ -276,12 +266,6 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
     try {
       const next = await action(daemon);
       if (!alive.current) return;
-      // Recorded only when the engine itself granted the right, in the process that earned it. A
-      // start that merely *found* a daemon already running comes back `canStop: false`, and must
-      // not hand this session authority over somebody else's `cadre up`.
-      if (next.canStop === true && next.info?.nonce !== undefined) {
-        startedHere.current = next.info.nonce;
-      }
       applyStatus(next);
       // Only a start *we* performed reconnects; a poll that finds a daemon does not (7.8).
       if (next.state === "running" && (kind === "start" || kind === "restart")) onRunningRef.current?.();
@@ -299,50 +283,21 @@ export function useLocalDaemon(options: UseLocalDaemonOptions): LocalDaemonContr
   }, [port, runAction]);
 
   /*
-   * Belt and braces with the engine's own gate (10.1) - and until now this check was the *only* one.
-   * `cadre daemon stop` is unrestricted by design (§7.5), so the engine's adopt-never-kill gate, which
-   * §7.5 says binds the app, was never consulted on the app's own stop path: a UI bug, or any other
-   * caller, stopped a daemon this app was told it must not touch. Passing the recorded nonce is what
-   * makes the engine refuse it too, so the two checks are now independent rather than one wearing the
-   * name of two.
+   * No gate, and that is the change. `cadre daemon stop` has always stopped any daemon whose token it
+   * can read, and the app runs as the same user reading the same token - so the app refusing what the
+   * CLI would do was a distinction the OS does not make. D3's adopt-never-kill rule is withdrawn along
+   * with the `canStop` check, the nonce that opted into it, and the refusal that used to sit here.
    *
-   * `startedHere.current` is the same value `canOfferStop` is derived from, so a refusal here and a
-   * refusal in the engine cannot disagree about which boot this session owns.
-   *
-   * **No nonce means refuse, never "stop it unrestricted".** The two conditions cannot disagree today
-   * - a poll cannot report `canStop: true`, because the engine decides it from a `startedHere` set
-   * that lives in a one-shot process, so the right can only arrive on an action's own result, which
-   * is where the nonce is recorded. The guard is here because the *consequence* of them disagreeing
-   * is not a dead button but an unrestricted stop, and the one case that can still produce it is real:
-   * a daemon old enough to omit `nonce` from `daemon.info`, which §7.2 P3 says to expect, since the
-   * daemon outlives the app. Stop is then unavailable in the GUI and `cadre daemon stop` still works,
-   * which is the same answer this file already gives for a daemon it may not stop.
+   * `daemonOriginNote` still says where a daemon came from, and says outright when stopping a
+   * supervised one will not keep it stopped. The user decides; the app no longer decides for them.
    */
   const stop = useCallback(() => {
-    if (!canOfferStop(statusRef.current)) {
-      setActionError(NOT_OURS);
-      return;
-    }
-    const nonce = startedHere.current;
-    if (nonce === null) {
-      setActionError(NOT_OURS);
-      return;
-    }
-    void runAction("stop", (daemonRef) => daemonRef.stop(port, nonce));
+    void runAction("stop", (daemonRef) => daemonRef.stop(port));
   }, [port, runAction]);
 
   const restart = useCallback(() => {
-    if (!canOfferStop(statusRef.current)) {
-      setActionError(NOT_OURS);
-      return;
-    }
-    const nonce = startedHere.current;
-    if (nonce === null) {
-      setActionError(NOT_OURS);
-      return;
-    }
     void runAction("restart", async (daemonRef) => {
-      await daemonRef.stop(port, nonce);
+      await daemonRef.stop(port);
       return daemonRef.start(port);
     });
   }, [port, runAction]);

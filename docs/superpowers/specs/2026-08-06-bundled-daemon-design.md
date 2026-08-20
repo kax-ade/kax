@@ -49,7 +49,7 @@ Until this week the shipped daemon also did not run at all from its built output
 |---|---|
 | D1 | **Exactly one daemon is connected at a time.** There is no instance model, no registry, no discovery. The daemon is identified by one URL — the `daemonUrl` setting, default `ws://127.0.0.1:7878`. |
 | D2 | **The client does not care who started it — for connecting.** A daemon the app detach-spawned and a daemon a contributor started with `cadre up` are dialled identically. `startedBy` gates one thing only: whether the app offers Stop (D3). |
-| D3 | **The daemon is not owned by the app.** Closing the GUI does **not** stop it. The app sends `daemon.shutdown` **only** to a daemon it started itself, never to an adopted one, and never on quit even for one it did start (§7.5). The CLI remains unrestricted. |
+| D3 | **The daemon is not owned by the app.** Closing the GUI does **not** stop it, and nothing stops it on quit even for one the app started (§7.5). ~~The app sends `daemon.shutdown` **only** to a daemon it started itself, never to an adopted one.~~ **Withdrawn:** the app is now as unrestricted as the CLI. Authorship could not survive the app session that held it, so a daemon the app deliberately outlived became unstoppable from every later app - the rule made its own lifetime guarantee into a dead end. Stop is offered for any running daemon; `startedBy` is now shown rather than enforced. |
 | D4 | **Adopt, else offer to start.** Probe the URL. Something real answers → adopt. Nothing answers → offer "Start daemon". Something answers that is not a `cadred` → report a port conflict and refuse to act (§7). |
 | D5 | **Detached spawn is mandatory.** Windows `DETACHED_PROCESS \| CREATE_NEW_PROCESS_GROUP` with no inherited stdio; Unix `setsid()`. Consequence: stdio cannot be piped to the parent, so **logs go to a file** (§8). |
 | D6 | **No daemon-manager executable and no resident supervisor.** Starting is a detached spawn from a short-lived process; stopping is a protocol message; liveness is a probe. Nothing long-lived is introduced besides the daemon itself. |
@@ -461,12 +461,25 @@ synchronous lock release on `process.on("exit")`.
 `cadre daemon restart` = stop → wait for the port to stop accepting → start. It exists mainly for the
 version-skew case in §7.2.
 
-**Who may stop what.** **The app sends `daemon.shutdown` only to a daemon it started itself** — i.e.
-one whose `daemon.info.result` reports `startedBy: "app"` *and* whose `nonce` matches the one this app
-session observed at start. For an **adopted** daemon the app offers no Stop at all: the panel shows the
-origin and, for a `foreground` daemon, the copy *"This daemon was started from a terminal (`cadre up`,
-pid 61176) — stop it there."* This makes D3's adopt-never-kill rule enforced by the protocol surface
-rather than by convention, and it is why `startedBy` is not merely display metadata (§7.3).
+**Who may stop what.** **Anyone who can read the token**, which is the app and the CLI alike. The app
+offers Stop for any running daemon.
+
+This replaces the adopt-never-kill rule, and the reason is that the rule contradicted D3's other half.
+Authorship is a fact about a *process*: the engine grants `canStop` on the result of the `daemon start`
+that spawned the daemon and on nothing else, so it cannot outlive the app session that earned it. A
+daemon the app deliberately left running therefore came back as *adopted* to the next app, which
+offered no Stop and told the reader to *"stop it there"* — about a terminal that in the common case had
+long since closed. The guarantee that the daemon outlives the app made the daemon permanently
+unstoppable from the app, which is not a safety property.
+
+The authority was never really authorship in any case: the CLI's rule is that `cadre daemon stop` stops
+any daemon **whose token it can read**, and the app runs as the same user reading the same token from
+the same state dir. The app refusing what the CLI would do drew a distinction the OS does not make.
+
+`startedBy` remains in the surface and is still not decoration — it is *shown*, because a reader
+deciding whether to stop a daemon wants to know a terminal is watching it, and because a `login` daemon
+is the one case where stopping it will not keep it stopped (`cadre daemon disable` is that remedy). It
+no longer *gates*.
 
 The **CLI** is unrestricted: `cadre daemon stop` will stop any daemon whose token it can read, because
 that is a user standing in a terminal issuing an explicit order. The invariants that matter: **the app

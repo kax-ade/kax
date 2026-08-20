@@ -1047,7 +1047,7 @@ test("an adopted foreground daemon says where to stop it and offers no Stop", as
   await expect(block).toBeVisible();
   await expect(block.getByLabel("daemon state")).toContainText("running");
   await expect(block.getByLabel("daemon origin"))
-    .toHaveText("This daemon was started from a terminal (cadre up, pid 61176) - stop it there.");
+    .toHaveText("This daemon was started from a terminal (cadre up, pid 61176), which is watching it.");
   await expect(page.getByLabel("stop daemon")).toHaveCount(0);
   await expect(page.getByLabel("restart daemon")).toHaveCount(0);
 });

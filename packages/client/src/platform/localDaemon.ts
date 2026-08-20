@@ -81,20 +81,7 @@ export interface LocalDaemon {
   paths(): Promise<{ nativeCli: string | null; stateDir: string; isDev: boolean }>;
   status(port?: number): Promise<DaemonStatus>;
   start(port?: number): Promise<DaemonStatus>;
-  /**
-   * Stop it, **only if `nonce` names the boot this app session started**.
-   *
-   * The nonce is not an optimisation. `cadre daemon stop` is unrestricted by design (§7.5: a person
-   * in a terminal may stop a daemon they did not start), and the app stops daemons by running that
-   * verb - so §7.5's other half, "the adopt-never-kill gate binds the app", bound nothing. Passing
-   * the nonce opts into the gate, and the engine refuses any other boot.
-   *
-   * **Required**, because omitting it means "unrestricted" and no app path should want that. An
-   * earlier draft left it optional with a comment claiming omission would be a type error; it was
-   * not, and `daemon.stop(port)` compiled into a silent unrestricted stop. A caller with no recorded
-   * nonce has nothing it is allowed to stop, and now cannot express the attempt.
-   */
-  stop(port: number | undefined, nonce: string): Promise<DaemonStatus>;
+  stop(port?: number): Promise<DaemonStatus>;
   logs(lines?: number): Promise<string[]>;
   /** Open the state dir (or a file inside it) in the OS file manager. Refused for other paths. */
   reveal(path: string): Promise<void>;
@@ -149,19 +136,9 @@ export function createTauriLocalDaemon(): LocalDaemon {
   const portArgs = (port?: number) => (port === undefined ? [] : ["--port", String(port)]);
 
   // Every verb is asked for --json; the human-readable form exists for the terminal, not for us.
-  // An empty nonce would drop the flag and reach the unrestricted path, so it is refused rather than
-  // silently omitted - the type makes the argument mandatory, and this covers the empty string it
-  // cannot exclude.
-  const nonceArgs = (nonce?: string) => (nonce === undefined || nonce === "" ? [] : ["--nonce", nonce]);
-
-  const statusLike = async (
-    verb: string,
-    port?: number,
-    timeoutMs?: number,
-    nonce?: string,
-  ): Promise<DaemonStatus> => {
+  const statusLike = async (verb: string, port?: number, timeoutMs?: number): Promise<DaemonStatus> => {
     const parsed = parseJson<Partial<DaemonStatus>>(
-      await exec(["daemon", verb, ...portArgs(port), ...nonceArgs(nonce), "--json"], timeoutMs),
+      await exec(["daemon", verb, ...portArgs(port), "--json"], timeoutMs),
       `daemon ${verb}`,
     );
     // A stderr-derived body is just `{ error }` — it never restates the state or the URL it was
@@ -184,8 +161,8 @@ export function createTauriLocalDaemon(): LocalDaemon {
       // Starting spawns a process and then polls until it answers, so it needs longer than a status.
       return statusLike("start", port, 60_000);
     },
-    stop(port, nonce) {
-      return statusLike("stop", port, 30_000, nonce);
+    stop(port) {
+      return statusLike("stop", port, 30_000);
     },
     async logs(lines) {
       const args = ["daemon", "logs", "--json", ...(lines === undefined ? [] : ["--lines", String(lines)])];

@@ -112,32 +112,6 @@ describe("useLocalDaemon", () => {
     expect(daemon.status).toHaveBeenCalledTimes(4);
   });
 
-  /**
-   * The two statuses here are what the real engine returns, measured: `daemon start` answers
-   * `canStop: true`, and a `daemon status` moments later answers `false` for the same daemon —
-   * because the engine decides it from a `startedHere` set that dies with each one-shot process.
-   * The app session outlives them, so the right it was granted has to survive the poll. Without
-   * that, Stop and Restart appeared on start and disappeared ten seconds later.
-   */
-  it("keeps the stop rights a start earned when the next poll disowns the daemon", async () => {
-    const daemon = fakeDaemon({
-      start: vi.fn(async () => runningStatus("cli", true)),
-      status: vi.fn(async () => runningStatus("cli", false)),
-    });
-    const { seen } = mountHook(daemon);
-    await flush();
-
-    await act(async () => { seen.current?.start(); });
-    await flush();
-    expect(seen.current?.status?.canStop).toBe(true);
-
-    await act(async () => { vi.advanceTimersByTime(10_000); });
-    await flush();
-    expect(daemon.status).toHaveBeenCalled();
-    expect(seen.current?.status?.state).toBe("running");
-    expect(seen.current?.status?.canStop).toBe(true);
-  });
-
   /** The other half of the rule: a daemon this session never started stays untouchable. */
   it("does not adopt a daemon it merely found running", async () => {
     const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("cli", false)) });
@@ -250,28 +224,23 @@ describe("useLocalDaemon", () => {
     expect(seen.current?.busy).toBeNull();
   });
 
-  it("refuses to stop a daemon it did not start, without calling the engine (D3)", async () => {
+  /**
+   * **The dead end this change removes.** A daemon started elsewhere - a terminal, or a previous app
+   * session that left it running - used to be unstoppable from the app, which meant the daemon the
+   * app itself left behind could never be stopped from the app again.
+   */
+  it("stops a daemon it did not start", async () => {
     const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("foreground", false)) });
     const { seen } = mountHook(daemon);
     await flush();
 
-    act(() => { seen.current?.stop(); });
+    await act(async () => { seen.current?.stop(); await Promise.resolve(); });
     await flush();
 
-    expect(daemon.stop).not.toHaveBeenCalled();
-    expect(seen.current?.actionError).toMatch(/not started by this app/i);
-    expect(seen.current?.status?.state).toBe("running");
+    expect(daemon.stop).toHaveBeenCalledWith(7878);
   });
 
   it("stops a daemon this session started", async () => {
-    /*
-     * **Started, not merely observed**, and the difference is the whole gate.
-     *
-     * A poll cannot report `canStop: true`: the engine decides it from a `startedHere` set that lives
-     * in the one-shot process it was minted in, so the right only ever arrives on an action's own
-     * result. A fixture whose *status* claims the right therefore models a state the engine cannot
-     * produce - and it hid the fact that no nonce was recorded, so the stop went out unrestricted.
-     */
     const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("app", false)) });
     const { seen } = mountHook(daemon);
     await flush();
@@ -282,47 +251,11 @@ describe("useLocalDaemon", () => {
     await act(async () => { seen.current?.stop(); await Promise.resolve(); });
     await flush();
 
-    /*
-     * **The nonce travels, and that is the assertion.**
-     *
-     * `cadre daemon stop` is unrestricted by design (§7.5), so the engine used to be handed a stop
-     * request it would honour for *any* boot - including one a previous app session started. The
-     * refusal above it was the only thing standing between a UI bug and an adopted daemon. Naming the
-     * boot this session recorded is what makes the engine refuse the others, so a stop that omits it
-     * is a stop that has opted out of D3.
-     */
-    expect(daemon.stop).toHaveBeenCalledWith(7878, NONCE);
+    expect(daemon.stop).toHaveBeenCalledWith(7878);
     expect(seen.current?.status).toEqual(STOPPED);
   });
 
-  /**
-   * **The app never issues an unrestricted stop**, even when the engine says it may.
-   *
-   * `cadre daemon stop` honours any boot by design (§7.5), so a stop that carries no nonce is a stop
-   * that has opted out of D3. The two conditions cannot disagree today - the right and the nonce
-   * arrive together, on an action's result - but the failure mode if they ever do is not a dead
-   * button, it is somebody else's daemon dying. The reachable case is a daemon old enough to omit
-   * `nonce` from `daemon.info`, which §7.2 P3 says to expect because the daemon outlives the app.
-   */
-  it("refuses to stop when it has no nonce to name, whatever the status claims", async () => {
-    const noNonce = runningStatus("app", true);
-    noNonce.info = { ...noNonce.info!, nonce: undefined as unknown as string };
-    const daemon = fakeDaemon({ status: vi.fn(async () => noNonce), start: vi.fn(async () => noNonce) });
-    const { seen } = mountHook(daemon);
-    await flush();
-    await act(async () => { seen.current?.start(); await Promise.resolve(); });
-    await flush();
-
-    act(() => { seen.current?.stop(); });
-    await flush();
-
-    expect(daemon.stop).not.toHaveBeenCalled();
-    act(() => { seen.current?.restart(); });
-    await flush();
-    expect(daemon.stop).not.toHaveBeenCalled();
-  });
-
-  it("restarts by stopping then starting, and only when it may stop", async () => {
+  it("restarts by stopping then starting, whoever started it", async () => {
     const daemon = fakeDaemon({ status: vi.fn(async () => runningStatus("app", false)) });
     const { seen } = mountHook(daemon);
     await flush();
@@ -336,17 +269,17 @@ describe("useLocalDaemon", () => {
     await flush();
 
     expect(daemon.stop).toHaveBeenCalledTimes(1);
-    // A restart is a stop the app is allowed to make, so it carries the same authorship.
-    expect(daemon.stop).toHaveBeenCalledWith(7878, NONCE);
     expect(daemon.start).toHaveBeenCalledTimes(1);
 
+    // And an adopted daemon restarts too, which is the withdrawal of the old gate: a restart is a
+    // stop the app is now allowed to make whoever started it.
     const adopted = fakeDaemon({ status: vi.fn(async () => runningStatus("foreground", false)) });
     const second = mountHook(adopted);
     await flush();
-    act(() => { second.seen.current?.restart(); });
+    await act(async () => { second.seen.current?.restart(); await Promise.resolve(); await Promise.resolve(); });
     await flush();
-    expect(adopted.stop).not.toHaveBeenCalled();
-    expect(adopted.start).not.toHaveBeenCalled();
+    expect(adopted.stop).toHaveBeenCalledTimes(1);
+    expect(adopted.start).toHaveBeenCalledTimes(1);
   });
 
   // D3: the daemon must outlive the app. Nothing here may register an unload hook or stop on
