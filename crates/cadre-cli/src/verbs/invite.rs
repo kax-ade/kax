@@ -355,6 +355,25 @@ pub async fn mint_auth_key(
     options: &MintOptions<'_>,
 ) -> Result<MintedAuthKey, String> {
     let workspace = select_workspace(&list_workspaces(session).await?, options.workspace)?;
+    mint_auth_key_for(session, &workspace, options).await
+}
+
+/// [`mint_auth_key`] with the workspace already resolved.
+///
+/// Split out for a caller that has just resolved one itself and would otherwise pay for a second
+/// `GET /workspaces` — and, worse, read a *different* answer from it, since the two lists are
+/// fetched at different moments. `cadre machine add` resolves the workspace before it decides
+/// whether to mint at all, so the resolution has to be reusable rather than repeated.
+///
+/// # Errors
+///
+/// [`relay_json`]'s, or the role sentence for the relay's uniform 401.
+pub async fn mint_auth_key_for(
+    session: &RelaySession,
+    workspace: &Workspace,
+    options: &MintOptions<'_>,
+) -> Result<MintedAuthKey, String> {
+    let workspace = workspace.clone();
     let denied = |status: u16| {
         (status == 401).then(|| {
             format!(

@@ -58,7 +58,50 @@ export function parseServerInvite(raw: string): ServerInvite {
  * good on the server you are already signed in to. A `cadre://join` link carries both, which is what
  * lets a reader notice they are about to redeem it on the wrong server.
  */
-export type WorkspaceInvite = { code: string; relayUrl?: string } | { problem: string };
+export type WorkspaceInvite =
+  | {
+      code: string;
+      relayUrl?: string;
+      /**
+       * Which kind of secret the *link* said this is, when a link said so at all.
+       *
+       * Absent for a bare paste, which carries no such claim and has to be guessed at by
+       * {@link classifyWorkspaceSecret}. Present only for `cadre://join?code=` or `?key=`, and that is
+       * the whole point of having two parameters: a caller that then re-guessed from 43 characters of
+       * base64url would make `key=` buy nothing, and would send a workspace **bearer key** to the
+       * invite-redeem endpoint as its fallback — a secret handed to a call nobody asked for.
+       */
+      kind?: Exclude<WorkspaceSecretShape, "unknown">;
+    }
+  | { problem: string };
+
+/**
+ * What a pasted workspace secret **looks like** — never what it is.
+ *
+ * Two things can be handed to someone joining a workspace, and only one of them existed here before:
+ *
+ * - an **invite code**, redeemed by `controller.joinWorkspace`. `inviteCode`
+ *   (`services/api/internal/org/credentials.go`) is exactly 10 characters of Crockford-ish base32.
+ * - a **workspace auth key**, redeemed by enrolling a machine. `newBearerToken`
+ *   (`services/api/internal/server/accounts_writes.go`) is 32 random bytes base64url ⇒ 43 characters.
+ *   Redeeming one with a user token both enrols the machine *and* joins the person to the workspace
+ *   (`enrollMachine` calls `AddWorkspaceMemberIfAbsent`), which is why an admin can hand one to a
+ *   member who cannot mint their own — the designed enrolment-as-onboarding path.
+ *
+ * **This chooses which call to try first. It never refuses.** The rest of this file's standing rule is
+ * that codes are opaque relay-minted strings and a client validating their shape starts rejecting
+ * secrets the relay considers valid; that rule is not suspended because there are now two kinds. So
+ * `"unknown"` means "try the likelier one and then the other", and a caller that treated it as an
+ * error would be the very bug this comment exists to prevent.
+ */
+export type WorkspaceSecretShape = "invite" | "authKey" | "unknown";
+
+export function classifyWorkspaceSecret(raw: string): WorkspaceSecretShape {
+  const trimmed = raw.trim();
+  if (/^[A-Z2-7]{10}$/.test(trimmed)) return "invite";
+  if (/^[A-Za-z0-9_-]{43}$/.test(trimmed)) return "authKey";
+  return "unknown";
+}
 
 /**
  * Read whatever was pasted into the "invite code" box.
@@ -80,15 +123,28 @@ export function parseWorkspaceInvite(raw: string): WorkspaceInvite {
 
   const link = readJoinLink(trimmed, "That is not an invite link.");
   if ("problem" in link) return link;
-  const code = link.params.get("code")?.trim() ?? "";
+  /*
+   * `code` or `key`, and the parameter is what disambiguates them rather than their shape.
+   *
+   * A link the app generated says which kind it carries, so `classifyWorkspaceSecret` - a guess - is
+   * not consulted for one, and `kind` is what carries that claim out of here. Returning the secret
+   * alone would throw the claim away and leave the caller guessing from 43 characters of base64url,
+   * which is `key=`'s entire reason for existing. `code` wins when both are present: a link carrying
+   * two secrets is not a shape this app mints, and picking the older meaning is the one choice that
+   * cannot change what an existing link does.
+   */
+  const invite = link.params.get("code")?.trim() ?? "";
+  const key = link.params.get("key")?.trim() ?? "";
+  const code = invite !== "" ? invite : key;
+  const kind: Exclude<WorkspaceSecretShape, "unknown"> = invite !== "" ? "invite" : "authKey";
   // A `cadre://join` link with a relay and no code is a *server* invite - `parseServerInvite`'s job,
   // and reached from "Join a server" rather than from this box. Saying so beats redeeming "".
   if (code === "") return { problem: "That link does not carry an invite code." };
   const relay = link.params.get("relay")?.trim() ?? "";
-  if (relay === "") return { code };
+  if (relay === "") return { code, kind };
   const origin = originOf(relay);
   if ("problem" in origin) return origin;
-  return { code, relayUrl: origin.relayUrl };
+  return { code, relayUrl: origin.relayUrl, kind };
 }
 
 /**
@@ -141,6 +197,19 @@ function readJoinLink(
  */
 export function workspaceInviteLink(relayUrl: string, code: string): string {
   const params = new URLSearchParams({ code, relay: relayUrl });
+  return `cadre://join?${params.toString()}`;
+}
+
+/**
+ * The same link for a workspace **auth key**, which onboards a member and enrols their machine in one
+ * redemption.
+ *
+ * A separate parameter rather than reusing `code=` because the two are redeemed by different calls,
+ * and a link that does not say which one it carries leaves the reader guessing from 43 characters of
+ * base64url. `parseWorkspaceInvite` reads both, so a person only ever pastes what they were sent.
+ */
+export function workspaceKeyLink(relayUrl: string, key: string): string {
+  const params = new URLSearchParams({ key, relay: relayUrl });
   return `cadre://join?${params.toString()}`;
 }
 

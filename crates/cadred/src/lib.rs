@@ -183,6 +183,7 @@
 #![forbid(unsafe_code)]
 
 pub mod adapters;
+pub mod bindings;
 pub mod daemon;
 pub mod fs;
 pub mod host;

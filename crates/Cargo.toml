@@ -48,6 +48,13 @@ chrono = { version = "0.4", features = ["serde"] }
 # `suggestions` (`strsim`) or `wrap_help` (`terminal_size`) — see that crate's manifest.
 clap = { version = "4", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 
+# The filesystem watcher, pinned centrally because two crates now want it: `cadre-daemon-support`
+# (mirror discovery's vendor roots, and the worktree status watcher — its manifest explains why
+# `notify-debouncer-*` is deliberately absent) and `cadred` (`bindings/`, so a machine enrolled under
+# a running daemon gets its uplink without a restart). Same version and same features as the pin
+# `cadre-daemon-support` carried alone, so this is a move rather than a new build-graph edge.
+notify = { version = "8", default-features = false, features = ["macos_fsevent"] }
+
 # Crypto — chosen to match what `@cadre/crypto` actually uses (tweetnacl + ed2curve +
 # hash-wasm + shamir-secret-sharing), not to a general-purpose wishlist.
 ed25519-dalek = { version = "2", features = ["rand_core"] }

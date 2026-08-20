@@ -74,6 +74,12 @@ pub const USAGE: &str = r#"usage:
     keypair (archive grants are sealed to it), this machine's relay binding, and every running
     session. Name a relay to pick which account on a machine holding several.
   cadre bindings
+  cadre machine add [<relay-url>] [--workspace <id|name>] [--name <machine-name>] [--key-stdin] [--json]
+    add the machine you are on to a workspace, in one command: it mints the enrollment key and
+    spends it here, so no key is ever printed or passed as an argument. Minting needs owner or
+    admin; a member is handed a key by somebody who has it and pipes it in with --key-stdin,
+    which joins them to the workspace at the same time. Restart the daemon afterwards to bring
+    the new uplink up. Running it twice is a no-op rather than a second machine.
   cadre accounts list [--json] [--all]
   cadre accounts upsert
     the credential store the desktop app reads. `upsert` takes one account as JSON on stdin,
@@ -112,6 +118,7 @@ mod tests {
             "cadre --version", "cadre up ", "cadre daemon start ", "cadre daemon mirror ",
             "cadre daemon enable ",
             "cadre login <relay-url> [", "cadre login <relay-url> --key ", "cadre bindings",
+            "cadre machine add ",
             "cadre logout [relay-url] [", "cadre accounts list ", "cadre accounts upsert",
             "cadre invite [", "cadre invite list ", "cadre invite revoke ",
             "cadre workspaces [", "cadre workspaces create ",

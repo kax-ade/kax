@@ -396,6 +396,91 @@ pub fn read_bindings(config_dir: &Path) -> Vec<Binding> {
     bindings
 }
 
+/// Whether two spellings name the same relay, ignoring one trailing slash.
+///
+/// Three copies of this rule existed before it was named here — `login_verb`, `machine_verb` and
+/// the client's `sameRelay` — and they have to agree: a binding stores whatever URL the enrolment
+/// used, the client holds whatever the membership was saved with, and `https://relay.test` against
+/// `https://relay.test/` deciding they are two relays is how a machine gets enrolled twice. This is
+/// the Rust home of it; `packages/client/src/daemon/enrolment.ts` is the TypeScript one.
+#[must_use]
+pub fn same_relay(a: &str, b: &str) -> bool {
+    a.strip_suffix('/').unwrap_or(a) == b.strip_suffix('/').unwrap_or(b)
+}
+
+/// Whether `binding` already covers `(relay_url, workspace_id, account_id)` — **the one-machine
+/// invariant**.
+///
+/// # Why the tuple is these three fields
+///
+/// A daemon must end up with **one machine in one workspace**, and the relay cannot enforce that:
+/// `Machine` has `UNIQUE ("publicKey")` and a non-unique `Machine_workspaceId_idx`, no column
+/// identifies the host, and every enrolment mints a fresh keypair — so every enrolment is unique by
+/// construction and the relay has no way to know two rows are the same computer
+/// (`services/api/migrations/00003_public_baseline.sql`). Enforcement therefore has to be local, in
+/// the config directory, which is the only place the box is known at all.
+///
+/// The harm is not untidiness. Projects are **daemon**-scoped — one `ProjectManager` over
+/// `state_dir/state.json` with `worktree_root = state_dir/worktrees`, built before any binding and
+/// shared by every uplink — while the relay attributes a checkout to a *machine*
+/// (`ProjectCheckout.machineId text NOT NULL`, with no unique index on that table at all). Two
+/// bindings in one workspace therefore advertise the *same local directory* as two checkouts under
+/// two machine ids, and nothing on either side can tell they are one path on one box. `Session`
+/// has the same shape.
+///
+/// **`account_id` is part of the key, deliberately.** `Machine.ownerUserId` is the enroller, each
+/// binding holds its own `secret_key` at mode `0o600`, and two humans sharing a box must get
+/// separate machine rows — collapsing them would mean sharing a private key between accounts, which
+/// is a security regression rather than a tidy-up. An empty `account_id` (`--machine-only`, or a
+/// binding written before accounts existed) is a value like any other, so two machine-only
+/// enrolments on one relay still collapse to one.
+///
+/// **An empty `workspace_id` on either side matches everything on its relay.** Those exist —
+/// bindings predating the field, and enrolments whose key named no workspace — and this is the same
+/// rule the GUI already applies when it decides whether to offer the "add this machine" row
+/// (`servesTarget` in `packages/client/src/daemon/enrolment.ts`). Stated rather than left implicit,
+/// because it has a consequence worth knowing: a binding that names no workspace *satisfies* the
+/// invariant for every named workspace on its relay, so it blocks a later named enrolment by the
+/// same account. The escape hatch is the binding file, which an operator can delete.
+///
+/// The alternative — treating an unscoped binding as disjoint from every named workspace — was
+/// considered and refused, because the two failure modes are not symmetric. A false *match* costs a
+/// refused enrolment an operator can undo by deleting one file. A false *miss* mints a second machine
+/// row on the relay, and the relay serves no machine-delete, so nothing can undo it. It is also the
+/// rule the GUI already applies when deciding whether to offer the row, and two disagreeing answers
+/// to "is this box already enrolled" would be worse than either. (Raised by review, which was right
+/// that the false refusal is real.)
+#[must_use]
+pub fn binding_serves(
+    binding: &Binding,
+    relay_url: &str,
+    workspace_id: &str,
+    account_id: &str,
+) -> bool {
+    same_relay(&binding.relay_url, relay_url)
+        && binding.account_id == account_id
+        && (binding.workspace_id.is_empty()
+            || workspace_id.is_empty()
+            || binding.workspace_id == workspace_id)
+}
+
+/// The binding that already serves this tuple, if there is one. See [`binding_serves`].
+///
+/// Sorted by id through [`read_bindings`], so a config directory holding two matches (written before
+/// the invariant existed) answers the same one every time rather than whichever the filesystem
+/// happened to hand back first.
+#[must_use]
+pub fn find_binding(
+    config_dir: &Path,
+    relay_url: &str,
+    workspace_id: &str,
+    account_id: &str,
+) -> Option<Binding> {
+    read_bindings(config_dir)
+        .into_iter()
+        .find(|binding| binding_serves(binding, relay_url, workspace_id, account_id))
+}
+
 /// `accounts/<accountId>.json` — one relay account this machine is signed in to.
 ///
 /// The multi-account counterpart of [`UserConfig`], which held exactly one of these and so could
@@ -1052,6 +1137,70 @@ mod tests {
         std::fs::write(dir.join("bindings/broken.json"), "{}").expect("write");
         let ids: Vec<String> = read_bindings(&dir).into_iter().map(|b| b.binding_id).collect();
         assert_eq!(ids, vec!["aaa".to_string(), "zzz".to_string()]);
+    }
+
+    /// The one-machine invariant's predicate, at each of its four edges. See [`binding_serves`] for
+    /// why the tuple is `(relay, workspace, account)` and what an empty workspace means.
+    #[test]
+    fn a_binding_serves_one_relay_one_workspace_and_one_account() {
+        let binding = |relay: &str, workspace: &str, account: &str| Binding {
+            binding_id: "b".into(),
+            relay_url: relay.into(),
+            machine_id: "m".into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            workspace_id: workspace.into(),
+            account_id: account.into(),
+        };
+        let mine = binding("http://relay.test", "w-1", "acct-1");
+
+        assert!(binding_serves(&mine, "http://relay.test", "w-1", "acct-1"));
+        // One trailing slash is the same relay -- the difference that enrols a machine twice.
+        assert!(binding_serves(&mine, "http://relay.test/", "w-1", "acct-1"));
+        assert!(!binding_serves(&mine, "http://other.test", "w-1", "acct-1"), "a different relay");
+        assert!(!binding_serves(&mine, "http://relay.test", "w-2", "acct-1"), "a sibling workspace");
+        // **The account leg, which is the security-relevant one.** Two humans sharing a box get two
+        // machine rows, because collapsing them would mean sharing a `0o600` private key between
+        // accounts.
+        assert!(!binding_serves(&mine, "http://relay.test", "w-1", "acct-2"), "another account");
+
+        // An empty workspace on either side matches everything on its relay, which is the rule the
+        // GUI's `servesTarget` already applies. Documented in `binding_serves`, asserted here.
+        let unscoped = binding("http://relay.test", "", "acct-1");
+        assert!(binding_serves(&unscoped, "http://relay.test", "w-1", "acct-1"));
+        assert!(binding_serves(&mine, "http://relay.test", "", "acct-1"));
+        // An empty *account* is a value like any other -- `--machine-only`, and bindings written
+        // before accounts existed -- so two of those on one relay still collapse to one, and neither
+        // collapses into a signed-in account's.
+        let nobody = binding("http://relay.test", "w-1", "");
+        assert!(binding_serves(&nobody, "http://relay.test", "w-1", ""));
+        assert!(!binding_serves(&nobody, "http://relay.test", "w-1", "acct-1"));
+    }
+
+    #[test]
+    fn find_binding_answers_the_lowest_id_when_a_config_dir_holds_two_matches() {
+        // Two bindings for one tuple should not exist -- that is what the mint-site check is for --
+        // but a config dir written before the check did can hold them, and then the answer must be
+        // stable rather than whatever the filesystem enumerated first.
+        let dir = temp_dir("find-binding");
+        let binding = |id: &str, machine: &str| Binding {
+            binding_id: id.into(),
+            relay_url: "http://relay.test".into(),
+            machine_id: machine.into(),
+            public_key: "pk".into(),
+            secret_key: "sk".into(),
+            workspace_id: "w-1".into(),
+            account_id: "acct-1".into(),
+        };
+        append_binding(&dir, &binding("zzz", "m-z")).expect("zzz");
+        append_binding(&dir, &binding("aaa", "m-a")).expect("aaa");
+
+        assert_eq!(
+            find_binding(&dir, "http://relay.test", "w-1", "acct-1").map(|b| b.machine_id),
+            Some("m-a".to_string())
+        );
+        assert_eq!(find_binding(&dir, "http://relay.test", "w-1", "acct-9"), None);
+        assert_eq!(find_binding(&dir, "http://relay.test", "w-9", "acct-1"), None);
     }
 
     /// `pair.test.ts`: "appends and reads bindings in stable order", including the `0o600` check
