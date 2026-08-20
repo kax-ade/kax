@@ -38,6 +38,14 @@ import {
   scopeKey,
   type SelectionMemory,
 } from "./selectionMemory.js";
+import {
+  clearDraft,
+  emptyDrafts,
+  loadDrafts,
+  putDraft,
+  type DraftChat,
+  type DraftMap,
+} from "./drafts.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
@@ -215,6 +223,17 @@ export interface SessionState {
    * `docs/superpowers/specs/2026-08-20-scope-selection-memory-design.md`.
    */
   selectionMemory: SelectionMemory;
+  /**
+   * Machines whose session list is folded away in the chat list, by machine id.
+   *
+   * A record rather than an array so a row can test membership without scanning, and because that is
+   * also the shape that survives `JSON.parse` without a length to validate. Uncapped: machine ids are
+   * bounded by machines the user has, unlike the `cwd:` keys that forced a cap on
+   * {@link selectionMemory}.
+   */
+  collapsedMachines: Record<string, true>;
+  /** Unsent chats, one per machine. See `drafts.ts`. */
+  drafts: DraftMap;
   connection: ConnectionState;
   connectionError?: string;
   transportMode?: TransportInfo;
@@ -431,6 +450,10 @@ export interface SessionState {
   applyEvent(event: DaemonEventMsg, contextId?: ContextId): void;
 
   setKeybindings(bindings: KeyBindings): void;
+  setMachineCollapsed(machineId: string, collapsed: boolean): void;
+  /** Merge a patch into one machine's draft, creating it if absent. */
+  setDraft(machineId: string, patch: Partial<DraftChat>): void;
+  discardDraft(machineId: string): void;
   setActiveProjectKey(key: string | undefined): void;
   setOrgTree(tree: OrgTree | undefined, contextId?: ContextId): void;
   applyOrgEvent(event: OrgEvent, contextId?: ContextId): void;
@@ -454,6 +477,8 @@ interface PersistedSettings {
   dockLayout?: unknown;
   keybindings: KeyBindings;
   selectionMemory: SelectionMemory;
+  collapsedMachines: Record<string, true>;
+  drafts: DraftMap;
 }
 
 /**
@@ -507,7 +532,26 @@ function defaultSettings(): PersistedSettings {
     pinnedWorkspaces: [],
     keybindings: DEFAULT_KEYBINDINGS,
     selectionMemory: emptySelectionMemory(),
+    collapsedMachines: {},
+    drafts: emptyDrafts(),
   };
+}
+
+/**
+ * Validate a stored collapsed-machines record.
+ *
+ * Only `true` is accepted as a value, so a `false` written by a future build that decided to store
+ * both states reads as "not collapsed" rather than as a truthy object. Keys are taken as they come:
+ * a machine id the roster no longer has costs one dead entry, and dropping it here would forget the
+ * fold on a machine that is merely offline.
+ */
+function loadCollapsedMachines(value: unknown): Record<string, true> {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
+  const collapsed: Record<string, true> = {};
+  for (const [machineId, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (entry === true) collapsed[machineId] = true;
+  }
+  return collapsed;
 }
 
 /**
@@ -716,6 +760,10 @@ function parseSettings(raw: string | null | undefined): { settings: PersistedSet
       // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
       // stored value, and this one has been validated entry by entry and possibly migrated.
       selectionMemory,
+      // Same rule: `parsed` is a cast rather than a parse, so a hand-edited file could put anything
+      // here. Both are validated entry by entry and a bad entry costs that entry.
+      collapsedMachines: loadCollapsedMachines(parsed.collapsedMachines),
+      drafts: loadDrafts(parsed.drafts),
     };
     /*
      * Written back only when something was actually upgraded, so a boot that changed nothing does
@@ -1007,6 +1055,8 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     dockLayout: s.dockLayout,
     keybindings: s.keybindings,
     selectionMemory: s.selectionMemory,
+    collapsedMachines: s.collapsedMachines,
+    drafts: s.drafts,
   };
 }
 
@@ -1221,6 +1271,8 @@ export function createSessionStore(options: {
     keybindings: initial.keybindings,
     lastServerId: initial.lastServerId,
     selectionMemory: initial.selectionMemory,
+    collapsedMachines: initial.collapsedMachines,
+    drafts: initial.drafts,
     // Projected, not stored. The store is always constructed on the local context - `boot.ts`
     // switches to the restored one afterwards, which restores that scope's own entry - so this is
     // the local scope's project and nothing else's.
@@ -1657,6 +1709,32 @@ export function createSessionStore(options: {
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
+    /**
+     * Fold or unfold one machine's session list.
+     *
+     * An unfolded machine is *deleted* rather than stored as `false`, so "never folded" and "unfolded
+     * again" are one state. The alternative accumulates an entry per machine the user has ever
+     * clicked, in a document that is rewritten whole on every write.
+     */
+    setMachineCollapsed: (machineId, collapsed) => {
+      const current = get().collapsedMachines;
+      if ((current[machineId] === true) === collapsed) return;
+      const next = { ...current };
+      if (collapsed) next[machineId] = true;
+      else delete next[machineId];
+      set({ collapsedMachines: next });
+      saveSettings(currentSettings(get));
+    },
+    setDraft: (machineId, patch) => {
+      set({ drafts: putDraft(get().drafts, machineId, patch) });
+      saveSettings(currentSettings(get));
+    },
+    discardDraft: (machineId) => {
+      const next = clearDraft(get().drafts, machineId);
+      if (next === get().drafts) return;
+      set({ drafts: next });
+      saveSettings(currentSettings(get));
+    },
     /**
      * Choose a project, and follow it to the session that project was last left on.
      *
