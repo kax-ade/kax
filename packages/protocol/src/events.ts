@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { SessionId, MachineId, Timestamp, Vendor, UserId, DisplayName, RequestId, Role, ProjectId, WorktreeId, ConversationId } from "./primitives.js";
-import { MachineCapabilitiesField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
+import { MachineCapabilitiesField, MachineModel, MachineModelsField, ModeRefusalReason, SessionMode, VendorUnavailable } from "./binding.js";
 import { openEnum } from "./open-enum.js";
 import { PathStyleField } from "./paths.js";
 import { PtyActivity, PtyOutput, PtySnapshot } from "./pty.js";
@@ -924,6 +924,15 @@ export const DaemonInfoResult = z.object({
    */
   adapters: MachineCapabilitiesField,
   /**
+   * The models this machine can start each of its vendors with — the vendor's own list plus any id
+   * the user added to `~/.cadre/config.json`.
+   *
+   * Optional, and absent means "not advertised" rather than "none": a daemon that has not yet
+   * launched a claude session has harvested nothing, because the list comes from the `initialize`
+   * response of a real session rather than from a probe. See {@link MachineModelsField}.
+   */
+  models: MachineModelsField,
+  /**
    * This machine's path rules — drive letters and case folding, or neither.
    *
    * Local as well as remote, and not because a GUI on the same box could not sniff its own OS: it
@@ -939,6 +948,26 @@ export const DaemonInfoResult = z.object({
   bindings: z.array(DaemonBindingInfo),
 });
 export type DaemonInfoResultMsg = z.infer<typeof DaemonInfoResult>;
+
+/**
+ * The answer to `machine.models.read`, and to a `machine.models.write` that succeeded.
+ *
+ * `models` is **required and may be empty**, unlike the same-named field on
+ * `daemon.info.result`. The difference is not an inconsistency: there, absence means "this daemon
+ * does not advertise models"; here, the daemon has just been asked directly, so an empty array is a
+ * real answer — no vendor list harvested yet and no custom id configured.
+ *
+ * A write is answered with the state *after* the write, so a client never has to re-read to find
+ * out what it now has, and two clients editing the same machine converge on what the daemon holds
+ * rather than on what each of them sent.
+ */
+export const MachineModelsResult = z.object({
+  type: z.literal("machine.models.result"),
+  /** Echoed from the command, so a client can settle the promise it made. */
+  requestId: RequestId.optional(),
+  models: z.array(MachineModel),
+});
+export type MachineModelsResultMsg = z.infer<typeof MachineModelsResult>;
 
 export const DaemonShutdownAck = z.object({
   type: z.literal("daemon.shutdown.ack"),
@@ -985,6 +1014,7 @@ export type RequestCancelledMsg = z.infer<typeof RequestCancelled>;
 export const DaemonEvent = z.discriminatedUnion("type", [
   DaemonInfoResult,
   DaemonShutdownAck,
+  MachineModelsResult,
   SessionEvent,
   SessionListResult,
   SessionLifecycle,

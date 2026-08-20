@@ -654,6 +654,10 @@ pub enum ClientCommand {
     DaemonInfoCmd(DaemonInfoCmd),
     /// `type`: `daemon.shutdown`
     DaemonShutdownCmd(DaemonShutdownCmd),
+    /// `type`: `machine.models.read`
+    MachineModelsReadCmd(MachineModelsReadCmd),
+    /// `type`: `machine.models.write`
+    MachineModelsWriteCmd(MachineModelsWriteCmd),
     /// `type`: `session.spawn`
     SessionSpawn(SessionSpawn),
     /// `type`: `session.setModel`
@@ -767,6 +771,12 @@ impl<'de> serde::Deserialize<'de> for ClientCommand {
                 .map_err(D::Error::custom),
             Some("daemon.shutdown") => serde_json::from_value(value)
                 .map(Self::DaemonShutdownCmd)
+                .map_err(D::Error::custom),
+            Some("machine.models.read") => serde_json::from_value(value)
+                .map(Self::MachineModelsReadCmd)
+                .map_err(D::Error::custom),
+            Some("machine.models.write") => serde_json::from_value(value)
+                .map(Self::MachineModelsWriteCmd)
                 .map_err(D::Error::custom),
             Some("session.spawn") => serde_json::from_value(value)
                 .map(Self::SessionSpawn)
@@ -968,6 +978,8 @@ pub enum DaemonEvent {
     DaemonInfoResult(DaemonInfoResult),
     /// `type`: `daemon.shutdown.ack`
     DaemonShutdownAck(DaemonShutdownAck),
+    /// `type`: `machine.models.result`
+    MachineModelsResult(MachineModelsResult),
     /// `type`: `session.event`
     SessionEvent(SessionEvent),
     /// `type`: `session.list.result`
@@ -1053,6 +1065,9 @@ impl<'de> serde::Deserialize<'de> for DaemonEvent {
                 .map_err(D::Error::custom),
             Some("daemon.shutdown.ack") => serde_json::from_value(value)
                 .map(Self::DaemonShutdownAck)
+                .map_err(D::Error::custom),
+            Some("machine.models.result") => serde_json::from_value(value)
+                .map(Self::MachineModelsResult)
                 .map_err(D::Error::custom),
             Some("session.event") => serde_json::from_value(value)
                 .map(Self::SessionEvent)
@@ -1184,6 +1199,8 @@ pub struct DaemonInfoResult {
     pub capabilities: Vec<Vendor>,
     #[serde(rename = "logFile")]
     pub log_file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub models: Option<MachineModelsField>,
     #[serde(rename = "nodeVersion")]
     pub node_version: String,
     pub nonce: String,
@@ -2427,6 +2444,8 @@ pub struct MachineInfo {
     pub last_seen_at: Timestamp,
     #[serde(rename = "machineId")]
     pub machine_id: MachineId,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub models: Option<MachineModelsField>,
     pub name: String,
     pub online: bool,
     /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
@@ -2450,6 +2469,70 @@ pub struct MachineJoin {
 impl MachineJoin {
     /// The value the artifact pins `type` to.
     pub const TYPE: &'static str = "machine.join";
+}
+
+/// `#/$defs/MachineModel`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineModel {
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub description: Option<String>,
+    pub id: String,
+    pub label: String,
+    pub source: ModelSource,
+    pub vendor: Vendor,
+}
+
+/// `#/$defs/MachineModelsField`
+pub type MachineModelsField = Vec<MachineModel>;
+
+/// `#/$defs/MachineModelsReadCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineModelsReadCmd {
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineModelsReadCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.models.read";
+}
+
+/// `#/$defs/MachineModelsResult`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineModelsResult {
+    pub models: Vec<MachineModel>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+}
+
+impl MachineModelsResult {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.models.result";
+}
+
+/// `#/$defs/MachineModelsWriteCmd`
+///
+/// Unknown keys are accepted and **dropped**, as zod's `.strip()` does.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MachineModelsWriteCmd {
+    pub ids: Vec<String>,
+    #[serde(rename = "requestId", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub request_id: Option<RequestId>,
+    pub r#type: String,
+    pub vendor: Vendor,
+}
+
+impl MachineModelsWriteCmd {
+    /// The value the artifact pins `type` to.
+    pub const TYPE: &'static str = "machine.models.write";
 }
 
 /// `#/$defs/MachineOwnerResponse`
@@ -2664,6 +2747,15 @@ impl<'de> serde::Deserialize<'de> for ModeRefusalReason {
     }
 }
 
+
+/// `#/$defs/ModelSource`
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub enum ModelSource {
+    #[serde(rename = "vendor")]
+    Vendor,
+    #[serde(rename = "custom")]
+    Custom,
+}
 
 /// `#/$defs/OrgCheckoutInfo`
 ///
@@ -5636,6 +5728,8 @@ pub struct UplinkHello {
     pub capabilities: Vec<Vendor>,
     #[serde(rename = "fenceEpoch", default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
     pub fence_epoch: Option<SharedFenceEpoch>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "crate::serde_support::optional_non_null")]
+    pub models: Option<MachineModelsField>,
     /// **Degrades instead of failing.** An unrecognised value reads as `None` rather than
     /// rejecting the enclosing message, matching zod. See `OPEN_ENUMS` in `codegen.rs`.
     ///

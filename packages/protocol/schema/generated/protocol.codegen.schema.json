@@ -960,6 +960,12 @@
           "$ref": "#/$defs/DaemonShutdownCmd"
         },
         {
+          "$ref": "#/$defs/MachineModelsReadCmd"
+        },
+        {
+          "$ref": "#/$defs/MachineModelsWriteCmd"
+        },
+        {
           "$ref": "#/$defs/SessionSpawn"
         },
         {
@@ -1171,6 +1177,9 @@
           "$ref": "#/$defs/DaemonShutdownAck"
         },
         {
+          "$ref": "#/$defs/MachineModelsResult"
+        },
+        {
           "$ref": "#/$defs/SessionEvent"
         },
         {
@@ -1350,6 +1359,9 @@
         },
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
+        },
+        "models": {
+          "$ref": "#/$defs/MachineModelsField"
         },
         "pathStyle": {
           "$ref": "#/$defs/PathStyleField"
@@ -2829,6 +2841,9 @@
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
         },
+        "models": {
+          "$ref": "#/$defs/MachineModelsField"
+        },
         "pathStyle": {
           "$ref": "#/$defs/PathStyleField"
         }
@@ -2855,6 +2870,115 @@
       "required": [
         "type",
         "machineId"
+      ],
+      "additionalProperties": false
+    },
+    "MachineModel": {
+      "type": "object",
+      "properties": {
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "label": {
+          "type": "string",
+          "minLength": 1
+        },
+        "description": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/ModelSource"
+        }
+      },
+      "required": [
+        "vendor",
+        "id",
+        "label",
+        "source"
+      ],
+      "additionalProperties": false
+    },
+    "MachineModelsField": {
+      "anyOf": [
+        {
+          "not": {}
+        },
+        {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineModel"
+          }
+        }
+      ]
+    },
+    "MachineModelsReadCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.models.read"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "additionalProperties": false
+    },
+    "MachineModelsResult": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.models.result"
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        },
+        "models": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/MachineModel"
+          }
+        }
+      },
+      "required": [
+        "type",
+        "models"
+      ],
+      "additionalProperties": false
+    },
+    "MachineModelsWriteCmd": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "type": "string",
+          "const": "machine.models.write"
+        },
+        "vendor": {
+          "$ref": "#/$defs/Vendor"
+        },
+        "ids": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "requestId": {
+          "$ref": "#/$defs/RequestId"
+        }
+      },
+      "required": [
+        "type",
+        "vendor",
+        "ids"
       ],
       "additionalProperties": false
     },
@@ -3003,6 +3127,13 @@
         "vendor-has-no-adapter",
         "not-registered-here",
         "takeover-not-supported"
+      ]
+    },
+    "ModelSource": {
+      "type": "string",
+      "enum": [
+        "vendor",
+        "custom"
       ]
     },
     "OrgCheckoutInfo": {
@@ -6072,6 +6203,9 @@
         },
         "adapters": {
           "$ref": "#/$defs/MachineCapabilitiesField"
+        },
+        "models": {
+          "$ref": "#/$defs/MachineModelsField"
         },
         "pathStyle": {
           "$ref": "#/$defs/PathStyleField"
