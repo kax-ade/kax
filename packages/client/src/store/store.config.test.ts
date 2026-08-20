@@ -182,14 +182,21 @@ describe("writing settings to the machine", () => {
 
   it("collapses changes queued behind an in-flight write, keeping only the newest", async () => {
     const order: string[] = [];
-    let release: (() => void) | undefined;
-    const first = new Promise<void>((resolve) => { release = resolve; });
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const second = new Promise<void>((resolve) => { releaseSecond = resolve; });
     const store: ConfigStore = {
       external: true,
       async read() { return undefined; },
       async write(_name, body) {
         const themeId = (JSON.parse(body) as { themeId: string }).themeId;
-        if (order.length === 0) await first; // hold the first write open
+        // Both writes are held, so the settlement promise can be observed *while* the coalesced
+        // follow-up is still in flight. Holding only the first would let the follow-up finish before
+        // the assertions ran, and an implementation that settled after the first write - the exact
+        // regression `configWritesSettled` must not permit - would still have passed.
+        if (order.length === 0) await first;
+        else if (order.length === 1) await second;
         order.push(themeId);
       },
       async list() { return []; },
@@ -206,12 +213,61 @@ describe("writing settings to the machine", () => {
     session.getState().setThemeId("a");
     session.getState().setThemeId("b");
     session.getState().setThemeId("c");
-    release?.();
-    await flushConfigWritesForTests();
 
+    let settled = false;
+    const flushed = flushConfigWritesForTests().then(() => { settled = true; });
+    releaseFirst?.();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    // "b" was dropped, and settlement has NOT been reported while "c" is still on its way.
+    expect(order).toEqual(["held"]);
+    expect(settled).toBe(false);
+
+    releaseSecond?.();
+    await flushed;
+
+    expect(settled).toBe(true);
     expect(order).toEqual(["held", "c"]);
     // The drain has to leave the newest body on disk, not merely stop writing.
     expect(session.getState().themeId).toBe("c");
+  });
+
+  /**
+   * The reset seam cannot cancel a write already awaiting its store, so the risk is what the stale
+   * drain does *next*: with one shared queue it could take a body meant for the new location and
+   * write it to the old one, and clear the new drain's `draining` flag on the way out.
+   */
+  it("does not let a drain left over from a reset write to the store that replaced it", async () => {
+    let releaseOld: (() => void) | undefined;
+    const held = new Promise<void>((resolve) => { releaseOld = resolve; });
+    const oldWrites: string[] = [];
+    const oldStore: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write(_name, body) {
+        oldWrites.push((JSON.parse(body) as { themeId: string }).themeId);
+        await held;
+      },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const oldSession = createSessionStore({ settings: adoptConfig(await resolveSettings(oldStore), oldStore) });
+    oldSession.getState().setThemeId("doomed");
+
+    // The location goes away while that write is still parked.
+    resetConfigLocationForTests();
+
+    const fresh = machineStore();
+    const newSession = createSessionStore({ settings: adoptConfig(await resolveSettings(fresh.store), fresh.store) });
+    newSession.getState().setThemeId("current");
+
+    releaseOld?.();
+    await flushConfigWritesForTests();
+
+    expect(fresh.writes.map((write) => (JSON.parse(write.body) as { themeId: string }).themeId)).toEqual(["current"]);
+    // The retired drain wrote only what it had already taken, and never the new location's document.
+    expect(oldWrites).toEqual(["doomed"]);
   });
 
   it("keeps the app running when a write fails, and says so", async () => {

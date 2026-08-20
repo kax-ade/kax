@@ -856,6 +856,20 @@ let queuedConfigBody: string | undefined;
 let drainingConfig = false;
 
 /**
+ * Which config location the live drain belongs to.
+ *
+ * Bumped by {@link resetConfigLocationForTests}, which cannot cancel a write already awaiting its
+ * store. The chained version had the same un-cancellable write, but it kept no shared queue -- so a
+ * stale continuation could only finish writing to its own store, which is harmless. Sharing a queue
+ * makes it able to do two things that are not: take a body queued for the *new* store and write it to
+ * the old one, and clear `drainingConfig` out from under a drain that is still running, which admits
+ * two concurrent drains. The generation is what makes a stale drain notice it is stale.
+ *
+ * Raised by an independent review of the coalescing change.
+ */
+let configGeneration = 0;
+
+/**
  * Queue `body`, and start draining if nothing else is.
  *
  * The drain loop is what lets {@link pendingConfigWrite} keep meaning "everything queued has
@@ -867,23 +881,31 @@ function queueConfigWrite(store: ConfigStore, body: string): void {
   queuedConfigBody = body;
   if (drainingConfig) return;
   drainingConfig = true;
+  const generation = configGeneration;
   pendingConfigWrite = (async () => {
-    while (queuedConfigBody !== undefined) {
-      const next = queuedConfigBody;
-      queuedConfigBody = undefined;
-      try {
-        await store.write(SETTINGS_DOC, next);
-        lastConfigWriteFailed = false;
-      } catch (error: unknown) {
-        // Not thrown: the in-memory state is already correct and the caller - a click, or a
-        // keystroke - cannot act on the failure. It surfaces as a preference that did not survive a
-        // restart, which is worth a log line rather than a broken interaction. The flag is what lets
-        // the *migration* act on it.
-        lastConfigWriteFailed = true;
-        console.error("[cadre] settings could not be written to the machine config store", error);
+    try {
+      // Checked *before* taking a body, not after: a stale drain that took one would write a document
+      // meant for the new store into the old one.
+      while (generation === configGeneration && queuedConfigBody !== undefined) {
+        const next = queuedConfigBody;
+        queuedConfigBody = undefined;
+        try {
+          await store.write(SETTINGS_DOC, next);
+          if (generation === configGeneration) lastConfigWriteFailed = false;
+        } catch (error: unknown) {
+          // Not thrown: the in-memory state is already correct and the caller - a click, or a
+          // keystroke - cannot act on the failure. It surfaces as a preference that did not survive a
+          // restart, which is worth a log line rather than a broken interaction. The flag is what
+          // lets the *migration* act on it.
+          if (generation === configGeneration) lastConfigWriteFailed = true;
+          console.error("[cadre] settings could not be written to the machine config store", error);
+        }
       }
+    } finally {
+      // Only ever clears its own drain. A stale one that cleared this would hand a second drain the
+      // right to start beside the one still running.
+      if (generation === configGeneration) drainingConfig = false;
     }
-    drainingConfig = false;
   })();
 }
 
@@ -1004,6 +1026,9 @@ export function resetConfigLocationForTests(): void {
   pendingConfigWrite = Promise.resolve();
   queuedConfigBody = undefined;
   drainingConfig = false;
+  // Retires any drain still awaiting the store this reset is walking away from. See
+  // {@link configGeneration}.
+  configGeneration += 1;
   lastConfigWriteFailed = false;
 }
 
