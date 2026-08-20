@@ -137,6 +137,29 @@ impl AgentAdapter for GeminiAcpAdapter {
         }
     }
 
+    /// **Always empty, and it is the dependency's shape rather than a gap here.**
+    ///
+    /// The other two vendors' lists are harvested from a reply CADRE already receives — claude's
+    /// from `initialize`, codex's from `model/list` — and this is the third case: `gemini --acp`
+    /// 0.55.1 **does** answer `session/new` with a `models` block (`availableModels` plus
+    /// `currentModelId`), and `agent-client-protocol` 2.0.0's `NewSessionResponse` has no field for
+    /// it, so serde discards it before this crate can read it. That is measured, not assumed; it is
+    /// the same reason [`Self::set_model`] refuses, spelled out at length there.
+    ///
+    /// **Deliberately not worked around.** The two available workarounds are a fork of the SDK and a
+    /// hand-rolled second parse of a frame the SDK already consumed; both mean owning a copy of a
+    /// vendor protocol to recover a menu, and the 2026-08-21 design put an upstream fix explicitly
+    /// out of scope for this work. A user who wants a Gemini model can add it as a custom id in the
+    /// `models` section of `~/.cadre/config.json`, which reaches the same picker with the same
+    /// consequences — an unknown id fails at the vendor, exactly as it does for the other two.
+    ///
+    /// So the default would already have been correct. It is written out because an empty list here
+    /// is a *recorded limitation* and a reader who found only the trait default would have no way to
+    /// tell that from nobody having got round to it.
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        Vec::new()
+    }
+
     async fn start(
         &self,
         opts: SpawnOptions,

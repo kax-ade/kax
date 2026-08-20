@@ -24,6 +24,18 @@
         "userAgent"
       ]
     },
+    "ClientRequest|model/list|params": {
+      "alternatives": 1,
+      "present": true,
+      "required": []
+    },
+    "ClientRequest|model/list|result": {
+      "alternatives": 1,
+      "present": true,
+      "required": [
+        "data"
+      ]
+    },
     "ClientRequest|thread/resume|params": {
       "alternatives": 1,
       "present": true,
@@ -276,6 +288,21 @@
       "present": true,
       "stringValues": [],
       "types": [
+        "string"
+      ]
+    },
+    "ClientRequest|model/list|result|data": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "array"
+      ]
+    },
+    "ClientRequest|model/list|result|nextCursor": {
+      "present": true,
+      "stringValues": [],
+      "types": [
+        "null",
         "string"
       ]
     },

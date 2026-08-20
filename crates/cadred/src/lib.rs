@@ -190,6 +190,7 @@ pub mod host;
 pub mod http;
 pub mod lock;
 pub mod mirror;
+pub mod models;
 pub mod paths;
 pub mod projects;
 pub mod shell;

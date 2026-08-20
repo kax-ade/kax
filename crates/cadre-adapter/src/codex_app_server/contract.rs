@@ -381,6 +381,32 @@ pub const CONTRACT: &[MethodSpec] = &[
                below the granularity this gate checks; the claim is that `input` is still an array \
                on the params object.",
     },
+    MethodSpec {
+        method: "model/list",
+        role: Role::ClientRequest,
+        provenance: Provenance::Recorded,
+        claims: &[
+            Claim::reads(At::Result, "data", Shape::Array, "adapter.rs::harvest_codex_models"),
+            Claim::reads(
+                At::Result,
+                "nextCursor",
+                Shape::Text,
+                "adapter.rs::harvest_codex_models",
+            ),
+        ],
+        note: "The model advertisement (design 2026-08-21 §5.2). Asked once per session, in a \
+               detached task after the handshake, so it is on no critical path. \
+               **No `At::Params` claim, and the absence is the statement**: every member of \
+               `ModelListParams` is optional at the recorded build, so CADRE sends `{}` and \
+               depends on nothing inside it — `includeHidden` is deliberately left at its default, \
+               because the vendor's own word for those models is \"hidden from the default picker \
+               list\" and this list is a picker. The element shape under `data` is below this \
+               gate's granularity, exactly as `turn/start`'s `input` elements are; \
+               `models.rs::codex_models_from_list` reads `id`, `displayName`, `description` and \
+               `hidden` defensively for that reason, and a renamed member costs that entry rather \
+               than the list. `nextCursor` is claimed because dropping it would silently truncate \
+               a paginated answer to its first page.",
+    },
     // ------------------------------------------------------------------ approvals we answer
     MethodSpec {
         method: "execCommandApproval",

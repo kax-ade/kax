@@ -109,14 +109,23 @@ func TestAnUplinkHelloSeedsTheRegistryForWhoeverMaySeeTheMachine(t *testing.T) {
 	if _, advertised := info["adapters"]; advertised {
 		t.Errorf("adapters was present before any hello advertised it: %v", info)
 	}
+	// Same rule for models, and it bites harder: a machine harvests its model lists from sessions
+	// rather than probing for them, so a daemon that has just started genuinely has none and every
+	// client must read the silence as "unknown" rather than as "runs nothing".
+	if _, advertised := info["models"]; advertised {
+		t.Errorf("models was present before any hello advertised it: %v", info)
+	}
 
 	machine.sendJSON("uplink", "", map[string]any{
 		"type":         "uplink.hello",
 		"sessions":     []any{registrySession("s-new", testMachine, "2026-08-15T11:00:00.000Z")},
 		"capabilities": []string{"claude"},
 		"adapters":     []any{map[string]string{"vendor": "claude", "mode": "pty"}},
-		"fenceEpoch":   1,
-		"writerId":     "w-a",
+		"models": []any{
+			map[string]string{"vendor": "claude", "id": "opus", "label": "Opus", "source": "vendor"},
+		},
+		"fenceEpoch": 1,
+		"writerId":   "w-a",
 	})
 
 	upsert := expectRegistry(t, owner, "registry.session.upsert")
@@ -138,6 +147,16 @@ func TestAnUplinkHelloSeedsTheRegistryForWhoeverMaySeeTheMachine(t *testing.T) {
 	adapters, _ := info["adapters"].([]any)
 	if len(adapters) != 1 {
 		t.Errorf("adapters = %v after a hello that advertised one", info["adapters"])
+	}
+	// The models the hello carried reach the client that may see the machine, verbatim: the relay
+	// stores and forwards them and interprets none of it.
+	models, _ := info["models"].([]any)
+	if len(models) != 1 {
+		t.Fatalf("models = %v after a hello that advertised one", info["models"])
+	}
+	model, _ := models[0].(map[string]any)
+	if model["id"] != "opus" || model["label"] != "Opus" || model["source"] != "vendor" {
+		t.Errorf("the model reached the client as %v", model)
 	}
 
 	// Nobody outside the machine's audience heard any of it.

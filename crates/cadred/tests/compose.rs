@@ -385,3 +385,166 @@ async fn an_anonymous_caller_is_refused_a_terminal_rather_than_ignored() {
     daemon.stop().await;
     let _ = std::fs::remove_dir_all(&state_dir);
 }
+
+// ---------------------------------------------------------------------------------------------
+// The model advertisement, over a real socket (2026-08-21 design, section 5).
+// ---------------------------------------------------------------------------------------------
+
+/// **A daemon that has launched nothing sends no `models` key at all**, and that omission is the
+/// compatibility contract rather than tidiness.
+///
+/// A model list is harvested from a real session's handshake, never probed for, so this is the state
+/// of *every* freshly started daemon. `Some([])` would tell a client that no model can be run here,
+/// which would empty the picker on every restart; absent means "unknown", and the client falls back
+/// to the vendor's own `default` id.
+#[tokio::test]
+async fn a_fresh_daemon_omits_the_models_key_entirely() {
+    let state_dir = temp_state_dir("models-absent");
+    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+    let info = ask(
+        daemon.port,
+        ClientCommand::DaemonInfoCmd(cadre_protocol::generated::DaemonInfoCmd {
+            r#type: cadre_protocol::generated::DaemonInfoCmd::TYPE.to_string(),
+        }),
+        |event| match event {
+            DaemonEvent::DaemonInfoResult(info) => Some(info.clone()),
+            _ => None,
+        },
+    )
+    .await
+    .expect("daemon.info.result");
+    assert!(info.models.is_none(), "a fresh daemon advertised {:?}", info.models);
+    // And it reaches the wire as a *missing key*, not as `null` -- the two are the same to serde
+    // here but not to every reader on the far side.
+    let encoded = serde_json::to_value(&info).expect("serialisable");
+    assert!(encoded.get("models").is_none(), "{encoded}");
+    daemon.stop().await;
+}
+
+/// The command pair, end to end: read, write, read back.
+///
+/// `machine.models.write` exists because `config.json` is read once at daemon start, so a client
+/// that edited the file would need a restart to see its own change -- and a machine reached only over
+/// a relay has no filesystem the client can touch at all. This is that promise: a write is visible to
+/// the very next read of the same running daemon.
+#[tokio::test]
+async fn a_models_write_is_visible_to_the_next_read_without_a_restart() {
+    let state_dir = temp_state_dir("models-command");
+    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+
+    let before = ask(
+        daemon.port,
+        ClientCommand::MachineModelsReadCmd(cadre_protocol::generated::MachineModelsReadCmd {
+            r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+            machine_id: "local".to_string(),
+            request_id: Some("r-1".to_string()),
+        }),
+        |event| match event {
+            DaemonEvent::MachineModelsResult(result) => Some(result.clone()),
+            _ => None,
+        },
+    )
+    .await
+    .expect("machine.models.result");
+    assert_eq!(before.request_id.as_deref(), Some("r-1"), "the correlation must come back");
+    assert!(before.models.is_empty(), "nothing is configured yet: {:?}", before.models);
+
+    let after = ask(
+        daemon.port,
+        ClientCommand::MachineModelsWriteCmd(cadre_protocol::generated::MachineModelsWriteCmd {
+            r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
+            machine_id: "local".to_string(),
+            vendor: cadre_protocol::generated::Vendor::Claude,
+            ids: vec!["claude-opus-5[1m]".to_string()],
+            request_id: Some("w-1".to_string()),
+        }),
+        |event| match event {
+            DaemonEvent::MachineModelsResult(result) => Some(result.clone()),
+            _ => None,
+        },
+    )
+    .await
+    .expect("a write must be answered");
+    assert_eq!(after.request_id.as_deref(), Some("w-1"));
+
+    // It reached the file, which is what survives a restart.
+    let raw = std::fs::read_to_string(state_dir.join("config.json")).expect("config.json");
+    assert!(raw.contains("claude-opus-5[1m]"), "the write did not reach the file: {raw}");
+
+    // And the *advertisement* now carries it -- but only on a machine that can launch claude, which
+    // CI cannot be assumed to be. Both branches are asserted so this test says something either way:
+    // the id is offered where the vendor is runnable, and withheld where it is not.
+    let read_back = ask(
+        daemon.port,
+        ClientCommand::MachineModelsReadCmd(cadre_protocol::generated::MachineModelsReadCmd {
+            r#type: cadre_protocol::generated::MachineModelsReadCmd::TYPE.to_string(),
+            machine_id: "local".to_string(),
+            request_id: Some("r-2".to_string()),
+        }),
+        |event| match event {
+            DaemonEvent::MachineModelsResult(result) => Some(result.clone()),
+            _ => None,
+        },
+    )
+    .await
+    .expect("machine.models.result");
+    let info = daemon.info();
+    if info.capabilities.contains(&cadre_protocol::generated::Vendor::Claude) {
+        let ids: Vec<String> = read_back.models.iter().map(|m| m.id.clone()).collect();
+        assert_eq!(ids, vec!["claude-opus-5[1m]".to_string()]);
+        assert_eq!(read_back.models[0].source, cadre_protocol::generated::ModelSource::Custom);
+        // The two channels must agree: `daemon.info` and the command read one advertisement.
+        assert_eq!(info.models.as_deref(), Some(read_back.models.as_slice()));
+    } else {
+        assert!(
+            read_back.models.is_empty(),
+            "a custom id for a vendor this machine cannot launch must not be offered: {:?}",
+            read_back.models
+        );
+    }
+    daemon.stop().await;
+}
+
+/// A `config.json` the daemon cannot parse is **refused, not overwritten**, and the refusal is
+/// reported rather than dropped.
+///
+/// The reader ignores a broken file so the daemon still boots; a write must not silently destroy
+/// whatever the user was in the middle of typing. And a refusal the caller cannot see is
+/// indistinguishable from a daemon that does not know the command -- the silence that made
+/// `project.add` over a relay present itself as a timeout.
+#[tokio::test]
+async fn a_write_against_an_unparseable_config_is_refused_and_says_so() {
+    let state_dir = temp_state_dir("models-broken");
+    std::fs::write(state_dir.join("config.json"), "{ not json").expect("write");
+    let daemon = cadred::start_daemon(options(&state_dir)).await.expect("start");
+
+    let refusal = ask(
+        daemon.port,
+        ClientCommand::MachineModelsWriteCmd(cadre_protocol::generated::MachineModelsWriteCmd {
+            r#type: cadre_protocol::generated::MachineModelsWriteCmd::TYPE.to_string(),
+            machine_id: "local".to_string(),
+            vendor: cadre_protocol::generated::Vendor::Claude,
+            ids: vec!["opus".to_string()],
+            request_id: Some("w-9".to_string()),
+        }),
+        |event| match event {
+            DaemonEvent::SessionEvent(event)
+                if event.event.kind == cadre_protocol::generated::EventKind::Error =>
+            {
+                Some(event.clone())
+            }
+            _ => None,
+        },
+    )
+    .await
+    .expect("a refusal must be reported, not dropped");
+    assert_eq!(refusal.request_id.as_deref(), Some("w-9"), "the refusal must name the write");
+    let message = refusal.event.data.expect("data")["message"].as_str().unwrap().to_string();
+    assert!(message.contains("could not be saved"), "{message}");
+    assert_eq!(
+        std::fs::read_to_string(state_dir.join("config.json")).expect("read"),
+        "{ not json",
+        "the file the user was editing was overwritten"
+    );
+    daemon.stop().await;
+}

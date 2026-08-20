@@ -269,9 +269,66 @@ export type DaemonInfoCmdMsg = z.infer<typeof DaemonInfoCmd>;
 export const DaemonShutdownCmd = z.object({ type: z.literal("daemon.shutdown") });
 export type DaemonShutdownCmdMsg = z.infer<typeof DaemonShutdownCmd>;
 
+/**
+ * Read this machine's model advertisement, vendor-supplied entries and user-added ids together.
+ *
+ * Redundant with `daemon.info.result.models` on purpose, and the redundancy is what makes the pair
+ * usable. `daemon.info` is a boot-time identification of the process; this is the read half of a
+ * setting a user is editing, so it must be askable again after a write without re-identifying the
+ * daemon — and it must be askable **over a relay**, where `daemon.info` is not answered at all
+ * (a remote client learns capabilities from `uplink.hello` instead).
+ */
+export const MachineModelsReadCmd = z.object({
+  type: z.literal("machine.models.read"),
+  /**
+   * Which machine to ask, in the sense {@link ProjectAddCmd}'s `machineId` has: it addresses the
+   * command, and the daemon that receives it does not check it against its own id — a daemon can
+   * only answer for itself.
+   *
+   * Required rather than optional, and that is what makes the pair routable. `MultiMachineTransport`
+   * dispatches a sessionless command by its `machineId` and broadcasts the ones that carry none
+   * (`packages/transport/src/multi-machine.ts`); broadcasting a *write* would configure every
+   * machine in the pool with one machine's model list.
+   */
+  machineId: MachineId,
+  requestId: RequestId.optional(),
+});
+export type MachineModelsReadCmdMsg = z.infer<typeof MachineModelsReadCmd>;
+
+/**
+ * Replace the user-added model ids for one vendor in `~/.cadre/config.json`.
+ *
+ * **A whole-list replace rather than an add/remove pair**, for two reasons. The file is the source
+ * of truth and is editable by hand, so an incremental command would have to reason about a list it
+ * did not last write; and a replace is idempotent, which matters because this crosses a relay and
+ * a retried command must not append a second copy of the same id.
+ *
+ * **This command is required, not a convenience.** `config.json` is read once at daemon start
+ * (`crates/cadred/src/paths.rs`), so a GUI that edited the file directly would need a daemon
+ * restart to see its own change — and a machine reached only over a relay has no filesystem the
+ * editing client can touch at all.
+ *
+ * Ids are **not validated against the vendor**, because nothing here can: claude accepts an unknown
+ * model id and fails only when a turn runs. See {@link MachineModel} for why that is acceptable.
+ */
+export const MachineModelsWriteCmd = z.object({
+  type: z.literal("machine.models.write"),
+  /** Which machine to configure. See {@link MachineModelsReadCmd}. */
+  machineId: MachineId,
+  vendor: Vendor,
+  /** The complete set of user-added ids for `vendor`. An empty array removes them all. */
+  ids: z.array(z.string().min(1)),
+  requestId: RequestId.optional(),
+});
+export type MachineModelsWriteCmdMsg = z.infer<typeof MachineModelsWriteCmd>;
+
 export const ClientCommand = z.discriminatedUnion("type", [
   DaemonInfoCmd,
   DaemonShutdownCmd,
+  // Additive: a daemon that predates them drops what it cannot parse, and a client that gets no
+  // `machine.models.result` learns this machine cannot be configured from here.
+  MachineModelsReadCmd,
+  MachineModelsWriteCmd,
   SessionSpawn,
   SessionSetModel,
   SessionRebind,

@@ -221,6 +221,12 @@ type UplinkMessage struct {
 	// optional: absent means "this daemon predates mode advertisement, fall back to what you
 	// assumed", and empty means "this daemon advertises modes and has none".
 	Adapters []MachineCapability
+	// Models is nil when the hello did not carry the member, and non-nil-but-empty when it carried
+	// `[]`. The same distinction `Adapters` documents, and it matters more here: a machine's model
+	// lists are harvested from sessions rather than probed, so a freshly started daemon genuinely
+	// has nothing to say and every client must read that as "unknown" rather than as "no model can
+	// be run here".
+	Models []MachineModel
 	// PathStyle is nil when the hello did not carry the member **or** carried a value this build
 	// does not recognise; both mean "did not say" to every reader downstream. See the decode.
 	PathStyle *PathStyle
@@ -488,6 +494,55 @@ func decodeUplinkHello(members map[string]json.RawMessage) (UplinkMessage, error
 		}
 	}
 
+	// `.optional()` with **no** default, exactly as `adapters` above. nil stays nil.
+	//
+	// Every member is validated and a bad one fails the whole hello, which is the same choice the
+	// vendor list makes and for the same reason: this is a closed contract both ends ship together,
+	// not a hint a newer peer may extend. A malformed model would otherwise be copied onto a
+	// MachineInfo and handed to every client as a spawnable option.
+	if raw, present := members["models"]; present {
+		var entries []json.RawMessage
+		if err := json.Unmarshal(raw, &entries); err != nil {
+			return UplinkMessage{}, ErrMalformedPayload
+		}
+		message.Models = make([]MachineModel, 0, len(entries))
+		for _, entry := range entries {
+			fields, err := objectMembers(entry)
+			if err != nil {
+				return UplinkMessage{}, err
+			}
+			vendor, ok := requiredString(fields, "vendor", 1)
+			if !ok || !isVendor(vendor) {
+				return UplinkMessage{}, ErrMalformedPayload
+			}
+			id, ok := requiredString(fields, "id", 1)
+			if !ok {
+				return UplinkMessage{}, ErrMalformedPayload
+			}
+			label, ok := requiredString(fields, "label", 1)
+			if !ok {
+				return UplinkMessage{}, ErrMalformedPayload
+			}
+			source, ok := requiredString(fields, "source", 1)
+			if !ok || !isModelSource(source) {
+				return UplinkMessage{}, ErrMalformedPayload
+			}
+			model := MachineModel{Vendor: Vendor(vendor), ID: id, Label: label, Source: ModelSource(source)}
+			// Optional, and absent stays absent: an empty string would render as a blank line
+			// under the model's name rather than as no description at all.
+			if raw, present := fields["description"]; present {
+				var description string
+				if err := json.Unmarshal(raw, &description); err != nil {
+					return UplinkMessage{}, ErrMalformedPayload
+				}
+				if description != "" {
+					model.Description = &description
+				}
+			}
+			message.Models = append(message.Models, model)
+		}
+	}
+
 	// `PathStyle.optional().catch(undefined)`, and the `.catch` is the load-bearing half.
 	//
 	// An enum is a closed set on the wire, so a style added later -- by a newer daemon talking to
@@ -577,6 +632,10 @@ type MachineInfo struct {
 	// case: `omitempty` on a nil slice drops the key, which is the only spelling that means "not
 	// advertised" identically on both implementations.
 	Adapters []MachineCapability `json:"adapters,omitempty"`
+	// Models is omitted entirely when the machine never advertised any, and never `[]` -- the same
+	// `omitempty`-on-nil spelling `adapters` uses. Absent means "did not say", which for models is
+	// the ordinary state of a daemon that has not run a session of that vendor yet.
+	Models []MachineModel `json:"models,omitempty"`
 	// PathStyle is omitted when the machine did not say, and **absent means "did not say" rather
 	// than "posix"** -- readers answer that case from the path's own shape, never from their own
 	// platform. Same `omitempty` reasoning as `adapters`: the missing key is the message.
@@ -599,7 +658,11 @@ func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool
 		LastSeenAt:   machine.LastSeenAt.UTC().Format("2006-01-02T15:04:05.000Z07:00"),
 		Capabilities: capabilities,
 		Adapters:     advertised.Adapters,
-		PathStyle:    advertised.PathStyle,
+		// Copied verbatim and never interpreted, exactly as `adapters` is: which models a machine
+		// can run is the machine's statement, and a relay that filtered it would be answering a
+		// question only the machine can answer.
+		Models:    advertised.Models,
+		PathStyle: advertised.PathStyle,
 	}
 }
 
@@ -609,7 +672,30 @@ func toMachineInfo(machine Machine, advertised MachineAdvertisement, online bool
 type MachineAdvertisement struct {
 	Capabilities []Vendor
 	Adapters     []MachineCapability
+	Models       []MachineModel
 	PathStyle    *PathStyle
+}
+
+// ModelSource is where a model id came from -- `MachineModel.source` on the wire.
+type ModelSource string
+
+const (
+	ModelSourceVendor ModelSource = "vendor"
+	ModelSourceCustom ModelSource = "custom"
+)
+
+func isModelSource(value string) bool {
+	return ModelSource(value) == ModelSourceVendor || ModelSource(value) == ModelSourceCustom
+}
+
+// MachineModel is one model a machine can start a vendor with. Carried on `uplink.hello` and copied
+// onto MachineInfo; the relay stores and forwards it and interprets none of it.
+type MachineModel struct {
+	Vendor      Vendor      `json:"vendor"`
+	ID          string      `json:"id"`
+	Label       string      `json:"label"`
+	Description *string     `json:"description,omitempty"`
+	Source      ModelSource `json:"source"`
 }
 
 // The registry events, as they go on the wire. Each is the payload of an envelope whose `type` is

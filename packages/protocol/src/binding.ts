@@ -68,6 +68,65 @@ export type MachineCapability = z.infer<typeof MachineCapability>;
 export const MachineCapabilitiesField = z.array(MachineCapability).optional();
 
 /**
+ * Where a model id in {@link MachineModel} came from.
+ *
+ * - `vendor` — the agent itself listed it. Claude's `initialize` reply carries a `models[]` array,
+ *   and codex answers `model/list`.
+ * - `custom` — a human wrote it into the `models` section of `~/.cadre/config.json`. Never
+ *   validated against the vendor, because nothing on this side can validate it (see below).
+ */
+export const ModelSource = z.enum(["vendor", "custom"]);
+export type ModelSource = z.infer<typeof ModelSource>;
+
+/**
+ * One model a machine can start a vendor with.
+ *
+ * **This is data, not a capability gate, and the difference is why it is allowed to exist at all.**
+ * `crates/cadre-adapter/src/contract.rs` argues against advertisements that can disagree with the
+ * running process — it is the reason `set_model` is deliberately *not* a `SessionCapability` — and a
+ * reviewer meeting this field will reach for that rule. It does not bind here. That rule governs
+ * **capability gates**, where a boolean claims a method will work and the method then does something
+ * else; the failure is silent and structural. A model list is a menu: a stale entry produces a
+ * vendor-side error the moment a turn runs, which is exactly what typing an unknown id does today
+ * (measured on claude 2.1.218 in `crates/cadre-claude-sdk/src/session.rs` — `set_model` accepts
+ * `no-such-model-xyz` and answers `{"subtype":"success"}`, and only the turn fails). So the worst a
+ * stale entry costs is the error the user would have got anyway, and the alternative — a hardcoded
+ * client table — goes stale between vendor releases with no way for a machine to correct it.
+ *
+ * `id` is what travels as `SpawnArgs.model`, so the two must be the same string. `label` is what a
+ * picker shows; a custom id has no vendor label, and the daemon fills it with the id rather than
+ * leaving a picker with a blank row.
+ */
+export const MachineModel = z.object({
+  vendor: Vendor,
+  /** Exactly what a spawn sends as its `model`. */
+  id: z.string().min(1),
+  /** The vendor's own display name, or the id for a custom entry. */
+  label: z.string().min(1),
+  /** The vendor's one-line description, where it offers one. */
+  description: z.string().optional(),
+  source: ModelSource,
+});
+export type MachineModel = z.infer<typeof MachineModel>;
+
+/**
+ * The model advertisement field, spelled once and shared by the three messages that carry it:
+ * `daemon.info.result` (local), `uplink.hello` (daemon -> relay) and `MachineInfo` (relay -> client).
+ *
+ * **Absent means "unknown", never "none"** — the same contract {@link MachineCapabilitiesField}
+ * documents, and for a sharper reason here. A machine's vendor-supplied list is empty until its
+ * first session of that vendor: claude's models are harvested from the `initialize` response CADRE
+ * already receives rather than probed for, so a daemon that has never launched claude has nothing to
+ * say. A client that read that silence as "this machine can run no model" would refuse every spawn
+ * on a freshly started daemon. So both send sites omit the field rather than send `[]`, and a reader
+ * that finds it absent offers its own fallback (the vendor's own `default` id) instead of an empty
+ * menu.
+ *
+ * Present-and-empty is a real statement and distinct from absent, exactly as for capabilities.
+ */
+export const MachineModelsField = z.array(MachineModel).optional();
+
+/**
  * A vendor CADRE supports here but cannot launch, and why.
  *
  * The other half of `capabilities`. That field lists what a machine *can run*, so a vendor whose CLI
