@@ -573,7 +573,7 @@ fn wire_session_keys(deps: &mut Deps) -> Arc<cadre_archive::SessionKeyStore> {
     keys
 }
 
-/// One uplink's options. Extracted from [`start_forwarders`] so the key-store wiring is assertable
+/// One uplink's options. Extracted from [`crate::bindings::BindingUplinks`] so the key-store wiring is assertable
 /// without a relay to connect to.
 pub(crate) fn forwarder_options(
     binding: &Binding,
@@ -873,7 +873,7 @@ mod tests {
     /// The host this daemon actually hands an uplink carries the manager's **broadcast**, through
     /// every wrapper.
     ///
-    /// **Issue #177.** `start_forwarders` builds
+    /// **Issue #177.** `BindingUplinks::start_one` builds
     /// `RelayFsHost(RelayProjectHost(SharedMachineHost(ManagerHost)))`, and
     /// nothing in this file ever connected the manager's event stream to the forwarder. The uplink
     /// answered every *request* — that path runs through the caller's own `ReplyContext` — so a
@@ -892,7 +892,7 @@ mod tests {
         let _ = keys;
         let manager = SessionManager::new(deps);
 
-        // The exact chain `start_forwarders` builds, from the same function it builds it with. The
+        // The exact chain `BindingUplinks::start_one` builds, from the same function it builds it with. The
         // shell and filesystem managers are the bare ones — neither is consulted on this path, and
         // the point of the test is the wrappers around `ManagerHost`, not what they hold.
         let host = binding_host(
@@ -942,7 +942,7 @@ mod tests {
     /// wrapper that forgets to forward it compiles, warns about nothing, and leaves the owner of this
     /// machine holding no filesystem role at all when they arrive over the relay. That is an empty
     /// Browse dialog on your own disk, which is how the defect was found. Asserted on the chain
-    /// `start_forwarders` really builds rather than on `ManagerHost` alone, because `ManagerHost` was
+    /// `BindingUplinks::start_one` really builds rather than on `ManagerHost` alone, because `ManagerHost` was
     /// never the layer that dropped it.
     #[test]
     fn the_relays_machine_owner_reaches_the_manager_through_both_wrappers() {
