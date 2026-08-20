@@ -103,6 +103,63 @@ describe("controller machine.models", () => {
     await expect(controller.readMachineModels("m-1")).rejects.toThrow(/no connection/);
   });
 
+  it("rejects with the daemon's sentence when a write is refused", async () => {
+    const { controller, engine, sent } = harness();
+    const p = controller.writeMachineModels("m-1", "claude", ["x"]);
+    const requestId = sent().requestId;
+    // `crates/cadred/src/models.rs` answers a refused write with an error on the `vcs` sentinel
+    // carrying the command's id, not with a result. Settling only on the result would spend the whole
+    // timeout and then report a *timeout* - the one thing this failure was not.
+    engine.emit({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: -1,
+      ts: "2026-08-21T00:00:00.000Z",
+      requestId,
+      event: { kind: "error", data: { message: "only the machine's owner can change which models it offers" } },
+    });
+    await expect(p).rejects.toThrow(/only the machine's owner/);
+  });
+
+  it("does not let a refused models write cancel a pending folder registration", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, engine } = harness({ fsTimeoutMs: 50 });
+      const add = controller.addDaemonProject("m-1", "/p");
+      const addId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
+      const write = controller.writeMachineModels("m-1", "claude", ["x"]);
+      const writeId = (engine.send.mock.calls.at(-1) as unknown as any[])[0].requestId;
+      // Both refusals arrive on the same `vcs` sentinel. Reading the models one as a version-control
+      // failure would run `failAdds`, which with a non-matching id gives up on every pending add.
+      engine.emit({
+        type: "session.event",
+        sessionId: "vcs",
+        seq: -1,
+        ts: "",
+        requestId: writeId,
+        event: { kind: "error", data: { message: "owner only" } },
+      });
+      await expect(write).rejects.toThrow(/owner only/);
+      engine.emit({
+        type: "project.lifecycle",
+        change: "added",
+        requestId: addId,
+        // `vcs` in full: the controller asks a confirmed project for its worktrees, and reads the
+        // isolation capability to decide whether to bother.
+        project: {
+          projectId: "p-1",
+          machineId: "m-1",
+          name: "p",
+          path: "/p",
+          vcs: { kind: "git", refKind: "branch", capabilities: { isolation: "worktree", branches: true, aheadBehind: true, merge: true, fileStatus: true, stage: true, needsConnection: false } },
+          defaultRef: "main",
+          health: "ok",
+        },
+      });
+      await expect(add).resolves.toMatchObject({ projectId: "p-1" });
+    } finally { vi.useRealTimers(); }
+  });
+
   it("does not let an unrelated project.add refusal cancel a models read", async () => {
     vi.useFakeTimers();
     try {

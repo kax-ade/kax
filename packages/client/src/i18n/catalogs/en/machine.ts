@@ -75,7 +75,13 @@ export const machine = {
     customLead: "Ids you add are kept in this machine's config and written by its daemon, so a restart keeps them.",
     addPlaceholder: "Model id",
     add: "Add",
+    /** On the field. */
     addAria: "add a {{vendor}} model id",
+    /**
+     * On the button, and distinct from the field's own name: the visible word is "Add" on all three
+     * forms, so without this a screen reader announces three identical buttons.
+     */
+    addSubmitAria: "add the {{vendor}} model id",
     remove: "Remove",
     removeAria: "remove {{id}} from {{vendor}}",
     /** An id already in one of the two lists above. Not an error; the honest answer is to say so. */

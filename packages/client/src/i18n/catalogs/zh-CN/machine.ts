@@ -53,6 +53,7 @@ export const machine: Catalog["machine"] = {
     addPlaceholder: "模型 id",
     add: "添加",
     addAria: "添加一个 {{vendor}} 模型 id",
+    addSubmitAria: "提交这个 {{vendor}} 模型 id",
     remove: "移除",
     removeAria: "把 {{id}} 从 {{vendor}} 中移除",
     duplicate: "{{id}} 已经在 {{vendor}} 的列表里了。",

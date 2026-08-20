@@ -300,9 +300,22 @@ describe("MachineSettingsModal - models", () => {
     // Two vendor rows for claude, each saying where it came from - and no Remove on either, because
     // the row is the vendor's statement rather than a setting.
     expect(screen.getAllByText("from Claude")).toHaveLength(2);
-    expect(screen.queryByLabelText("remove claude-opus-4 from Claude")).toBeNull();
+    // *Every* vendor row, not just the first: an implementation that made the second one removable
+    // would otherwise pass a test called "read-only". (Raised by an independent review.)
+    for (const id of ["claude-opus-4", "claude-sonnet-4"]) {
+      expect(screen.queryByLabelText(`remove ${id} from Claude`)).toBeNull();
+    }
     // The custom one is removable, and is *not* promoted to the vendor list.
     expect(screen.getByLabelText("remove claude-next-preview from Claude")).toBeTruthy();
+  });
+
+  it("names each vendor's Add control distinctly", async () => {
+    renderModels(seed(), stubController({ readMachineModels: vi.fn(async () => MODELS) }));
+    // Three buttons all reading "Add". Without a per-vendor accessible name a screen reader's button
+    // list holds three indistinguishable controls, and nothing says which agent each one adds to.
+    const names = (await screen.findAllByText("Add")).map((node) => node.closest("button")?.getAttribute("aria-label"));
+    expect(new Set(names).size).toBe(3);
+    expect(names).toContain("add the Gemini model id");
   });
 
   it("says a vendor has harvested nothing yet rather than showing an empty list as a fact", async () => {
@@ -330,7 +343,9 @@ describe("MachineSettingsModal - models", () => {
     });
     renderModels(seed(), controller);
     await userEvent.type(await screen.findByLabelText("add a Claude model id"), "claude-next-2");
-    await userEvent.click(screen.getAllByText("Add")[0]);
+    // By accessible name, not by position: all three buttons read "Add", and the label is what tells
+    // them apart for a screen reader and for this test alike.
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
     // The existing custom id travels with the new one: the command replaces, so sending only the new
     // one would delete the old.
     await waitFor(() =>
@@ -359,7 +374,9 @@ describe("MachineSettingsModal - models", () => {
     // The *vendor's* id, not the custom one: the daemon drops a custom id the vendor reported, so
     // sending it would look like a change that silently did nothing.
     await userEvent.type(await screen.findByLabelText("add a Claude model id"), "claude-opus-4");
-    await userEvent.click(screen.getAllByText("Add")[0]);
+    // By accessible name, not by position: all three buttons read "Add", and the label is what tells
+    // them apart for a screen reader and for this test alike.
+    await userEvent.click(screen.getByLabelText("add the Claude model id"));
     expect(await screen.findByText("claude-opus-4 is already listed for Claude.")).toBeTruthy();
     expect(controller.writeMachineModels).not.toHaveBeenCalled();
   });

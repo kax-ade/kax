@@ -1041,6 +1041,28 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
    * of round trip as a directory listing, and a second timeout constant would only be a second thing
    * to keep in step.
    */
+  /**
+   * A `machine.models` command the daemon **refused or failed**, which does not arrive as a result.
+   *
+   * `crates/cadred/src/models.rs` answers a refused write ("only the machine's owner can change which
+   * models it offers") and an unwritable config file with a `session.event{kind: error}` on the `vcs`
+   * sentinel, carrying the command's `requestId` -- the same channel `ProjectManager` uses, because it
+   * is the only one the protocol gives an arbitrary failure. Without this the promise would sit for
+   * the full {@link fsTimeoutMs} and then report a *timeout*, which is the one thing that failure was
+   * not: the daemon answered immediately, and answered with a sentence worth showing.
+   *
+   * Returns whether it claimed the error, so the `vcs` branch below does not also file it as a
+   * version-control failure and give up on every pending folder registration.
+   */
+  function failModels(requestId: string, reason: string): boolean {
+    const entry = pendingModels.get(requestId);
+    if (!entry) return false;
+    pendingModels.delete(requestId);
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    return true;
+  }
+
   function askModels(what: string, command: (requestId: string) => ClientCommandMsg): Promise<readonly MachineModel[]> {
     return new Promise<readonly MachineModel[]>((resolve, reject) => {
       const requestId = nextRequestId();
@@ -1116,6 +1138,17 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
        * Attributed by `requestId`, never by proximity in time - an id the daemon echoed off the very
        * command it refused cannot be confused with an error that merely arrived nearby.
        */
+      /*
+        A `machine.models` refusal, claimed first and by id alone.
+
+        It lands on the same `vcs` sentinel a refused `project.add` does, so it has to be taken out of
+        the way *before* the branch below reads that id as "a version-control action failed" - which
+        would both mis-name the failure and, through `failAdds`, abandon every folder registration in
+        flight. See `failModels`.
+      */
+      const modelsRefused =
+        event.requestId !== undefined
+        && failModels(event.requestId, message === "" ? "the daemon refused the change and gave no reason" : message);
       const correlated = event.requestId === undefined ? undefined : sentText.get(event.requestId);
       // The session has to agree as well as the id. `emitError` **broadcasts** two of the refusals it
       // stamps (an unknown session, a read-only mirror), so a second tab signed in as the same user
@@ -1123,7 +1156,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
       // id, an error about *their* session would hand back *this* session's delivered message. The
       // id carries a per-controller token to make that collision vanishingly unlikely; this makes it
       // harmless when it happens anyway.
-      const refused = correlated?.sessionId === event.sessionId ? correlated : undefined;
+      const refused = !modelsRefused && correlated?.sessionId === event.sessionId ? correlated : undefined;
       if (refused !== undefined) {
         sentText.delete(event.requestId as string);
         if (message !== "") {
@@ -1134,7 +1167,7 @@ export function createController(store: StoreApi<SessionState>, engine: Engine, 
             draft: refused.text,
           });
         }
-      } else if (event.sessionId === VCS_SESSION_ID) {
+      } else if (!modelsRefused && event.sessionId === VCS_SESSION_ID) {
         /**
          * The daemon's report of a **project or worktree** failure, which had nowhere to go.
          *

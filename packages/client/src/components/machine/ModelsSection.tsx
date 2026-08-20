@@ -57,6 +57,16 @@ interface Loaded {
  * contract (`MachineModelsWriteCmd`) rather than a simplification here: the file is hand-editable and
  * a relay may retry, so an incremental add could double an id and a replace cannot.
  *
+ * That contract has a cost, stated here rather than discovered: a replace built from the list this
+ * page last read **drops an id a second editor added in between** -- another client's write, or a hand
+ * edit of `config.json`. It is inherent to a replace with no version token, so closing it would be a
+ * protocol change (compare-and-set, or a server-side add/remove) rather than anything this component
+ * can do; re-reading immediately before each write would only narrow the window. What is done instead
+ * is convergence: the daemon answers a write with the state *after* it, and that answer replaces the
+ * whole list here, so the page is never left disagreeing with the machine for longer than one round
+ * trip. (Raised by an independent review, which called the same thing a defect; it is the documented
+ * trade, and #5.3 of the design is where it was made.)
+ *
  * The list is read through the controller rather than off the machine roster, even though the roster
  * carries one. The roster's copy arrives once per connection and would not move after a write, so an
  * added id would appear only after a reconnect; `useAvailableModels` keeps reading the roster, which
@@ -151,6 +161,15 @@ export function ModelsSection({ machineId, machineName }: { machineId: string; m
           setNotice(t("machine.models.writeFailed", { message: err instanceof Error ? err.message : String(err) }));
         }
       } finally {
+        /*
+          Unconditionally, and **outside** the generation guard on purpose -- an independent review read
+          the guard as covering this and it deliberately does not.
+
+          `busy` is a local latch on the controls, not data from the daemon. Skipping the reset when a
+          newer operation has claimed the generation would leave it stuck at `true` with nothing left to
+          clear it, and the section would be silently read-only until the modal was reopened. A React 18
+          update on an unmounted component is a no-op, so the alternative buys nothing and costs that.
+        */
         setBusy(false);
       }
     },
@@ -346,7 +365,18 @@ function VendorModels({
           className="h-7 flex-1 text-xs"
           onChange={(event) => setDraft(event.target.value)}
         />
-        <Button type="submit" variant="outline" size="sm" disabled={busy || draft.trim() === ""}>
+        {/*
+          An `aria-label`, because the visible word is "Add" on all three forms: a screen reader's
+          button list would otherwise hold three controls with one name and no way to tell which agent
+          each belongs to. (Raised by an independent review.)
+        */}
+        <Button
+          type="submit"
+          variant="outline"
+          size="sm"
+          disabled={busy || draft.trim() === ""}
+          aria-label={t("machine.models.addSubmitAria", { vendor: label })}
+        >
           {t("machine.models.add")}
         </Button>
       </form>
