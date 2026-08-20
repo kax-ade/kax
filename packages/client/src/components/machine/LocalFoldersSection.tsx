@@ -1,0 +1,230 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useShallow } from "zustand/react/shallow";
+import { useController, useSessionState } from "../../react/context.js";
+import { useT } from "../../i18n/index.js";
+import { addFolder } from "../addFolder.js";
+import { claimProjectName, type FolderClaim } from "../folderClaims.js";
+import { folderName, normalizePath } from "../machine-overview.js";
+import { MoveFolderConfirm } from "../MoveFolderConfirm.js";
+import { PathPicker } from "../PathPicker.js";
+import { Button } from "../ui/button.js";
+import { discoveredFolders } from "./discoveredFolders.js";
+
+/**
+ * "These are the folders I work in on this machine" -- the answer design 2026-08-21 §3.4 gives to a
+ * question that previously had no place to be asked.
+ *
+ * Three ways in, in descending order of how much the user has to know: what is already registered,
+ * what CADRE can see work happening in, and the browser for everything else. The middle one is the
+ * point of the section -- a mirrored `claude` run is how a folder usually becomes interesting, and
+ * the chat list has been showing those paths all along without offering any way to keep one.
+ *
+ * Every add goes through {@link addFolder}, so the one-folder-one-project rule (D1) is applied here
+ * exactly as it is from the composer and the project dropdown. In a purely local context that check
+ * never produces a confirm, and `MoveFolderConfirm` below simply never renders -- see `addFolder`'s
+ * own note on why that is correct rather than a missing case.
+ */
+export function LocalFoldersSection({ machineId, machineName }: { machineId: string; machineName: string }) {
+  const t = useT();
+  const controller = useController();
+  const allProjects = useSessionState(useShallow((s) => [...s.projects.values()]));
+  const sessions = useSessionState(useShallow((s) => [...s.sessions.values()]));
+  const org = useSessionState((s) => s.org);
+
+  const registered = useMemo(
+    () => allProjects.filter((project) => project.machineId === machineId),
+    [allProjects, machineId],
+  );
+  const discovered = useMemo(
+    () => discoveredFolders(machineId, { sessions, projects: allProjects, org }),
+    [machineId, sessions, allProjects, org],
+  );
+
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const [notice, setNotice] = useState<string | undefined>();
+
+  /**
+   * The adds in flight, by normalized path -- a ref, and mirrored into state only for rendering.
+   *
+   * The ref is the one that decides, because the guard has to be *synchronous*. A `useState` set
+   * would be read from the render that queued the click, so an Add clicked twice, or a row's Add
+   * followed by a Browse to the same folder, would both see an empty set and send two
+   * registrations for one path. `addFolder` cannot catch that either: both calls claim-check against
+   * the same `allProjects` snapshot, so both see `free`.
+   *
+   * Per path rather than one scalar, so a slow add does not disable the other rows and a second
+   * finishing first does not re-enable the first.
+   */
+  const inFlight = useRef(new Set<string>()).current;
+  const [busy, setBusy] = useState<readonly string[]>([]);
+
+  /**
+   * The move confirm, and the promise `addFolder` is waiting on.
+   *
+   * The decision has to be awaited *in the middle* of the add -- after the claim is known, before
+   * anything is sent -- so the callback cannot be a plain predicate. Holding the `resolve` beside
+   * the claim is what lets a click on either button finish a call that is already running.
+   */
+  const [confirm, setConfirm] = useState<{ claim: FolderClaim; path: string }>();
+  /**
+   * The same `resolve`, reachable from cleanup.
+   *
+   * Unmounting while the confirm is open -- closing machine settings, or the machine row going away
+   * underneath it -- would otherwise abandon the promise forever: the only resolvers were the two
+   * dialog buttons, which are gone with it, so the parked `addFolder` never returns and never runs
+   * its `finally`. Cleanup answers it as a decline, which is the same thing the user did by closing.
+   */
+  const parked = useRef<((moved: boolean) => void) | undefined>(undefined);
+  const settle = useCallback((moved: boolean) => {
+    parked.current?.(moved);
+    parked.current = undefined;
+    setConfirm(undefined);
+  }, []);
+  useEffect(() => () => settle(false), [settle]);
+
+  const confirmMove = useCallback(
+    (path: string) => (claim: FolderClaim) =>
+      new Promise<boolean>((resolve) => {
+        parked.current = resolve;
+        setConfirm({ claim, path });
+      }),
+    [],
+  );
+
+  const add = useCallback(
+    async (path: string) => {
+      setNotice(undefined);
+      /*
+       * A path the list above already holds is *not* an add. Browsing to a folder you registered
+       * last week is an ordinary way to arrive at it, and letting it through would hand `addFolder`
+       * a folder held by an org project with no org project named as the target -- which is a
+       * move-out-of-that-project confirm for someone who only wanted the folder they already have.
+       */
+      if (registered.some((project) => normalizePath(project.path) === normalizePath(path))) {
+        setNotice(t("machine.folders.alreadyRegistered", { path }));
+        return;
+      }
+      const key = normalizePath(path);
+      if (inFlight.has(key)) return;
+      inFlight.add(key);
+      setBusy([...inFlight]);
+      try {
+        await addFolder({ machineId, path }, { projects: allProjects, org }, controller, confirmMove(path));
+      } catch (err) {
+        setNotice(t("machine.folders.addFailed", { path, message: err instanceof Error ? err.message : String(err) }));
+      } finally {
+        inFlight.delete(key);
+        setBusy([...inFlight]);
+      }
+    },
+    [registered, t, inFlight, machineId, allProjects, org, controller, confirmMove],
+  );
+
+  return (
+    <div className="flex flex-col gap-4 text-sm">
+      <p className="text-xs text-muted-foreground">{t("machine.folders.lead", { machine: machineName })}</p>
+
+      <section className="flex flex-col gap-1">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {t("machine.folders.registeredHeading")}
+        </h4>
+        {registered.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{t("machine.folders.registeredEmpty")}</p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {registered.map((project) => (
+              <li key={project.projectId} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{project.name}</span>
+                  <span className="block break-all text-[10px] text-muted-foreground">{project.path}</span>
+                </span>
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  aria-label={t("machine.folders.removeAria", { path: project.path })}
+                  onClick={() => controller.removeProject(project.projectId)}
+                >
+                  {t("machine.folders.remove")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-1">
+        <h4 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+          {t("machine.folders.discoveredHeading")}
+        </h4>
+        <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredLead")}</p>
+        {discovered.length === 0 ? (
+          <p className="text-xs text-muted-foreground">{t("machine.folders.discoveredEmpty")}</p>
+        ) : (
+          <ul className="flex flex-col gap-1">
+            {discovered.map((folder) => (
+              <li key={folder.path} className="flex items-center gap-2 rounded bg-accent px-2 py-1">
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-medium">{folderName(folder.path)}</span>
+                  <span className="block break-all text-[10px] text-muted-foreground">{folder.path}</span>
+                </span>
+                <span className="shrink-0 text-[10px] tabular-nums text-muted-foreground">
+                  {t("machine.folders.sessionCount", { count: folder.sessionCount })}
+                </span>
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={busy.includes(normalizePath(folder.path))}
+                  aria-label={t("machine.folders.addAria", { path: folder.path })}
+                  onClick={() => void add(folder.path)}
+                >
+                  {t("machine.folders.add")}
+                </Button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </section>
+
+      <section className="flex flex-col gap-1">
+        <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={() => setBrowseOpen(true)}>
+            {t("machine.folders.browse")}
+          </Button>
+          <p className="text-xs text-muted-foreground">{t("machine.folders.browseHint")}</p>
+        </div>
+      </section>
+
+      {notice ? (
+        <p role="status" className="text-xs text-muted-foreground">
+          {notice}
+        </p>
+      ) : null}
+
+      {/*
+        `PathPicker`, never a native folder dialog (D8). It browses *the machine* over the protocol,
+        so it is the only route that answers for a box reached over the relay -- and the webview is
+        deliberately granted no filesystem permission at all.
+      */}
+      {browseOpen ? (
+        <PathPicker
+          machineId={machineId}
+          select="directory"
+          onSelect={(path) => {
+            setBrowseOpen(false);
+            void add(path);
+          }}
+          onCancel={() => setBrowseOpen(false)}
+        />
+      ) : null}
+
+      {confirm ? (
+        <MoveFolderConfirm
+          path={confirm.path}
+          holder={claimProjectName(confirm.claim) ?? ""}
+          onCancel={() => settle(false)}
+          onConfirm={() => settle(true)}
+        />
+      ) : null}
+    </div>
+  );
+}
