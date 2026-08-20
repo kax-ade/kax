@@ -225,8 +225,12 @@ test("choosing a project re-scopes the chat list and persists the selection", as
   await expect(trigger.getByTitle("D:/scratch/api")).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" }).getByText("Sketch the ingest endpoint")).toBeVisible();
   await expect(page.getByRole("region", { name: "chats" }).getByText("Fix the transport race")).toHaveCount(0);
-  const persisted = await page.evaluate(() => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").activeProjectKey);
-  expect(persisted).toBe("cwd:d:/scratch/api");
+  // Persisted against the scope it was chosen in - `"local\n"` here, a context id and a workspace
+  // id joined - rather than as one ungrouped key that could not say which workspace it belonged to.
+  const persisted = await page.evaluate(
+    () => JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory?.projects,
+  );
+  expect(persisted).toEqual({ "local\n": "cwd:d:/scratch/api" });
 });
 
 // Radix restores focus as the dropdown closes, and the item it would restore to is unmounted in

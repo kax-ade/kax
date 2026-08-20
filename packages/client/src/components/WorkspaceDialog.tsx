@@ -2,7 +2,7 @@ import type { OrgWorkspaceNode } from "@cadre/protocol";
 import { useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
-import { selectActiveServer, type JoinedServer } from "../store/context.js";
+import { selectRailServer, type JoinedServer } from "../store/context.js";
 import { parseWorkspaceInvite } from "../relay/invite.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
@@ -32,12 +32,15 @@ export function WorkspaceDialog({ onClose }: { onClose: () => void }) {
   const contexts = useSessionState((s) => s.contexts);
   const addServer = useSessionState((s) => s.addServer);
   const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
+  const lastServerId = useSessionState((s) => s.lastServerId);
   const controller = useController();
   const [joiningServer, setJoiningServer] = useState(false);
 
-  // The server behind the active *context*, by the same selector the corner and the connection bar
-  // use. Anything else here would create a workspace somewhere other than where the user is looking.
-  const target = selectActiveServer({ servers, active, contexts });
+  // The server the rail is showing, by the same selector the rail and the corner use - so `+` acts
+  // on the server whose workspaces are on screen. It used to be `selectActiveServer`, which made
+  // this dialog report "no server" whenever the window was on Local, beside a stack that was
+  // listing one.
+  const target = selectRailServer({ servers, active, contexts, lastServerId });
 
   function joinedServer(server: JoinedServer): void {
     addServer(server);

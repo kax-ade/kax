@@ -5111,6 +5111,126 @@ export const SCENARIOS: Scenario[] = [
   },
   {
     /**
+     * The same two servers, with the window on **Local** - the state that used to blank the corner
+     * to `@` and empty the workspace stack entirely, so stepping onto this machine read as being
+     * signed out.
+     *
+     * What the shot has to show: `Local` carrying the active marker, `Acme` present above it and
+     * *not* marked, and the corner still showing the account's initial. The second server's "Side"
+     * is still absent for the reason it is absent in `workspace-rail` - one server on screen at a
+     * time.
+     */
+    id: "workspace-rail-local",
+    title: "Workspace Rail (on Local)",
+    description: "Local active, with the account and its workspaces still on screen.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0], MACHINES[1]]);
+      activateServer(store, RELAY_USER);
+      store.getState().setOrgTree({
+        workspaces: [{
+          workspaceId: "workspace-acme",
+          name: "Acme",
+          role: "owner",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [],
+        }],
+      }, RELAY_USER.serverId);
+      activateServer(store, SIDE_RELAY_USER);
+      store.getState().setOrgTree({
+        workspaces: [{
+          workspaceId: "workspace-side",
+          name: "Side",
+          role: "member",
+          createdAt: "2026-06-25T00:00:00.000Z",
+          projects: [],
+        }],
+      }, SIDE_RELAY_USER.serverId);
+      // On Acme first, then onto this machine - which is what makes Acme the server the rail keeps
+      // showing rather than merely the first one joined.
+      store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-acme" });
+      store.getState().setActiveScope({ contextId: "local" });
+      const scenarioController: Controller = {
+        ...controller,
+        async switchContext(scope) {
+          store.getState().setActiveScope(scope);
+          store.getState().setConnection("connected", undefined, scope.contextId);
+        },
+      };
+      return renderApp(store, scenarioController);
+    },
+  },
+  {
+    /**
+     * Two workspaces on one server, two projects in each, for driving the selection memory.
+     *
+     * Every project is named distinctly so a chat list showing the *wrong* workspace's project is
+     * visible rather than merely plausible, and the second project in each workspace is the one to
+     * choose - picking the first would be indistinguishable from the `entries[0]` fallback a clean
+     * workspace lands on.
+     *
+     * `switchContext` sets the scope and marks the context connected, without the teardown and
+     * redial production does. That is the *point*: what is being driven here is which selection the
+     * store hands back, and a scenario that dropped the roster would be testing the reconnect.
+     */
+    id: "scope-memory",
+    title: "Scope Selection Memory",
+    description: "Two workspaces, two projects each, for switching between and coming back to.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachines(store, [MACHINES[0]]);
+      activateServer(store, RELAY_USER);
+      const orgProject = (workspaceId: string, projectId: string, name: string, path: string) => ({
+        projectId,
+        workspaceId,
+        name,
+        createdAt: "2026-08-20T00:00:00.000Z",
+        checkouts: [{
+          checkoutId: `checkout-${projectId}`,
+          projectId,
+          machineId: "machine-studio",
+          path,
+          daemonProjectId: `daemon-${projectId}`,
+          createdAt: "2026-08-20T00:00:00.000Z",
+        }],
+      });
+      store.getState().setOrgTree({
+        workspaces: [
+          {
+            workspaceId: "workspace-north",
+            name: "North",
+            role: "owner",
+            createdAt: "2026-08-20T00:00:00.000Z",
+            projects: [
+              orgProject("workspace-north", "org-north-atlas", "Atlas", "C:/work/atlas"),
+              orgProject("workspace-north", "org-north-beacon", "Beacon", "C:/work/beacon"),
+            ],
+          },
+          {
+            workspaceId: "workspace-south",
+            name: "South",
+            role: "owner",
+            createdAt: "2026-08-20T00:00:00.000Z",
+            projects: [
+              orgProject("workspace-south", "org-south-cinder", "Cinder", "C:/work/cinder"),
+              orgProject("workspace-south", "org-south-drift", "Drift", "C:/work/drift"),
+            ],
+          },
+        ],
+      }, RELAY_USER.serverId);
+      store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-north" });
+      const scenarioController: Controller = {
+        ...controller,
+        async switchContext(scope) {
+          store.getState().setActiveScope(scope);
+          store.getState().setConnection("connected", undefined, scope.contextId);
+        },
+      };
+      return renderApp(store, scenarioController);
+    },
+  },
+  {
+    /**
      * More workspaces than the rail is tall. The interesting part of the rail's layout is what
      * happens here: the workspace column scrolls, and `+` has to stay out of it - anchored under the
      * viewport's last visible workspace and above the server/settings footer - or "always last in

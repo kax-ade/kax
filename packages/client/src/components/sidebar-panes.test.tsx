@@ -199,7 +199,11 @@ describe("project switcher", () => {
     await user.click(screen.getByLabelText("select project api"));
 
     expect(store.getState().activeProjectKey).toBe("cwd:d:/scratch/api");
-    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").activeProjectKey).toBe("cwd:d:/scratch/api");
+    // Persisted against the *scope* it was chosen in, not as a single ungrouped key: the key alone
+    // could not say which workspace it belonged to, which is how a workspace switch used to carry
+    // the previous one's project into a chat list filtered to the new one.
+    expect(JSON.parse(localStorage.getItem("cadre.settings") ?? "{}").selectionMemory.projects)
+      .toEqual({ "local\n": "cwd:d:/scratch/api" });
     expect(within(screen.getByLabelText("chats")).queryByText("Fix the transport race")).toBeNull();
   });
 
