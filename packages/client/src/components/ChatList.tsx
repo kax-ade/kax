@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pencil } from "lucide-react";
+import { MessageSquarePlus, Pencil } from "lucide-react";
 import type { SessionSummary } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -10,7 +10,7 @@ import { useChatListModel } from "./use-chat-list.js";
 import { MachineSection } from "./MachineSection.js";
 import { MachineSpawnButton } from "./ProjectActions.js";
 import { AddThisMachineButton } from "./AddThisMachine.js";
-import { SpawnFlow } from "./SpawnFlow.js";
+import { openDraftPane } from "../workbench/openDraft.js";
 import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 
@@ -73,14 +73,12 @@ export function ChatList({
   const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
   const { active, entries, hosts } = useChatListModel(enrolment.pending);
   /*
-    The spawn dialog for a just-enrolled machine, hoisted out of the row that started it.
-
-    It cannot live on the pending row: enrolment succeeding is exactly what removes that row (the
-    roster refresh replaces it with the real one), which would unmount the dialog in the same tick it
-    was opened. Here it outlives both rows, which is what makes "click your own machine and start
-    working" one click rather than two.
+    Unsent chats, one per machine. Read here rather than inside `SessionRow` so the placeholder row
+    and the `+` above it are decided in the same render from the same value - the whole point of the
+    row is that it says a draft exists, and two subscriptions could disagree for a frame.
   */
-  const [enrolledTarget, setEnrolledTarget] = useState<string | null>(null);
+  const drafts = useSessionState((s) => s.drafts);
+  const setDraft = useSessionState((s) => s.setDraft);
   const transcripts = useSessionState((s) => s.transcripts);
   // Not derivable from `transcripts`: whether an event is a witness to activity depends on the state
   // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
@@ -136,7 +134,7 @@ export function ChatList({
             addSlot={
               host.pending ? (
                 /* Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this
-                   box and then opens the dialog against the id the relay just gave it. */
+                   box and then opens a draft against the id the relay just gave it. */
                 <AddThisMachineButton
                   name={host.name}
                   busy={enrolment.busy}
@@ -145,10 +143,16 @@ export function ChatList({
                     // A `problem` is already rendered below as the section's error, and `null` means
                     // nothing was attempted; either way there is nothing to open.
                     if (outcome === null || !("machineId" in outcome)) return;
-                    /* Straight into the spawn dialog. The daemon reconciles `bindings/` while it runs,
-                       so by the time somebody has picked a directory the uplink is up - where this used
-                       to have to check whether a restart was still owed and open nothing if it was. */
-                    setEnrolledTarget(outcome.machineId);
+                    /*
+                      Straight into a draft chat. This used to hoist a `SpawnFlow` up to this
+                      component, because enrolment succeeding is exactly what removes the pending row
+                      and a dialog owned by that row would be unmounted in the tick it opened. A draft
+                      does not have that problem at all: it is store state keyed by the machine id the
+                      relay just minted and a tab in the editor area, neither of which is inside the
+                      row that vanishes. So the hoisted state is gone rather than moved.
+                    */
+                    if (drafts[outcome.machineId] === undefined) setDraft(outcome.machineId, {});
+                    void openDraftPane(outcome.machineId);
                   }}
                 />
               ) : (
@@ -158,6 +162,18 @@ export function ChatList({
               )
             }
           >
+            {/*
+              The draft, above the sessions and never sorted among them.
+
+              It is the newest thing under this machine by construction and it is not a conversation
+              yet, so it does not compete for a position in an activity-ordered list. When the spawn
+              lands the controller retires the draft and the roster already holds the real session, so
+              this row is *replaced in place* by that session's own - which is why the two are
+              deliberately drawn at the same indent and the same height.
+            */}
+            {drafts[host.machineId] !== undefined ? (
+              <DraftRow machineId={host.machineId} machineName={host.name} />
+            ) : null}
             {host.sessions.map((session) => (
               <SessionRow
                 key={session.sessionId}
@@ -182,20 +198,43 @@ export function ChatList({
           </p>
         ) : null}
       </div>
-      {enrolledTarget !== null && active !== undefined ? (
-        <SpawnFlow
-          key={`${active.key}:${enrolledTarget}`}
-          machineId={enrolledTarget}
-          entryName={active.name}
-          /* Empty by construction: a machine enrolled seconds ago has nothing checked out, so the
-             dialog asks for the directory - which is what it already does for any machine with no
-             path under a relay project. */
-          paths={[]}
-          orgProject={active.orgProject}
-          onClose={() => setEnrolledTarget(null)}
-        />
-      ) : null}
     </section>
+  );
+}
+
+/**
+ * The row an unsent chat gets, under the machine it will run on.
+ *
+ * It exists so that a draft is not something you can only reach from the tab that opened it: close the
+ * tab, come back tomorrow, and the machine still says there is a message waiting on it. Clicking it
+ * focuses the pane -- the same "create or focus" the `+` performs, minus the create, because there is
+ * demonstrably a draft here already.
+ *
+ * Labelled from the draft's own text when there is any, because that is what tells two visits apart;
+ * from the machine otherwise. No timestamp and no status dot: neither is a fact about something that
+ * has not happened yet, and inventing "just now" for a draft would put it in the same visual class as
+ * a conversation that is actually moving.
+ */
+function DraftRow({ machineId, machineName }: { machineId: string; machineName: string }) {
+  const t = useT();
+  const draft = useSessionState((s) => s.drafts[machineId]);
+  const summary = draft?.text?.trim().split(/\r?\n/, 1)[0] ?? "";
+  const title = summary === "" ? t("spawn.draft.rowUntitled") : summary;
+
+  return (
+    <li className="group relative rounded-md hover:bg-foreground/[0.08]">
+      <button
+        type="button"
+        aria-label={t("spawn.draft.rowAria", { machine: machineName, title })}
+        className="flex w-full min-w-0 items-center gap-2 rounded-md py-1.5 pl-2 pr-2 text-left"
+        onClick={() => void openDraftPane(machineId)}
+      >
+        {/* Not a `VendorIcon`: a draft with no provider chosen has no vendor to draw, and one that
+            has would claim more certainty than a row for an unsent message should. */}
+        <MessageSquarePlus className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+        <span className="min-w-0 flex-1 truncate text-sm italic text-muted-foreground">{title}</span>
+      </button>
+    </li>
   );
 }
 

@@ -96,12 +96,9 @@ export const project = {
   },
 
   projectActions: {
-    newSessionAria: "新建会话",
-    notRegisteredTitle: "{{name}} 不是已注册的项目",
-    noProjectSelectedTitle: "未选择项目",
-    newSessionInAria: "在 {{name}} 中新建会话",
-    newSessionInTitle: "在 {{name}} 中新建会话",
-    newSessionOnAria: "在 {{machine}} 上新建会话",
+    newChatAria: "在 {{machine}} 上新建对话",
+    newChatTitle: "在 {{machine}} 上新建对话",
+    newChatUnknown: "{{machine}} 不在这个工作区的机器列表中",
 
     // Chinese has one plural form; `_one` and `_other` both exist anyway because i18next selects on
     // the key suffix, and a missing branch would resolve to the key itself.
