@@ -93,6 +93,8 @@ pub struct UplinkDeps {
     pub registry: Arc<cadre_daemon::AdapterRegistry>,
     pub session_keys: Arc<cadre_archive::SessionKeyStore>,
     pub shells: Arc<ShellManager>,
+    /// The registry `fs`'s authorizer derives its roots from, so the two must be the same one.
+    pub projects: Arc<cadre_daemon_support::projects::ProjectManager>,
     pub fs: cadre_fs::FsManager,
     pub http: Arc<dyn cadre_archive::HttpTransport>,
     /// Which binding a session started over the **local socket** belongs to (issue #184), shared
@@ -356,25 +358,21 @@ impl BindingUplinks {
         &self,
         binding: &Binding,
     ) -> (Arc<cadre_forwarder::RelayForwarder>, Arc<std::sync::atomic::AtomicU8>) {
-        let host = crate::daemon::SharedMachineHost::new(
-            cadre_forwarder::ManagerHost::new(
-                self.deps.manager.clone(),
-                binding.binding_id.clone(),
-            )
-            .with_advertisement({
-                let registry = Arc::clone(&self.deps.registry);
-                move || registry.advertisement()
-            }),
+        // The whole chain, in one function, so a test can build the same one this line does --
+        // including the wrappers that answer `fs.*` and the nine `project.*`/`worktree.*` commands.
+        // A layer missing from it is not a refusal but silence: `SessionManager::handle` ends in
+        // `_ => {}`. See [`crate::daemon::binding_host`].
+        let host = crate::daemon::binding_host(
+            &binding.binding_id,
+            &self.deps.manager,
+            Arc::clone(&self.deps.registry),
             Arc::clone(&self.deps.shells),
+            Arc::clone(&self.deps.projects),
+            self.deps.fs.clone(),
         );
-        // `RelayFsHost` wraps rather than replaces: it answers the eight `fs.*` commands,
-        // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
-        // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
-        // which is what `cadre-forwarder`'s live relay test was written against.
-        let host = crate::fs::RelayFsHost::new(Arc::new(host), self.deps.fs.clone());
         let options = crate::daemon::forwarder_options(
             binding,
-            Arc::new(host),
+            host,
             Arc::clone(&self.deps.http),
             Arc::clone(&self.deps.session_keys),
         );
@@ -597,6 +595,20 @@ mod tests {
                 registry,
                 session_keys,
                 shells,
+                // A registry of its own per test, and empty: nothing here drives a project command,
+                // and `fs`'s roots come from it.
+                projects: Arc::new(cadre_daemon_support::projects::ProjectManager::new(
+                    cadre_daemon_support::projects::ProjectManagerDeps {
+                        vcs: Arc::new(cadre_vcs::VcsRegistry::new()),
+                        store: Arc::new(cadre_daemon_support::projects::JsonProjectStore::new(
+                            config_dir.join("projects.json"),
+                        )),
+                        worktree_root: Some(config_dir.join("worktrees")),
+                        new_id: cadre_daemon_support::projects::uuid_ids(),
+                        now: cadre_daemon_support::projects::iso_clock(),
+                        create_watcher: cadre_daemon_support::projects::default_create_watcher(),
+                    },
+                )),
                 fs: cadre_fs::FsManager::builder().build(),
                 http: Arc::new(crate::http::DaemonHttpTransport::new()),
                 default_binding: crate::host::DefaultBinding::unset(),

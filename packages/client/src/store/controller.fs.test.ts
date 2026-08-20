@@ -65,6 +65,67 @@ describe("controller fs.* correlator", () => {
     await expect(p).resolves.toMatchObject({ projectId: "pid" });
   });
 
+  it("addDaemonProject rejects on the daemon's vcs refusal instead of waiting out its deadline", async () => {
+    // No `requestId` on this one: `ProjectManager`'s own failures reply with a bare message, and the
+    // only handle then is that the error arrived on this connection's own reply channel. The
+    // correlated case is the test below.
+    const p = controller.addDaemonProject("m1", "/p");
+    const cmd = engine.send.mock.calls[0][0];
+    expect(cmd.type).toBe("project.add");
+    engine.emit({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: 0,
+      ts: "t",
+      event: { kind: "error", data: { message: "only the machine's owner can change its projects and worktrees" } },
+    });
+    await expect(p).rejects.toThrow(/only the machine's owner/);
+  });
+
+  it("a correlated vcs refusal rejects only the add it names", async () => {
+    // The owner gate in `cadred` stamps the refused command's id onto the error, so a refusal for
+    // one add must not cancel another that is still perfectly alive. Uncorrelated errors still clear
+    // everything - there is nothing else to go on - which is the test above.
+    const first = controller.addDaemonProject("m1", "/a");
+    const second = controller.addDaemonProject("m1", "/b");
+    const idA = engine.send.mock.calls[0][0].requestId;
+    const idB = engine.send.mock.calls[1][0].requestId;
+    expect(idA).not.toBe(idB);
+
+    engine.emit({
+      type: "session.event",
+      sessionId: "vcs",
+      seq: 0,
+      ts: "t",
+      requestId: idA,
+      event: { kind: "error", data: { message: "only the machine's owner can change its projects and worktrees" } },
+    });
+    await expect(first).rejects.toThrow(/only the machine's owner/);
+
+    // The survivor is still waiting, and still settles on its own lifecycle event.
+    engine.emit({ type: "project.lifecycle", change: "added", project: { projectId: "pid-b", machineId: "m1", path: "/b", vcs: { kind: "none", config: {}, capabilities: { isolation: "none", review: "none" } }, name: "b", createdAt: "t", health: { state: "ok" } }, requestId: idB });
+    await expect(second).resolves.toMatchObject({ projectId: "pid-b" });
+  });
+
+  it("request ids stay distinct across controllers even on a frozen clock", async () => {
+    // A `project.lifecycle` is a machine-wide *broadcast*, so `settleAdd` keys on an id two clients
+    // must never both be waiting on. The id used to be clock + per-controller counter, so two
+    // clients that started inside the same millisecond minted `cli-<same>-1` and each other's
+    // broadcast settled both. The per-controller random tag is what makes that impossible.
+    vi.useFakeTimers();
+    try {
+      const engineA = makeEngine();
+      const engineB = makeEngine();
+      const a = createController(createSessionStore(), engineA as any);
+      const b = createController(createSessionStore(), engineB as any);
+      void a.addDaemonProject("m1", "/p").catch(() => {});
+      void b.addDaemonProject("m1", "/p").catch(() => {});
+      const idA: string = engineA.send.mock.calls[0][0].requestId;
+      const idB: string = engineB.send.mock.calls[0][0].requestId;
+      expect(idA).not.toBe(idB);
+    } finally { vi.useRealTimers(); }
+  });
+
   it("two controllers on one engine cannot settle each other's requests", async () => {
     // The correlator's ids used to restart at `cli-fs-1` per controller, and nothing disposed the
     // old one, so the *first* request of a second controller carried an id the first was still
