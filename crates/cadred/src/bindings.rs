@@ -179,7 +179,8 @@ impl BindingUplinks {
 
     /// Refuse to start any further uplink. Irreversible, and called on the way down.
     ///
-    /// See [`Self::stopping`] for why aborting the watch task is not enough on its own.
+    /// Aborting the watch task is not enough on its own: a `reconcile` already inside the lock would
+    /// still insert after `stop()` took its snapshot, so the flag is what closes that window.
     pub fn stop_accepting(&self) {
         self.stopping.store(true, std::sync::atomic::Ordering::SeqCst);
     }
@@ -201,7 +202,10 @@ impl BindingUplinks {
         self.len() == 0
     }
 
-    /// How many uplinks whose first connection failed have since been retried. See [`start_state`].
+    /// How many uplinks whose first connection failed have since been retried.
+    ///
+    /// Counted because `RelayClient` only reconnects a connection it once established, so a first
+    /// `start()` that failed is the sweep's job rather than the client's.
     #[must_use]
     pub fn retry_count(&self) -> u64 {
         self.retries.load(std::sync::atomic::Ordering::SeqCst)
