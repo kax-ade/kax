@@ -1,10 +1,9 @@
-import { useState } from "react";
 import { Plus } from "lucide-react";
 import type { MachineInfo } from "@cadre/protocol";
 import { useController, useSessionState } from "../react/context.js";
 import { selectActiveServer } from "../store/context.js";
 import { useT } from "../i18n/index.js";
-import { SpawnFlow } from "./SpawnFlow.js";
+import { openDraftPane } from "../workbench/openDraft.js";
 import { DropdownMenuItem, DropdownMenuSeparator } from "./ui/dropdown-menu.js";
 import type { HostGroup, ProjectCheckout, ProjectEntry } from "./session-list.js";
 
@@ -28,37 +27,40 @@ import type { HostGroup, ProjectCheckout, ProjectEntry } from "./session-list.js
 
 
 /**
- * Start a session on one machine, under the selected project.
+ * Start a chat on one machine: create this machine's draft, or focus the one it already has.
  *
  * One of these per machine row, which is what replaced the single project-level `+`. The project
- * says *which* tree; the machine row says *where*; and the dialog behind this button asks for the
- * one thing neither of them fixes, the path. That is the whole reason the control moved: a relay
- * project is a name, so "spawn in this project" had no machine to aim at and the old button had to
- * either act on whichever checkout sorted first or refuse.
+ * says *which* tree; the machine row says *where*. It used to open `SpawnFlow`, a modal that
+ * collected folder / vendor / interface / worktree, spawned, and closed - leaving an empty session to
+ * then type into. The composer collects all of that now (design 2026-08-21 §3.6), so this button's
+ * whole job is to put the draft on screen.
  *
- * Holds the `SpawnFlow` state itself rather than reporting the click upwards, and can, because it is
- * a plain button on a heading rather than an item inside a `DropdownMenuContent` - see the note on
- * `ProjectActions` for what happens to dialog state held inside one of those.
+ * **It never creates a second draft.** One per machine (D5), so a machine that already has one is
+ * *focused* rather than reset - which is what makes the button safe to press twice, and what stops a
+ * stray click discarding a message somebody was in the middle of writing.
  *
- * Not gated on `host.online`: the dot beside the name already reports liveness, and a daemon that
- * reconnects between the click and Spawn is ordinary. What *is* refused is a machine with nowhere to
- * run - and it says so rather than vanishing, for the reason `SpawnFlow` states at its own button.
+ * Not gated on `host.online`, for the reason the dialog was not: the dot beside the name already
+ * reports liveness, and a daemon that reconnects between opening a draft and sending it is ordinary.
+ * It *is* gated on `host.known` - a synthetic group invented for a session naming a machine the
+ * roster does not have has no capabilities to advertise and no owner to ask, so the strip inside a
+ * draft would have nothing to offer and nothing to explain.
+ *
+ * There is deliberately no gate on whether anything is *registered* on the machine any more. The
+ * dialog needed one, because a path was the one thing it could not obtain; the strip's `Add folder…`
+ * obtains it, so a machine with nothing checked out is a machine you can now start on.
  */
 export function MachineSpawnButton({ host, entry }: { host: HostGroup; entry?: ProjectEntry }) {
-  const [open, setOpen] = useState(false);
-  // A relay project can always be checked out somewhere new, so it is spawnable with no paths at
-  // all - but only on a machine the roster names, because "somewhere new" is a path this user has to
-  // register on a real machine and `host.known` is false for the synthetic group a session invents.
-  // A local project is a registered directory, so without a path there is nothing to run in.
-  const spawnable =
-    entry !== undefined && (host.paths.length > 0 || (entry.orgProject !== undefined && host.known));
+  const t = useT();
+  const drafts = useSessionState((s) => s.drafts);
+  const setDraft = useSessionState((s) => s.setDraft);
+  void entry;
 
-  if (!spawnable) {
+  if (!host.known) {
     return (
       <button
         type="button"
-        aria-label={`new session on ${host.name}`}
-        title={entry ? `${entry.name} is not registered on ${host.name}` : "No project selected"}
+        aria-label={t("project.projectActions.newChatAria", { machine: host.name })}
+        title={t("project.projectActions.newChatUnknown", { machine: host.name })}
         disabled
         className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-50"
       >
@@ -68,33 +70,21 @@ export function MachineSpawnButton({ host, entry }: { host: HostGroup; entry?: P
   }
 
   return (
-    <>
-      <button
-        type="button"
-        aria-label={`new session on ${host.name}`}
-        title={`New session on ${host.name}`}
-        className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
-        onClick={() => setOpen(true)}
-      >
-        <Plus className="h-3.5 w-3.5" aria-hidden />
-      </button>
-      {open ? (
-        <SpawnFlow
-          /*
-            Keyed on the entry so a change of selected project gives a *fresh* dialog rather than one
-            still holding a path chosen for the previous one - which would otherwise be registered as
-            a checkout of the project now on screen. The modal traps focus, so this is not a click a
-            reader can make; the active entry can still move underneath it when an org tree lands.
-          */
-          key={entry.key}
-          machineId={host.machineId}
-          entryName={entry.name}
-          paths={host.paths}
-          orgProject={entry.orgProject}
-          onClose={() => setOpen(false)}
-        />
-      ) : null}
-    </>
+    <button
+      type="button"
+      aria-label={t("project.projectActions.newChatAria", { machine: host.name })}
+      title={t("project.projectActions.newChatTitle", { machine: host.name })}
+      className="flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground"
+      onClick={() => {
+        // Only when there is none. `setDraft` with an empty patch would merge nothing but still
+        // rewrite the settings document, and - more to the point - "create or focus" has to be
+        // *visibly* idempotent, which a store write on every click is not.
+        if (drafts[host.machineId] === undefined) setDraft(host.machineId, {});
+        void openDraftPane(host.machineId);
+      }}
+    >
+      <Plus className="h-3.5 w-3.5" aria-hidden />
+    </button>
   );
 }
 

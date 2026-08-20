@@ -597,6 +597,10 @@ func (s *Server) onUplinkHello(ctx context.Context, conn *Conn, message UplinkMe
 	s.machines.advertise(machineID, MachineAdvertisement{
 		Capabilities: message.Capabilities,
 		Adapters:     message.Adapters,
+		// Same rule, one field over: only when the hello carried it. `[]` in its place would tell
+		// every client that a machine which has simply not started a session yet can run no model
+		// at all.
+		Models: message.Models,
 		// Copied, never interpreted -- for the two styles this build knows. An unrecognised one
 		// has already become nil in the decode, so this relay does not forward a style it cannot
 		// name; it erases it, and the far side reads that as "did not say".

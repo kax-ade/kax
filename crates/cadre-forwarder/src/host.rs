@@ -121,6 +121,7 @@ pub trait ForwarderHost: Send + Sync {
             capabilities: Vec::new(),
             adapters: Vec::new(),
             unavailable: Vec::new(),
+            models: Vec::new(),
         }
     }
 
@@ -227,6 +228,7 @@ impl ManagerHost {
                 capabilities: Vec::new(),
                 adapters: Vec::new(),
                 unavailable: Vec::new(),
+                models: Vec::new(),
             }),
         }
     }

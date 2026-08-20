@@ -96,7 +96,7 @@ use std::sync::{Arc, Mutex, Weak};
 
 use serde_json::{json, Value};
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncWrite, AsyncWriteExt, BufReader};
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{mpsc, oneshot, watch, Notify};
 
 use crate::error::{ClaudeError, CwdProblem, Result};
 use crate::options::ClaudeOptions;
@@ -462,6 +462,15 @@ struct Inner {
     stderr_tail: Arc<Mutex<String>>,
     /// The `initialize` response, once it has arrived.
     initialize_result: Mutex<Option<Value>>,
+    /// Woken when [`Inner::initialize_result`] is filled, so a caller can *await* the handshake
+    /// instead of polling for it.
+    ///
+    /// `spawn` fires the handshake without a waiter (see there for why holding a `Session` across
+    /// that await would defeat the `Weak`), so before this there was no way to learn the answer had
+    /// landed short of re-reading the mutex on a timer. A `Notify` costs nothing when nobody is
+    /// waiting and, unlike a `oneshot`, survives [`Session::initialize`] being called again — which
+    /// the CLI permits and this crate documents.
+    initialize_arrived: Notify,
     /// The `request_id` of the handshake `spawn` fired for us, so the reader can file its answer
     /// without a waiter. See `Session::spawn` for why there is no task holding that waiter.
     auto_initialize_id: Mutex<Option<String>>,
@@ -696,6 +705,7 @@ impl Session {
             writer_done: Mutex::new(Some(writer_done_rx)),
             stderr_tail,
             initialize_result: Mutex::new(None),
+            initialize_arrived: Notify::new(),
             auto_initialize_id: Mutex::new(None),
             child: Mutex::new(child),
             close_grace,
@@ -868,12 +878,45 @@ impl Session {
         let response = self.control_request("initialize", json!({"subtype": "initialize"})).await?;
         let value = response.unwrap_or(Value::Null);
         *self.inner.initialize_result.lock().expect("init lock poisoned") = Some(value.clone());
+        self.inner.initialize_arrived.notify_waiters();
         Ok(value)
     }
 
     /// The stored `initialize` response, if it has arrived.
     pub fn initialize_result(&self) -> Option<Value> {
         self.inner.initialize_result.lock().expect("init lock poisoned").clone()
+    }
+
+    /// The `initialize` response, waiting up to `within` for it to arrive.
+    ///
+    /// [`Session::spawn`] fires the handshake without waiting on it, so a caller that wants the
+    /// models, the slash commands or the account block right after a spawn has nothing to await.
+    /// This is that await, and it is bounded: a CLI that never answers must cost the caller a
+    /// deadline rather than a task that lives as long as the process.
+    ///
+    /// `None` means the answer had not arrived in time — which also covers a handshake that
+    /// *failed* (that path reports [`Event::WireDrift`] and fills nothing in), and a session
+    /// spawned with [`ClaudeOptions::initialize`] off, where no handshake was ever sent. All three
+    /// are "no list", and none of them is an error: this is supplementary information about a
+    /// session that is already running.
+    ///
+    /// **The subscription is taken before the value is read**, which is the whole of the
+    /// correctness argument: [`Notify::notify_waiters`] wakes only waiters that already exist, so
+    /// checking first and then waiting would lose an answer that landed in between and stall for
+    /// the full timeout on the common fast path.
+    ///
+    /// **And the value is re-read after a timeout rather than reported as absent.** A deadline is
+    /// not evidence that nothing arrived — a notification can be missed by a `Notify` this session
+    /// never had a waiter on, and a future version could fill the value without waking anything.
+    /// Answering "no list" while holding one would be a lie the caller has no way to check, and the
+    /// re-read costs one uncontended lock.
+    pub async fn initialize_result_within(&self, within: std::time::Duration) -> Option<Value> {
+        let arrived = self.inner.initialize_arrived.notified();
+        if let Some(value) = self.initialize_result() {
+            return Some(value);
+        }
+        let _ = tokio::time::timeout(within, arrived).await;
+        self.initialize_result()
     }
 
     /// Stop the turn in flight, leaving the session usable.
@@ -1398,6 +1441,9 @@ async fn reader_task<R: AsyncRead + Unpin>(
                                         .lock()
                                         .expect("init lock poisoned") =
                                         Some(response.unwrap_or(Value::Null));
+                                    // After the value is in place, never before: a waiter woken
+                                    // first would re-read the mutex and find it still empty.
+                                    inner.initialize_arrived.notify_waiters();
                                 }
                                 ControlOutcome::Error { error, .. } => {
                                     let _ = events.send(Event::WireDrift {

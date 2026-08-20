@@ -96,6 +96,10 @@ pub struct UplinkDeps {
     /// The registry `fs`'s authorizer derives its roots from, so the two must be the same one.
     pub projects: Arc<cadre_daemon_support::projects::ProjectManager>,
     pub fs: cadre_fs::FsManager,
+    /// The `models` section of `config.json`, shared with [`crate::host::DaemonHost`] so a machine
+    /// advertises the same models locally and over every relay -- and so a `machine.models.write`
+    /// arriving over one binding is visible to the next `daemon.info` without a restart.
+    pub models: Arc<crate::models::ModelsStore>,
     pub http: Arc<dyn cadre_archive::HttpTransport>,
     /// Which binding a session started over the **local socket** belongs to (issue #184), shared
     /// with [`crate::host::DaemonHost`] so a daemon that gains its *first* binding at runtime
@@ -373,6 +377,7 @@ impl BindingUplinks {
             Arc::clone(&self.deps.shells),
             Arc::clone(&self.deps.projects),
             self.deps.fs.clone(),
+            Arc::clone(&self.deps.models),
         );
         let options = crate::daemon::forwarder_options(
             binding,
@@ -599,6 +604,7 @@ mod tests {
                 registry,
                 session_keys,
                 shells,
+                models: Arc::new(crate::models::ModelsStore::new(config_dir.to_path_buf())),
                 // A registry of its own per test, and empty: nothing here drives a project command,
                 // and `fs`'s roots come from it.
                 projects: Arc::new(cadre_daemon_support::projects::ProjectManager::new(

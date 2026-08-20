@@ -668,6 +668,7 @@ impl TestHost {
                 capabilities: Vec::new(),
                 adapters: Vec::new(),
                 unavailable: Vec::new(),
+                models: Vec::new(),
             }),
             log: Mutex::new(HostLog::default()),
             binary: true,

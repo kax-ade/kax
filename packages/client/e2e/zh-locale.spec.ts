@@ -34,7 +34,7 @@ import { gotoScenario } from "./_ready";
  * English into a Chinese UI; and a `<Trans>` surface with interpolation. The three dropped were
  * confirming the same machinery on another screen.
  */
-const SCENARIOS = ["settings-appearance", "session-transcript", "spawn-interface-chat"];
+const SCENARIOS = ["settings-appearance", "session-transcript", "spawn-draft-empty"];
 
 test.beforeAll(() => {
   mkdirSync("screenshots", { recursive: true });

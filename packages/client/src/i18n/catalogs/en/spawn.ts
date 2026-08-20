@@ -16,14 +16,33 @@
  * end would make the list disagree with the control that writes it.
  */
 export const spawn = {
-  spawnFlow: {
-    /** `{{name}}` is the project's name, which is user data and never translated. */
-    title: "Spawn in {{name}}",
-    vendorLabel: "Vendor",
-    vendorAria: "vendor",
-    interfaceLabel: "Interface",
-    runInLabel: "Run in",
-    runInAria: "run in",
+  /**
+   * The composer-first chat, which replaced `SpawnFlow`'s modal (design 2026-08-21 §3.6).
+   *
+   * Every `*Aria` here names a control on the strip above the composer input. They are lower case
+   * against their visible twin's title case for the reason {@link spawnFlow} gives: the DOM carries
+   * both and the two are free to diverge in translation.
+   */
+  draft: {
+    /** The editor tab. `{{machine}}` is a machine's own name and is never translated. */
+    tabTitle: "New chat · {{machine}}",
+    /** The strip's accessible name, so its four controls are announced as one group. */
+    stripAria: "new chat settings",
+    emptyTitle: "New chat",
+    /**
+     * The one sentence in the empty body. It names the three things the strip needs and stops there:
+     * a fourth clause about worktrees would be wrong for most folders, and this is read once.
+     */
+    emptyBody: "Choose a folder, a provider and a model on {{machine}}, then say what you want done.",
+    folderAria: "folder",
+    folderPlaceholder: "Folder",
+    /** U+2026. Registers a folder on this machine; see `DraftPanel` for where it leads today. */
+    addFolder: "Add folder…",
+    providerAria: "provider",
+    providerPlaceholder: "Provider",
+    modelAria: "model",
+    modelPlaceholder: "Model",
+    worktreeAria: "run in",
     /**
      * `{{refKind}}` is the VCS's own word for what a worktree is cut from ("branch", "bookmark"),
      * reported by the daemon; `{{base}}` is a ref name, or {@link defaultRef} when the project has
@@ -36,13 +55,25 @@ export const spawn = {
      * ref and nothing else, so there is no string to translate for that case at all.
      */
     worktreePrimary: "{{ref}} (primary)",
-    browseNewPath: "Browse new path...",
-    pathOnMachine: "Path on {{machine}}",
-    pathAria: "path",
-    pathPlaceholder: "no path chosen yet",
-    newPath: "New path...",
-    spawnCta: "Spawn",
-    spawnTerminalCta: "Spawn in a terminal",
+    messageAria: "message",
+    placeholder: "Ask anything",
+    sendAria: "start chat",
+    discardAria: "discard this draft",
+    /**
+     * The one line that explains a disabled Send, in the shape `composerReason` established (D7).
+     * Phrased as an instruction rather than a complaint: nothing has gone wrong, there is just a
+     * control left to set.
+     */
+    reasonFolder: "Choose a folder to work in.",
+    reasonProvider: "Choose a provider.",
+    reasonModel: "Choose a model.",
+    reasonText: "Write a message to start the chat.",
+    /** The chat list row, when nothing has been typed into the draft yet. */
+    rowUntitled: "New chat",
+    /**
+     * `{{title}}` is the draft's first line, or {@link rowUntitled}. Both are placed, not translated.
+     */
+    rowAria: "open the new chat on {{machine}}, {{title}}",
   },
 
   spawnModeChoice: {

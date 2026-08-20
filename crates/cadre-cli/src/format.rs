@@ -142,6 +142,7 @@ mod tests {
     fn info() -> DaemonInfoResult {
         DaemonInfoResult {
             adapters: None,
+            models: None,
             bindings: Vec::new(),
             cadre_version: "0.0.0".into(),
             capabilities: Vec::new(),

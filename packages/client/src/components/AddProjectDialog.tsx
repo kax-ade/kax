@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useShallow } from "zustand/react/shallow";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
@@ -7,13 +7,17 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js
 import { Label } from "./ui/label.js";
 import { FOCUS_RING } from "./ui/focus.js";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "./ui/select.js";
+import { addFolder } from "./addFolder.js";
+import { claimProjectName, type FolderClaim } from "./folderClaims.js";
+import { MoveFolderConfirm } from "./MoveFolderConfirm.js";
+import { PathPicker } from "./PathPicker.js";
 import type { OrgWorkspaceNode, WorkspaceRole } from "@cadre/protocol";
 
 /**
  * What "add a project" means here, which depends entirely on the active context.
  *
- * - `local` - a local context: a project is a directory on a machine, registered with that
- *   machine's daemon (`controller.addProject`).
+ * - `local` - a local context: a project *is* a directory on a machine, registered with that
+ *   machine's daemon through `addFolder` (design 2026-08-21 D13).
  * - `org` - a relay context whose tree names a workspace this user may write to: a project is a
  *   record in that workspace (`controller.createOrgProject`), and checkouts follow.
  * - `pending` - a relay context whose tree has not arrived (or failed to). The right operation is
@@ -139,16 +143,42 @@ export function NewOrgProjectDialog({ workspace, onClose }: { workspace: OrgWork
 }
 
 /**
- * A project on one machine: pick the machine, name the directory.
+ * A project on one machine: pick the machine, pick the directory.
  *
  * This is the old sidebar `AddProjectRow` moved into a dialog - its entry point is a dropdown item
  * now, which cannot expand into a form in place - with the row's silent machine fallback removed.
+ *
+ * **It registers the folder rather than merely creating a project** (design 2026-08-21 §2 D13), and
+ * it does that through {@link addFolder} like every other add, so the one-folder-one-project rule
+ * (D1) is applied here too. A dialog that dispatched `project.add` itself would be a second route to
+ * registration, and a second route is what makes a rule advisory.
+ *
+ * Two consequences of routing through `addFolder` worth stating, because both look like omissions:
+ *
+ * - **The confirm is wired and, today, unreachable from here.** `addFolder` only asks when an *org*
+ *   project holds the folder, and this dialog is rendered only in a local context, where there is no
+ *   org tree to hold one (see `useAddProjectTarget`). It is wired anyway because the alternative is
+ *   this call site deciding it is special, which is the same mistake as dispatching directly.
+ * - **`already` closes the dialog.** The folder being registered here is the end state the user asked
+ *   for, and refusing to close because it was reached by someone else would be an error report for a
+ *   success.
+ *
+ * The path input keeps its `Browse` button beside it (D8: `PathPicker`, never a native dialog), which
+ * is what closes the inconsistency of this being the one folder field in the app without a picker.
  */
 export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
   const t = useT();
   const controller = useController();
   const machines = useSessionState(useShallow((s) => [...s.machines.values()]));
+  // The claim sources `addFolder` reads. `org` is undefined in a local context by construction; it is
+  // passed rather than hard-coded so this call site holds no assumption about which context it is in.
+  const projects = useSessionState(useShallow((s) => [...s.projects.values()]));
+  const org = useSessionState((s) => s.org);
   const [path, setPath] = useState("");
+  const [browseOpen, setBrowseOpen] = useState(false);
+  const [busy, setBusy] = useState(false);
+  /** What the pending confirm should say. Its unanswered promise lives in `pendingMove` below. */
+  const [move, setMove] = useState<{ path: string; holder: string } | undefined>();
   const [error, setError] = useState<string | undefined>();
   // §4.2.2: derived from the store rather than hard-coded "local", so it resolves to the
   // synthesized local machine locally and to a real machine in a relay context.
@@ -162,69 +192,158 @@ export function NewLocalProjectDialog({ onClose }: { onClose: () => void }) {
     return first ? { id: first.machineId, name: first.name } : undefined;
   });
   const gone = selected !== undefined && !machines.some((machine) => machine.machineId === selected.id);
-  const blocked = !selected || gone || !path.trim();
+  const blocked = !selected || gone || !path.trim() || busy;
+  const alive = useAliveRef();
 
-  function submit() {
+  /*
+    The unanswered decision, so unmounting can decline it.
+
+    `addFolder` awaits `confirmMove` before it sends anything, so a promise nobody answers leaves it
+    parked forever - holding the store slices it captured and never reaching the `finally` that
+    clears `busy`. Declining is the safe resolution as well as the terminating one: nothing has been
+    sent yet, so "no" is the state the folder is already in.
+
+    Written where the promise is *created* rather than in an effect keyed on `move`. An effect runs
+    after the commit, so an unmount between the `setMove` and that effect would leave the ref empty
+    and the promise unanswerable - which is the one case this exists for. The assignment is safe
+    outside render because `confirmMove` is only ever called from a click handler.
+  */
+  const pendingMove = useRef<((moved: boolean) => void) | undefined>(undefined);
+  useEffect(() => () => pendingMove.current?.(false), []);
+
+  /**
+   * Hand the decision to the dialog and wait for it.
+   *
+   * A callback rather than a flag because the answer arrives from a render: `addFolder` has to block
+   * in the middle of its sequence, after the claim is known and before anything is sent.
+   */
+  const confirmMove = useCallback(
+    (claim: FolderClaim) =>
+      new Promise<boolean>((resolve) => {
+        pendingMove.current = resolve;
+        setMove({ path: path.trim(), holder: claimProjectName(claim) ?? "" });
+      }),
+    [path],
+  );
+  const settleMove = (moved: boolean) => {
+    const decide = pendingMove.current;
+    pendingMove.current = undefined;
+    setMove(undefined);
+    decide?.(moved);
+  };
+
+  async function submit() {
     if (blocked) return;
+    setBusy(true);
     setError(undefined);
     try {
-      controller.addProject(selected!.id, path.trim());
+      const outcome = await addFolder(
+        { machineId: selected!.id, path: path.trim() },
+        { projects, org },
+        controller,
+        confirmMove,
+      );
+      if (!alive.current) return;
+      // Declined the move: the folder is untouched and the form still holds what the user typed, so
+      // staying open is the only answer that lets them pick a different one.
+      if (outcome.kind === "cancelled") return;
+      onClose();
     } catch (err) {
-      // Keep the dialog open: closing on a failed dispatch throws the input away and shows nothing.
+      // Keep the dialog open: closing on a failed add throws the input away and shows nothing.
+      if (!alive.current) return;
       setError(err instanceof Error ? err.message : String(err));
-      return;
+    } finally {
+      if (alive.current) setBusy(false);
     }
-    onClose();
   }
 
   return (
-    <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent showCloseButton={false} className="max-w-sm">
-        <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.addProjectTitle")}</DialogTitle></DialogHeader>
-        <div className="flex flex-col gap-2">
-          <Label className="text-xs" htmlFor="new-project-machine">{t("project.addProjectDialog.machineLabel")}</Label>
-          <Select
-            value={selected?.id ?? ""}
-            onValueChange={(id) => setSelected({ id, name: machines.find((m) => m.machineId === id)?.name ?? id })}
-          >
-            <SelectTrigger id="new-project-machine" aria-label={t("project.addProjectDialog.machineAria")} className="w-full text-xs">
-              <SelectValue placeholder={t("project.addProjectDialog.machinePlaceholder")} />
-            </SelectTrigger>
-            <SelectContent>
-              {machines.map((machine) => (
-                <SelectItem key={machine.machineId} value={machine.machineId}>
-                  {machine.name}
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-          <Label className="text-xs" htmlFor="new-project-path">{t("project.addProjectDialog.pathLabel")}</Label>
-          <input
-            id="new-project-path"
-            aria-label={t("project.addProjectDialog.pathAria")}
-            className={`rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
-            // Not a key: a path shape, not a sentence, and it reads the same in every language.
-            placeholder="/absolute/path"
-            value={path}
-            onChange={(event) => setPath(event.target.value)}
-          />
-          {gone ? (
-            <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
-              {t("project.addProjectDialog.machineGone", { machine: selected!.name })}
-            </p>
-          ) : null}
-          {!selected ? (
-            <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
-              {t("project.addProjectDialog.noMachine")}
-            </p>
-          ) : null}
-          {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
-          <div className="flex justify-end gap-2">
-            <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
-            <Button disabled={blocked} onClick={submit}>{t("project.addProjectDialog.addCta")}</Button>
+    <>
+      <Dialog open onOpenChange={(next) => { if (!next) onClose(); }}>
+        <DialogContent showCloseButton={false} className="max-w-sm">
+          <DialogHeader><DialogTitle className="text-sm">{t("project.addProjectDialog.addProjectTitle")}</DialogTitle></DialogHeader>
+          <div className="flex flex-col gap-2">
+            <Label className="text-xs" htmlFor="new-project-machine">{t("project.addProjectDialog.machineLabel")}</Label>
+            <Select
+              value={selected?.id ?? ""}
+              onValueChange={(id) => setSelected({ id, name: machines.find((m) => m.machineId === id)?.name ?? id })}
+            >
+              <SelectTrigger id="new-project-machine" aria-label={t("project.addProjectDialog.machineAria")} className="w-full text-xs">
+                <SelectValue placeholder={t("project.addProjectDialog.machinePlaceholder")} />
+              </SelectTrigger>
+              <SelectContent>
+                {machines.map((machine) => (
+                  <SelectItem key={machine.machineId} value={machine.machineId}>
+                    {machine.name}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+            <Label className="text-xs" htmlFor="new-project-path">{t("project.addProjectDialog.pathLabel")}</Label>
+            <div className="flex items-center gap-2">
+              <input
+                id="new-project-path"
+                aria-label={t("project.addProjectDialog.pathAria")}
+                className={`min-w-0 flex-1 rounded bg-accent px-2 py-1 text-sm ${FOCUS_RING}`}
+                // Not a key: a path shape, not a sentence, and it reads the same in every language.
+                placeholder="/absolute/path"
+                value={path}
+                onChange={(event) => setPath(event.target.value)}
+              />
+              {/*
+                The input stays, and the picker is beside it rather than instead of it: a path pasted
+                from a terminal is the fastest way in for anyone who already knows where the folder is,
+                and browsing a remote machine is the only way in for anyone who does not.
+              */}
+              <Button variant="outline" disabled={!selected || gone} onClick={() => setBrowseOpen(true)}>
+                {t("project.addProjectDialog.browseCta")}
+              </Button>
+            </div>
+            {gone ? (
+              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+                {t("project.addProjectDialog.machineGone", { machine: selected!.name })}
+              </p>
+            ) : null}
+            {!selected ? (
+              <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">
+                {t("project.addProjectDialog.noMachine")}
+              </p>
+            ) : null}
+            {error ? <p aria-label={t("project.addProjectDialog.errorAria")} className="text-[10px] text-destructive">{error}</p> : null}
+            <div className="flex justify-end gap-2">
+              <Button variant="ghost" onClick={onClose}>{t("project.addProjectDialog.cancel")}</Button>
+              <Button disabled={blocked} onClick={() => void submit()}>{t("project.addProjectDialog.addCta")}</Button>
+            </div>
           </div>
-        </div>
-      </DialogContent>
-    </Dialog>
+        </DialogContent>
+      </Dialog>
+      {/*
+        Both siblings of the dialog rather than children of it, the way `SpawnFlow` renders its picker:
+        a Radix `DialogContent` inside another traps focus in the outer one, so the inner dialog opens
+        and cannot be typed into.
+
+        The picker is unmounted the moment the machine stops being one the roster names, not merely
+        opened from a button that was enabled at the time it was clicked. It outlives that click and
+        what it returns leads to a write, so a roster update arriving while it is open would otherwise
+        leave a live route to registering a folder on a machine nothing can reach.
+      */}
+      {browseOpen && selected && !gone ? (
+        <PathPicker
+          machineId={selected.id}
+          select="directory"
+          {...(path.trim() ? { initialPath: path.trim() } : {})}
+          onSelect={(chosen) => { setPath(chosen); setBrowseOpen(false); }}
+          onCancel={() => setBrowseOpen(false)}
+        />
+      ) : null}
+      {move ? (
+        <MoveFolderConfirm
+          path={move.path}
+          holder={move.holder}
+          onCancel={() => settleMove(false)}
+          onConfirm={() => settleMove(true)}
+        />
+      ) : null}
+    </>
   );
 }

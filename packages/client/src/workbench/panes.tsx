@@ -50,6 +50,8 @@
 import { URI } from "@codingame/monaco-vscode-api/vscode/vs/base/common/uri";
 import type { ReactNode } from "react";
 import { SessionPanel } from "../components/SessionPanel.js";
+import { DraftPanel } from "../components/draft/DraftPanel.js";
+import { draftPaneMachineId } from "./draftPane.js";
 import { COMPOSER_FOCUS_ATTR } from "../components/transcript/Transcript.js";
 import { TERMINAL_FOCUS_ATTR } from "../components/terminal/ptyStream.js";
 import { isWorkbenchStarted } from "./host.js";
@@ -215,6 +217,13 @@ export function refreshSessionLabels(): void {
  * view switch really was an editor open back when the view was part of identity.
  */
 function body(sessionId: string, kind: SessionViewKind, onOpenView: (next: SessionViewKind) => void): ReactNode {
+  /**
+   * A draft chat rides this editor under a synthetic id, so the branch is here rather than in a
+   * second editor type - see `draftPane.ts` for why. The `kind` is ignored deliberately: a draft has
+   * one view, and the switch that would offer the others is `SessionPanel`'s.
+   */
+  const draftMachineId = draftPaneMachineId(sessionId);
+  if (draftMachineId !== undefined) return <DraftPanel machineId={draftMachineId} />;
   return <SessionPanel sessionId={sessionId} kind={kind} onOpenView={onOpenView} />;
 }
 

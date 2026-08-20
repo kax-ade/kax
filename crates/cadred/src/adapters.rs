@@ -172,6 +172,17 @@ impl dm::AgentAdapter for BridgedAdapter {
         })
     }
 
+    /// Forwarded, not re-derived. The two traits declare the same method over the same
+    /// `cadre_protocol` type — which is why the type had to be in the schema rather than in either
+    /// crate — so the bridge is a pass-through and cannot drift.
+    ///
+    /// This is a **memo read**, so forwarding it costs nothing on either of the two paths that ask:
+    /// `daemon.info` and every relay reconnect. An implementation on either side that probed would
+    /// put a vendor process on both.
+    fn models(&self) -> Vec<cadre_protocol::generated::MachineModel> {
+        self.inner.models()
+    }
+
     async fn start(&self, opts: dm::SpawnOptions) -> Result<dm::StartedAgent, dm::AgentError> {
         let (session, events) =
             self.inner.start(to_adapter_options(opts)).await.map_err(|e| agent_error(&e))?;
@@ -760,6 +771,65 @@ mod tests {
         let sdk = registry.resolve(Vendor::Claude, None).expect("the sdk driver survives");
         assert!(sdk.probe().is_some(), "the acp fake displaced an sdk driver as well");
         assert_eq!(registry.supported_adapters().len(), before, "a new (vendor, mode) pair appeared");
+    }
+
+    /// The bridge forwards the model list, and the registry it is registered into advertises it.
+    ///
+    /// **This is the seam nothing else covers.** The two `AgentAdapter` traits are deliberately
+    /// unrelated types (see this module's header), so every method has to be forwarded by hand here
+    /// — and a forgotten one is silent: the daemon would advertise no models while the driver held a
+    /// list, which reads as a machine that has not run a session yet. That is indistinguishable from
+    /// the feature working, which is exactly why it needs a test.
+    #[test]
+    fn the_bridge_forwards_a_drivers_model_list_into_the_advertisement() {
+        let catalog = Arc::new(ad::ModelCatalog::with_stamp(|_| None));
+        let driver = Arc::new(ad::claude::ClaudeAdapter::with_executable("/usr/bin/claude")
+            .with_models(Arc::clone(&catalog)));
+        let bridged = BridgedAdapter::new(driver, true);
+        assert!(
+            dm::AgentAdapter::models(&bridged).is_empty(),
+            "a driver that has run no session must report no models"
+        );
+
+        // What a session's `initialize` handshake would have filed.
+        catalog.record(
+            Vendor::Claude,
+            "/usr/bin/claude",
+            // No stamp: the path does not exist on a CI box, and an unstampable entry is kept for
+            // the life of the process by design (`ModelCatalog::get`).
+            None,
+            vec![cadre_protocol::generated::MachineModel {
+                vendor: Vendor::Claude,
+                id: "default".to_string(),
+                label: "Default (recommended)".to_string(),
+                description: None,
+                source: cadre_protocol::generated::ModelSource::Vendor,
+            }],
+        );
+        let forwarded = dm::AgentAdapter::models(&bridged);
+        assert_eq!(forwarded.len(), 1, "{forwarded:?}");
+        assert_eq!(forwarded[0].id, "default");
+
+        // And through the registry, which is what `daemon.info` and every `uplink.hello` read. The
+        // adapter has no probe failure here (the path is pinned), so it counts as available and its
+        // models are collected.
+        let mut registry = cadre_daemon::AdapterRegistry::new();
+        registry.register(Arc::new(BridgedAdapter::new(
+            Arc::new(
+                ad::claude::ClaudeAdapter::with_executable("/usr/bin/claude")
+                    .with_models(Arc::clone(&catalog)),
+            ),
+            true,
+        )));
+        let advertised = registry.advertisement();
+        if advertised.capabilities.contains(&Vendor::Claude) {
+            assert_eq!(advertised.models.len(), 1, "{:?}", advertised.models);
+        } else {
+            // No `claude` at `/usr/bin/claude` on this machine, so the vendor is unavailable and its
+            // models are withheld — which is the other half of the rule, asserted rather than
+            // skipped so this test says something on every machine.
+            assert!(advertised.models.is_empty(), "{:?}", advertised.models);
+        }
     }
 
     #[test]

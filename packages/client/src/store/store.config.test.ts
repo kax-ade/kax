@@ -180,6 +180,124 @@ describe("writing settings to the machine", () => {
     expect(order).toEqual(["first", "second"]);
   });
 
+  it("collapses changes queued behind an in-flight write, keeping only the newest", async () => {
+    const order: string[] = [];
+    let releaseFirst: (() => void) | undefined;
+    let releaseSecond: (() => void) | undefined;
+    const first = new Promise<void>((resolve) => { releaseFirst = resolve; });
+    const second = new Promise<void>((resolve) => { releaseSecond = resolve; });
+    const store: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write(_name, body) {
+        const themeId = (JSON.parse(body) as { themeId: string }).themeId;
+        // Both writes are held, so the settlement promise can be observed *while* the coalesced
+        // follow-up is still in flight. Holding only the first would let the follow-up finish before
+        // the assertions ran, and an implementation that settled after the first write - the exact
+        // regression `configWritesSettled` must not permit - would still have passed.
+        if (order.length === 0) await first;
+        else if (order.length === 1) await second;
+        order.push(themeId);
+      },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const settings = adoptConfig(await resolveSettings(store), store);
+    const session = createSessionStore({ settings });
+
+    session.getState().setThemeId("held");
+    // Three more while the first is still open. The document is rewritten whole, so an intermediate
+    // body has no value once a newer one exists - and the draft composer persists per keystroke, so
+    // chaining one write per change is what made typing cost one IPC round trip per character.
+    session.getState().setThemeId("a");
+    session.getState().setThemeId("b");
+    session.getState().setThemeId("c");
+
+    let settled = false;
+    const flushed = flushConfigWritesForTests().then(() => { settled = true; });
+    releaseFirst?.();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    // "b" was dropped, and settlement has NOT been reported while "c" is still on its way.
+    expect(order).toEqual(["held"]);
+    expect(settled).toBe(false);
+
+    releaseSecond?.();
+    await flushed;
+
+    expect(settled).toBe(true);
+    expect(order).toEqual(["held", "c"]);
+    // The drain has to leave the newest body on disk, not merely stop writing.
+    expect(session.getState().themeId).toBe("c");
+  });
+
+  /**
+   * The reset seam cannot cancel a write already awaiting its store, so what matters is what the
+   * stale drain does on its way out: `drainingConfig` is shared, and clearing it while a *newer*
+   * drain is still running hands the next save the right to start a second drain beside it. Two
+   * concurrent drains interleave writes to one document and, because each reassigns
+   * `pendingConfigWrite`, let settlement be reported while a write is still in flight.
+   *
+   * Both drains have to be *parked at once* for that to be observable, which is the part the first
+   * version of this test missed: a new store whose write resolves immediately is never running when
+   * the old drain finishes, so the bug had no window and the test passed against the defect.
+   */
+  it("does not let a drain retired by a reset start a second drain beside the live one", async () => {
+    let releaseOld: (() => void) | undefined;
+    const oldHeld = new Promise<void>((resolve) => { releaseOld = resolve; });
+    const oldStore: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write() { await oldHeld; },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const oldSession = createSessionStore({ settings: adoptConfig(await resolveSettings(oldStore), oldStore) });
+    oldSession.getState().setThemeId("doomed");
+
+    // The location goes away while that write is still parked.
+    resetConfigLocationForTests();
+
+    let inFlight = 0;
+    let peak = 0;
+    const releases: (() => void)[] = [];
+    const fresh: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write() {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise<void>((resolve) => { releases.push(resolve); });
+        inFlight -= 1;
+      },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const newSession = createSessionStore({ settings: adoptConfig(await resolveSettings(fresh), fresh) });
+    newSession.getState().setThemeId("current");
+    // Let the new drain reach its await, so it is genuinely running.
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    // The retired drain finishes here, while the new one is still parked.
+    releaseOld?.();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    // A save now must be queued behind the live drain, not handed a drain of its own.
+    newSession.getState().setThemeId("later");
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    expect(peak).toBe(1);
+
+    // Drain whatever is parked so the suite does not leave a dangling promise.
+    while (releases.length > 0) releases.shift()?.();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    while (releases.length > 0) releases.shift()?.();
+    await flushConfigWritesForTests();
+  });
+
   it("keeps the app running when a write fails, and says so", async () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const store: ConfigStore = {
