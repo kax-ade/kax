@@ -113,13 +113,6 @@ use serde_json::Value;
 use crate::forwarder::LogSink;
 use crate::rest::RelayRest;
 
-/// The three commands sealed under the **machine** key rather than a session key.
-///
-/// Copied from `relay-client.ts`'s `MACHINE_SCOPE_COMMANDS` rather than derived, because the rule
-/// is not "has no session id": `session.spawn` has none *yet* and `daemon.info` has none *ever*, and
-/// only the first is machine-scoped. See [`scope_of`] for what the second one costs.
-const MACHINE_SCOPE_COMMANDS: [&str; 3] = ["client.hello", "session.list", "session.spawn"];
-
 /// The one session-scoped command that may be sealed under the **machine** key when its session key
 /// is missing, and the deadlock that makes it necessary.
 ///
@@ -463,22 +456,27 @@ impl RelayTransportClient {
 
     /// Which scope key seals this command, and which room it routes to.
     ///
-    /// A `binary.frame` carries its routing in the header rather than at the top level, and a
-    /// headerless one is machine-scoped — the same rule the text commands follow, read from one
-    /// field further in.
+    /// **A command with no `sessionId` is machine-scoped.** This used to consult a three-name list
+    /// copied from `relay-client.ts` (`client.hello`, `session.list`, `session.spawn`) and give
+    /// everything else session scope, which for a sessionless command means session scope *with no
+    /// session id* — a key lookup that misses, after which the frame is dropped unsent. The comment
+    /// here said that applied only to `daemon.info` and `daemon.shutdown`, which no caller sends
+    /// over a relay. That was true when it was written and is not now: `fs.*`, `project.*`,
+    /// `worktree.*` and `request.cancel` are all sessionless, all machine-addressed by
+    /// [`crate::multi_machine`], and all silently unsendable under the old rule. In the TypeScript
+    /// client that surfaced as `ETIMEDOUT: fs.roots.result` when the desktop app browsed a machine
+    /// over a relay, with no frame on the wire to explain it.
     ///
-    /// **A command that is neither in [`MACHINE_SCOPE_COMMANDS`] nor carries a `sessionId` gets
-    /// session scope with no session id**, whose key lookup then misses and drops the command. That
-    /// is `relay-client.ts`'s `(command as { sessionId: string }).sessionId` reading `undefined` and
-    /// then `this.sessionKeys.get(sessionId ?? "")`, and it is reproduced rather than fixed:
-    /// `daemon.info` and `daemon.shutdown` are the commands it applies to, neither is sent over a
-    /// relay by any caller, and "fixing" it here would make this client seal a frame the machine
-    /// side does not expect on that key.
+    /// The relay requires the rule rather than merely permitting it: `RelayFrame.Room`
+    /// (`services/api/internal/relay/payloads.go`) refuses a session-scoped frame carrying no
+    /// session id as malformed. And the machine side accepts any command under the machine key —
+    /// see the inbound candidate list in [`crate::forwarder`], where `FrameScope::Machine` selects
+    /// the machine key and nothing narrows what it may carry.
+    ///
+    /// A `binary.frame` carries its routing in the header rather than at the top level, and a
+    /// headerless one is machine-scoped — the same rule, read one field further in.
     fn scope_of(value: &Value) -> (FrameScope, Option<String>) {
         let kind = value.get("type").and_then(Value::as_str).unwrap_or_default();
-        if MACHINE_SCOPE_COMMANDS.contains(&kind) {
-            return (FrameScope::Machine, None);
-        }
         let session_id = if kind == BinaryEnvelope::TYPE {
             value.get("header").and_then(|header| header.get("sessionId"))
         } else {
@@ -487,7 +485,7 @@ impl RelayTransportClient {
         .and_then(Value::as_str)
         .map(str::to_owned);
         match session_id {
-            None if kind == BinaryEnvelope::TYPE => (FrameScope::Machine, None),
+            None => (FrameScope::Machine, None),
             other => (FrameScope::Session, other),
         }
     }
@@ -1788,7 +1786,8 @@ impl TokenSource for MintedOnce {
 mod tests {
     use super::*;
 
-    /// The three shapes `scopeOf` has to tell apart, plus the one that is a documented wart.
+    /// The shapes `scope_of` has to tell apart, including the sessionless commands a three-name
+    /// list used to drop.
     #[test]
     fn the_scope_is_read_from_the_command_or_from_a_binary_header() {
         let scope = |value: serde_json::Value| RelayTransportClient::scope_of(&value);
@@ -1822,9 +1821,22 @@ mod tests {
             })),
             (FrameScope::Machine, None)
         );
-        // The wart, asserted so it cannot be "fixed" by accident: `daemon.info` is neither in the
-        // machine-scope list nor carries a session, so it gets session scope with no id, misses
-        // every key, and is dropped. See `scope_of`.
-        assert_eq!(scope(serde_json::json!({"type":"daemon.info"})), (FrameScope::Session, None));
+        /*
+          The commands the old three-name list dropped. Every one of these is sessionless and
+          machine-addressed by the pool, so session scope with no id sealed under a key that does
+          not exist was silence in both directions: nothing sent, nothing logged, and the caller
+          waiting out its own deadline. `fs.roots` is the one that was reported.
+        */
+        for sessionless in [
+            serde_json::json!({"type":"fs.roots","machineId":"m-1","requestId":"r-1"}),
+            serde_json::json!({"type":"fs.listDir","machineId":"m-1","path":"/","requestId":"r-2"}),
+            serde_json::json!({"type":"project.list"}),
+            serde_json::json!({"type":"worktree.list","projectId":"p-1"}),
+            serde_json::json!({"type":"request.cancel","requestId":"r-3","machineId":"m-1"}),
+            serde_json::json!({"type":"daemon.info"}),
+        ] {
+            let kind = sessionless["type"].as_str().unwrap().to_owned();
+            assert_eq!(scope(sessionless), (FrameScope::Machine, None), "{kind} names no session");
+        }
     }
 }
