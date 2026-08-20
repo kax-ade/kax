@@ -320,13 +320,10 @@ impl BindingUplinks {
                     // guarded rather than relied on.
                     Ok(None) => return,
                     Ok(Some(())) => {
-                        // Trailing-edge debounce: wait for it to stop happening, then act once.
-                        loop {
-                            match tokio::time::timeout(WATCH_DEBOUNCE, rx.recv()).await {
-                                Ok(Some(())) => {}
-                                Ok(None) | Err(_) => break,
-                            }
-                        }
+                        // Trailing-edge debounce: wait for it to stop happening, then act once. The
+                        // loop ends on the timeout (quiet for `WATCH_DEBOUNCE`) or on the channel
+                        // closing, which are the two `Err`/`None` cases `while let` collapses.
+                        while let Ok(Some(())) = tokio::time::timeout(WATCH_DEBOUNCE, rx.recv()).await {}
                     }
                     Err(_) => {
                         // The sweep. Re-arm first: a watch that never armed, or one whose directory
@@ -557,7 +554,7 @@ mod tests {
         // Generously bounded: this asserts the watch *fires*, not how fast. The debounce is 200 ms
         // and `ReadDirectoryChangesW` reports within one poll of that.
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while uplinks.len() == 0 && std::time::Instant::now() < deadline {
+        while uplinks.is_empty() && std::time::Instant::now() < deadline {
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
         watch.stop();
