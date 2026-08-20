@@ -233,21 +233,23 @@ describe("writing settings to the machine", () => {
   });
 
   /**
-   * The reset seam cannot cancel a write already awaiting its store, so the risk is what the stale
-   * drain does *next*: with one shared queue it could take a body meant for the new location and
-   * write it to the old one, and clear the new drain's `draining` flag on the way out.
+   * The reset seam cannot cancel a write already awaiting its store, so what matters is what the
+   * stale drain does on its way out: `drainingConfig` is shared, and clearing it while a *newer*
+   * drain is still running hands the next save the right to start a second drain beside it. Two
+   * concurrent drains interleave writes to one document and, because each reassigns
+   * `pendingConfigWrite`, let settlement be reported while a write is still in flight.
+   *
+   * Both drains have to be *parked at once* for that to be observable, which is the part the first
+   * version of this test missed: a new store whose write resolves immediately is never running when
+   * the old drain finishes, so the bug had no window and the test passed against the defect.
    */
-  it("does not let a drain left over from a reset write to the store that replaced it", async () => {
+  it("does not let a drain retired by a reset start a second drain beside the live one", async () => {
     let releaseOld: (() => void) | undefined;
-    const held = new Promise<void>((resolve) => { releaseOld = resolve; });
-    const oldWrites: string[] = [];
+    const oldHeld = new Promise<void>((resolve) => { releaseOld = resolve; });
     const oldStore: ConfigStore = {
       external: true,
       async read() { return undefined; },
-      async write(_name, body) {
-        oldWrites.push((JSON.parse(body) as { themeId: string }).themeId);
-        await held;
-      },
+      async write() { await oldHeld; },
       async list() { return []; },
       async remove() {},
       async importLegacyThemes() { return 0; },
@@ -258,16 +260,42 @@ describe("writing settings to the machine", () => {
     // The location goes away while that write is still parked.
     resetConfigLocationForTests();
 
-    const fresh = machineStore();
-    const newSession = createSessionStore({ settings: adoptConfig(await resolveSettings(fresh.store), fresh.store) });
+    let inFlight = 0;
+    let peak = 0;
+    const releases: (() => void)[] = [];
+    const fresh: ConfigStore = {
+      external: true,
+      async read() { return undefined; },
+      async write() {
+        inFlight += 1;
+        peak = Math.max(peak, inFlight);
+        await new Promise<void>((resolve) => { releases.push(resolve); });
+        inFlight -= 1;
+      },
+      async list() { return []; },
+      async remove() {},
+      async importLegacyThemes() { return 0; },
+    };
+    const newSession = createSessionStore({ settings: adoptConfig(await resolveSettings(fresh), fresh) });
     newSession.getState().setThemeId("current");
+    // Let the new drain reach its await, so it is genuinely running.
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
 
+    // The retired drain finishes here, while the new one is still parked.
     releaseOld?.();
-    await flushConfigWritesForTests();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
 
-    expect(fresh.writes.map((write) => (JSON.parse(write.body) as { themeId: string }).themeId)).toEqual(["current"]);
-    // The retired drain wrote only what it had already taken, and never the new location's document.
-    expect(oldWrites).toEqual(["doomed"]);
+    // A save now must be queued behind the live drain, not handed a drain of its own.
+    newSession.getState().setThemeId("later");
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+
+    expect(peak).toBe(1);
+
+    // Drain whatever is parked so the suite does not leave a dangling promise.
+    while (releases.length > 0) releases.shift()?.();
+    await new Promise((resolve) => { setTimeout(resolve, 0); });
+    while (releases.length > 0) releases.shift()?.();
+    await flushConfigWritesForTests();
   });
 
   it("keeps the app running when a write fails, and says so", async () => {
