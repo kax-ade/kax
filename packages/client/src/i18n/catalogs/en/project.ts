@@ -11,6 +11,14 @@
  * pair into one key would break a test and change what a screen reader announces.
  */
 export const project = {
+  moveFolder: {
+    title: "Move this folder?",
+    lead: "{{path}} is already part of {{project}}.",
+    explain: "A folder can belong to only one project, so adding it here removes it from {{project}}.",
+    keeps: "Nothing on disk changes: the folder keeps its git detection and any worktrees, and only the project it is filed under moves.",
+    cancel: "Cancel",
+    confirm: "Move it here",
+  },
   addProjectDialog: {
     // NewOrgProjectDialog: a name, and nothing else.
     newProjectTitle: "New project",

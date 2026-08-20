@@ -1,0 +1,108 @@
+import type { OrgProjectNode } from "@cadre/protocol";
+import { claimFor, type ClaimSources, type FolderClaim } from "./folderClaims.js";
+
+/**
+ * Registering a folder, in one place, with the one-folder-one-project rule applied.
+ *
+ * Three surfaces add a folder -- machine settings, the composer's "Add folder…", and the project
+ * dropdown -- and each one bypassing the rule would make it advisory. So they all come here.
+ *
+ * The rule is design 2026-08-21 §2 D1: a folder belongs to exactly one project, and adding one that
+ * another project holds prompts and then *moves* it. What "move" means is narrower than it first
+ * looks, and the narrowing is the interesting part -- see {@link addFolder}.
+ */
+
+export interface AddFolderRequest {
+  machineId: string;
+  /** Absolute path on that machine, as the machine spells it. */
+  path: string;
+  /**
+   * The org project to file the folder under, when adding into a relay workspace.
+   *
+   * Absent in a local context, where the daemon project *is* the project and there is no second
+   * entity to file anything under.
+   */
+  orgProject?: OrgProjectNode;
+}
+
+export type AddFolderOutcome =
+  /** Registered. `checkoutId` is present exactly when an org project was named. */
+  | { kind: "added"; projectId: string; checkoutId?: string }
+  /** Already filed exactly where the caller asked. Nothing was sent. */
+  | { kind: "already"; projectId: string }
+  /** A move was needed and the user declined it. Nothing was sent. */
+  | { kind: "cancelled" };
+
+/** The subset of `Controller` this needs, so tests can supply four functions instead of a store. */
+export interface AddFolderController {
+  addDaemonProject(machineId: string, path: string): Promise<{ projectId: string; path: string }>;
+  createCheckout(
+    projectId: string,
+    body: { machineId: string; path: string; daemonProjectId?: string },
+  ): Promise<{ checkoutId: string }>;
+  deleteCheckout(checkoutId: string): Promise<void>;
+}
+
+/**
+ * Register `path` on `machineId`, moving it off another project first if it is held.
+ *
+ * **What a "move" moves.** Only the org checkout. The daemon project is machine-local bookkeeping --
+ * a path the machine knows how to work in -- and it is what makes the folder usable at all, so it is
+ * kept and re-pointed rather than destroyed and recreated. Deleting it would drop the vcs detection
+ * and the worktrees hanging off it to buy nothing.
+ *
+ * **Which collisions are real.** Only org-project ones. In a local context the daemon project *is*
+ * the project, so "the same folder in a different local project" is not a state that exists, and
+ * adding an already-registered folder is a no-op rather than a conflict. This is why `confirmMove` is
+ * never called in a local context, and a caller that renders a confirm dialog will simply never see
+ * it there.
+ *
+ * `confirmMove` is a callback rather than a flag because the answer comes from a dialog: the decision
+ * has to be awaited in the middle of the sequence, after the claim is known and before anything is
+ * sent.
+ */
+export async function addFolder(
+  request: AddFolderRequest,
+  sources: ClaimSources,
+  controller: AddFolderController,
+  confirmMove: (claim: FolderClaim) => Promise<boolean>,
+): Promise<AddFolderOutcome> {
+  const { machineId, path, orgProject } = request;
+  const claim = claimFor(machineId, path, sources);
+
+  // Already where it was asked for. For an org target the checkout may still be missing its daemon
+  // side -- registered on the relay by someone else, never registered on this machine -- and that is
+  // an add rather than a no-op, because without it nothing can be spawned in the folder.
+  if (claim.kind === "org" && orgProject !== undefined && claim.project.projectId === orgProject.projectId) {
+    if (claim.checkout.daemonProjectId !== null) {
+      return { kind: "already", projectId: claim.checkout.daemonProjectId };
+    }
+    const registered = await controller.addDaemonProject(machineId, path);
+    return { kind: "added", projectId: registered.projectId, checkoutId: claim.checkout.checkoutId };
+  }
+  if (claim.kind === "daemon" && orgProject === undefined) {
+    return { kind: "already", projectId: claim.project.projectId };
+  }
+
+  // A real collision: another org project holds this folder. Nothing is sent until the user agrees.
+  let reuseDaemonProjectId: string | undefined;
+  if (claim.kind === "org") {
+    if (!(await confirmMove(claim))) return { kind: "cancelled" };
+    reuseDaemonProjectId = claim.checkout.daemonProjectId ?? undefined;
+    await controller.deleteCheckout(claim.checkout.checkoutId);
+  } else if (claim.kind === "daemon") {
+    // Held only by the machine, with no org record naming it. Adding it to an org project is filing
+    // something that was unfiled, not taking it from anyone, so there is nothing to confirm.
+    reuseDaemonProjectId = claim.project.projectId;
+  }
+
+  const projectId = reuseDaemonProjectId ?? (await controller.addDaemonProject(machineId, path)).projectId;
+  if (orgProject === undefined) return { kind: "added", projectId };
+
+  const checkout = await controller.createCheckout(orgProject.projectId, {
+    machineId,
+    path,
+    daemonProjectId: projectId,
+  });
+  return { kind: "added", projectId, checkoutId: checkout.checkoutId };
+}
