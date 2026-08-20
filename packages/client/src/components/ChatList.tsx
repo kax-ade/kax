@@ -8,6 +8,9 @@ import { FOCUS_RING } from "./ui/focus.js";
 import { VendorIcon } from "./VendorIcon.js";
 import { useChatListModel } from "./use-chat-list.js";
 import { MachineSpawnButton } from "./ProjectActions.js";
+import { AddThisMachineButton } from "./AddThisMachine.js";
+import { SpawnFlow } from "./SpawnFlow.js";
+import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
 import { lastActivityAt, relativeTime, sessionTitle } from "./session-list.js";
 
 const STATUS: Record<string, string> = {
@@ -61,7 +64,22 @@ export function ChatList({
   heading?: boolean;
 }) {
   const t = useT();
-  const { active, entries, hosts } = useChatListModel();
+  /*
+    The offer to add *this* machine, and the click that fulfils it (#51). Held here rather than inside
+    `useChatListModel` because the switcher reads that model too and would otherwise get a second copy
+    of this hook's state - so a restart deferred by one would be invisible to the other's banner.
+  */
+  const enrolment = useEnrolThisMachine({ label: t("session.chatList.thisMachine") });
+  const { active, entries, hosts } = useChatListModel(enrolment.pending);
+  /*
+    The spawn dialog for a just-enrolled machine, hoisted out of the row that started it.
+
+    It cannot live on the pending row: enrolment succeeding is exactly what removes that row (the
+    roster refresh replaces it with the real one), which would unmount the dialog in the same tick it
+    was opened. Here it outlives both rows, which is what makes "click your own machine and start
+    working" one click rather than two.
+  */
+  const [enrolledTarget, setEnrolledTarget] = useState<string | null>(null);
   const transcripts = useSessionState((s) => s.transcripts);
   // Not derivable from `transcripts`: whether an event is a witness to activity depends on the state
   // the session was in when it arrived, which only the store saw. See `lastActivityAt`.
@@ -119,13 +137,39 @@ export function ChatList({
                   way. */}
               <span
                 role="img"
-                aria-label={t(host.online ? "session.chatList.machineOnline" : "session.chatList.machineOffline")}
+                /* A pending row is not an offline machine, and calling it one is a lie the user would
+                   act on: "offline" says a box that belongs here is unreachable, when the truth is
+                   that this box has never been added. Same dot, different sentence. */
+                aria-label={t(
+                  host.pending
+                    ? "session.chatList.thisMachineNotAdded"
+                    : host.online ? "session.chatList.machineOnline" : "session.chatList.machineOffline",
+                )}
                 className={cn("h-1.5 w-1.5 shrink-0 rounded-full", host.online ? "bg-ok" : "bg-muted-foreground")}
               />
               <span className="min-w-0 flex-1 truncate">{host.name}</span>
-              {/* The `+` lives here, not beside the project name: a project is a name, so it has no
-                  machine to aim a spawn at, and this row is the first place on screen that does. */}
-              <MachineSpawnButton host={host} entry={active} />
+              {host.pending ? (
+                /* Not a `+` that spawns: there is no machine to spawn on yet. One click enrols this
+                   box and then opens the dialog against the id the relay just gave it. */
+                <AddThisMachineButton
+                  name={host.name}
+                  busy={enrolment.busy}
+                  onAdd={async () => {
+                    const outcome = await enrolment.enrol();
+                    // A `problem` is already rendered below as the section's error, and `null` means
+                    // nothing was attempted; either way there is nothing to open.
+                    if (outcome === null || !("machineId" in outcome)) return;
+                    /* Not while a restart is owed. The machine is on the relay, but this daemon is not
+                       carrying its uplink yet, so it is offline and the dialog's Spawn could only fail.
+                       The banner - and its [Restart now] - is the next step the user can actually take. */
+                    if (!outcome.restartDeferred) setEnrolledTarget(outcome.machineId);
+                  }}
+                />
+              ) : (
+                /* The `+` lives here, not beside the project name: a project is a name, so it has no
+                   machine to aim a spawn at, and this row is the first place on screen that does. */
+                <MachineSpawnButton host={host} entry={active} />
+              )}
             </h3>
             <ul>
               {host.sessions.map((session) => (
@@ -141,7 +185,56 @@ export function ChatList({
             </ul>
           </div>
         ))}
+        {enrolment.restartPending ? (
+          <div
+            role="status"
+            className="mx-1 mb-1 rounded border border-border bg-muted/40 px-2 py-2 text-xs text-muted-foreground"
+          >
+            {/* Two sentences, because the user can act on only one of them. When this app started the
+                daemon it can restart it here; when a contributor started it with `cadre up`, §7.5
+                forbids this app stopping it, so the honest answer is where to do it instead. */}
+            <p>{enrolment.canRestart ? t("session.chatList.restartPending") : t("session.chatList.restartElsewhere")}</p>
+            <div className="mt-1.5 flex gap-2">
+              {enrolment.canRestart ? (
+                <button
+                  type="button"
+                  className="rounded border border-border px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
+                  onClick={enrolment.restartNow}
+                >
+                  {t("session.chatList.restartNow")}
+                </button>
+              ) : null}
+              <button
+                type="button"
+                className="rounded px-1.5 py-0.5 hover:bg-accent hover:text-foreground"
+                onClick={enrolment.dismissRestart}
+              >
+                {t("session.chatList.restartDismiss")}
+              </button>
+            </div>
+          </div>
+        ) : null}
+        {enrolment.error !== null ? (
+          <p role="alert" className="mx-1 mb-1 px-2 py-1 text-xs text-destructive">
+            {/* The CLI's own sentence. It names the role gate an ordinary member hits, which is what
+                tells them to ask an admin for a key rather than retry the click. */}
+            {enrolment.error}
+          </p>
+        ) : null}
       </div>
+      {enrolledTarget !== null && active !== undefined ? (
+        <SpawnFlow
+          key={`${active.key}:${enrolledTarget}`}
+          machineId={enrolledTarget}
+          entryName={active.name}
+          /* Empty by construction: a machine enrolled seconds ago has nothing checked out, so the
+             dialog asks for the directory - which is what it already does for any machine with no
+             path under a relay project. */
+          paths={[]}
+          orgProject={active.orgProject}
+          onClose={() => setEnrolledTarget(null)}
+        />
+      ) : null}
     </section>
   );
 }

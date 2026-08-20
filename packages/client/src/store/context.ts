@@ -100,6 +100,22 @@ export interface RelayContext {
    * retracts it. See `retractable`.
    */
   liveEventAt: Map<string, string>;
+  /**
+   * Whether a `session.list.result` has ever landed on this context — "the roster answered", as
+   * distinct from "the socket opened".
+   *
+   * The two are not the same moment and the gap is not small: `connectLocal` marks the context
+   * `connected` *before* it sends `session.list` (`controller.ts`), so between those lines an empty
+   * `sessions` map means "nobody has been asked yet". Anything reading emptiness as *evidence* —
+   * rather than as the absence of it — is wrong for the width of a round trip, which is exactly long
+   * enough for a click to land in. {@link mayRestartSilently} is the caller that cares: it decides
+   * whether to restart the daemon under whatever is running on it.
+   *
+   * Absent rather than `false` on a fresh context, because a context that has never connected has
+   * not been asked either — one flag for both, and no migration for a persisted context that
+   * predates it.
+   */
+  sessionsListed?: boolean;
 }
 
 export interface ActiveScope {

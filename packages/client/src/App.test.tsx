@@ -123,6 +123,9 @@ function stoppedDaemon(): LocalDaemon {
       file: "C:/Users/dev/.cadre/config.json",
       changed: true,
     }),
+    // Nothing in these cases enrols, and a fake that quietly succeeded would let one start doing so
+    // without a test saying it did.
+    machineAdd: async () => { throw new Error("machineAdd is not part of this fixture"); },
   };
 }
 

@@ -4,6 +4,7 @@ mod argv;
 mod browser;
 mod config;
 mod credentials;
+mod enroll;
 mod exec;
 mod paths;
 mod recovery;
@@ -14,7 +15,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 
-// The whole boundary between the webview and the host is these twelve commands. Deliberately
+// The whole boundary between the webview and the host is these thirteen commands. Deliberately
 // small: it is the layer that disappears if the engine ever moves in-process (design §10.2).
 //
 // The four `cadre_config_*` commands are the GUI's config store, added when settings, scope
@@ -28,6 +29,10 @@ use tauri::Manager;
 // secrets moved out of webview `localStorage` and into `~/.cadre`. They do not widen `cadre_exec`:
 // they build their own argv, so the allowlist's refusal of `login` still holds for anything the page
 // asks for directly. See `credentials.rs`.
+//
+// `cadre_machine_add` is the thirteenth, and the same shape: it enrols this machine on a relay by
+// minting a workspace auth key and redeeming it inside one `cadre` process, so the key never
+// reaches a command line the rest of the machine can read. See `enroll.rs`.
 //
 // A compromised page can call these freely — `app.security.csp` restricts what the window may
 // *load*, not what a script that is already running may `invoke`. That is why `cadre_exec` refuses
@@ -200,6 +205,22 @@ fn cadre_config_import_legacy_themes(app: tauri::AppHandle) -> Result<usize, Str
         .map_err(|err| format!("cannot resolve the app config directory: {err}"))?
         .join("themes");
     config::import_legacy_themes(Path::new(&state_dir), &legacy)
+/// Enrol this machine on a relay so its own hardware shows up in the workspace roster, with no key
+/// ever shown to anyone (#51). `auth_key`, when the user pasted one an admin gave them, goes to the CLI
+/// on **stdin**: it is a bearer credential for the workspace, and a command line is readable by every
+/// process on the machine.
+#[tauri::command]
+fn cadre_machine_add(
+    app: tauri::AppHandle,
+    relay_url: String,
+    workspace_id: Option<String>,
+    name: Option<String>,
+    auth_key: Option<String>,
+) -> Result<String, String> {
+    enroll::add(
+        &native_cli(&app)?,
+        enroll::MachineAddInput { relay_url, workspace_id, name, auth_key },
+    )
 }
 
 #[tauri::command]
@@ -255,6 +276,7 @@ fn main() {
             cadre_config_list,
             cadre_config_remove,
             cadre_config_import_legacy_themes,
+            cadre_machine_add,
             reveal_path,
             open_external_url,
             save_recovery_kit

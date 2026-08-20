@@ -3,7 +3,8 @@ import { useState } from "react";
 import { useController, useSessionState } from "../react/context.js";
 import { useT } from "../i18n/index.js";
 import { selectRailServer, type JoinedServer } from "../store/context.js";
-import { parseWorkspaceInvite } from "../relay/invite.js";
+import { classifyWorkspaceSecret, parseWorkspaceInvite } from "../relay/invite.js";
+import { useEnrolThisMachine } from "../daemon/useEnrolThisMachine.js";
 import { Button } from "./ui/button.js";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog.js";
 import { Input } from "./ui/input.js";
@@ -106,6 +107,14 @@ function CreateJoinTabs({
 }) {
   const t = useT();
   const controller = useController();
+  /*
+    The other thing the Join box can be given (#51). A member cannot mint an invite *or* an auth key,
+    so what an admin actually hands them is a workspace auth key - and redeeming one with the member's
+    own user token both enrols their machine and joins them to the workspace, which is the relay's
+    designed onboarding path. Accepting it here is what makes "join a workspace and click your own
+    machine" a single paste for someone who manages nothing.
+  */
+  const enrolment = useEnrolThisMachine({ label: "This machine" });
   const pinWorkspace = useSessionState((s) => s.pinWorkspace);
   // The roster the server says you have, which is also what the rail lists. `undefined` while the
   // server is not connected - see `duplicateOf` for what that costs.
@@ -215,7 +224,53 @@ function CreateJoinTabs({
               setProblem(`That invite is for ${parsed.relayUrl}. Join that server first.`);
               return;
             }
-            void run(() => controller.joinWorkspace(parsed.code).then(() => undefined));
+            /*
+             * Two kinds of secret, one box - and whether the second call is even tried turns on
+             * whether anything *said* which kind this is.
+             *
+             * A `cadre://join` link says so in its parameter, and `parsed.kind` carries that claim
+             * here. There is nothing to guess and so nothing to fall back to: trying the other call
+             * anyway would hand a workspace **bearer key** to the invite-redeem endpoint on the way to
+             * reporting a failure the first call had already explained.
+             *
+             * A bare paste claims nothing, so `classifyWorkspaceSecret` guesses - and a guess is all
+             * it is. This file's standing rule is that relay-minted secrets are opaque and a client
+             * validating their shape starts refusing ones the relay accepts, which is why the wrong
+             * guess costs a round trip rather than a refusal: whichever call was not tried is tried
+             * next, and only both failing is reported. The message kept is the one from the *likelier*
+             * shape, because that is the one whose failure is informative - "this code is expired"
+             * beats "not a valid auth key" for something that was a code.
+             */
+            const secret = parsed.code;
+            const joinWorkspace = () => controller.joinWorkspace(secret).then(() => undefined);
+            const enrolWithKey = async () => {
+              const outcome = await enrolment.enrol(secret);
+              // The CLI's own sentence, carried back on the call rather than read out of the hook's
+              // state - which this tick has not seen yet. It names the owner-or-admin gate, which is
+              // the difference between "ask an admin for a key" and "that key is wrong".
+              if (outcome === null) throw new Error("This app cannot add a machine on this platform.");
+              if ("problem" in outcome) throw new Error(outcome.problem);
+            };
+            if (parsed.kind !== undefined) {
+              void run(parsed.kind === "authKey" ? enrolWithKey : joinWorkspace);
+              return;
+            }
+            const [first, second] = classifyWorkspaceSecret(secret) === "authKey"
+              ? [enrolWithKey, joinWorkspace]
+              : [joinWorkspace, enrolWithKey];
+            void run(async () => {
+              try {
+                await first();
+              } catch (firstError) {
+                try {
+                  await second();
+                } catch {
+                  // The first failure, deliberately: it is the one about the shape the paste actually
+                  // had, and reporting the fallback's would explain a call the user never asked for.
+                  throw firstError;
+                }
+              }
+            });
           }}
         >
           <div className="grid gap-2">

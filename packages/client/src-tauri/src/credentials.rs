@@ -34,10 +34,13 @@ const STORE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// Refuse a webview-supplied value that could be read as a flag, or that is empty.
 ///
+/// Shared with [`crate::enroll`] rather than copied into it: the rule is the boundary itself, and two
+/// copies of a boundary drift. The same goes for [`require_success`].
+///
 /// A leading `-` is the whole hazard: the values here land in fixed argv positions, so
 /// `--user --machine-only` would hand the CLI a flag it does have. `Command::args` never involves a
 /// shell, so quoting and metacharacters are not the concern — argument *identity* is.
-fn checked_value(label: &str, value: &str) -> Result<String, String> {
+pub(crate) fn checked_value(label: &str, value: &str) -> Result<String, String> {
     if value.is_empty() {
         return Err(format!("{label} must not be empty"));
     }
@@ -52,7 +55,7 @@ fn checked_value(label: &str, value: &str) -> Result<String, String> {
 /// A non-zero exit carries the CLI's own stderr as the error, so the GUI shows the sentence the CLI
 /// wrote rather than a generic failure. That matters most for the refusals this store makes on
 /// purpose — "already signed out", "holds no account for …".
-fn require_success(result: ExecResult, what: &str) -> Result<String, String> {
+pub(crate) fn require_success(result: ExecResult, what: &str) -> Result<String, String> {
     if result.timed_out {
         return Err(format!("{what} timed out"));
     }

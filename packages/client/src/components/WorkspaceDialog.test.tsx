@@ -147,3 +147,52 @@ describe("WorkspaceDialog duplicate names", () => {
     await waitFor(() => expect(createWorkspace).toHaveBeenCalledWith("Acme"));
   });
 });
+
+/**
+ * The Join box takes an auth key as well as an invite code, and which of the two calls it makes is not
+ * always a guess.
+ *
+ * A bare paste claims nothing, so the shape is guessed at and the other call is tried when the guess
+ * turns out wrong. A `cadre://join?key=` link *says* which kind it carries - and there the fallback is
+ * not a second chance, it is a workspace **bearer key** posted to the invite-redeem endpoint on the way
+ * to reporting a failure the first call already explained.
+ *
+ * No daemon provider here on purpose: `LocalDaemonContext` defaults to inert, so the enrolment fails
+ * for certain, which is precisely the state in which a fallback would fire.
+ */
+describe("WorkspaceDialog join secrets", () => {
+  beforeEach(() => localStorage.clear());
+
+  const KEY = "k".repeat(43);
+
+  async function join(typed: string) {
+    const user = userEvent.setup();
+    const { store, controller } = seed([]);
+    mount(store, controller);
+
+    await user.click(screen.getByRole("tab", { name: "Join" }));
+    await user.type(screen.getByLabelText("invite code"), typed);
+    await user.click(screen.getByRole("button", { name: "Join workspace" }));
+    return controller;
+  }
+
+  it("never redeems a key the link named as one, even when enrolling fails", async () => {
+    const controller = await join(`cadre://join?key=${KEY}&relay=http://a.example`);
+
+    // The enrolment failed - that is the point of mounting without a daemon - and the message says so.
+    await waitFor(() => expect(screen.getByText(/cannot add a machine/)).toBeDefined());
+    expect(controller.joinWorkspace).not.toHaveBeenCalled();
+  });
+
+  /*
+   * The other half of the same rule: a bare paste carries no claim, so 43 characters of base64url is a
+   * guess, and the guess being wrong has to cost a round trip rather than a refusal. Relay-minted
+   * secrets are opaque here; a client that validated their shape would start refusing ones the relay
+   * accepts.
+   */
+  it("falls back to redeeming a bare paste whose shape was guessed wrong", async () => {
+    const controller = await join(KEY);
+
+    await waitFor(() => expect(controller.joinWorkspace).toHaveBeenCalledWith(KEY));
+  });
+});

@@ -115,6 +115,17 @@ export const session = {
     statusTitle: "{{status}} session",
     renameSessionAria: "rename session {{title}}",
     renameTitle: "Rename",
+    thisMachine: "This machine",
+    thisMachineNotAdded: "not on this server yet",
+    addThisMachineAria: "add this machine to the workspace",
+    addThisMachineTitle: "Add this machine and start a session on it",
+    addingThisMachine: "Adding this machine…",
+    restartPending:
+      "This machine was added. It joins the workspace when the local daemon restarts.",
+    restartNow: "Restart now",
+    restartElsewhere:
+      "This machine was added. Restart the daemon where you started it (`cadre daemon restart`) to bring it online here.",
+    restartDismiss: "Dismiss",
   },
 
   sessionHeader: {
