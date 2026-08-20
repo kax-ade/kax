@@ -12,7 +12,12 @@
 //!    cannot fail (an unreadable root is a root with no transcripts, which is discovery's ordinary
 //!    case), so there is no failure to unwind. Recorded rather than transcribed as dead code.
 //! 4. **The relay uplinks start last.** They advertise this machine's sessions; advertising before
-//!    the local surface can answer would publish a machine that cannot be reached.
+//!    the local surface can answer would publish a machine that cannot be reached. They are also the
+//!    one subsystem that does not *finish* starting here: [`crate::bindings::BindingUplinks`] keeps
+//!    reconciling `bindings/` for the life of the process, so a machine enrolled at 3pm gets its
+//!    uplink at 3pm rather than at the next restart. The ordering rule still holds — the first
+//!    reconcile runs at this line, after the server answers — and every later one inherits it,
+//!    because by then the server has been answering for as long as the daemon has been up.
 //!
 //! Two more orderings, both of which arrived with `fs.*` and `shell.*`:
 //!
@@ -30,7 +35,7 @@ use std::sync::{Arc, Mutex};
 use cadre_daemon::{Deps, SessionManager};
 use cadre_daemon_support::mirror::MirrorDiscovery;
 use cadre_daemon_support::projects::{ProjectManager, ProjectManagerDeps};
-use cadre_protocol::generated::{DaemonBindingInfo, DaemonInfoResult, DaemonInfoResultStartedBy};
+use cadre_protocol::generated::{DaemonInfoResult, DaemonInfoResultStartedBy};
 use cadre_shell::ShellManager;
 use cadre_transport::{TransportServer, TransportServerOptions};
 
@@ -84,7 +89,10 @@ pub struct DaemonHandle {
     projects: Option<Arc<ProjectManager>>,
     shells: Arc<ShellManager>,
     discovery: Option<Arc<MirrorDiscovery<crate::mirror::Tail>>>,
-    forwarders: Vec<Arc<cadre_forwarder::RelayForwarder>>,
+    /// The relay uplinks, and the reconcile loop that keeps adding to them. `None` for a daemon
+    /// started with `relay: false`, which is every test that does not want a relay.
+    uplinks: Option<Arc<crate::bindings::BindingUplinks>>,
+    watch: Option<crate::bindings::BindingWatch>,
     lock: Option<crate::lock::DaemonLock>,
 }
 
@@ -92,7 +100,7 @@ impl std::fmt::Debug for DaemonHandle {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("DaemonHandle")
             .field("port", &self.port)
-            .field("forwarders", &self.forwarders.len())
+            .field("uplinks", &self.uplinks.as_ref().map_or(0, |u| u.len()))
             .finish_non_exhaustive()
     }
 }
@@ -123,8 +131,16 @@ impl DaemonHandle {
 
     /// Stop everything, in the reverse of the order it came up.
     pub async fn stop(&self) {
-        for forwarder in &self.forwarders {
-            forwarder.stop().await;
+        // The watch first, and that ordering matters: a sweep or a filesystem event landing between
+        // the two loops below would start a *new* uplink into a daemon that is shutting down, and
+        // nothing after this point would stop it again.
+        if let Some(watch) = &self.watch {
+            watch.stop();
+        }
+        if let Some(uplinks) = &self.uplinks {
+            for forwarder in uplinks.forwarders() {
+                forwarder.stop().await;
+            }
         }
         if let Some(discovery) = &self.discovery {
             discovery.stop();
@@ -178,6 +194,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let token = format!("{}{}", uuid::Uuid::new_v4().simple(), uuid::Uuid::new_v4().simple());
     let started_at = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
+    // The bindings on disk **at this instant**, and it is no longer the uplink list: uplinks come
+    // from `uplinks.reconcile()` at step (4), which re-reads. What this read is still for is the two
+    // *attribution* decisions that have to be made before the server binds -- mirror discovery's
+    // machine id, and seeding the default binding for local spawns -- because both are wired into
+    // objects constructed below. Each is re-derivable at runtime to the extent it can be: the
+    // default binding is a shared cell the reconcile fills in (see `crate::host::DefaultBinding`),
+    // while mirror discovery's machine id is fixed for the life of the process, so a *discovered*
+    // session on a daemon enrolled after boot is still attributed to `"local"`. Stated rather than
+    // hidden: it is the pre-existing multi-binding limit (`DaemonHost::with_default_binding`),
+    // reached by a second route.
     let bindings = if options.relay { crate::paths::read_bindings(&config_dir) } else { Vec::new() };
 
     // (1) Before the bind, so the operator gets the lock's error rather than EADDRINUSE.
@@ -271,13 +297,46 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     let shells =
         Arc::new(crate::shell::create_shell_manager(&projects, &manager, &state_dir, timers));
 
+    // The relay uplinks, as an object rather than as a loop. Constructed here -- before
+    // `daemon.info` and before the host -- because both read it: `info` must report what this daemon
+    // is *carrying* rather than what it booted with, and the host shares the default-binding cell so
+    // a binding that arrives later is attributed to. Nothing is started yet; that is step (4).
+    let default_binding = crate::host::DefaultBinding::unset();
+    if let Some(first) = bindings.first() {
+        default_binding.claim_if_unset(&first.binding_id);
+    }
+    let uplinks = options.relay.then(|| {
+        Arc::new(crate::bindings::BindingUplinks::new(
+            config_dir.clone(),
+            crate::bindings::UplinkDeps {
+                manager: manager.clone(),
+                registry: Arc::clone(&registry),
+                // **The manager's store, by `Arc`.** A `SessionKeyStore::new()` here would compile,
+                // run, and lose transcripts -- see where it is built above, and
+                // `the_manager_and_every_forwarder_share_one_session_key_store`.
+                session_keys: Arc::clone(&session_keys),
+                shells: Arc::clone(&shells),
+                // The same `FsManager` the local transport answers with, not a second one. Its
+                // authorizer is built from this daemon's projects, worktrees and session cwds, so a
+                // second instance would grant a different set of roots to a remote collaborator --
+                // and, like the key store, it would compile. Cheap to clone, and every clone shares
+                // one pending-write table, so a clone is the same manager.
+                fs: fs.clone(),
+                // One client, one trust policy, shared by every binding: two would resolve the
+                // platform trust store twice and could disagree about it.
+                http: Arc::new(crate::http::DaemonHttpTransport::new()),
+                default_binding: default_binding.clone(),
+            },
+        ))
+    });
+
     // The port is not known until `start()` returns, and `daemon.info` must report the bound one.
     let bound_port = Arc::new(AtomicU16::new(0));
     let info: crate::host::InfoFn = {
         let bound_port = Arc::clone(&bound_port);
         let registry = Arc::clone(&registry);
         let state_dir = state_dir.clone();
-        let bindings = bindings.clone();
+        let uplinks = uplinks.clone();
         let nonce = nonce.clone();
         let started_at = started_at.clone();
         Arc::new(move || {
@@ -318,17 +377,12 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
                     .then(|| advertisement.adapters.clone()),
                 unavailable: (!advertisement.unavailable.is_empty())
                     .then(|| advertisement.unavailable.clone()),
-                // Ids and URLs only — never key material (§7.3).
-                bindings: bindings
-                    .iter()
-                    .map(|binding| DaemonBindingInfo {
-                        binding_id: binding.binding_id.clone(),
-                        relay_url: binding.relay_url.clone(),
-                        machine_id: binding.machine_id.clone(),
-                        workspace_id: (!binding.workspace_id.is_empty())
-                            .then(|| binding.workspace_id.clone()),
-                    })
-                    .collect(),
+                // Ids and URLs only -- never key material (§7.3). Read from the live uplink set
+                // on every call, not captured at boot: this is the field a client uses to decide
+                // whether *this* machine is already enrolled, so a stale answer leaves the desktop
+                // app either offering an enrolment it already has (a second relay row for one box)
+                // or showing a "This machine" row that never clears after one succeeded.
+                bindings: uplinks.as_ref().map(|u| u.binding_infos()).unwrap_or_default(),
             }
         })
     };
@@ -352,9 +406,11 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         // Two managers would compile and would silently disagree about which writes are in flight.
         .with_fs(fs.clone())
         .with_shells(Arc::clone(&shells))
-        // The same binding mirror discovery below attributes a *discovered* session to, and for the
-        // same reason: a session no uplink owns is a session no relay ever hears about. Issue #184.
-        .with_default_binding(bindings.first().map(|binding| binding.binding_id.clone())),
+        // The same binding mirror discovery below attributes a *discovered* session to, and for
+        // the same reason: a session no uplink owns is a session no relay ever hears about (#184).
+        // The **cell**, not a value: a daemon that gains its first binding at runtime has to start
+        // attributing local spawns to it from the next command, and the reconcile is what fills it.
+        .with_default_binding_cell(default_binding.clone()),
     );
 
     // **Before `server.start()`**, and that ordering is the point: this reads §2.2's `live_session`
@@ -422,18 +478,16 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
     };
 
     // (4) Last: an uplink advertises a machine that must already be able to answer.
-    let forwarders = if bindings.is_empty() {
-        Vec::new()
-    } else {
-        start_forwarders(
-            &bindings,
-            &manager,
-            Arc::clone(&registry),
-            Arc::clone(&session_keys),
-            Arc::clone(&shells),
-            fs.clone(),
-        )
-    };
+    //
+    // **The watch is armed before the first reconcile**, so a binding written between the two is
+    // caught by the reconcile and one written after it by the watch -- there is no instant that
+    // belongs to neither. See `BindingUplinks::watch`.
+    let watch = uplinks.as_ref().map(crate::bindings::BindingUplinks::watch);
+    if let Some(uplinks) = &uplinks {
+        for id in uplinks.reconcile() {
+            eprintln!("[cadre] relay uplink started for binding {id}");
+        }
+    }
 
     Ok(DaemonHandle {
         port: server.port(),
@@ -445,7 +499,8 @@ pub async fn start_daemon(options: DaemonOptions) -> Result<DaemonHandle, StartE
         projects: Some(projects),
         shells,
         discovery,
-        forwarders,
+        uplinks,
+        watch,
         lock,
     })
 }
@@ -502,7 +557,7 @@ fn wire_session_keys(deps: &mut Deps) -> Arc<cadre_archive::SessionKeyStore> {
 
 /// One uplink's options. Extracted from [`start_forwarders`] so the key-store wiring is assertable
 /// without a relay to connect to.
-fn forwarder_options(
+pub(crate) fn forwarder_options(
     binding: &Binding,
     host: Arc<dyn cadre_forwarder::ForwarderHost>,
     http: Arc<dyn cadre_archive::HttpTransport>,
@@ -532,9 +587,16 @@ fn forwarder_options(
 /// Unconditional, because `ShareRole` is `collaborator | observer` and never `owner` — so a share
 /// can only ever *lower* what `machine_role_for` reports, never raise it to what a terminal needs.
 /// An `if role != owner` here would read as though `owner` were a share the relay can issue.
-struct SharedMachineHost {
+pub(crate) struct SharedMachineHost {
     inner: cadre_forwarder::ManagerHost,
     shells: Arc<ShellManager>,
+}
+
+impl SharedMachineHost {
+    /// Built by [`crate::bindings::BindingUplinks`], the only place an uplink is composed.
+    pub(crate) fn new(inner: cadre_forwarder::ManagerHost, shells: Arc<ShellManager>) -> Self {
+        Self { inner, shells }
+    }
 }
 
 impl cadre_forwarder::ForwarderHost for SharedMachineHost {
@@ -592,61 +654,6 @@ impl cadre_forwarder::ForwarderHost for SharedMachineHost {
     fn release_relay_viewer(&self, connection_id: &str, session_id: &str) {
         self.inner.release_relay_viewer(connection_id, session_id);
     }
-}
-
-/// One uplink per binding, each advertising only its own sessions.
-fn start_forwarders(
-    bindings: &[Binding],
-    manager: &SessionManager,
-    registry: Arc<cadre_daemon::AdapterRegistry>,
-    // Taken as a parameter rather than constructed here, and that is the whole point: it is the
-    // manager's store. A `SessionKeyStore::new()` on this line would compile, run, and lose
-    // transcripts — see where it is built in `start_daemon`.
-    session_keys: Arc<cadre_archive::SessionKeyStore>,
-    shells: Arc<ShellManager>,
-    // The same `FsManager` the local transport answers with, not a second one. Its authorizer is
-    // built from the daemon's own projects, worktrees and session cwds, so a second instance
-    // would grant a different set of roots to a remote collaborator than to a local client --
-    // and, like the session key store above, it would compile.
-    // Cheap to clone, and every clone shares one pending-write table -- so a clone is the
-    // same manager, not a second one.
-    fs: cadre_fs::FsManager,
-) -> Vec<Arc<cadre_forwarder::RelayForwarder>> {
-    // One client, one trust policy, shared by every binding: two would resolve the platform trust
-    // store twice and could disagree about it.
-    let http = Arc::new(crate::http::DaemonHttpTransport::new()) as Arc<dyn cadre_archive::HttpTransport>;
-    let mut forwarders = Vec::new();
-    for binding in bindings {
-        let host = SharedMachineHost {
-            inner: cadre_forwarder::ManagerHost::new(manager.clone(), binding.binding_id.clone())
-                .with_advertisement({
-                    let registry = Arc::clone(&registry);
-                    move || registry.advertisement()
-                }),
-            shells: Arc::clone(&shells),
-        };
-        // `RelayFsHost` wraps rather than replaces: it answers the eight `fs.*` commands,
-        // `request.cancel` and `fs.writeFile.chunk` frames, and passes everything else through.
-        // Without it a relay collaborator's `fs.readFile` reaches a host that cannot answer it,
-        // which is what `cadre-forwarder`'s live relay test was written against.
-        let host = crate::fs::RelayFsHost::new(Arc::new(host), fs.clone());
-        let options = forwarder_options(
-            binding,
-            Arc::new(host),
-            Arc::clone(&http),
-            Arc::clone(&session_keys),
-        );
-        let forwarder = Arc::new(cadre_forwarder::RelayForwarder::new(options));
-        let started = Arc::clone(&forwarder);
-        let binding_id = binding.binding_id.clone();
-        tokio::spawn(async move {
-            if let Err(err) = started.start().await {
-                eprintln!("[cadred] relay forwarder {binding_id} failed: {err}");
-            }
-        });
-        forwarders.push(forwarder);
-    }
-    forwarders
 }
 
 /// `resolveSpawnTarget`, as the manager's injected resolver.

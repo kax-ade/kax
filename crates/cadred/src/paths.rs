@@ -396,6 +396,83 @@ pub fn read_bindings(config_dir: &Path) -> Vec<Binding> {
     bindings
 }
 
+/// Whether two spellings name the same relay, ignoring one trailing slash.
+///
+/// Three copies of this rule existed before it was named here — `login_verb`, `machine_verb` and
+/// the client's `sameRelay` — and they have to agree: a binding stores whatever URL the enrolment
+/// used, the client holds whatever the membership was saved with, and `https://relay.test` against
+/// `https://relay.test/` deciding they are two relays is how a machine gets enrolled twice. This is
+/// the Rust home of it; `packages/client/src/daemon/enrolment.ts` is the TypeScript one.
+#[must_use]
+pub fn same_relay(a: &str, b: &str) -> bool {
+    a.strip_suffix('/').unwrap_or(a) == b.strip_suffix('/').unwrap_or(b)
+}
+
+/// Whether `binding` already covers `(relay_url, workspace_id, account_id)` — **the one-machine
+/// invariant**.
+///
+/// # Why the tuple is these three fields
+///
+/// A daemon must end up with **one machine in one workspace**, and the relay cannot enforce that:
+/// `Machine` has `UNIQUE ("publicKey")` and a non-unique `Machine_workspaceId_idx`, no column
+/// identifies the host, and every enrolment mints a fresh keypair — so every enrolment is unique by
+/// construction and the relay has no way to know two rows are the same computer
+/// (`services/api/migrations/00003_public_baseline.sql`). Enforcement therefore has to be local, in
+/// the config directory, which is the only place the box is known at all.
+///
+/// The harm is not untidiness. Projects are **daemon**-scoped — one `ProjectManager` over
+/// `state_dir/state.json` with `worktree_root = state_dir/worktrees`, built before any binding and
+/// shared by every uplink — while the relay attributes a checkout to a *machine*
+/// (`ProjectCheckout.machineId text NOT NULL`, with no unique index on that table at all). Two
+/// bindings in one workspace therefore advertise the *same local directory* as two checkouts under
+/// two machine ids, and nothing on either side can tell they are one path on one box. `Session`
+/// has the same shape.
+///
+/// **`account_id` is part of the key, deliberately.** `Machine.ownerUserId` is the enroller, each
+/// binding holds its own `secret_key` at mode `0o600`, and two humans sharing a box must get
+/// separate machine rows — collapsing them would mean sharing a private key between accounts, which
+/// is a security regression rather than a tidy-up. An empty `account_id` (`--machine-only`, or a
+/// binding written before accounts existed) is a value like any other, so two machine-only
+/// enrolments on one relay still collapse to one.
+///
+/// **An empty `workspace_id` on either side matches everything on its relay.** Those exist —
+/// bindings predating the field, and enrolments whose key named no workspace — and this is the same
+/// rule the GUI already applies when it decides whether to offer the "add this machine" row
+/// (`servesTarget` in `packages/client/src/daemon/enrolment.ts`). Stated rather than left implicit,
+/// because it has a consequence worth knowing: a binding that names no workspace *satisfies* the
+/// invariant for every named workspace on its relay, so it blocks a later named enrolment by the
+/// same account. The escape hatch is the binding file, which an operator can delete.
+#[must_use]
+pub fn binding_serves(
+    binding: &Binding,
+    relay_url: &str,
+    workspace_id: &str,
+    account_id: &str,
+) -> bool {
+    same_relay(&binding.relay_url, relay_url)
+        && binding.account_id == account_id
+        && (binding.workspace_id.is_empty()
+            || workspace_id.is_empty()
+            || binding.workspace_id == workspace_id)
+}
+
+/// The binding that already serves this tuple, if there is one. See [`binding_serves`].
+///
+/// Sorted by id through [`read_bindings`], so a config directory holding two matches (written before
+/// the invariant existed) answers the same one every time rather than whichever the filesystem
+/// happened to hand back first.
+#[must_use]
+pub fn find_binding(
+    config_dir: &Path,
+    relay_url: &str,
+    workspace_id: &str,
+    account_id: &str,
+) -> Option<Binding> {
+    read_bindings(config_dir)
+        .into_iter()
+        .find(|binding| binding_serves(binding, relay_url, workspace_id, account_id))
+}
+
 /// `accounts/<accountId>.json` — one relay account this machine is signed in to.
 ///
 /// The multi-account counterpart of [`UserConfig`], which held exactly one of these and so could

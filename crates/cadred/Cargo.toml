@@ -66,6 +66,13 @@ cadre-vcs = { path = "../cadre-vcs" }
 async-trait = { workspace = true }
 chrono = { workspace = true }
 futures = { workspace = true }
+# `bindings::BindingUplinks::watch` — the filesystem watch on `bindings/` that makes an enrolment
+# under a running daemon bring its uplink up without a restart. Not a new dependency for this
+# workspace: `cadre-daemon-support` has watched vendor roots and worktrees with the same pin since
+# the mirror port, and the two now share it through `[workspace.dependencies]`. Reusing one of that
+# crate's own watchers was the first choice and does not fit — `RootWatcher` is `pub(crate)` and
+# filters for `.jsonl`, and `WorktreeWatcher` runs `git status` on every wakeup.
+notify = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 # `paths::account_id_for` -- `sha256("{relayUrl}|{userId}")[..12]`, the *file name* an account is
