@@ -4,6 +4,7 @@ import type {
   DaemonEventMsg,
   FileStatusEntry,
   MachineInfo,
+  MachineModel,
   OrgEvent,
   OrgTree,
   PresenceViewer,
@@ -435,6 +436,19 @@ export interface SessionState {
   removeContext(contextId: ContextId): void;
   setActiveScope(scope: ActiveScope): void;
   setMachines(machines: MachineRow[], contextId?: ContextId): void;
+  /**
+   * Replace one machine's advertised model list, wherever that machine is.
+   *
+   * The daemon answers a `machine.models` command with the state *after* it, so a write already
+   * carries everything the roster needs -- and without writing it down, a model id added in machine
+   * settings is invisible to the composer until the next connection re-advertises it, which is the
+   * one thing somebody who just added it is about to try.
+   *
+   * Scoped by machine rather than by context because the caller has an id and not a context: the
+   * settings modal is opened from a row, and under fan-out that row's machine may sit in a context
+   * other than the active one.
+   */
+  setMachineModels(machineId: string, models: MachineModel[]): void;
   applyRegistryEvent(event: RegistryEvent, contextId?: ContextId): void;
   removeMachineSessions(machineId: string, contextId?: ContextId): void;
   removeMachineProjects(machineId: string, contextId?: ContextId): void;
@@ -1708,6 +1722,22 @@ export function createSessionStore(options: {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.machines = new Map<string, MachineRow>(machines.map((machine): [string, MachineRow] => [machine.machineId, machine]));
       });
+    },
+    setMachineModels: (machineId, models) => {
+      for (const [contextId, context] of get().contexts) {
+        const machine = context.machines.get(machineId);
+        if (machine === undefined) continue;
+        get().patchContext(contextId, (ctx) => {
+          const row = ctx.machines.get(machineId);
+          // Re-read inside the patch rather than closing over `machine`: `patchContext` copies the
+          // Maps, so the row above belongs to the snapshot this loop started on.
+          if (row === undefined) return UNCHANGED;
+          ctx.machines = new Map(ctx.machines).set(machineId, { ...row, models });
+        });
+        // One machine, one row. A second context holding the same id would be two rows for one box,
+        // which is the duplication the workspace scoping exists to prevent.
+        return;
+      }
     },
     applyRegistryEvent: (event, contextId) =>
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
