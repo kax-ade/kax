@@ -11,6 +11,7 @@ export const machine = {
     navAria: "machine settings sections",
     closeAria: "close machine settings",
     folders: "Local folders",
+    models: "Models",
   },
 
   folders: {
@@ -38,5 +39,47 @@ export const machine = {
     // registered is an ordinary way to arrive at it, and the honest answer is to say so.
     alreadyRegistered: "{{path}} is already registered here.",
     addFailed: "{{path}} was not registered: {{message}}",
+  },
+
+  models: {
+    /** What the section is for, and where the two kinds of entry below come from. */
+    lead: "The models {{machine}} can start each agent with.",
+
+    loading: "Reading this machine's model list…",
+    /** A read that never answered, with the daemon's or the timeout's own sentence. */
+    readFailed: "This machine's model list could not be read: {{message}}",
+    /**
+     * The command is additive, so a daemon that predates it drops it and answers nothing -- which is
+     * indistinguishable from a slow one until the timeout, and is by far the likelier cause.
+     */
+    readFailedHint: "A daemon older than this feature does not answer, so upgrading it may be the fix.",
+    retry: "Try again",
+    /** Offline: nothing to ask, and nothing to write to. Said before a read is even attempted. */
+    offline: "{{machine}} is offline, so its model list cannot be read or changed.",
+
+    vendorHeading: "From {{vendor}}",
+    /**
+     * **Absent is not empty.** A vendor list is harvested from a real session's `initialize` reply
+     * rather than probed for, so a daemon that has not started this agent yet has nothing to say --
+     * and saying "no models" instead would be a claim this machine never made.
+     */
+    vendorUnknown: "Nothing harvested yet. {{vendor}} reports its models when a session starts, so this fills in after the first one.",
+    /** Gemini, and only Gemini: this is a permanent property, not a machine that has not run one. */
+    vendorNever: "CADRE cannot read Gemini's model list: the agent sends one, and the protocol library drops it before CADRE sees it. Add the ids you use below.",
+    /** On each vendor-supplied row, so a read-only row says why it is read-only. */
+    vendorBadge: "from {{vendor}}",
+
+    customHeading: "Added by you",
+    customEmpty: "No ids of your own for {{vendor}}.",
+    /** Says where they live, because the file is hand-editable and the daemon is the writer. */
+    customLead: "Kept in this machine's config and written by its daemon, so a restart keeps them.",
+    addPlaceholder: "Model id",
+    add: "Add",
+    addAria: "add a {{vendor}} model id",
+    remove: "Remove",
+    removeAria: "remove {{id}} from {{vendor}}",
+    /** An id already in one of the two lists above. Not an error; the honest answer is to say so. */
+    duplicate: "{{id}} is already listed for {{vendor}}.",
+    writeFailed: "The change was not saved: {{message}}",
   },
 };

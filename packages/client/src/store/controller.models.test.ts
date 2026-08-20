@@ -1,0 +1,120 @@
+import { describe, it, expect, vi } from "vitest";
+import { createSessionStore } from "./store.js";
+import { createController } from "./controller.js";
+
+/**
+ * `machine.models.read` / `.write`, the pair machine settings edits a model list through.
+ *
+ * Its own file rather than a block in `controller.fs.test.ts`, and for a reason that would otherwise
+ * be a silent trap: that file's fake `send` is a bare `vi.fn()` and therefore returns `undefined`.
+ * These commands check the return value -- `false` means the frame never left -- so they would reject
+ * instantly against it, and the test would be measuring the fake.
+ */
+function makeEngine() {
+  const handlers = new Set<(e: any) => void>();
+  return {
+    // `true`, like the real engine: `false` is reserved for "there is no transport", which one case
+    // below asks for explicitly.
+    send: vi.fn(() => true),
+    onEvent(fn: any) { handlers.add(fn); return () => handlers.delete(fn); },
+    sendBinary: vi.fn(() => false),
+    onBinary: vi.fn(() => () => {}),
+    canReceiveBinary: () => true,
+    connect: vi.fn(),
+    connectWith: vi.fn(),
+    disconnect: vi.fn(),
+    transportInfo: () => undefined,
+    status: () => "connected" as const,
+    emit(e: any) { for (const fn of [...handlers]) fn(e); },
+  };
+}
+
+function harness(options: { fsTimeoutMs?: number } = {}) {
+  const engine = makeEngine();
+  const controller = createController(createSessionStore(), engine as any, options);
+  /** The last command the controller handed the engine, whatever else subscribed to it. */
+  const sent = () => (engine.send.mock.calls.at(-1) as unknown as any[] | undefined)?.[0];
+  return { engine, controller, sent };
+}
+
+const OPUS = { vendor: "claude" as const, id: "claude-opus-4", label: "Opus 4", source: "vendor" as const };
+const CUSTOM = { vendor: "claude" as const, id: "claude-next", label: "claude-next", source: "custom" as const };
+
+describe("controller machine.models", () => {
+  it("reads a machine's models over the command and resolves on the matching result", async () => {
+    const { controller, engine, sent } = harness();
+    const p = controller.readMachineModels("m-1");
+    const cmd = sent();
+    expect(cmd.type).toBe("machine.models.read");
+    // Required on the command so a relay cannot broadcast the write half; asserted on the read too,
+    // because both are dispatched by it under fan-out.
+    expect(cmd.machineId).toBe("m-1");
+    expect(typeof cmd.requestId).toBe("string");
+    engine.emit({ type: "machine.models.result", requestId: cmd.requestId, models: [OPUS, CUSTOM] });
+    await expect(p).resolves.toEqual([OPUS, CUSTOM]);
+  });
+
+  it("writes one vendor's ids as a whole list and resolves with the daemon's answer", async () => {
+    const { controller, engine, sent } = harness();
+    const p = controller.writeMachineModels("m-1", "gemini", ["gemini-3-pro"]);
+    const cmd = sent();
+    expect(cmd.type).toBe("machine.models.write");
+    expect(cmd.machineId).toBe("m-1");
+    expect(cmd.vendor).toBe("gemini");
+    expect(cmd.ids).toEqual(["gemini-3-pro"]);
+    // Deliberately *not* what was sent: the daemon drops a custom id the vendor already reported, so
+    // a caller that echoed its own request would render a row the machine does not hold.
+    engine.emit({ type: "machine.models.result", requestId: cmd.requestId, models: [OPUS] });
+    await expect(p).resolves.toEqual([OPUS]);
+  });
+
+  it("ignores a result that echoes a different request", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, engine, sent } = harness({ fsTimeoutMs: 50 });
+      const p = controller.readMachineModels("m-1");
+      const requestId = sent().requestId;
+      // Another client's answer, and under fan-out possibly another *machine's*. Settling on it would
+      // hand machine A's list back as machine B's.
+      engine.emit({ type: "machine.models.result", requestId: `${requestId}-other`, models: [OPUS] });
+      engine.emit({ type: "machine.models.result", models: [CUSTOM] });
+      vi.advanceTimersByTime(100);
+      await expect(p).rejects.toThrow(/machine\.models\.read m-1 timeout/);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("times out rather than hanging when nothing answers", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller } = harness({ fsTimeoutMs: 50 });
+      const p = controller.writeMachineModels("m-1", "claude", []);
+      vi.advanceTimersByTime(100);
+      // A daemon older than these commands drops what it cannot parse and answers nothing at all, so
+      // this is the only thing that tells "not supported here" from "slow".
+      await expect(p).rejects.toThrow(/machine\.models\.write m-1 timeout/);
+    } finally { vi.useRealTimers(); }
+  });
+
+  it("rejects at once when the command could not leave", async () => {
+    const { controller, engine } = harness();
+    engine.send.mockReturnValue(false);
+    // No transport, or no route to that machine under fan-out. Knowable now, so waiting the full
+    // timeout to say it would be a spinner in place of an answer we already have.
+    await expect(controller.readMachineModels("m-1")).rejects.toThrow(/no connection/);
+  });
+
+  it("does not let an unrelated project.add refusal cancel a models read", async () => {
+    vi.useFakeTimers();
+    try {
+      const { controller, engine, sent } = harness({ fsTimeoutMs: 50 });
+      const p = controller.readMachineModels("m-1");
+      const requestId = sent().requestId;
+      // `failAdds` with no id gives up on every pending *add*. A models read parked in that same map
+      // would be cancelled by a folder registration failing at the same instant.
+      engine.emit({ type: "session.event", sessionId: "vcs", seq: 0, ts: "", event: { kind: "error", data: { message: "not a repository" } } });
+      engine.emit({ type: "machine.models.result", requestId, models: [OPUS] });
+      vi.advanceTimersByTime(100);
+      await expect(p).resolves.toEqual([OPUS]);
+    } finally { vi.useRealTimers(); }
+  });
+});

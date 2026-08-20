@@ -6,6 +6,7 @@ export const machine: Catalog["machine"] = {
     navAria: "机器设置分区",
     closeAria: "关闭机器设置",
     folders: "本地文件夹",
+    models: "模型",
   },
 
   folders: {
@@ -29,5 +30,32 @@ export const machine: Catalog["machine"] = {
     browseHint: "登记这台机器上的任意文件夹，无论里面是否有会话在跑。",
     alreadyRegistered: "{{path}} 已经登记在这里了。",
     addFailed: "{{path}} 未能登记：{{message}}",
+  },
+
+  models: {
+    lead: "在 {{machine}} 上可以用来启动各个 agent 的模型。",
+
+    loading: "正在读取这台机器的模型列表……",
+    readFailed: "读取这台机器的模型列表失败：{{message}}",
+    readFailedHint: "早于该功能的 daemon 不会回应这个命令，升级 daemon 可能就能解决。",
+    retry: "重试",
+    offline: "{{machine}} 处于离线状态，无法读取或修改它的模型列表。",
+
+    vendorHeading: "来自 {{vendor}}",
+    // “缺失”不等于“为空”：厂商列表是从真实会话的 initialize 回应里采集的，还没启动过就无话可说。
+    vendorUnknown: "还没有采集到。{{vendor}} 会在会话启动时报告自己的模型，第一次启动之后这里就会填上。",
+    vendorNever: "CADRE 读不到 Gemini 的模型列表：agent 确实发了，但协议库在 CADRE 看到之前就把它丢掉了。请在下面自行添加要用的 id。",
+    vendorBadge: "来自 {{vendor}}",
+
+    customHeading: "你添加的",
+    customEmpty: "还没有为 {{vendor}} 添加自己的 id。",
+    customLead: "保存在这台机器的配置里、由它的 daemon 写入，重启后依然保留。",
+    addPlaceholder: "模型 id",
+    add: "添加",
+    addAria: "添加一个 {{vendor}} 模型 id",
+    remove: "移除",
+    removeAria: "把 {{id}} 从 {{vendor}} 中移除",
+    duplicate: "{{id}} 已经在 {{vendor}} 的列表里了。",
+    writeFailed: "更改未能保存：{{message}}",
   },
 };

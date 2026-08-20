@@ -56,6 +56,8 @@ function noop(): Controller {
     makeDir: vi.fn(async () => {}),
     writeFile: vi.fn(async () => {}),
     addDaemonProject: vi.fn(async () => ({ projectId: "", path: "" })),
+    readMachineModels: vi.fn(async () => []),
+    writeMachineModels: vi.fn(async () => []),
     createWorkspace: vi.fn(async () => ({ workspaceId: "", name: "", role: "owner" as const, createdAt: "", projects: [] })),
     joinWorkspace: vi.fn(async () => {}),
     renameWorkspace: vi.fn(async () => {}),

@@ -4,22 +4,25 @@ import { cn } from "../../lib/utils.js";
 import { Modal } from "../Modal.js";
 import { Button } from "../ui/button.js";
 import { LocalFoldersSection } from "./LocalFoldersSection.js";
+import { ModelsSection } from "./ModelsSection.js";
 
 /**
  * Which page of machine settings is open.
  *
- * A union of one, on purpose. Design 2026-08-21 §3.4 specifies a second section (Models, §5.3) whose
- * data does not exist yet -- the daemon does not advertise a model list until track E lands -- and a
- * rail with one item is the honest shape until it does. Adding the second one is a member here, an
- * entry in {@link SECTIONS}, and one render line below; nothing else changes.
+ * Both of design 2026-08-21 §3.4's sections are here now. The union was written as a union of one
+ * with the second one named, and the second one cost exactly what that note predicted: a member
+ * here, an entry in {@link SECTIONS}, and one render line below.
  */
-export type MachineSection = "folders";
+export type MachineSection = "folders" | "models";
 
 /**
  * Keys, not labels, and for the reason `SettingsModal` gives: the array is module scope, so
  * resolving the text here would translate it once at import and pin the rail to the launch language.
  */
-const SECTIONS = [{ id: "folders", labelKey: "machine.settings.folders" }] as const satisfies readonly {
+const SECTIONS = [
+  { id: "folders", labelKey: "machine.settings.folders" },
+  { id: "models", labelKey: "machine.settings.models" },
+] as const satisfies readonly {
   id: MachineSection;
   labelKey: MessageKey;
 }[];
@@ -112,6 +115,12 @@ export function MachineSettingsModal({
             {current.id === "folders" ? (
               <LocalFoldersSection machineId={machineId} machineName={machineName} />
             ) : null}
+            {/*
+              Mounted only while it is the current page, which is what makes its read lazy: the
+              section fires `machine.models.read` on mount, and rendering both sections would send
+              that command to every machine whose gear anybody ever clicked.
+            */}
+            {current.id === "models" ? <ModelsSection machineId={machineId} machineName={machineName} /> : null}
           </div>
         </div>
       </div>

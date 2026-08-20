@@ -11,7 +11,7 @@ import {
   generateSymmetricKey,
   secretboxSeal,
 } from "@cadre/crypto";
-import type { ArchiveContentsResponse, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
+import type { ArchiveContentsResponse, MachineModel, OrgProjectNode, OrgWorkspaceNode, ProjectInfo, SessionSummary, WorkspaceRole, WorktreeInfo } from "@cadre/protocol";
 import type { StoreApi } from "zustand/vanilla";
 import type { ConnectionState, LayoutMode, SessionState } from "../store/store.js";
 import type { JoinedServer } from "../store/context.js";
@@ -33,6 +33,7 @@ import { pathStylesOf } from "../workbench/hostPlatform.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { ArchivedSessionView } from "../components/ArchivedSessionView.js";
 import { ForkSessionDialog } from "../components/ForkSessionDialog.js";
+import { MachineSettingsModal } from "../components/machine/MachineSettingsModal.js";
 import { MachinesSection } from "../components/workspace/MachinesSection.js";
 import { WorkspaceSettingsModal } from "../components/workspace/WorkspaceSettingsModal.js";
 import { WorkspaceDialog } from "../components/WorkspaceDialog.js";
@@ -2278,6 +2279,41 @@ function seedManagedWorkspace(store: StoreApi<SessionState>, role: WorkspaceRole
   }, RELAY_USER.serverId);
   store.getState().setActiveScope({ contextId: RELAY_USER.serverId, workspaceId: "workspace-core" });
 }
+
+/**
+ * The machine the two machine-settings shots configure: one registered folder, and a session running
+ * in one nobody has claimed.
+ *
+ * The unclaimed folder is not decoration -- it is the whole reason the Discovered list exists, and a
+ * fixture without one photographs the section's empty state while looking like its populated one.
+ */
+function seedMachineSettings(store: StoreApi<SessionState>): void {
+  seedMachines(store, [MACHINES[0]]);
+  store.getState().applyEvent({ type: "project.list.result", projects: [SIDEBAR_PROJECT] });
+  store.getState().applyEvent({ type: "worktree.list.result", projectId: "project-cadre", worktrees: SIDEBAR_WORKTREES });
+  seedSession(store, claudeSession("chat-scratch", "D:/scratch/api", {
+    machineId: "machine-studio", name: "Sketch the ingest endpoint", startedAt: minutesAgo(12), lastSeq: 3,
+  }));
+}
+
+/**
+ * What `machine.models.read` answers with, posed to hold **all three** of the section's cases at once
+ * -- which is the only reason one shot can say anything about the design:
+ *
+ * - **claude** has a harvested list, so its rows are read-only and badged, and one custom id sits
+ *   under them to show the two kinds of entry side by side.
+ * - **codex** has nothing at all, which must read as "not harvested yet" rather than "runs nothing":
+ *   the list comes from a real session's `initialize` reply, and this machine has not started one.
+ * - **gemini** has only a custom id, and its section says the list can *never* be read -- a property
+ *   of `agent-client-protocol` 2.0.0 rather than of this machine (design 2026-08-21 §5.2).
+ */
+const MACHINE_MODELS: MachineModel[] = [
+  { vendor: "claude", id: "default", label: "Default", description: "Whatever the CLI is configured for", source: "vendor" },
+  { vendor: "claude", id: "claude-opus-4", label: "Opus 4", description: "Most capable, slowest", source: "vendor" },
+  { vendor: "claude", id: "claude-sonnet-4", label: "Sonnet 4", description: "Balanced", source: "vendor" },
+  { vendor: "claude", id: "claude-next-preview", label: "claude-next-preview", source: "custom" },
+  { vendor: "gemini", id: "gemini-3-pro", label: "gemini-3-pro", source: "custom" },
+];
 
 function seedOrgSpannedProject(store: StoreApi<SessionState>): void {
   // After the server, not before: everything below has to land in the relay context this scopes to.
@@ -4529,6 +4565,41 @@ export const SCENARIOS: Scenario[] = [
         <AutoPress label="create invite">
           <WorkspaceSettingsModal open initialSection="invite" onClose={() => {}} />
         </AutoPress>,
+      );
+    },
+  },
+  /*
+    Machine settings, one shot per section.
+
+    Two rather than one because the rail is the point: the sections answer different questions about
+    the same machine, and a single screenshot could only ever show the page that happened to be open.
+    Both render the modal directly, like the workspace-settings shots above and for the same reason -
+    the gear that opens it lives on a chat-list row, which is a different scenario's subject.
+  */
+  {
+    id: "machine-settings-folders",
+    title: "Machine Settings — local folders",
+    description: "One registered folder, one discovered from a running session, and the Browse route.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(store, controller, <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" onClose={() => {}} />);
+    },
+  },
+  {
+    id: "machine-settings-models",
+    title: "Machine Settings — models",
+    description: "Claude's harvested list beside a custom id, codex not harvested yet, gemini's never.",
+    render() {
+      const { store, controller } = createScenarioContext({ themeMode: "light" });
+      seedMachineSettings(store);
+      return renderComponent(
+        store,
+        // The read is a daemon command, and a scenario has no daemon. Stubbed on the controller
+        // rather than answered from `MockSessionTransport`, exactly as `listWorkspaceMembers` is
+        // above: the section calls a controller method, so that is the seam.
+        { ...controller, readMachineModels: async () => MACHINE_MODELS },
+        <MachineSettingsModal open machineId="machine-studio" machineName="Studio Workstation" initialSection="models" onClose={() => {}} />,
       );
     },
   },
