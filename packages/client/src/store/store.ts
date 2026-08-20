@@ -27,6 +27,17 @@ import {
   type PinnedWorkspace,
   type RelayContext,
 } from "./context.js";
+import {
+  emptySelectionMemory,
+  forgetContext,
+  loadSelectionMemory,
+  recallProject,
+  recallSession,
+  rememberProject,
+  rememberSession,
+  scopeKey,
+  type SelectionMemory,
+} from "./selectionMemory.js";
 import type { Theme, ThemeMode } from "../theme/schema.js";
 import { DEFAULT_FONTS, type FontSelection } from "../theme/fonts.js";
 import { isLocaleSetting, type LocaleSetting } from "../i18n/locale.js";
@@ -181,11 +192,28 @@ export interface SessionState {
   /** Context id restored at boot (§4.5). Only the id is persisted; the workspace comes from pins. */
   lastContextId?: string;
   /**
+   * The last **membership** the window was scoped to, which is not the same as `lastContextId`:
+   * that one records `"local"` too, and this must not, because its whole job is to survive a hop to
+   * Local. See `selectRailServer`.
+   */
+  lastServerId?: string;
+  /**
    * The project the window is scoped to - a `ProjectEntry.key`, so either a registered project id
-   * or a `cwd:` key for a directory inferred from session cwds. Persisted like `lastContextId`;
-   * an unknown key simply falls back to the first entry rather than emptying the list.
+   * or a `cwd:` key for a directory inferred from session cwds. An unknown key simply falls back to
+   * the first entry rather than emptying the list.
+   *
+   * **Not persisted on its own any more.** It is a projection of {@link selectionMemory} for the
+   * active scope, restored by `setActiveScope` and written by `setActiveProjectKey`; a second stored
+   * copy would be a second answer to "which project", with no scope attached to say which workspace
+   * it belonged to.
    */
   activeProjectKey?: string;
+  /**
+   * What each scope was last left looking at - the project per workspace, the session per project.
+   * See `selectionMemory.ts` and
+   * `docs/superpowers/specs/2026-08-20-scope-selection-memory-design.md`.
+   */
+  selectionMemory: SelectionMemory;
   connection: ConnectionState;
   connectionError?: string;
   transportMode?: TransportInfo;
@@ -414,6 +442,7 @@ interface PersistedSettings {
   userId: string;
   name: string;
   lastContextId?: string;
+  lastServerId?: string;
   servers: JoinedServer[];
   pinnedWorkspaces: PinnedWorkspace[];
   themeId: string;
@@ -423,8 +452,17 @@ interface PersistedSettings {
   fonts: FontSelection;
   dockLayout?: unknown;
   keybindings: KeyBindings;
-  activeProjectKey?: string;
+  selectionMemory: SelectionMemory;
 }
+
+/**
+ * The stored shape of the field {@link SelectionMemory} replaced.
+ *
+ * A single global `activeProjectKey`, with no scope attached. It is still *read*, once, to seed the
+ * memory of the scope the launch that wrote it was on - see `loadSettings` - and never written
+ * again. Without that the first boot after upgrading forgets whichever project the user had open.
+ */
+type StoredActiveProjectKey = { activeProjectKey?: unknown };
 
 /**
  * The three shapes a server can have **in storage**, newest first: a `serverId` (this version), an
@@ -460,6 +498,7 @@ function loadSettings(): PersistedSettings {
     servers: [],
     pinnedWorkspaces: [],
     keybindings: DEFAULT_KEYBINDINGS,
+    selectionMemory: emptySelectionMemory(),
   };
   if (typeof localStorage === "undefined") return fallback;
   try {
@@ -472,7 +511,7 @@ function loadSettings(): PersistedSettings {
       relayUser?: unknown;
       workspaces?: unknown;
       legacyMigratedAt?: unknown;
-    };
+    } & StoredActiveProjectKey;
     /*
      * Three upgrades, oldest first.
      *
@@ -585,6 +624,37 @@ function loadSettings(): PersistedSettings {
       }
     }
 
+    /*
+     * The fourth upgrade: one global `activeProjectKey` becomes one entry of the scope-keyed
+     * memory. The scope it belonged to is knowable - it is the scope this launch would have
+     * restored, i.e. `lastContextId` plus that server's pin - so the entry is filed there rather
+     * than under Local, which is where a naive read would put it (the store is constructed on the
+     * local context and only switches afterwards, so the first `setActiveScope` would have
+     * attributed a relay workspace's project to the local daemon).
+     *
+     * Skipped once there is memory to keep, so a downgrade-then-upgrade round trip cannot resurrect
+     * a stale key over live memory. The gate is **"did the stored memory yield anything"**, not
+     * "was the field absent": a `selectionMemory` that is present but unreadable (`null`, `{}`, a
+     * string) loads as empty, and gating on absence would then drop the legacy key *and* leave it
+     * in storage unmigrated, so the same boot would lose the selection every time. Raised by an
+     * independent review.
+     */
+    let selectionMemory = loadSelectionMemory(parsed.selectionMemory);
+    const storedNothing = Object.keys(selectionMemory.projects).length === 0
+      && Object.keys(selectionMemory.sessions).length === 0;
+    if (storedNothing && typeof parsed.activeProjectKey === "string") {
+      const contextId = lastContextId ?? "local";
+      /*
+        The **same first-matching-pin rule** `selectScopeForServer` resolves a boot scope by, and
+        deliberately so: that is the workspace this launch would have landed on, so the entry is
+        filed exactly where the first `setActiveScope` will look for it. Two rules here would file
+        the key under a workspace boot never visits, which is indistinguishable from losing it.
+      */
+      const workspaceId = pinnedWorkspaces.find((pin) => pin.serverId === contextId)?.workspaceId;
+      selectionMemory = rememberProject(selectionMemory, { contextId, workspaceId }, parsed.activeProjectKey);
+      upgraded = true;
+    }
+
     const {
       pinnedWorkspaces: _parsedPinnedWorkspaces,
       servers: _parsedServers,
@@ -592,6 +662,7 @@ function loadSettings(): PersistedSettings {
       relayUser: _parsedRelayUser,
       workspaces: _parsedWorkspaces,
       legacyMigratedAt: _parsedLegacyMigratedAt,
+      activeProjectKey: _parsedActiveProjectKey,
       ...persistedFields
     } = parsed;
     const settings = {
@@ -620,6 +691,9 @@ function loadSettings(): PersistedSettings {
       // downgrade-written `"klingon"` would arrive typed as a `LocaleSetting` and be handed
       // straight to `changeLanguage`, which would then resolve nothing and render bare keys.
       locale: isLocaleSetting(persistedFields.locale) ? persistedFields.locale : fallback.locale,
+      // After the spread, for the same reason `lastContextId` is: `persistedFields` carries the raw
+      // stored value, and this one has been validated entry by entry and possibly migrated.
+      selectionMemory,
     };
     /*
      * Written back only when something was actually upgraded, so a boot that changed nothing does
@@ -708,6 +782,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     userId: s.userId,
     name: s.name,
     lastContextId: s.lastContextId,
+    lastServerId: s.lastServerId,
     /*
      * Empty when the machine holds them. Writing a second copy into `localStorage` would recreate the
      * two-stores-that-disagree problem the move exists to fix, and would leave the secrets in the
@@ -724,7 +799,7 @@ function currentSettings(get: () => SessionState): PersistedSettings {
     fonts: s.fonts,
     dockLayout: s.dockLayout,
     keybindings: s.keybindings,
-    activeProjectKey: s.activeProjectKey,
+    selectionMemory: s.selectionMemory,
   };
 }
 
@@ -927,7 +1002,12 @@ export function createSessionStore(options: {
     fonts: initial.fonts,
     dockLayout: initial.dockLayout,
     keybindings: initial.keybindings,
-    activeProjectKey: initial.activeProjectKey,
+    lastServerId: initial.lastServerId,
+    selectionMemory: initial.selectionMemory,
+    // Projected, not stored. The store is always constructed on the local context - `boot.ts`
+    // switches to the restored one afterwards, which restores that scope's own entry - so this is
+    // the local scope's project and nothing else's.
+    activeProjectKey: recallProject(initial.selectionMemory, active),
     ...activeProjection,
     availableThemes: [],
     activeSessionId: undefined,
@@ -955,7 +1035,30 @@ export function createSessionStore(options: {
         ctx.transportMode = transportMode;
       });
     },
-    setActiveSession: (sessionId) => set({ activeSessionId: sessionId }),
+    /**
+     * Selecting a session, and recording it against the project it belongs to.
+     *
+     * `undefined` is a *deselection*, and it deletes the slot rather than leaving the old id in it -
+     * otherwise `useRememberedSession` would put back the session the user just closed, which is the
+     * one way that hook could fight its user (see the spec, §5).
+     */
+    setActiveSession: (sessionId) => {
+      const s = get();
+      /*
+        Idempotent, and this is what keeps a `localStorage` write off a path that can be re-entered:
+        the editor-to-session mirror calls `openSession` whenever the active tab changes, which
+        includes landing back on the tab that was already active. Both halves are compared, because
+        they can disagree - the same session can be active while the *slot* for the current project
+        holds something else, and that write must still happen.
+      */
+      if (
+        s.activeSessionId === sessionId
+        && recallSession(s.selectionMemory, s.active, s.activeProjectKey) === sessionId
+      ) return;
+      const selectionMemory = rememberSession(s.selectionMemory, s.active, s.activeProjectKey, sessionId);
+      set({ activeSessionId: sessionId, selectionMemory });
+      saveSettings(currentSettings(get));
+    },
     setSendFailure: (sessionId, failure) => set((s) => {
       if (failure === undefined && !s.sendFailures.has(sessionId)) return s; // no needless notification
       const sendFailures = new Map(s.sendFailures);
@@ -1103,6 +1206,12 @@ export function createSessionStore(options: {
       set((s) => ({
         servers: s.servers.filter((server) => server.serverId !== serverId),
         pinnedWorkspaces: s.pinnedWorkspaces.filter((pin) => pin.serverId !== serverId),
+        // Its workspaces' selection memory goes with its pins, for the same reason: the user asked
+        // to stop seeing that server, and this is the only action that ever removes one from this
+        // client. `lastServerId` cannot outlive it either, or `selectRailServer` would keep naming a
+        // membership that no longer exists instead of falling through to one that does.
+        selectionMemory: forgetContext(s.selectionMemory, serverId),
+        lastServerId: s.lastServerId === serverId ? undefined : s.lastServerId,
       }));
       saveSettings(currentSettings(get));
       if (leaving) {
@@ -1211,8 +1320,55 @@ export function createSessionStore(options: {
       reproject(set, contexts, active);
       saveSettings(currentSettings(get));
     },
+    /**
+     * Move the window to a scope, and hand it that scope's own selection.
+     *
+     * Two guards, both load-bearing:
+     *
+     * **A switch to the scope we are already on changes no selection.** `bootConnect` and the server
+     * corner both re-assert the current scope, and a switch that reset the project would make
+     * re-selecting where you already are cost the user their place.
+     *
+     * **`lastServerId` is written from the *membership* list, not from the context's kind.**
+     * `controller.switchContext` calls this before `ensureContextForServer`, so at this moment the
+     * target context may not exist yet and `contexts.get(...)?.kind === "relay"` would be false for
+     * every first switch onto a server.
+     *
+     * The session is *cleared* rather than restored: a switch tears the connection down and redials,
+     * so the target's roster is empty here and any id restored now would name nothing. See §4-5 of
+     * the spec - `useRememberedSession` puts it back once the roster lands.
+     */
     setActiveScope: (active) => {
-      set({ active, lastContextId: active.contextId, ...projectActive(get().contexts, active) });
+      const current = get();
+      const lastServerId = current.servers.some((server) => server.serverId === active.contextId)
+        ? active.contextId
+        : current.lastServerId;
+      const projection = projectActive(current.contexts, active);
+      if (scopeKey(current.active) === scopeKey(active)) {
+        set({ active, lastContextId: active.contextId, lastServerId, ...projection });
+        saveSettings(currentSettings(get));
+        return;
+      }
+      const activeProjectKey = recallProject(current.selectionMemory, active);
+      set({
+        active,
+        lastContextId: active.contextId,
+        lastServerId,
+        activeProjectKey,
+        activeSessionId: undefined,
+        /*
+          Rewritten on the way *in*, which is what makes the cap's eviction least-recently-**used**
+          rather than least-recently-changed. Without this, a scope you visit every day but whose
+          project you never change stops refreshing its entry the moment you settle on a project,
+          and a user with more than `MAX_REMEMBERED_PROJECTS` workspaces can have their most-used
+          scope evicted by ones they opened once. Raised by an independent review.
+
+          A no-op when the recall came back empty: `rememberProject(..., undefined)` deletes, and
+          there was nothing there to delete.
+        */
+        selectionMemory: rememberProject(current.selectionMemory, active, activeProjectKey),
+        ...projection,
+      });
       saveSettings(currentSettings(get));
     },
     setMachines: (machines, contextId) => {
@@ -1284,7 +1440,26 @@ export function createSessionStore(options: {
     setDockLayout: (layout) => { set({ dockLayout: layout }); saveSettings(currentSettings(get)); },
 
     setKeybindings: (bindings) => { set({ keybindings: bindings }); saveSettings(currentSettings(get)); },
-    setActiveProjectKey: (key) => { set({ activeProjectKey: key }); saveSettings(currentSettings(get)); },
+    /**
+     * Choose a project, and follow it to the session that project was last left on.
+     *
+     * The restore is gated on the roster **already holding** that session, because this one is not
+     * deferred: the project changed inside a live context, so if the session existed it is here now.
+     * An absent id is left in the memory rather than dropped - the machine that held it can come
+     * back, and `useRememberedSession` retries on every roster.
+     */
+    setActiveProjectKey: (key) => {
+      const s = get();
+      if (s.activeProjectKey === key) return;
+      const selectionMemory = rememberProject(s.selectionMemory, s.active, key);
+      const remembered = recallSession(selectionMemory, s.active, key);
+      set({
+        activeProjectKey: key,
+        selectionMemory,
+        activeSessionId: remembered !== undefined && s.sessions.has(remembered) ? remembered : undefined,
+      });
+      saveSettings(currentSettings(get));
+    },
     setOrgTree: (org, contextId) => {
       get().patchContext(contextId ?? get().active.contextId, (ctx) => {
         ctx.org = org;

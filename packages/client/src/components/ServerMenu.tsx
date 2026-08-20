@@ -4,7 +4,7 @@ import { usePlatform } from "../platform/context.js";
 import { reportWorkbenchProblem } from "../workbench/problems.js";
 import { useController, useSessionState } from "../react/context.js";
 import { t as translate, useT } from "../i18n/index.js";
-import { selectActiveServer, selectScopeForServer, type JoinedServer } from "../store/context.js";
+import { selectRailServer, selectScopeForServer, type JoinedServer } from "../store/context.js";
 import { SignInDialog } from "./SignInDialog.js";
 import {
   DropdownMenu,
@@ -47,11 +47,20 @@ export function ServerMenu() {
   const removeServer = useSessionState((s) => s.removeServer);
   const addServer = useSessionState((s) => s.addServer);
   const ensureContextForServer = useSessionState((s) => s.ensureContextForServer);
+  const lastServerId = useSessionState((s) => s.lastServerId);
   const [joining, setJoining] = useState(false);
-  // The same selector every other relay control uses, `contexts` included: "the active server" has
-  // to mean the server behind the active *context*, or the corner would name one server while the
-  // rest of the shell was showing the local daemon.
-  const activeServer = selectActiveServer({ servers, active, contexts });
+  /*
+    The server this corner is *showing*, and the same one the workspace stack above it lists - which
+    on Local is the last one you were on rather than none at all. It used to be
+    `selectActiveServer`, which answers `undefined` off a relay context by construction, so stepping
+    onto Local blanked the initial to `@`, unchecked every row, and (with the rail) hid the account's
+    workspaces entirely. See `selectRailServer` for why identity still uses the other selector.
+
+    `signOut` and the dashboard link act on this server too, so all three follow the row that is
+    checked. Acting on the *active* one instead would leave a menu offering `Sign out` for a server
+    it is not naming.
+  */
+  const activeServer = selectRailServer({ servers, active, contexts, lastServerId });
 
   /**
    * Sign out of the active server.
@@ -96,8 +105,9 @@ export function ServerMenu() {
               : t("connection.serverMenu.triggerTitleNone")}
             className="flex h-9 w-9 items-center justify-center rounded-full bg-background font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
           >
-            {/* The active server's initial, so the corner names where you are without being opened.
-                `@` is the local context's answer: on a server perhaps, but not *on* one here. */}
+            {/* The shown server's initial, so the corner names your account without being opened.
+                `@` now means only one thing - nothing joined - rather than doubling as "you are on
+                Local", which is what made a hop to this machine look like being signed out. */}
             {activeServer ? initial(activeServer.displayName) : "@"}
           </button>
         </DropdownMenuTrigger>
@@ -118,7 +128,11 @@ export function ServerMenu() {
               <DropdownMenuLabel className="text-xs font-normal text-muted-foreground">
                 {t("connection.serverMenu.serversLabel")}
               </DropdownMenuLabel>
-              <DropdownMenuRadioGroup value={active.contextId} onValueChange={switchTo}>
+              {/* The shown server, not the active context: on Local the latter matches no row and
+                  the group renders with nothing checked, which reads as "no account". `switchTo`
+                  still compares against `active.contextId`, so clicking the checked row while on
+                  Local is what takes you back to it. */}
+              <DropdownMenuRadioGroup value={activeServer?.serverId ?? active.contextId} onValueChange={switchTo}>
                 {servers.map((server) => {
                   const host = relayLabel(server.relayUrl);
                   /*

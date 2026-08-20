@@ -75,7 +75,12 @@ describe("ServerMenu", () => {
    * The corner names where you are before it is opened, which is the point of putting it there: the
    * initial of the active server's identity, and both halves in the tooltip.
    */
-  it("shows the active server's initial, and @ for the local context", () => {
+  /**
+   * `@` used to mean two things at once - "nothing joined" and "you are on Local" - and the second
+   * of them made a hop to this machine look like being signed out. It means only the first now; the
+   * corner keeps naming your account wherever the window is.
+   */
+  it("keeps the account's initial on the local context, and shows @ only with nothing joined", () => {
     const store = createSessionStore();
     seed(store, [ALPHA]);
     const { controller } = controllerWithSpies();
@@ -86,12 +91,51 @@ describe("ServerMenu", () => {
     // Host first: the corner names a server, and who you are on it qualifies that.
     expect(trigger().getAttribute("title")).toBe("a.example · Alpha");
 
-    // On a server perhaps, but not *on* one here.
     store.getState().setActiveScope({ contextId: "local" });
+    view.rerender(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
+
+    expect(trigger().textContent).toBe("A");
+    expect(trigger().getAttribute("title")).toBe("a.example · Alpha");
+
+    store.getState().removeServer(ALPHA.serverId);
     view.rerender(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
 
     expect(trigger().textContent).toBe("@");
     expect(trigger().getAttribute("title")).toBe("Servers");
+  });
+
+  /** The row stays checked, so the menu still says which account you are signed in to. */
+  it("keeps the account's row checked on the local context", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store, [ALPHA, BETA]);
+    store.getState().setActiveScope({ contextId: "local" });
+    const { controller } = controllerWithSpies();
+
+    render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
+    await user.click(screen.getByRole("button", { name: "servers" }));
+
+    expect(screen.getByRole("menuitemradio", { name: "switch to a.example (as Alpha)" }).getAttribute("aria-checked")).toBe("true");
+    expect(screen.getByRole("menuitemradio", { name: "switch to b.example (as Beta)" }).getAttribute("aria-checked")).toBe("false");
+  });
+
+  /**
+   * And clicking that checked row is the way back. Radix fires `onValueChange` for an already-checked
+   * item, which is what makes this reachable at all - and why `switchTo` has to compare against the
+   * active *context* rather than against the checked row, which would make the trip a no-op.
+   */
+  it("switches back to the checked server when it is clicked from the local context", async () => {
+    const user = userEvent.setup();
+    const store = createSessionStore();
+    seed(store, [ALPHA]);
+    store.getState().setActiveScope({ contextId: "local" });
+    const { controller, switchContext } = controllerWithSpies();
+
+    render(<AppProvider value={{ store, controller }}><ServerMenu /></AppProvider>);
+    await user.click(screen.getByRole("button", { name: "servers" }));
+    await user.click(screen.getByRole("menuitemradio", { name: "switch to a.example (as Alpha)" }));
+
+    await waitFor(() => expect(switchContext).toHaveBeenCalledWith({ contextId: ALPHA.serverId }));
   });
 
   /**

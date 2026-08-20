@@ -4,7 +4,7 @@ import { usePlatform } from "../platform/context.js";
 import { useController, useSessionState } from "../react/context.js";
 import { cn } from "../lib/utils.js";
 import { useT } from "../i18n/index.js";
-import type { ContextId, PinnedWorkspace, RelayContext } from "../store/context.js";
+import { selectRailServer, type ContextId, type PinnedWorkspace, type RelayContext } from "../store/context.js";
 import { ServerMenu } from "./ServerMenu.js";
 import { WorkspaceDialog } from "./WorkspaceDialog.js";
 
@@ -21,9 +21,19 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
   const active = useSessionState((s) => s.active);
   const [addOpen, setAddOpen] = useState(false);
   const localActive = active.contextId === "local";
-  // Local has no workspaces of its own - it is the one daemon on this machine - so the rail there is
-  // Local, then `+`, and `+` is what leads to a server.
-  const workspaces = localActive ? [] : workspacesOn(contexts, pinnedWorkspaces, active.contextId);
+  /*
+    The server the rail is *showing*, which on Local is the one you were last on rather than none.
+    See `selectRailServer`.
+
+    This overturns "Local shows no workspaces", which was here on the reasoning that Local has no
+    workspaces of its own - true, and beside the point. The stack is not a list of the active
+    context's children; it is the map of where you can go, and emptying it made stepping onto this
+    machine cost you sight of your server and turn the trip back into a two-step hunt through the
+    corner's menu. What Local owns is the *active marker* (`localActive` below), which is what says
+    where you are; the entries above it say where else there is.
+  */
+  const railServerId = useSessionState((s) => selectRailServer(s)?.serverId);
+  const workspaces = railServerId === undefined ? [] : workspacesOn(contexts, pinnedWorkspaces, railServerId);
 
   /*
     Every icon in the stack is a workspace, and the stack reads top to bottom: Local, then the
@@ -77,9 +87,15 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
           <RailButton
             key={workspace.workspaceId}
             ariaLabel={workspace.name}
-            active={active.workspaceId === workspace.workspaceId}
+            // Both halves. On Local the workspace ids are a *different* context's, so matching on
+            // `workspaceId` alone would mark one of them current while Local is the active place -
+            // two active markers in one stack, disagreeing about where the window is.
+            active={active.contextId === railServerId && active.workspaceId === workspace.workspaceId}
+            // `railServerId`, never `active.contextId`: on Local the latter is `"local"`, so the
+            // click would dispatch a local context carrying a relay workspace id - a scope nothing
+            // can connect to, and the reason these entries could not simply be rendered.
             onClick={() => void controller.switchContext({
-              contextId: active.contextId,
+              contextId: railServerId ?? active.contextId,
               workspaceId: workspace.workspaceId,
             })}
           >
@@ -137,7 +153,7 @@ export function WorkspaceRail({ onOpenSettings }: { onOpenSettings: () => void }
 }
 
 /**
- * What the active server says you have, or the last thing this machine knew.
+ * What the server the rail is showing says you have, or the last thing this machine knew.
  *
  * `org.workspaces` is the answer whenever the context is connected. Until then there is no roster
  * to read, and a rail that showed nothing would be indistinguishable from a server with no

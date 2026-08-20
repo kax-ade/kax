@@ -6,6 +6,7 @@ import {
   projectActive,
   selectActiveEndpoint,
   selectActiveRelayUrl,
+  selectRailServer,
   selectRequiresRelayAuth,
   selectScopeForServer,
   type ContextId,
@@ -124,6 +125,49 @@ function authState(
     servers,
   };
 }
+
+/**
+ * The server to *show*, which is a different question from the server you are connected as - and
+ * conflating the two is what made a hop onto Local read as being signed out.
+ */
+describe("selectRailServer", () => {
+  const second: JoinedServer = { ...relayServer, serverId: "https://other.test#u-2", relayUrl: "https://other.test" };
+
+  function railState(activeId: ContextId, servers: JoinedServer[], lastServerId?: string) {
+    return {
+      active: { contextId: activeId },
+      contexts: new Map<ContextId, RelayContext>(
+        servers.map((server) => [server.serverId, relayContextFor(server)] as const),
+      ).set("local", emptyContext("local", "local")),
+      servers,
+      ...(lastServerId === undefined ? {} : { lastServerId }),
+    };
+  }
+
+  it("is the active server in a relay context", () => {
+    const state = railState(relayServer.serverId, [relayServer, second]);
+    expect(selectRailServer(state)?.serverId).toBe(relayServer.serverId);
+  });
+
+  it("keeps the last membership across a hop to local, where the active server is undefined", () => {
+    const state = railState("local", [relayServer, second], second.serverId);
+    expect(selectRailServer(state)?.serverId).toBe(second.serverId);
+  });
+
+  it("falls back to any membership when the window has not been on one yet", () => {
+    const state = railState("local", [relayServer, second]);
+    expect(selectRailServer(state)?.serverId).toBe(relayServer.serverId);
+  });
+
+  it("ignores a lastServerId whose membership is gone, rather than answering undefined", () => {
+    const state = railState("local", [relayServer], "https://left.test#u-9");
+    expect(selectRailServer(state)?.serverId).toBe(relayServer.serverId);
+  });
+
+  it("has no answer when nothing has been joined, which is the one honest undefined", () => {
+    expect(selectRailServer(railState("local", []))).toBeUndefined();
+  });
+});
 
 describe("selectRequiresRelayAuth", () => {
   it("requires auth for an active relay context with no matching server", () => {
